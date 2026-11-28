@@ -6,7 +6,15 @@
 {% set docs_root = get_section(path="docs/_index.md") %}
 <div class="docs-shell">
   <aside class="docs-sidebar">
-    <input id="sidebarFilter" class="sidebar-filter" type="search" placeholder="Filter docs..." aria-label="Filter documentation" />
+    <button type="button" class="docs-nav-toggle" id="docsNavToggle" aria-expanded="false" aria-controls="docsSidebarBody">
+      <span class="docs-nav-toggle-label">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        <span>Browse Documentation</span>
+      </span>
+      <svg class="docs-nav-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </button>
+    <div class="docs-sidebar-body" id="docsSidebarBody">
+      <input id="sidebarFilter" class="sidebar-filter" type="search" placeholder="Filter docs..." aria-label="Filter documentation" />
 
     {% for sub_path in docs_root.subsections %}
       {% set sub = get_section(path=sub_path) %}
@@ -37,6 +45,7 @@
         </ul>
       </div>
     {% endfor %}
+    </div>
   </aside>
 
   <article class="docs-main">
