@@ -12,11 +12,11 @@
   <g font-family="Inter, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#f3f5fa">
     <rect x="62" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
     <circle cx="96" cy="53" r="4" fill="#eb9a52"/>
-    <text x="168" y="58" text-anchor="middle">Claude Code</text>
+    <text x="168" y="58" text-anchor="middle">Claude</text>
 
     <rect x="282" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
     <circle cx="322" cy="53" r="4" fill="#58cc99"/>
-    <text x="388" y="58" text-anchor="middle">Codex CLI</text>
+    <text x="388" y="58" text-anchor="middle">Codex</text>
 
     <rect x="502" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
     <circle cx="540" cy="53" r="4" fill="#7eb0ea"/>
@@ -28,7 +28,7 @@
 
     <rect x="942" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
     <circle cx="976" cy="53" r="4" fill="#eb9a52"/>
-    <text x="1048" y="58" text-anchor="middle">Terminal &amp; CI</text>
+    <text x="1048" y="58" text-anchor="middle">CLI &amp; CI</text>
   </g>
 
   <!-- Connector Bus -->
