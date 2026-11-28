@@ -12,11 +12,11 @@
   <g font-family="Inter, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#14161a">
     <rect x="62" y="34" width="196" height="38" rx="10" fill="#ffffff" stroke="#d5d1c6" stroke-width="1.2"/>
     <circle cx="96" cy="53" r="4" fill="#b85a16"/>
-    <text x="168" y="58" text-anchor="middle">Claude Code</text>
+    <text x="168" y="58" text-anchor="middle">Claude</text>
 
     <rect x="282" y="34" width="196" height="38" rx="10" fill="#ffffff" stroke="#d5d1c6" stroke-width="1.2"/>
     <circle cx="322" cy="53" r="4" fill="#157347"/>
-    <text x="388" y="58" text-anchor="middle">Codex CLI</text>
+    <text x="388" y="58" text-anchor="middle">Codex</text>
 
     <rect x="502" y="34" width="196" height="38" rx="10" fill="#ffffff" stroke="#d5d1c6" stroke-width="1.2"/>
     <circle cx="540" cy="53" r="4" fill="#1d5fa7"/>
@@ -28,7 +28,7 @@
 
     <rect x="942" y="34" width="196" height="38" rx="10" fill="#ffffff" stroke="#d5d1c6" stroke-width="1.2"/>
     <circle cx="976" cy="53" r="4" fill="#b85a16"/>
-    <text x="1048" y="58" text-anchor="middle">Terminal &amp; CI</text>
+    <text x="1048" y="58" text-anchor="middle">CLI &amp; CI</text>
   </g>
 
   <!-- Connector Bus -->

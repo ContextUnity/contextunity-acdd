@@ -7,7 +7,7 @@
 
 **Augmented Context & Dispatch Discipline (ACDD)** is a local-first, zero-daemon **meta-harness** for AI coding agents (Claude Code, Codex CLI, Antigravity, Cursor) and CI pipelines — packaged into a single pure-Rust binary.
 
-One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server** (20 built-in tools + plugin SPI) and as a **flat CLI**, giving agents an incremental Tree-sitter code & documentation graph, a machine-enforced architectural linter, and a deterministic gate state machine.
+One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server** (18 built-in tools + plugin SPI) and as a **flat CLI**, giving agents an incremental Tree-sitter code & documentation graph, a machine-enforced architectural linter, and a deterministic gate state machine.
 
 **[Website & Docs](https://acdd.contextunity.com)** · **[5-Minute Quickstart](https://acdd.contextunity.com/docs/getting-started/quickstart/)** · **[Install Guide](INSTALL.md)** · **[Architecture](docs/architecture/README.md)** · **[Roadmap](ROADMAP.md)**
 
@@ -27,7 +27,7 @@ Unguided coding agents waste tokens in blind `grep` loops, erode module boundari
 
 1. **AST Code & Living Docs Graph (`.acdd/code-map.sqlite`)**
    - Single-shot, SHA-256 verified symbol reads (`acdd_read(selector="...")`) instead of multi-step file scanning.
-   - Multi-hop caller/callee blast radius (`code_map_impact`), covering-test discovery (`code_map_tests`), and Tree-sitter pattern search (`ast_grep_search`).
+   - Multi-hop caller/callee blast radius (`code_map_impact`), covering-test and removal-safety queries (`code_map_query(operation="tests" | "prove_removal")`), read-only diagnostics (`code_map_analyze`), and Tree-sitter pattern search (`ast_grep_search`).
    - Bidirectional linking between code symbols, BM25-searchable Markdown sections (`search_docs`), and `INV-*` architectural invariants — across single repos or federated `linked_workspaces`.
 2. **Architectural & Graph Linter (`acdd lint` / `code_map_lint`)**
    - Enforces zone dependency rules (`acdd.yaml`), executable `acdd-rule` blocks embedded directly inside Markdown docs, Tree-sitter syntax health, doc-link/symbol integrity, duplicate clones, dead code, and import/call cycles.
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/ContextUnity/contextunity-acdd/main
 ### 2. Initialize, index & lint any Git repository
 
 ```bash
-acdd init                        # Generates starter acdd.yaml, .acdd/profile.yaml & .gitignore rules
+acdd init                        # Generates starter acdd.yaml, .acdd/workflows/default.yaml & .gitignore rules
 acdd build .                     # Builds .acdd/code-map.sqlite (MCP refreshes it automatically)
 acdd query overview              # Summarizes languages, entrypoints, and indexed docs
 acdd lint --categories all       # Checks architecture, docs, syntax, clones, dead code & cycles
@@ -73,7 +73,7 @@ acdd start docs/milestones/AC-001-jwt-rotation.md --worktree
 
 ## Architectural & Graph Linter
 
-`acdd lint` (MCP: `code_map_lint`, gate check: `code.lint`) evaluates rules from `acdd.yaml` (`architecture: { zones, rules }`) and executable fenced `acdd-rule` blocks inside Markdown documentation in one pass over `.acdd/code-map.sqlite`:
+`acdd lint` (MCP: `code_map_lint`, gate check: `code.lint`) evaluates rules from `.acdd/lint/*.yaml` (configured via `lint_dirs:` in `acdd.yaml`) and executable fenced `acdd-rule` blocks inside Markdown documentation in one pass over `.acdd/code-map.sqlite`:
 
 | Category | Scope | What It Enforces |
 | --- | --- | --- |
@@ -124,41 +124,45 @@ Every capability runs over the exact same Rust engine whether called by an AI ag
 | Area | MCP Tools (`acdd serve`) | CLI Commands (`acdd ...`) |
 | --- | --- | --- |
 | **Index & Refresh** | Auto `delta` / `build` on file changes | `scan`, `build`, `delta` |
-| **Symbol & Graph Navigation** | `code_map_overview`, `search`, `inspect`, `explain`, `impact`, `tests`, `prove_removal` | `query overview \| search \| inspect \| explain \| impact \| tests \| remove` |
-| **Hygiene, SQL & AST Search** | `code_map_query` (`duplicates`, `dead_tails`, `untested`, `slice`, `sql`), `code_map_analyze`, `ast_grep_search` | `query run <op>`, `query sql`, `query analyze`, `ast grep` |
+| **Symbol & Graph Navigation** | `code_map_overview`, `search`, `inspect`, `explain`, `impact` | `query overview \| search \| inspect \| explain \| impact` |
+| **Hygiene, Diagnostics & AST** | `code_map_query` (`tests`, `prove_removal`, `duplicates`, `dead_tails`, `untested`, `slice`, `sql`), `code_map_analyze` (`summary`, `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, `cochange`), `ast_grep_search` | `query tests \| remove`, `query run <op>`, `query sql`, `query analyze [--mode]`, `ast grep` |
 | **Lint & Living Docs** | `code_map_lint`, `search_docs`, `get_doc` | `lint`, `docs search \| get \| check` |
 | **Layered File & Symbol Reader** | `acdd_read` (`snippet`, `lines`, `search`, `delta`, `outline`) | `read` |
-| **Run Queue, Roadmap & Snapshots** | `acdd_state` (`start`, `draft`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `run`, ...) | `init`, `draft`, `start`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `run` |
+| **Run Queue, Roadmap & Snapshots** | `acdd_state` (active runs: `start`, `status`, `list`, `show`, `next`, `context`, `snapshot`, `run`, ...) | `init`, `draft`, `start`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `run` |
 | **Gate Execution & Blackboard** | `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `claim`, `verify`, `submit`, `blackboard` |
 | **Guide, Validation & Plugins** | `acdd_guide`, `<domain>_<name>` | `guide`, `validate`, `tool <domain>_<name>` |
 
-Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** · **[CLI Reference](docs/reference/cli.md)** · **[Profiles Reference](docs/reference/profiles.md)**.
+Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** · **[CLI Reference](docs/reference/cli.md)** · **[Workflows Reference](docs/reference/workflows.md)**.
 
 ---
 
-## Built-in Profiles & Companion Skills
+## Built-in Workflows & Companion Skills
 
-- **5 Embedded `GateProfile` (`version: 2`) Workflows** (customizable in `.acdd/profile.yaml` via `inherit:` and `gates_patch:`):
+- **3 Core Embedded `WorkflowDef` (`version: 2`) Workflows** (customizable in `.acdd/workflows/default.yaml` via `inherit:` and `gates_patch:`, with `audit`, `spec_planning`, `hotfix`, and `memory_optimize` templates in [`skills/acdd/references/acdd-workflow-examples/`](skills/acdd/references/acdd-workflow-examples/README.md)):
   - **`code`**: Full engineering lifecycle (`blueprint_synthesis` → parallel `tasks.{build, review, deliver, rearchitect}` → `run_tests` → `integration_review` → `handoff`).
   - **`base`**: Minimal worktree + atomic commit foundation for custom gate pipelines.
-  - **`audit`**: Read-only 3-phase security & correctness review (`recon` → `analyze` → `triage`) emitting Markdown reports.
   - **`documentation`**: Compiler-free living docs & `acdd-rule` verification workflow.
-  - **`spec_planning`**: Architectural spec drafting and disjoint parallel-wave validation.
+  - **Workflow Templates (`skills/acdd/references/acdd-workflow-examples/`)**: Copyable `audit` (read-only `recon` → `analyze` → `triage`), `spec_planning` (read-only spec synthesis & review), `hotfix` (localized bugfix), and `memory_optimize` (retrospective consolidation) overlays.
 - **5 Bundled Companion Agent Skills (`skills/`)**:
   - [`acdd`](skills/acdd/SKILL.md) (MCP navigation & self-claimed gates), [`contract-planning`](skills/contract-planning/SKILL.md) (blueprint & ADR audit), [`test-suite-rules`](skills/test-suite-rules/SKILL.md) (production-seam testing), [`close-review-findings`](skills/close-review-findings/SKILL.md) (multi-surface root-cause fixes), and [`agent-instructions`](skills/agent-instructions/SKILL.md) (`AGENTS.md` & indexed docs).
 
 ---
 
-## Roadmap
+## Roadmap & Nightly (`v0.8` Next)
 
-Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)** and [`docs/milestones/`](docs/milestones/README.md) (for shipped releases through `v0.7.1`, see [`CHANGELOG.md`](CHANGELOG.md)):
+Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next (`v0.8` Nightly)](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.7.1` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
 
-- **`v0.8.0` (Next — Universal Specs, Swarm & Engine Changes)**:
-  - **Universal Spec Schemas, Named Path Sets & Memory Synthesis (`AC-006`)**: Profile-declared `specs:` schemas, named `paths.*` sets, `spec_deltas` verification, and spec-driven `memory_synthesis` ([ADR 0014](docs/adr/0014-declarative-spec-schemas-and-items.md)).
-  - **Unified Swarm Gates, Peer Board & Post-Delivery Engine Audit (`AC-005`)**: Unified `linear | parallel | swarm` gate execution, coordinator groups, `@mention` + zero-token `wait` blackboard threads, grouped `save: handoff`, and end-to-end terminal gate transition audit.
-- **Later & Future Milestones**:
-  - **Local Observability & Zero-Daemon Reactive Core (`AC-007`, `AC-008`)**: Read-only Live Gate Board Web UI, Prometheus/OTLP telemetry, `manual` deferred approvals, and zero-idle-RAM `acdd tick` timers & durable event inbox.
-  - **Authenticated Ingress & Domain Crates (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, HMAC webhook ingress, and modular `crates/acdd-domain-*` verification plugins.
+- **Available Now on `dev` (`install.sh --nightly`)**:
+  - **Three-System Architecture (`AR-006`)**: Dedicated `acdd-spec` crate, stateless `preset: spec`, and symmetrical `.acdd/{workflows,specs,lint}/` layout.
+  - **Lean 18-Tool MCP Surface (`UX-004`)**: Consolidated `code_map_query`, read-only `code_map_analyze` modes (`diff_impact`, `boundary`, `hotspots`, `cochange`), and tighter inline budgets (`<= 10 KB` `acdd_claim`, `<= 9 KB` `acdd_read`).
+  - **Universal Specs, Repository Memory & Diff-Aware Ranking (`AC-006`, `ADR 0015`)**: Declarative `specs:` schemas, `.acdd/specs/retrospective.yaml`, `memory_optimize` consolidation, and hunk-exact 5-tier `specs.*` ranking over `git diff -U0`.
+  - **Lazy Worktree Scope, Diff Clones & CLI Parity**: Auto-admitted non-protected worktree edits (`ScopeMode::Lazy`), asymmetric diff-clone promotion + `reuse_hints`, Diff X-Ray, and Rust framework packs (`rmcp`, `axum`, `actix`, `clap`).
+- **Planned to Complete `v0.8.0`**:
+  - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
+  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel | swarm` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
+- **Beyond `v0.8`**:
+  - **Local Observability & Reactive Core (`AR-007`, `AC-007`, `AC-008`)**: Host SQLite isolation, Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
+  - **Authenticated Ingress (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, and HMAC webhooks.
 
 ---
 
