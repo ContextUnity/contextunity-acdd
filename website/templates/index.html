@@ -1111,7 +1111,15 @@ assertion `left == right` failed: expected 0 db queries on invalid signature, go
       </article>
 
       <article class="index-card">
-        <div class="index-kicker">06 · Future · AC-009</div>
+        <div class="index-kicker">06 · v0.9.0 · AC-010</div>
+        <h3>ACP Multi-Harness Connector (<code>acdd-acp</code>)</h3>
+        <p>
+          Dedicated <code>crates/acdd-acp</code> built on Zed’s <code>agent-client-protocol</code> SDK so <code>acdd run</code> drives any ACP harness (Claude Code, Codex, Gemini CLI, OpenCode) with auto-injected <code>acdd mcp</code>, <code>session/load</code> reuse, and fail-closed scope guardrails.
+        </p>
+      </article>
+
+      <article class="index-card">
+        <div class="index-kicker">07 · Future · AC-009</div>
         <h3>Authenticated HTTP MCP &amp; Plugins</h3>
         <p>
           Streamable HTTP MCP, interactive Web UI steering, constant-time Bearer + HMAC webhook ingress, and pluggable <code>crates/acdd-domain-*</code> verification crates.
