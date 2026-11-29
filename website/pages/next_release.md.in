@@ -53,3 +53,15 @@ These two milestones complete the `v0.8` release line before cutting `v0.8.0` to
 - Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel | swarm` engine model.
 - Renames `roles:` to `agents:` with structured `agents.<name>.reuse` policies (`never | on_reject | always`, `max_reuses`, `max_context_tokens`).
 - Adds lock-free `save: none` SQLite CAS, grouped `save: handoff`, `@mention` + `thread_id` zero-token blackboard waits, and full post-build-delivery gate transition audits.
+
+---
+
+## Beyond `v0.8` (`v0.9`+)
+
+Planned milestones after cutting `v0.8.0`:
+
+- **Host SQLite Isolation & `WorkspaceServices` (`AR-007`)** — confines SQLite and Tree-sitter inside `crates/acdd-index` behind one unified host facade.
+- **Live Gate Board UI & GenAI Telemetry (`AC-007`)** — separates explicit `acdd mcp` from read-only `acdd serve` (`--webui` Live Gate Board + Architecture Map, Prometheus `/metrics`, OTLP `gen_ai.usage.*`).
+- **Zero-Daemon Timers, Approvals & Child Runs (`AC-008`)** — `AgentDef.mode: manual` sleep-at-zero-tokens approvals, claim lease TTLs, durable SQLite timers/inbox/outbox driven by one-shot `acdd tick`, and pause-and-call child runs.
+- **ACP Multi-Harness Connector (`AC-010`, `crates/acdd-acp`)** — introduces a dedicated crate on Zed's `agent-client-protocol` Rust SDK so `acdd run` drives any ACP-compatible harness (Claude Code, Codex, Gemini CLI, OpenCode, etc.) per role with auto-injected `acdd mcp`, capability-gated `session/load` reuse, `session/cancel` timeouts, and fail-closed `scope:` / `protected_paths` permission guardrails (laying the foundation for a future `acdd acp serve` ACP Agent mode).
+- **Authenticated HTTP MCP & Plugins (`AC-009`)** — Streamable HTTP MCP, interactive Web UI steering, Bearer + HMAC webhook ingress, multi-project hub, and pluggable `crates/acdd-domain-*` verification crates.
