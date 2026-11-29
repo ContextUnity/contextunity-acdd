@@ -5,6 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{% block title %}{{ config.title }}{% endblock title %}</title>
   <meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="{{ config.title }}" />
+  <meta property="og:title" content="{% if page is defined %}{{ page.title }} — {{ config.title }}{% elif section is defined %}{{ section.title }} — {{ config.title }}{% else %}{{ config.title }}{% endif %}" />
+  <meta property="og:description" content="{% if page is defined and page.description %}{{ page.description }}{% elif section is defined and section.description %}{{ section.description }}{% else %}{{ config.description }}{% endif %}" />
+  {% if current_url is defined %}<meta property="og:url" content="{{ current_url }}" />{% endif %}
+  <meta property="og:image" content="{{ get_url(path='favicon.svg') }}" />
+  <meta name="twitter:card" content="summary" />
   <link rel="icon" type="image/svg+xml" href="{{ get_url(path='favicon.svg') }}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -40,6 +47,7 @@
   </script>
 </head>
 <body>
+  <div class="page-bg-sphere" aria-hidden="true"></div>
   <header class="site-header">
     <div class="container nav-inner">
       <a class="brand" href="{{ get_url(path='/') }}">
@@ -56,6 +64,9 @@
       </nav>
 
       <div class="nav-actions">
+        <button type="button" class="icon-btn" id="searchOpenBtn" aria-label="Search documentation" title="Search docs (/)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        </button>
         <a class="icon-btn icon-btn-docs {% if current_path is defined and '/docs/' in current_path %}is-active{% endif %}" href="{{ get_url(path='@/docs/_index.md') }}" aria-label="Documentation" title="Documentation">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
         </a>
@@ -82,6 +93,7 @@
     <div class="container footer-inner">
       <div class="footer-meta"><span class="footer-dot" aria-hidden="true"></span><strong>ContextUnity ACDD</strong><span>· Pure Rust MCP &amp; CLI · MIT License</span></div>
       <div class="footer-links">
+        <a href="https://contextunity.com" target="_blank" rel="noopener">ContextUnity Platform</a>
         <a href="{{ get_url(path='@/docs/state/_index.md') }}">State</a>
         <a href="{{ get_url(path='@/docs/index/_index.md') }}">Index</a>
         <a href="{{ get_url(path='@/docs/lint/_index.md') }}">Lint</a>
@@ -91,6 +103,17 @@
       </div>
     </div>
   </footer>
+
+  <div class="search-modal" id="searchModal" hidden role="dialog" aria-modal="true" aria-label="Search documentation">
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="searchInput" type="search" placeholder="Search documentation..." autocomplete="off" />
+        <button type="button" class="search-esc" data-search-close>Esc</button>
+      </div>
+      <div class="search-results" id="searchResults"></div>
+    </div>
+  </div>
 
   <script>
     const menuBtn = document.getElementById("mobileMenuBtn");
@@ -231,13 +254,245 @@
       });
     }
 
-    document.querySelectorAll(".prose table").forEach((table) => {
-      if (table.parentElement && table.parentElement.classList.contains("table-scroll")) return;
-      const wrapper = document.createElement("div");
-      wrapper.className = "table-scroll";
-      table.parentNode.insertBefore(wrapper, table);
-      wrapper.appendChild(table);
-    });
+    function wrapProseTables() {
+      document.querySelectorAll(".prose table").forEach((table) => {
+        if (table.parentElement && table.parentElement.classList.contains("table-scroll")) return;
+        const wrapper = document.createElement("div");
+        wrapper.className = "table-scroll";
+        table.parentNode.insertBefore(wrapper, table);
+        wrapper.appendChild(table);
+      });
+    }
+    function enhanceProseCodeBlocks() {
+      document.querySelectorAll(".prose pre").forEach((pre) => {
+        if (pre.querySelector(".prose-copy-btn")) return;
+        const code = pre.querySelector("code");
+        if (!code) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "prose-copy-btn";
+        btn.textContent = "Copy";
+        btn.setAttribute("aria-label", "Copy code block");
+        btn.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(code.textContent || "");
+          btn.textContent = "Copied";
+          btn.classList.add("copied");
+          setTimeout(() => {
+            btn.textContent = "Copy";
+            btn.classList.remove("copied");
+          }, 1500);
+        });
+        pre.appendChild(btn);
+      });
+    }
+    wrapProseTables();
+    enhanceProseCodeBlocks();
+
+    (function () {
+      const sidebar = document.querySelector(".docs-sidebar");
+      const mainArticle = document.querySelector(".docs-main");
+      if (!sidebar || !mainArticle || !window.history || !window.DOMParser) return;
+
+      const syncSidebarActive = (pathname) => {
+        const norm = pathname.endsWith("/") ? pathname : pathname + "/";
+        sidebar.querySelectorAll("a[href]").forEach((a) => {
+          let hrefPath;
+          try {
+            hrefPath = new URL(a.href, window.location.origin).pathname;
+          } catch (e) {
+            return;
+          }
+          const normHref = hrefPath.endsWith("/") ? hrefPath : hrefPath + "/";
+          const isMatch = normHref === norm;
+          a.classList.toggle("active", isMatch);
+          if (a.parentElement && a.parentElement.classList.contains("sidebar-item")) {
+            a.parentElement.classList.toggle("is-active", isMatch);
+          }
+        });
+      };
+
+      const swapDocsPage = async (urlStr, push) => {
+        try {
+          const target = new URL(urlStr, window.location.origin);
+          const res = await fetch(target.href, { credentials: "same-origin" });
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          const html = await res.text();
+          const parsed = new DOMParser().parseFromString(html, "text/html");
+          const nextMain = parsed.querySelector(".docs-main");
+          if (!nextMain) {
+            window.location.href = target.href;
+            return;
+          }
+          mainArticle.innerHTML = nextMain.innerHTML;
+          const shell = document.querySelector(".docs-shell");
+          const curToc = shell ? shell.querySelector(".docs-toc") : null;
+          const nextToc = parsed.querySelector(".docs-toc");
+          if (curToc && nextToc) {
+            curToc.replaceWith(nextToc);
+          } else if (curToc && !nextToc) {
+            curToc.remove();
+          } else if (!curToc && nextToc && shell) {
+            shell.appendChild(nextToc);
+          }
+          document.title = parsed.title || document.title;
+          if (push) {
+            history.pushState({ docsSwap: true }, "", target.href);
+          }
+          syncSidebarActive(target.pathname);
+          wrapProseTables();
+          enhanceProseCodeBlocks();
+          if (docsSidebarBody && docsSidebarBody.classList.contains("is-open")) {
+            docsSidebarBody.classList.remove("is-open");
+            if (docsNavToggle) {
+              docsNavToggle.classList.remove("is-open");
+              docsNavToggle.setAttribute("aria-expanded", "false");
+            }
+          }
+          if (target.hash) {
+            const anchor = document.getElementById(decodeURIComponent(target.hash.slice(1)));
+            if (anchor) {
+              anchor.scrollIntoView({ behavior: "auto" });
+              return;
+            }
+          }
+          window.scrollTo(0, 0);
+        } catch (err) {
+          window.location.href = urlStr;
+        }
+      };
+
+      document.addEventListener("click", (e) => {
+        if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const link = e.target.closest("a[href]");
+        if (!link || link.target === "_blank" || link.hasAttribute("download")) return;
+        let url;
+        try {
+          url = new URL(link.href, window.location.origin);
+        } catch (err) {
+          return;
+        }
+        if (url.origin !== window.location.origin) return;
+        if (!url.pathname.startsWith("/docs/")) return;
+        if (url.pathname === window.location.pathname && url.hash) return;
+        e.preventDefault();
+        swapDocsPage(url.href, true);
+      });
+
+      window.addEventListener("popstate", () => {
+        if (window.location.pathname.startsWith("/docs/")) {
+          swapDocsPage(window.location.href, false);
+        }
+      });
+      window.__cuSwapDocsPage = swapDocsPage;
+    })();
+
+    (function () {
+      const openBtn = document.getElementById("searchOpenBtn");
+      const modal = document.getElementById("searchModal");
+      const input = document.getElementById("searchInput");
+      const resultsEl = document.getElementById("searchResults");
+      if (!openBtn || !modal || !input || !resultsEl) return;
+
+      let idx = null;
+      let docsMap = null;
+      let loadingPromise = null;
+
+      const loadScript = (src) =>
+        new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = src;
+          s.onload = resolve;
+          s.onerror = reject;
+          document.head.appendChild(s);
+        });
+
+      const ensureIndex = () => {
+        if (idx) return Promise.resolve();
+        if (!loadingPromise) {
+          loadingPromise = Promise.all([
+            loadScript("{{ get_url(path='elasticlunr.min.js') }}"),
+            loadScript("{{ get_url(path='search_index.en.js') }}"),
+          ]).then(() => {
+            if (window.elasticlunr && window.searchIndex) {
+              idx = window.elasticlunr.Index.load(window.searchIndex);
+              docsMap = window.searchIndex.documentStore.docs || {};
+            }
+          });
+        }
+        return loadingPromise;
+      };
+
+      const closeModal = () => {
+        modal.hidden = true;
+        document.body.style.overflow = "";
+      };
+
+      const openModal = async () => {
+        modal.hidden = false;
+        document.body.style.overflow = "hidden";
+        input.focus();
+        input.select();
+        resultsEl.innerHTML = '<div class="search-empty">Loading index…</div>';
+        try {
+          await ensureIndex();
+          renderResults(input.value);
+        } catch (err) {
+          resultsEl.innerHTML = '<div class="search-empty">Search index unavailable.</div>';
+        }
+      };
+
+      const renderResults = (query) => {
+        const q = query.trim();
+        if (!q) {
+          resultsEl.innerHTML = '<div class="search-empty">Type to search documentation, workflows, and CLI…</div>';
+          return;
+        }
+        if (!idx || !docsMap) return;
+        const hits = idx.search(q, { expand: true }).slice(0, 12);
+        if (!hits.length) {
+          resultsEl.innerHTML = '<div class="search-empty">No matching pages found.</div>';
+          return;
+        }
+        resultsEl.innerHTML = "";
+        hits.forEach((hit) => {
+          const doc = docsMap[hit.ref];
+          if (!doc) return;
+          const a = document.createElement("a");
+          a.className = "search-hit";
+          a.href = hit.ref;
+          const title = document.createElement("strong");
+          title.textContent = doc.title || hit.ref;
+          const pathSpan = document.createElement("span");
+          pathSpan.textContent = new URL(hit.ref, window.location.origin).pathname;
+          a.appendChild(title);
+          a.appendChild(pathSpan);
+          a.addEventListener("click", (e) => {
+            closeModal();
+            if (window.__cuSwapDocsPage && pathSpan.textContent.startsWith("/docs/") && document.querySelector(".docs-main")) {
+              e.preventDefault();
+              window.__cuSwapDocsPage(a.href, true);
+            }
+          });
+          resultsEl.appendChild(a);
+        });
+      };
+
+      openBtn.addEventListener("click", openModal);
+      modal.addEventListener("click", (e) => {
+        if (e.target === modal || e.target.hasAttribute("data-search-close")) closeModal();
+      });
+      input.addEventListener("input", () => renderResults(input.value));
+      document.addEventListener("keydown", (e) => {
+        const tag = document.activeElement ? document.activeElement.tagName : "";
+        const isTyping = tag === "INPUT" || tag === "TEXTAREA" || (document.activeElement && document.activeElement.isContentEditable);
+        if (e.key === "/" && !isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault();
+          openModal();
+        } else if (e.key === "Escape" && !modal.hidden) {
+          closeModal();
+        }
+      });
+    })();
   </script>
 </body>
 </html>
