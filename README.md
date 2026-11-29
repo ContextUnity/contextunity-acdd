@@ -132,13 +132,13 @@ Every capability runs over the exact same Rust engine whether called by an AI ag
 | **Gate Execution & Blackboard** | `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `claim`, `verify`, `submit`, `blackboard` |
 | **Guide, Validation & Plugins** | `acdd_guide`, `<domain>_<name>` | `guide`, `validate`, `tool <domain>_<name>` |
 
-Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** · **[CLI Reference](docs/reference/cli.md)** · **[Workflows Reference](docs/reference/workflows.md)**.
+Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** · **[CLI Reference](docs/reference/cli.md)** · **[Profiles Reference](docs/reference/profiles.md)**.
 
 ---
 
 ## Built-in Workflows & Companion Skills
 
-- **3 Core Embedded `WorkflowDef` (`version: 2`) Workflows** (customizable in `.acdd/workflows/default.yaml` via `inherit:` and `gates_patch:`, with `audit`, `spec_planning`, `hotfix`, and `memory_optimize` templates in [`skills/acdd/references/acdd-workflow-examples/`](skills/acdd/references/acdd-workflow-examples/README.md)):
+- **3 Core Embedded `WorkflowDef` (`version: 2`) Workflows** (customizable in `.acdd/workflows/default.yaml` via `inherit:` and `gates_patch:`, with `audit`, `spec_planning`, `hotfix`, and `memory_optimize` templates in [`skills/acdd/references/acdd-profile-examples/`](skills/acdd/references/acdd-profile-examples/README.md)):
   - **`code`**: Full engineering lifecycle (`blueprint_synthesis` → parallel `tasks.{build, review, deliver, rearchitect}` → `run_tests` → `integration_review` → `handoff`).
   - **`base`**: Minimal worktree + atomic commit foundation for custom gate pipelines.
   - **`documentation`**: Compiler-free living docs & `acdd-rule` verification workflow.
