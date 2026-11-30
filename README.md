@@ -148,20 +148,20 @@ Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** Â
 
 ---
 
-## Roadmap & Nightly (`v0.8` Next)
+## Roadmap (`v0.9` Next)
 
-Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next (`v0.8` Nightly)](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.7.1` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
+Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next release](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.8.0` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
 
-- **Available Now on `dev` (`install.sh --nightly`)**:
+- **Shipped in `v0.8.0`**:
   - **Three-System Architecture (`AR-006`)**: Dedicated `acdd-spec` crate, stateless `preset: spec`, and symmetrical `.acdd/{workflows,specs,lint}/` layout.
   - **Lean 18-Tool MCP Surface (`UX-004`)**: Consolidated `code_map_query`, read-only `code_map_analyze` modes (`diff_impact`, `boundary`, `hotspots`, `cochange`), and tighter inline budgets (`<= 10 KB` `acdd_claim`, `<= 9 KB` `acdd_read`).
   - **Universal Specs, Repository Memory & Diff-Aware Ranking (`AC-006`, `ADR 0015`)**: Declarative `specs:` schemas, `.acdd/specs/retrospective.yaml`, `memory_optimize` consolidation, and hunk-exact 5-tier `specs.*` ranking over `git diff -U0`.
   - **Lazy Worktree Scope, Diff Clones & CLI Parity**: Auto-admitted non-protected worktree edits (`ScopeMode::Lazy`), asymmetric diff-clone promotion + `reuse_hints`, Diff X-Ray, and Rust framework packs (`rmcp`, `axum`, `actix`, `clap`).
-- **Planned to Complete `v0.8.0`**:
+- **Planned for `v0.9.0`**:
   - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
   - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel | swarm` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
-- **Beyond `v0.8`**:
   - **Local Observability & Reactive Core (`AR-007`, `AC-007`, `AC-008`)**: Host SQLite isolation, Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
+- **Future**:
   - **Authenticated Ingress (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, and HMAC webhooks.
 
 ---
