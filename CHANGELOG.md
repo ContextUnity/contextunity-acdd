@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-30
+
+### Migration (breaking)
+
+- `acdd.yaml` top-level `profile:` is replaced by `preset:` (`index` | `spec` | `state` | `full` | `minimal`).
+- `.acdd/profile.yaml` and `.acdd/profiles/*.yaml` move to `.acdd/workflows/default.yaml` and `.acdd/workflows/*.yaml` (`workflows_dirs:`); CLI/MCP `--profile` / `profile` become `--workflow` / `workflow` (`--rebind-workflow`, `ACDD_WORKFLOW`).
+- Inline `acdd.yaml` `architecture:` is no longer accepted; move zones and rules into `.acdd/lint/*.yaml` (`lint_dirs:`).
+- Embedded workflows are trimmed to `base`, `code`, and `documentation`; copy `audit`, `spec_planning`, or `hotfix` from `skills/acdd/references/acdd-workflow-examples/` into `.acdd/workflows/` when needed.
+- MCP `code_map_tests` and `code_map_prove_removal` are folded into `code_map_query(operation="tests" | "prove_removal")`; MCP `acdd_state` no longer accepts `roadmap` / `draft` (use CLI `acdd roadmap` / `acdd draft`).
+- The `StateError` alias is removed; `AcddError` is the only structured error type.
+- Existing `.acdd/code-map.sqlite` indexes are rebuilt automatically on first use (new index semantics).
+
 ### Added
 
 - **Universal Specs, External `.acdd/lint/` Rules, Explicit Context Lenses, Multi-Spec Runs, Roadmap Customization & Repository Memory (`AC-006`, [ADR 0014](docs/adr/0014-declarative-spec-schemas-and-items.md))**:
@@ -53,6 +65,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Included real worktree index entries (`list_stage_entries`) alongside `base_head` and untracked paths in `crates/acdd-state/src/git_ops/commit.rs::create_scoped_commit_with_expected` so `git mv`-staged renames commit cleanly without `TASK_CANDIDATE_MISMATCH`.
 - **Language-Agnostic Local-Binding Mutation Resolution (`LS-004`)**:
   - Isolated local variable and parameter `EdgeKind::Mutates` references from callable `Calls`/`Handles` diagnostics in `crates/acdd-index/src/linker/resolution/value_flow_phase/dispatch.rs` across all languages, eliminating false unresolved `shadowed_binding` rows while preserving shadowed callable diagnostics and cross-symbol `Mutates` edges.
+- **Relocated Workspace Index Auto-Rebuild**:
+  - `code-map.sqlite` whose stored workspace root no longer matches the current checkout now raises `IndexRebuildRequired` so CLI, lint freshness, and MCP admission automatically rebuild it instead of failing with `database belongs to a different workspace`.
 
 ## [0.7.1] - 2026-11-26
 

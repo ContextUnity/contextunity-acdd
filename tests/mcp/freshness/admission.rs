@@ -157,14 +157,14 @@ fn mcp_rebuild_admission_preserves_corruption_and_rebuilds_valid_legacy_index() 
     let cases = [
         Case {
             fault: Fault::Foreign { cached: false },
-            accepted: false,
-            diagnostic: Some("different workspace"),
+            accepted: true,
+            diagnostic: None,
             mcp: false,
         },
         Case {
             fault: Fault::Foreign { cached: true },
-            accepted: false,
-            diagnostic: Some("different workspace"),
+            accepted: true,
+            diagnostic: None,
             mcp: false,
         },
         Case {
