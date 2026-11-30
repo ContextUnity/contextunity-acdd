@@ -295,7 +295,12 @@ pub fn inventory_snapshot(conn: &Connection) -> Result<Vec<crate::models::FileEn
 pub fn validate_workspace(conn: &Connection, root: &Path) -> Result<()> {
     let stored = read_metadata(conn, MetadataKey::WorkspaceRoot)?;
     if Path::new(&stored) != root.canonicalize()? {
-        bail!("database belongs to a different workspace: {stored}");
+        return Err(anyhow::Error::new(super::IndexRebuildRequired(
+            "database belongs to a different workspace",
+        ))
+        .context(format!(
+            "database belongs to a different workspace: {stored}"
+        )));
     }
     Ok(())
 }
