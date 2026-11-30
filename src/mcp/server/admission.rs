@@ -87,7 +87,12 @@ impl Server {
             reader::validate_database_integrity(&conn)?;
             return Ok(true);
         }
-        reader::validate_workspace(&conn, &self.root)?;
+        if let Err(err) = reader::validate_workspace(&conn, &self.root) {
+            if err.downcast_ref::<reader::IndexRebuildRequired>().is_some() {
+                return Ok(true);
+            }
+            return Err(err);
+        }
         let engine: String = conn.query_row(
             "SELECT value FROM metadata WHERE key='indexer_engine'",
             [],
