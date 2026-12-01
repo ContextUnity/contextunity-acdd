@@ -198,6 +198,7 @@ pub(super) fn resolve_linked_workspaces(
             path: canonical_ws,
             roots: ws_roots,
             ignored_names: ignored,
+            lint: lw_cfg.lint.unwrap_or(false),
         });
     }
 
@@ -231,5 +232,39 @@ mod tests {
         assert_eq!(roots, vec![ws.clone(), ws.join("docs"), ws.join("src")]);
         #[cfg(unix)]
         drop(outside);
+    }
+
+    #[test]
+    fn resolve_linked_workspaces_lint_defaults_false_and_respects_true() {
+        let dir = crate::fs::ScopedTempDir::create("acdd_lw_lint_flag").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let ws_default = root.join("ws_default");
+        let ws_opt_in = root.join("ws_opt_in");
+        fs::create_dir_all(&ws_default).unwrap();
+        fs::create_dir_all(&ws_opt_in).unwrap();
+
+        let (resolved, errors) = resolve_linked_workspaces(
+            &root,
+            vec![
+                LinkedWorkspaceConfig {
+                    name: "default_off".to_owned(),
+                    path: "ws_default".to_owned(),
+                    ..Default::default()
+                },
+                LinkedWorkspaceConfig {
+                    name: "opt_in".to_owned(),
+                    path: "ws_opt_in".to_owned(),
+                    lint: Some(true),
+                    ..Default::default()
+                },
+            ],
+        );
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].name, "default_off");
+        assert!(!resolved[0].lint);
+        assert_eq!(resolved[1].name, "opt_in");
+        assert!(resolved[1].lint);
     }
 }

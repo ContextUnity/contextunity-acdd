@@ -227,7 +227,9 @@ pub(super) fn value_depth(
         "float_literal" => literal_suffix_expr(node, source, &["f64", "f32"]),
         "range_expression" => range_element_type(node, source).map_or(ValueExpr::Unknown, |item| {
             ValueExpr::Annotated {
-                type_expr: TypeExpr::RustRange { item: Box::new(item) },
+                type_expr: TypeExpr::RustRange {
+                    item: Box::new(item),
+                },
             }
         }),
         "type_cast_expression" => node
@@ -237,12 +239,13 @@ pub(super) fn value_depth(
             .map_or(ValueExpr::Unknown, |type_expr| ValueExpr::Annotated {
                 type_expr,
             }),
-        "try_expression" => node.named_child(0).map_or(ValueExpr::Unknown, |inner| {
-            ValueExpr::Project {
-                value: Box::new(value_depth(inner, source, depth + 1, shadowed_macros)),
-                member: "?".to_owned(),
-            }
-        }),
+        "try_expression" => {
+            node.named_child(0)
+                .map_or(ValueExpr::Unknown, |inner| ValueExpr::Project {
+                    value: Box::new(value_depth(inner, source, depth + 1, shadowed_macros)),
+                    member: "?".to_owned(),
+                })
+        }
         "parenthesized_expression" => node.named_child(0).map_or(ValueExpr::Unknown, |inner| {
             value_depth(inner, source, depth, shadowed_macros)
         }),
@@ -690,56 +693,121 @@ fn call_field_expression_expr(
     let receiver = function.child_by_field_name("value")?;
     let member = function.child_by_field_name("field")?;
     let raw_member = text(member, source);
-    if raw_member == "and_then" && single_arg_node(node).is_some_and(|arg| arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)) {
+    if raw_member == "and_then"
+        && single_arg_node(node).is_some_and(|arg| {
+            arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)
+        })
+    {
         let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
-        return Some(if matches!(inner, ValueExpr::Unknown) { ValueExpr::Unknown } else {
-            ValueExpr::RustProject { value: Box::new(inner), operation: crate::semantic::types::RustProjection::IdentitySome }
+        return Some(if matches!(inner, ValueExpr::Unknown) {
+            ValueExpr::Unknown
+        } else {
+            ValueExpr::RustProject {
+                value: Box::new(inner),
+                operation: crate::semantic::types::RustProjection::IdentitySome,
+            }
         });
     }
     if raw_member == "filter_map" && is_filter_map_ok_arg(node, source) {
         let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
-        return Some(if matches!(inner, ValueExpr::Unknown) { ValueExpr::Unknown } else {
-            ValueExpr::RustProject { value: Box::new(inner), operation: crate::semantic::types::RustProjection::FilterMapOk }
+        return Some(if matches!(inner, ValueExpr::Unknown) {
+            ValueExpr::Unknown
+        } else {
+            ValueExpr::RustProject {
+                value: Box::new(inner),
+                operation: crate::semantic::types::RustProjection::FilterMapOk,
+            }
         });
     }
     let string_fallback = match raw_member {
-        "unwrap_or" if has_string_literal_first_arg(node, 1) => Some(crate::semantic::types::RustProjection::UnwrapOrStr),
-        "map_or" if has_string_literal_first_arg(node, 2) => Some(crate::semantic::types::RustProjection::MapOrStr),
+        "unwrap_or" if has_string_literal_first_arg(node, 1) => {
+            Some(crate::semantic::types::RustProjection::UnwrapOrStr)
+        }
+        "map_or" if has_string_literal_first_arg(node, 2) => {
+            Some(crate::semantic::types::RustProjection::MapOrStr)
+        }
         _ => None,
     };
     if let Some(operation) = string_fallback {
         let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
-        return Some(if matches!(inner, ValueExpr::Unknown) { ValueExpr::Unknown } else {
-            ValueExpr::RustProject { value: Box::new(inner), operation }
+        return Some(if matches!(inner, ValueExpr::Unknown) {
+            ValueExpr::Unknown
+        } else {
+            ValueExpr::RustProject {
+                value: Box::new(inner),
+                operation,
+            }
         });
     }
     if matches!(raw_member, "map" | "and_then") {
         let operation = single_arg_node(node).and_then(|arg| match text(arg, source).trim() {
-            "str::trim" | "str::trim_start" | "str::trim_end" | "String::as_str" => Some(crate::semantic::types::RustProjection::MapTrim),
-            "str::to_owned" | "str::to_string" | "ToOwned::to_owned" | "ToString::to_string" | "Into::into" | "String::from" => Some(crate::semantic::types::RustProjection::MapString),
-            "Value::as_str" | "serde_json::Value::as_str" | "toml::Value::as_str" => Some(crate::semantic::types::RustProjection::MapAsStr),
-            "Value::as_u64" | "serde_json::Value::as_u64" => Some(crate::semantic::types::RustProjection::MapU64),
-            "toml::Value::as_integer" | "Value::as_i64" | "serde_json::Value::as_i64" => Some(crate::semantic::types::RustProjection::MapI64),
-            "toml::Value::as_bool" | "Value::as_bool" | "serde_json::Value::as_bool" => Some(crate::semantic::types::RustProjection::MapBool),
-            "Path::to_str" | "std::path::Path::to_str" | "OsStr::to_str" | "std::ffi::OsStr::to_str" => Some(crate::semantic::types::RustProjection::MapPathStr),
-            "Path::to_path_buf" | "std::path::Path::to_path_buf" => Some(crate::semantic::types::RustProjection::MapPathBuf),
+            "str::trim" | "str::trim_start" | "str::trim_end" | "String::as_str" => {
+                Some(crate::semantic::types::RustProjection::MapTrim)
+            }
+            "str::to_owned"
+            | "str::to_string"
+            | "ToOwned::to_owned"
+            | "ToString::to_string"
+            | "Into::into"
+            | "String::from" => Some(crate::semantic::types::RustProjection::MapString),
+            "Value::as_str" | "serde_json::Value::as_str" | "toml::Value::as_str" => {
+                Some(crate::semantic::types::RustProjection::MapAsStr)
+            }
+            "Value::as_u64" | "serde_json::Value::as_u64" => {
+                Some(crate::semantic::types::RustProjection::MapU64)
+            }
+            "toml::Value::as_integer" | "Value::as_i64" | "serde_json::Value::as_i64" => {
+                Some(crate::semantic::types::RustProjection::MapI64)
+            }
+            "toml::Value::as_bool" | "Value::as_bool" | "serde_json::Value::as_bool" => {
+                Some(crate::semantic::types::RustProjection::MapBool)
+            }
+            "Path::to_str"
+            | "std::path::Path::to_str"
+            | "OsStr::to_str"
+            | "std::ffi::OsStr::to_str" => Some(crate::semantic::types::RustProjection::MapPathStr),
+            "Path::to_path_buf" | "std::path::Path::to_path_buf" => {
+                Some(crate::semantic::types::RustProjection::MapPathBuf)
+            }
             "Clone::clone" => Some(crate::semantic::types::RustProjection::MapCloned),
-            "Value::as_array" | "Value::as_array_mut" | "serde_json::Value::as_array" | "serde_json::Value::as_array_mut" => Some(crate::semantic::types::RustProjection::MapArray),
-            "Value::as_object" | "Value::as_object_mut" | "serde_json::Value::as_object" | "serde_json::Value::as_object_mut" => Some(crate::semantic::types::RustProjection::MapObject),
+            "Value::as_array"
+            | "Value::as_array_mut"
+            | "serde_json::Value::as_array"
+            | "serde_json::Value::as_array_mut" => {
+                Some(crate::semantic::types::RustProjection::MapArray)
+            }
+            "Value::as_object"
+            | "Value::as_object_mut"
+            | "serde_json::Value::as_object"
+            | "serde_json::Value::as_object_mut" => {
+                Some(crate::semantic::types::RustProjection::MapObject)
+            }
             "toml::Value::as_table" => Some(crate::semantic::types::RustProjection::MapTomlTable),
             _ => None,
         });
         if let Some(operation) = operation {
             let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
-            return Some(if matches!(inner, ValueExpr::Unknown) { ValueExpr::Unknown } else {
-                ValueExpr::RustProject { value: Box::new(inner), operation }
+            return Some(if matches!(inner, ValueExpr::Unknown) {
+                ValueExpr::Unknown
+            } else {
+                ValueExpr::RustProject {
+                    value: Box::new(inner),
+                    operation,
+                }
             });
         }
     }
-    if raw_member == "get" && single_arg_node(node).is_some_and(|arg| arg.kind() == "range_expression") {
+    if raw_member == "get"
+        && single_arg_node(node).is_some_and(|arg| arg.kind() == "range_expression")
+    {
         let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
-        return Some(if matches!(inner, ValueExpr::Unknown) { ValueExpr::Unknown } else {
-            ValueExpr::RustProject { value: Box::new(inner), operation: crate::semantic::types::RustProjection::GetRange }
+        return Some(if matches!(inner, ValueExpr::Unknown) {
+            ValueExpr::Unknown
+        } else {
+            ValueExpr::RustProject {
+                value: Box::new(inner),
+                operation: crate::semantic::types::RustProjection::GetRange,
+            }
         });
     }
     let member_name = raw_member;
@@ -999,10 +1067,9 @@ fn match_expression_expr(
         let inner = value_depth(scrutinee, source, depth + 1, shadowed_macros);
         if !matches!(inner, ValueExpr::Unknown) {
             let mut cursor = block.walk();
-            if block
-                .named_children(&mut cursor)
-                .any(|child| child.kind() == "match_arm" && match_arm_unwraps_scrutinee(child, source))
-            {
+            if block.named_children(&mut cursor).any(|child| {
+                child.kind() == "match_arm" && match_arm_unwraps_scrutinee(child, source)
+            }) {
                 return ValueExpr::Project {
                     value: Box::new(inner),
                     member: "unwrap".to_string(),
@@ -1150,7 +1217,9 @@ fn vec_chain_expr(children: &[Node<'_>], source: &str) -> Option<ValueExpr> {
             2usize,
         )
     } else if matches!(slice[0].kind(), "identifier" | "self")
-        && slice.get(1).is_some_and(|n| text(*n, source).trim() == "::")
+        && slice
+            .get(1)
+            .is_some_and(|n| text(*n, source).trim() == "::")
         && slice.get(2).is_some_and(|n| n.kind() == "identifier")
         && slice.get(3).is_some_and(|n| n.kind() == "token_tree")
         && text(slice[3], source).trim_start().starts_with('(')
@@ -1170,9 +1239,9 @@ fn vec_chain_expr(children: &[Node<'_>], source: &str) -> Option<ValueExpr> {
         }
         let member_node = slice.get(pos + 1).filter(|n| n.kind() == "identifier")?;
         let member = text(*member_node, source).trim();
-        let called = slice
-            .get(pos + 2)
-            .is_some_and(|n| n.kind() == "token_tree" && text(*n, source).trim_start().starts_with('('));
+        let called = slice.get(pos + 2).is_some_and(|n| {
+            n.kind() == "token_tree" && text(*n, source).trim_start().starts_with('(')
+        });
         expr = if called {
             pos += 3;
             ValueExpr::Call {
@@ -1234,7 +1303,10 @@ fn block_tail_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
         return last.named_child(0).filter(|inner| {
             matches!(
                 inner.kind(),
-                "return_expression" | "break_expression" | "continue_expression" | "macro_invocation"
+                "return_expression"
+                    | "break_expression"
+                    | "continue_expression"
+                    | "macro_invocation"
             )
         });
     }
@@ -1264,7 +1336,9 @@ pub(super) fn value_expr_within_depth(expr: &ValueExpr, depth: usize) -> bool {
                     .and_then(|s| s.receiver.as_deref())
                     .is_none_or(|receiver| value_expr_within_depth(receiver, depth + 1))
         }
-        ValueExpr::Await { value: inner } | ValueExpr::RustProject { value: inner, .. } => value_expr_within_depth(inner, depth + 1),
+        ValueExpr::Await { value: inner } | ValueExpr::RustProject { value: inner, .. } => {
+            value_expr_within_depth(inner, depth + 1)
+        }
         ValueExpr::Scoped {
             value: inner,
             body_end,
@@ -1272,13 +1346,12 @@ pub(super) fn value_expr_within_depth(expr: &ValueExpr, depth: usize) -> bool {
         ValueExpr::Project {
             value: inner,
             member,
-        } | ValueExpr::RustField {
+        }
+        | ValueExpr::RustField {
             value: inner,
             member,
         } => {
-            !member.is_empty()
-                && member.len() <= 4_096
-                && value_expr_within_depth(inner, depth + 1)
+            !member.is_empty() && member.len() <= 4_096 && value_expr_within_depth(inner, depth + 1)
         }
         ValueExpr::BranchJoin { alternatives } => {
             !alternatives.is_empty()
@@ -1299,9 +1372,16 @@ pub(super) fn sanitize_binding_value(value: ValueExpr) -> ValueExpr {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum PatternProjection { Payload, Error, Identity }
+pub(super) enum PatternProjection {
+    Payload,
+    Error,
+    Identity,
+}
 
-pub(super) fn unwrap_option_result_member(pattern: Node<'_>, source: &str) -> Option<PatternProjection> {
+pub(super) fn unwrap_option_result_member(
+    pattern: Node<'_>,
+    source: &str,
+) -> Option<PatternProjection> {
     if pattern.kind() != "tuple_struct_pattern" {
         return None;
     }
@@ -1399,16 +1479,28 @@ fn substitute_closure_param(
     }
 }
 
-fn static_closure_projection(closure_node: Node<'_>, member_name: &str, item_expr: ValueExpr, source: &str) -> ValueExpr {
+fn static_closure_projection(
+    closure_node: Node<'_>,
+    member_name: &str,
+    item_expr: ValueExpr,
+    source: &str,
+) -> ValueExpr {
     let full = text(closure_node, source).trim();
     if member_name == "map" {
         let operation = match full {
-            "Some" | "std::option::Option::Some" | "core::option::Option::Some" => Some(crate::semantic::types::RustProjection::Some),
-            "Ok" | "std::result::Result::Ok" | "core::result::Result::Ok" => Some(crate::semantic::types::RustProjection::Ok),
+            "Some" | "std::option::Option::Some" | "core::option::Option::Some" => {
+                Some(crate::semantic::types::RustProjection::Some)
+            }
+            "Ok" | "std::result::Result::Ok" | "core::result::Result::Ok" => {
+                Some(crate::semantic::types::RustProjection::Ok)
+            }
             _ => None,
         };
         if let Some(operation) = operation {
-            return ValueExpr::RustProject { value: Box::new(item_expr), operation };
+            return ValueExpr::RustProject {
+                value: Box::new(item_expr),
+                operation,
+            };
         }
     }
     let projected_member = match full {
@@ -1429,12 +1521,11 @@ fn static_closure_projection(closure_node: Node<'_>, member_name: &str, item_exp
         "Result::ok" | "std::result::Result::ok" => Some("ok"),
         "Result::err" | "std::result::Result::err" => Some("err"),
         "Path::to_path_buf" | "std::path::Path::to_path_buf" => Some("to_path_buf"),
-        "Path::to_str" | "std::path::Path::to_str" | "OsStr::to_str" | "std::ffi::OsStr::to_str" => {
-            Some("to_str")
-        }
-        "OsStr::to_string_lossy" | "std::ffi::OsStr::to_string_lossy" => {
-            Some("to_string_lossy")
-        }
+        "Path::to_str"
+        | "std::path::Path::to_str"
+        | "OsStr::to_str"
+        | "std::ffi::OsStr::to_str" => Some("to_str"),
+        "OsStr::to_string_lossy" | "std::ffi::OsStr::to_string_lossy" => Some("to_string_lossy"),
         _ => None,
     };
     if let Some(method) = projected_member {
@@ -1491,7 +1582,11 @@ fn closure_projection_expr(
     }
     let item_expr = ValueExpr::RustProject {
         value: Box::new(recv_val.clone()),
-        operation: if member_name == "with" { RustProjection::LocalKey } else { RustProjection::IteratorItem },
+        operation: if member_name == "with" {
+            RustProjection::LocalKey
+        } else {
+            RustProjection::IteratorItem
+        },
     };
     let (body_sub, default_val, default_ok) = if closure_node.kind() == "closure_expression" {
         eval_closure_projection_body(
@@ -1570,8 +1665,8 @@ fn eval_closure_projection_body(
     let body_sub = substitute_closure_param(body_val, item_expr, &bindings);
     let default_val = default_node.map(|d| value_depth(d, source, depth + 2, shadowed_macros));
     let start_depth = if member_name == "with" { 0 } else { 2 };
-    let body_ok = !matches!(body_sub, ValueExpr::Unknown)
-        && value_expr_within_depth(&body_sub, start_depth);
+    let body_ok =
+        !matches!(body_sub, ValueExpr::Unknown) && value_expr_within_depth(&body_sub, start_depth);
     let default_ok = default_val
         .as_ref()
         .is_some_and(|v| !matches!(v, ValueExpr::Unknown) && value_expr_within_depth(v, 2));
@@ -1583,7 +1678,11 @@ fn eval_closure_projection_body(
         return None;
     }
     Some((
-        if body_ok { body_sub } else { ValueExpr::Unknown },
+        if body_ok {
+            body_sub
+        } else {
+            ValueExpr::Unknown
+        },
         default_val,
         default_ok,
     ))

@@ -13,3 +13,4 @@ The `docs/plans/` directory holds design documents, architectural proposals, res
 - Once accepted and admitted into execution, commitments are tracked via `docs/milestones/`.
 - Architectural invariants migrate to `docs/architecture/` and decisions to `docs/adr/`.
 - Active plans can be validated with `acdd validate <path>` and started as runs with `acdd start <path>` (or `acdd run`). Inspect active and closed runs via `acdd list`.
+- Plans executed directly under a task-based workflow without a pre-task synthesis gate (such as `hotfix`) **must declare at least one `### task:` block**; otherwise `acdd start` rejects the run (`SpecSchemaInvalid`) — use `acdd start --goal "..."` for ephemeral single-goal runs without a task list.

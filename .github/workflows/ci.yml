@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -101,30 +101,12 @@ jobs:
           selected_tag=""
           if [[ "$REF" == refs/tags/v* ]]; then
             selected_tag="${REF#refs/tags/}"
-          elif [ "$REF" = "refs/heads/main" ]; then
-            main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')
-            if [ "$main_sha" != "$GITHUB_SHA" ]; then
-              echo "Skipping superseded main build for $GITHUB_SHA (main is at $main_sha)"
-              emit skip ""
-            fi
+          else
             selected_tag=$(
               git tag --points-at "$GITHUB_SHA" 'v*' \
                 | sort -V \
                 | tail -n 1 || true
             )
-            if [ -z "$selected_tag" ]; then
-              echo "Skipping release on untagged main commit $GITHUB_SHA (rolling nightly publishes from dev)"
-              emit skip ""
-            fi
-          elif [ "$REF" = "refs/heads/dev" ]; then
-            dev_sha=$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq '.object.sha')
-            if [ "$dev_sha" != "$GITHUB_SHA" ]; then
-              echo "Skipping superseded dev build for $GITHUB_SHA (dev is at $dev_sha)"
-              emit skip ""
-            fi
-          else
-            echo "Skipping release for ref $REF"
-            emit skip ""
           fi
 
           if [ -n "$selected_tag" ]; then
@@ -139,6 +121,17 @@ jobs:
             fi
             echo "Selected tag release: $selected_tag"
             emit tag "$selected_tag"
+          fi
+
+          if [ "$REF" != "refs/heads/dev" ]; then
+            echo "Skipping release for untagged ref $REF (rolling nightly publishes from dev)"
+            emit skip ""
+          fi
+
+          dev_sha=$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq '.object.sha')
+          if [ "$dev_sha" != "$GITHUB_SHA" ]; then
+            echo "Skipping superseded dev build for $GITHUB_SHA (dev is at $dev_sha)"
+            emit skip ""
           fi
 
           if [ "$EVENT_NAME" = workflow_dispatch ] && [ "$PUBLISH_NIGHTLY" != true ]; then
@@ -156,7 +149,6 @@ jobs:
           emit nightly nightly
 
   build-release:
-    name: build (${{ matrix.target }})
     needs: [test, decide]
     if: needs.decide.outputs.mode != 'skip'
     timeout-minutes: 30
@@ -210,7 +202,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: publish (${{ needs.decide.outputs.tag }})
+    name: Publish release
     needs: [decide, build-release]
     if: needs.decide.outputs.mode != 'skip'
     timeout-minutes: 15

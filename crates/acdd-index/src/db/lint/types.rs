@@ -1,3 +1,4 @@
+use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging;
 use crate::db::reader::{
     selectors::{path_bounds, strip_selector_uri_prefix},
@@ -7,6 +8,7 @@ use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
     tags::{CoverageStatus, NodeKind},
 };
+use acdd_core::config::LinkedWorkspace;
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 use anyhow::{ensure, Result};
@@ -49,6 +51,20 @@ pub(super) struct LintScope {
     pub(super) target: String,
     pub(super) target_is_glob: bool,
     pub(super) paths: Vec<String>,
+    excluded_linked_workspaces: HashSet<String>,
+}
+
+fn load_excluded_linked_workspaces(conn: &Connection) -> Result<HashSet<String>> {
+    let Some(linked_json) = read_metadata_optional(conn, MetadataKey::AdapterLinkedWorkspaces)?
+    else {
+        return Ok(HashSet::new());
+    };
+    let workspaces: Vec<LinkedWorkspace> = serde_json::from_str(&linked_json)?;
+    Ok(workspaces
+        .into_iter()
+        .filter(|lw| !lw.lint)
+        .map(|lw| lw.name)
+        .collect())
 }
 
 impl LintScope {
@@ -96,10 +112,12 @@ impl LintScope {
                 }
             })
             .collect();
+        let excluded_linked_workspaces = load_excluded_linked_workspaces(conn)?;
         Ok(Self {
             target: norm_target,
             target_is_glob,
             paths: norm_paths,
+            excluded_linked_workspaces,
         })
     }
 
@@ -107,7 +125,22 @@ impl LintScope {
         (!self.target.is_empty() && !self.target_is_glob).then_some(self.target.as_str())
     }
 
+    pub(super) fn is_excluded_linked_workspace(&self, path: &str) -> bool {
+        if self.excluded_linked_workspaces.is_empty() {
+            return false;
+        }
+        if let Some(rest) = path.strip_prefix('[') {
+            if let Some((ws_name, _)) = rest.split_once("]/") {
+                return self.excluded_linked_workspaces.contains(ws_name);
+            }
+        }
+        false
+    }
+
     pub(super) fn in_scope(&self, path: &str) -> bool {
+        if self.is_excluded_linked_workspace(path) {
+            return false;
+        }
         let matches_target = if self.target.is_empty() {
             true
         } else if self.target_is_glob {

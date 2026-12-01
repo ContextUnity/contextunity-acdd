@@ -78,6 +78,16 @@ pub fn build_initial_run_graph(
         .iter()
         .position(|item| matches!(item, MachineGraphItem::TasksBlock(_)));
     let has_pre_task_root = first_tasks_idx.is_some_and(|idx| idx > 0);
+    if first_tasks_idx.is_some() && !has_pre_task_root && input.spec.tasks.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "spec '{}' declares 0 tasks, but workflow '{}' starts directly with a tasks block without a pre-task synthesis gate; add at least one `### task:` block or start an ephemeral run with `--goal`",
+                input.spec_path.as_deref().unwrap_or("<inline>"),
+                profile.profile_id
+            ),
+        ));
+    }
 
     let mut builder = RunGraphBuilder {
         profile,

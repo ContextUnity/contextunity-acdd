@@ -155,6 +155,7 @@ pub fn run_lint_with_diff(
         cycles::collect_cycle_violations(conn, &index.scope, &mut violations)?;
     }
 
+    violations.retain(|v| !index.scope.is_excluded_linked_workspace(&v.path));
     if let Some(rule_ids) = request.rule_ids.filter(|ids| !ids.is_empty()) {
         violations.retain(|v| rule_ids.iter().any(|id| id == &v.rule_id));
     }
@@ -234,4 +235,57 @@ fn resolve_categories(requested: Option<&[LintCategory]>) -> Vec<LintCategory> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::commitments::{write_metadata, MetadataKey};
+    use acdd_core::config::LinkedWorkspace;
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    fn test_conn_with_linked_workspaces(workspaces: &[LinkedWorkspace]) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE files (path TEXT PRIMARY KEY);",
+        )
+        .unwrap();
+        write_metadata(
+            &conn,
+            MetadataKey::AdapterLinkedWorkspaces,
+            &serde_json::to_string(workspaces).unwrap(),
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn lint_scope_excludes_linked_workspaces_unless_lint_true() {
+        let workspaces = vec![
+            LinkedWorkspace {
+                name: "readonly_dep".to_owned(),
+                path: PathBuf::from("/tmp/readonly_dep"),
+                roots: vec![],
+                ignored_names: BTreeSet::new(),
+                lint: false,
+            },
+            LinkedWorkspace {
+                name: "linted_dep".to_owned(),
+                path: PathBuf::from("/tmp/linted_dep"),
+                roots: vec![],
+                ignored_names: BTreeSet::new(),
+                lint: true,
+            },
+        ];
+        let conn = test_conn_with_linked_workspaces(&workspaces);
+        let scope = LintScope::from_request(&conn, None, None).unwrap();
+
+        assert!(scope.in_scope("docs/README.md"));
+        assert!(!scope.in_scope("[readonly_dep]/docs/README.md"));
+        assert!(scope.is_excluded_linked_workspace("[readonly_dep]/docs/README.md"));
+        assert!(scope.in_scope("[linted_dep]/docs/README.md"));
+        assert!(!scope.is_excluded_linked_workspace("[linted_dep]/docs/README.md"));
+    }
 }

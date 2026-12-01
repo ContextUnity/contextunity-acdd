@@ -7,7 +7,7 @@ on:
       - 'website/**'
       - 'docs/reference/**'
       - 'docs/runbooks/**'
-      - 'crates/acdd-state/src/profile/embedded/**'
+      - 'crates/acdd-state/src/workflow/embedded/**'
       - 'INSTALL.md'
       - '.github/workflows/pages.yml'
   pull_request:
@@ -16,7 +16,7 @@ on:
       - 'website/**'
       - 'docs/reference/**'
       - 'docs/runbooks/**'
-      - 'crates/acdd-state/src/profile/embedded/**'
+      - 'crates/acdd-state/src/workflow/embedded/**'
       - 'INSTALL.md'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
