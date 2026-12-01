@@ -91,6 +91,7 @@ Federate sibling repositories into the same code and documentation graph:
 - **`name`**: unique non-empty logical workspace identifier (`acdd validate` rejects empty or duplicate names).
 - **`path`**: existing directory path (missing, non-directory, or symlink-escaped targets fail validation).
 - **`enabled`**: boolean toggle (`true` by default when omitted; `false` skips the workspace).
+- **`lint`**: boolean toggle (`false` by default when omitted; when `false`, linked files stay indexed for `get_doc`, `search_docs`, `code_map_*`, and `acdd-rule` discovery while `acdd lint` suppresses diagnostics originating inside that linked workspace; set `true` to lint linked files).
 - **`roots` / `docs` / `ignore`**: per-workspace scan scope; a linked entry does not inherit the target repo's own `acdd.yaml`.
 - **Refresh behavior**: MCP reads auto-refresh when linked files change; CLI queries refresh when you run `acdd build` or `acdd delta`.
 
