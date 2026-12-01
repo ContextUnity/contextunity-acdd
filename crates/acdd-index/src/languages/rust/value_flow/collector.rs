@@ -258,10 +258,12 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         wrap_unknown: bool,
     ) -> ValueExpr {
         match body_end {
-            Some(end) if wrap_unknown || !matches!(value, ValueExpr::Unknown) => ValueExpr::Scoped {
-                value: Box::new(value),
-                body_end: end,
-            },
+            Some(end) if wrap_unknown || !matches!(value, ValueExpr::Unknown) => {
+                ValueExpr::Scoped {
+                    value: Box::new(value),
+                    body_end: end,
+                }
+            }
             _ => value,
         }
     }
@@ -565,18 +567,20 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         };
         let iter_expr = value_depth(iterable, self.source, 0, &self.current_shadows());
         let iter_item = match iter_expr {
-            ValueExpr::RustProject { value, operation: crate::semantic::types::RustProjection::ClosureFlatMap } => {
-                ValueExpr::RustProject {
-                    value,
-                    operation: crate::semantic::types::RustProjection::FlatMapItem,
-                }
-            }
-            ValueExpr::RustProject { operation: crate::semantic::types::RustProjection::ClosureFilterMap, .. } => {
-                ValueExpr::RustProject {
-                    value: Box::new(iter_expr),
-                    operation: crate::semantic::types::RustProjection::IteratorItem,
-                }
-            }
+            ValueExpr::RustProject {
+                value,
+                operation: crate::semantic::types::RustProjection::ClosureFlatMap,
+            } => ValueExpr::RustProject {
+                value,
+                operation: crate::semantic::types::RustProjection::FlatMapItem,
+            },
+            ValueExpr::RustProject {
+                operation: crate::semantic::types::RustProjection::ClosureFilterMap,
+                ..
+            } => ValueExpr::RustProject {
+                value: Box::new(iter_expr),
+                operation: crate::semantic::types::RustProjection::IteratorItem,
+            },
             other => ValueExpr::RustProject {
                 value: Box::new(ValueExpr::Project {
                     value: Box::new(other),
@@ -731,7 +735,9 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
     fn handle_let_or_assignment(&mut self, current: Node<'tree>) {
         let is_conditional = self.core.scope_state().is_conditional();
         let declaration = current.kind() == "let_declaration";
-        let lexical_end = declaration.then(|| find_enclosing_block_end(current, self.body)).flatten();
+        let lexical_end = declaration
+            .then(|| find_enclosing_block_end(current, self.body))
+            .flatten();
         let Some(pattern) = current
             .child_by_field_name("pattern")
             .or_else(|| current.child_by_field_name("left"))
@@ -814,12 +820,12 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
                 Some(i)
             }
         };
-        let base_tuple_val = if type_elements.is_none() && val_elements.is_none() && rest_idx.is_none()
-        {
-            val_opt.map(|val_node| value_depth(val_node, self.source, 0, &shadows))
-        } else {
-            None
-        };
+        let base_tuple_val =
+            if type_elements.is_none() && val_elements.is_none() && rest_idx.is_none() {
+                val_opt.map(|val_node| value_depth(val_node, self.source, 0, &shadows))
+            } else {
+                None
+            };
         for (i, pat_node) in pat_elements.iter().enumerate() {
             if pat_node.kind() == "rest_pattern" || text(*pat_node, self.source).trim() == ".." {
                 continue;
@@ -896,13 +902,17 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
         };
         let shadows = self.current_shadows();
         let expr = value_depth(val, self.source, 0, &shadows);
-        if matches!(expr, ValueExpr::Project { .. } | ValueExpr::RustField { .. } | ValueExpr::RustProject { .. } | ValueExpr::Alias { .. })
-            || matches!(
-                &expr,
-                ValueExpr::Call { callee, .. }
-                    if matches!(callee.as_str(), "Some" | "Ok" | "Err" | "None")
-            )
-        {
+        if matches!(
+            expr,
+            ValueExpr::Project { .. }
+                | ValueExpr::RustField { .. }
+                | ValueExpr::RustProject { .. }
+                | ValueExpr::Alias { .. }
+        ) || matches!(
+            &expr,
+            ValueExpr::Call { callee, .. }
+                if matches!(callee.as_str(), "Some" | "Ok" | "Err" | "None")
+        ) {
             expr
         } else {
             ValueExpr::Unknown
@@ -937,9 +947,9 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
             let pat_els: Vec<_> = pattern.named_children(&mut p_cursor).collect();
             let val_els: Vec<_> = val_node.named_children(&mut v_cursor).collect();
             for (idx, pat_el) in pat_els.into_iter().enumerate() {
-                let slot_val = val_els
-                    .get(idx)
-                    .map_or(ValueExpr::Unknown, |v| value_depth(*v, self.source, 0, &shadows));
+                let slot_val = val_els.get(idx).map_or(ValueExpr::Unknown, |v| {
+                    value_depth(*v, self.source, 0, &shadows)
+                });
                 self.bind_rust_pattern(pat_el, slot_val, cond_opts);
             }
             return;
@@ -1085,15 +1095,42 @@ fn push_builtin_closure_projections(
 ) -> bool {
     use crate::semantic::types::RustProjection;
     let special = match method_name {
-        "query_map" | "query_row" | "query_and_then" | "query_row_and_then" => Some(RustProjection::ClosureRow),
+        "query_map" | "query_row" | "query_and_then" | "query_row_and_then" => {
+            Some(RustProjection::ClosureRow)
+        }
         "filter_entry" => Some(RustProjection::FilterEntryItem),
         "with" | "try_with" => Some(RustProjection::LocalKey),
-        "map_err" | "inspect_err" | "unwrap_or_else" | "ok_or_else" | "or_else" => Some(RustProjection::ErrorPayload),
-        "map" | "filter" | "find" | "position" | "rposition" | "any" | "all" | "for_each"
-        | "flat_map" | "filter_map" | "inspect" | "is_some_and" | "is_none_or" | "is_ok_and"
-        | "is_err_and" | "and_then" | "find_map" | "try_for_each" | "skip_while" | "take_while"
-        | "partition" | "max_by_key" | "min_by_key" | "sort_by_key" | "sort_unstable_by_key" => Some(RustProjection::IteratorItem),
-        "map_or" | "map_or_else" if parent.named_child(1) == Some(arg_node) => Some(RustProjection::IteratorItem),
+        "map_err" | "inspect_err" | "unwrap_or_else" | "ok_or_else" | "or_else" => {
+            Some(RustProjection::ErrorPayload)
+        }
+        "map"
+        | "filter"
+        | "find"
+        | "position"
+        | "rposition"
+        | "any"
+        | "all"
+        | "for_each"
+        | "flat_map"
+        | "filter_map"
+        | "inspect"
+        | "is_some_and"
+        | "is_none_or"
+        | "is_ok_and"
+        | "is_err_and"
+        | "and_then"
+        | "find_map"
+        | "try_for_each"
+        | "skip_while"
+        | "take_while"
+        | "partition"
+        | "max_by_key"
+        | "min_by_key"
+        | "sort_by_key"
+        | "sort_unstable_by_key" => Some(RustProjection::IteratorItem),
+        "map_or" | "map_or_else" if parent.named_child(1) == Some(arg_node) => {
+            Some(RustProjection::IteratorItem)
+        }
         _ => None,
     };
     if let Some(operation) = special {
@@ -1106,7 +1143,10 @@ fn push_builtin_closure_projections(
         return true;
     }
     let Some(recv_val) = recv_val else {
-        return matches!(method_name, "retain" | "sort_by" | "max_by" | "min_by" | "reduce" | "fold" | "try_fold");
+        return matches!(
+            method_name,
+            "retain" | "sort_by" | "max_by" | "min_by" | "reduce" | "fold" | "try_fold"
+        );
     };
     let item = ValueExpr::RustProject {
         value: Box::new(recv_val.clone()),

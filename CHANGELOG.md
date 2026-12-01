@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+### Added
+
+- **`linked_workspaces[].lint` configuration flag (default `false`)**: Linked workspaces remain indexed for `get_doc`, `search_docs`, `code_map_*`, and `acdd-rule` discovery while `acdd lint` suppresses diagnostics originating inside read-only linked workspaces unless `lint: true` is explicitly configured.
+
+### Fixed
+
+- **Zero-task `acdd start` guard**: Fail closed with `SpecSchemaInvalid` when starting a spec declaring `0 tasks` under a workflow that begins directly with a `tasks` block (e.g. `hotfix`) without a pre-task synthesis gate; documented in `docs/plans/README.md`.
+- **CI & Pages workflows**: Updated `.github/workflows/ci.yml` and `.github/workflows/pages.yml`.
+- **Rust & HTML indexer**: Fixed macro/value-flow resolution in `acdd-index` (`rust/` and `html/javascript.rs`).
+
 ## [0.8.0] - 2026-11-30
 
 ### Migration (breaking)

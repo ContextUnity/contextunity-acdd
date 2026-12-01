@@ -444,6 +444,7 @@ pub fn validate_spec_for_run(
                 path: path.clone(),
                 roots: Vec::new(),
                 ignored_names: Default::default(),
+                lint: false,
             })
             .collect(),
         ..Adapter::default()

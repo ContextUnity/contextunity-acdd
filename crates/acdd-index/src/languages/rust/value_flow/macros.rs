@@ -33,9 +33,7 @@ pub(super) fn get_file_root(mut node: Node<'_>) -> Node<'_> {
 }
 
 fn module_of<'a>(mut node: Node<'a>) -> Node<'a> {
-    if node.kind() == "declaration_list"
-        && node.parent().is_some_and(|p| p.kind() == "mod_item")
-    {
+    if node.kind() == "declaration_list" && node.parent().is_some_and(|p| p.kind() == "mod_item") {
         return node;
     }
     if node.kind() == "source_file" {
@@ -327,7 +325,10 @@ fn collect_thread_local_from_macro(
     let Some(m_name) = child.child_by_field_name("macro") else {
         return;
     };
-    if !matches!(text(m_name, source).trim(), "thread_local" | "std::thread_local") {
+    if !matches!(
+        text(m_name, source).trim(),
+        "thread_local" | "std::thread_local"
+    ) {
         return;
     }
     let Some(tree) = child
@@ -478,7 +479,12 @@ pub(super) fn collect_ancestor_shadows(
             && parent.parent().is_some_and(|gp| gp.kind() == "mod_item")
         {
             if let Some(mod_facts) = file_facts.modules.get(&parent.id()) {
-                extend_scope_shadows(&mut shadows, &mod_facts.imports, &mod_facts.defs, start_byte);
+                extend_scope_shadows(
+                    &mut shadows,
+                    &mod_facts.imports,
+                    &mod_facts.defs,
+                    start_byte,
+                );
             }
         } else if parent.kind() == "block" {
             if let Some(block_facts) = file_facts.blocks.get(&parent.id()) {

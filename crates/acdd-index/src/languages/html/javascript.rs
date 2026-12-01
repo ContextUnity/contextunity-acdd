@@ -53,7 +53,9 @@ fn parse_object_literal_island(
     let end_position = if lines == 0 {
         tree_sitter::Point::new(position.row, position.column + input.len())
     } else {
-        let last_line = input.rsplit_once('\n').map_or(input.len(), |(_, tail)| tail.len());
+        let last_line = input
+            .rsplit_once('\n')
+            .map_or(input.len(), |(_, tail)| tail.len());
         tree_sitter::Point::new(position.row + lines, last_line)
     };
     let tail_start = offset + input.len();
@@ -159,7 +161,10 @@ pub(super) fn extract_island(
         },
     ));
     if kind == "handler" {
-        facts.nodes[0].set_detail(crate::models::details::NodeDetailKey::HTML_HANDLER, json!(true));
+        facts.nodes[0].set_detail(
+            crate::models::details::NodeDetailKey::HTML_HANDLER,
+            json!(true),
+        );
     }
     if kind != "classic" {
         facts.edges.push(Edge {
@@ -194,7 +199,10 @@ pub(super) fn extract_island(
     }
     let require_imports = require_import_positions(root, context.source, start, end);
     if !require_imports.is_empty() {
-        facts.nodes[0].set_detail(crate::models::details::NodeDetailKey::REQUIRE_IMPORTS, Value::Array(require_imports));
+        facts.nodes[0].set_detail(
+            crate::models::details::NodeDetailKey::REQUIRE_IMPORTS,
+            Value::Array(require_imports),
+        );
     }
     if kind == "handler" {
         if let Some(scope) = facts.nodes.iter_mut().find(|node| node.id == owner) {
@@ -230,7 +238,11 @@ pub(super) fn extract_island(
     }
     let node_count = facts.nodes.len();
     let offset = context.facts.nodes.len();
-    let scope_node_index = if kind == "classic" { global_index } else { offset };
+    let scope_node_index = if kind == "classic" {
+        global_index
+    } else {
+        offset
+    };
     let node_mapping: std::collections::HashMap<usize, usize> = facts
         .pending_flow_nodes
         .iter()
@@ -247,7 +259,13 @@ pub(super) fn extract_island(
         .collect();
     if kind == "classic" {
         let mut destination = std::mem::take(context.facts);
-        merge_classic_island(context, &mut destination, global_index, facts, &mut island_flows);
+        merge_classic_island(
+            context,
+            &mut destination,
+            global_index,
+            facts,
+            &mut island_flows,
+        );
         *context.facts = destination;
     }
     let _ = node_count;
@@ -367,45 +385,47 @@ fn classify_handler_attribute(
     if name.len() > 2 && name.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("on")) {
         return Some(("handler".to_owned(), false, None));
     }
-    if let Some((kind, is_object_scope, origin)) = context.rules.syntax_rules.iter().find_map(|rule| {
-        let manifests::syntax::SyntaxOperation::HtmlScriptAttributes {
-            event_prefixes,
-            object_attribute,
-            event_scope,
-            object_scope,
-        } = &rule.operation
-        else {
-            return None;
-        };
-        let matched = if event_prefixes.iter().any(|prefix| {
-            name.get(..prefix.len())
-                .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
-        }) {
-            Some((event_scope.as_str(), false))
-        } else if name.eq_ignore_ascii_case(object_attribute) {
-            let val = attribute
-                .named_child(1)
-                .map(|value| text(value, context.source).trim())
-                .unwrap_or("");
-            (val.contains('{')
-                || val.contains("()")
-                || val.contains("=>")
-                || val.contains("function"))
-            .then_some((object_scope.as_str(), true))
-        } else {
-            None
-        };
-        matched.map(|(kind, is_object_scope)| {
-            (
-                kind,
-                is_object_scope,
-                crate::semantic::ExtractionRuleOrigin {
-                    pack: rule.pack.clone(),
-                    rule: rule.id.clone(),
-                },
-            )
+    if let Some((kind, is_object_scope, origin)) =
+        context.rules.syntax_rules.iter().find_map(|rule| {
+            let manifests::syntax::SyntaxOperation::HtmlScriptAttributes {
+                event_prefixes,
+                object_attribute,
+                event_scope,
+                object_scope,
+            } = &rule.operation
+            else {
+                return None;
+            };
+            let matched = if event_prefixes.iter().any(|prefix| {
+                name.get(..prefix.len())
+                    .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
+            }) {
+                Some((event_scope.as_str(), false))
+            } else if name.eq_ignore_ascii_case(object_attribute) {
+                let val = attribute
+                    .named_child(1)
+                    .map(|value| text(value, context.source).trim())
+                    .unwrap_or("");
+                (val.contains('{')
+                    || val.contains("()")
+                    || val.contains("=>")
+                    || val.contains("function"))
+                .then_some((object_scope.as_str(), true))
+            } else {
+                None
+            };
+            matched.map(|(kind, is_object_scope)| {
+                (
+                    kind,
+                    is_object_scope,
+                    crate::semantic::ExtractionRuleOrigin {
+                        pack: rule.pack.clone(),
+                        rule: rule.id.clone(),
+                    },
+                )
+            })
         })
-    }) {
+    {
         return Some((kind.to_owned(), is_object_scope, Some(origin)));
     }
     let index = named_rule_index?;
@@ -478,7 +498,10 @@ fn enrich_handler_named_bindings(
         if let Some(flow) = flows.get_mut(owner) {
             enrich(flow);
         } else {
-            node.set_detail(crate::models::details::NodeDetailKey::VALUE_FLOW, Value::Null);
+            node.set_detail(
+                crate::models::details::NodeDetailKey::VALUE_FLOW,
+                Value::Null,
+            );
             let mut flow = crate::semantic::ValueFlowFacts::default();
             enrich(&mut flow);
             flows.insert(owner.to_owned(), flow);
@@ -493,7 +516,10 @@ fn enrich_handler_named_bindings(
             })
             .unwrap_or_default();
         enrich(&mut flow);
-        node.set_detail(crate::models::details::NodeDetailKey::VALUE_FLOW, json!(flow));
+        node.set_detail(
+            crate::models::details::NodeDetailKey::VALUE_FLOW,
+            json!(flow),
+        );
     }
 }
 
@@ -584,11 +610,16 @@ fn ensure_global_scope(
         if (position.row + 1, position.column)
             < (
                 node.line,
-                node.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0) as usize,
+                node.detail_entry(crate::models::details::NodeDetailKey::COLUMN)
+                    .as_u64()
+                    .unwrap_or(0) as usize,
             )
         {
             node.line = position.row + 1;
-            node.set_detail(crate::models::details::NodeDetailKey::COLUMN, json!(position.column));
+            node.set_detail(
+                crate::models::details::NodeDetailKey::COLUMN,
+                json!(position.column),
+            );
         }
         node.end_line = node.end_line.max(end_line);
         return index;
@@ -641,7 +672,9 @@ pub(super) fn finish(facts: &mut Facts) {
     let globals: std::collections::HashSet<_> = facts
         .nodes
         .iter()
-        .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true)
+        .filter(|node| {
+            *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
+        })
         .map(|node| node.id.as_str())
         .collect();
     let require_declarations: std::collections::HashSet<_> = facts
@@ -705,11 +738,9 @@ pub(super) fn finish(facts: &mut Facts) {
             details.remove("require_imports");
         }
     }
-    for node in facts
-        .nodes
-        .iter_mut()
-        .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true)
-    {
+    for node in facts.nodes.iter_mut().filter(|node| {
+        *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
+    }) {
         for key in ["bindings", "rebindings"] {
             if let Some(values) = node.detail_entry_mut(key).as_array_mut() {
                 values.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
@@ -753,11 +784,9 @@ pub(super) fn finish(facts: &mut Facts) {
 
 pub(super) fn finish_typed(facts: &mut Facts, flows: &mut crate::typed_facts::FlowStore) {
     finish(facts);
-    for node in facts
-        .nodes
-        .iter()
-        .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true)
-    {
+    for node in facts.nodes.iter().filter(|node| {
+        *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true
+    }) {
         if let Some(flow) = flows.get_mut(&node.id) {
             flow.bindings.sort_by(|left, right| {
                 (left.position, &left.name).cmp(&(right.position, &right.name))

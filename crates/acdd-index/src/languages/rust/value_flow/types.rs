@@ -102,9 +102,14 @@ fn array_slice_type_expr(
     let fixed_array = node.kind() == "array_type" && node.child_by_field_name("length").is_some();
     let item = type_expr_inner(element, source, generic_names, depth + 1);
     if fixed_array {
-        TypeExpr::RustArray { item: Box::new(item) }
+        TypeExpr::RustArray {
+            item: Box::new(item),
+        }
     } else {
-        TypeExpr::Applied { base: "[]".to_owned(), args: vec![item] }
+        TypeExpr::Applied {
+            base: "[]".to_owned(),
+            args: vec![item],
+        }
     }
 }
 
@@ -299,7 +304,9 @@ pub(super) fn type_expr_has_unknown(ty: &TypeExpr) -> bool {
     match ty {
         TypeExpr::Unknown => true,
         TypeExpr::Named { .. } => false,
-        TypeExpr::Applied { args, .. } | TypeExpr::RustCallArguments { args } => args.iter().any(type_expr_has_unknown),
+        TypeExpr::Applied { args, .. } | TypeExpr::RustCallArguments { args } => {
+            args.iter().any(type_expr_has_unknown)
+        }
         TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => type_expr_has_unknown(item),
     }
 }
@@ -358,7 +365,8 @@ pub(in super::super) fn type_references(
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
         match node.kind() {
-            "lifetime" | "lifetime_parameter" | "attribute_item" | "line_comment" | "block_comment" => {}
+            "lifetime" | "lifetime_parameter" | "attribute_item" | "line_comment"
+            | "block_comment" => {}
             "scoped_type_identifier" => {
                 let raw = text(node, source);
                 let head = raw.split("::").next().unwrap_or("");
@@ -509,7 +517,10 @@ fn extract_function_type_node<'a>(ty: Node<'a>, source: &str) -> Option<Node<'a>
                 .child_by_field_name("type")
                 .and_then(|base| static_name(base, source))?;
             let short = base.rsplit("::").next().unwrap_or(base.as_str());
-            if !matches!(short, "Box" | "Arc" | "Rc" | "Option" | "Fn" | "FnMut" | "FnOnce") {
+            if !matches!(
+                short,
+                "Box" | "Arc" | "Rc" | "Option" | "Fn" | "FnMut" | "FnOnce"
+            ) {
                 return None;
             }
             let args = ty.child_by_field_name("type_arguments")?;
@@ -568,22 +579,21 @@ pub(super) fn inspect_callable_param_type(
     generic_names: &HashSet<&str>,
 ) -> (bool, Vec<TypeExpr>) {
     if let Some(fn_type) = extract_function_type_node(annotation, source) {
-        return (true, collect_function_type_params(fn_type, source, generic_names));
+        return (
+            true,
+            collect_function_type_params(fn_type, source, generic_names),
+        );
     }
     let base = unwrap_reference_type(annotation);
     if base.kind() == "type_identifier" {
         let param_ty_name = text(base, source).trim();
         if generic_names.contains(param_ty_name) {
-            if let Some(cb_params) = find_generic_param_trait_bounds(
-                fn_node,
-                param_ty_name,
-                source,
-                |bounds| {
-                    extract_function_type_node(bounds, source).map(|fn_type| {
-                        collect_function_type_params(fn_type, source, generic_names)
-                    })
-                },
-            ) {
+            if let Some(cb_params) =
+                find_generic_param_trait_bounds(fn_node, param_ty_name, source, |bounds| {
+                    extract_function_type_node(bounds, source)
+                        .map(|fn_type| collect_function_type_params(fn_type, source, generic_names))
+                })
+            {
                 return (true, cb_params);
             }
         }

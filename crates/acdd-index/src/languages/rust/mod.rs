@@ -957,7 +957,12 @@ impl LanguageProfile for Rust {
                 .map(ToOwned::to_owned);
             if !crate_name.is_empty() {
                 let bound_name = alias.unwrap_or_else(|| crate_name.clone());
-                ctx.import(facts, crate_name.clone(), Some(bound_name), Some(crate_name));
+                ctx.import(
+                    facts,
+                    crate_name.clone(),
+                    Some(bound_name),
+                    Some(crate_name),
+                );
             }
             return;
         }

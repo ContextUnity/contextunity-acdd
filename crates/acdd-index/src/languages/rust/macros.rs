@@ -117,7 +117,10 @@ fn has_clap_parser_signal(node: TsNode<'_>, source: &str) -> bool {
         return true;
     }
     let body_text = text(node, source);
-    if body_text.contains("#[command(") || body_text.contains("#[arg(") || body_text.contains("#[clap(") {
+    if body_text.contains("#[command(")
+        || body_text.contains("#[arg(")
+        || body_text.contains("#[clap(")
+    {
         return true;
     }
     let mut root = node;
@@ -314,8 +317,7 @@ fn push_synthetic_method(
         kind: "contains".into(),
         path: owner.path.into(),
         line: owner.line,
-        evidence: derive_trait
-            .map_or_else(|| "macro_rules".to_owned(), |_| "derive".to_owned()),
+        evidence: derive_trait.map_or_else(|| "macro_rules".to_owned(), |_| "derive".to_owned()),
         confidence: "exact".into(),
     });
 }
@@ -384,7 +386,12 @@ fn collect_templates(root: TsNode<'_>, source: &str) -> HashMap<String, MacroTem
     map
 }
 
-fn contains_macro_self_call(tree: TsNode<'_>, macro_name: &str, source: &str, depth: usize) -> bool {
+fn contains_macro_self_call(
+    tree: TsNode<'_>,
+    macro_name: &str,
+    source: &str,
+    depth: usize,
+) -> bool {
     if depth > MAX_TREE_DEPTH {
         return false;
     }
@@ -492,7 +499,13 @@ fn collect_rule_metavars(
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
         collect_rule_metavars(
-            child, source, depth + 1, next_rep, top_idents, rep_idents, vis_params,
+            child,
+            source,
+            depth + 1,
+            next_rep,
+            top_idents,
+            rep_idents,
+            vis_params,
         );
     }
 }
@@ -613,10 +626,9 @@ fn collect_macro_impl_members(
                         synth_return: Some("String"),
                     });
                 }
-                if let Some(body) = children
-                    .get(cursor_idx + 1)
-                    .filter(|n| n.kind() == "token_tree" && text(**n, source).trim().starts_with('{'))
-                {
+                if let Some(body) = children.get(cursor_idx + 1).filter(|n| {
+                    n.kind() == "token_tree" && text(**n, source).trim().starts_with('{')
+                }) {
                     extract_impl_members(*body, source, vis_params, &mut methods, &mut consts);
                 }
                 break;
@@ -689,12 +701,7 @@ fn parse_macro_rule(
     })
 }
 
-fn contains_rep_ident(
-    node: TsNode<'_>,
-    rep_idents: &[String],
-    source: &str,
-    depth: usize,
-) -> bool {
+fn contains_rep_ident(node: TsNode<'_>, rep_idents: &[String], source: &str, depth: usize) -> bool {
     if depth > MAX_TREE_DEPTH || rep_idents.is_empty() {
         return false;
     }
@@ -838,10 +845,21 @@ fn is_plain_ident(tok: &str) -> bool {
     !tok.is_empty()
         && !matches!(
             tok,
-            "pub" | "crate" | "super" | "self" | "Self" | "struct" | "enum" | "impl" | "fn" | "const"
+            "pub"
+                | "crate"
+                | "super"
+                | "self"
+                | "Self"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "fn"
+                | "const"
         )
         && tok.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
-        && tok.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && tok
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn next_macro_token<'a>(
@@ -877,9 +895,9 @@ fn extract_invocation_name_and_variants(
     let mut idx = 0;
     while let Some(tok) = next_macro_token(&children, &mut idx, source) {
         if tok == "pub" {
-            let scoped = children
-                .get(idx + 1)
-                .is_some_and(|next| next.kind() == "token_tree" && text(*next, source).trim().starts_with('('));
+            let scoped = children.get(idx + 1).is_some_and(|next| {
+                next.kind() == "token_tree" && text(*next, source).trim().starts_with('(')
+            });
             invocation_public = !scoped;
             idx += 1;
             continue;
@@ -1017,10 +1035,7 @@ fn push_transcription_impl_traits(tree: TsNode<'_>, source: &str, out: &mut Vec<
                         .copied()
                         .is_some_and(is_plain_ident))
         });
-        if !aborted
-            && tokens.get(cursor_idx).copied() == Some("for")
-            && has_metavar_target
-        {
+        if !aborted && tokens.get(cursor_idx).copied() == Some("for") && has_metavar_target {
             let clean = trait_path.trim();
             if !clean.is_empty()
                 && !clean
@@ -1211,11 +1226,12 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         synthesize_derive_methods(&synth_owner, &template.derives, facts);
     }
 
-    if let Some(macro_def) = facts
-        .nodes
-        .iter_mut()
-        .find(|node| node.kind == crate::models::tags::NodeKind::Macro && node.name == template.name)
-    {
-        macro_def.set_detail(crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
+    if let Some(macro_def) = facts.nodes.iter_mut().find(|node| {
+        node.kind == crate::models::tags::NodeKind::Macro && node.name == template.name
+    }) {
+        macro_def.set_detail(
+            crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED,
+            json!(true),
+        );
     }
 }

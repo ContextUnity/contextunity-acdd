@@ -810,6 +810,9 @@ pub struct LinkedWorkspaceConfig {
     /// Optional flag to disable linking without deleting the config block.
     pub enabled: Option<bool>,
     #[serde(default)]
+    /// Whether `acdd lint` emits violations originating in this linked workspace (default `false`).
+    pub lint: Option<bool>,
+    #[serde(default)]
     /// Optional source root overrides for the linked workspace.
     pub roots: Option<Vec<String>>,
     #[serde(default, alias = "doc_roots")]
@@ -831,6 +834,9 @@ pub struct LinkedWorkspace {
     pub roots: Vec<PathBuf>,
     /// Directory and file names ignored when scanning this workspace.
     pub ignored_names: BTreeSet<String>,
+    /// Whether `acdd lint` emits violations originating in this linked workspace (default `false`).
+    #[serde(default)]
+    pub lint: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -651,6 +651,7 @@ fn validate_workspace_config_profile_and_spec_matrix() {
         path: root.canonicalize().unwrap(),
         roots: vec![root.canonicalize().unwrap()],
         ignored_names: Default::default(),
+        lint: false,
     });
     let alias_cyc_a = parse_spec(
         "---\nid: AC-105\ntitle: Alias A\nstatus: planned\n---\n### task: t1\n```yaml\ntarget: a\nscope: [src/a.rs]\ndepends_on: [\"self_ws/AC-106:t2\"]\n```\n",
