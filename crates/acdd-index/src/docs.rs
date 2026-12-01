@@ -525,10 +525,8 @@ fn is_spec_path(path: &str, spec_paths: &[String]) -> bool {
             let has_wildcards =
                 variant.contains('*') || variant.contains('?') || variant.contains('[');
             if !has_wildcards {
-                let spec_parts: Vec<&str> = variant
-                    .split('/')
-                    .filter(|part| !part.is_empty())
-                    .collect();
+                let spec_parts: Vec<&str> =
+                    variant.split('/').filter(|part| !part.is_empty()).collect();
                 if !spec_parts.is_empty()
                     && rel_parts.len() > spec_parts.len()
                     && rel_parts[..spec_parts.len()] == spec_parts[..]
@@ -664,7 +662,10 @@ mod tests {
             ("[linked]/docs/plans/PLAN-002.md", "contract"),
             ("docs/rfcs/RFC-003.md", "contract"),
             ("extensions/commerce/docs/milestones/EC-001.md", "contract"),
-            ("extensions/commerce/docs/milestones/archive/EC-001.md", "guide"),
+            (
+                "extensions/commerce/docs/milestones/archive/EC-001.md",
+                "guide",
+            ),
             ("docs/milestones/archive/AC-001.md", "guide"),
             ("docs/milestones/Archive/AC-001.md", "guide"),
             ("docs/milestones/AC-001-archive.md", "contract"),

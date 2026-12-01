@@ -77,10 +77,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         }
     }
 
-    pub(crate) fn for_roadmap(
-        config: &'a StateEngineConfig,
-        reader: &'a dyn StateReader,
-    ) -> Self {
+    pub(crate) fn for_roadmap(config: &'a StateEngineConfig, reader: &'a dyn StateReader) -> Self {
         let local_checkout =
             canonical_root(&config.worktree).unwrap_or_else(|_| config.worktree.clone());
         let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
@@ -97,10 +94,7 @@ impl<'a> StateRuntimeOverlay<'a> {
         }
     }
 
-    fn ensure_roadmap_runs_loaded(
-        &self,
-        cache: &mut RoadmapOverlayCache,
-    ) -> Result<(), AcddError> {
+    fn ensure_roadmap_runs_loaded(&self, cache: &mut RoadmapOverlayCache) -> Result<(), AcddError> {
         if cache.loaded {
             return Ok(());
         }
@@ -174,8 +168,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             let db_path = if root_canon == self.local_checkout {
                 self.local_db.clone()
             } else {
-                let primary = acdd_core::git::primary_worktree_root(&root_canon)
-                    .unwrap_or(root_canon);
+                let primary =
+                    acdd_core::git::primary_worktree_root(&root_canon).unwrap_or(root_canon);
                 primary.join(".acdd/state.sqlite")
             };
             if !db_path.is_file() {
@@ -247,7 +241,9 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
         })
     }
 
-    fn load_roadmap_active_runs(&self) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
+    fn load_roadmap_active_runs(
+        &self,
+    ) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
         if self.roadmap_config.is_none() || self.local_reader.is_none() {
             return Ok(BTreeMap::new());
         }
@@ -371,12 +367,9 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             };
             let persisted = guard.runs.get(&dep.depends_on_run_id).map(|(r, _)| r);
             let scoped = (checkout.as_path() != Path::new(".")).then_some(checkout.as_path());
-            let target_selector = checkout_scoped_target_selector(
-                persisted,
-                dep.depends_on_run_id.as_str(),
-                scoped,
-            )
-            .to_owned();
+            let target_selector =
+                checkout_scoped_target_selector(persisted, dep.depends_on_run_id.as_str(), scoped)
+                    .to_owned();
             let satisfied = is_dep_satisfied_against_statuses(
                 &graph.run.run_id,
                 dep,
@@ -549,6 +542,7 @@ pub fn validate_spec_dependencies(
     doc: &acdd_spec::SpecDocument,
     active_specs: &[acdd_spec::SpecDocument],
 ) -> Vec<acdd_spec::deps::DepValidationIssue> {
-    let overlay = StateRuntimeOverlay::for_validation(root, adapter, local_reader, state_db_override);
+    let overlay =
+        StateRuntimeOverlay::for_validation(root, adapter, local_reader, state_db_override);
     acdd_spec::deps::validate_spec_dependencies(root, adapter, &overlay, doc, active_specs)
 }

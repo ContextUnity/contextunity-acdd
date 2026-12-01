@@ -23,13 +23,12 @@ fn lcs_statement_len(
     for x in long {
         let xh = effective_stmt_hash(x, use_skeleton);
         for (j, y) in short.iter().enumerate() {
-            curr[j + 1] = if xh == effective_stmt_hash(y, use_skeleton)
-                && x.token_count == y.token_count
-            {
-                prev[j] + 1
-            } else {
-                curr[j].max(prev[j + 1])
-            };
+            curr[j + 1] =
+                if xh == effective_stmt_hash(y, use_skeleton) && x.token_count == y.token_count {
+                    prev[j] + 1
+                } else {
+                    curr[j].max(prev[j + 1])
+                };
         }
         std::mem::swap(&mut prev, &mut curr);
         curr.fill(0);
@@ -368,9 +367,9 @@ pub(crate) fn collect_symbol_duplicates(
 ) -> Result<SymbolDuplicateReport> {
     let min_stmts = req.min_lines.max(1);
     let include_tests = is_test_context_path(req.scope)
-        || req
-            .probe_paths
-            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| is_test_context_path(p)));
+        || req.probe_paths.is_some_and(|paths| {
+            !paths.is_empty() && paths.iter().all(|p| is_test_context_path(p))
+        });
     let test_spans = if include_tests {
         HashMap::new()
     } else {
@@ -435,11 +434,9 @@ pub(crate) fn collect_symbol_duplicates(
         if is_archived_path(&cand.path)
             || (!include_tests
                 && (is_test_context_path(&cand.path)
-                    || test_spans
-                        .get(&cand.path)
-                        .is_some_and(|spans| {
-                            spans.iter().any(|&(s, e)| cand.line >= s && cand.line <= e)
-                        })))
+                    || test_spans.get(&cand.path).is_some_and(|spans| {
+                        spans.iter().any(|&(s, e)| cand.line >= s && cand.line <= e)
+                    })))
         {
             continue;
         }
@@ -559,15 +556,15 @@ pub(crate) fn collect_symbol_duplicates(
             let max_len = rep_stmts.len().max(cand_stmts.len());
             if sim >= 0.80 && min_len * 10 >= max_len * 6 {
                 group.push(cand_idx);
-            } else if sim >= 0.45
-                && raw_candidates[cand_idx].path != raw_candidates[rep_idx].path
-            {
+            } else if sim >= 0.45 && raw_candidates[cand_idx].path != raw_candidates[rep_idx].path {
                 let better = best_hint.is_none_or(|(prev_idx, prev_sim)| {
-                    (raw_candidates[cand_idx].inbound_callers, (sim * 1000.0) as usize)
-                        > (
-                            raw_candidates[prev_idx].inbound_callers,
-                            (prev_sim * 1000.0) as usize,
-                        )
+                    (
+                        raw_candidates[cand_idx].inbound_callers,
+                        (sim * 1000.0) as usize,
+                    ) > (
+                        raw_candidates[prev_idx].inbound_callers,
+                        (prev_sim * 1000.0) as usize,
+                    )
                 });
                 if better {
                     best_hint = Some((cand_idx, sim));

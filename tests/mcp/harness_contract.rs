@@ -902,7 +902,11 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     xray_git(&["init", "-b", "main"]);
     xray_git(&["config", "user.name", "Test"]);
@@ -926,7 +930,8 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             );
             let req = CallToolRequestParams::new(name.to_owned())
                 .with_arguments(args.as_object().cloned().unwrap_or_default());
-            let CallToolResponse::Complete(res) = xray_server.call_tool(req, ctx).await.unwrap() else {
+            let CallToolResponse::Complete(res) = xray_server.call_tool(req, ctx).await.unwrap()
+            else {
                 panic!("incomplete");
             };
             let text = res.content[0].as_text().unwrap().text.clone();
@@ -976,11 +981,15 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         .filter_map(|v| v.as_str())
         .collect();
     assert!(
-        diags.iter().any(|d| d.starts_with("[xray.cochange]") && d.contains("src/sibling.rs")),
+        diags
+            .iter()
+            .any(|d| d.starts_with("[xray.cochange]") && d.contains("src/sibling.rs")),
         "expected [xray.cochange] on passing MCP VerifyResp: {diags:?}"
     );
     assert!(
-        diags.iter().any(|d| d.starts_with("[xray.reuse_hint]") && d.contains("canonical_owner")),
+        diags
+            .iter()
+            .any(|d| d.starts_with("[xray.reuse_hint]") && d.contains("canonical_owner")),
         "expected [xray.reuse_hint] on passing MCP VerifyResp: {diags:?}"
     );
     let xray_verify_md = call_xray(
@@ -1016,8 +1025,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     assert_eq!(cli_verify_json["passed"], json!(true));
     assert_eq!(cli_verify_json["passed"], xray_verify_json["passed"]);
     assert_eq!(
-        cli_verify_json["execution_digest"],
-        xray_verify_json["execution_digest"],
+        cli_verify_json["execution_digest"], xray_verify_json["execution_digest"],
         "CLI and MCP execution_digest must match"
     );
     assert_eq!(
@@ -1052,7 +1060,14 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
         (
             "index",
             13usize,
-            &["code_map_overview", "ast_grep_search", "get_doc", "search_docs", "acdd_read", "acdd_guide"][..],
+            &[
+                "code_map_overview",
+                "ast_grep_search",
+                "get_doc",
+                "search_docs",
+                "acdd_read",
+                "acdd_guide",
+            ][..],
             &["acdd_state", "acdd_claim", "acdd_blackboard"][..],
         ),
         (
@@ -1064,7 +1079,15 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
         (
             "state",
             7usize,
-            &["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit", "acdd_blackboard", "acdd_read", "acdd_guide"][..],
+            &[
+                "acdd_state",
+                "acdd_claim",
+                "acdd_verify",
+                "acdd_submit",
+                "acdd_blackboard",
+                "acdd_read",
+                "acdd_guide",
+            ][..],
             &["code_map_overview", "get_doc"][..],
         ),
         (
@@ -1075,9 +1098,12 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
         ),
     ] {
         workspace.write("acdd.yaml", &format!("preset: {preset}\n"));
-        let mut client =
-            McpTestHarness::spawn(workspace.root(), &workspace.db(), &format!("preset-{preset}"))
-                .expect("spawn server");
+        let mut client = McpTestHarness::spawn(
+            workspace.root(),
+            &workspace.db(),
+            &format!("preset-{preset}"),
+        )
+        .expect("spawn server");
         let initialized = client
             .request_value(
                 "initialize",
@@ -1087,7 +1113,10 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
                 }),
             )
             .expect("initialize server");
-        assert!(initialized.get("error").is_none(), "{preset}: {initialized}");
+        assert!(
+            initialized.get("error").is_none(),
+            "{preset}: {initialized}"
+        );
         client
             .notify("notifications/initialized", json!({}))
             .expect("notify initialized");
@@ -1106,7 +1135,10 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
             assert!(names.contains(req), "{preset}: missing {req} in {names:?}");
         }
         for forbid in forbidden_subset {
-            assert!(!names.contains(forbid), "{preset}: unexpected {forbid} in {names:?}");
+            assert!(
+                !names.contains(forbid),
+                "{preset}: unexpected {forbid} in {names:?}"
+            );
         }
         if preset == "spec" {
             let (_, disabled_resp) = client

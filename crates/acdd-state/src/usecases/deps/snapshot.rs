@@ -4,7 +4,7 @@ use crate::store::traits::StateReader;
 use crate::types::{NodeStatus, RunRecord, RunTombstoneRecord, TerminalStatus};
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones};
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::read_git_blobs_at_paths_batch;
 use acdd_core::ids::{CommitOid, RunId};
 use acdd_spec::discovery::{

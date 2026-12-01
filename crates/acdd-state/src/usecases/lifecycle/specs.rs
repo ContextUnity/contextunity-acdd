@@ -5,15 +5,15 @@ use crate::machine::{
     compute_schedule, MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineGraphItem,
     MachineProfileInput, MachineProofKind, MachineSavePolicy, MachineTasksBlockDef,
 };
-use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow};
 use crate::store::sqlite::backup::RestoredActiveRun;
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord,
     SaveAction, TerminalStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
+use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow};
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
 use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, WorkerId};
@@ -27,9 +27,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Return configured spec collections or the default `milestones` + `plans` map.
-pub fn effective_spec_collections(
-    config: &StateEngineConfig,
-) -> BTreeMap<String, SpecConfig> {
+pub fn effective_spec_collections(config: &StateEngineConfig) -> BTreeMap<String, SpecConfig> {
     spec_effective_collections(&config.spec_collections)
 }
 
@@ -119,8 +117,7 @@ pub fn to_machine_profile(
     spec_collections: Option<&BTreeMap<String, SpecConfig>>,
 ) -> Result<MachineProfileInput, AcddError> {
     let empty_specs = BTreeMap::new();
-    let effective_specs =
-        spec_effective_collections(spec_collections.unwrap_or(&empty_specs));
+    let effective_specs = spec_effective_collections(spec_collections.unwrap_or(&empty_specs));
     let mut proof_schemas: BTreeMap<String, SchemaDef> = profile
         .proofs
         .iter()
@@ -201,11 +198,16 @@ fn expand_gate_scope(
                     format!("gate '{gate_id}': unknown spec reference '{entry}' in scope:"),
                 ));
             }
-            let patterns: Vec<&str> = cols.into_iter().flat_map(|(_, col)| col.patterns()).collect();
+            let patterns: Vec<&str> = cols
+                .into_iter()
+                .flat_map(|(_, col)| col.patterns())
+                .collect();
             if patterns.is_empty() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': spec reference '{entry}' resolves to empty patterns"),
+                    format!(
+                        "gate '{gate_id}': spec reference '{entry}' resolves to empty patterns"
+                    ),
                 ));
             }
             for pat in patterns {

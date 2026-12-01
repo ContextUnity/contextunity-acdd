@@ -1,7 +1,7 @@
 //! Markdown/YAML `SpecDocument` parser, ephemeral `--goal` materializer, and deterministic archive renderer.
 
-use crate::deltas::{validate_spec_deltas, DeltaSpecView, SpecDelta};
 pub use crate::deltas::is_safe_path_segment_id;
+use crate::deltas::{validate_spec_deltas, DeltaSpecView, SpecDelta};
 use crate::frontmatter::split_frontmatter_required;
 use crate::schema::{
     builtin_contract_schema, builtin_spec_schema, resolve_spec_schema, SpecItemSchemaDef,
@@ -19,12 +19,21 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const CORE_SPEC_FIELDS: &[&str] = &[
-    "id", "title", "spec", "goal", "doc_type", "workflow", "status",
-    "cancellation_reason", "depends_on", "linked_to", "closure", "spec_deltas",
+    "id",
+    "title",
+    "spec",
+    "goal",
+    "doc_type",
+    "workflow",
+    "status",
+    "cancellation_reason",
+    "depends_on",
+    "linked_to",
+    "closure",
+    "spec_deltas",
 ];
-pub(crate) const CORE_ITEM_FIELDS: &[&str] = &[
-    "ref", "task_ref", "depends_on", "tags", "status", "receipt",
-];
+pub(crate) const CORE_ITEM_FIELDS: &[&str] =
+    &["ref", "task_ref", "depends_on", "tags", "status", "receipt"];
 
 /// Lifecycle status of a specification document or task block.
 #[derive(
@@ -456,8 +465,7 @@ impl DeltaSpecView for SpecDocument {
             );
         }
         if field == "tasks"
-            && (!self.tasks.is_empty()
-                || self.spec.as_deref().unwrap_or("contract") == "contract")
+            && (!self.tasks.is_empty() || self.spec.as_deref().unwrap_or("contract") == "contract")
         {
             return Some(
                 self.tasks
@@ -485,7 +493,10 @@ impl DeltaSpecView for SpecDocument {
     }
 }
 
-fn parse_yaml_mapping(raw_yaml: &str, context_label: &str) -> Result<serde_yaml::Mapping, AcddError> {
+fn parse_yaml_mapping(
+    raw_yaml: &str,
+    context_label: &str,
+) -> Result<serde_yaml::Mapping, AcddError> {
     let val: serde_yaml::Value = serde_yaml::from_str(raw_yaml).map_err(|err| {
         AcddError::new(
             ErrorCode::SpecSchemaInvalid,
@@ -575,7 +586,8 @@ fn deserialize_projected<T: serde::de::DeserializeOwned>(
     extra: &BTreeMap<String, Value>,
     context_label: &str,
 ) -> Result<T, AcddError> {
-    let obj: serde_json::Map<String, Value> = extra.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let obj: serde_json::Map<String, Value> =
+        extra.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     serde_json::from_value(Value::Object(obj))
         .map_err(|err| spec_err(format!("invalid fields in {context_label}: {err}")))
 }
@@ -584,7 +596,10 @@ fn normalize_task_extra_for_schema(extra: &BTreeMap<String, Value>) -> BTreeMap<
     let mut normalized = extra.clone();
     if let Some(Value::Array(subtasks)) = normalized.get_mut("subtasks") {
         for sub in subtasks {
-            if let Some(obj) = sub.as_object_mut().filter(|o| o.get("evidence").is_some_and(Value::is_null)) {
+            if let Some(obj) = sub
+                .as_object_mut()
+                .filter(|o| o.get("evidence").is_some_and(Value::is_null))
+            {
                 obj.remove("evidence");
             }
         }
@@ -653,8 +668,9 @@ fn parse_step1_items(
         let block_label = format!("'### {}: {}'", block.item_token, block.heading_ref);
         let (item_core_map, item_extra) =
             split_yaml_mapping(block.yaml_slice, CORE_ITEM_FIELDS, &block_label)?;
-        let item_core: TaskCoreYaml = serde_yaml::from_value(serde_yaml::Value::Mapping(item_core_map))
-            .map_err(|err| spec_err(format!("invalid YAML in {block_label}: {err}")))?;
+        let item_core: TaskCoreYaml =
+            serde_yaml::from_value(serde_yaml::Value::Mapping(item_core_map))
+                .map_err(|err| spec_err(format!("invalid YAML in {block_label}: {err}")))?;
 
         if let (Some(r), Some(tr)) = (&item_core.item_ref, &item_core.task_ref) {
             if r != tr {
@@ -699,7 +715,8 @@ fn parse_spec_inner(
     // Step 1: Core parsing (frontmatter YAML, item blocks, item ref uniqueness).
     let digest = compute_spec_digest(raw);
     let (frontmatter_str, body) = split_frontmatter_required(raw)?;
-    let (core_map, extra) = split_yaml_mapping(frontmatter_str, CORE_SPEC_FIELDS, "spec frontmatter")?;
+    let (core_map, extra) =
+        split_yaml_mapping(frontmatter_str, CORE_SPEC_FIELDS, "spec frontmatter")?;
     let fm: SpecCoreFrontmatter = serde_yaml::from_value(serde_yaml::Value::Mapping(core_map))
         .map_err(|err| spec_err(format!("invalid spec frontmatter YAML: {err}")))?;
 
@@ -716,11 +733,20 @@ fn parse_spec_inner(
         return Err(spec_err("spec frontmatter 'title' cannot be empty"));
     }
     if fm.status == SpecStatus::Cancelled
-        && fm.cancellation_reason.as_deref().is_none_or(|r| r.trim().is_empty())
+        && fm
+            .cancellation_reason
+            .as_deref()
+            .is_none_or(|r| r.trim().is_empty())
     {
-        return Err(spec_err("cancelled spec requires non-empty 'cancellation_reason'"));
+        return Err(spec_err(
+            "cancelled spec requires non-empty 'cancellation_reason'",
+        ));
     }
-    if fm.closure.as_ref().is_some_and(|c| c.status != SpecStatus::Completed) {
+    if fm
+        .closure
+        .as_ref()
+        .is_some_and(|c| c.status != SpecStatus::Completed)
+    {
         return Err(spec_err("spec closure.status must be 'completed'"));
     }
     validate_spec_deltas(&fm.spec_deltas)?;
@@ -761,7 +787,10 @@ fn parse_spec_inner(
     let mut token_to_col: BTreeMap<&str, (&str, &SpecItemSchemaDef)> = BTreeMap::new();
     for (col_key, item_def) in &resolved_schema.items {
         let token = item_def.item.as_deref().unwrap_or(col_key.as_str());
-        if token_to_col.insert(token, (col_key.as_str(), item_def)).is_some() {
+        if token_to_col
+            .insert(token, (col_key.as_str(), item_def))
+            .is_some()
+        {
             return Err(spec_err(format!(
                 "spec schema '{}' declares duplicate item token '{token}'",
                 resolved_schema.name
@@ -1027,21 +1056,19 @@ pub fn render_archive_markdown_with_collections(
         serde_yaml::Value::String("closure".to_owned()),
         serde_yaml::to_value(&input.closure).map_err(yaml_ser_err)?,
     );
-    let new_fm_yaml = serde_yaml::to_string(&serde_yaml::Value::Mapping(fm_map)).map_err(|err| {
-        AcddError::new(
-            ErrorCode::SpecSchemaInvalid,
-            format!("failed to serialize archive frontmatter: {err}"),
-        )
-    })?;
+    let new_fm_yaml =
+        serde_yaml::to_string(&serde_yaml::Value::Mapping(fm_map)).map_err(|err| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("failed to serialize archive frontmatter: {err}"),
+            )
+        })?;
 
-    let task_token = crate::schema::resolve_spec_schema(
-        parsed.spec.as_deref(),
-        owning_col,
-        collections,
-    )
-    .ok()
-    .and_then(|s| s.items.get("tasks").and_then(|t| t.item.clone()))
-    .unwrap_or_else(|| "task".to_owned());
+    let task_token =
+        crate::schema::resolve_spec_schema(parsed.spec.as_deref(), owning_col, collections)
+            .ok()
+            .and_then(|s| s.items.get("tasks").and_then(|t| t.item.clone()))
+            .unwrap_or_else(|| "task".to_owned());
     let blocks: Vec<LocatedItemBlock<'_>> = locate_item_blocks(body)?
         .into_iter()
         .filter(|b| b.item_token == task_token)
@@ -1061,7 +1088,10 @@ pub fn render_archive_markdown_with_collections(
             updated.subtasks = patch.subtasks.clone();
             updated.receipt = patch.receipt.clone();
         }
-        let orig_map = parse_yaml_mapping(block.yaml_slice, &format!("'### task: {}'", existing.task_ref))?;
+        let orig_map = parse_yaml_mapping(
+            block.yaml_slice,
+            &format!("'### task: {}'", existing.task_ref),
+        )?;
         let use_ref_key = orig_map.contains_key(serde_yaml::Value::String("ref".to_owned()))
             && !orig_map.contains_key(serde_yaml::Value::String("task_ref".to_owned()));
         let serialized_task = serialize_task_spec_yaml(&updated, use_ref_key)?;
@@ -1120,7 +1150,8 @@ fn section_contains_yaml_fence(lines: &[(usize, &str)], mut idx: usize) -> bool 
     while idx < lines.len() {
         let (_, sub_line) = lines[idx];
         let trimmed = sub_line.trim_end_matches(['\r', '\n']).trim();
-        if trimmed.starts_with("## ") || trimmed.starts_with("### ") || trimmed.starts_with("#### ") {
+        if trimmed.starts_with("## ") || trimmed.starts_with("### ") || trimmed.starts_with("#### ")
+        {
             return false;
         }
         if trimmed == "```yaml" || trimmed == "```yml" {
@@ -1246,7 +1277,8 @@ fn locate_item_blocks(body: &str) -> Result<Vec<LocatedItemBlock<'_>>, AcddError
             idx += 1;
             continue;
         }
-        let Some((kind_label, token, ref_str)) = parse_item_heading_candidate(trimmed, &lines, idx + 1)
+        let Some((kind_label, token, ref_str)) =
+            parse_item_heading_candidate(trimmed, &lines, idx + 1)
         else {
             idx += 1;
             continue;

@@ -8,7 +8,7 @@ use crate::types::{
     RunGraphSnapshot, RunTombstoneRecord, StoragePreconditions, SubtaskRecord, TraceFinishInput,
     TraceStartInput, TraceStatus, TransitionPlan,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::RunId;
 use rusqlite::{params, OptionalExtension, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -63,13 +63,13 @@ fn map_write_err(err: rusqlite::Error, context: &str) -> AcddError {
             _ => {}
         }
     }
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{context}: {err}"))
+    AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!("{context}: {err}"),
+    )
 }
 
-fn serialize_json<T: serde::Serialize + ?Sized>(
-    val: &T,
-    field: &str,
-) -> Result<String, AcddError> {
+fn serialize_json<T: serde::Serialize + ?Sized>(val: &T, field: &str) -> Result<String, AcddError> {
     serde_json::to_string(val).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,

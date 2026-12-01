@@ -159,18 +159,20 @@ fn resolve_specs_refs(
 ) -> std::result::Result<(), AcddError> {
     let raw_specs_map: Option<serde_yaml::Mapping> = raw_yaml
         .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(s).ok())
-        .and_then(|v| v.get("specs").and_then(serde_yaml::Value::as_mapping).cloned());
+        .and_then(|v| {
+            v.get("specs")
+                .and_then(serde_yaml::Value::as_mapping)
+                .cloned()
+        });
     for (name, cfg) in specs.iter_mut() {
         let raw_entry = raw_specs_map
             .as_ref()
             .and_then(|m| m.get(serde_yaml::Value::String(name.clone())))
             .and_then(serde_yaml::Value::as_mapping);
-        let explicit_prefixes = raw_entry.is_some_and(|m| {
-            m.contains_key(serde_yaml::Value::String("prefixes".to_owned()))
-        });
-        let explicit_digits = raw_entry.is_some_and(|m| {
-            m.contains_key(serde_yaml::Value::String("digits".to_owned()))
-        });
+        let explicit_prefixes = raw_entry
+            .is_some_and(|m| m.contains_key(serde_yaml::Value::String("prefixes".to_owned())));
+        let explicit_digits = raw_entry
+            .is_some_and(|m| m.contains_key(serde_yaml::Value::String("digits".to_owned())));
         if cfg.base.is_some() && cfg.spec_ref.is_some() {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
@@ -250,7 +252,10 @@ fn load_lint_architecture(
 
     for file in files {
         let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
-            config_schema_err(format!("lint file '{}' is not valid UTF-8: {err}", file.rel_path))
+            config_schema_err(format!(
+                "lint file '{}' is not valid UTF-8: {err}",
+                file.rel_path
+            ))
         })?;
         let parsed: LintFileConfig = serde_yaml::from_str(yaml).map_err(|err| {
             config_schema_err(format!("invalid lint file '{}': {err}", file.rel_path))

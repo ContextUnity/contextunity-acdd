@@ -215,7 +215,9 @@ fn deltas_applied_input_schema() -> SchemaDef {
     specs_array.min_items = Some(1);
 
     let mut schema = SchemaDef::object();
-    schema.properties.insert("spec".to_owned(), non_empty.clone());
+    schema
+        .properties
+        .insert("spec".to_owned(), non_empty.clone());
     schema.properties.insert("specs".to_owned(), specs_array);
     schema.properties.insert("target".to_owned(), non_empty);
     schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
@@ -232,10 +234,7 @@ impl<'a> WorkspaceDeltaSpec<'a> {
         item: &'a CollectedWorkspaceSpec,
         effective_cols: &BTreeMap<String, SpecConfig>,
     ) -> Self {
-        let owning = item
-            .collection_key
-            .as_deref()
-            .zip(item.collection.as_ref());
+        let owning = item.collection_key.as_deref().zip(item.collection.as_ref());
         let declared_items = resolve_spec_schema(item.doc.spec.as_deref(), owning, effective_cols)
             .ok()
             .map(|schema| schema.items.into_keys().collect());

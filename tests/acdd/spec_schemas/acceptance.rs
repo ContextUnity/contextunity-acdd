@@ -473,7 +473,10 @@ evidence:
             group_by: Some("priority".to_owned()),
         },
     );
-    assert!(!md.contains('\x1b'), "color: never must emit zero ANSI escapes");
+    assert!(
+        !md.contains('\x1b'),
+        "color: never must emit zero ANSI escapes"
+    );
     assert!(md.contains("AC-001"));
 
     // 5. Pass memory_synthesis -> claim `t1.build` -> verify `attached_specs`, `paths.instructions`,

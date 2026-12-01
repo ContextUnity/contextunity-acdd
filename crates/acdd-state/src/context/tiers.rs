@@ -5,20 +5,18 @@ use super::budget::{
     MAX_BLACKBOARD_ITEMS, MIN_LENS_BUDGET_BYTES,
 };
 use super::types::{baseline_ref_for_node, ClaimContextRequest, ClaimResp};
-use crate::workflow::GateDef;
 use crate::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, ClaimOutcome,
     GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, RejectionFindings, RunGraphSnapshot,
     TraceStatus,
 };
+use crate::workflow::GateDef;
 use acdd_core::config::ACDD_DIR;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::{estimate_json_bytes, utf8_tail};
 use acdd_core::fs::open_confined;
 use acdd_core::ids::{GateId, NodeCursor};
-use acdd_core::ports::{
-    CompositeDomainProvider, ContextRef, ContextScopeMode, DomainContextReq,
-};
+use acdd_core::ports::{CompositeDomainProvider, ContextRef, ContextScopeMode, DomainContextReq};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
@@ -178,8 +176,8 @@ pub(super) fn apply_tier2_findings(
                 return None;
             }
             let full_tail = req.failed_trace_log_tail.as_deref()?;
-            let overhead = 23
-                + estimate_json_bytes(&json!({ "findings": null, "failed_trace_log_tail": "" }));
+            let overhead =
+                23 + estimate_json_bytes(&json!({ "findings": null, "failed_trace_log_tail": "" }));
             let available = optional_target_cap.saturating_sub(base_bytes + overhead);
             (available >= 64).then(|| {
                 json!({
@@ -612,9 +610,12 @@ pub(super) fn apply_tier6_context_lenses(
             admitted_scope.clone()
         };
         let lens_globs = match &ctx_ref {
-            ContextRef::Paths(path_name) => {
-                req.profile.paths.get(path_name).cloned().unwrap_or_default()
-            }
+            ContextRef::Paths(path_name) => req
+                .profile
+                .paths
+                .get(path_name)
+                .cloned()
+                .unwrap_or_default(),
             _ => cap
                 .and_then(|c| c.default_paths_key.as_deref())
                 .and_then(|key| req.profile.paths.get(key))

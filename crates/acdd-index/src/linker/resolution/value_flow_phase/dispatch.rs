@@ -208,10 +208,7 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         lookup_key,
     );
     if r.expression.starts_with("::")
-        && ctx
-            .input
-            .semantic_context
-            .is_root_shadowed(ctx.path, first)
+        && ctx.input.semantic_context.is_root_shadowed(ctx.path, first)
     {
         state.shadowed = true;
     }

@@ -7,7 +7,7 @@ use crate::{
         resolve_gate_proof,
     },
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{
@@ -155,7 +155,12 @@ impl CliStateCtx<'_> {
         })
     }
 
-    fn render_roadmap(&self, resp: &acdd_state::usecases::RoadmapResp, detail: bool, opts: &format::RoadmapRenderOptions) -> Result<(Value, Option<String>)> {
+    fn render_roadmap(
+        &self,
+        resp: &acdd_state::usecases::RoadmapResp,
+        detail: bool,
+        opts: &format::RoadmapRenderOptions,
+    ) -> Result<(Value, Option<String>)> {
         let wrapped = acdd_state::usecases::StateQueryOutput::Roadmap(Box::new(resp.clone()));
         render_cli_state_output(&wrapped, self.output_format, self.adapter.debug, || {
             format::render_roadmap_markdown_with_options(resp, detail, opts)
@@ -383,7 +388,8 @@ pub(super) fn dispatch(
                 )
                 .into());
             }
-            let effective_group_by = group_by.or_else(|| state_ctx.adapter.roadmap.group_by.clone());
+            let effective_group_by =
+                group_by.or_else(|| state_ctx.adapter.roadmap.group_by.clone());
             let no_color_active = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
             let render_opts = format::RoadmapRenderOptions {
                 ansi_color: resolve_ansi_color(
@@ -516,7 +522,8 @@ pub(super) fn dispatch(
             let mut custom_evidence: Option<Value> = None;
             if let Some(raw) = evidence.as_deref() {
                 let parsed = parse_json_or_at_file(root, raw)?;
-                let effective_run = effective_run_selector(state_ctx, run.clone(), worktree.is_some());
+                let effective_run =
+                    effective_run_selector(state_ctx, run.clone(), worktree.is_some());
                 let target_wt = worktree.as_deref().unwrap_or(root);
                 let proof_def = resolve_gate_proof(
                     state_ctx.root,
@@ -529,9 +536,10 @@ pub(super) fn dispatch(
                 )?;
                 match proof_def {
                     ProofDef::Kind(ProofKind::Review) => {
-                        let re = serde_json::from_value::<ReviewEvidence>(parsed).map_err(|err| {
-                            state_err_invalid(format!("invalid review evidence: {err}"))
-                        })?;
+                        let re =
+                            serde_json::from_value::<ReviewEvidence>(parsed).map_err(|err| {
+                                state_err_invalid(format!("invalid review evidence: {err}"))
+                            })?;
                         review_evidence = Some(re);
                     }
                     ProofDef::Scheme { .. }
@@ -824,11 +832,41 @@ mod tests {
     #[test]
     fn resolve_ansi_color_precedence_matrix() {
         let cases = [
-            (Some(RoadmapColorMode::Always), true, false, RoadmapColorMode::Never, true),
-            (Some(RoadmapColorMode::Never), false, true, RoadmapColorMode::Always, false),
-            (Some(RoadmapColorMode::Auto), true, true, RoadmapColorMode::Always, false),
-            (Some(RoadmapColorMode::Auto), false, true, RoadmapColorMode::Never, true),
-            (Some(RoadmapColorMode::Auto), false, false, RoadmapColorMode::Always, false),
+            (
+                Some(RoadmapColorMode::Always),
+                true,
+                false,
+                RoadmapColorMode::Never,
+                true,
+            ),
+            (
+                Some(RoadmapColorMode::Never),
+                false,
+                true,
+                RoadmapColorMode::Always,
+                false,
+            ),
+            (
+                Some(RoadmapColorMode::Auto),
+                true,
+                true,
+                RoadmapColorMode::Always,
+                false,
+            ),
+            (
+                Some(RoadmapColorMode::Auto),
+                false,
+                true,
+                RoadmapColorMode::Never,
+                true,
+            ),
+            (
+                Some(RoadmapColorMode::Auto),
+                false,
+                false,
+                RoadmapColorMode::Always,
+                false,
+            ),
             (None, true, true, RoadmapColorMode::Always, false),
             (None, false, false, RoadmapColorMode::Always, true),
             (None, false, true, RoadmapColorMode::Never, false),

@@ -328,17 +328,13 @@ mod tests {
     #[test]
     fn deduped_segments_run_shared_chain_steps_once_and_keep_quoted_chains_whole() {
         let mut first = inv("cargo clippy --test a && cargo test --test a {test_filter}");
-        first.test_filter =
-            Some(crate::workflow::schema::TestFilterConfig::Template("{test}".to_owned()));
+        first.test_filter = Some(crate::workflow::schema::TestFilterConfig::Template(
+            "{test}".to_owned(),
+        ));
         let dup = first.clone();
         let mut post = inv("cargo test --test commitment_integrity");
         post.post_always = true;
-        let invs = [
-            first,
-            dup,
-            inv("sh -c 'x && y'"),
-            post,
-        ];
+        let invs = [first, dup, inv("sh -c 'x && y'"), post];
         let scope = vec!["crates/acdd-state/src/lib.rs".to_owned()];
         let scope_args = BTreeMap::from([(
             "crates/acdd-state/**".to_owned(),

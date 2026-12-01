@@ -14,7 +14,7 @@ use crate::types::{
     ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, IsolationMode, NodeKind, NodeStatus,
     NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 
 fn build_claim_admission(
     node: &crate::types::GateNodeRecord,

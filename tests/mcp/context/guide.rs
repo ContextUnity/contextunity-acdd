@@ -199,10 +199,8 @@ fn guide_content_and_surfaces_matrix() {
     let query = guide::run(workspace.root(), "query", false).unwrap();
     assert_eq!(guide::run(workspace.root(), " ", false).unwrap(), query);
     assert_eq!(
-        serde_json::from_slice::<Value>(
-            &run_cli_json(&workspace, &["guide", " ", "--mcp"]).stdout
-        )
-        .unwrap(),
+        serde_json::from_slice::<Value>(&run_cli_json(&workspace, &["guide", " ", "--mcp"]).stdout)
+            .unwrap(),
         query
     );
 
@@ -443,12 +441,7 @@ fn guide_content_and_surfaces_matrix() {
         ),
         (
             "docs",
-            &[
-                "search_docs",
-                "get_doc",
-                "docs search",
-                "docs get",
-            ][..],
+            &["search_docs", "get_doc", "docs search", "docs get"][..],
         ),
     ] {
         let value = harness.payload("acdd_guide", json!({"topic":topic}));

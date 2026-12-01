@@ -1,11 +1,11 @@
 //! Pure `CompletedRunDigest`, `summary_json`, and `metrics_json` builders for `run_tombstones`.
 
-use acdd_spec::ClosureSummary;
 use crate::types::{
     ClaimOutcome, CompletedRunDigest, NodeKind, NodeStatus, RunGraphSnapshot, RunTombstoneRecord,
 };
 use acdd_core::errors::AcddError;
 use acdd_core::format::canonical_json_string;
+use acdd_spec::ClosureSummary;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 

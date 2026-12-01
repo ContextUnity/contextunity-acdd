@@ -1,7 +1,7 @@
 //! Sequential SQLite schema migration runner seeded at `schema_version = 1`.
 
 use super::schema::{CURRENT_SCHEMA_VERSION, DOMAIN_TABLES, SCHEMA_V1_SQL};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Metadata snapshot read from SQLite-private `_sqlite_meta`.
@@ -57,11 +57,7 @@ fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
     Ok(())
 }
 
-fn runs_has_column(
-    conn: &Connection,
-    col_name: &str,
-    step_label: &str,
-) -> Result<bool, AcddError> {
+fn runs_has_column(conn: &Connection, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
     let mut stmt = conn.prepare("PRAGMA table_info(runs)").map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,

@@ -18,7 +18,10 @@ use std::path::Path;
 
 #[test]
 fn effective_spec_collections_falls_back_to_default_specs() {
-    assert_eq!(effective_spec_collections(&BTreeMap::new()), default_specs());
+    assert_eq!(
+        effective_spec_collections(&BTreeMap::new()),
+        default_specs()
+    );
 }
 
 #[test]
@@ -141,15 +144,20 @@ roadmap:
     );
 
     let milestones = &adapter.specs["milestones"];
-    assert_eq!(milestones.effective_builtin_base(Some("milestones")), Some("contract"));
+    assert_eq!(
+        milestones.effective_builtin_base(Some("milestones")),
+        Some("contract")
+    );
     assert!(milestones.effective_roadmap(Some("milestones")));
-    assert!(milestones
-        .fields
-        .as_ref()
-        .is_some_and(|s| s.properties.contains_key("services") && s.properties.contains_key("priority")));
+    assert!(milestones.fields.as_ref().is_some_and(
+        |s| s.properties.contains_key("services") && s.properties.contains_key("priority")
+    ));
 
     let memories = &adapter.specs["memories"];
-    assert_eq!(memories.effective_builtin_base(Some("memories")), Some("memory"));
+    assert_eq!(
+        memories.effective_builtin_base(Some("memories")),
+        Some("memory")
+    );
     assert!(!memories.effective_roadmap(Some("memories")));
 
     let research = &adapter.specs["research"];
@@ -194,17 +202,31 @@ roadmap:
     let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
     let ws_val = validate_workspace(root, None, None, &providers).unwrap();
     assert!(ws_val.valid, "{ws_val:?}");
-    let lint_val =
-        validate_document(root, Path::new(".acdd/lint/02-rules.yaml"), None, None, &providers)
-            .unwrap();
+    let lint_val = validate_document(
+        root,
+        Path::new(".acdd/lint/02-rules.yaml"),
+        None,
+        None,
+        &providers,
+    )
+    .unwrap();
     assert!(lint_val.valid, "{lint_val:?}");
-    let spec_val =
-        validate_document(root, Path::new(".acdd/specs/research.yaml"), None, None, &providers)
-            .unwrap();
+    let spec_val = validate_document(
+        root,
+        Path::new(".acdd/specs/research.yaml"),
+        None,
+        None,
+        &providers,
+    )
+    .unwrap();
     assert!(spec_val.valid, "{spec_val:?}");
 
     // Broken lint_dirs fails validate_workspace closed.
-    fs::write(root.join(".acdd/lint/03-dup.yaml"), "zones:\n  core: [\"x/**\"]\n").unwrap();
+    fs::write(
+        root.join(".acdd/lint/03-dup.yaml"),
+        "zones:\n  core: [\"x/**\"]\n",
+    )
+    .unwrap();
     let bad_val = validate_workspace(root, None, None, &providers).unwrap();
     assert!(!bad_val.valid, "{bad_val:?}");
     fs::remove_file(root.join(".acdd/lint/03-dup.yaml")).unwrap();
@@ -222,7 +244,8 @@ roadmap:
 
     // Live repository acdd.yaml + .acdd/lint/ loads and passes strict validation.
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repo_report = load_adapter_report(repo_root, None).expect("live repo acdd.yaml + .acdd/lint");
+    let repo_report =
+        load_adapter_report(repo_root, None).expect("live repo acdd.yaml + .acdd/lint");
     assert!(repo_report.linked_workspace_errors.is_empty());
     assert!(!repo_report.adapter.architecture.zones.is_empty());
     assert!(!repo_report.adapter.architecture.rules.is_empty());
@@ -341,7 +364,11 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
     {
         let outside = ScopedTempDir::create("acdd_cfg_out").unwrap();
         fs::write(outside.path().join("ext.yaml"), "roadmap: false\n").unwrap();
-        fs::write(outside.path().join("lint.yaml"), "zones:\n  x: [\"src/**\"]\n").unwrap();
+        fs::write(
+            outside.path().join("lint.yaml"),
+            "zones:\n  x: [\"src/**\"]\n",
+        )
+        .unwrap();
         std::os::unix::fs::symlink(
             outside.path().join("ext.yaml"),
             root.join(".acdd/specs/sym.yaml"),
@@ -376,7 +403,11 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
         "version: 2\ninherit: base\nroadmap:\n  color: always\n",
     ] {
         let err = parse_workflow(bad_wf).unwrap_err();
-        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{bad_wf}: {err}");
+        assert_eq!(
+            err.code,
+            ErrorCode::WorkflowSchemaInvalid,
+            "{bad_wf}: {err}"
+        );
     }
 
     // Verify SpecConfig::default() preserves standard defaults.

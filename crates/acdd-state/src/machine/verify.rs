@@ -12,7 +12,7 @@ use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::canonical_json_sha256;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use serde_json::{json, Value};

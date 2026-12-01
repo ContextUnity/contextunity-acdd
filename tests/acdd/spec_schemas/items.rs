@@ -13,8 +13,8 @@ use acdd_core::ports::{
 };
 use acdd_core::schema::SchemaDef;
 use acdd_spec::deps::validate_spec_dependencies;
-use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::discovery::parse_spec_at_relpath;
+use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::{
     effective_spec_collections, parse_spec_with_collections,
     render_archive_markdown_with_collections, ArchiveRenderInput, ClosureSummary, ReceiptRollup,
@@ -162,7 +162,10 @@ fn named_items_effective_base_and_three_step_validation_matrix() {
     };
     assert_eq!(ref_cfg.effective_builtin_base(Some("research")), None);
     let mem_cfg = SpecConfig::default();
-    assert_eq!(mem_cfg.effective_builtin_base(Some("memory")), Some("memory"));
+    assert_eq!(
+        mem_cfg.effective_builtin_base(Some("memory")),
+        Some("memory")
+    );
     assert_eq!(
         mem_cfg.effective_builtin_base(Some("milestones")),
         Some("contract")
@@ -185,13 +188,7 @@ fn named_items_effective_base_and_three_step_validation_matrix() {
 
     // Step 1 -> Step 2 strict ordering & diagnostic codes matrix.
     let res_base = "---\nid: RES-002\ntitle: Step Check\nspec: research\n";
-    struct ValidationCase<'a>(
-        &'a str,
-        &'a str,
-        Option<&'a str>,
-        &'a str,
-        Option<&'a str>,
-    );
+    struct ValidationCase<'a>(&'a str, &'a str, Option<&'a str>, &'a str, Option<&'a str>);
     let cases = [
         ValidationCase(
             "step1_duplicate_ref_beats_step2_unknown_field",
@@ -307,7 +304,9 @@ scope: [src/]
     mem_fields.required = vec!["topic".to_owned()];
     mem_fields.additional_properties =
         Some(acdd_core::schema::AdditionalPropertiesDef::Boolean(false));
-    mem_fields.properties.insert("topic".to_owned(), SchemaDef::string());
+    mem_fields
+        .properties
+        .insert("topic".to_owned(), SchemaDef::string());
     let mem_custom = SpecConfig {
         base: Some("memory".to_owned()),
         fields: Some(mem_fields),
@@ -425,7 +424,8 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
     }
 
     // 3. In-memory RunHarness roundtrip with attached_specs.
-    let mut snap = RunHarness::build_sample_graph("run-mem-1", "mem-1", ".", None, &["t1"]).unwrap();
+    let mut snap =
+        RunHarness::build_sample_graph("run-mem-1", "mem-1", ".", None, &["t1"]).unwrap();
     snap.run.attached_specs.push(AttachedSpecRecord {
         spec_id: "RES-001".to_owned(),
         spec_type: "research".to_owned(),
@@ -445,7 +445,11 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
     });
     let mem = RunHarness::in_memory().unwrap();
     mem.seed_run(&snap).unwrap();
-    let loaded = mem.reader().load_run_graph(&snap.run.run_id).unwrap().unwrap();
+    let loaded = mem
+        .reader()
+        .load_run_graph(&snap.run.run_id)
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded.run.attached_specs, snap.run.attached_specs);
 
     // 4. End-to-end StateEngine multi-spec start by Spec IDs (`acdd start AUD-001 AC-006`).
@@ -664,9 +668,13 @@ method: sync-check
         },
         tasks: BTreeMap::new(),
     };
-    let bare_archive_err =
-        render_archive_markdown_with_collections(&res3_raw, &res3_archive_input, None, &BTreeMap::new())
-            .unwrap_err();
+    let bare_archive_err = render_archive_markdown_with_collections(
+        &res3_raw,
+        &res3_archive_input,
+        None,
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
     assert_eq!(bare_archive_err.code, ErrorCode::SpecSchemaInvalid);
     let cols = effective_spec_collections(&tight_adapter.specs);
     let (res3_archived, _) = render_archive_markdown_with_collections(
@@ -675,7 +683,9 @@ method: sync-check
         Some(("research", &tight_adapter.specs["research"])),
         &cols,
     )
-    .expect("custom Spec RES-003 must archive cleanly via render_archive_markdown_with_collections");
+    .expect(
+        "custom Spec RES-003 must archive cleanly via render_archive_markdown_with_collections",
+    );
     let (res3_col, res3_doc) =
         parse_spec_at_relpath(&res3_archived, "docs/research/archive/RES-003.md", &cols).unwrap();
     assert_eq!(res3_col.as_deref(), Some("research"));
@@ -801,7 +811,10 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
         .validate_check_ref("docs.specs", &json!({"spec": "research", "required": true}))
         .expect("docs.specs schema accepts spec + required");
     providers
-        .validate_check_ref("docs.specs", &json!({"specs": ["research"], "required": true}))
+        .validate_check_ref(
+            "docs.specs",
+            &json!({"specs": ["research"], "required": true}),
+        )
         .expect("docs.specs schema accepts specs + required");
     assert!(
         providers
@@ -832,7 +845,10 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
             &make_req(vec![]),
         )
         .expect_err("unknown spec collection must fail closed");
-    assert!(unknown_err.to_string().contains("nonexistent"), "{unknown_err}");
+    assert!(
+        unknown_err.to_string().contains("nonexistent"),
+        "{unknown_err}"
+    );
 
     // 2. required: true fails when no matching research spec exists on disk.
     let req_params = json!({"spec": "research", "required": true});

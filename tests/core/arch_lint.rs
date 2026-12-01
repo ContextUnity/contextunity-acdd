@@ -2428,15 +2428,19 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     .unwrap();
     let items = res["items"].as_array().unwrap();
     assert!(
-        items.iter().any(|v| v["rule_id"] == "syntax.file_prod_lines_exceeded"
-            && v["path"] == "src/oversized.rs"
-            && v["severity"] == "warn"
-            && v["invariant"] == "INV-BOUNDED-STRUCTURAL-COMPLEXITY"),
+        items
+            .iter()
+            .any(|v| v["rule_id"] == "syntax.file_prod_lines_exceeded"
+                && v["path"] == "src/oversized.rs"
+                && v["severity"] == "warn"
+                && v["invariant"] == "INV-BOUNDED-STRUCTURAL-COMPLEXITY"),
         "oversized production file must trigger syntax.file_prod_lines_exceeded: {items:?}"
     );
     assert!(
-        !items.iter().any(|v| v["rule_id"] == "syntax.file_prod_lines_exceeded"
-            && v["path"] == "src/clean_with_tests.rs"),
+        !items
+            .iter()
+            .any(|v| v["rule_id"] == "syntax.file_prod_lines_exceeded"
+                && v["path"] == "src/clean_with_tests.rs"),
         "trailing #[cfg(test)] lines must not trigger syntax.file_prod_lines_exceeded: {items:?}"
     );
 }

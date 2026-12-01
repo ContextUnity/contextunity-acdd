@@ -4,7 +4,7 @@ use super::exec::{
     collect_included_z_paths, create_scoped_temp_dir, run_git_checked, run_git_stdout,
 };
 use crate::types::IsolationMode;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::fs::{atomic_replace, checked_child, open_confined};
 use acdd_core::ids::{CommitOid, RunId, TaskRef, TreeOid};

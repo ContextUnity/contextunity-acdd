@@ -10,14 +10,14 @@ use crate::git_ops::worktree::{
     remove_worktree_and_branch, RepoWorktreeLayout,
 };
 use crate::machine::{container_scope, MachineProfileInput};
-use crate::workflow::ResolvedWorkflow;
 use crate::store::traits::{exec_tx_with, StateBackend, StateReader};
 use crate::types::{
     ArchiveCleanupEntry, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus,
     RunGraphSnapshot, RunRecord, RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use crate::workflow::ResolvedWorkflow;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::ids::{RunId, TaskRef};
 use acdd_core::path_policy::WorkspacePathPolicy;
@@ -175,9 +175,7 @@ pub fn resolve_run_optional(
 }
 
 /// Paginate all tombstones from `reader`.
-pub fn list_all_tombstones(
-    reader: &dyn StateReader,
-) -> Result<Vec<RunTombstoneRecord>, AcddError> {
+pub fn list_all_tombstones(reader: &dyn StateReader) -> Result<Vec<RunTombstoneRecord>, AcddError> {
     let mut out = Vec::new();
     let mut offset = 0usize;
     loop {

@@ -7,9 +7,7 @@ use acdd_core::ids::{GateId, RunId, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckReq, DomainContextReq};
 use acdd_state::types::{BlackboardTopic, SubmitAction};
-use acdd_state::usecases::dto::{
-    BlackboardPostReq, ClaimReq, StartReq, SubmitReq, VerifyReq,
-};
+use acdd_state::usecases::dto::{BlackboardPostReq, ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use contextunity_acdd::state_bridge::build_domain_providers;
 use std::fs;
@@ -75,7 +73,11 @@ fn write_memory_workspace(root: &Path) {
     fs::write(root.join("AGENTS.md"), "# Agent Router\n").unwrap();
     fs::write(root.join(".gitignore"), "/docs/memories/.retro/\n").unwrap();
     fs::write(root.join("src/billing/mod.rs"), "pub fn charge() {}\n").unwrap();
-    fs::write(root.join("docs/memories/.retro/code/AC-006.md"), VALID_RETRO).unwrap();
+    fs::write(
+        root.join("docs/memories/.retro/code/AC-006.md"),
+        VALID_RETRO,
+    )
+    .unwrap();
     fs::write(
         root.join("acdd.yaml"),
         r#"preset: full
@@ -214,9 +216,19 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
             format!("---\nid: MEM-001\n{spec_line}title: Billing\nstatus: active\n---\n\n### rule: idempotency-key\n```yaml\nscope: [src/billing/**]\nstatement: Require idempotency key.\nevidence: [\"{ev_str}\"]\n```\n"),
         )
         .unwrap();
-        let err = engine.execute(StateCommand::Verify(verify_mem())).unwrap_err();
-        assert_eq!(err.code, ErrorCode::GateVerificationFailed, "{label}: {err}");
-        assert!(err.message.contains("MEMORY_EVIDENCE_UNKNOWN"), "{label}: {}", err.message);
+        let err = engine
+            .execute(StateCommand::Verify(verify_mem()))
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::GateVerificationFailed,
+            "{label}: {err}"
+        );
+        assert!(
+            err.message.contains("MEMORY_EVIDENCE_UNKNOWN"),
+            "{label}: {}",
+            err.message
+        );
     }
     fs::remove_file(&mem_path).unwrap();
 
@@ -234,9 +246,19 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
         ("fabricated-retro-item", "RETRO-001#missing-problem"),
     ] {
         write_appended_legacy(bad_ev);
-        let err = engine.execute(StateCommand::Verify(verify_mem())).unwrap_err();
-        assert_eq!(err.code, ErrorCode::GateVerificationFailed, "{label}: {err}");
-        assert!(err.message.contains("MEMORY_EVIDENCE_UNKNOWN"), "{label}: {}", err.message);
+        let err = engine
+            .execute(StateCommand::Verify(verify_mem()))
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::GateVerificationFailed,
+            "{label}: {err}"
+        );
+        assert!(
+            err.message.contains("MEMORY_EVIDENCE_UNKNOWN"),
+            "{label}: {}",
+            err.message
+        );
     }
     for (label, good_ev) in [
         ("retro-spec-id", "RETRO-001"),
@@ -245,7 +267,10 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
         write_appended_legacy(good_ev);
         match engine.execute(StateCommand::Verify(verify_mem())).unwrap() {
             StateCommandOutput::Verify(v) => {
-                assert!(v.passed, "{label}: baseline #12 + {good_ev} must pass verify")
+                assert!(
+                    v.passed,
+                    "{label}: baseline #12 + {good_ev} must pass verify"
+                )
             }
             other => panic!("unexpected verify output: {other:?}"),
         }
@@ -254,8 +279,13 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
     // 4. Regression: fabricated citation committed AFTER node.baseline_commit still fails closed.
     write_appended_legacy("#999999");
     git_cmd(root, &["add", "docs/memories/legacy.md"]);
-    git_cmd(root, &["commit", "-m", "commit fabricated citation after baseline"]);
-    let committed_err = engine.execute(StateCommand::Verify(verify_mem())).unwrap_err();
+    git_cmd(
+        root,
+        &["commit", "-m", "commit fabricated citation after baseline"],
+    );
+    let committed_err = engine
+        .execute(StateCommand::Verify(verify_mem()))
+        .unwrap_err();
     assert_eq!(committed_err.code, ErrorCode::GateVerificationFailed);
     assert!(committed_err.message.contains("MEMORY_EVIDENCE_UNKNOWN"));
     write_appended_legacy("RETRO-001");
@@ -463,12 +493,19 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
     let adapter = load_adapter(root, None).unwrap();
     let effective_cols = acdd_spec::effective_spec_collections(&adapter.specs);
     let scan = acdd_spec::discovery::collect_workspace_specs(root, &effective_cols);
-    assert!(scan.errors.is_empty(), "ignore must skip archive/.processed: {:?}", scan.errors);
+    assert!(
+        scan.errors.is_empty(),
+        "ignore must skip archive/.processed: {:?}",
+        scan.errors
+    );
     assert!(scan.specs.iter().any(|s| {
         s.doc.spec.as_deref() == Some("retrospectives")
             && s.rel_path == "docs/memories/.retro/code/AC-006.md"
     }));
-    assert!(!scan.specs.iter().any(|s| s.rel_path.contains(".processed/")));
+    assert!(!scan
+        .specs
+        .iter()
+        .any(|s| s.rel_path.contains(".processed/")));
 
     init_git_repo_on_branch(root, "main");
     let providers = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
@@ -508,7 +545,10 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
             &make_req(vec!["src/**".to_owned(), "AGENTS.md".to_owned()]),
         )
         .unwrap();
-    assert_eq!(doc_diff["items"][0]["ref"].as_str(), Some("preserve-router"));
+    assert_eq!(
+        doc_diff["items"][0]["ref"].as_str(),
+        Some("preserve-router")
+    );
     fs::write(root.join("AGENTS.md"), "# Agent Router\n").unwrap();
 
     // (d) & (e) Hunk-exact `symbols:` ranking + `doc_section` code-map edge boosting.
@@ -546,7 +586,10 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
     let providers_code =
         build_domain_providers(root, &adapter, Some(&code_db), Vec::new()).unwrap();
     let sym_diff = providers_code
-        .provide_context("specs.memories", &make_req(vec!["src/billing/**".to_owned()]))
+        .provide_context(
+            "specs.memories",
+            &make_req(vec!["src/billing/**".to_owned()]),
+        )
         .unwrap();
     let ranked_refs: Vec<&str> = sym_diff["items"]
         .as_array()
@@ -554,10 +597,12 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         .iter()
         .filter_map(|i| i["ref"].as_str())
         .collect();
-    assert_eq!(ranked_refs[0], "charge-symbol", "hunk-exact charge() must rank first: {ranked_refs:?}");
+    assert_eq!(
+        ranked_refs[0], "charge-symbol",
+        "hunk-exact charge() must rank first: {ranked_refs:?}"
+    );
     assert!(
-        sym_diff["items"][0].get("fields").is_none()
-            && sym_diff["items"][0].get("item").is_none(),
+        sym_diff["items"][0].get("fields").is_none() && sym_diff["items"][0].get("item").is_none(),
         "specs.* itemized payloads must stay compact without unrendered fields/item keys: {}",
         sym_diff["items"][0]
     );
@@ -593,9 +638,18 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
     let linked_wt = linked_wt_parent.path().join("wt");
     crate::acdd::support::git_cmd(
         root,
-        &["worktree", "add", "-b", "wt-retro", linked_wt.to_str().unwrap(), "HEAD"],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-retro",
+            linked_wt.to_str().unwrap(),
+            "HEAD",
+        ],
     );
-    assert!(!linked_wt.join("docs/memories/.retro/code/AC-006.md").exists());
+    assert!(!linked_wt
+        .join("docs/memories/.retro/code/AC-006.md")
+        .exists());
     let mut wt_retro_req = make_req(Vec::new());
     wt_retro_req.worktree = linked_wt.clone();
     let wt_retro_str = serde_json::to_string(
@@ -647,7 +701,9 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         other => panic!("unexpected claim: {other:?}"),
     };
     let managed_wt = PathBuf::from(&wt_claim.worktree);
-    assert!(!managed_wt.join("docs/memories/.retro/code/AC-006.md").exists());
+    assert!(!managed_wt
+        .join("docs/memories/.retro/code/AC-006.md")
+        .exists());
     fs::write(
         managed_wt.join("docs/memories/wt_rule.md"),
         "---\nid: MEM-WT\ntitle: Worktree Rule\nspec: memories\nstatus: active\n---\n\n### rule: wt-retro-cite\n```yaml\nscope: [src/billing/**]\nstatement: Cite primary gitignored RETRO-001 from linked worktree.\nstatus: active\nevidence: [RETRO-001]\n```\n",
@@ -702,18 +758,28 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
     let d1 = providers_code
         .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)
         .unwrap();
-    assert_ne!(d0, d1, "adding file under .retro/ must change compute_specs_digest");
+    assert_ne!(
+        d0, d1,
+        "adding file under .retro/ must change compute_specs_digest"
+    );
     fs::write(&retro_extra, "---\nid: RETRO-EXTRA\n---\nmodified\n").unwrap();
     let d2 = providers_code
         .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)
         .unwrap();
-    assert_ne!(d1, d2, "modifying file under .retro/ must change compute_specs_digest");
+    assert_ne!(
+        d1, d2,
+        "modifying file under .retro/ must change compute_specs_digest"
+    );
 
     // (g) Live repo `.acdd/workflows/default.yaml` and `.acdd/workflows/memory_optimize.yaml` resolve cleanly.
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for (wf_path, gate_id, expected_lens) in [
         (".acdd/workflows/default.yaml", "polish", "specs.memories"),
-        (".acdd/workflows/memory_optimize.yaml", "consolidate", "specs.retrospectives"),
+        (
+            ".acdd/workflows/memory_optimize.yaml",
+            "consolidate",
+            "specs.retrospectives",
+        ),
     ] {
         let wf = acdd_state::workflow::resolve_workflow_ref_with_dirs(
             wf_path,

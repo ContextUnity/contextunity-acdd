@@ -7,7 +7,7 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord, SubtaskRecord, TaskDependencyRecord,
     TraceStatus,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::same_filesystem_path;
 use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use rusqlite::{
@@ -62,7 +62,10 @@ fn map_sql_err(err: rusqlite::Error, context: &str) -> AcddError {
             );
         }
     }
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{context}: {err}"))
+    AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!("{context}: {err}"),
+    )
 }
 
 fn parse_enum<T: FromStr<Err = AcddError>>(raw: &str, field: &str) -> Result<T, AcddError> {

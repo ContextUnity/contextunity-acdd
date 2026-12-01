@@ -83,7 +83,9 @@ fn invalid_cache_magic_and_collection_lengths_are_misses() {
             }],
         });
     let (fp_encoded, fp_raw_len) = crate::typed_facts::encode_facts_with_len(&with_fp).unwrap();
-    assert!(crate::typed_facts::encode_statement_skeletons(&crate::models::Facts::default()).is_none());
+    assert!(
+        crate::typed_facts::encode_statement_skeletons(&crate::models::Facts::default()).is_none()
+    );
     assert!(crate::typed_facts::decode_statement_skeletons(b"bad-magic").is_none());
     let fp_skel = crate::typed_facts::encode_statement_skeletons(&with_fp.facts).unwrap();
     assert_eq!(

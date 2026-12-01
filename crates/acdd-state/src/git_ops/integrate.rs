@@ -6,7 +6,7 @@ use super::exec::{
     format_message_with_trailer, git_dir_path, run_git_checked, run_git_raw, run_git_stdout,
 };
 use super::snapshot::tree_entry_at;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::ids::{CommitOid, RunId, TaskRef, TreeOid};
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};

@@ -80,16 +80,19 @@ fn load_embedded_schema(raw: &str, name: &str) -> SpecSchemaDef {
 
 /// Return the embedded built-in `contract` Spec schema definition.
 pub fn builtin_contract_schema() -> &'static SpecSchemaDef {
-    CONTRACT_SCHEMA.get_or_init(|| load_embedded_schema(include_str!("embedded/contract.yaml"), "contract"))
+    CONTRACT_SCHEMA
+        .get_or_init(|| load_embedded_schema(include_str!("embedded/contract.yaml"), "contract"))
 }
 
 /// Look up an embedded built-in Spec schema by name (`"contract"` or `"memory"`).
 pub fn builtin_spec_schema(name: &str) -> Option<&'static SpecSchemaDef> {
     match name {
         "contract" => Some(builtin_contract_schema()),
-        "memory" => Some(MEMORY_SCHEMA.get_or_init(|| {
-            load_embedded_schema(include_str!("embedded/memory.yaml"), "memory")
-        })),
+        "memory" => {
+            Some(MEMORY_SCHEMA.get_or_init(|| {
+                load_embedded_schema(include_str!("embedded/memory.yaml"), "memory")
+            }))
+        }
         _ => None,
     }
 }
@@ -213,8 +216,11 @@ pub fn spec_matches_selector(
     selector: &str,
     collections: &BTreeMap<String, SpecConfig>,
 ) -> bool {
-    let owning_base = owning_col_key
-        .and_then(|k| collections.get(k).and_then(|c| c.effective_builtin_base(Some(k))));
+    let owning_base = owning_col_key.and_then(|k| {
+        collections
+            .get(k)
+            .and_then(|c| c.effective_builtin_base(Some(k)))
+    });
     match doc_spec {
         Some(sel) if collections.contains_key(sel) => {
             let sel_base = collections

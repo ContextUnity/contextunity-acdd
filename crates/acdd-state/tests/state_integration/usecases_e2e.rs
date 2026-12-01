@@ -2,7 +2,6 @@ use super::common::*;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::{RunId, RunName};
 use acdd_state::harness::RunHarness;
-use acdd_state::workflow::ResolvedWorkflow;
 use acdd_state::store::traits::{StateBackend, StateReader};
 use acdd_state::types::{
     BlackboardTopic, FindingItem, FindingSeverity, IsolationMode, NodeStatus, RejectionFindings,
@@ -15,6 +14,7 @@ use acdd_state::usecases::dto::{
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateQuery, StateQueryEngine, StateQueryOutput,
 };
+use acdd_state::workflow::ResolvedWorkflow;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -445,7 +445,11 @@ gates:
     .unwrap();
     assert!(lazy_verify.passed);
     let lazy_trace = pre_backend
-        .latest_trace(&start_resp.run.run_id, "task:t1:build", t1_claim.claim_revision)
+        .latest_trace(
+            &start_resp.run.run_id,
+            "task:t1:build",
+            t1_claim.claim_revision,
+        )
         .unwrap()
         .expect("lazy verify recorded trace");
     assert!(
@@ -697,10 +701,17 @@ gates:
     let committed_oid = rev_pass.committed_oid.as_ref().unwrap();
     let committed_files = git_ok(
         &task_wt,
-        &["show", "--pretty=format:", "--name-only", committed_oid.as_str()],
+        &[
+            "show",
+            "--pretty=format:",
+            "--name-only",
+            committed_oid.as_str(),
+        ],
     );
     assert!(
-        committed_files.lines().any(|line| line.trim() == "README.md"),
+        committed_files
+            .lines()
+            .any(|line| line.trim() == "README.md"),
         "expected lazy-scope edit README.md in delivery commit, got: {committed_files}"
     );
 
@@ -1088,7 +1099,11 @@ gates:
     );
     assert!(
         p7_reader
-            .latest_trace(&wt_s.run.run_id, "task:t1:build", wt_t1_claim.claim_revision)
+            .latest_trace(
+                &wt_s.run.run_id,
+                "task:t1:build",
+                wt_t1_claim.claim_revision
+            )
             .unwrap()
             .is_none(),
         "cross-checkout verify override must not publish a trace"
@@ -1574,8 +1589,24 @@ gates:
     )
     .unwrap();
     let lazy_loc_rid = lazy_loc_start.run.run_id.clone();
-    let lsyn_c = claim_node(&loc_eng, lazy_loc_rid.as_str(), "design.synthesize", "arch-2", None, false, false, None).unwrap();
-    let mut lsyn_pass = pass_req(lazy_loc_rid.as_str(), "design.synthesize", "arch-2", Some(lsyn_c.claim_revision), false);
+    let lsyn_c = claim_node(
+        &loc_eng,
+        lazy_loc_rid.as_str(),
+        "design.synthesize",
+        "arch-2",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    let mut lsyn_pass = pass_req(
+        lazy_loc_rid.as_str(),
+        "design.synthesize",
+        "arch-2",
+        Some(lsyn_c.claim_revision),
+        false,
+    );
     lsyn_pass.custom_evidence = Some(json!({
         "cited_invariants": ["INV-SINGLE-OWNER"],
         "cited_symbols": ["base"],
@@ -1596,14 +1627,69 @@ gates:
         }
     }));
     submit_req(&loc_eng, lsyn_pass).unwrap();
-    let lsyn_r = claim_node(&loc_eng, lazy_loc_rid.as_str(), "design.review", "rev-bp2", None, false, false, None).unwrap();
-    submit_req(&loc_eng, pass_req(lazy_loc_rid.as_str(), "design.review", "rev-bp2", Some(lsyn_r.claim_revision), false)).unwrap();
-    let lb = claim_node(&loc_eng, lazy_loc_rid.as_str(), "t1.build", "builder-lazy-loc", None, false, false, None).unwrap();
+    let lsyn_r = claim_node(
+        &loc_eng,
+        lazy_loc_rid.as_str(),
+        "design.review",
+        "rev-bp2",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    submit_req(
+        &loc_eng,
+        pass_req(
+            lazy_loc_rid.as_str(),
+            "design.review",
+            "rev-bp2",
+            Some(lsyn_r.claim_revision),
+            false,
+        ),
+    )
+    .unwrap();
+    let lb = claim_node(
+        &loc_eng,
+        lazy_loc_rid.as_str(),
+        "t1.build",
+        "builder-lazy-loc",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
     let lb_wt = PathBuf::from(&lb.worktree);
     // Add an out-of-scope file (`src/auto_extra.rs`, +3 prod lines) -> auto-admitted by verify, then rejected by max_net_loc=2 on submit.
-    fs::write(lb_wt.join("src/auto_extra.rs"), "pub fn e1() {}\npub fn e2() {}\npub fn e3() {}\n").unwrap();
-    assert!(verify_node(&loc_eng, lazy_loc_rid.as_str(), "t1.build", "builder-lazy-loc", None, Some(lb.claim_revision)).unwrap().passed);
-    let lazy_over = submit_req(&loc_eng, pass_req(lazy_loc_rid.as_str(), "t1.build", "builder-lazy-loc", Some(lb.claim_revision), false)).unwrap_err();
+    fs::write(
+        lb_wt.join("src/auto_extra.rs"),
+        "pub fn e1() {}\npub fn e2() {}\npub fn e3() {}\n",
+    )
+    .unwrap();
+    assert!(
+        verify_node(
+            &loc_eng,
+            lazy_loc_rid.as_str(),
+            "t1.build",
+            "builder-lazy-loc",
+            None,
+            Some(lb.claim_revision)
+        )
+        .unwrap()
+        .passed
+    );
+    let lazy_over = submit_req(
+        &loc_eng,
+        pass_req(
+            lazy_loc_rid.as_str(),
+            "t1.build",
+            "builder-lazy-loc",
+            Some(lb.claim_revision),
+            false,
+        ),
+    )
+    .unwrap_err();
     assert_eq!(lazy_over.code, ErrorCode::GateVerificationFailed);
     assert!(
         lazy_over.message.contains("+3") && lazy_over.message.contains("max_net_loc=2"),
@@ -1915,8 +2001,7 @@ gates:
     )
     .unwrap();
     assert_eq!(p_start.run.isolation, IsolationMode::InPlace);
-    let resolved_plan: ResolvedWorkflow =
-        serde_json::from_str(&p_start.run.profile_json).unwrap();
+    let resolved_plan: ResolvedWorkflow = serde_json::from_str(&p_start.run.profile_json).unwrap();
     assert_eq!(resolved_plan.git.isolation, IsolationMode::InPlace);
     assert_eq!(resolved_plan.git.worktrees, WorktreeLifecycle::Manual);
     assert_eq!(resolved_plan.save, acdd_state::types::SaveAction::None);
@@ -2073,8 +2158,7 @@ gates:
         .unwrap()
         .unwrap()
         .run;
-    let rebound_prof: ResolvedWorkflow =
-        serde_json::from_str(&rebound_run.profile_json).unwrap();
+    let rebound_prof: ResolvedWorkflow = serde_json::from_str(&rebound_run.profile_json).unwrap();
     assert_eq!(
         (rebound_prof.git.isolation, rebound_prof.save),
         (IsolationMode::InPlace, acdd_state::types::SaveAction::None)

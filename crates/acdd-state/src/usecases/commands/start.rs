@@ -6,7 +6,6 @@ use crate::git_ops::worktree::{
     remove_worktree_and_branch, CreateWorktreeReq, RepoWorktreeLayout,
 };
 use crate::machine::{build_initial_run_graph, BuildGraphInput};
-use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     AttachedSpecItemSummary, AttachedSpecRecord, IsolationMode, NodeKind, NodeStatus,
@@ -17,10 +16,11 @@ use crate::usecases::deps::{collect_external_satisfied_deps, verify_run_level_de
 use crate::usecases::dto::{StartReq, StartResp};
 use crate::usecases::lifecycle::{
     append_trace_event, apply_effective_isolation, checkout_config, effective_spec_collections,
-    ensure_state_enabled, generate_run_id, read_confined_utf8,
-    resolve_source_checkout, resume_pending_tombstone_cleanups_dyn, to_machine_profile,
-    validate_profile_fail_closed, with_repo_lock_and_maintenance_unchecked,
+    ensure_state_enabled, generate_run_id, read_confined_utf8, resolve_source_checkout,
+    resume_pending_tombstone_cleanups_dyn, to_machine_profile, validate_profile_fail_closed,
+    with_repo_lock_and_maintenance_unchecked,
 };
+use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow};
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE, ACDD_DIR, WORKTREES_DIR};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child};
@@ -62,8 +62,7 @@ fn resolve_spec_relpath(
         if checked_child(source, Path::new(&norm)).is_ok_and(|abs| abs.is_file()) {
             return Ok(norm);
         }
-        let scan = cached_scan
-            .get_or_insert_with(|| collect_workspace_specs(source, collections));
+        let scan = cached_scan.get_or_insert_with(|| collect_workspace_specs(source, collections));
         let matches: Vec<String> = scan
             .specs
             .iter()

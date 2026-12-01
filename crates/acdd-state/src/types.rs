@@ -1,6 +1,6 @@
 //! Canonical domain enums, database record models, query/pagination DTOs, and transition plan contracts.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use acdd_spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use schemars::JsonSchema;

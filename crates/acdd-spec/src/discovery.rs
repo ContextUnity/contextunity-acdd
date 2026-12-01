@@ -2,8 +2,8 @@
 
 use crate::schema::{resolve_spec_schema, SpecSchemaDef};
 use crate::spec::{
-    extract_spec_number, format_next_spec_id, parse_spec_for_roadmap,
-    parse_spec_with_collections, parse_spec_with_schema, SpecDocument, SpecStatus,
+    extract_spec_number, format_next_spec_id, parse_spec_for_roadmap, parse_spec_with_collections,
+    parse_spec_with_schema, SpecDocument, SpecStatus,
 };
 use acdd_core::config::{load_adapter, Adapter, SpecConfig};
 use acdd_core::errors::{
@@ -404,10 +404,7 @@ fn probe_disk_archive_dirs(
     Ok(out)
 }
 
-fn is_admitted_git_collection_root(
-    col: &SpecConfig,
-    root_bytes: &[u8],
-) -> Result<bool, AcddError> {
+fn is_admitted_git_collection_root(col: &SpecConfig, root_bytes: &[u8]) -> Result<bool, AcddError> {
     if root_bytes.is_empty()
         || root_bytes
             .split(|&b| b == b'/')
@@ -621,8 +618,7 @@ pub fn collect_archived_specs(
             let owning = collections
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
-            let schema = owning
-                .and_then(|o| resolve_spec_schema(None, Some(o), collections).ok());
+            let schema = owning.and_then(|o| resolve_spec_schema(None, Some(o), collections).ok());
             if let Ok(doc) = parse_spec_for_roadmap(raw, schema.as_ref(), owning, collections) {
                 out.push((col_name.to_owned(), rel_posix, doc));
             }

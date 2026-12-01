@@ -5,7 +5,7 @@ use super::invalidation::*;
 use super::shared::{assign_components, BuildMode, SourceSnapshotMismatch};
 use acdd_core::{
     config::{self, checked_child, load_adapter, Adapter, ENGINE_SCHEMA_VERSION},
-    errors::{ErrorCode, AcddError},
+    errors::{AcddError, ErrorCode},
     fs::canonical_root,
 };
 use acdd_index::{

@@ -3,7 +3,7 @@ use super::super::{
     server::{primary_workspace_root_for, Server},
 };
 use crate::format::{OperationKind, OutputFormat};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::response::ResponsePolicy;
 use acdd_index::scanner;
 use acdd_spec::SubtaskStatus;

@@ -207,10 +207,12 @@ pub fn initialize(root: &Path, force: bool) -> Result<Value> {
         let ignored_state = git_command(root, &["check-ignore", "-q", ".acdd/state.sqlite"])?
             .status
             .success();
-        let ignored_workflow =
-            git_command(root, &["check-ignore", "-q", ".acdd/workflows/default.yaml"])?
-                .status
-                .success();
+        let ignored_workflow = git_command(
+            root,
+            &["check-ignore", "-q", ".acdd/workflows/default.yaml"],
+        )?
+        .status
+        .success();
         if !ignored_state {
             bail!(
                 "GITIGNORE_VERIFICATION_FAILED: .gitignore did not ignore .acdd/state.sqlite; check repository ignore rules"

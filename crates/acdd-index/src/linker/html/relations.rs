@@ -19,8 +19,9 @@ fn is_request_with_rules(
 ) -> bool {
     node.language == crate::models::tags::LanguageId::Html
         && node.kind == crate::models::tags::NodeKind::HtmlRequest
-        && !flow.fact_limit_exceeded && flow.rule_origins().any(|origin| {
-        syntax_rules.iter().any(|rule| {
+        && !flow.fact_limit_exceeded
+        && flow.rule_origins().any(|origin| {
+            syntax_rules.iter().any(|rule| {
             rule.pack == origin.pack
                 && rule.id == origin.rule
                 && matches!(
@@ -31,7 +32,7 @@ fn is_request_with_rules(
                         == Some(request_node.as_str())
                 )
         })
-    })
+        })
 }
 
 pub(crate) fn is_request(

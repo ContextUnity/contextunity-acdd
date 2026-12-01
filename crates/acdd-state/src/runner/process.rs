@@ -1,6 +1,6 @@
 //! Leaf process-group execution, bounded pipe draining, and log capture for `runner`.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 pub(super) use acdd_core::format::{utf8_floor_boundary, utf8_tail};
 use acdd_core::fs::{ensure_confined_dir_all, open_confined};
 use acdd_core::ids::{NodeCursor, RunId};

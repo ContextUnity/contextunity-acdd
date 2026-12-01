@@ -102,8 +102,9 @@ fn render_overview(resp: &RoadmapResp, options: &RoadmapRenderOptions) -> String
 
     let use_groups = effective_axis.is_some_and(|a| a != "wave")
         || (effective_axis.is_none() && !resp.groups.is_empty());
-    let reuse_resp_groups =
-        use_groups && !resp.groups.is_empty() && (opt_axis.is_none() || effective_axis == resp_axis);
+    let reuse_resp_groups = use_groups
+        && !resp.groups.is_empty()
+        && (opt_axis.is_none() || effective_axis == resp_axis);
     let regrouped: Vec<RoadmapGroup> = if use_groups && !reuse_resp_groups {
         acdd_spec::roadmap::group_roadmap_resp(resp, effective_axis.unwrap_or("group"))
     } else {
@@ -180,7 +181,10 @@ fn render_detail(resp: &RoadmapResp, ansi: bool) -> String {
         .or_else(|| resp.waves.first().and_then(|w| w.specs.first()))
         .or_else(|| resp.archived.first());
     let Some(spec) = spec else {
-        return format!("{}\n\n_no matching spec_\n", paint(ansi, "1;36", "# Roadmap"));
+        return format!(
+            "{}\n\n_no matching spec_\n",
+            paint(ansi, "1;36", "# Roadmap")
+        );
     };
 
     let heading = paint(ansi, "1;36", &format!("# {}", spec.spec_id));
@@ -361,10 +365,7 @@ fn format_dep_line(dep: &RoadmapDepEntry, ansi: bool) -> String {
         paint(ansi, "31", "✗")
     };
     let status = paint(ansi, status_ansi_code(&dep.status), &dep.status);
-    format!(
-        "- `{raw}` → **{status}** {mark}\n",
-        raw = dep.raw,
-    )
+    format!("- `{raw}` → **{status}** {mark}\n", raw = dep.raw,)
 }
 
 fn render_task_waves(tasks: &[RoadmapTaskEntry], ansi: bool) -> String {
@@ -386,10 +387,7 @@ fn render_task_waves(tasks: &[RoadmapTaskEntry], ansi: bool) -> String {
                 )
             };
             let status = paint(ansi, status_ansi_code(&task.status), &task.status);
-            out.push_str(&format!(
-                "- **{}** — `{status}`{overlap}\n",
-                task.task_ref
-            ));
+            out.push_str(&format!("- **{}** — `{status}`{overlap}\n", task.task_ref));
             let unsatisfied = format_waiting_on(&task.depends_on);
             if !unsatisfied.is_empty() {
                 out.push_str(&format!("  - waiting on: {unsatisfied}\n"));

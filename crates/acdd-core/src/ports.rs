@@ -714,9 +714,7 @@ impl CompositeDomainProvider {
         let Some(ref domain) = self.collection_context_domain else {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
-                format!(
-                    "no registered domain provider supports collection context '{ctx_ref}'"
-                ),
+                format!("no registered domain provider supports collection context '{ctx_ref}'"),
             ));
         };
         self.active_provider(domain)
@@ -757,17 +755,16 @@ impl CompositeDomainProvider {
                 let schema = collection_context_input_schema();
                 validate_context_params(&schema, params, &format!("context.{ctx_ref}.with"))
             }
-            Some(cap) => {
-                validate_context_params(&cap.input_schema, params, &format!("context.{ctx_ref}.with"))
-            }
+            Some(cap) => validate_context_params(
+                &cap.input_schema,
+                params,
+                &format!("context.{ctx_ref}.with"),
+            ),
         }
     }
 
     /// Validate that a plugin tool name `<domain>_<name>` is registered and its domain is enabled.
-    pub fn validate_plugin_tool_name(
-        &self,
-        full_name: &str,
-    ) -> std::result::Result<(), AcddError> {
+    pub fn validate_plugin_tool_name(&self, full_name: &str) -> std::result::Result<(), AcddError> {
         let Some(tool) = self.plugin_tools.get(full_name) else {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
@@ -886,10 +883,7 @@ impl CompositeDomainProvider {
         entry.provider.call_tool(&tool.def.name, args, req)
     }
 
-    fn active_provider(
-        &self,
-        domain: &str,
-    ) -> std::result::Result<&RegisteredProvider, AcddError> {
+    fn active_provider(&self, domain: &str) -> std::result::Result<&RegisteredProvider, AcddError> {
         let Some(entry) = self.providers.get(domain) else {
             return Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,

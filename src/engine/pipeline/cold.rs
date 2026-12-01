@@ -16,7 +16,7 @@ use acdd_core::{
         self, load_adapter, resolve_code_db_path, resolve_memory_budget_bytes,
         resolve_state_db_path, Adapter,
     },
-    errors::{ErrorCode, AcddError},
+    errors::{AcddError, ErrorCode},
     fs::canonical_root,
 };
 use acdd_index::{
@@ -350,69 +350,72 @@ pub(super) fn extraction_worker(context: ExtractionWorkerContext) {
             &effective_ruleset_hash,
             &mut source,
         )
-        .and_then(|(file, mut facts, cache_hit, cached, components, cached_skeletons, key)| {
-            assign_file_component(&file.path, &mut facts, None);
-            let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
-            let cached = cached.filter(|_| {
-                if file.is_doc || !facts.docs.is_empty() {
-                    return false;
-                }
-                let Some(previous) = &components else {
-                    return false;
+        .and_then(
+            |(file, mut facts, cache_hit, cached, components, cached_skeletons, key)| {
+                assign_file_component(&file.path, &mut facts, None);
+                let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;
+                let cached = cached.filter(|_| {
+                    if file.is_doc || !facts.docs.is_empty() {
+                        return false;
+                    }
+                    let Some(previous) = &components else {
+                        return false;
+                    };
+                    let current = facts
+                        .edges
+                        .iter()
+                        .filter(|edge| edge.src.starts_with("component:"));
+                    previous.len() == current.clone().count()
+                        && previous.iter().zip(current).all(|(a, b)| {
+                            (
+                                &a.src,
+                                &a.dst,
+                                &a.kind,
+                                &a.path,
+                                a.line,
+                                &a.evidence,
+                                &a.confidence,
+                            ) == (
+                                &b.src,
+                                &b.dst,
+                                &b.kind,
+                                &b.path,
+                                b.line,
+                                &b.evidence,
+                                &b.confidence,
+                            )
+                        })
+                });
+                let (encoded_facts, skeleton_blob) = match cached {
+                    Some(encoded) => (encoded, cached_skeletons),
+                    None => {
+                        let (encoded, length) =
+                            acdd_index::typed_facts::encode_facts_with_len(&facts)?;
+                        let skeletons =
+                            acdd_index::typed_facts::encode_statement_skeletons(&facts.facts);
+                        extraction_cache.store_encoded_with_skeletons(
+                            &key,
+                            &encoded,
+                            length,
+                            skeletons.as_deref(),
+                        );
+                        (encoded, skeletons)
+                    }
                 };
-                let current = facts
-                    .edges
-                    .iter()
-                    .filter(|edge| edge.src.starts_with("component:"));
-                previous.len() == current.clone().count()
-                    && previous.iter().zip(current).all(|(a, b)| {
-                        (
-                            &a.src,
-                            &a.dst,
-                            &a.kind,
-                            &a.path,
-                            a.line,
-                            &a.evidence,
-                            &a.confidence,
-                        ) == (
-                            &b.src,
-                            &b.dst,
-                            &b.kind,
-                            &b.path,
-                            b.line,
-                            &b.evidence,
-                            &b.confidence,
-                        )
-                    })
-            });
-            let (encoded_facts, skeleton_blob) = match cached {
-                Some(encoded) => (encoded, cached_skeletons),
-                None => {
-                    let (encoded, length) = acdd_index::typed_facts::encode_facts_with_len(&facts)?;
-                    let skeletons =
-                        acdd_index::typed_facts::encode_statement_skeletons(&facts.facts);
-                    extraction_cache.store_encoded_with_skeletons(
-                        &key,
-                        &encoded,
-                        length,
-                        skeletons.as_deref(),
-                    );
-                    (encoded, skeletons)
-                }
-            };
-            let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts)?;
-            let mut catalog = SymbolCatalog::default();
-            catalog.insert_typed(file.path.clone(), facts);
-            Ok((
-                file,
-                catalog,
-                encoded_facts,
-                skeleton_blob,
-                local_facts_leaf,
-                storage_rows,
-                cache_hit,
-            ))
-        });
+                let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts)?;
+                let mut catalog = SymbolCatalog::default();
+                catalog.insert_typed(file.path.clone(), facts);
+                Ok((
+                    file,
+                    catalog,
+                    encoded_facts,
+                    skeleton_blob,
+                    local_facts_leaf,
+                    storage_rows,
+                    cache_hit,
+                ))
+            },
+        );
         counters.extraction_nanos.fetch_add(
             extraction_started
                 .elapsed()

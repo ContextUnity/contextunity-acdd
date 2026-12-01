@@ -1,6 +1,6 @@
 //! Boolean `when:` expression parser, normalizer, and evaluator for task blocks and gates.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use std::collections::BTreeSet;
 use std::fmt;
 

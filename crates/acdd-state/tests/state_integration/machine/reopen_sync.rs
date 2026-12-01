@@ -1,9 +1,9 @@
 use super::helpers::*;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::NodeCursor;
+use acdd_spec::SubtaskStatus;
 use acdd_state::machine::graph::is_post_task_root_node;
 use acdd_state::machine::schedule::task_dependencies_satisfied;
-use acdd_spec::SubtaskStatus;
 use acdd_state::types::{IsolationMode, NodeKind, NodeStatus, TaskDependencyRecord};
 
 fn plan_sync(

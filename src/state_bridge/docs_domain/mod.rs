@@ -186,10 +186,7 @@ impl DocsDomainProvider {
             .collect();
         if !failures.is_empty() {
             return Ok(DomainCheckOutcome::Failed {
-                summary: format!(
-                    "docs.specs found {} validation failure(s)",
-                    failures.len()
-                ),
+                summary: format!("docs.specs found {} validation failure(s)", failures.len()),
                 diagnostics: failures,
             });
         }
@@ -298,10 +295,15 @@ impl DocsDomainProvider {
                     .values()
                     .any(|cfg| super::common::is_active_collection_spec_rel(rel, cfg))
         };
-        let worktree_matched =
-            walk::collect_matching_worktree_files_for_globs(&req.worktree, &col_globs, is_active_spec);
-        let mut seen_rels: BTreeSet<String> =
-            worktree_matched.iter().map(|(_, rel)| rel.clone()).collect();
+        let worktree_matched = walk::collect_matching_worktree_files_for_globs(
+            &req.worktree,
+            &col_globs,
+            is_active_spec,
+        );
+        let mut seen_rels: BTreeSet<String> = worktree_matched
+            .iter()
+            .map(|(_, rel)| rel.clone())
+            .collect();
         let mut sources: Vec<(PathBuf, String)> = worktree_matched
             .into_iter()
             .map(|(_, rel)| (req.worktree.clone(), rel))
@@ -334,7 +336,8 @@ impl DocsDomainProvider {
             let owning_col = owning_col_key
                 .as_deref()
                 .and_then(|k| effective_cols.get(k).map(|cfg| (k, cfg)));
-            let Ok(doc) = acdd_spec::parse_spec_with_collections(&text, owning_col, &effective_cols)
+            let Ok(doc) =
+                acdd_spec::parse_spec_with_collections(&text, owning_col, &effective_cols)
             else {
                 continue;
             };
@@ -403,14 +406,8 @@ impl DocsDomainProvider {
                             continue;
                         }
                         let mut item_scopes = Vec::new();
-                        push_json_scope_values(
-                            spec_item.fields.get("scope"),
-                            &mut item_scopes,
-                        );
-                        push_json_scope_values(
-                            spec_item.fields.get("owners"),
-                            &mut item_scopes,
-                        );
+                        push_json_scope_values(spec_item.fields.get("scope"), &mut item_scopes);
+                        push_json_scope_values(spec_item.fields.get("owners"), &mut item_scopes);
                         let mut explicit_symbols = Vec::new();
                         push_json_scope_values(
                             spec_item.fields.get("symbols"),
@@ -554,10 +551,13 @@ impl DocsDomainProvider {
         use acdd_state::usecases::lifecycle::next_spec_id_for_prefix;
 
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
-        let state_db_path =
-            super::common::resolve_effective_state_db_with_fallback(&req.worktree, None, &worktree_adapter)
-                .ok()
-                .filter(|p| p.is_file());
+        let state_db_path = super::common::resolve_effective_state_db_with_fallback(
+            &req.worktree,
+            None,
+            &worktree_adapter,
+        )
+        .ok()
+        .filter(|p| p.is_file());
         let reader = state_db_path.as_deref().map(SqliteStateReader::new);
 
         let mut specs_json = serde_json::Map::new();
@@ -700,8 +700,7 @@ impl DomainProvider for DocsDomainProvider {
                 let parsed = parse_docs_specs_params(params)?;
                 let worktree_adapter =
                     resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
-                let effective_cols =
-                    acdd_spec::effective_spec_collections(&worktree_adapter.specs);
+                let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
                 let _ = resolve_target_spec_collections(&parsed, &effective_cols)?;
                 let digest = compute_specs_digest(
                     &req.worktree,

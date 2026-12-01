@@ -396,7 +396,9 @@ pub fn validate_spec_dependencies(
         .unwrap_or_else(|| local_checkout.clone());
     let mut workspaces: BTreeMap<String, ValidationWorkspace> = BTreeMap::new();
 
-    let mut validate_external_dep_ref = |trimmed: &str, require_task: bool| -> Result<(), AcddError> {
+    let mut validate_external_dep_ref = |trimmed: &str,
+                                         require_task: bool|
+     -> Result<(), AcddError> {
         validate_dep_entry_syntax(trimmed)?;
         let self_spec_id = doc.id.as_str();
         let (alias, _) = trimmed.split_once('/').unwrap_or(("", trimmed));

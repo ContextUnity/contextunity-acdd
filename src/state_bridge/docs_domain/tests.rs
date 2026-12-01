@@ -140,8 +140,11 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     };
     let caps_manifest = provider.capabilities();
     assert!(caps_manifest.supports_collection_context);
-    let caps: std::collections::BTreeSet<&str> =
-        caps_manifest.context.iter().map(|c| c.name.as_str()).collect();
+    let caps: std::collections::BTreeSet<&str> = caps_manifest
+        .context
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
     assert!(caps.contains("invariants"));
     assert!(caps.contains("workspace_config"));
     assert!(!caps.contains("instructions"));

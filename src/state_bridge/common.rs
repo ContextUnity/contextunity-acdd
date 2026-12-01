@@ -1,12 +1,14 @@
 //! Shared leaf constants, path/adapter resolution, SQLite read helpers, and state execution helpers for `state_bridge`.
 
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
-use acdd_core::git::{git_common_dir, git_command, primary_worktree_root};
+use acdd_core::git::{git_command, git_common_dir, primary_worktree_root};
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
-use acdd_core::ports::{CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider};
+use acdd_core::ports::{
+    CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
+};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::reader::open_raw_confined_readonly;
 use acdd_state::context::budget::pack_json_lens;
@@ -471,17 +473,17 @@ pub(super) fn collect_active_diff_paths(
     baseline_ref: Option<&str>,
 ) -> BTreeSet<String> {
     let baseline = effective_baseline_ref(baseline_ref);
-    let mut paths: BTreeSet<String> = collect_git_diff_paths_raw(
-        worktree,
-        baseline,
-        "--diff-filter=ACMR",
-        |norm| !norm.starts_with(".git/") && !norm.starts_with(".acdd/"),
-    )
-    .into_iter()
-    .collect();
+    let mut paths: BTreeSet<String> =
+        collect_git_diff_paths_raw(worktree, baseline, "--diff-filter=ACMR", |norm| {
+            !norm.starts_with(".git/") && !norm.starts_with(".acdd/")
+        })
+        .into_iter()
+        .collect();
     if worktree.join(".git").exists() || git_common_dir(worktree).is_ok() {
-        if let Ok(out) = git_command(worktree, &["ls-files", "--others", "--exclude-standard", "-z"])
-        {
+        if let Ok(out) = git_command(
+            worktree,
+            &["ls-files", "--others", "--exclude-standard", "-z"],
+        ) {
             if out.status.success() {
                 for raw in out.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
                     let rel = String::from_utf8_lossy(raw);
@@ -572,10 +574,7 @@ pub(super) fn compute_specs_digest(
         "changed_paths": req.changed_paths,
         "admitted_scope": req.admitted_scope,
     });
-    digests.insert(
-        meta_key.to_owned(),
-        sha256_hex(meta.to_string().as_bytes()),
-    );
+    digests.insert(meta_key.to_owned(), sha256_hex(meta.to_string().as_bytes()));
     combine_file_hashes(&digests)
 }
 
@@ -614,11 +613,7 @@ fn budget_items_packs_ordered_candidates_within_budget() {
         ),
     ] {
         assert_eq!(
-            budget_scored_items(
-                "symbols",
-                scored_of(vec![json!("b"), json!("c")]),
-                budget
-            ),
+            budget_scored_items("symbols", scored_of(vec![json!("b"), json!("c")]), budget),
             expected
         );
     }

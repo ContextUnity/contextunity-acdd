@@ -8,7 +8,7 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord, StoragePreconditions, SubtaskRecord,
     TraceFinishInput, TraceStartInput, TransitionPlan,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::RunId;
 
 /// Read-only query interface over persisted runs, nodes, claims, traces, artifacts, and tombstones.
@@ -39,11 +39,8 @@ pub trait StateReader: Send + Sync {
     ) -> Result<Vec<ActiveWorkerClaim>, AcddError>;
 
     /// Load a single `gate_nodes` row by `(run_id, node_id)`.
-    fn load_node(
-        &self,
-        run_id: &RunId,
-        node_id: &str,
-    ) -> Result<Option<GateNodeRecord>, AcddError>;
+    fn load_node(&self, run_id: &RunId, node_id: &str)
+        -> Result<Option<GateNodeRecord>, AcddError>;
 
     /// Load the most recent `gate_claims` row (`MAX(claim_revision)`) for `(run_id, node_id)`.
     fn latest_claim(
@@ -145,10 +142,8 @@ pub trait StateTx {
     ) -> Result<(), AcddError>;
 
     /// Insert a new blackboard entry and return the stored record with assigned `id`.
-    fn insert_blackboard(
-        &mut self,
-        item: &BlackboardRecord,
-    ) -> Result<BlackboardRecord, AcddError>;
+    fn insert_blackboard(&mut self, item: &BlackboardRecord)
+        -> Result<BlackboardRecord, AcddError>;
 
     /// Update the status of an existing blackboard entry scoped to `run_id`.
     fn update_blackboard_status(

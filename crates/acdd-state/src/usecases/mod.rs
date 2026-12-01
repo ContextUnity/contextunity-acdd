@@ -25,7 +25,7 @@ use self::commands::{handle_start_dyn, handle_sync_dyn};
 use crate::store::sqlite::{SqliteStateBackend, SqliteStateReader};
 use crate::store::traits::{StateBackend, StateReader};
 use acdd_core::config::Adapter;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::subsystems::SubsystemId;
 use std::sync::Arc;

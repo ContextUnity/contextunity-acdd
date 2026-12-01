@@ -17,8 +17,8 @@ pub use types::{ClaimContextRequest, ClaimResp};
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
 };
-use crate::workflow::{ProofDef, ProofKind};
 use crate::types::{BlackboardListReq, BlackboardStatus};
+use crate::workflow::{ProofDef, ProofKind};
 use acdd_core::errors::AcddError;
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::ids::NodeCursor;
@@ -96,8 +96,7 @@ impl GateContextAssembler {
                 evidence: subtask.evidence.clone(),
             })
             .collect();
-        live_subtasks
-            .sort_by_key(|subtask| subtask.status != SubtaskStatus::InProgress);
+        live_subtasks.sort_by_key(|subtask| subtask.status != SubtaskStatus::InProgress);
         Ok(ClaimContextRequest {
             run: snapshot.run.clone(),
             node: node.clone(),

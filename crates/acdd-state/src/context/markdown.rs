@@ -210,9 +210,7 @@ fn render_contract_markdown(out: &mut String, contract: &Value) {
         if let Some(task_req) = ps.get("tasks_entry_required").and_then(Value::as_array) {
             push_str_list(out, "Task Slice Required Fields", task_req);
         }
-        if let Some(task_constraints) = ps
-            .get("tasks_entry_constraints")
-            .and_then(Value::as_object)
+        if let Some(task_constraints) = ps.get("tasks_entry_constraints").and_then(Value::as_object)
         {
             for (cname, cdesc) in task_constraints {
                 if let Some(desc) = cdesc.as_str() {
@@ -714,7 +712,9 @@ fn render_adrs_lens(out: &mut String, val: &Value) {
 
 fn render_generic_paths_lens(out: &mut String, key: &str, val: &Value) {
     out.push_str(&format!("\n## Path Context (`{key}`)\n\n"));
-    out.push_str("Read relevant documents via `get_doc(path_or_id=...)` / `acdd docs get <path>`.\n\n");
+    out.push_str(
+        "Read relevant documents via `get_doc(path_or_id=...)` / `acdd docs get <path>`.\n\n",
+    );
     let items = val
         .get("items")
         .and_then(Value::as_array)

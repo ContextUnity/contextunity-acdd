@@ -92,7 +92,9 @@ pub(super) fn check_required_specs(
             return false;
         };
         if !req.admitted_scope.is_empty()
-            && !req.path_policy.is_scope_admitted(&norm, &req.admitted_scope)
+            && !req
+                .path_policy
+                .is_scope_admitted(&norm, &req.admitted_scope)
         {
             return false;
         }

@@ -21,11 +21,11 @@ use std::path::Path;
 
 pub(crate) use dead_tails::{collect_dead_tails, DeadTailsNode};
 pub(crate) use docs_lint::document_diagnostics_paged;
+pub use duplicates::LintDiffContext;
 pub(crate) use duplicates::{
     collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
     DuplicateScanRequest,
 };
-pub use duplicates::LintDiffContext;
 pub use rules::enforced_invariant_ids;
 pub use syntax::syntax_paged;
 use types::{LintIndexData, LintScope, LintViolation};

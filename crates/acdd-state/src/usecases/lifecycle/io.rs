@@ -4,7 +4,7 @@ use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::store::traits::StateReader;
 use crate::types::{ListRunsReq, RunRecord, RunStatus};
 use acdd_core::config::ACDD_DIR;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{checked_child, open_confined};
 use acdd_core::ids::RunId;
 use acdd_core::lock::acquire_exclusive;

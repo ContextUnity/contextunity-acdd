@@ -1,14 +1,12 @@
 //! Pure workspace, adapter, and specification validation over [`SpecRuntimeOverlay`].
 
 use crate::deps::validate_spec_dependencies;
-use crate::discovery::{
-    collect_workspace_specs, effective_spec_collections,
-};
+use crate::discovery::{collect_workspace_specs, effective_spec_collections};
 use crate::overlay::{RuntimeTaskStatus, SpecRuntimeOverlay};
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::{ValidateDiagnostic, ValidateResp, ValidateSummary};
 use acdd_core::config::{load_adapter_report, Adapter, SpecConfig, ACDD_CONFIG_FILE};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::is_valid_scope_glob;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -61,7 +59,13 @@ pub fn fail_state_err(
     line: usize,
     column: usize,
 ) -> ValidateDiagnostic {
-    fail(err.effective_diag_code(), path, line, column, err.to_string())
+    fail(
+        err.effective_diag_code(),
+        path,
+        line,
+        column,
+        err.to_string(),
+    )
 }
 
 /// Build a [`ValidateResp`] summary from collected diagnostics and warnings.

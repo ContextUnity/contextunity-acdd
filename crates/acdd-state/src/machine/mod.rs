@@ -34,7 +34,7 @@ use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot, RunStatus,
     ValidatedObservations,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{NodeCursor, WorkerId};
 
 /// Construct a [`NodeStatusPatch`] that clears active claim ownership (and optionally accepted tree/digest).
