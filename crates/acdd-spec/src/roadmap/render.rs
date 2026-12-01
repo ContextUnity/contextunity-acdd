@@ -54,13 +54,15 @@ pub(super) fn assemble_roadmap_output(
         .iter()
         .filter(|(spec_id, info)| {
             passes_schema_visibility(info, req)
-                || active_runs_by_spec.get(spec_id.as_str()).is_some_and(|runs| {
-                    runs.iter().any(|active_run| {
-                        discovered
-                            .active_run_spec(active_run, spec_id)
-                            .is_some_and(|run_info| passes_schema_visibility(run_info, req))
+                || active_runs_by_spec
+                    .get(spec_id.as_str())
+                    .is_some_and(|runs| {
+                        runs.iter().any(|active_run| {
+                            discovered
+                                .active_run_spec(active_run, spec_id)
+                                .is_some_and(|run_info| passes_schema_visibility(run_info, req))
+                        })
                     })
-                })
         })
         .map(|(k, v)| (k.as_str(), v))
         .collect();
@@ -105,8 +107,7 @@ pub(super) fn assemble_roadmap_output(
                 &discovered.owned_worktrees,
                 &unblocks_counts,
                 &req.badges,
-                want_tasks(spec_id)
-                    && passes_display_filter(info, Some("in_progress"), req),
+                want_tasks(spec_id) && passes_display_filter(info, Some("in_progress"), req),
             )?);
         }
     }
@@ -137,8 +138,7 @@ pub(super) fn assemble_roadmap_output(
                         &discovered.owned_worktrees,
                         &unblocks_counts,
                         &req.badges,
-                        want_tasks(spec_id)
-                            && passes_display_filter(info, Some(status), req),
+                        want_tasks(spec_id) && passes_display_filter(info, Some(status), req),
                     )
                 })
             })
@@ -146,11 +146,7 @@ pub(super) fn assemble_roadmap_output(
         sort_spec_entries(&mut entries);
         apply_spec_overlaps(&mut entries, |e| discovered.specs_by_id.get(&e.spec_id));
         entries.retain(|e| {
-            passes_display_filter(
-                &discovered.specs_by_id[&e.spec_id],
-                Some(status),
-                req,
-            )
+            passes_display_filter(&discovered.specs_by_id[&e.spec_id], Some(status), req)
         });
         if !entries.is_empty() {
             waves_out.push(RoadmapWave {
@@ -473,7 +469,11 @@ where
                     .map(|b| b.value.clone())
             }),
         };
-        match group_val.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match group_val
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(label) => {
                 buckets
                     .entry(label.to_owned())
@@ -508,15 +508,13 @@ fn build_roadmap_groups(
     group_roadmap_entries_with(axis, in_progress, waves, archived, |entry, other| {
         discovered
             .entry_spec_info(entry, active_runs_by_spec, true)
-            .and_then(|info| resolve_spec_field_value(info, &entry.spec, Some(&entry.status), other))
+            .and_then(|info| {
+                resolve_spec_field_value(info, &entry.spec, Some(&entry.status), other)
+            })
     })
 }
 
-fn passes_display_filter(
-    info: &SpecInfo,
-    status: Option<&str>,
-    req: &RoadmapReq,
-) -> bool {
+fn passes_display_filter(info: &SpecInfo, status: Option<&str>, req: &RoadmapReq) -> bool {
     let effective_spec = info.effective_spec.as_str();
     if let Some(ref target_id) = req.spec_id {
         if info.spec_id != *target_id {

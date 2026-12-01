@@ -787,7 +787,12 @@ mod tests {
             (".acdd/state.sqlite", &[".acdd/**", "**"], true, false),
             (".ACDD/state.sqlite", &["**"], true, false),
             (".acdd/run/r1/traces.jsonl", &[".acdd/**"], true, false),
-            (".acdd/workflows/default.yaml", &[".acdd/workflows/**"], true, true),
+            (
+                ".acdd/workflows/default.yaml",
+                &[".acdd/workflows/**"],
+                true,
+                true,
+            ),
             (".acdd/workflows/default.yaml", &["src/**"], false, false),
             (
                 ".acdd/workflows/team.yaml",

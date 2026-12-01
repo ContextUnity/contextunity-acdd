@@ -8,7 +8,6 @@ use crate::machine::{
     MachineGateDef, MachineGraphItem, MachineProfileInput, MachineProofKind, SubmitEvaluation,
     SubmitInput,
 };
-use crate::workflow::ResolvedWorkflow;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     GateNodeRecord, GateTraceRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction,
@@ -22,8 +21,9 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def;
 use crate::usecases::verify::{find_machine_gate, resolve_commands, split_qualified_check};
+use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::CLAIM_TRAILER_KEY;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::ids::{GateId, NodeCursor, TreeOid};
 use acdd_core::path_policy::WorkspacePathPolicy;

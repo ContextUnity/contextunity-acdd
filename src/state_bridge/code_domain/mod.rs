@@ -9,7 +9,7 @@ mod signature_scope;
 pub use common::CodeDomainProvider;
 pub(crate) use lint::ensure_fresh_worktree_index;
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
     CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,

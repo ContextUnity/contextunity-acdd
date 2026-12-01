@@ -151,7 +151,9 @@ pub trait SpecRuntimeOverlay {
     }
 
     /// Load lightweight active-run summaries keyed by `spec_id` strictly from runtime state without touching worktree configs or spec files.
-    fn load_roadmap_active_runs(&self) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
+    fn load_roadmap_active_runs(
+        &self,
+    ) -> Result<BTreeMap<String, Vec<RuntimeActiveRun>>, AcddError> {
         Ok(BTreeMap::new())
     }
 

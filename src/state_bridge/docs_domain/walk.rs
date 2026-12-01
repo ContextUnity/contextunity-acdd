@@ -120,9 +120,9 @@ where
         }
     }
     for root_dir in walk_roots {
-        for (abs, rel) in collect_matching_worktree_files_under_where(worktree, &root_dir, |r| {
-            accept(r)
-        }) {
+        for (abs, rel) in
+            collect_matching_worktree_files_under_where(worktree, &root_dir, |r| accept(r))
+        {
             if seen.insert(rel.clone()) {
                 out.push((abs, rel));
             }

@@ -85,8 +85,7 @@ fn normalize_match_reason(
             3 => "name_fragment",
             _ => "indexed_text",
         };
-        return (detail == Detail::Full || !matches!(rank, 0..=1 | 3))
-            .then(|| reason.to_owned());
+        return (detail == Detail::Full || !matches!(rank, 0..=1 | 3)).then(|| reason.to_owned());
     }
     if detail == Detail::Compact && existing_reason.as_deref() == Some("name_pattern") {
         None
@@ -224,8 +223,7 @@ fn collect_typed_search_rows(
 ) -> Result<(Vec<TypedSearchHit>, Option<Option<u64>>)> {
     let limit_i64 =
         i64::try_from(fetch_limit).context("search limit exceeds SQLite integer range")?;
-    let offset_i64 =
-        i64::try_from(offset).context("search offset exceeds SQLite integer range")?;
+    let offset_i64 = i64::try_from(offset).context("search offset exceeds SQLite integer range")?;
     let mut bindings = params.to_vec();
     bindings.extend([&limit_i64 as &dyn ToSql, &offset_i64]);
     let budget = QueryBudget::new(conn);

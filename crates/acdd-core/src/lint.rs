@@ -377,7 +377,8 @@ impl ComplexityLimits {
                 "architecture.complexity.max_file_prod_lines_error must be >= 1 when specified",
             ));
         }
-        if let (Some(warn), Some(err)) = (self.max_file_prod_lines, self.max_file_prod_lines_error) {
+        if let (Some(warn), Some(err)) = (self.max_file_prod_lines, self.max_file_prod_lines_error)
+        {
             if err < warn {
                 return Err(schema_invalid(
                     "architecture.complexity.max_file_prod_lines_error must be >= max_file_prod_lines",

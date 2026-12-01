@@ -245,7 +245,10 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
             None,
         )
         .unwrap();
-        assert!(!sections.is_empty(), "{path} must produce at least one section");
+        assert!(
+            !sections.is_empty(),
+            "{path} must produce at least one section"
+        );
         let is_spec_doc = sections[0].1["is_spec_doc"].as_bool();
         assert_eq!(
             is_spec_doc,
@@ -257,7 +260,10 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
 
     // End-to-end: Workspace::build() -> nodes.details -> run_lint(Docs)
     let ws = Workspace::new();
-    ws.write("docs/arch.md", "# Arch\n- INV-SPEC-FILTER: canonical rule.\n");
+    ws.write(
+        "docs/arch.md",
+        "# Arch\n- INV-SPEC-FILTER: canonical rule.\n",
+    );
     ws.write(
         "docs/dup.md",
         "# Dup\n- INV-SPEC-FILTER: duplicate in non-spec doc.\n",
@@ -297,8 +303,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
     let items = lint["items"].as_array().unwrap();
     let has_dup_at = |path: &str| {
         items.iter().any(|it| {
-            it["rule_id"] == "docs.duplicate_invariant"
-                && it["path"].as_str() == Some(path)
+            it["rule_id"] == "docs.duplicate_invariant" && it["path"].as_str() == Some(path)
         })
     };
     assert!(has_dup_at("docs/arch.md"), "{items:?}");

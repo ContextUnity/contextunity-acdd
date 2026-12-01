@@ -163,7 +163,8 @@ pub(super) fn resolve_observation_context(
     config: &StateEngineConfig,
     owned: Option<&[PathBuf]>,
 ) -> Result<(PathBuf, PathBuf, BTreeMap<String, SpecConfig>), AcddError> {
-    let checkout = canonical_root(config.worktree.as_path()).unwrap_or_else(|_| config.worktree.clone());
+    let checkout =
+        canonical_root(config.worktree.as_path()).unwrap_or_else(|_| config.worktree.clone());
     let db_path = config.resolved_state_db_path().0;
     if ws_path == checkout {
         return Ok((checkout, db_path, effective_spec_collections(config)));

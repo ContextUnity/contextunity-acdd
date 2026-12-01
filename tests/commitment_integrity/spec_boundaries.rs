@@ -32,8 +32,8 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn parsed_toml(path: &Path) -> toml::Value {
-    let raw = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let raw =
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     toml::from_str(&raw).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()))
 }
 
@@ -44,7 +44,10 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
     // 1. Workspace SSOT `[workspace.package]` + `[workspace.dependencies]` inheritance.
     let root_cargo = parsed_toml(&manifest_dir.join("Cargo.toml"));
     assert!(
-        root_cargo.get("workspace").and_then(|w| w.get("package")).is_some(),
+        root_cargo
+            .get("workspace")
+            .and_then(|w| w.get("package"))
+            .is_some(),
         "root Cargo.toml must declare [workspace.package]"
     );
     assert!(
@@ -182,7 +185,8 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
             }
         }
     }
-    let docs_rs = std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs.rs")).unwrap();
+    let docs_rs =
+        std::fs::read_to_string(manifest_dir.join("crates/acdd-index/src/docs.rs")).unwrap();
     assert!(
         docs_rs.contains("acdd_spec::frontmatter::split_frontmatter"),
         "crates/acdd-index/src/docs.rs must reuse acdd_spec::frontmatter::split_frontmatter"
@@ -406,8 +410,16 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
         },
     )
     .expect("scoped lazy roadmap");
-    assert_eq!(lazy.ext_calls.get(), 0, "no eager external_deps under current_only/no-ext");
-    assert_eq!(lazy.task_calls.get(), 0, "no eager task projection without include_tasks");
+    assert_eq!(
+        lazy.ext_calls.get(),
+        0,
+        "no eager external_deps under current_only/no-ext"
+    );
+    assert_eq!(
+        lazy.task_calls.get(),
+        0,
+        "no eager task projection without include_tasks"
+    );
     assert!(rm_default.in_progress[0].tasks.is_empty());
 
     let rm_with_tasks = build_roadmap(

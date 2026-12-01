@@ -2,9 +2,9 @@ use super::common::*;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::{RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::DomainToolOutput;
+use acdd_spec::SubtaskStatus;
 use acdd_state::harness::RunHarness;
 use acdd_state::store::traits::{StateBackend, StateReader};
-use acdd_spec::SubtaskStatus;
 use acdd_state::types::{
     ArtifactKind, BlackboardTopic, ClaimOutcome, GateArtifactRecord, GateClaimRecord,
     IsolationMode, NodeStatus, NodeStatusPatch, NodeVersionExpectation, StoragePreconditions,
@@ -2778,10 +2778,7 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
                 .load_tombstone(&RunId::new("run-life-001").unwrap())
                 .unwrap()
                 .is_none());
-            assert!(harness
-                .load_tombstone(&done_id)
-                .unwrap()
-                .is_some());
+            assert!(harness.load_tombstone(&done_id).unwrap().is_some());
         }
         other => panic!("unexpected purge Clear output: {other:?}"),
     }
@@ -3369,7 +3366,13 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
     let show_cases = [
         ("default_compact", None, false, false, 0usize),
         ("with_profile", None, true, true, 0usize),
-        ("proof_only", Some(ArtifactSelector::Proof), false, false, 1usize),
+        (
+            "proof_only",
+            Some(ArtifactSelector::Proof),
+            false,
+            false,
+            1usize,
+        ),
         (
             "findings_only",
             Some(ArtifactSelector::Findings),
@@ -3377,7 +3380,13 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
             false,
             1usize,
         ),
-        ("all_artifacts", Some(ArtifactSelector::All), false, false, 3usize),
+        (
+            "all_artifacts",
+            Some(ArtifactSelector::All),
+            false,
+            false,
+            3usize,
+        ),
     ];
     for (label, artifact, include_profile, expect_profile, expect_payloads) in show_cases {
         let StateQueryOutput::Show(s) = queries::execute_query(
@@ -3391,8 +3400,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
                 include_profile,
             }),
         )
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected Show output ({label})");
         };
         assert_eq!(
@@ -3405,7 +3413,11 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
             3,
             "AcceptedSnapshot must be excluded ({label})"
         );
-        let payload_count = s.gate_artifacts.iter().filter(|a| a.payload.is_some()).count();
+        let payload_count = s
+            .gate_artifacts
+            .iter()
+            .filter(|a| a.payload.is_some())
+            .count();
         assert_eq!(payload_count, expect_payloads, "payload count ({label})");
     }
 
@@ -3425,8 +3437,7 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
                 detail,
             }),
         )
-        .unwrap()
-        else {
+        .unwrap() else {
             panic!("expected Context output");
         };
         assert_eq!(ctx.full_detail, expect_full);

@@ -4,7 +4,7 @@ use super::super::common::{
 };
 use super::common::{collect_scoped_worktree_files, for_each_candidate_file, CodeDomainProvider};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::{checked_child, is_doc_path};
 use acdd_core::lint::{LintCategory, LintSeverity};

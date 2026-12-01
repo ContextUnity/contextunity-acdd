@@ -9,7 +9,7 @@ use super::snapshot::{
     blob_oid_at, collect_literal_scope_paths, guard_candidate_path, list_stage_entries,
     list_untracked_entries, remove_confined_file, TemporaryGitIndex,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::fs::{atomic_write, checked_child, open_confined};

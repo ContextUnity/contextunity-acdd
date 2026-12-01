@@ -27,7 +27,7 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def;
 use acdd_core::config::WORKTREES_DIR;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::TreeOid;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::telemetry::SpanId;

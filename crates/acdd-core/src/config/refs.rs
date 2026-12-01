@@ -55,9 +55,7 @@ pub fn parse_confined_ref(
     if path_part.contains('\\') || !is_normalized_relative(Path::new(path_part)) {
         return Err(AcddError::new(
             error_code,
-            format!(
-                "{kind_label} path '{path_part}' must be a normalized workspace-relative path"
-            ),
+            format!("{kind_label} path '{path_part}' must be a normalized workspace-relative path"),
         ));
     }
     let normalized_pin = match pin_part {
@@ -223,8 +221,7 @@ pub fn resolve_and_read_confined_ref(
     kind_label: &str,
 ) -> Result<ResolvedConfinedRef, AcddError> {
     let (raw_path, expected_pin) = parse_confined_ref(raw_ref, error_code, kind_label)?;
-    let rel_path =
-        resolve_confined_ref_path(root, &raw_path, search_dirs, error_code, kind_label)?;
+    let rel_path = resolve_confined_ref_path(root, &raw_path, search_dirs, error_code, kind_label)?;
     let bytes = read_confined_ref_bytes(root, &rel_path, error_code, kind_label)?;
     if let Some(pin) = expected_pin {
         verify_confined_sha256_prefix(&bytes, &pin, &rel_path, error_code, kind_label)?;
@@ -274,9 +271,7 @@ pub fn collect_confined_yaml_files(
         if norm.is_empty() || trimmed.contains('\\') || !is_normalized_relative(Path::new(&norm)) {
             return Err(AcddError::new(
                 error_code,
-                format!(
-                    "{kind_label} path '{entry}' must be a normalized workspace-relative path"
-                ),
+                format!("{kind_label} path '{entry}' must be a normalized workspace-relative path"),
             ));
         }
         let abs = match checked_child(root, Path::new(&norm)) {
@@ -392,9 +387,10 @@ impl super::schema::SpecConfig {
         let mut dirs = BTreeSet::new();
         for pat in self.patterns() {
             for variant in crate::path_policy::expand_glob_braces(pat) {
-                let norm = super::schema::normalize_spec_collection_path(&variant).map_err(|err| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string())
-                })?;
+                let norm =
+                    super::schema::normalize_spec_collection_path(&variant).map_err(|err| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string())
+                    })?;
                 let segs: Vec<&str> = norm.split('/').collect();
                 expand_spec_dir_segments(self, root, Path::new(""), &segs, &mut dirs)?;
             }

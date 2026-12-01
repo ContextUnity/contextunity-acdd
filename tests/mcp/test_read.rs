@@ -884,7 +884,10 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
             String::from_utf8_lossy(&cli_read_out.stderr)
         );
         let cli_read: serde_json::Value = serde_json::from_slice(&cli_read_out.stdout).unwrap();
-        assert_eq!(cli_read["node"], no_hints["node"], "{cli_args:?}: {cli_read}");
+        assert_eq!(
+            cli_read["node"], no_hints["node"],
+            "{cli_args:?}: {cli_read}"
+        );
     }
     let cli_search_out = run_cli_json(
         &w,

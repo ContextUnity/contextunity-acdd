@@ -19,7 +19,7 @@ use crate::usecases::lifecycle::{
     read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
 };
 use acdd_core::config::{SpecConfig, CLAIM_TRAILER_KEY};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::read_git_blob_utf8;
@@ -382,7 +382,8 @@ fn load_spec_for_tombstone(
     ];
     for (root, rel) in candidates.into_iter().flatten() {
         if let Ok(raw) = read_confined_utf8(root, rel) {
-            if let Ok(doc) = parse_spec_in_collections(&raw, collections, collection_hint, Some(rel))
+            if let Ok(doc) =
+                parse_spec_in_collections(&raw, collections, collection_hint, Some(rel))
             {
                 return Some(doc);
             }

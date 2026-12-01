@@ -5,7 +5,7 @@ use crate::types::{
     BlackboardStatus, BlackboardTopic, GateNodeRecord, RunGraphSnapshot, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_command;
 use acdd_core::ids::TreeOid;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};

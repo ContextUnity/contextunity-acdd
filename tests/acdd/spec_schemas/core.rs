@@ -5,9 +5,7 @@ use acdd_core::ids::{RunId, RunName};
 use acdd_core::schema::SchemaDef;
 use acdd_spec::schema::{builtin_contract_schema, builtin_spec_schema};
 use acdd_spec::spec::parse_spec_with_schema;
-use acdd_spec::{
-    materialize_ephemeral_goal_spec_with_options, parse_spec, SpecStatus,
-};
+use acdd_spec::{materialize_ephemeral_goal_spec_with_options, parse_spec, SpecStatus};
 use serde_json::json;
 
 #[test]
@@ -18,7 +16,10 @@ fn default_contract_spec_without_explicit_spec_key_parses() {
     assert_eq!(doc.spec, None);
     assert_eq!(doc.status, SpecStatus::Planned);
     assert_eq!(doc.owners, vec!["crates/acdd-spec/src/"]);
-    assert_eq!(doc.fields.get("owners"), Some(&json!(["crates/acdd-spec/src/"])));
+    assert_eq!(
+        doc.fields.get("owners"),
+        Some(&json!(["crates/acdd-spec/src/"]))
+    );
     assert_eq!(doc.tasks.len(), 1);
 }
 
@@ -57,7 +58,8 @@ fn builtin_contract_and_memory_bases_resolve_and_validate() {
         .properties
         .insert("priority".to_owned(), priority_schema);
 
-    let custom_raw = "---\nid: AC-777\ntitle: Custom Field Spec\nspec: contract\npriority: high\n---\n";
+    let custom_raw =
+        "---\nid: AC-777\ntitle: Custom Field Spec\nspec: contract\npriority: high\n---\n";
     let custom_doc =
         parse_spec_with_schema(custom_raw, Some(&custom_schema)).expect("custom schema parses");
     assert_eq!(custom_doc.fields.get("priority"), Some(&json!("high")));
@@ -81,7 +83,10 @@ fn ephemeral_goal_writes_goal_frontmatter_instead_of_spec() {
         .expect("materialize goal spec");
 
         assert!(rendered.contains("spec: contract"), "{rendered}");
-        assert!(rendered.contains("goal: Fix token expiry bug"), "{rendered}");
+        assert!(
+            rendered.contains("goal: Fix token expiry bug"),
+            "{rendered}"
+        );
         assert!(!rendered.contains("doc_type:"), "{rendered}");
 
         let doc = parse_spec(&rendered).expect("re-parse ephemeral goal spec");

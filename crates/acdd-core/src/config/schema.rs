@@ -190,7 +190,8 @@ impl Default for SpecConfig {
 }
 
 /// Default single-segment directory and router-doc ignore patterns for spec collections when `ignore:` is omitted.
-pub(crate) const DEFAULT_SPEC_IGNORE: &[&str] = &["archive", ".*", "README.md", "AGENTS.md", "CLAUDE.md"];
+pub(crate) const DEFAULT_SPEC_IGNORE: &[&str] =
+    &["archive", ".*", "README.md", "AGENTS.md", "CLAUDE.md"];
 
 impl SpecConfig {
     /// Effective built-in base (`"contract"` or `"memory"`) for a named collection,
@@ -420,11 +421,17 @@ pub fn default_specs() -> BTreeMap<String, SpecConfig> {
     ])
 }
 
-fn validate_spec_fields_schema(schema: &SchemaDef, ctx: &str) -> std::result::Result<(), AcddError> {
+fn validate_spec_fields_schema(
+    schema: &SchemaDef,
+    ctx: &str,
+) -> std::result::Result<(), AcddError> {
     if schema.schema_type != "object" {
         return Err(AcddError::new(
             ErrorCode::SpecSchemaInvalid,
-            format!("{ctx} schema must have type 'object', got '{}'", schema.schema_type),
+            format!(
+                "{ctx} schema must have type 'object', got '{}'",
+                schema.schema_type
+            ),
         ));
     }
     schema

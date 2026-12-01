@@ -94,7 +94,10 @@ gates:
         None,
     )
     .unwrap();
-    assert_eq!(child.paths.get("docs"), Some(&vec!["docs/design/**".to_owned()]));
+    assert_eq!(
+        child.paths.get("docs"),
+        Some(&vec!["docs/design/**".to_owned()])
+    );
     assert_eq!(
         child.paths.get("design"),
         Some(&vec!["docs/design/**".to_owned()])
@@ -183,9 +186,14 @@ gates:
             "{label}: expected '{expected_substr}' in '{full_diag}'"
         );
         if label == "empty_paths_scope_root" {
-            let expand_err = to_machine_profile(&resolved, Some(&effective_cols))
-                .expect_err("expand_gate_scope must also fail closed on empty paths.<name> in scope:");
-            assert_eq!(expand_err.code, ErrorCode::WorkflowSchemaInvalid, "{expand_err}");
+            let expand_err = to_machine_profile(&resolved, Some(&effective_cols)).expect_err(
+                "expand_gate_scope must also fail closed on empty paths.<name> in scope:",
+            );
+            assert_eq!(
+                expand_err.code,
+                ErrorCode::WorkflowSchemaInvalid,
+                "{expand_err}"
+            );
         }
     }
 
@@ -299,9 +307,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
         .gates
         .iter()
         .find_map(|item| match item {
-            MachineGraphItem::TasksBlock(tb) => {
-                tb.gates.iter().find(|g| g.id.as_str() == "build")
-            }
+            MachineGraphItem::TasksBlock(tb) => tb.gates.iter().find(|g| g.id.as_str() == "build"),
             _ => None,
         })
         .unwrap();
@@ -704,13 +710,22 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
     let md = render_claim_prompt_markdown(&assembled, None);
     assert!(md.contains("paths.notes"), "{md}");
     assert!(md.contains("specs.memories"), "{md}");
-    assert!(md.contains("NOTE-CITED") || md.contains("Cited Note Title"), "{md}");
-    assert!(md.contains("- `MEM-002` (active, `.acdd/memories/MEM-002.md`): Cited Memory"), "{md}");
+    assert!(
+        md.contains("NOTE-CITED") || md.contains("Cited Note Title"),
+        "{md}"
+    );
+    assert!(
+        md.contains("- `MEM-002` (active, `.acdd/memories/MEM-002.md`): Cited Memory"),
+        "{md}"
+    );
     assert!(
         md.contains("- `MEM-RULE#rule-cited` (planned, `.acdd/memories/MEM-RULE.md`): Cited memory rule must win"),
         "{md}"
     );
-    assert!(!md.contains("- ``"), "render_specs_lens must not emit empty labels: {md}");
+    assert!(
+        !md.contains("- ``"),
+        "render_specs_lens must not emit empty labels: {md}"
+    );
 
     // Tight per-lens max_bytes keeps Tier 1 cited item even when 6 smaller Tier 4 items could fit.
     let tight_notes = providers

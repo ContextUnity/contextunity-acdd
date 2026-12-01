@@ -1,8 +1,8 @@
 //! External cross-run/cross-workspace dependency resolution and run-level `depends_on` checks.
 
 use super::snapshot::{
-    find_latest_matching_tombstone, load_dep_snapshot, tombstone_superseded_by_cleared, DepSnapshot,
-    PreloadedDepContext,
+    find_latest_matching_tombstone, load_dep_snapshot, tombstone_superseded_by_cleared,
+    DepSnapshot, PreloadedDepContext,
 };
 use super::syntax::{
     checkout_scoped_target_selector, effective_active_run_config, resolve_observation_context,
@@ -16,7 +16,7 @@ use crate::usecases::lifecycle::{
     effective_spec_collections, list_all_runs, list_all_tombstones, primary_workspace_root,
 };
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::canonical_root;
 use acdd_core::git::{list_owned_worktrees, read_git_blob_utf8};
 use acdd_core::ids::{CommitOid, RunId, TaskRef};
@@ -275,7 +275,15 @@ pub(crate) fn resolve_tombstone_dep(
         Ok(())
     } else if let Some(t_ref) = task_sel {
         if let Some(ref arch_rel) = latest.archive_path {
-            resolve_archived_tombstone_task(ws_path, collections, latest, arch_rel, t_ref, dep_label, preloaded)
+            resolve_archived_tombstone_task(
+                ws_path,
+                collections,
+                latest,
+                arch_rel,
+                t_ref,
+                dep_label,
+                preloaded,
+            )
         } else if latest.is_ephemeral && t_ref == "goal" {
             Ok(())
         } else {
@@ -326,7 +334,14 @@ fn resolve_archived_tombstone_task(
             };
         }
     }
-    verify_archived_task_completed(ws_path, collections, arch_rel, latest.closed_commit.as_ref(), t_ref, dep_label)
+    verify_archived_task_completed(
+        ws_path,
+        collections,
+        arch_rel,
+        latest.closed_commit.as_ref(),
+        t_ref,
+        dep_label,
+    )
 }
 
 struct ReaderRuntimeOverlay<'a> {
@@ -354,7 +369,15 @@ impl SpecRuntimeOverlay for ReaderRuntimeOverlay<'_> {
         task_sel: Option<&str>,
         dep_label: &str,
     ) -> Result<Option<RuntimeDepResolution>, AcddError> {
-        resolve_tombstone_dep(ws_path, collections, self.reader, run_sel, task_sel, dep_label, self.preloaded)
+        resolve_tombstone_dep(
+            ws_path,
+            collections,
+            self.reader,
+            run_sel,
+            task_sel,
+            dep_label,
+            self.preloaded,
+        )
     }
 }
 
@@ -426,8 +449,17 @@ pub fn verify_run_level_depends_on(
             ));
         }
         let (ws_alias_opt, run_sel, task_sel) = match parse_dep_syntax(trimmed, &BTreeSet::new())? {
-            ParsedDepSyntax::LocalSpec { spec_id, task_ref, item_ref } => (None, spec_id, task_ref.or(item_ref)),
-            ParsedDepSyntax::LinkedSpec { ws_alias, spec_id, task_ref, item_ref } => (Some(ws_alias), spec_id, task_ref.or(item_ref)),
+            ParsedDepSyntax::LocalSpec {
+                spec_id,
+                task_ref,
+                item_ref,
+            } => (None, spec_id, task_ref.or(item_ref)),
+            ParsedDepSyntax::LinkedSpec {
+                ws_alias,
+                spec_id,
+                task_ref,
+                item_ref,
+            } => (Some(ws_alias), spec_id, task_ref.or(item_ref)),
             ParsedDepSyntax::LocalTask(task_ref) => {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
@@ -435,23 +467,36 @@ pub fn verify_run_level_depends_on(
                 ));
             }
         };
-        let (ws_path, ws_collections, reader_owned): (PathBuf, BTreeMap<String, SpecConfig>, Option<SqliteStateReader>) =
-            if let Some(ref ws_alias) = ws_alias_opt {
-                let canon = resolve_linked_workspace_root(ws_alias, trimmed, &config.linked_workspaces, &spec_repos)?;
-                if same_repository(&primary, &canon) {
-                    let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
-                        effective_spec_collections(config)
-                    } else {
-                        load_ws_adapter(&canon)?.specs
-                    };
-                    (canon, collections, None)
+        let (ws_path, ws_collections, reader_owned): (
+            PathBuf,
+            BTreeMap<String, SpecConfig>,
+            Option<SqliteStateReader>,
+        ) = if let Some(ref ws_alias) = ws_alias_opt {
+            let canon = resolve_linked_workspace_root(
+                ws_alias,
+                trimmed,
+                &config.linked_workspaces,
+                &spec_repos,
+            )?;
+            if same_repository(&primary, &canon) {
+                let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
+                    effective_spec_collections(config)
                 } else {
-                    let (checkout, db_path, collections) = resolve_observation_context(&canon, &primary, config, None)?;
-                    (checkout, collections, Some(SqliteStateReader::new(db_path)))
-                }
+                    load_ws_adapter(&canon)?.specs
+                };
+                (canon, collections, None)
             } else {
-                (config.worktree.clone(), effective_spec_collections(config), None)
-            };
+                let (checkout, db_path, collections) =
+                    resolve_observation_context(&canon, &primary, config, None)?;
+                (checkout, collections, Some(SqliteStateReader::new(db_path)))
+            }
+        } else {
+            (
+                config.worktree.clone(),
+                effective_spec_collections(config),
+                None,
+            )
+        };
 
         let reader: &dyn StateReader = match reader_owned {
             Some(ref r) => r,

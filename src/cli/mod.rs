@@ -289,8 +289,8 @@ impl Cli {
                 .root_from_cli
                 .then_some(self.root.as_deref())
                 .flatten();
-            let target = crate::state_bridge::resolve_exec_target(
-                &crate::state_bridge::ExecResolveInput {
+            let target =
+                crate::state_bridge::resolve_exec_target(&crate::state_bridge::ExecResolveInput {
                     explicit_cli_root,
                     env_workspace_root: sources.env_workspace_root.as_deref(),
                     env_worktree: sources.env_worktree.as_deref(),
@@ -300,8 +300,7 @@ impl Cli {
                     run_selector: run.as_deref(),
                     run_from_cli: sources.run_from_cli,
                     cwd: &cwd,
-                },
-            )?;
+                })?;
             let Some((program, args)) = command.split_first() else {
                 bail!("exec requires a program and optional arguments after '--'");
             };
@@ -395,7 +394,11 @@ impl Cli {
             if let Ok(report) =
                 acdd_core::config::load_adapter_report(&root, explicit_config.as_deref())
             {
-                if !report.adapter.modules.is_subsystem_enabled(SubsystemId::Spec) {
+                if !report
+                    .adapter
+                    .modules
+                    .is_subsystem_enabled(SubsystemId::Spec)
+                {
                     return Err(AcddError::new(
                         ErrorCode::FeatureDisabled,
                         "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
@@ -423,16 +426,17 @@ impl Cli {
             );
             writeln!(output, "{formatted}")?;
             if failed {
-                let has_non_spec_err = result["diagnostics"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|d| {
-                        d["status"] == "fail"
-                            && d["code"]
-                                .as_str()
-                                .is_some_and(|c| c != ErrorCode::SpecSchemaInvalid.as_str())
-                    });
+                let has_non_spec_err =
+                    result["diagnostics"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|d| {
+                            d["status"] == "fail"
+                                && d["code"]
+                                    .as_str()
+                                    .is_some_and(|c| c != ErrorCode::SpecSchemaInvalid.as_str())
+                        });
                 let code = if has_non_spec_err {
                     ErrorCode::WorkflowSchemaInvalid
                 } else {
@@ -795,7 +799,14 @@ mod tests {
             vec!["acdd", "show", "--run", "m1"],
             vec!["acdd", "next", "--run", "m1"],
             vec!["acdd", "roadmap"],
-            vec!["acdd", "roadmap", "--spec", "milestones", "--format", "json"],
+            vec![
+                "acdd",
+                "roadmap",
+                "--spec",
+                "milestones",
+                "--format",
+                "json",
+            ],
             vec!["acdd", "claim", "t1.build", "--run", "m1", "--worker", "w1"],
             vec!["acdd", "verify", "t1.build", "--run", "m1"],
             vec![
@@ -912,9 +923,11 @@ mod tests {
                     .unwrap()
                     .block_on(cli_force.run_with_writer(&mut out))
                     .unwrap();
-                assert!(fs::read_to_string(root.join(".acdd/workflows/default.yaml"))
-                    .unwrap()
-                    .contains("inherit: code"));
+                assert!(
+                    fs::read_to_string(root.join(".acdd/workflows/default.yaml"))
+                        .unwrap()
+                        .contains("inherit: code")
+                );
             }
         }
 
@@ -1233,9 +1246,19 @@ mod tests {
             ],
             vec!["read", "--selector", "ExampleSym"],
             vec!["read", "--selector", "ExampleSym", "--path", "src/lib.rs"],
-            vec!["read", "--mode", "search", "--query", "needle", "--path", "src"],
+            vec![
+                "read", "--mode", "search", "--query", "needle", "--path", "src",
+            ],
             vec!["query", "search", "parse*", "--path", "src/"],
-            vec!["query", "run", "duplicates", "--level", "symbol", "--path", "src"],
+            vec![
+                "query",
+                "run",
+                "duplicates",
+                "--level",
+                "symbol",
+                "--path",
+                "src",
+            ],
             vec!["docs", "get", "README.md", "--detail", "compact"],
         ] {
             assert!(Cli::try_parse_from(std::iter::once("acdd").chain(args)).is_ok());

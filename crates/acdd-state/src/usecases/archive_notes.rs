@@ -154,7 +154,10 @@ pub(super) fn build_archive_render_input(
                     return None;
                 };
                 let rec = serde_json::from_str::<Receipt>(&a.payload_json).ok()?;
-                Some(((seq_order, a.claim_revision, a.created_at.as_str(), idx), rec))
+                Some((
+                    (seq_order, a.claim_revision, a.created_at.as_str(), idx),
+                    rec,
+                ))
             })
             .max_by(|(k_a, _), (k_b, _)| k_a.cmp(k_b))
             .map(|(_, rec)| rec);

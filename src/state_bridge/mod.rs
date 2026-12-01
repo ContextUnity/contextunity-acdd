@@ -7,16 +7,16 @@ mod overview;
 pub(crate) mod spec_domain;
 
 pub(crate) use code_domain::CodeDomainProvider;
-pub(crate) use common::{execute_state_command_with_config, resolve_gate_proof};
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::{execute_state_command, execute_state_query, InvocationSettings};
+pub(crate) use common::{execute_state_command_with_config, resolve_gate_proof};
 pub(crate) use docs_domain::DocsDomainProvider;
 pub(crate) use overview::overview;
 pub(crate) use spec_domain::SpecDomainProvider;
 
 use acdd_core::config::Adapter;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
 use acdd_core::subsystems::SubsystemId;
@@ -49,10 +49,7 @@ pub fn build_domain_providers(
             config.clone(),
             code_db_owned,
         )),
-        Arc::new(SpecDomainProvider::new(
-            root.to_path_buf(),
-            config.clone(),
-        )),
+        Arc::new(SpecDomainProvider::new(root.to_path_buf(), config.clone())),
     ];
     providers.extend(extra_providers);
     common::build_composite_providers(config, providers)
@@ -184,9 +181,7 @@ fn resolve_exec_checkout_target(
     explicit_state_db: Option<&Path>,
 ) -> Result<ExecTarget, AcddError> {
     let adapter_root = if explicit_config.is_some()
-        || checkout
-            .join(acdd_core::config::ACDD_CONFIG_FILE)
-            .is_file()
+        || checkout.join(acdd_core::config::ACDD_CONFIG_FILE).is_file()
     {
         &checkout
     } else {
@@ -209,11 +204,7 @@ fn resolve_exec_run_target(
     run: &acdd_state::types::RunRecord,
     primary: &Path,
 ) -> Result<ExecTarget, AcddError> {
-    let raw_wt = run
-        .worktree
-        .as_deref()
-        .map(Path::new)
-        .unwrap_or(primary);
+    let raw_wt = run.worktree.as_deref().map(Path::new).unwrap_or(primary);
     let worktree = canonical_existing_dir(raw_wt)?;
     Ok(ExecTarget {
         worktree,
@@ -330,7 +321,8 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
         ));
     }
     let state_db = resolve_exec_state_db(&primary, &anchor, input.explicit_state_db, &adapter)?;
-    let engine_cfg = build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
+    let engine_cfg =
+        build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
     let reader = acdd_state::store::sqlite::SqliteStateReader::new(state_db);
 
     if let Some(raw_worker) = input.worker {

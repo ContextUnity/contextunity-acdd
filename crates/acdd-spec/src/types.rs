@@ -1,6 +1,6 @@
 //! Pure specification value types and stateless request/response DTOs.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

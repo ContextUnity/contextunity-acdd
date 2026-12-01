@@ -131,7 +131,12 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
         let mut decoded = decode_facts(&encoded).unwrap();
         if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
             let skels = decode_statement_skeletons(&skel_blob).unwrap();
-            for (entry, (_, hashes)) in decoded.facts.statement_fingerprints.iter_mut().zip(skels.iter()) {
+            for (entry, (_, hashes)) in decoded
+                .facts
+                .statement_fingerprints
+                .iter_mut()
+                .zip(skels.iter())
+            {
                 for (stmt, &h) in entry.statements.iter_mut().zip(hashes.iter()) {
                     stmt.skeleton_hash = h;
                 }
@@ -150,7 +155,12 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
         let mut roundtrip = TypedFacts::decode_with_string_table(&raw, &mut cursor).unwrap();
         if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
             let skels = decode_statement_skeletons(&skel_blob).unwrap();
-            for (entry, (_, hashes)) in roundtrip.facts.statement_fingerprints.iter_mut().zip(skels.iter()) {
+            for (entry, (_, hashes)) in roundtrip
+                .facts
+                .statement_fingerprints
+                .iter_mut()
+                .zip(skels.iter())
+            {
                 for (stmt, &h) in entry.statements.iter_mut().zip(hashes.iter()) {
                     stmt.skeleton_hash = h;
                 }

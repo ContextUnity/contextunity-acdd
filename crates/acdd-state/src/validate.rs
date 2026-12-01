@@ -4,11 +4,6 @@
 //! `StateQuery::Validate`, and `docs check` share structural, profile, and state-backed checks.
 
 use crate::machine::{effective_task_tags, matches_when};
-use crate::workflow::{
-    collect_workflow_glob_warnings, resolve_optional_workflow_ref_with_dirs,
-    resolve_workflow_from_str_with_dirs, resolve_workflow_ref_with_dirs, validate_workflow,
-    ResolvedWorkflow, WorkflowValidationOptions,
-};
 use crate::store::traits::StateReader;
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::try_resolve_effective_state_db;
@@ -17,6 +12,11 @@ use crate::usecases::lifecycle::{
     effective_modules_for_profile, effective_spec_collections, validate_profile_fail_closed,
 };
 use crate::usecases::overlay::{validate_spec_dependencies, StateRuntimeOverlay};
+use crate::workflow::{
+    collect_workflow_glob_warnings, resolve_optional_workflow_ref_with_dirs,
+    resolve_workflow_from_str_with_dirs, resolve_workflow_ref_with_dirs, validate_workflow,
+    ResolvedWorkflow, WorkflowValidationOptions,
+};
 use acdd_core::config::{
     validate_external_spec_yaml, validate_lint_file_yaml, Adapter, SpecConfig, ACDD_CONFIG_FILE,
     ACDD_DIR,
@@ -46,7 +46,8 @@ fn resolve_validation_state_db(
     match try_resolve_effective_state_db(root, None) {
         Ok(path) => Ok(Some(path)),
         Err(err) if err.code == ErrorCode::WorkflowSchemaInvalid => {
-            let root_canon = acdd_core::fs::canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+            let root_canon =
+                acdd_core::fs::canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
             let primary = acdd_core::git::primary_worktree_root(&root_canon)
                 .unwrap_or_else(|| root_canon.clone());
             if primary != root_canon {
@@ -161,12 +162,8 @@ pub fn validate_workspace(
     let state_overlay;
     let overlay: &dyn SpecRuntimeOverlay = if require_bound {
         let state_db_override = resolve_validation_state_db(root, explicit_config)?;
-        state_overlay = StateRuntimeOverlay::for_validation(
-            root,
-            &adapter,
-            None,
-            state_db_override.as_deref(),
-        );
+        state_overlay =
+            StateRuntimeOverlay::for_validation(root, &adapter, None, state_db_override.as_deref());
         &state_overlay
     } else {
         &noop
@@ -319,8 +316,12 @@ pub fn validate_document(
             );
         }
         Some(DocumentKind::Spec) => {
-            let owning_col = match_spec_collection(&adapter.specs, &rel_display)
-                .and_then(|name| adapter.specs.get_key_value(&name).map(|(k, v)| (k.as_str(), v)));
+            let owning_col = match_spec_collection(&adapter.specs, &rel_display).and_then(|name| {
+                adapter
+                    .specs
+                    .get_key_value(&name)
+                    .map(|(k, v)| (k.as_str(), v))
+            });
             let doc = match parse_spec_with_collections(&content, owning_col, &adapter.specs) {
                 Ok(doc) => doc,
                 Err(err) => {

@@ -2,7 +2,7 @@
 //!
 //! `ARCH-INDEX-SPEC-ENTRY` confines `crates/acdd-index` imports of `acdd-spec` strictly to this module.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 
 /// Reason YAML frontmatter could not be split from a Markdown document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

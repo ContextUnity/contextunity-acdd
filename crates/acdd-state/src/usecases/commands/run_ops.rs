@@ -4,7 +4,6 @@ use crate::context::slices::read_spec_readonly;
 use crate::git_ops::worktree::remove_worktree_and_branch;
 use crate::machine::{evaluate_transition, SyncInput, TransitionInput, TransitionOutcome};
 use crate::observability::build_completed_run_digest;
-use crate::workflow::inherit::resolve_workflow_for_rebind;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     ArchiveCleanupEntry, RunTombstoneRecord, StoragePreconditions, TerminalStatus,
@@ -20,8 +19,9 @@ use crate::usecases::lifecycle::{
     read_confined_utf8, resolve_active_run, resolve_source_checkout, to_machine_profile,
     validate_profile_fail_closed, with_repo_lock_and_maintenance,
 };
+use crate::workflow::inherit::resolve_workflow_for_rebind;
 use acdd_core::config::{Adapter, ACDD_DIR};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::discovery::parse_spec_at_relpath;
@@ -309,9 +309,7 @@ fn handle_clear_purge(
             )
         })?;
     if let Some(active) = list_all_runs(backend, None)?.into_iter().find(|r| {
-        r.run_id.as_str() == sel
-            || r.run_name.as_str() == sel
-            || r.spec_id.as_deref() == Some(sel)
+        r.run_id.as_str() == sel || r.run_name.as_str() == sel || r.spec_id.as_deref() == Some(sel)
     }) {
         return Err(AcddError::new(
             ErrorCode::BackendConflict,

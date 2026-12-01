@@ -7,15 +7,15 @@ use acdd_core::ports::{
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
 };
 use acdd_core::response::{pack_knapsack_indices, KnapsackItem};
+use acdd_spec::spec::TaskSpec;
+use acdd_spec::{InvariantsState, SpecDocument, SpecStatus};
 use acdd_state::context::{ClaimContextRequest, GateContextAssembler};
+use acdd_state::types::{
+    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunRecord, RunStatus,
+};
 use acdd_state::workflow::{
     schema::{GateGuidanceRef, GuidanceEntry},
     GateDef, ResolvedWorkflow, RoleDef,
-};
-use acdd_spec::spec::TaskSpec;
-use acdd_spec::{InvariantsState, SpecDocument, SpecStatus};
-use acdd_state::types::{
-    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunRecord, RunStatus,
 };
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
@@ -852,7 +852,10 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     // on both synthesize (empty scope) and build (with blueprint cited_symbols).
     let cold_wt = root.join(".worktrees/cold-orientation-wt");
     std::fs::create_dir_all(&cold_wt).unwrap();
-    for (gate_scope, label) in [(Vec::new(), "synthesize"), (vec!["src/nonexistent.rs".to_owned()], "build")] {
+    for (gate_scope, label) in [
+        (Vec::new(), "synthesize"),
+        (vec!["src/nonexistent.rs".to_owned()], "build"),
+    ] {
         let mut cold_req = sample_claim_request(
             cold_wt.clone(),
             vec!["code.symbols".to_owned()],
@@ -871,10 +874,14 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         let rrf_hit = cold_items
             .iter()
             .find(|v| {
-                v["qualname"].as_str().is_some_and(|q| q.ends_with("hot_api"))
+                v["qualname"]
+                    .as_str()
+                    .is_some_and(|q| q.ends_with("hot_api"))
                     && v["discovery"].as_str() == Some("repo_rrf")
             })
-            .unwrap_or_else(|| panic!("{label}: expected repo_rrf hit for hot_api: {cold_items:?}"));
+            .unwrap_or_else(|| {
+                panic!("{label}: expected repo_rrf hit for hot_api: {cold_items:?}")
+            });
         let sig = rrf_hit["signature"].as_str().unwrap_or("");
         assert!(
             !sig.is_empty() && sig.contains("hot_api"),
@@ -1033,12 +1040,11 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     soft_req.full_detail = false;
     soft_req.response_max_bytes = COMPACT_CLAIM_MAX_BYTES;
     soft_req.hard_max_bytes = Some(32_768);
-    soft_req
-        .gate
-        .guidance
-        .push(GateGuidanceRef::Inline(acdd_state::workflow::schema::InlineGuidance {
+    soft_req.gate.guidance.push(GateGuidanceRef::Inline(
+        acdd_state::workflow::schema::InlineGuidance {
             inline: "x".repeat(10_400),
-        }));
+        },
+    ));
     let degraded = GateContextAssembler::assemble(&soft_req, &provider).unwrap();
     assert!(degraded.total_bytes > COMPACT_CLAIM_MAX_BYTES && degraded.total_bytes <= 32_768);
     assert!(degraded

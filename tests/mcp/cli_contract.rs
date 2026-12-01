@@ -3,10 +3,8 @@ use crate::common::Workspace;
 
 #[test]
 fn real_cli_preserves_captured_output_parser_errors_and_process_exit_status() {
-    let workspace = Workspace::with_files(&[
-        ("acdd.yaml", "preset: minimal\n"),
-        ("notes.txt", "hello\n"),
-    ]);
+    let workspace =
+        Workspace::with_files(&[("acdd.yaml", "preset: minimal\n"), ("notes.txt", "hello\n")]);
     for args in [
         vec!["--format", "json", "read", "notes.txt"],
         vec!["read", "../notes.txt"],

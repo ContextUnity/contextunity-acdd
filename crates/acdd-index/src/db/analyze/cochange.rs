@@ -213,9 +213,7 @@ pub fn collect_untouched_cochange_siblings(
         let changed: String = row.get(0)?;
         let sib_path: String = row.get(1)?;
         let shared: usize = row.get(2)?;
-        if shared > 0
-            && !changed_set.contains(sib_path.as_str())
-            && exposure.is_allowed(&sib_path)
+        if shared > 0 && !changed_set.contains(sib_path.as_str()) && exposure.is_allowed(&sib_path)
         {
             siblings.push((changed, sib_path, shared));
         }

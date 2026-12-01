@@ -1,13 +1,13 @@
 use super::*;
-use crate::workflow::{
-    resolve_workflow_ref_with_dirs,
-    schema::{GateGuidanceRef, GuidanceEntry, InlineGuidance},
-    GateDef, ResolvedWorkflow, RoleDef,
-};
 use crate::types::{
     BlackboardRecord, BlackboardStatus, BlackboardTopic, FindingItem, FindingSeverity,
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RejectionFindings, RejectionKind,
     RunRecord, RunStatus,
+};
+use crate::workflow::{
+    resolve_workflow_ref_with_dirs,
+    schema::{GateGuidanceRef, GuidanceEntry, InlineGuidance},
+    GateDef, ResolvedWorkflow, RoleDef,
 };
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
@@ -42,7 +42,8 @@ impl DomainProvider for LensMockProvider {
                 .filter(|k| !k.contains('.'))
                 .map(|k| ContextCapability {
                     name: k.clone(),
-                    scope_mode: if self.domain == "code" && matches!(k.as_str(), "symbols" | "tests")
+                    scope_mode: if self.domain == "code"
+                        && matches!(k.as_str(), "symbols" | "tests")
                     {
                         ContextScopeMode::NodeOnly
                     } else {
@@ -593,7 +594,8 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     let omitted_findings_md = render_claim_prompt_markdown(&omitted_findings, None);
     assert!(
         omitted_findings_md.contains("acdd show t1.build --run run-1")
-            && omitted_findings_md.contains("acdd blackboard --action read --topic findings --run run-1"),
+            && omitted_findings_md
+                .contains("acdd blackboard --action read --topic findings --run run-1"),
         "{omitted_findings_md}"
     );
 
@@ -648,7 +650,10 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         "acdd claim t1.build --detail full --run run-1",
         "acdd context t1.build --run run-1",
     ] {
-        assert!(soft_over_md.contains(hint), "missing hint {hint} in {soft_over_md}");
+        assert!(
+            soft_over_md.contains(hint),
+            "missing hint {hint} in {soft_over_md}"
+        );
     }
 
     // Tier 1 exceeding hard_max_bytes still fails closed with GuidanceBudgetExceeded.
@@ -911,7 +916,10 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         .expect("near-zero available must not trigger GuidanceBudgetExceeded");
     assert!(zero_avail_resp.total_bytes <= zero_avail_req.response_max_bytes);
     assert!(zero_avail_resp.contract.get("attached_specs").is_none());
-    assert!(zero_avail_resp.contract.get("attached_specs_omitted").is_none());
+    assert!(zero_avail_resp
+        .contract
+        .get("attached_specs_omitted")
+        .is_none());
 
     zero_avail_req.hard_max_bytes = Some(CLAIM_FULL_MAX_BYTES);
     let compact_near_zero = build_claim_context(&zero_avail_req, &empty_provider).unwrap();
@@ -921,7 +929,10 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         compact_near_zero.total_bytes,
         zero_avail_req.response_max_bytes
     );
-    assert!(compact_near_zero.contract.get("attached_specs_omitted").is_none());
+    assert!(compact_near_zero
+        .contract
+        .get("attached_specs_omitted")
+        .is_none());
 }
 
 #[test]
@@ -1119,9 +1130,9 @@ fn profile_gates_claim_context_window_budget_matrix() {
 
 #[test]
 fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
-    use acdd_core::schema::SchemaDef;
     use crate::workflow::schema::ProofCatalogDef;
     use crate::workflow::ProofDef;
+    use acdd_core::schema::SchemaDef;
 
     let mut req = base_request();
     req.gate.context.clear();
@@ -1152,7 +1163,8 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         name: "blueprint".to_owned(),
         schema: Box::new(bp_schema),
     };
-    let with_schema = GateContextAssembler::assemble(&req, &CompositeDomainProvider::default()).unwrap();
+    let with_schema =
+        GateContextAssembler::assemble(&req, &CompositeDomainProvider::default()).unwrap();
     assert_eq!(
         with_schema.contract["proof_schema"]["required"],
         json!(["blackboard_decision_id", "tasks"])
@@ -1236,8 +1248,14 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
     });
     tier_req.pre_task_slice = Some(big_slice);
     tier_req.proof_pointers = vec![
-        format!("acdd show blueprint_synthesis.synthesize --artifact proof --run {}", "x".repeat(400)),
-        format!("acdd show blueprint_synthesis.review --artifact proof --run {}", "y".repeat(400)),
+        format!(
+            "acdd show blueprint_synthesis.synthesize --artifact proof --run {}",
+            "x".repeat(400)
+        ),
+        format!(
+            "acdd show blueprint_synthesis.review --artifact proof --run {}",
+            "y".repeat(400)
+        ),
     ];
     let baseline_with_findings = {
         let mut r = tier_req.clone();

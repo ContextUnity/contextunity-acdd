@@ -1,11 +1,11 @@
 pub(super) use acdd_core::ids::{CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId};
+pub(super) use acdd_spec::InvariantsState;
 pub(super) use acdd_state::harness::RunHarness;
 pub(super) use acdd_state::machine::claim::admit_claim;
 pub(super) use acdd_state::machine::inputs::VerifyEvaluation;
 pub(super) use acdd_state::machine::schedule::check_post_task_integration_barrier;
 pub(super) use acdd_state::machine::*;
 pub(super) use acdd_state::store::traits::{exec_tx_with, StateReader, StateTx};
-pub(super) use acdd_spec::InvariantsState;
 pub(super) use acdd_state::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, GateNodeRecord, NodeVersionExpectation,
     RunGraphSnapshot, StoragePreconditions, TransitionPlan, ValidatedObservations,

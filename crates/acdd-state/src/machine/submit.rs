@@ -19,7 +19,7 @@ use crate::types::{
     RejectionKind, RunGraphSnapshot, RunStatus, SubmitAction, TraceStatus, TransitionPlan,
     ValidatedObservations,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{GateSelector, TaskRef, TreeOid, WorkerId};
 use acdd_spec::SubtaskStatus;
 use serde::Deserialize;

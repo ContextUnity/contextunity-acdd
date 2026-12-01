@@ -147,7 +147,13 @@ pub fn draft_spec(
             rendered.push_str(
                 "target: \"Describe task T1 target\"\nscope: []\ntags: [default]\ninvariants: []\nacceptance_criteria: []\n",
             );
-            let preset = ["target", "scope", "tags", "invariants", "acceptance_criteria"];
+            let preset = [
+                "target",
+                "scope",
+                "tags",
+                "invariants",
+                "acceptance_criteria",
+            ];
             for req_field in &item_schema.fields.required {
                 if !preset.contains(&req_field.as_str()) {
                     let val = default_yaml_value(item_schema.fields.properties.get(req_field));

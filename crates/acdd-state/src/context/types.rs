@@ -1,11 +1,11 @@
 //! Shared data types and helper functions for `ClaimResp` assembly and context lenses.
 
-use crate::workflow::{GateDef, ResolvedWorkflow};
 use crate::store::traits::StateReader;
 use crate::types::{
     BlackboardRecord, GateNodeRecord, RejectionFindings, RunGraphSnapshot, RunRecord,
 };
 use crate::usecases::config::StateEngineConfig;
+use crate::workflow::{GateDef, ResolvedWorkflow};
 use acdd_core::ids::{NodeCursor, RunId, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_spec::{Receipt, SpecDocument, Subtask};
@@ -76,8 +76,7 @@ impl ClaimContextRequest {
 
     /// Soft target ceiling for optional Tiers 2–6, never exceeding `effective_hard_max_bytes()`.
     pub(crate) fn optional_target_cap(&self) -> usize {
-        self.response_max_bytes
-            .min(self.effective_hard_max_bytes())
+        self.response_max_bytes.min(self.effective_hard_max_bytes())
     }
 
     /// Byte ceiling for recording `omitted_sections`: uses `optional_target_cap()` when Tier 1 fits,

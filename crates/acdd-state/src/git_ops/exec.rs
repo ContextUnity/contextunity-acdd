@@ -1,6 +1,6 @@
 //! Leaf Git subprocess execution, trailer formatting, and failpoint helpers for `git_ops`.
 
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{canonicalize_macos_var, ScopedTempDir};
 use acdd_core::ids::CommitOid;
 use acdd_core::path_policy::normalize_rel_path;

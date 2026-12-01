@@ -100,7 +100,8 @@ pub fn duplicates_paged(
                     })
                 })
                 .collect();
-            let suggestion = format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
+            let suggestion =
+                format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
             json!({
                 "name": rep.name,
                 "kind": rep.kind,

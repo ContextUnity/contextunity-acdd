@@ -274,10 +274,7 @@ fn finalize_working_workflow(
     Ok(working.resolved)
 }
 
-fn path_cycle_identity(
-    workspace_root: Option<&Path>,
-    rel_path: &str,
-) -> Result<String, AcddError> {
+fn path_cycle_identity(workspace_root: Option<&Path>, rel_path: &str) -> Result<String, AcddError> {
     let norm_rel = rel_path.trim().replace('\\', "/");
     let norm_rel = norm_rel.strip_prefix("./").unwrap_or(&norm_rel);
     let Some(root) = workspace_root else {
@@ -573,9 +570,11 @@ fn strip_disabled_domains_from_gates(
                 .iter()
                 .any(|d| tool_belongs_to_domain(tool, d))
         });
-        gate.gate
-            .context
-            .retain(|ctx| !disabled_domains.iter().any(|d| context_belongs_to_domain(ctx.as_str(), d)));
+        gate.gate.context.retain(|ctx| {
+            !disabled_domains
+                .iter()
+                .any(|d| context_belongs_to_domain(ctx.as_str(), d))
+        });
         gate.gate.guidance.retain(|g| match g {
             super::schema::GateGuidanceRef::Slot(slot) => {
                 !disabled_domains.iter().any(|d| has_domain_prefix(slot, d))
@@ -631,10 +630,7 @@ fn verify_sha256_prefix(
     )
 }
 
-fn apply_parsed_layer(
-    working: &mut WorkingWorkflow,
-    parsed: WorkflowDef,
-) -> Result<(), AcddError> {
+fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Result<(), AcddError> {
     let res = &mut working.resolved;
 
     if let Some(git_patch) = parsed.git {
@@ -1095,10 +1091,7 @@ fn apply_gates_patch(
     Ok(())
 }
 
-fn delete_gate_by_selector(
-    target: &mut Vec<WorkingGate>,
-    selector: &str,
-) -> Result<(), AcddError> {
+fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Result<(), AcddError> {
     if let Some((head, rest)) = selector.split_once('.') {
         if head == "tasks" {
             let mut matching_blocks: Vec<&mut WorkingTasksBlock> = target
@@ -1309,10 +1302,7 @@ fn patch_via_tasks_cursor(
     )
 }
 
-fn patch_existing_working_gate(
-    target: &mut WorkingGate,
-    raw: RawGateDef,
-) -> Result<(), AcddError> {
+fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Result<(), AcddError> {
     let g = &mut target.gate;
 
     raw.role.apply_to_option(&mut g.role, Clone::clone);

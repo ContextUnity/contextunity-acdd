@@ -31,7 +31,7 @@ use crate::usecases::lifecycle::{
     with_repo_lock_and_maintenance_unchecked,
 };
 use acdd_core::config::SNAPSHOT_REF_PREFIX;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
 use acdd_core::ids::RunId;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};

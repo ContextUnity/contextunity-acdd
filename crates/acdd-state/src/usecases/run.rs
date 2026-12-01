@@ -30,7 +30,7 @@ use crate::usecases::lifecycle::{
 use crate::usecases::queries::find_profile_gate_def_ref;
 use crate::usecases::submit::handle_submit_dyn;
 use crate::usecases::verify::handle_verify_with_failure_return;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{NodeCursor, RunId, TaskRef, WorkerId};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::telemetry::{SpanId, TraceId, TraceParent};

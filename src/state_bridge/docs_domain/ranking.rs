@@ -1,8 +1,6 @@
 //! Candidate ranking, citation matching, and frontmatter metadata parsing for `paths.*` / `specs.*` lenses.
 
-use super::super::common::{
-    budget_scored_items, collect_active_diff_paths, open_code_db_readonly,
-};
+use super::super::common::{budget_scored_items, collect_active_diff_paths, open_code_db_readonly};
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
 };
@@ -234,7 +232,11 @@ pub(super) fn classify_path_candidate(
     }
     if rel == "TESTS.md" {
         if frontmatter_scopes.is_empty() {
-            return (vec!["tests/**".to_owned(), "TESTS.md".to_owned()], false, 200);
+            return (
+                vec!["tests/**".to_owned(), "TESTS.md".to_owned()],
+                false,
+                200,
+            );
         }
         return (
             frontmatter_scopes.to_vec(),
@@ -277,10 +279,7 @@ pub(super) fn build_doc_id_tokens(rel_path: &str, explicit_id: Option<&str>) -> 
         tokens.push(id.to_owned());
     }
     if let Some(stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) {
-        if stem.len() >= 4
-            && !is_generic_basename_stem(stem)
-            && !tokens.iter().any(|t| t == stem)
-        {
+        if stem.len() >= 4 && !is_generic_basename_stem(stem) && !tokens.iter().any(|t| t == stem) {
             tokens.push(stem.to_owned());
         }
         let prefix = stem.split('-').next().unwrap_or_default();
@@ -312,8 +311,8 @@ fn contains_ascii_ci_word(haystack_lower: &str, needle: &str) -> bool {
     while let Some(pos) = haystack_lower[start..].find(&needle_lower) {
         let abs = start + pos;
         let end = abs + needle_lower.len();
-        let left_ok = abs == 0
-            || (!is_citation_ident_char(bytes[abs - 1]) && bytes[abs - 1] != b'.');
+        let left_ok =
+            abs == 0 || (!is_citation_ident_char(bytes[abs - 1]) && bytes[abs - 1] != b'.');
         let right_ok = end == bytes.len()
             || (!is_citation_ident_char(bytes[end])
                 && !(bytes[end] == b'.'
@@ -321,13 +320,20 @@ fn contains_ascii_ci_word(haystack_lower: &str, needle: &str) -> bool {
         if left_ok && right_ok {
             return true;
         }
-        start = abs + haystack_lower[abs..].chars().next().map_or(1, char::len_utf8);
+        start = abs
+            + haystack_lower[abs..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
     }
     false
 }
 
 fn is_direct_citation(cand: &RankedDocCandidate, citation_lower: &str) -> bool {
-    let is_generic_root_doc = matches!(cand.rel_path.as_str(), "AGENTS.md" | "TESTS.md" | "README.md");
+    let is_generic_root_doc = matches!(
+        cand.rel_path.as_str(),
+        "AGENTS.md" | "TESTS.md" | "README.md"
+    );
     if !is_generic_root_doc && contains_ascii_ci_word(citation_lower, &cand.rel_path) {
         return true;
     }

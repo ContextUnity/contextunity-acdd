@@ -232,7 +232,8 @@ pub(super) fn build_dependency_graph(
         let checkout_override = checkout_wt
             .as_deref()
             .map(|wt| -> Result<_, AcddError> {
-                let adapter = super::discovery::load_checkout_adapter_for_roadmap(wt, current_root)?;
+                let adapter =
+                    super::discovery::load_checkout_adapter_for_roadmap(wt, current_root)?;
                 let linked: BTreeMap<String, PathBuf> = adapter
                     .linked_workspaces
                     .into_iter()
@@ -320,10 +321,7 @@ fn record_active_blocks(
 ) -> Result<(), AcddError> {
     let snapshots: BTreeMap<_, _> = runs
         .iter()
-        .flat_map(|(spec_id, runs)| {
-            runs.iter()
-                .map(move |run| (&run.run_id, (spec_id, run)))
-        })
+        .flat_map(|(spec_id, runs)| runs.iter().map(move |run| (&run.run_id, (spec_id, run))))
         .collect();
     for (&source_run, &(source_spec, source)) in &snapshots {
         for (target_task, source_task) in &source.local_task_blocks {
@@ -598,11 +596,9 @@ impl DependencyGraphBuilder<'_> {
         let mut qualified = None;
         let (spec_id, mut task_ref, is_item_ref) = match parsed {
             ParsedDepSyntax::LocalTask(t_ref) => {
-                let completed = source
-                    .doc
-                    .tasks
-                    .iter()
-                    .any(|task| task.task_ref.as_str() == t_ref && task.status == SpecStatus::Completed);
+                let completed = source.doc.tasks.iter().any(|task| {
+                    task.task_ref.as_str() == t_ref && task.status == SpecStatus::Completed
+                });
                 return Ok((
                     to_entry((if completed { "satisfied" } else { "planned" }, completed)),
                     None,
@@ -614,7 +610,10 @@ impl DependencyGraphBuilder<'_> {
                 item_ref,
             } => (
                 spec_id,
-                task_ref.as_deref().or(item_ref.as_deref()).map(str::to_owned),
+                task_ref
+                    .as_deref()
+                    .or(item_ref.as_deref())
+                    .map(str::to_owned),
                 item_ref.is_some(),
             ),
             ParsedDepSyntax::LinkedSpec {
@@ -624,7 +623,10 @@ impl DependencyGraphBuilder<'_> {
                 item_ref,
             } => {
                 let is_item = item_ref.is_some();
-                let target_ref = task_ref.as_deref().or(item_ref.as_deref()).map(str::to_owned);
+                let target_ref = task_ref
+                    .as_deref()
+                    .or(item_ref.as_deref())
+                    .map(str::to_owned);
                 let key = (
                     source.checkout.clone(),
                     source.spec_id.clone(),

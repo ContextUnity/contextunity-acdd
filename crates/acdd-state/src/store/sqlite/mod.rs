@@ -18,7 +18,7 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord,
 };
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{
     confined_database_create_path, confined_database_open_path, ensure_confined_dir_all,
 };
@@ -624,9 +624,7 @@ impl SqliteStateBackend {
 
 /// Open an existing `state.sqlite` strictly read-only for `test-support` integration tests.
 #[cfg(any(test, feature = "test-support"))]
-pub fn open_read_only_with_version(
-    db_path: &Path,
-) -> Result<Option<(Connection, u32)>, AcddError> {
+pub fn open_read_only_with_version(db_path: &Path) -> Result<Option<(Connection, u32)>, AcddError> {
     open_read_only_if_exists(db_path)
 }
 

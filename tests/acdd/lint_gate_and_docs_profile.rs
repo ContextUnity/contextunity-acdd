@@ -1065,7 +1065,11 @@ pub fn free_from_a(v: u32) -> u32 {
             node_tags: vec![],
         };
         let outcome = providers
-            .run_check("code.lint", &json!({ "categories": ["duplicates"] }), &check_req)
+            .run_check(
+                "code.lint",
+                &json!({ "categories": ["duplicates"] }),
+                &check_req,
+            )
             .unwrap();
         match outcome {
             DomainCheckOutcome::Passed { diagnostics, .. } => {
@@ -1348,9 +1352,17 @@ pub fn partial_probe(x: i32) -> i32 {
                 let hint = diagnostics
                     .iter()
                     .find(|d| d.starts_with("[xray.reuse_hint]"))
-                    .unwrap_or_else(|| panic!("expected [xray.reuse_hint] diagnostic: {diagnostics:?}"));
-                assert!(hint.contains("owner_fn"), "expected canonical owner_fn in hint: {hint}");
-                assert!(hint.contains("2 inbound callers"), "expected inbound caller rank in hint: {hint}");
+                    .unwrap_or_else(|| {
+                        panic!("expected [xray.reuse_hint] diagnostic: {diagnostics:?}")
+                    });
+                assert!(
+                    hint.contains("owner_fn"),
+                    "expected canonical owner_fn in hint: {hint}"
+                );
+                assert!(
+                    hint.contains("2 inbound callers"),
+                    "expected inbound caller rank in hint: {hint}"
+                );
                 assert!(
                     !hint.contains("acdd-core")
                         && !hint.contains("contextunity-acdd")

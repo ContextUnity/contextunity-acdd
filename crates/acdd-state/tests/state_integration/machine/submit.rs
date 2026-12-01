@@ -998,10 +998,9 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
     task_entry_schema
         .properties
         .insert("max_net_loc".to_owned(), loc_schema);
-    task_entry_schema.properties.insert(
-        "incoming_seams".to_owned(),
-        SchemaDef::array(seam_schema),
-    );
+    task_entry_schema
+        .properties
+        .insert("incoming_seams".to_owned(), SchemaDef::array(seam_schema));
     task_entry_schema.properties.insert(
         "outgoing_seams".to_owned(),
         SchemaDef::array(out_seam_schema),
@@ -1015,7 +1014,9 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
     bp_schema
         .properties
         .insert("tasks".to_owned(), tasks_map_schema);
-    profile.proof_schemas.insert("blueprint".to_owned(), bp_schema);
+    profile
+        .proof_schemas
+        .insert("blueprint".to_owned(), bp_schema);
 
     // Mark T3 Cancelled so expected non-cancelled tasks are {T1, T2}.
     for n in &mut snap.nodes {
@@ -1140,9 +1141,14 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
             };
             // Completed pre-task `tasks` fanout blocks adding T4 with PreTaskArtifactStale; lowered claim_revision no longer falsely blocks.
             assert_eq!(
-                evaluate_transition(&s, &profile, &obs_a, &TransitionInput::Sync(sync_in.clone()))
-                    .unwrap_err()
-                    .code,
+                evaluate_transition(
+                    &s,
+                    &profile,
+                    &obs_a,
+                    &TransitionInput::Sync(sync_in.clone())
+                )
+                .unwrap_err()
+                .code,
                 ErrorCode::PreTaskArtifactStale
             );
             assert!(evaluate_transition(
@@ -1207,7 +1213,9 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
         &snap
             .nodes
             .iter()
-            .find(|n| n.gate_id == "review" && n.parent_id.as_deref() == Some("root:blueprint_synthesis"))
+            .find(|n| {
+                n.gate_id == "review" && n.parent_id.as_deref() == Some("root:blueprint_synthesis")
+            })
             .unwrap()
             .node_id,
     )

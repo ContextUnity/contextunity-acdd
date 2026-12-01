@@ -182,11 +182,21 @@ spec_deltas:
         ),
     ];
     for (label, target_raw) in ok_targets {
-        let target_doc =
-            parse_spec_with_collections(target_raw, adapter.specs.get_key_value("api").map(|(k, v)| (k.as_str(), v)), &adapter.specs)
-                .unwrap_or_else(|e| panic!("target {label} failed parse: {e}"));
+        let target_doc = parse_spec_with_collections(
+            target_raw,
+            adapter
+                .specs
+                .get_key_value("api")
+                .map(|(k, v)| (k.as_str(), v)),
+            &adapter.specs,
+        )
+        .unwrap_or_else(|e| panic!("target {label} failed parse: {e}"));
         let report = verify_spec_deltas(&[&src_doc], &[&src_doc, &target_doc], None);
-        assert!(report.is_ok(), "target {label} failed: {:?}", report.diagnostics);
+        assert!(
+            report.is_ok(),
+            "target {label} failed: {:?}",
+            report.diagnostics
+        );
         assert_eq!(report.specs_checked, 1);
         assert_eq!(report.deltas_checked, 1);
     }
@@ -219,7 +229,9 @@ spec_deltas:
         &adapter.specs,
     )
     .unwrap();
-    assert!(!verify_spec_deltas(&[&item_core_src], &[&item_core_src, &item_core_stale], None).is_ok());
+    assert!(
+        !verify_spec_deltas(&[&item_core_src], &[&item_core_src, &item_core_stale], None).is_ok()
+    );
 
     let item_status_src = parse_spec(
         "---\nid: AC-ITEM-STATUS\ntitle: Item Status\nspec_deltas:\n  - target: API-WORKER\n    field: endpoints\n    modified:\n      Run: { previously: active, now: cancelled }\n---\n",
@@ -231,17 +243,24 @@ spec_deltas:
         &adapter.specs,
     )
     .unwrap();
-    assert!(verify_spec_deltas(&[&item_status_src], &[&item_status_src, &item_status_ok], None).is_ok());
+    assert!(verify_spec_deltas(
+        &[&item_status_src],
+        &[&item_status_src, &item_status_ok],
+        None
+    )
+    .is_ok());
     let item_status_stale = parse_spec_with_collections(
         "---\nid: API-WORKER\ntitle: Worker\nspec: api\n---\n\n### endpoint: Run\n```yaml\nstatus: active\n```\n",
         adapter.specs.get_key_value("api").map(|(k, v)| (k.as_str(), v)),
         &adapter.specs,
     )
     .unwrap();
-    assert!(
-        !verify_spec_deltas(&[&item_status_src], &[&item_status_src, &item_status_stale], None)
-            .is_ok()
-    );
+    assert!(!verify_spec_deltas(
+        &[&item_status_src],
+        &[&item_status_src, &item_status_stale],
+        None
+    )
+    .is_ok());
 
     // 5. Substring-id guard, bare-ID string guard & identity-key exclusion guard:
     // - "Cancel" must not match "CancelSession" in string list;
@@ -260,12 +279,18 @@ spec_deltas:
     let guard_rep = verify_spec_deltas(&[&guard_src], &[&guard_src, &guard_tgt], None);
     assert!(!guard_rep.is_ok());
     assert!(
-        guard_rep.diagnostics.iter().any(|d| d.contains("added entry 'Cancel'")),
+        guard_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("added entry 'Cancel'")),
         "{:?}",
         guard_rep.diagnostics
     );
     assert!(
-        guard_rep.diagnostics.iter().any(|d| d.contains("modified entry 'Run'")),
+        guard_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("modified entry 'Run'")),
         "bare-ID string entry must not satisfy modified.now matching its own ID: {:?}",
         guard_rep.diagnostics
     );
@@ -279,7 +304,10 @@ spec_deltas:
     let id_rep = verify_spec_deltas(&[&guard_src], &[&guard_src, &id_only_tgt], None);
     assert!(!id_rep.is_ok());
     assert!(
-        id_rep.diagnostics.iter().any(|d| d.contains("modified entry 'Run'")),
+        id_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.contains("modified entry 'Run'")),
         "{:?}",
         id_rep.diagnostics
     );
@@ -292,7 +320,10 @@ spec_deltas:
 
     let empty_api = parse_spec_with_collections(
         "---\nid: API-EMPTY\ntitle: Empty API\nspec: api\n---\n",
-        adapter.specs.get_key_value("api").map(|(k, v)| (k.as_str(), v)),
+        adapter
+            .specs
+            .get_key_value("api")
+            .map(|(k, v)| (k.as_str(), v)),
         &adapter.specs,
     )
     .unwrap();
@@ -456,7 +487,10 @@ gates:
         else {
             panic!("expected Passed freshness observation");
         };
-        assert_ne!(mutated_salt, fresh_salt, "case {name} must change freshness salt");
+        assert_ne!(
+            mutated_salt, fresh_salt,
+            "case {name} must change freshness salt"
+        );
     }
 
     // End-to-end StateEngine verify -> fix target -> verify -> submit gate proof!
@@ -529,7 +563,10 @@ gates:
     else {
         panic!("expected VerifyResp");
     };
-    assert!(good_verify.passed, "updated target must pass gate verify: {good_verify:?}");
+    assert!(
+        good_verify.passed,
+        "updated target must pass gate verify: {good_verify:?}"
+    );
     engine
         .execute(StateCommand::Submit(Box::new(SubmitReq {
             run: Some(run_id),
@@ -550,9 +587,16 @@ gates:
 
     // Unknown `spec` selector fails closed; disabled `spec` domain rejects run_check.
     let unknown_err = providers
-        .run_check("spec.deltas_applied", &json!({"spec": "NO-SUCH-SPEC"}), &req)
+        .run_check(
+            "spec.deltas_applied",
+            &json!({"spec": "NO-SUCH-SPEC"}),
+            &req,
+        )
         .expect_err("unknown spec selector must fail closed");
-    assert!(unknown_err.to_string().contains("NO-SUCH-SPEC"), "{unknown_err}");
+    assert!(
+        unknown_err.to_string().contains("NO-SUCH-SPEC"),
+        "{unknown_err}"
+    );
 
     // Blank / unsafe `target` filter fails closed with WorkflowSchemaInvalid.
     for bad_target in ["   ", "../escape"] {
@@ -560,7 +604,9 @@ gates:
             .run_check("spec.deltas_applied", &json!({"target": bad_target}), &req)
             .expect_err("blank or unsafe target must fail closed");
         assert!(
-            bad_target_err.to_string().contains("invalid spec.deltas_applied target"),
+            bad_target_err
+                .to_string()
+                .contains("invalid spec.deltas_applied target"),
             "{bad_target_err}"
         );
     }

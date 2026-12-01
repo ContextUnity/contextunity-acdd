@@ -1,9 +1,11 @@
 //! Tiered `ClaimResp` budget reservation constants and Tier 1 contract/subtask sizing.
 
 use super::types::{ClaimContextRequest, ClaimResp};
-use crate::workflow::{check_guidance_budget, resolve_and_budget_guidance, ProofDef, ResolvedWorkflow};
 use crate::types::GateNodeRecord;
-use acdd_core::errors::{ErrorCode, AcddError};
+use crate::workflow::{
+    check_guidance_budget, resolve_and_budget_guidance, ProofDef, ResolvedWorkflow,
+};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::ids::NodeCursor;
 use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
@@ -178,7 +180,11 @@ fn upsert_count_omission(resp: &mut ClaimResp, prefix: &str, omitted: u64, total
         None => format!("{prefix} ({omitted} omitted)"),
     };
     let spaced = format!("{prefix} ");
-    if let Some(slot) = resp.omitted_sections.iter_mut().find(|s| *s == prefix || s.starts_with(&spaced)) {
+    if let Some(slot) = resp
+        .omitted_sections
+        .iter_mut()
+        .find(|s| *s == prefix || s.starts_with(&spaced))
+    {
         *slot = entry;
     } else {
         resp.omitted_sections.push(entry);
@@ -187,7 +193,9 @@ fn upsert_count_omission(resp: &mut ClaimResp, prefix: &str, omitted: u64, total
 
 fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &str) -> Option<u64> {
     let obj = contract.as_object_mut()?;
-    let Value::Array(rows) = obj.get_mut(array_key)? else { return None };
+    let Value::Array(rows) = obj.get_mut(array_key)? else {
+        return None;
+    };
     rows.pop()?;
     if rows.is_empty() {
         obj.remove(array_key);
@@ -198,7 +206,11 @@ fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &s
 }
 
 fn pop_projected_attached_spec(resp: &mut ClaimResp, total: Option<usize>) -> bool {
-    let Some(next) = pop_contract_array_row(&mut resp.contract, "attached_specs", "attached_specs_omitted") else {
+    let Some(next) = pop_contract_array_row(
+        &mut resp.contract,
+        "attached_specs",
+        "attached_specs_omitted",
+    ) else {
         return false;
     };
     upsert_count_omission(resp, "attached_specs", next, total);
@@ -256,7 +268,12 @@ fn reclaim_one_optional_item(resp: &mut ClaimResp, relevant_blackboard_total: us
     }
     if resp.blackboard.pop().is_some() {
         let total = relevant_blackboard_total.max(resp.blackboard.len() + 1);
-        upsert_count_omission(resp, "blackboard", total.saturating_sub(resp.blackboard.len()) as u64, Some(total));
+        upsert_count_omission(
+            resp,
+            "blackboard",
+            total.saturating_sub(resp.blackboard.len()) as u64,
+            Some(total),
+        );
         return true;
     }
     if resp.dependency_receipts.pop().is_some() {
@@ -594,7 +611,11 @@ fn describe_schema_compact(schema: &SchemaDef) -> String {
     if let Some(ref allowed) = schema.enum_values {
         let vals: Vec<String> = allowed
             .iter()
-            .map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string())
+            })
             .collect();
         constraints.push(format!("enum=[{}]", vals.join("|")));
     }

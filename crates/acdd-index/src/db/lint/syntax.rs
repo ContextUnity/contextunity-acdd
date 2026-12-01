@@ -404,11 +404,8 @@ fn collect_file_prod_lines_violations(
             .collect();
         if !over_err.is_empty() && acdd_core::git::ensure_git_repo(root).is_ok() {
             let bref = baseline_ref.unwrap_or("HEAD");
-            let unborn_head = bref == "HEAD"
-                && acdd_core::git::git_head_oid(root)
-                    .ok()
-                    .flatten()
-                    .is_none();
+            let unborn_head =
+                bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
             if unborn_head {
                 for path in over_err {
                     baseline_max_end.insert(path.to_owned(), None);
@@ -417,25 +414,21 @@ fn collect_file_prod_lines_violations(
                 let specs: Vec<(&str, &str)> = over_err.iter().map(|&p| (bref, p)).collect();
                 if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) {
                     for (path, blob_res) in over_err.into_iter().zip(blobs) {
-                        let base_end = blob_res
-                            .ok()
-                            .flatten()
-                            .and_then(|source| {
-                                let lang = crate::languages::for_path(Path::new(path))?;
-                                let typed =
-                                    crate::ast::extract_typed(path, lang.id(), &source).ok()?;
-                                typed
-                                    .facts
-                                    .nodes
-                                    .iter()
-                                    .filter(|n| {
-                                        !n.is_test
-                                            && !n.generated
-                                            && !matches!(n.kind.as_str(), "module" | "file")
-                                    })
-                                    .map(|n| n.end_line)
-                                    .max()
-                            });
+                        let base_end = blob_res.ok().flatten().and_then(|source| {
+                            let lang = crate::languages::for_path(Path::new(path))?;
+                            let typed = crate::ast::extract_typed(path, lang.id(), &source).ok()?;
+                            typed
+                                .facts
+                                .nodes
+                                .iter()
+                                .filter(|n| {
+                                    !n.is_test
+                                        && !n.generated
+                                        && !matches!(n.kind.as_str(), "module" | "file")
+                                })
+                                .map(|n| n.end_line)
+                                .max()
+                        });
                         baseline_max_end.insert(path.to_owned(), base_end);
                     }
                 }
@@ -448,15 +441,12 @@ fn collect_file_prod_lines_violations(
         let ratchet_error = complexity
             .max_file_prod_lines_error
             .filter(|&err_limit| max_end > err_limit)
-            .and_then(|err_limit| {
-                baseline_max_end
-                    .get(&path)
-                    .map(|base| (err_limit, *base))
-            })
+            .and_then(|err_limit| baseline_max_end.get(&path).map(|base| (err_limit, *base)))
             .filter(|(_, base_end)| base_end.is_none_or(|b| max_end > b));
 
         if let Some((err_limit, base_end)) = ratchet_error {
-            let base_desc = base_end.map_or_else(|| "new file".to_owned(), |b| format!("baseline {b}"));
+            let base_desc =
+                base_end.map_or_else(|| "new file".to_owned(), |b| format!("baseline {b}"));
             push_syntax(
                 violations,
                 "syntax.file_prod_lines_exceeded",

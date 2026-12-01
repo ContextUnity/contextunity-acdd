@@ -11,7 +11,7 @@ use crate::discovery::{
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapWorktreeCopy;
 use acdd_core::config::{load_sibling_checkout_adapter, Adapter, SpecConfig, ACDD_CONFIG_FILE};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_serde_json_hex;
 use acdd_core::fs::canonical_root;
 use acdd_core::git::{
@@ -188,9 +188,7 @@ fn copy_priority_key(
     )
 }
 
-fn literal_archive_dirs(
-    collections: &BTreeMap<String, SpecConfig>,
-) -> Option<Vec<String>> {
+fn literal_archive_dirs(collections: &BTreeMap<String, SpecConfig>) -> Option<Vec<String>> {
     let pats: Vec<_> = collections
         .values()
         .flat_map(|col| col.patterns())
@@ -425,10 +423,8 @@ pub(super) fn discover_specs_across_worktrees(
             let head = head_entry.and_then(|info| info.head.as_ref());
             let wt_patterns = collection_patterns_key(collections);
             let same_patterns = wt_patterns == effective_patterns;
-            let schema_digest =
-                sha256_serde_json_hex(&effective_spec_collections(collections)).map_err(|err| {
-                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string())
-                })?;
+            let schema_digest = sha256_serde_json_hex(&effective_spec_collections(collections))
+                .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
             let disk_matches_head = disk_only
                 && head.is_some()
                 && preloaded_clean
@@ -489,9 +485,11 @@ pub(super) fn discover_specs_across_worktrees(
         };
     for (wt_label, wt_path) in &worktrees {
         let worktree_adapter = if wt_path != current_root
-            && wt_path.join(ACDD_CONFIG_FILE).try_exists().map_err(|err| {
-                AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string())
-            })? {
+            && wt_path
+                .join(ACDD_CONFIG_FILE)
+                .try_exists()
+                .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?
+        {
             Some(load_checkout_adapter_for_roadmap(wt_path, current_root)?)
         } else {
             None
@@ -706,10 +704,7 @@ fn resolve_effective_spec_meta(
     }
 }
 
-fn resolve_collection_name(
-    collections: &BTreeMap<String, SpecConfig>,
-    rel_path: &str,
-) -> String {
+fn resolve_collection_name(collections: &BTreeMap<String, SpecConfig>, rel_path: &str) -> String {
     crate::discovery::match_spec_collection(collections, rel_path)
         .unwrap_or_else(|| "specs".to_owned())
 }

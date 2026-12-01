@@ -3,9 +3,9 @@
 use super::process::{
     node_slug, open_run_log_file, run_isolated_process, shell_command, BoundedLogWriter,
 };
-use crate::workflow::RoleDef;
 use crate::types::ClaimOutcome;
-use acdd_core::errors::{ErrorCode, AcddError};
+use crate::workflow::RoleDef;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::git::scrub_git_env;
 use acdd_core::ids::{NodeCursor, RunId, WorkerId};

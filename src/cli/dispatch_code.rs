@@ -5,7 +5,7 @@ use crate::{
     format::OutputFormat,
 };
 use acdd_core::config::Adapter;
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,

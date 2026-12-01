@@ -4,7 +4,7 @@ use super::super::{
 };
 use super::state_tools::operation_kind;
 use crate::format::{OperationKind, OutputFormat};
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::NodeCursor;
 use acdd_core::ports::{DomainToolDef, DomainToolOutput, DomainToolReq};
 use acdd_core::response::ResponsePolicy;

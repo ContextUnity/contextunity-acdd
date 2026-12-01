@@ -208,7 +208,10 @@ evidence: [\"1\"]
         ]
     );
     assert_eq!(
-        default_resp.waves[1].specs[0].badges.last().map(|b| b.value.as_str()),
+        default_resp.waves[1].specs[0]
+            .badges
+            .last()
+            .map(|b| b.value.as_str()),
         Some("blocked")
     );
 
@@ -218,16 +221,25 @@ evidence: [\"1\"]
     let default_md = String::from_utf8_lossy(&default_cli.stdout);
     assert!(default_md.contains("AC-001"));
     assert!(default_md.contains("AC-002"));
-    assert!(!default_md.contains("MEM-001"), "memory spec must hide by default: {default_md}");
+    assert!(
+        !default_md.contains("MEM-001"),
+        "memory spec must hide by default: {default_md}"
+    );
     assert!(
         !default_md.contains("MEM-002"),
         "frontmatter spec: memories inside roadmap: true dir must hide by default: {default_md}"
     );
-    assert!(!default_md.contains("RES-001"), "roadmap: false research spec must hide by default: {default_md}");
+    assert!(
+        !default_md.contains("RES-001"),
+        "roadmap: false research spec must hide by default: {default_md}"
+    );
     assert!(default_md.contains("[services: auth, billing]"));
     assert!(default_md.contains("[priority: high]"));
     assert!(default_md.contains("[readiness: ready]"));
-    assert!(default_md.contains('\x1b'), "roadmap.color: always must emit ANSI without NO_COLOR");
+    assert!(
+        default_md.contains('\x1b'),
+        "roadmap.color: always must emit ANSI without NO_COLOR"
+    );
 
     let no_color_cli = run_acdd_roadmap(root, &[], Some("1"));
     assert!(no_color_cli.status.success());
@@ -258,23 +270,44 @@ evidence: [\"1\"]
     assert!(all_md.contains("MEM-002"));
     assert!(all_md.contains("RES-001"));
 
-    let spec_milestones_cli = run_acdd_roadmap(root, &["--spec", "milestones", "--color", "never"], None);
+    let spec_milestones_cli =
+        run_acdd_roadmap(root, &["--spec", "milestones", "--color", "never"], None);
     assert!(spec_milestones_cli.status.success());
     let ms_md = String::from_utf8_lossy(&spec_milestones_cli.stdout);
     assert!(ms_md.contains("AC-001"));
     assert!(ms_md.contains("parallel-safe"));
-    assert!(!ms_md.contains("scope overlap"), "--spec milestones must not emit false scope overlaps: {ms_md}");
-    assert!(!ms_md.contains("MEM-001"), "--spec milestones must not leak hidden MEM-001 overlap: {ms_md}");
-    assert!(!ms_md.contains("MEM-002"), "--spec milestones must exclude frontmatter spec: memories override: {ms_md}");
+    assert!(
+        !ms_md.contains("scope overlap"),
+        "--spec milestones must not emit false scope overlaps: {ms_md}"
+    );
+    assert!(
+        !ms_md.contains("MEM-001"),
+        "--spec milestones must not leak hidden MEM-001 overlap: {ms_md}"
+    );
+    assert!(
+        !ms_md.contains("MEM-002"),
+        "--spec milestones must exclude frontmatter spec: memories override: {ms_md}"
+    );
 
-    let spec_memories_cli = run_acdd_roadmap(root, &["--spec", "memories", "--color", "never"], None);
+    let spec_memories_cli =
+        run_acdd_roadmap(root, &["--spec", "memories", "--color", "never"], None);
     assert!(spec_memories_cli.status.success());
     let mems_md = String::from_utf8_lossy(&spec_memories_cli.stdout);
-    assert!(mems_md.contains("MEM-001"), "--spec memories must include MEM-001: {mems_md}");
-    assert!(mems_md.contains("MEM-002"), "--spec memories must include frontmatter spec: memories override MEM-002: {mems_md}");
+    assert!(
+        mems_md.contains("MEM-001"),
+        "--spec memories must include MEM-001: {mems_md}"
+    );
+    assert!(
+        mems_md.contains("MEM-002"),
+        "--spec memories must include frontmatter spec: memories override MEM-002: {mems_md}"
+    );
     assert!(!mems_md.contains("**AC-001**"));
 
-    let grouped_spec_cli = run_acdd_roadmap(root, &["--all", "--group-by", "spec", "--color", "never"], None);
+    let grouped_spec_cli = run_acdd_roadmap(
+        root,
+        &["--all", "--group-by", "spec", "--color", "never"],
+        None,
+    );
     assert!(grouped_spec_cli.status.success());
     let grouped_spec_md = String::from_utf8_lossy(&grouped_spec_cli.stdout);
     let memories_section = grouped_spec_md
@@ -282,24 +315,43 @@ evidence: [\"1\"]
         .nth(1)
         .and_then(|rest| rest.split("\n## spec: ").next())
         .expect("expected ## spec: memories section");
-    assert!(memories_section.contains("MEM-001"), "MEM-001 must group under ## spec: memories: {grouped_spec_md}");
-    assert!(memories_section.contains("MEM-002"), "MEM-002 must group under ## spec: memories: {grouped_spec_md}");
+    assert!(
+        memories_section.contains("MEM-001"),
+        "MEM-001 must group under ## spec: memories: {grouped_spec_md}"
+    );
+    assert!(
+        memories_section.contains("MEM-002"),
+        "MEM-002 must group under ## spec: memories: {grouped_spec_md}"
+    );
 
-    let spec_research_cli = run_acdd_roadmap(root, &["--spec", "research", "--color", "never"], None);
+    let spec_research_cli =
+        run_acdd_roadmap(root, &["--spec", "research", "--color", "never"], None);
     assert!(spec_research_cli.status.success());
     let res_md = String::from_utf8_lossy(&spec_research_cli.stdout);
     assert!(res_md.contains("RES-001"));
     assert!(res_md.contains("parallel-safe"));
     assert!(!res_md.contains("AC-001"));
-    assert!(!res_md.contains("MEM-001"), "--spec research must not leak hidden MEM-001 overlap: {res_md}");
-    assert!(!res_md.contains("MEM-002"), "--spec research must not leak hidden MEM-002 overlap: {res_md}");
+    assert!(
+        !res_md.contains("MEM-001"),
+        "--spec research must not leak hidden MEM-001 overlap: {res_md}"
+    );
+    assert!(
+        !res_md.contains("MEM-002"),
+        "--spec research must not leak hidden MEM-002 overlap: {res_md}"
+    );
 
     let drill_ac001_cli = run_acdd_roadmap(root, &["AC-001", "--color", "never"], None);
     assert!(drill_ac001_cli.status.success());
     let ac001_md = String::from_utf8_lossy(&drill_ac001_cli.stdout);
     assert!(ac001_md.contains("# AC-001"));
-    assert!(!ac001_md.contains("MEM-001"), "AC-001 detail must not leak hidden MEM-001 overlap: {ac001_md}");
-    assert!(!ac001_md.contains("MEM-002"), "AC-001 detail must not leak hidden MEM-002 overlap: {ac001_md}");
+    assert!(
+        !ac001_md.contains("MEM-001"),
+        "AC-001 detail must not leak hidden MEM-001 overlap: {ac001_md}"
+    );
+    assert!(
+        !ac001_md.contains("MEM-002"),
+        "AC-001 detail must not leak hidden MEM-002 overlap: {ac001_md}"
+    );
 
     let drill_mem_cli = run_acdd_roadmap(root, &["MEM-001", "--color", "never"], None);
     assert!(drill_mem_cli.status.success());
@@ -308,7 +360,14 @@ evidence: [\"1\"]
 
     let field_cli = run_acdd_roadmap(
         root,
-        &["--field", "priority=high", "--field", "services=auth", "--color", "never"],
+        &[
+            "--field",
+            "priority=high",
+            "--field",
+            "services=auth",
+            "--color",
+            "never",
+        ],
         None,
     );
     assert!(field_cli.status.success());
@@ -318,14 +377,25 @@ evidence: [\"1\"]
     assert!(!field_md.contains("RES-001"));
 
     // --field status=... matches displayed roadmap status badge consistently (AC-001 is ready, not planned).
-    let status_ready = run_acdd_roadmap(root, &["--field", "status=ready", "--color", "never"], None);
+    let status_ready =
+        run_acdd_roadmap(root, &["--field", "status=ready", "--color", "never"], None);
     assert!(status_ready.status.success());
     let status_ready_md = String::from_utf8_lossy(&status_ready.stdout);
-    assert!(status_ready_md.contains("AC-001"), "--field status=ready must include ready AC-001: {status_ready_md}");
-    let status_planned = run_acdd_roadmap(root, &["--field", "status=planned", "--color", "never"], None);
+    assert!(
+        status_ready_md.contains("AC-001"),
+        "--field status=ready must include ready AC-001: {status_ready_md}"
+    );
+    let status_planned = run_acdd_roadmap(
+        root,
+        &["--field", "status=planned", "--color", "never"],
+        None,
+    );
     assert!(status_planned.status.success());
     let status_planned_md = String::from_utf8_lossy(&status_planned.stdout);
-    assert!(!status_planned_md.contains("**AC-001**"), "--field status=planned must not match ready AC-001: {status_planned_md}");
+    assert!(
+        !status_planned_md.contains("**AC-001**"),
+        "--field status=planned must not match ready AC-001: {status_planned_md}"
+    );
 
     let tag_cli = run_acdd_roadmap(root, &["--tag", "backend", "--color", "never"], None);
     assert!(tag_cli.status.success());
@@ -333,13 +403,20 @@ evidence: [\"1\"]
     assert!(tag_md.contains("**AC-002**"));
     assert!(!tag_md.contains("**AC-001**"));
 
-    let fm_tag_cli = run_acdd_roadmap(root, &["--tag", "security", "--all", "--color", "never"], None);
+    let fm_tag_cli = run_acdd_roadmap(
+        root,
+        &["--tag", "security", "--all", "--color", "never"],
+        None,
+    );
     assert!(fm_tag_cli.status.success());
     let fm_tag_md = String::from_utf8_lossy(&fm_tag_cli.stdout);
     assert!(fm_tag_md.contains("**AC-001**"));
     assert!(fm_tag_md.contains("**RES-001**"));
     assert!(!fm_tag_md.contains("**AC-002**"));
-    assert!(!root.join(".acdd/state.sqlite").exists(), "roadmap must stay read-only without creating state.sqlite");
+    assert!(
+        !root.join(".acdd/state.sqlite").exists(),
+        "roadmap must stay read-only without creating state.sqlite"
+    );
 
     let grouped_cli = run_acdd_roadmap(root, &["--group-by", "priority", "--color", "never"], None);
     assert!(grouped_cli.status.success());
@@ -357,7 +434,14 @@ evidence: [\"1\"]
     let json_out = json_cmd
         .args(["--root"])
         .arg(root)
-        .args(["--format", "json", "roadmap", "--group-by", "priority", "--all"])
+        .args([
+            "--format",
+            "json",
+            "roadmap",
+            "--group-by",
+            "priority",
+            "--all",
+        ])
         .output()
         .unwrap();
     assert!(json_out.status.success());
@@ -435,8 +519,17 @@ scope: [src/alpha.rs]
         &["add", "docs/milestones/archive/AR-003-unrelated.md"][..],
         &["commit", "-m", "archive AR-003 primary"][..],
     ] {
-        let out = Command::new("git").arg("-C").arg(root).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     fs::write(
         wt_path.join("docs/milestones/archive/AR-003-unrelated.md"),
@@ -447,8 +540,17 @@ scope: [src/alpha.rs]
         &["add", "docs/milestones/archive/AR-003-unrelated.md"][..],
         &["commit", "-m", "archive AR-003 migrated"][..],
     ] {
-        let out = Command::new("git").arg("-C").arg(&wt_path).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&wt_path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     // Add a primary-only spec under primary's own `roadmap: false` collection (`private_specs`) alongside legacy `architecture:`.
     fs::create_dir_all(root.join("docs/private_specs")).unwrap();
@@ -650,9 +752,8 @@ specs:
     roadmap: true
 ";
     let hidden_cfg = strict_cfg.replace("roadmap: true", "roadmap: false");
-    let custom_field_cfg = format!(
-        "{strict_cfg}    fields:\n      priority: {{ type: string, enum: [high, low] }}\n"
-    );
+    let custom_field_cfg =
+        format!("{strict_cfg}    fields:\n      priority: {{ type: string, enum: [high, low] }}\n");
 
     write_files(
         root,
@@ -933,17 +1034,19 @@ scope: [src/lib.rs]
             .success());
     }
 
-    for (wt_path, run_name) in [
-        (&wt_det_alias, "det-alias"),
-        (&wt_det_intact, "det-intact"),
-    ] {
+    for (wt_path, run_name) in [(&wt_det_alias, "det-alias"), (&wt_det_intact, "det-intact")] {
         fs::write(wt_path.join("acdd.yaml"), &custom_field_cfg).unwrap();
         let mut start = Command::new(env!("CARGO_BIN_EXE_acdd"));
         crate::common::isolate_acdd_env(&mut start);
         let out = start
             .args(["-C"])
             .arg(wt_path)
-            .args(["start", "docs/milestones/AC-901-shared.md", "--name", run_name])
+            .args([
+                "start",
+                "docs/milestones/AC-901-shared.md",
+                "--name",
+                run_name,
+            ])
             .output()
             .unwrap();
         assert!(

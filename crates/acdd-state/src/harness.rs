@@ -14,7 +14,7 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus,
     SaveAction, TaskDependencyRecord,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::ids::{
     CommitOid, GateId, GateSelector, RunId, RunName, SubtaskRef, TaskRef, TreeOid,
@@ -588,9 +588,9 @@ mod tests {
         StoragePreconditions, SubtaskRecord, TerminalStatus, TraceFinishInput, TraceStartInput,
         TraceStatus, TransitionPlan,
     };
-    use acdd_spec::SubtaskStatus;
     use acdd_core::git::git_command;
     use acdd_core::ids::{SubtaskRef, WorkerId};
+    use acdd_spec::SubtaskStatus;
     use std::fs;
 
     fn oid_tree(ch: char) -> TreeOid {

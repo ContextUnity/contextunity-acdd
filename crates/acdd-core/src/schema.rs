@@ -49,7 +49,11 @@ pub struct SchemaDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimum: Option<f64>,
     /// Minimum number of own keys allowed when `type == "object"`.
-    #[serde(default, rename = "minProperties", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "minProperties",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub min_properties: Option<usize>,
     /// Minimum number of items allowed when `type == "array"`.
     #[serde(default, rename = "minItems", skip_serializing_if = "Option::is_none")]
@@ -58,7 +62,11 @@ pub struct SchemaDef {
 
 impl SchemaDef {
     /// Merge an object-schema overlay onto `self` (properties, required keys, `additionalProperties`, `minProperties`).
-    pub fn merge_object_overlay(&mut self, overlay: &SchemaDef, ctx: &str) -> Result<(), AcddError> {
+    pub fn merge_object_overlay(
+        &mut self,
+        overlay: &SchemaDef,
+        ctx: &str,
+    ) -> Result<(), AcddError> {
         if self.schema_type != "object" || overlay.schema_type != "object" {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
@@ -340,7 +348,8 @@ impl SchemaDef {
         for (key, item) in entries_vec {
             if let Some(prop_schema) = self.properties.get(key) {
                 prop_schema.validate_value_with_code(item, &format!("{path}.{key}"), code)?;
-            } else if let Some(AdditionalPropertiesDef::Schema(extra)) = &self.additional_properties {
+            } else if let Some(AdditionalPropertiesDef::Schema(extra)) = &self.additional_properties
+            {
                 extra.validate_value_with_code(item, &format!("{path}.{key}"), code)?;
             } else if matches!(
                 self.additional_properties,
@@ -384,7 +393,11 @@ pub fn suggest_similar_key<'a>(
     unknown_key: &str,
     candidates: impl Iterator<Item = &'a str>,
 ) -> Option<&'a str> {
-    let max_dist = if unknown_key.chars().count() >= 6 { 3 } else { 2 };
+    let max_dist = if unknown_key.chars().count() >= 6 {
+        3
+    } else {
+        2
+    };
     candidates
         .map(|cand| (damerau_levenshtein(unknown_key, cand), cand))
         .filter(|(dist, _)| *dist <= max_dist)
@@ -405,7 +418,9 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
     for i in 1..=n {
         for j in 1..=m {
             let cost = usize::from(ac[i - 1] != bc[j - 1]);
-            let mut v = (dp[i - 1][j] + 1).min(dp[i][j - 1] + 1).min(dp[i - 1][j - 1] + cost);
+            let mut v = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
             if i > 1 && j > 1 && ac[i - 1] == bc[j - 2] && ac[i - 2] == bc[j - 1] {
                 v = v.min(dp[i - 2][j - 2] + 1);
             }
@@ -597,10 +612,25 @@ mod tests {
             }
         }
         let mut s = SchemaDef::object();
-        s.properties.insert("guidance".to_owned(), SchemaDef::of_type("any"));
+        s.properties
+            .insert("guidance".to_owned(), SchemaDef::of_type("any"));
         s.validate_schema("spec").unwrap();
-        s.validate_spec_fields(&BTreeMap::from([("guidance".to_owned(), json!({"a": 1}))]), &["status"], "spec").unwrap();
-        let err = s.validate_spec_fields(&BTreeMap::from([("stauts".to_owned(), json!("ok"))]), &["status"], "spec").unwrap_err();
-        assert_eq!((err.code, err.hint.as_deref()), (ErrorCode::SpecSchemaInvalid, Some("did you mean 'status'?")));
+        s.validate_spec_fields(
+            &BTreeMap::from([("guidance".to_owned(), json!({"a": 1}))]),
+            &["status"],
+            "spec",
+        )
+        .unwrap();
+        let err = s
+            .validate_spec_fields(
+                &BTreeMap::from([("stauts".to_owned(), json!("ok"))]),
+                &["status"],
+                "spec",
+            )
+            .unwrap_err();
+        assert_eq!(
+            (err.code, err.hint.as_deref()),
+            (ErrorCode::SpecSchemaInvalid, Some("did you mean 'status'?"))
+        );
     }
 }

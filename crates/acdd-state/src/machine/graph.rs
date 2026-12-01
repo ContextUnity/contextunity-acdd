@@ -7,7 +7,7 @@ use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, NodeVersionExpectation, RunGraphSnapshot, RunRecord,
     RunStatus, StoragePreconditions, SubtaskRecord, TaskDependencyRecord,
 };
-use acdd_core::errors::{ErrorCode, AcddError};
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{NodeCursor, TaskRef};
 use acdd_spec::InvariantsState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -667,14 +667,22 @@ pub fn container_scope(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> Ve
     let mut combined = Vec::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let parent = (node.kind == NodeKind::TaskGate)
-        .then(|| node.parent_id.as_ref().and_then(|pid| snapshot.nodes.iter().find(|n| &n.node_id == pid)))
+        .then(|| {
+            node.parent_id
+                .as_ref()
+                .and_then(|pid| snapshot.nodes.iter().find(|n| &n.node_id == pid))
+        })
         .flatten();
     let child_gates = snapshot.nodes.iter().filter(|n| {
         node.kind == NodeKind::Task
             && n.kind == NodeKind::TaskGate
             && n.parent_id.as_deref() == Some(node.node_id.as_str())
     });
-    for source in parent.into_iter().chain(std::iter::once(node)).chain(child_gates) {
+    for source in parent
+        .into_iter()
+        .chain(std::iter::once(node))
+        .chain(child_gates)
+    {
         for s in &source.scope {
             if seen.insert(s.as_str()) {
                 combined.push(s.clone());

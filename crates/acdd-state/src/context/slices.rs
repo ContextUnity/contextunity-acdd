@@ -78,9 +78,7 @@ fn latest_pre_task_proof_value(graph: &RunGraphSnapshot) -> Option<serde_json::V
     latest_pre_task_proof_entry(graph).map(|(_, val)| val)
 }
 
-fn latest_pre_task_proof_entry(
-    graph: &RunGraphSnapshot,
-) -> Option<(String, serde_json::Value)> {
+fn latest_pre_task_proof_entry(graph: &RunGraphSnapshot) -> Option<(String, serde_json::Value)> {
     let completed_pre_nodes: std::collections::BTreeMap<&str, (u32, u32)> = graph
         .nodes
         .iter()
@@ -132,10 +130,7 @@ fn latest_pre_task_proof_entry(
     best.map(|(_, _, _, _, node_id, val)| (node_id.to_owned(), val))
 }
 
-fn slice_for_task_from_proof(
-    val: &serde_json::Value,
-    task_ref: &str,
-) -> Option<serde_json::Value> {
+fn slice_for_task_from_proof(val: &serde_json::Value, task_ref: &str) -> Option<serde_json::Value> {
     let mut slice = val.get("tasks").and_then(|t| t.get(task_ref))?.clone();
     if let serde_json::Value::Object(ref mut map) = slice {
         for shared_key in ["global_negative_boundaries", "cited_invariants"] {

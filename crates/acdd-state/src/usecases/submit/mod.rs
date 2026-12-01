@@ -18,7 +18,6 @@ use crate::machine::verify::detect_scope_violations;
 use crate::machine::{
     container_scope, evaluate_submit, MachineProfileInput, SubmitEvaluation, SubmitInput,
 };
-use crate::workflow::ResolvedWorkflow;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus, SaveAction,
@@ -27,7 +26,6 @@ use crate::types::{
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
-use acdd_spec::Receipt;
 use crate::usecases::lifecycle::{
     acquire_repo_lock, append_trace_event, collect_integration_inputs, ensure_state_enabled,
     load_active_run_graph, parse_cursor_for_snapshot, primary_workspace_root,
@@ -35,11 +33,13 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def;
 use crate::usecases::verify::find_machine_gate;
-use acdd_core::errors::{ErrorCode, AcddError};
+use crate::workflow::ResolvedWorkflow;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::CompositeDomainProvider;
+use acdd_spec::Receipt;
 use serde_json::json;
 use std::path::Path;
 

@@ -58,7 +58,10 @@ fn seed_exec_repo(ws: &Workspace) -> std::path::PathBuf {
     git_cmd(&primary, &["config", "commit.gpgsign", "false"]);
     ws.write("acdd.yaml", "preset: full\n");
     ws.write(".acdd/workflows/default.yaml", EXEC_TEST_WORKFLOW);
-    git_cmd(&primary, &["add", "acdd.yaml", ".acdd/workflows/default.yaml"]);
+    git_cmd(
+        &primary,
+        &["add", "acdd.yaml", ".acdd/workflows/default.yaml"],
+    );
     git_cmd(&primary, &["commit", "-m", "seed acdd workflow"]);
     primary
 }
@@ -123,7 +126,16 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     let code_and_docs_cases: &[&[&str]] = &[
         &["-C", "", "delta", "src/to_delete.rs"],
         &["-C", "", "delta", "src/lib.rs"],
-        &["-C", "", "read", "src/lib.rs", "--start-line", "1", "--line-count", "5"],
+        &[
+            "-C",
+            "",
+            "read",
+            "src/lib.rs",
+            "--start-line",
+            "1",
+            "--line-count",
+            "5",
+        ],
         &["-C", "", "query", "search", "base"],
         &["-C", "", "ast", "grep", "fn $NAME() -> i32"],
         &["-C", "", "lint"],
@@ -136,10 +148,15 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     }
     // Redundant matching positional `.` alongside `-C <wt_a>`, and non-inventory deleted file routes to delta error (not OS root canonicalize).
     let _ = acdd_ok(&wt_a, &[], &["-C", wt_a_str, "delta", ".", "src/lib.rs"]);
-    let missing_inv = acdd_cmd(&primary, &[], &["-C", wt_a_str, "delta", "src/no-such-deleted-file.rs"]);
+    let missing_inv = acdd_cmd(
+        &primary,
+        &[],
+        &["-C", wt_a_str, "delta", "src/no-such-deleted-file.rs"],
+    );
     assert!(!missing_inv.status.success());
     assert!(
-        String::from_utf8_lossy(&missing_inv.stderr).contains("deletion was not in previous inventory"),
+        String::from_utf8_lossy(&missing_inv.stderr)
+            .contains("deletion was not in previous inventory"),
         "{}",
         String::from_utf8_lossy(&missing_inv.stderr)
     );
@@ -165,7 +182,9 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
         (&["claim", "build", "--worker", "w-parity"], &run_a),
         (&["verify", "build", "--worker", "w-parity"], &run_a),
         (
-            &["submit", "build", "--action", "pass", "--worker", "w-parity"],
+            &[
+                "submit", "build", "--action", "pass", "--worker", "w-parity",
+            ],
             &run_a,
         ),
     ];
@@ -218,7 +237,16 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
         ConflictCase {
             label: "dash-c-beats-other-env-claim",
             envs: &[("ACDD_RUN", &run_a)],
-            args: &["--format", "json", "-C", wt_b_str, "claim", "build", "--worker", "w-override"],
+            args: &[
+                "--format",
+                "json",
+                "-C",
+                wt_b_str,
+                "claim",
+                "build",
+                "--worker",
+                "w-override",
+            ],
             expected_run: &run_b,
         },
         ConflictCase {
@@ -242,7 +270,9 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
         ConflictCase {
             label: "explicit-run-flag-beats-dash-c",
             envs: &[("ACDD_RUN", "nonexistent-run")],
-            args: &["--format", "json", "-C", wt_b_str, "status", "--run", &run_a],
+            args: &[
+                "--format", "json", "-C", wt_b_str, "status", "--run", &run_a,
+            ],
             expected_run: &run_a,
         },
     ];
@@ -255,7 +285,13 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     let flag_beats_pos = acdd_cmd(
         &primary,
         &[("ACDD_RUN", &run_b)],
-        &["clear", "nonexistent-pos", "--run", "nonexistent-flag", "--force"],
+        &[
+            "clear",
+            "nonexistent-pos",
+            "--run",
+            "nonexistent-flag",
+            "--force",
+        ],
     );
     assert!(!flag_beats_pos.status.success());
     let flag_err = String::from_utf8_lossy(&flag_beats_pos.stderr);
@@ -273,7 +309,10 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
         &[("ACDD_RUN", "nonexistent-env")],
         &["--format", "json", "-C", wt_b_str, "clear", "--force"],
     );
-    assert!(dash_c_beats_env_clear.contains(&run_b), "{dash_c_beats_env_clear}");
+    assert!(
+        dash_c_beats_env_clear.contains(&run_b),
+        "{dash_c_beats_env_clear}"
+    );
 
     // Linked worktree `validate` follows primary `state_db` when primary `acdd.yaml` is valid,
     // and still validates the worktree when primary holds a pre-cutover `WorkflowSchemaInvalid` `acdd.yaml`.
@@ -372,7 +411,14 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
     let explicit_disabled = acdd_ok(
         &cold_root,
         &[],
-        &["-C", cold_root.to_str().unwrap(), "exec", "--", "echo", "ok"],
+        &[
+            "-C",
+            cold_root.to_str().unwrap(),
+            "exec",
+            "--",
+            "echo",
+            "ok",
+        ],
     );
     assert_eq!(explicit_disabled.trim(), "ok");
     assert!(!cold_root.join(".acdd/state.sqlite").exists());
@@ -444,7 +490,14 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
     let _ = acdd_ok(
         &primary,
         &[],
-        &["-C", wt_one.to_str().unwrap(), "claim", "build", "--worker", "w-exec"],
+        &[
+            "-C",
+            wt_one.to_str().unwrap(),
+            "claim",
+            "build",
+            "--worker",
+            "w-exec",
+        ],
     );
     let one_claim = state_reader
         .active_worker_claims(&WorkerId::new("w-exec").unwrap())
@@ -530,7 +583,11 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
                 case.label
             );
         } else {
-            assert!(!out.status.success(), "{} unexpectedly succeeded", case.label);
+            assert!(
+                !out.status.success(),
+                "{} unexpectedly succeeded",
+                case.label
+            );
             let err = String::from_utf8_lossy(&out.stderr);
             if let Some(needle) = case.err_needle {
                 assert!(err.contains(needle), "{}: {err}", case.label);
@@ -542,7 +599,14 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
     let _ = acdd_ok(
         &primary,
         &[],
-        &["-C", wt_two.to_str().unwrap(), "claim", "build", "--worker", "w-exec"],
+        &[
+            "-C",
+            wt_two.to_str().unwrap(),
+            "claim",
+            "build",
+            "--worker",
+            "w-exec",
+        ],
     );
     let two_claims = state_reader
         .active_worker_claims(&WorkerId::new("w-exec").unwrap())
@@ -553,7 +617,10 @@ fn cli_exec_resolution_env_injection_exit_codes_and_fail_closed() {
     let multi_claim = acdd_cmd(&primary, &[], &multi_claim_args);
     assert!(!multi_claim.status.success());
     let multi_err = String::from_utf8_lossy(&multi_claim.stderr);
-    assert!(multi_err.contains("2 active in_progress claims"), "{multi_err}");
+    assert!(
+        multi_err.contains("2 active in_progress claims"),
+        "{multi_err}"
+    );
 }
 
 #[test]
@@ -595,7 +662,9 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     let ctx_compact_raw = acdd_ok(
         &root,
         &[],
-        &["--format", "json", "context", "bp", "--run", &run_id, "--detail", "compact"],
+        &[
+            "--format", "json", "context", "bp", "--run", &run_id, "--detail", "compact",
+        ],
     );
     let StateQueryOutput::Context(ctx_compact) = serde_json::from_str(&ctx_compact_raw).unwrap()
     else {
@@ -605,16 +674,21 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     let ctx_full_raw = acdd_ok(
         &root,
         &[],
-        &["--format", "json", "context", "bp", "--run", &run_id, "--detail", "full"],
+        &[
+            "--format", "json", "context", "bp", "--run", &run_id, "--detail", "full",
+        ],
     );
-    let StateQueryOutput::Context(ctx_full) = serde_json::from_str(&ctx_full_raw).unwrap()
-    else {
+    let StateQueryOutput::Context(ctx_full) = serde_json::from_str(&ctx_full_raw).unwrap() else {
         panic!("expected Context output: {ctx_full_raw}");
     };
     assert!(ctx_full.full_detail);
 
     // 2. Claim `bp`, submit CustomSchema JSON containing `decision`/`summary`/`contours` without being hijacked into ReviewEvidence.
-    let _ = acdd_ok(&root, &[], &["claim", "bp", "--worker", "arch", "--run", &run_id]);
+    let _ = acdd_ok(
+        &root,
+        &[],
+        &["claim", "bp", "--worker", "arch", "--run", &run_id],
+    );
     let _ = acdd_ok(
         &root,
         &[],
@@ -665,8 +739,7 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
             "--include-profile",
         ],
     );
-    let StateQueryOutput::Show(show_proof) = serde_json::from_str(&show_proof_raw).unwrap()
-    else {
+    let StateQueryOutput::Show(show_proof) = serde_json::from_str(&show_proof_raw).unwrap() else {
         panic!("expected Show output: {show_proof_raw}");
     };
     assert!(!show_proof.run.profile_json.is_empty());
@@ -676,7 +749,11 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     );
 
     // 4. Claim `rev` (`proof: review`) and pass malformed ReviewEvidence -> exact serde error (never swallowed as "requires --evidence").
-    let _ = acdd_ok(&root, &[], &["claim", "rev", "--worker", "reviewer", "--run", &run_id]);
+    let _ = acdd_ok(
+        &root,
+        &[],
+        &["claim", "rev", "--worker", "reviewer", "--run", &run_id],
+    );
     let bad_rev = acdd_cmd(
         &root,
         &[],
@@ -734,11 +811,16 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
             "--worktree",
         ],
     );
-    let StateCommandOutput::Start(active_resp) = serde_json::from_str(&active_start).unwrap() else {
+    let StateCommandOutput::Start(active_resp) = serde_json::from_str(&active_start).unwrap()
+    else {
         panic!("expected Start output: {active_start}");
     };
     let active_id = active_resp.run.run_id.to_string();
-    let _ = acdd_ok(&root, &[], &["claim", "bp", "--worker", "arch", "--run", &active_id]);
+    let _ = acdd_ok(
+        &root,
+        &[],
+        &["claim", "bp", "--worker", "arch", "--run", &active_id],
+    );
     let done_submit = acdd_cmd(
         &root,
         &[],

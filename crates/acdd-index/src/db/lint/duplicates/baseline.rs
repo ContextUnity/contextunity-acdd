@@ -133,18 +133,19 @@ pub(super) fn changed_candidates_vs_baseline(
         };
         let has_skeleton = live_stmts.iter().any(|s| s.skeleton_hash != 0);
         let live_seq = statement_seq(live_stmts, has_skeleton);
-        let unchanged = baseline_set
-            .iter()
-            .any(|(qualname, kind, impl_trait, with_skel, no_skel)| {
-                qualname == &cand.qualname
-                    && kind == &cand.kind
-                    && impl_trait == &cand.impl_trait
-                    && if has_skeleton {
-                        with_skel == &live_seq
-                    } else {
-                        no_skel == &live_seq
-                    }
-            });
+        let unchanged =
+            baseline_set
+                .iter()
+                .any(|(qualname, kind, impl_trait, with_skel, no_skel)| {
+                    qualname == &cand.qualname
+                        && kind == &cand.kind
+                        && impl_trait == &cand.impl_trait
+                        && if has_skeleton {
+                            with_skel == &live_seq
+                        } else {
+                            no_skel == &live_seq
+                        }
+                });
         if !unchanged {
             changed.insert(idx);
         }

@@ -454,7 +454,13 @@ pub fn collect_gitignored_untracked_files(root: &Path) -> std::collections::BTre
     let mut ignored = std::collections::BTreeSet::new();
     let Ok(out) = git_command(
         root,
-        &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ],
     ) else {
         return ignored;
     };
@@ -1382,12 +1388,12 @@ mod tests {
         assert!(wt_info
             .iter()
             .any(|w| w.path == can_repo && w.head.is_some()));
-        assert!(wt_info
-            .iter()
-            .any(|w| w.path == can_wt && w.head.is_some() && w.branch.as_deref() == Some("wt-branch")));
-        assert!(wt_info
-            .iter()
-            .any(|w| w.path == can_orphan && w.head.is_none() && w.branch.as_deref() == Some("orphan-wt")));
+        assert!(wt_info.iter().any(|w| w.path == can_wt
+            && w.head.is_some()
+            && w.branch.as_deref() == Some("wt-branch")));
+        assert!(wt_info.iter().any(|w| w.path == can_orphan
+            && w.head.is_none()
+            && w.branch.as_deref() == Some("orphan-wt")));
 
         let hashed =
             run_git_stdout(&repo, &["hash-object", "--stdin"], None, &[], Some(b"hi\n")).unwrap();
@@ -1644,13 +1650,17 @@ mod tests {
         let _cleanup = Cleanup(base.clone());
         let repo = base.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        assert!(git_status(&repo, &["init", "-b", "main"]).unwrap().success());
+        assert!(git_status(&repo, &["init", "-b", "main"])
+            .unwrap()
+            .success());
         assert!(git_status(&repo, &["config", "user.name", "Test"])
             .unwrap()
             .success());
-        assert!(git_status(&repo, &["config", "user.email", "test@example.com"])
-            .unwrap()
-            .success());
+        assert!(
+            git_status(&repo, &["config", "user.email", "test@example.com"])
+                .unwrap()
+                .success()
+        );
         assert!(git_status(&repo, &["config", "commit.gpgsign", "false"])
             .unwrap()
             .success());

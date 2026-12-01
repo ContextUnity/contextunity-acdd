@@ -1,12 +1,12 @@
 //! Pure Markdown presentation for task lifecycle responses.
 
 use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
-use acdd_state::workflow::{GateDispatchInfo, RoleExecutionMode};
 use acdd_state::types::{GateNodeRecord, RunRecord};
 use acdd_state::usecases::{
     ListResp, NextResp, ShowResp, StartResp, StateCommandOutput, StateQueryOutput, StatusResp,
     SubmitResp, VerifyResp,
 };
+use acdd_state::workflow::{GateDispatchInfo, RoleExecutionMode};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -406,11 +406,16 @@ fn render_show_markdown(resp: &ShowResp) -> String {
                 .unwrap_or_default();
             out.push_str(&format!(
                 "- `{}` (`{}`, rev `{}`, {} bytes{}, {})\n",
-                art.kind, art.node_id, art.claim_revision, art.payload_bytes, commit_note, art.created_at
+                art.kind,
+                art.node_id,
+                art.claim_revision,
+                art.payload_bytes,
+                commit_note,
+                art.created_at
             ));
             if let Some(ref payload) = art.payload {
-                let pretty = serde_json::to_string_pretty(payload)
-                    .unwrap_or_else(|_| payload.to_string());
+                let pretty =
+                    serde_json::to_string_pretty(payload).unwrap_or_else(|_| payload.to_string());
                 super::core::append_fenced_block(&mut out, "json", &pretty, 1);
             }
         }
@@ -443,8 +448,8 @@ fn render_tagged_enum_markdown<T: Serialize>(value: &T, title: &str) -> String {
 mod tests {
     use super::*;
     use acdd_core::ids::{RunId, RunName};
-    use acdd_state::workflow::schema::ModelSpec;
     use acdd_state::types::{IsolationMode, RunStatus};
+    use acdd_state::workflow::schema::ModelSpec;
 
     #[test]
     fn start_and_next_render_sequential_coordinator_instructions_without_tables() {
