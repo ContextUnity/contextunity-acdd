@@ -106,7 +106,7 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
     assert!(!response["result"]["tools"].as_array().unwrap().is_empty());
     let (_, response) = client
         .call(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"entry","exact":true,"format":"json"}),
         )
         .expect("MCP transport");
@@ -1053,18 +1053,18 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
     for (preset, expected_count, expected_subset, forbidden_subset) in [
         (
             "full",
-            18usize,
-            &["acdd_state", "code_map_search", "get_doc", "acdd_read"][..],
+            17usize,
+            &["acdd_state", "acdd_search", "get_doc", "acdd_read"][..],
             &[][..],
         ),
         (
             "index",
-            13usize,
+            12usize,
             &[
                 "code_map_overview",
                 "ast_grep_search",
                 "get_doc",
-                "search_docs",
+                "acdd_search",
                 "acdd_read",
                 "acdd_guide",
             ][..],
@@ -1073,18 +1073,19 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
         (
             "spec",
             4usize,
-            &["acdd_guide", "acdd_read", "get_doc", "search_docs"][..],
+            &["acdd_guide", "acdd_read", "acdd_search", "get_doc"][..],
             &["acdd_state", "acdd_claim", "code_map_overview"][..],
         ),
         (
             "state",
-            7usize,
+            8usize,
             &[
                 "acdd_state",
                 "acdd_claim",
                 "acdd_verify",
                 "acdd_submit",
                 "acdd_blackboard",
+                "acdd_search",
                 "acdd_read",
                 "acdd_guide",
             ][..],
@@ -1092,8 +1093,8 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
         ),
         (
             "minimal",
-            2usize,
-            &["acdd_read", "acdd_guide"][..],
+            3usize,
+            &["acdd_search", "acdd_read", "acdd_guide"][..],
             &["acdd_state", "code_map_overview", "get_doc"][..],
         ),
     ] {

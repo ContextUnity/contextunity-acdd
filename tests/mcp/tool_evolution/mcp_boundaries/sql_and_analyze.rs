@@ -18,9 +18,9 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
             "path_or_id",
             vec!["path", "file_path", "doc_id", "selector"],
         ),
-        ("search_docs", "query", vec!["pattern", "path", "file_path"]),
+        ("acdd_search", "query", vec!["pattern", "path", "file_path"]),
         ("ast_grep_search", "pattern", vec!["query", "file_path"]),
-        ("code_map_search", "pattern", vec!["query", "file_path"]),
+        ("acdd_search", "pattern", vec!["query", "file_path"]),
         ("code_map_inspect", "selector", vec!["symbol", "file_path"]),
         ("code_map_explain", "selector", vec!["symbol", "file_path"]),
         ("code_map_impact", "selector", vec!["symbol", "file_path"]),
@@ -52,7 +52,7 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
     }
     for (tool, canonical, alternatives) in [
         (
-            "search_docs",
+            "acdd_search",
             json!({"query":"contract","component":"docs","include_excerpt":true}),
             vec![json!({"pattern":"contract","path":"docs","include_excerpt":true})],
         ),
@@ -112,7 +112,7 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
             ],
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"first","path":"src/app.py"}),
             vec![
                 json!({"query":"first","file_path":"src/app.py"}),
@@ -176,12 +176,20 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
     ] {
         let expected = m.payload(tool, canonical).expect("MCP tool should succeed");
         for arguments in alternatives {
-            assert_eq!(
-                m.payload(tool, arguments.clone())
-                    .expect("MCP tool should succeed"),
-                expected,
-                "{tool}: {arguments}"
-            );
+            let actual = m
+                .payload(tool, arguments.clone())
+                .expect("MCP tool should succeed");
+            if tool == "acdd_read" {
+                assert_eq!(
+                    actual["dedup_unchanged"],
+                    json!(true),
+                    "{tool}: {arguments}"
+                );
+                assert_eq!(actual["path"], expected["path"], "{tool}: {arguments}");
+                assert_eq!(actual["mode"], expected["mode"], "{tool}: {arguments}");
+            } else {
+                assert_eq!(actual, expected, "{tool}: {arguments}");
+            }
         }
     }
     for (tool, arguments) in [
@@ -194,21 +202,18 @@ fn unified_navigation_parameters_and_sql_preserve_mcp_results() {
             json!({"path":"docs/contract.md","doc_id":"doc:docs/contract.md:0"}),
         ),
         (
-            "search_docs",
+            "acdd_search",
             json!({"query":"contract","pattern":"contract"}),
         ),
         (
-            "search_docs",
+            "acdd_search",
             json!({"query":"contract","component":"docs","path":"docs"}),
         ),
         (
             "ast_grep_search",
             json!({"pattern":"def first():","query":"def first():","language":"python"}),
         ),
-        (
-            "code_map_search",
-            json!({"pattern":"first","query":"first"}),
-        ),
+        ("acdd_search", json!({"pattern":"first","query":"first"})),
         (
             "code_map_inspect",
             json!({"selector":"first","symbol":"other"}),
@@ -927,8 +932,8 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
     let tool_names: BTreeSet<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(
         tool_names.len(),
-        18,
-        "expected 18 static tools: {tool_names:?}"
+        17,
+        "expected 17 static tools: {tool_names:?}"
     );
     assert!(tool_names
         .iter()

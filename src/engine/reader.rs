@@ -1,5 +1,14 @@
 //! Layered reader shared by the CLI and MCP transports.
 
+mod search;
+mod shields;
+
+pub use search::strip_root_path;
+use search::{
+    check_scope_sensitive, is_directory_or_glob_search, scan_matching_lines,
+    search_directory_or_glob, split_linked_workspace, validated_search_bounds,
+};
+
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use acdd_core::{
     config::{resolve_file_path, Adapter},
@@ -11,7 +20,6 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    borrow::Cow,
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -47,46 +55,6 @@ pub struct ReadRequest {
     /// Include Hints footer with follow-up MCP suggestions (default false).
     #[serde(default)]
     pub include_hints: bool,
-}
-
-/// Strips workspace root prefix from absolute paths, resolving to workspace-relative path.
-pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
-    let p = Path::new(path);
-    if !p.is_absolute()
-        || p.components()
-            .any(|part| part == std::path::Component::ParentDir)
-    {
-        return None;
-    }
-    if p.ancestors().any(|component| {
-        !acdd_core::fs::is_system_root_symlink(component)
-            && std::fs::symlink_metadata(component)
-                .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    }) {
-        return None;
-    }
-    if let Ok(rel) = p.strip_prefix(root) {
-        return Some(rel.to_string_lossy().into_owned());
-    }
-    if let (Some(can_p), Ok(can_root)) = (
-        acdd_core::fs::canonicalize_with_missing_tail(p),
-        root.canonicalize(),
-    ) {
-        if let Ok(rel) = can_p.strip_prefix(&can_root) {
-            return Some(rel.to_string_lossy().into_owned());
-        }
-    }
-    let root_str = root.to_string_lossy();
-    let root_trimmed = root_str.trim_end_matches('/');
-    if let Some(rest) = path.strip_prefix(root_trimmed) {
-        if rest.is_empty() {
-            return Some(String::new());
-        }
-        if rest.starts_with([std::path::MAIN_SEPARATOR, '/']) {
-            return Some(rest[1..].to_owned());
-        }
-    }
-    None
 }
 
 impl ReadRequest {
@@ -128,10 +96,7 @@ impl ReadRequest {
     }
 }
 
-use acdd_index::db::source::check_sensitive_path_with_case as sensitive_with_case;
-use acdd_index::scanner::{workspace_files, PathPatterns, WalkOptions};
-
-fn admitted_file(root: &Path, adapter: &Adapter, path: &str) -> Result<std::path::PathBuf> {
+pub(super) fn admitted_file(root: &Path, adapter: &Adapter, path: &str) -> Result<std::path::PathBuf> {
     let stripped = strip_root_path(path, root);
     let path = stripped.as_deref().unwrap_or(path);
     // Every spelling under an admitted owner (`rel`, `[name]/rel`, absolute) is checked against the
@@ -261,15 +226,12 @@ fn build_batch_response(
             }
         }
     }
+    response["_sections"] = json!(markdown_sections);
     response
 }
 
 fn serialized_pretty_json_len(value: &Value) -> usize {
-    serde_json::to_string_pretty(value)
-        .and_then(|pretty| {
-            serde_json::to_string(&pretty).map(|wire| wire.len() + MCP_JSONRPC_TEXT_ENVELOPE_BYTES)
-        })
-        .unwrap_or(usize::MAX)
+    shields::serialized_pretty_json_len(value, MCP_JSONRPC_TEXT_ENVELOPE_BYTES)
 }
 
 fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) -> Result<()> {
@@ -312,6 +274,31 @@ pub fn acdd_read_tool(
     conn: Option<&Connection>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
+    let mut val = acdd_read_tool_with_digest(root, adapter, request, page, source, conn, node_ctx)?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.remove("_file_digest");
+        obj.remove("_sections");
+    }
+    if let Some(items) = val.get_mut("batch").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                obj.remove("_file_digest");
+            }
+        }
+    }
+    Ok(val)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn acdd_read_tool_with_digest(
+    root: &Path,
+    adapter: &Adapter,
+    request: &ReadRequest,
+    page: &QueryOptions,
+    source: &SourceOptions,
+    conn: Option<&Connection>,
+    node_ctx: Option<&ActiveNodeContext>,
+) -> Result<Value> {
     if request.resolved_mode() == ReadMode::Lines {
         line_coordinates(request.start_line.unwrap_or(1), request.line_count)?;
     }
@@ -330,18 +317,32 @@ pub fn acdd_read_tool(
     let protected = node_ctx
         .map(|c| c.protected_paths.as_slice())
         .unwrap_or(&[]);
-    let preloaded_gov = adapter
-        .modules
-        .is_enabled("codemap")
+    let mode = request.resolved_mode();
+    let targets = shields::resolve_preload_targets(
+        root,
+        adapter,
+        conn,
+        request,
+        page,
+        source,
+        gov_paths,
+    )?;
+    let (cm, dh) = (
+        adapter.modules.is_enabled("codemap"),
+        request.include_hints && adapter.modules.is_enabled("docs"),
+    );
+    let preloaded = (cm || dh)
         .then(|| {
-            conn.and_then(|c| {
-                acdd_index::db::reader::preload_governance(
+            conn.map(|c| {
+                shields::PreloadedReadData::load(
                     c,
-                    &gov_paths,
+                    &targets.gov_paths,
+                    &targets.snippet_ids,
                     protected,
-                    request.resolved_mode() == ReadMode::Outline,
+                    mode,
+                    cm,
+                    dh,
                 )
-                .ok()
             })
         })
         .flatten();
@@ -381,7 +382,8 @@ pub fn acdd_read_tool(
                         source,
                         conn,
                         node_ctx,
-                        preloaded_gov.as_ref(),
+                        preloaded.as_ref(),
+                        Some(&targets),
                         budget,
                     ) {
                         Ok(mut val) => {
@@ -471,7 +473,8 @@ pub fn acdd_read_tool(
         source,
         conn,
         node_ctx,
-        preloaded_gov.as_ref(),
+        preloaded.as_ref(),
+        Some(&targets),
         inline_budget_cap(adapter, page.detail),
     )
 }
@@ -530,54 +533,29 @@ fn read_snippet_value(
     page: &QueryOptions,
     source: &SourceOptions,
     conn: Option<&Connection>,
+    targets: Option<&shields::PreloadedTargets>,
 ) -> Result<Value> {
     let conn = conn.context("snippet requires the code index")?;
+    if let Some(snippets) = targets.map(|t| &t.snippets) {
+        let entry = request
+            .path
+            .as_deref()
+            .and_then(|p| snippets.get(p))
+            .or_else(|| snippets.get(""));
+        if let Some(res) = entry {
+            return res.clone().map_err(anyhow::Error::msg);
+        }
+    }
     let selector = request
         .selector
         .as_deref()
         .or(request.path.as_deref())
         .context("snippet requires selector")?;
-    // Resolve metadata first; enforce policy before the snippet owner reads source.
-    let inspection = acdd_index::db::reader::inspect_paged_with_path(
-        conn,
-        selector,
-        request
-            .path
-            .as_deref()
-            .filter(|_| request.selector.is_some()),
-        false,
-        page,
-    )?;
-    let path = inspection["node"]["path"]
-        .as_str()
-        .context("selected symbol has no path")?;
-    admitted_file(root, adapter, path)?;
-    let mut value = acdd_index::db::symbols::snippet_paged_with_response_budget(
-        conn,
-        root,
-        selector,
-        request
-            .path
-            .as_deref()
-            .filter(|_| request.selector.is_some()),
-        source,
-        page,
-        adapter.response.max_output_bytes,
-    )?;
-    if let (Some(start), Some(end)) = (
-        value["source_preview"]["start_line"].as_u64(),
-        value["source_preview"]["end_line"].as_u64(),
-    ) {
-        value["header"] = json!(format!(
-            "{} {} in {path}:{start}-{end}",
-            value["node"]["kind"].as_str().unwrap_or("symbol"),
-            value["node"]["qualname"]
-                .as_str()
-                .or(value["node"]["name"].as_str())
-                .unwrap_or(selector)
-        ));
-    }
-    Ok(value)
+    let path_filter = request
+        .path
+        .as_deref()
+        .filter(|_| request.selector.is_some());
+    shields::resolve_snippet_entry(root, adapter, conn, selector, path_filter, page, source)
 }
 
 fn read_outline_content(
@@ -585,7 +563,7 @@ fn read_outline_content(
     file: &Path,
     path: &str,
     markdown: bool,
-) -> Result<(String, bool)> {
+) -> Result<(String, bool, String)> {
     let parent = file.parent().context("outline file needs a parent")?;
     let name = file.file_name().context("outline file needs a file name")?;
     let mut opts = std::fs::OpenOptions::new();
@@ -605,11 +583,13 @@ fn read_outline_content(
         bytes.len() as u64 <= adapter.limits.max_file_bytes,
         "outline file exceeds max_file_bytes"
     );
+    let digest = acdd_core::format::sha256_hex(&bytes);
     let text = String::from_utf8(bytes).context("outline file is not valid UTF-8")?;
     if markdown {
         return Ok((
             acdd_index::docs::render_outline(path, &text, &adapter.spec_paths())?,
             false,
+            digest,
         ));
     }
     let profile = acdd_index::languages::for_path(file)
@@ -631,15 +611,19 @@ fn read_outline_content(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Ok((content, false))
+    Ok((content, false, digest))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_non_snippet_value(
     root: &Path,
     adapter: &Adapter,
     request: &ReadRequest,
     mode: ReadMode,
     markdown: bool,
+    conn: Option<&Connection>,
+    preloaded: Option<&shields::PreloadedReadData>,
+    targets: Option<&shields::PreloadedTargets>,
     node_ctx: Option<&ActiveNodeContext>,
     inline_budget: usize,
 ) -> Result<(Value, bool)> {
@@ -655,26 +639,75 @@ fn read_non_snippet_value(
     let max_slice_bytes = inline_budget
         .saturating_sub(READ_INLINE_FRAMING_RESERVE)
         .max(inline_budget / 2);
-    let (content, truncated, next_start_line, single_file) = if mode == ReadMode::Search
+    let (content, truncated, next_start_line, single_file, file_digest) = if mode
+        == ReadMode::Search
         && is_directory_or_glob_search(root, adapter, path)?
     {
-        let (content, truncated) = search_directory_or_glob(root, adapter, path, &bounds, request)?;
-        (content, truncated, None, false)
+        let preloaded_files = targets.and_then(|t| t.search_files.get(path).map(Vec::as_slice));
+        let (hits, truncated) = search_directory_or_glob(
+            root,
+            adapter,
+            path,
+            &bounds,
+            request.pattern.as_deref(),
+            request.regex,
+            request.context,
+            preloaded_files,
+        )?;
+        let content = shields::render_search_hits(&hits, path, conn, preloaded);
+        (content, truncated, None, false, None)
     } else {
         let file = admitted_file(root, adapter, path)?;
-        let (content, truncated, next_start_line) = match mode {
+        let (content, truncated, next_start_line, digest) = match mode {
             ReadMode::Delta => (
                 compute_file_delta(root, &file, request.baseline.as_deref(), node_ctx)?,
                 false,
                 None,
+                None,
             ),
             ReadMode::Outline => {
-                let (content, truncated) = read_outline_content(adapter, &file, path, markdown)?;
-                (content, truncated, None)
+                let (content, truncated, d) = read_outline_content(adapter, &file, path, markdown)?;
+                (content, truncated, None, Some(d))
             }
-            _ => extract_file_slice(&file, mode, &bounds, request, max_slice_bytes)?,
+            ReadMode::Search => {
+                let (start, count, context, matcher) = validated_search_bounds(
+                    &bounds,
+                    request.pattern.as_deref(),
+                    request.regex,
+                    request.context,
+                )?;
+                let (mut hits, mut approx_bytes, mut kept) = (Vec::new(), 0usize, 0);
+                let mut reader = BufReader::new(shields::HashingReader::new(File::open(&file)?));
+                let truncated = scan_matching_lines(
+                    &mut reader,
+                    start,
+                    count,
+                    context,
+                    max_slice_bytes,
+                    None,
+                    &matcher,
+                    &mut hits,
+                    &mut approx_bytes,
+                    &mut kept,
+                )?;
+                let d = Some(reader.into_inner().finish_hex()?);
+                let content = shields::render_search_hits(&hits, path, conn, preloaded);
+                (content, truncated, None, d)
+            }
+            _ => {
+                let mut reader = BufReader::new(shields::HashingReader::new(File::open(&file)?));
+                let (c, t, n) = extract_file_slice(
+                    &mut reader,
+                    mode,
+                    &bounds,
+                    request,
+                    max_slice_bytes,
+                )?;
+                let d = Some(reader.into_inner().finish_hex()?);
+                (c, t, n, d)
+            }
         };
-        (content, truncated, next_start_line, true)
+        (content, truncated, next_start_line, true, digest)
     };
     let mut val = serde_json::to_value(ReadResult {
         path: path.into(),
@@ -682,6 +715,9 @@ fn read_non_snippet_value(
         content,
         truncated,
     })?;
+    if let Some(d) = file_digest {
+        val["_file_digest"] = json!(d);
+    }
     if let Some(next_line) = next_start_line {
         val["next_start_line"] = json!(next_line);
     }
@@ -707,7 +743,8 @@ fn acdd_read_single(
     source: &SourceOptions,
     conn: Option<&Connection>,
     node_ctx: Option<&ActiveNodeContext>,
-    preloaded_gov: Option<&acdd_index::db::reader::PreloadedGovernance>,
+    preloaded: Option<&shields::PreloadedReadData>,
+    targets: Option<&shields::PreloadedTargets>,
     inline_budget: usize,
 ) -> Result<Value> {
     let normalized_req = with_stripped_root_path(request, root);
@@ -718,31 +755,39 @@ fn acdd_read_single(
         .as_deref()
         .is_some_and(|p| p.ends_with(".md") || p.ends_with(".markdown"));
     request.requires_index(adapter)?;
-    let mut value = if mode == ReadMode::Snippet {
-        read_snippet_value(root, adapter, request, page, source, conn)?
+    let (val, returned) = if mode == ReadMode::Snippet {
+        let mut v = read_snippet_value(root, adapter, request, page, source, conn, targets)?;
+        if let Some(src) = v.get("source").and_then(Value::as_str) {
+            v["_file_digest"] = json!(acdd_core::format::sha256_hex(src.as_bytes()));
+        }
+        (v, false)
     } else {
-        let (val, returned) = read_non_snippet_value(
+        read_non_snippet_value(
             root,
             adapter,
             request,
             mode,
             markdown,
+            conn,
+            preloaded,
+            targets,
             node_ctx,
             inline_budget,
-        )?;
-        if returned {
-            return Ok(val);
-        }
-        val
+        )?
     };
+    if returned {
+        return Ok(val);
+    }
+    let mut value = val;
     let path = value["node"]["path"]
         .as_str()
         .or(request.path.as_deref())
         .unwrap_or("")
         .to_owned();
+    let preloaded_gov = preloaded.and_then(|p| p.gov.as_ref());
     if adapter.modules.is_enabled("codemap") {
         if let Some(conn) = conn {
-            let pulse = graph_signals(conn, &path, value.get("node"), adapter, preloaded_gov)?;
+            let pulse = shields::graph_signals(conn, &path, value.get("node"), adapter, preloaded)?;
             if pulse.as_object().is_some_and(|map| !map.is_empty()) {
                 value["graph_pulse"] = pulse;
             }
@@ -770,7 +815,16 @@ fn acdd_read_single(
     let footer_hint = if mode == ReadMode::Lines {
         if let (Some(conn), Some(start_line)) = (conn, request.start_line) {
             let (start, end_line) = line_coordinates(start_line, request.line_count)?;
-            find_enclosing_symbol(conn, &path, start, end_line)?.map(|(kind, name)| {
+            let sym = if let Some(pre) = preloaded {
+                pre.enclosing_for_lines(
+                    &path,
+                    start as u64,
+                    end_line.unwrap_or(start).max(start) as u64,
+                )
+            } else {
+                find_enclosing_symbol(conn, &path, start, end_line)?
+            };
+            sym.map(|(kind, name)| {
                 let kind_label = match kind.as_str() {
                     "function" | "method" => "fn",
                     "struct" => "struct",
@@ -790,6 +844,22 @@ fn acdd_read_single(
     } else {
         None
     };
+    if mode == ReadMode::Delta {
+        let ctx_revs = node_ctx.map(|c| {
+            (
+                c.is_in_place,
+                c.claim_tree.as_deref(),
+                c.baseline_commit.as_deref(),
+            )
+        });
+        let revision = shields::resolve_delta_revision(request.baseline.as_deref(), ctx_revs);
+        shields::attach_delta_edit_pulse(root, adapter, conn, &path, &revision, &mut value);
+    }
+    if let Some(shield) =
+        shields::build_pre_edit_shield(mode, &path, &value, preloaded_gov, footer_hint.as_deref())
+    {
+        value["pre_edit_shield"] = json!(shield);
+    }
     if let Some(ref footer) = footer_hint {
         value["footer"] = json!(footer);
     }
@@ -801,6 +871,7 @@ fn acdd_read_single(
             &path,
             &value,
             node_ctx,
+            preloaded,
             value["in_write_scope"] == "OUT_OF_SCOPE",
         )?;
         if let Some(ref footer) = footer_hint {
@@ -820,465 +891,14 @@ fn acdd_read_single(
     Ok(value)
 }
 
-struct SearchMatcher<'a> {
-    pattern: &'a str,
-    regex: Option<regex::Regex>,
-}
 
-impl<'a> SearchMatcher<'a> {
-    fn new(request: &'a ReadRequest) -> Result<Self> {
-        let pattern = request
-            .pattern
-            .as_deref()
-            .context("search requires pattern")?;
-        ensure!(!pattern.is_empty(), "search pattern must not be empty");
-        let regex = request
-            .regex
-            .then(|| regex::Regex::new(pattern))
-            .transpose()?;
-        Ok(Self { pattern, regex })
-    }
-
-    fn is_match(&self, line: &str) -> bool {
-        self.regex
-            .as_ref()
-            .map_or_else(|| line.contains(self.pattern), |r| r.is_match(line))
-    }
-}
-
-fn split_linked_workspace<'a>(
-    root: &'a Path,
-    adapter: &'a Adapter,
-    raw_path: &'a str,
-) -> Result<(&'a Path, Cow<'a, str>, Option<String>)> {
-    if raw_path.starts_with('[') {
-        if let Some((prefix, rest)) = raw_path.split_once("]/") {
-            let ws_name = prefix.trim_start_matches('[');
-            if let Some(lw) = adapter.linked_workspaces.iter().find(|w| w.name == ws_name) {
-                return Ok((
-                    lw.path.as_path(),
-                    Cow::Borrowed(rest.strip_prefix("./").unwrap_or(rest)),
-                    Some(format!("[{ws_name}]/")),
-                ));
-            }
-        }
-    }
-    // Absolute spellings inside a linked workspace map to that owning root and its `[name]/` prefix.
-    for lw in &adapter.linked_workspaces {
-        if let Some(rel) = strip_root_path(raw_path, &lw.path) {
-            return Ok((&lw.path, Cow::Owned(rel), Some(format!("[{}]/", lw.name))));
-        }
-    }
-    let rel = raw_path.strip_prefix("./").unwrap_or(raw_path);
-    Ok((root, Cow::Borrowed(rel), None))
-}
-
-fn has_glob_meta(path: &str) -> bool {
-    path.contains(['*', '?', '[', ']'])
-}
-
-fn is_directory_or_glob_search(root: &Path, adapter: &Adapter, path: &str) -> Result<bool> {
-    let (_, rel_spec, linked) = split_linked_workspace(root, adapter, path)?;
-    let rel_spec = rel_spec.as_ref();
-    if linked.is_none() && path.starts_with('[') && path.contains("]/") {
-        return Ok(false);
-    }
-    if rel_spec.is_empty() || rel_spec == "." || has_glob_meta(rel_spec) {
-        return Ok(true);
-    }
-    Ok(resolve_file_path(root, adapter, path)
-        .map(|resolved| resolved.is_dir())
-        .unwrap_or(false))
-}
-
-fn is_binary_prefix(file: &Path) -> Result<bool> {
-    let mut prefix = [0; 8192];
-    let count = File::open(file)?.read(&mut prefix)?;
-    Ok(prefix[..count].contains(&0))
-}
-
-fn normalize_rel_display(path: &Path) -> String {
-    path.components()
-        .filter_map(|c| match c {
-            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-/// Single reader owner of configured and built-in sensitive checks for an owner-relative `rel`:
-/// the owner-relative identity plus, for linked owners, the `[name]/rel` display identity, both
-/// under the owning base volume's case rule (direct file, directory, glob, and batch reads).
-fn check_scope_sensitive(
-    adapter: &Adapter,
-    rel: &str,
-    linked_prefix: Option<&str>,
-    base_ci: bool,
-) -> Result<()> {
-    if let Some(prefix) = linked_prefix {
-        sensitive_with_case(adapter, &format!("{prefix}{rel}"), base_ci)?;
-    }
-    sensitive_with_case(adapter, rel, base_ci)
-}
-
-/// Linked owner of a searched subtree other than the search base: canonical root, `[name]/`
-/// prefix, and the owner's volume case rule.
-type NestedOwner<'a> = (&'a Path, String, bool);
-
-/// Checks a canonical searched `path` against every nested linked owner containing it, so walked
-/// files keep the policy identity of the workspace that owns them (as direct reads do).
-fn check_nested_owners(adapter: &Adapter, owners: &[NestedOwner<'_>], path: &Path) -> Result<()> {
-    for (owner, prefix, owner_ci) in owners {
-        if let Ok(rel) = path.strip_prefix(owner) {
-            let rel = normalize_rel_display(rel);
-            if !rel.is_empty() {
-                check_scope_sensitive(adapter, &rel, Some(prefix), *owner_ci)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-struct SearchScope<'a> {
-    base_root: &'a Path,
-    base_ci: bool,
-    walk_dir: std::path::PathBuf,
-    canonical_walk: std::path::PathBuf,
-    nested_owners: Vec<NestedOwner<'a>>,
-    glob_matcher: Option<PathPatterns>,
-    linked_prefix: Option<String>,
-}
-
-fn resolve_search_scope<'a>(
-    root: &'a Path,
-    adapter: &'a Adapter,
-    raw_path: &'a str,
-) -> Result<Option<SearchScope<'a>>> {
-    let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path)?;
-    let rel_spec = rel_spec.as_ref();
-    let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
-    ensure!(
-        !rel_spec.starts_with('/')
-            && !rel_spec.contains('\\')
-            && !rel_spec.contains('\0')
-            && !Path::new(rel_spec)
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir)),
-        "path must be a relative plain path without parent traversal"
-    );
-    let is_glob = has_glob_meta(rel_spec);
-    let (walk_dir, glob_matcher) = if is_glob {
-        let mut prefix_parts = Vec::new();
-        for segment in rel_spec.split('/').filter(|s| !s.is_empty() && *s != ".") {
-            if has_glob_meta(segment) {
-                break;
-            }
-            prefix_parts.push(segment);
-        }
-        let walk_dir = if prefix_parts.is_empty() {
-            base_root.to_path_buf()
-        } else {
-            let prefix_rel = prefix_parts.join("/");
-            check_scope_sensitive(adapter, &prefix_rel, linked_prefix.as_deref(), base_ci)?;
-            let dir = acdd_core::fs::checked_child(base_root, Path::new(&prefix_rel))?;
-            if !dir.is_dir() {
-                return Ok(None);
-            }
-            dir
-        };
-        let matcher = acdd_core::path_policy::normalize_rel_path(rel_spec)
-            .context("search glob pattern must name a workspace-relative path")
-            .and_then(|pattern| PathPatterns::glob(&pattern))
-            .with_context(|| format!("invalid search glob pattern '{raw_path}'"))?;
-        (walk_dir, Some(matcher))
-    } else {
-        if rel_spec != "." && !rel_spec.is_empty() {
-            check_scope_sensitive(adapter, rel_spec, linked_prefix.as_deref(), base_ci)?;
-        }
-        let walk_dir = if rel_spec.is_empty() || rel_spec == "." {
-            base_root.to_path_buf()
-        } else {
-            acdd_core::fs::checked_child(base_root, Path::new(rel_spec))?
-        };
-        ensure!(
-            walk_dir.exists(),
-            "FILE_NOT_FOUND: file '{raw_path}' does not exist"
-        );
-        (walk_dir, None)
-    };
-    let canonical_base = base_root.canonicalize()?;
-    let canonical_walk = walk_dir.canonicalize()?;
-    let nested_owners: Vec<NestedOwner<'a>> = adapter
-        .linked_workspaces
-        .iter()
-        .filter(|lw| {
-            lw.path != canonical_base
-                && (lw.path.starts_with(&canonical_walk) || canonical_walk.starts_with(&lw.path))
-        })
-        .map(|lw| {
-            let owner_ci = acdd_core::fs::is_case_insensitive_volume(&lw.path);
-            (lw.path.as_path(), format!("[{}]/", lw.name), owner_ci)
-        })
-        .collect();
-    check_nested_owners(adapter, &nested_owners, &canonical_walk)?;
-    Ok(Some(SearchScope {
-        base_root,
-        base_ci,
-        walk_dir,
-        canonical_walk,
-        nested_owners,
-        glob_matcher,
-        linked_prefix,
-    }))
-}
-
-fn search_directory_or_glob(
-    root: &Path,
-    adapter: &Adapter,
-    raw_path: &str,
-    bounds: &ReadBounds,
-    request: &ReadRequest,
-) -> Result<(String, bool)> {
-    const MAX_SEARCH_BYTES: usize = 48 * 1024;
-    let start = bounds.start_line.unwrap_or(1);
-    let count = bounds.line_count.unwrap_or(100);
-    ensure!(
-        start > 0 && count > 0 && count <= 10000,
-        "line bounds require start_line >= 1 and line_count 1..=10000"
-    );
-    let matcher = SearchMatcher::new(request)?;
-    let context = request.context.unwrap_or(0).min(100);
-    let targets_archive = raw_path.split('/').any(|segment| segment == "archive");
-    let Some(scope) = resolve_search_scope(root, adapter, raw_path)? else {
-        return Ok((String::new(), false));
-    };
-
-    let SearchScope {
-        base_root,
-        base_ci,
-        walk_dir,
-        canonical_walk,
-        nested_owners,
-        glob_matcher,
-        linked_prefix,
-    } = scope;
-
-    let mut output = String::new();
-    let mut kept = 0;
-    let mut truncated = false;
-
-    let options = WalkOptions {
-        skip_hidden: true,
-        ignore_requires_git: true,
-        sort_by_name: true,
-        ..WalkOptions::default()
-    };
-    let files = workspace_files(&walk_dir, options, move |name| {
-        name != ".git" && name != ".acdd" && (targets_archive || name != "archive")
-    });
-
-    for file in files {
-        let path = file.as_path();
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let Ok(rel) = path.strip_prefix(base_root) else {
-            continue;
-        };
-        let rel_str = normalize_rel_display(rel);
-        if !targets_archive && (rel_str.starts_with("archive/") || rel_str.contains("/archive/")) {
-            continue;
-        }
-        if glob_matcher
-            .as_ref()
-            .is_some_and(|matcher| !matcher.matches(&rel_str))
-        {
-            continue;
-        }
-        if check_scope_sensitive(adapter, &rel_str, linked_prefix.as_deref(), base_ci).is_err() {
-            continue;
-        }
-        let Ok(walk_rel) = path.strip_prefix(&walk_dir) else {
-            continue;
-        };
-        if check_nested_owners(adapter, &nested_owners, &canonical_walk.join(walk_rel)).is_err() {
-            continue;
-        }
-        let display_path = match &linked_prefix {
-            Some(prefix) => format!("{prefix}{rel_str}"),
-            None => rel_str.clone(),
-        };
-        if meta.len() > adapter.limits.max_file_bytes {
-            continue;
-        }
-        if is_binary_prefix(path).unwrap_or(true) {
-            continue;
-        }
-
-        let file_truncated = scan_matching_lines(
-            path,
-            start,
-            count,
-            context,
-            MAX_SEARCH_BYTES,
-            Some(&display_path),
-            &matcher,
-            &mut output,
-            &mut kept,
-        )?;
-        if file_truncated {
-            truncated = true;
-            break;
-        }
-    }
-    Ok((output, truncated))
-}
-
-fn push_formatted_match_line(
-    output: &mut String,
-    group_path: Option<&str>,
-    wrote_header: &mut bool,
-    number: usize,
-    text: &str,
-) {
-    if let Some(p) = group_path {
-        if !*wrote_header {
-            if !output.is_empty() {
-                output.push('\n');
-            }
-            output.push_str(&format!("## {p}\n"));
-            *wrote_header = true;
-        }
-    }
-    output.push_str(&format!("{number}: {text}"));
-    if !output.ends_with('\n') {
-        output.push('\n');
-    }
-}
-
-fn flush_prior_context(
-    prior: &std::collections::VecDeque<(usize, String)>,
-    last: &mut usize,
-    kept: &mut usize,
-    (count, max_bytes): (usize, usize),
-    group_path: Option<&str>,
-    wrote_header: &mut bool,
-    output: &mut String,
-) {
-    for (n, text) in prior {
-        let header_cost = if !*wrote_header {
-            group_path.map_or(0, |p| p.len() + 5)
-        } else {
-            0
-        };
-        if *n > *last && *kept < count && output.len() + header_cost + text.len() + 32 <= max_bytes
-        {
-            push_formatted_match_line(output, group_path, wrote_header, *n, text);
-            *kept += 1;
-            *last = *n;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn scan_matching_lines(
-    file: &Path,
-    start: usize,
-    count: usize,
-    context: usize,
-    max_bytes: usize,
-    path_prefix: Option<&str>,
-    matcher: &SearchMatcher<'_>,
-    output: &mut String,
-    kept: &mut usize,
-) -> Result<bool> {
-    let mut prior: std::collections::VecDeque<(usize, String)> = std::collections::VecDeque::new();
-    let mut after = 0;
-    let mut last = 0;
-    let mut wrote_header = false;
-    let mut reader = BufReader::new(File::open(file)?);
-    let mut raw_line = Vec::new();
-    let mut number = 0;
-    let saved_len = output.len();
-    let saved_kept = *kept;
-    loop {
-        raw_line.clear();
-        let bytes = reader
-            .by_ref()
-            .take(1024 * 1024 + 1)
-            .read_until(b'\n', &mut raw_line)?;
-        if bytes == 0 {
-            return Ok(false);
-        }
-        if bytes > 1024 * 1024 {
-            if path_prefix.is_some() {
-                output.truncate(saved_len);
-                *kept = saved_kept;
-                return Ok(false);
-            }
-            anyhow::bail!("line exceeds reader byte limit");
-        }
-        let line = match std::str::from_utf8(&raw_line) {
-            Ok(s) => s.to_owned(),
-            Err(err) => {
-                if path_prefix.is_some() {
-                    output.truncate(saved_len);
-                    *kept = saved_kept;
-                    return Ok(false);
-                }
-                return Err(err.into());
-            }
-        };
-        number += 1;
-        if number < start {
-            continue;
-        }
-        let matched = matcher.is_match(&line);
-        if matched {
-            after = context + 1;
-        }
-        if after > 0 {
-            if matched {
-                flush_prior_context(
-                    &prior,
-                    &mut last,
-                    kept,
-                    (count, max_bytes),
-                    path_prefix,
-                    &mut wrote_header,
-                    output,
-                );
-            }
-            let header_cost = if !wrote_header {
-                path_prefix.map_or(0, |p| p.len() + 5)
-            } else {
-                0
-            };
-            if *kept >= count || output.len() + header_cost + line.len() + 32 > max_bytes {
-                return Ok(true);
-            }
-            push_formatted_match_line(output, path_prefix, &mut wrote_header, number, &line);
-            *kept += 1;
-            last = number;
-        }
-        after = after.saturating_sub(1);
-        prior.push_back((number, line));
-        while prior.len() > context {
-            prior.pop_front();
-        }
-    }
-}
 
 /// Read bounded text windows or matching lines without loading the complete file.
 fn extract_file_slice(
-    file: &Path,
+    mut reader: impl BufRead,
     mode: ReadMode,
     bounds: &ReadBounds,
-    request: &ReadRequest,
+    _request: &ReadRequest,
     max_slice_bytes: usize,
 ) -> Result<(String, bool, Option<usize>)> {
     let start = bounds.start_line.unwrap_or(1);
@@ -1287,29 +907,10 @@ fn extract_file_slice(
         start > 0 && count > 0 && count <= 10000,
         "line bounds require start_line >= 1 and line_count 1..=10000"
     );
-    let matcher = (mode == ReadMode::Search)
-        .then(|| SearchMatcher::new(request))
-        .transpose()?;
-    let context = request.context.unwrap_or(0).min(100);
     let mut output = String::new();
     let mut kept = 0;
-    if let Some(ref matcher) = matcher {
-        let truncated = scan_matching_lines(
-            file,
-            start,
-            count,
-            context,
-            max_slice_bytes,
-            None,
-            matcher,
-            &mut output,
-            &mut kept,
-        )?;
-        return Ok((output, truncated, None));
-    }
     let mut truncated = false;
     let mut next_start_line = None;
-    let mut reader = BufReader::new(File::open(file)?);
     let mut line = String::new();
     let mut number = 0;
     let mut escaped_bytes = 0usize;
@@ -1375,23 +976,15 @@ fn compute_file_delta(
         .file_name()
         .and_then(|name| name.to_str())
         .context("delta filename is not UTF-8")?;
-    let node_baseline = if baseline.is_none() {
-        node_ctx.and_then(|ctx| {
-            if ctx.is_in_place {
-                ctx.claim_tree
-                    .clone()
-                    .or_else(|| ctx.baseline_commit.clone())
-            } else {
-                ctx.baseline_commit
-                    .clone()
-                    .or_else(|| ctx.claim_tree.clone())
-            }
-        })
-    } else {
-        None
-    };
-    let revision = baseline.or(node_baseline.as_deref()).unwrap_or("HEAD");
-    let diff = acdd_core::git::diff_worktree_file_against_rev(git_directory, revision, path, 3)?;
+    let ctx_revs = node_ctx.map(|c| {
+        (
+            c.is_in_place,
+            c.claim_tree.as_deref(),
+            c.baseline_commit.as_deref(),
+        )
+    });
+    let revision = shields::resolve_delta_revision(baseline, ctx_revs);
+    let diff = acdd_core::git::diff_worktree_file_against_rev(git_directory, &revision, path, 3)?;
     ensure!(
         diff.len() <= 5 * 1024 * 1024,
         "delta exceeds reader byte limit"
@@ -1399,56 +992,8 @@ fn compute_file_delta(
     Ok(diff)
 }
 
-fn graph_signals(
-    conn: &Connection,
-    path: &str,
-    node: Option<&Value>,
-    adapter: &Adapter,
-    preloaded_gov: Option<&acdd_index::db::reader::PreloadedGovernance>,
-) -> Result<Value> {
-    let id = node.and_then(|n| n["id"].as_str()).unwrap_or("");
-    let (edges, callers, implementations, invariants): (u64,u64,u64,u64) = conn.query_row(
-        "WITH selected(hash) AS (SELECT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1!='' AND n.id=?1) OR (?1='' AND p.path=?2)) SELECT count(*),count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash IN (SELECT hash FROM selected) THEN e.src_hash END),coalesce(sum(e.kind IN ('implements','inherits') AND e.dst_hash IN (SELECT hash FROM selected)),0),coalesce(sum(e.kind='governs' AND e.dst_hash IN (SELECT hash FROM selected)),0) FROM edges e WHERE e.src_hash IN (SELECT hash FROM selected) OR e.dst_hash IN (SELECT hash FROM selected)",
-        params![id,path], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
-    let page = QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
-    let tests = acdd_index::db::symbols::tests_paged_with_path(
-        conn,
-        if id.is_empty() { path } else { id },
-        None,
-        "inbound",
-        &page,
-    )
-    .ok()
-    .filter(|v| v["discovery_method"] == "graph")
-    .and_then(|v| v["nodes"]["total"].as_u64())
-    .unwrap_or(0);
-    let mut pulse = serde_json::Map::new();
-    for (key, val) in [
-        ("edges", edges),
-        ("callers", callers),
-        ("covering_tests", tests),
-        ("implementations", implementations),
-        ("invariants", invariants),
-    ] {
-        if val > 0 {
-            pulse.insert(key.into(), json!(val));
-        }
-    }
-    if let Some(gov) = preloaded_gov {
-        let lang = node.and_then(|n| n["language"].as_str());
-        let (zones, arch_rules) =
-            gov.zones_and_rules_for_file(path, lang.filter(|l| !l.is_empty()));
-        if !zones.is_empty() {
-            pulse.insert("zones".into(), json!(zones));
-        }
-        if !arch_rules.is_empty() {
-            pulse.insert("arch_rules".into(), json!(arch_rules));
-        }
-    }
-    Ok(Value::Object(pulse))
-}
-
 /// Produce at most three lines of copy-ready calls, only for confirmed signals.
+#[allow(clippy::too_many_arguments)]
 fn render_read_hints(
     root: &Path,
     conn: Option<&Connection>,
@@ -1456,6 +1001,7 @@ fn render_read_hints(
     path: &str,
     value: &Value,
     node_ctx: Option<&ActiveNodeContext>,
+    preloaded: Option<&shields::PreloadedReadData>,
     out_of_scope: bool,
 ) -> Result<String> {
     let mut calls: Vec<(&str, String)> = Vec::new();
@@ -1496,11 +1042,20 @@ fn render_read_hints(
         }
         if adapter.modules.is_enabled("docs") {
             let id = value["node"]["id"].as_str().unwrap_or("");
-            let mut stmt = conn.prepare("SELECT DISTINCT d.path,d.section_title FROM doc_sections d LEFT JOIN nodes dn ON dn.id=d.doc_id LEFT JOIN edges e ON e.src_hash=dn.node_hash AND e.kind IN ('documents','governs') LEFT JOIN nodes target ON target.node_hash=e.dst_hash LEFT JOIN path_dictionary p ON p.path_id=target.path_id WHERE d.path=?1 OR (?2!='' AND target.id=?2) OR (?2='' AND p.path=?1) ORDER BY d.path,d.section_title LIMIT 1")?;
-            let section: Option<(String, String)> = stmt
-                .query_map(params![path, id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .next()
-                .transpose()?;
+            let section: Option<(String, String)> = if let Some(pre) = preloaded {
+                if !id.is_empty() {
+                    pre.id_doc_hints.get(id).cloned().flatten()
+                } else {
+                    pre.doc_hints.get(path).cloned().flatten()
+                }
+            } else {
+                let mut stmt = conn.prepare_cached("SELECT DISTINCT d.path,d.section_title FROM doc_sections d LEFT JOIN nodes dn ON dn.id=d.doc_id LEFT JOIN edges e ON e.src_hash=dn.node_hash AND e.kind IN ('documents','governs') LEFT JOIN nodes target ON target.node_hash=e.dst_hash LEFT JOIN path_dictionary p ON p.path_id=target.path_id WHERE d.path=?1 OR (?2!='' AND target.id=?2) OR (?2='' AND p.path=?1) ORDER BY d.path,d.section_title LIMIT 1")?;
+                let found = stmt
+                    .query_map(params![path, id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .next()
+                    .transpose()?;
+                found
+            };
             if let Some((doc_path, section)) = section {
                 calls.push((
                     "get_doc",
@@ -1511,9 +1066,9 @@ fn render_read_hints(
                     ),
                 ));
                 calls.push((
-                    "search_docs",
+                    "acdd_search",
                     format!(
-                        "search_docs(query: {}, path: {})",
+                        "acdd_search(query: {}, path: {}, scope: \"docs\")",
                         json!(section),
                         json!(doc_path)
                     ),
@@ -1559,7 +1114,7 @@ fn render_read_hints(
     {
         let group = if tool.starts_with("code_map_") {
             0
-        } else if matches!(tool, "get_doc" | "search_docs") {
+        } else if matches!(tool, "get_doc" | "acdd_search") {
             1
         } else {
             2

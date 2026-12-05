@@ -22,10 +22,7 @@ fn mcp_cold_and_adapter_rebuilds_keep_extractions_in_the_session_cache() {
         assert!(global_copies(&cached).is_empty(), "{cached:?}");
         assert_eq!(
             client
-                .payload(
-                    "code_map_search",
-                    json!({"pattern":"isolated","exact":true})
-                )
+                .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
                 .expect("MCP tool should succeed")["nodes"]["total"],
             1
         );
@@ -186,17 +183,14 @@ fn mcp_manifest_and_source_inventory_rebuilds_keep_the_session_cache() {
         };
         assert_eq!(
             client
-                .payload("code_map_search", json!({"pattern":symbol,"exact":true}))
+                .payload("acdd_search", json!({"pattern":symbol,"exact":true}))
                 .expect("MCP tool should succeed")["nodes"]["total"],
             1
         );
         if case == "source-inventory" {
             assert_eq!(
                 client
-                    .payload(
-                        "code_map_search",
-                        json!({"pattern":"isolated","exact":true})
-                    )
+                    .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
                     .expect("MCP tool should succeed")["nodes"]["total"],
                 0
             );
@@ -221,10 +215,7 @@ fn an_unwritable_explicit_cache_remains_best_effort_without_global_fallback() {
     let mut client = McpTestHarness::new(&blocked).expect("MCP initialize");
     assert_eq!(
         client
-            .payload(
-                "code_map_search",
-                json!({"pattern":"isolated","exact":true})
-            )
+            .payload("acdd_search", json!({"pattern":"isolated","exact":true}))
             .expect("MCP tool should succeed")["nodes"]["total"],
         1
     );
@@ -258,7 +249,7 @@ fn selected_git_worktrees_keep_the_explicit_session_cache() {
     let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
     let result = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"selected","exact":true,"worktree":"49"}),
         )
         .expect("MCP tool should succeed");

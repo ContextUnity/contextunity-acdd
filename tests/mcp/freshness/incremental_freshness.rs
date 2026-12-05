@@ -141,7 +141,7 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
         if case.uri {
             let (_, response) = client
                 .call(
-                    "code_map_search",
+                    "acdd_search",
                     json!({"pattern":"coordinate", "file_uris":true, "format":"markdown"}),
                 )
                 .unwrap();

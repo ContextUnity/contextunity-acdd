@@ -1,6 +1,6 @@
 use super::core::{
-    append_fenced_block, code_span, escape_text, inline_code, page_items, scalar_text, text_field,
-    u64_field,
+    append_fenced_block, code_span, compact_inline, escape_text, format_link, inline_code,
+    page_items, scalar_text, strings, text_field, u64_field,
 };
 use serde_json::Value;
 use std::{collections::HashSet, path::Path};
@@ -361,6 +361,7 @@ fn render_overview(out: &mut String, value: &Value) {
     if let Some(t) = value.get("topology") {
         render_json_section(out, "Module topology", t);
     }
+    super::core::render_overview_lint_zones(out, value);
     if let Some(meta) = value.get("metadata") {
         if let Some(entries) = meta.as_array() {
             if !entries.is_empty() {
@@ -890,9 +891,16 @@ fn render_search(out: &mut String, value: &Value) {
         .filter_map(Value::as_array)
         .map(Vec::len)
         .sum();
+    let (docs_items, rules_items, config_items) = (
+        page_items(&value["docs"]).unwrap_or(&[]),
+        page_items(&value["rules"]).unwrap_or(&[]),
+        page_items(&value["config"]).unwrap_or(&[]),
+    );
+    let has_federated =
+        !docs_items.is_empty() || !rules_items.is_empty() || !config_items.is_empty();
     let scope = operation_scope(value, DiscoveryKind::Search);
-    if items.is_empty() && grouped_count == 0 {
-        if u64_field(page, "total") == Some(0) {
+    if items.is_empty() && grouped_count == 0 && !has_federated {
+        if u64_field(page, "total").unwrap_or(0) == 0 {
             out.push_str(&format!("## Search\n\nNo indexed matches for `{}`. This result is limited to the request and does not establish global absence. Try a narrower symbol name or widen the kind/path scope.\n", escape_text(query.unwrap_or("the requested pattern"))));
         } else {
             out.push_str("No matches are present on this page; the total or remaining search scope is unavailable.\n");
@@ -900,11 +908,13 @@ fn render_search(out: &mut String, value: &Value) {
         render_page_continuation(out, page, "search results", scope.as_deref().or(query));
         return;
     }
-    let total_label = match u64_field(page, "total") {
+    let active_page =
+        super::core::select_search_page(value, !items.is_empty() || grouped_count > 0);
+    let total_label = match u64_field(active_page, "total") {
         Some(t) if t > 1000 => "1000+".to_owned(),
         Some(t) => t.to_string(),
-        None if page.get("has_more") == Some(&Value::Bool(true)) => "1000+".to_owned(),
-        None => "unavailable".to_owned(),
+        None if active_page.get("has_more") == Some(&Value::Bool(true)) => "1000+".to_owned(),
+        None => (docs_items.len() + rules_items.len() + config_items.len()).to_string(),
     };
     out.push_str(&format!(
         "## Search for `{}` — {total_label} indexed matches\n\n",
@@ -921,17 +931,19 @@ fn render_search(out: &mut String, value: &Value) {
             index += 1;
         }
     }
-    render_page_continuation(out, page, "search results", scope.as_deref().or(query));
-}
-
-fn compact_inline(text: &str, max_chars: usize) -> String {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.chars().count() <= max_chars {
-        normalized
-    } else {
-        let mut s: String = normalized.chars().take(max_chars).collect();
-        s.push('…');
-        s
+    super::core::render_federated_buckets(out, docs_items, rules_items, config_items);
+    let mut rendered = false;
+    for (bucket, label) in super::core::search_continuation_buckets(value) {
+        render_page_continuation(out, bucket, label, scope.as_deref().or(query));
+        rendered = true;
+    }
+    if !rendered {
+        render_page_continuation(
+            out,
+            active_page,
+            "search results",
+            scope.as_deref().or(query),
+        );
     }
 }
 
@@ -952,6 +964,9 @@ fn render_search_item(out: &mut String, item: &Value, path: &str, index: usize) 
             " — {}",
             format_link(path, u64_field(item, "line"), text_field(item, "uri"))
         ));
+    }
+    if let Some(callers) = u64_field(item, "inbound_callers").filter(|&c| c > 0) {
+        out.push_str(&format!(" · {callers} callers"));
     }
     let full = text_field(item, "uri").is_some();
     if let Some(reason) = text_field(item, "match_reason") {
@@ -1236,24 +1251,4 @@ fn operation_scope(value: &Value, kind: DiscoveryKind) -> Option<String> {
             text_field(value, "language").unwrap_or("language unavailable")
         )),
     }
-}
-
-fn format_link(path: &str, line: Option<u64>, uri: Option<&str>) -> String {
-    let label = line
-        .map(|l| format!("{path}#L{l}"))
-        .unwrap_or_else(|| path.to_owned());
-    match uri {
-        Some(u) => format!("[{}]({u})", escape_text(&label)),
-        None => format!("`{}`", escape_text(&label)),
-    }
-}
-
-fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
 }

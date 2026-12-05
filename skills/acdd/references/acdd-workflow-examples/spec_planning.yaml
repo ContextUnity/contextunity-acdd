@@ -14,7 +14,7 @@ tags:
 
 default_tools:
   - code_map_overview
-  - code_map_search
+  - acdd_search
   - code_map_inspect
   - code_map_impact
   - code_map_analyze
@@ -23,7 +23,6 @@ default_tools:
   - code_map_lint
   - ast_grep_search
   - get_doc
-  - search_docs
   - acdd_read
   - acdd_guide
   - acdd_state
@@ -104,7 +103,7 @@ guidance:
     criteria:
       - "Inspect `context_lenses[\"docs.workspace_config\"]` (and `acdd.yaml`) first to honor configured `specs.<spec>` paths, `prefixes`, `digits`, `workflow`, `docs` roots, `workflows_dirs`, `.acdd/lint/*.yaml` zones (`architecture_zones`), and `limits.max_metadata_bytes`."
       - "Use CLI `acdd draft <spec> <slug> [--prefix <TAG>]` to allocate collision-free sequential IDs across active and `archive/` directories rather than guessing numbers."
-      - "Ground every cited symbol, owner, and seam via `code_map_overview`, `code_map_search(detail: \"compact\")`, `code_map_inspect`, `code_map_impact`, and `acdd_read(selector: ...)`; ground ADRs and `INV-*` rules via `search_docs`/`get_doc`."
+      - "Ground every cited symbol, owner, and seam via `code_map_overview`, `acdd_search(detail: \"compact\")`, `code_map_inspect`, `code_map_impact`, and `acdd_read(selector: ...)`; ground ADRs and `INV-*` rules via `acdd_search(scope: \"docs\")`/`get_doc`."
   plan.principles:
     description: "ARCHITECTURAL VIABILITY, SPECIFICATION DISCIPLINE & WAVE HYGIENE"
     criteria:
@@ -116,8 +115,8 @@ guidance:
     description: "PHASE 1: SPECIFICATION / MILESTONE / PLAN SYNTHESIS & STRUCTURAL PROOF"
     criteria:
       - "Author or amend the target spec/plan/milestone inside the configured `acdd.yaml` `specs.<spec>` directory as a concise behavioral delta (updating `ROADMAP.md` when milestone scope or sequencing changes) within claim context budgets."
-      - "Bind every `AC-*` in `ac_mapping`, cite only verified symbols/invariants (`code_map_*`, `search_docs`), record explicit `negative_boundaries`, exclude `protected_paths`, and keep same-wave `scope:` globs disjoint."
-      - "Run a workspace-wide consumer census (`code_map_impact` inbound depth >= 2, `code_map_search`, `ast_grep_search`, `search_docs`) for every changed contract and admit each affected consumer into some task's `scope:`; list per-task boundary cases as `condition -> expected outcome` and the existing sibling feature each task mirrors (`contract-planning` section 4)."
+      - "Bind every `AC-*` in `ac_mapping`, cite only verified symbols/invariants (`code_map_*`, `acdd_search`), record explicit `negative_boundaries`, exclude `protected_paths`, and keep same-wave `scope:` globs disjoint."
+      - "Run a workspace-wide consumer census (`code_map_impact` inbound depth >= 2, `code_map_search`, `ast_grep_search`, `acdd_search(scope=\"docs\")`) for every changed contract and admit each affected consumer into some task's `scope:`; list per-task boundary cases as `condition -> expected outcome` and the existing sibling feature each task mirrors (`contract-planning` section 4)."
       - "Run `acdd_verify` (`docs.specs`, `docs.links`, and `code.lint` `[arch, docs]`) and resolve any schema, prefix/digit, scope-overlap, broken-link, or lint diagnostics before submitting `spec_plan` proof."
   plan.review:
     description: "PHASE 2: INDEPENDENT ARCHITECTURAL & CONTRACT AUDIT"

@@ -124,7 +124,7 @@ mod tests {
         let unres = render_presented(
             &json!({"nodes":{"total":2,"items":[{"name":"missing","path":"src/missing.rs","line":4},{"name":"unsafe","path":"../outside.rs","line":5}]}}),
             OutputFormat::Markdown,
-            "code_map_search",
+            "acdd_search",
             Some(DiscoveryKind::Search),
         );
         if unres.contains("(link unavailable)")
@@ -149,7 +149,7 @@ mod tests {
         let rendered_uri = render_presented(
             &json!({"nodes":{"total":1,"items":[{"name":"symbol","path":"src/space dir/#unicode-λ.rs","line":9,"uri":existing_uri}]}}),
             OutputFormat::Markdown,
-            "code_map_search",
+            "acdd_search",
             Some(DiscoveryKind::Search),
         );
         if !rendered_uri.contains(existing_uri)

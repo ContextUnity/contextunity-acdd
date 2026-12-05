@@ -15,7 +15,7 @@ fn mcp_compact_summary_coverage_sql_and_impact_directions() {
     let mut inspect_method = |container: &str| {
         let search = m
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"pattern":"persist","kind":"method","path":"record.rs","exact":true,"limit":10,"detail":"full"}),
             )
             .expect("MCP tool should succeed");
@@ -250,7 +250,7 @@ fn mcp_enforces_page_row_and_time_budgets() {
     )])
     .expect("MCP initialize");
     let rejection = m
-        .text("code_map_search", json!({"pattern":"one","limit":0}))
+        .text("acdd_search", json!({"pattern":"one","limit":0}))
         .expect_err("tool should reject input");
     let expected: &str = "limit must be 1..=100";
     assert!(
@@ -261,7 +261,7 @@ fn mcp_enforces_page_row_and_time_budgets() {
         "{rejection}"
     );
     let rejection = m
-        .text("code_map_search", json!({"pattern":"one","limit":101}))
+        .text("acdd_search", json!({"pattern":"one","limit":101}))
         .expect_err("tool should reject input");
     let expected: &str = "limit must be 1..=100";
     assert!(
@@ -272,7 +272,7 @@ fn mcp_enforces_page_row_and_time_budgets() {
         "{rejection}"
     );
     let rejection = m
-        .text("code_map_search", json!({"pattern":"one","offset":1}))
+        .text("acdd_search", json!({"pattern":"one","offset":1}))
         .expect_err("tool should reject input");
     let expected: &str = "continuation requires generation";
     assert!(

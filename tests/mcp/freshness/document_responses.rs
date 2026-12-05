@@ -114,28 +114,22 @@ fn document_search_markdown_preserves_page_metadata_excerpts_and_section_identit
     let mut client = McpTestHarness::new(ws).expect("MCP initialize");
     let markdown = response_text(
         &mut client,
-        "search_docs",
+        "acdd_search",
         json!({"query":"documented contract","include_excerpt":true,"format":"markdown"}),
     );
     let json = client
         .payload(
-            "search_docs",
-            json!({"query":"documented contract","include_excerpt":true}),
+            "acdd_search",
+            json!({"query":"documented contract","scope":"docs","include_excerpt":true}),
         )
         .expect("MCP tool should succeed");
     let section = &json["sections"]["items"][0];
-    assert_eq!(markdown.lines().next(), Some("# search_docs"));
+    assert_eq!(markdown.lines().next(), Some("# acdd_search"));
     for token in [
-        "Search results",
-        "## Sections",
-        "**total**: `1`",
-        "**limit**: `12`",
-        "**offset**: `0`",
-        "**has_more**: `false`",
-        "Match excerpt",
-        "# [Contract]\n\nThe `target` function preserves the [documented] [contract].",
-        "— `README.md`",
-        section["doc_type"].as_str().unwrap(),
+        "## Search for `documented contract` — 1 indexed matches",
+        "### Docs",
+        "**Contract** — `README.md`",
+        "The `target` function preserves the [documented] [contract].",
     ] {
         assert!(markdown.contains(token), "{token}: {markdown}");
     }
@@ -148,7 +142,7 @@ fn document_search_markdown_preserves_page_metadata_excerpts_and_section_identit
         "search_docs markdown must use repo-relative paths: {markdown}"
     );
     assert!(markdown.contains(&format!(
-        "- **{}**",
+        "1. **{}**",
         section["section_title"].as_str().unwrap()
     )));
     client.finish().expect("server must finish successfully");

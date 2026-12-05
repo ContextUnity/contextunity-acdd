@@ -151,24 +151,24 @@ const ARGUMENT_REDIRECTS: &[(&str, &str, &str)] = &[
     (
         "code_map_overview",
         "target",
-        "code_map_analyze(target=...) or code_map_search(path=...)",
+        "code_map_analyze(target=...) or acdd_search(path=...)",
     ),
     (
-        "code_map_search",
+        "acdd_search",
         "selector",
         "'pattern' (or code_map_inspect(selector=...))",
     ),
     (
-        "code_map_search",
+        "acdd_search",
         "symbol",
         "'pattern' (or code_map_inspect(selector=...))",
     ),
-    ("code_map_search", "target", "'path'"),
+    ("acdd_search", "target", "'path'"),
     ("code_map_inspect", "target", "'selector' or 'path'"),
     (
         "code_map_inspect",
         "query",
-        "'selector' (or code_map_search(pattern=...))",
+        "'selector' (or acdd_search(pattern=...))",
     ),
     ("code_map_explain", "target", "'selector' or 'path'"),
     ("code_map_impact", "target", "'selector' or 'changes'"),
@@ -185,10 +185,18 @@ const ARGUMENT_REDIRECTS: &[(&str, &str, &str)] = &[
     ("acdd_read", "target", "'path' or 'selector'"),
     ("acdd_read", "search", "'pattern' with mode=\"search\""),
     ("ast_grep_search", "target", "'path'"),
-    ("search_docs", "target", "'component' or 'path'"),
-    ("get_doc", "query", "search_docs(query=...)"),
-    ("get_doc", "pattern", "search_docs(query=...)"),
-    ("get_doc", "title", "'section' (or search_docs(query=...))"),
+    ("acdd_search", "target", "'component' or 'path'"),
+    ("get_doc", "query", "acdd_search(query=..., scope=\"docs\")"),
+    (
+        "get_doc",
+        "pattern",
+        "acdd_search(query=..., scope=\"docs\")",
+    ),
+    (
+        "get_doc",
+        "title",
+        "'section' (or acdd_search(query=..., scope=\"docs\"))",
+    ),
     ("get_doc", "heading", "'section'"),
     ("acdd_blackboard", "message", "'payload'"),
     ("acdd_blackboard", "body", "'payload'"),
@@ -380,7 +388,7 @@ fn active_tool_count(server: &Server) -> usize {
 pub(super) fn get_info(server: &Server) -> rmcp::model::ServerConfig {
     let active_count = active_tool_count(server);
     let instructions = format!(
-        "Workspace code graph and task coordination, {active_count} tools. Responses have a 96 KiB maximum; lower configured byte limits remain authoritative. SQLite budget is 2 seconds. Start with code_map_overview and check coverage before an absence claim. Continue a page with offset and generation. Prefer detail=compact for code_map_search/code_map_inspect; use get_doc (default full) for Markdown docs/ADRs and bounded acdd_read(selector|detail=\"full\") for source. Selector rules and gate proofs: acdd_guide topic=query or acdd."
+        "Workspace code graph and task coordination, {active_count} tools. Responses have a 96 KiB maximum; lower configured byte limits remain authoritative. SQLite budget is 2 seconds. Start with code_map_overview and check coverage before an absence claim. Continue a page with offset and generation. Prefer detail=compact for acdd_search/code_map_inspect; use get_doc (default full) for Markdown docs/ADRs and bounded acdd_read(selector|detail=\"full\") for source. Selector rules and gate proofs: acdd_guide topic=query or acdd."
     );
     rmcp::model::ServerConfig::new(
         rmcp::model::ServerCapabilities::builder()
@@ -725,6 +733,12 @@ fn retired_tool_redirect(tool_name: &str) -> Option<&'static str> {
         ),
         "code_map_tests" => Some(
             "RETIRED_TOOL: 'code_map_tests' was consolidated into code_map_query. Use code_map_query(operation=\"tests\", selector=...) (or CLI `acdd query tests <selector>`).",
+        ),
+        "code_map_search" => Some(
+            "RETIRED_TOOL: 'code_map_search' was consolidated into acdd_search. Use acdd_search(pattern=..., scope=\"code\") (or CLI `acdd search <query> --scope code`).",
+        ),
+        "search_docs" => Some(
+            "RETIRED_TOOL: 'search_docs' was consolidated into acdd_search. Use acdd_search(query=..., scope=\"docs\") (or CLI `acdd search <query> --scope docs`).",
         ),
         _ => None,
     }

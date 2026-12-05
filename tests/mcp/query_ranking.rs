@@ -219,7 +219,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
         let mcp = client
             .payload(
-                "code_map_search",
+                "acdd_search",
                 serde_json::json!({
                     "pattern":"returns:Result", "kind":"function", "format":"json"
                 }),
@@ -519,7 +519,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         serde_json::from_str::<serde_json::Value>(&format::render_for_operation(
             &exact,
             OutputFormat::Json,
-            "code_map_search",
+            "acdd_search",
             None,
             OperationKind::Navigation
         ))
@@ -527,7 +527,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         exact
     );
     let mut client = crate::harness::McpTestHarness::new(&ws).expect("MCP initialize");
-    let (_, response) = client.call("code_map_search", serde_json::json!({"pattern":"rankterm","kind":"function","limit":100,"detail":"full","format":"markdown"})).expect("MCP transport");
+    let (_, response) = client.call("acdd_search", serde_json::json!({"pattern":"rankterm","kind":"function","limit":100,"detail":"full","format":"markdown"})).expect("MCP transport");
     assert_ne!(response["result"]["isError"], true, "{response}");
     let markdown = response["result"]["content"][0]["text"].as_str().unwrap();
     for item in exact_nodes {
@@ -558,7 +558,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         assert!(markdown.contains(expected), "{markdown}");
     }
     let (_, json_response) = client.call(
-        "code_map_search",
+        "acdd_search",
         serde_json::json!({"pattern":"rankterm","kind":"function","limit":100,"detail":"full","format":"json"}),
     ).expect("MCP transport");
     assert_ne!(json_response["result"]["isError"], true, "{json_response}");
@@ -586,7 +586,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         "tests/test_search_role.py"
     );
     let (_, test_json_response) = client.call(
-        "code_map_search",
+        "acdd_search",
         serde_json::json!({"pattern":"test_search_role","kind":"function","limit":10,"detail":"full","format":"json"}),
     ).expect("MCP transport");
     assert_ne!(
@@ -607,7 +607,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
     assert_eq!(test_hit["match_reason"], "exact_name");
     let linked_uri = linked.file_uri("linked module+%#1.py", Some(1));
     let (_, linked_response) = client.call(
-        "code_map_search",
+        "acdd_search",
         serde_json::json!({"pattern":"linked_uri_symbol","kind":"function","limit":10,"file_uris":true,"format":"markdown"}),
     ).expect("MCP transport");
     assert_ne!(

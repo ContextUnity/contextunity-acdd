@@ -92,7 +92,7 @@ fn mcp_search_ast_boundaries() {
     assert_eq!(literal_underscore["nodes"]["total"], 1);
     for pattern in ["item%*", "item\\*", "item'*", "item\"*"] {
         let result = m
-            .payload("code_map_search", json!({"pattern":pattern}))
+            .payload("acdd_search", json!({"pattern":pattern}))
             .expect("MCP tool should succeed");
         assert_eq!(result["nodes"]["total"], 0, "{pattern}: {result}");
     }
@@ -173,7 +173,7 @@ fn mcp_search_ast_boundaries() {
     ] {
         let found = cls
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"pattern": pattern, "classification": classification}),
             )
             .expect("MCP classification filter should succeed");
@@ -194,7 +194,7 @@ fn mcp_search_ast_boundaries() {
     }
     let bad_cls = cls
         .text(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern": "*item*", "classification": "bogus"}),
         )
         .expect_err("invalid classification must reject");
@@ -236,14 +236,14 @@ fn document_search_and_section_validation_boundaries() {
     ])
     .expect("MCP initialize");
     let docs = m
-        .payload("search_docs", json!({"query":"searchable"}))
+        .payload("acdd_search", json!({"query":"searchable","scope":"docs"}))
         .expect("MCP tool should succeed");
     assert!(docs["sections"]["total"].as_u64().unwrap() >= 1);
     assert!(docs["sections"]["items"][0].get("excerpt").is_none());
     let excerpt = m
         .payload(
-            "search_docs",
-            json!({"query":"searchable","include_excerpt":true}),
+            "acdd_search",
+            json!({"query":"searchable","scope":"docs","include_excerpt":true}),
         )
         .expect("MCP tool should succeed");
     assert!(excerpt["sections"]["items"][0]["excerpt"]
@@ -251,7 +251,7 @@ fn document_search_and_section_validation_boundaries() {
         .unwrap()
         .contains("[searchable]"));
     let rejection = m
-        .text("search_docs", json!({"query":""}))
+        .text("acdd_search", json!({"query":"","scope":"docs"}))
         .expect_err("tool should reject input");
     let expected: &str = "search query is empty";
     assert!(
@@ -262,12 +262,12 @@ fn document_search_and_section_validation_boundaries() {
         "{rejection}"
     );
     let quoted = m
-        .payload("search_docs", json!({"query":"\""}))
+        .payload("acdd_search", json!({"query":"\"","scope":"docs"}))
         .expect("MCP tool should succeed");
     assert_eq!(quoted["sections"]["total"], 0);
     let filtered = m
         .payload(
-            "search_docs",
+            "acdd_search",
             json!({"query":"searchable","doc_type":"no-such-type"}),
         )
         .expect("MCP tool should succeed");

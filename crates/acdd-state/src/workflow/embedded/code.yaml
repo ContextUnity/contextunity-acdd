@@ -7,7 +7,6 @@ tags:
 
 default_tools:
   - code_map_overview
-  - code_map_search
   - code_map_inspect
   - code_map_impact
   - code_map_analyze
@@ -16,7 +15,7 @@ default_tools:
   - code_map_lint
   - ast_grep_search
   - get_doc
-  - search_docs
+  - acdd_search
   - acdd_read
   - acdd_guide
   - acdd_state
@@ -193,7 +192,7 @@ guidance:
     description: "ACDD NAVIGATION & HYGIENE PROTOCOL"
     criteria:
       - "ACDD-FIRST: use MCP or flat `acdd` CLI for code/docs discovery (omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`; batch read-only queries; never wrap `acdd` in `ctx_shell` or use `cat`/`sed`/`sqlite3` on indexed files; reserve `rg -n` for unadmitted paths, leftover literal sweeps, or fallback)."
-      - "Docs: `search_docs`/`get_doc` (`acdd docs search|get <path> [--detail compact|--section <h>]`). Code: `code_map_overview|search|inspect|impact|explain` + `ast_grep_search` (`acdd query overview|search <pat> [--path <p>]|inspect|impact|explain`, `acdd ast grep`). Read: `acdd_read` (`acdd read --selector <Sym> [<path>]` / `--mode outline|delta|search --pattern <p> [--detail full]`). Help: `acdd_guide` (`acdd guide [code|lifecycle]`)."
+      - "Docs: `acdd_search(scope=\"docs\")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`). Code: `code_map_overview|inspect|impact|explain`, `acdd_search` + `ast_grep_search` (`acdd query overview|inspect|impact|explain`, `acdd search <pat>`, `acdd ast grep`). Read: `acdd_read` (`acdd read --selector <Sym> [<path>]` / `--mode outline|delta|search --pattern <p> [--detail full]`). Help: `acdd_guide` (`acdd guide [code|lifecycle]`)."
       - "Hygiene/proofs: `code_map_lint` (`acdd lint --categories all`), `code_map_impact`/`tests`/`prove_removal` before interface changes, and `duplicates`/`dead_tails` (`acdd query run duplicates --level symbol --path <p>`, `dead_tails --path <p>`) before submit. Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json` (unquoted `task_ref` keys). No inline `python -c`/heredocs."
   milestone.synthesis:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"

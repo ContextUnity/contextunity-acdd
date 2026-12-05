@@ -208,9 +208,9 @@ impl SubsystemRegistry {
     /// Return the typed subsystem assigned to an MCP tool, if it is registered here.
     pub fn subsystem_id_for_tool(tool: &str) -> Option<SubsystemId> {
         match tool {
-            "acdd_read" | "acdd_guide" => None,
+            "acdd_read" | "acdd_guide" | "acdd_search" => None,
             "acdd_blackboard" => Some(SubsystemId::Blackboard),
-            "get_doc" | "search_docs" => Some(SubsystemId::Docs),
+            "get_doc" => Some(SubsystemId::Docs),
             "acdd_state" | "acdd_claim" | "acdd_verify" | "acdd_submit" => Some(SubsystemId::State),
             name if name.starts_with("code_map_") || name == "ast_grep_search" => {
                 Some(SubsystemId::Code)
@@ -328,9 +328,9 @@ mod tests {
                 Some("blackboard"),
             ),
             ("get_doc", Some(SubsystemId::Docs), Some("docs")),
-            ("search_docs", Some(SubsystemId::Docs), Some("docs")),
+            ("acdd_search", None, None),
             ("acdd_state", Some(SubsystemId::State), Some("state")),
-            ("code_map_search", Some(SubsystemId::Code), Some("code")),
+            ("code_map_inspect", Some(SubsystemId::Code), Some("code")),
             ("ast_grep_search", Some(SubsystemId::Code), Some("code")),
             ("custom_plugin", None, None),
         ];

@@ -266,7 +266,7 @@ pub(crate) fn render(value: &Value, format: OutputFormat, title: &str) -> String
     match title {
         "code_map_overview" => discovery::render(value, title, DiscoveryKind::Overview),
         "code_map_inspect" => discovery::render(value, title, DiscoveryKind::Inspect),
-        "code_map_search" => discovery::render(value, title, DiscoveryKind::Search),
+        "acdd_search" | "code_map_search" => discovery::render(value, title, DiscoveryKind::Search),
         "ast_grep_search" => discovery::render(value, title, DiscoveryKind::Ast),
         "code_map_lint" => lint::render(value, title),
         "search_docs" | "get_doc" => coordination::render_docs(value, title),
@@ -1404,7 +1404,11 @@ pub(crate) fn attach_document_presentation_uris(
     title: &str,
 ) {
     match title {
-        "search_docs" => attach_page_uris(root, adapter, value.pointer_mut("/sections")),
+        "acdd_search" | "search_docs" => {
+            for k in ["docs", "sections"] {
+                attach_page_uris(root, adapter, value.get_mut(k));
+            }
+        }
         "get_doc" => {
             for field in ["sections", "referenced_symbols"] {
                 attach_page_uris(root, adapter, value.get_mut(field));
@@ -1679,44 +1683,40 @@ fn attach_inspect_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
 }
 
 fn attach_search_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
-    if !value["nodes"].is_object() {
-        return;
+    for bucket in ["docs", "rules", "config", "sections"] {
+        attach_page_uris(root, adapter, value.get_mut(bucket));
     }
     let Ok(mut nodes) = serde_json::from_value::<SearchNodesEnvelopeDto>(value["nodes"].clone())
     else {
         return;
     };
-    if let Some(items) = &mut nodes.items {
-        for item in items {
-            attach_uri_from_fields(root, adapter, item, "path", "line");
-            attach_search_pulse_uris(root, adapter, item);
-        }
-    }
-    if let Some(groups) = &mut nodes.grouped_by_file {
-        for (path, items) in groups {
-            if let Some(items) = items.as_array_mut() {
-                for item in items {
-                    attach_uri(root, adapter, item, path, "line");
-                    attach_search_pulse_uris(root, adapter, item);
-                }
+    let attach_pulse = |item: &mut Value| {
+        for ptr in [
+            "/graph_pulse/callers/preview",
+            "/graph_pulse/covering_tests/items",
+        ] {
+            for e in item
+                .pointer_mut(ptr)
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                attach_uri_from_fields(root, adapter, e, "path", "line");
             }
+        }
+    };
+    for item in nodes.items.iter_mut().flatten() {
+        attach_uri_from_fields(root, adapter, item, "path", "line");
+        attach_pulse(item);
+    }
+    for (path, items) in nodes.grouped_by_file.iter_mut().flatten() {
+        for item in items.as_array_mut().into_iter().flatten() {
+            attach_uri(root, adapter, item, path, "line");
+            attach_pulse(item);
         }
     }
     if let Ok(encoded) = serde_json::to_value(nodes) {
         value["nodes"] = encoded;
-    }
-}
-
-fn attach_search_pulse_uris(root: &Path, adapter: &Adapter, item: &mut Value) {
-    if let Some(callers) = item["graph_pulse"]["callers"]["preview"].as_array_mut() {
-        for caller in callers {
-            attach_uri_from_fields(root, adapter, caller, "path", "line");
-        }
-    }
-    if let Some(tests) = item["graph_pulse"]["covering_tests"]["items"].as_array_mut() {
-        for test in tests {
-            attach_uri_from_fields(root, adapter, test, "path", "line");
-        }
     }
 }
 
@@ -1727,14 +1727,13 @@ fn attach_uri_from_fields(
     path_field: &str,
     line_field: &str,
 ) {
-    let Some(path) = item
+    if let Some(path) = item
         .get(path_field)
         .and_then(Value::as_str)
         .map(str::to_owned)
-    else {
-        return;
-    };
-    attach_uri(root, adapter, item, &path, line_field);
+    {
+        attach_uri(root, adapter, item, &path, line_field);
+    }
 }
 
 fn attach_uri(root: &Path, adapter: &Adapter, item: &mut Value, path: &str, line_field: &str) {
@@ -1743,27 +1742,28 @@ fn attach_uri(root: &Path, adapter: &Adapter, item: &mut Value, path: &str, line
     };
     let line = item
         .get(line_field)
-        .and_then(|line| {
-            line.as_i64()
-                .or_else(|| line.as_u64().and_then(|line| i64::try_from(line).ok()))
+        .or_else(|| {
+            (line_field == "line")
+                .then(|| item.get("start_line"))
+                .flatten()
         })
-        .and_then(|line| usize::try_from(line).ok());
+        .and_then(|l| {
+            l.as_i64()
+                .or_else(|| l.as_u64().and_then(|u| i64::try_from(u).ok()))
+        })
+        .and_then(|l| usize::try_from(l).ok());
     if let Some(uri) = file_uri_for_path(&absolute, line) {
         item["uri"] = json!(uri);
     }
 }
 
 fn attach_ast_uris(root: &Path, adapter: &Adapter, result: &mut Value) {
-    let Some(matches) = result.get_mut("matches") else {
-        return;
-    };
-    let items = match matches {
-        Value::Array(items) => Some(items),
-        Value::Object(page) => page.get_mut("items").and_then(Value::as_array_mut),
+    let items = match result.get_mut("matches") {
+        Some(Value::Array(items)) => Some(items),
+        Some(Value::Object(page)) => page.get_mut("items").and_then(Value::as_array_mut),
         _ => None,
     };
-    let Some(items) = items else { return };
-    for item in items {
+    for item in items.into_iter().flatten() {
         attach_uri_from_fields(root, adapter, item, "path", "line");
     }
 }

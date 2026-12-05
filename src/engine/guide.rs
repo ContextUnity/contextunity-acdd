@@ -224,15 +224,15 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "types": ["architecture", "adr", "guide", "api", "plan"],
             "purpose": "Find and read documentation, then author valid metadata, links and invariants.",
             "steps": [
-                "Use `search_docs(query, include_excerpt=true)` to find relevant sections; CLI: `acdd docs search TERM`.",
+                "Use `acdd_search(query, scope=\"docs\", include_excerpt=true)` to find relevant sections; CLI: `acdd docs search TERM`.",
                 "Use `get_doc(path_or_id, detail=compact)` for an outline, then `get_doc(path_or_id, section=...)` or default full `get_doc(path_or_id)` for exact content; CLI: `acdd docs get docs/guide.md`.",
                 "Run `code_map_lint(categories=[\"docs\"])` / `acdd docs check` to verify frontmatter, relative links, and uniquely linked symbol/invariant claims."
             ],
-            "example": { "mcp": { "name": "search_docs", "arguments": { "query": "guide" } }, "cli": "acdd docs search guide" },
+            "example": { "mcp": { "name": "acdd_search", "arguments": { "query": "guide", "scope": "docs" } }, "cli": "acdd docs search guide" },
             "references": ["docs/AGENTS.md", "docs/reference/mcp-tools.md", "docs/reference/cli.md"]
         })),
         "acdd" => Ok(json!({
-            "purpose": "Execute specs, plans, workflows, or ephemeral `--goal` runs under one unified WorkflowDef engine (`gates_patch:`, `save.report`, `predecessor_proofs`) and 18 static + external DomainProvider plugin tools.",
+            "purpose": "Execute specs, plans, workflows, or ephemeral `--goal` runs under one unified WorkflowDef engine (`gates_patch:`, `save.report`, `predecessor_proofs`) and 17 static + external DomainProvider plugin tools.",
             "steps": [
                 "Initialize with `acdd init` (selects `inherit: code | base`, writes `.acdd/workflows/default.yaml` and canonical `.gitignore`; auxiliary templates live in `skills/acdd/references/acdd-workflow-examples/`).",
                 "Validate workspace config, active workflow, `DomainProvider` capabilities, and active specs with `acdd validate`.",
@@ -246,9 +246,9 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
                 "minimal": "core only (`acdd_read`, `acdd_guide`)"
             },
             "mcp_tools": {
-                "code": ["code_map_overview", "code_map_search", "code_map_inspect", "code_map_impact", "code_map_analyze", "code_map_explain", "code_map_query", "code_map_lint", "ast_grep_search"],
-                "docs": ["get_doc", "search_docs"],
-                "core": ["acdd_read", "acdd_guide"],
+                "code": ["code_map_overview", "code_map_inspect", "code_map_impact", "code_map_analyze", "code_map_explain", "code_map_query", "code_map_lint", "ast_grep_search"],
+                "docs": ["get_doc"],
+                "core": ["acdd_search", "acdd_read", "acdd_guide"],
                 "state": ["acdd_state", "acdd_claim", "acdd_verify", "acdd_submit", "acdd_blackboard"],
                 "plugins": "<domain>_<name> from active DomainProviders (also callable via `acdd tool <domain>_<name>`)"
             },
@@ -268,12 +268,12 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
         "query" => Ok(json!({
             "start": "Call code_map_overview to identify indexed paths and coverage.",
             "sql_schema": "nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id); path_dictionary(path_id, path); edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count); files(path, status, digest, size, language, is_test, generated, path_hash); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant). Paths: FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id. Edge endpoints: FROM edges e JOIN nodes src ON e.src_hash=src.node_hash JOIN nodes dst ON e.dst_hash=dst.node_hash.",
-            "symbols": "Use code_map_search with FTS terms or prefix* pattern. Compact inspect and explain include signature, docstring, receiver-aware container, inbound/outbound call counts, and up to five direct callers/callees.",
+            "symbols": "Use acdd_search with FTS terms or prefix* pattern. Compact inspect and explain include signature, docstring, receiver-aware container, inbound/outbound call counts, and up to five direct callers/callees.",
             "snippets": "Use acdd_read(selector=...) for digest-verified symbol bodies, or acdd_read(path=..., mode=lines|raw|search|delta|outline) for layered file reads. CLI: acdd read <path> --mode <mode>.",
             "tests": "Call code_map_query(operation=\"tests\", selector=...) on a narrow symbol or module; broad scopes are rejected before unbounded traversal.",
             "queries": "Use code_map_inspect and code_map_explain for symbols, code_map_analyze for diagnostics (mode=summary|hotspots|boundary|path|entrypoints|diff_impact|cochange), and code_map_impact for traversal. Use code_map_query for sql, untested, implementations, slice, unwired, duplicates, dead_tails, tests, and prove_removal; pages use limit, offset, and generation.",
             "diagnostics": "Call code_map_analyze with target='' for workspace totals (default mode='summary'); cycles require include_cycles=true, and mode='hotspots'|'boundary'|'path'|'entrypoints'|'diff_impact'|'cochange' run read-only graph/Git diagnostics.",
-            "documents": "Use search_docs with include_excerpt=true to find sections, get_doc with detail='compact' for section outlines, and get_doc with section='...' to read a specific section.",
+            "documents": "Use acdd_search(scope='docs', include_excerpt=true) to find sections, get_doc with detail='compact' for section outlines, and get_doc with section='...' to read a specific section.",
             "pages": "Start with compact detail and a small limit. Continue with the returned next_offset and generation for the same selector and filters.",
             "recovery": "On a computation budget error, narrow the selector or path and reduce depth."
         })),

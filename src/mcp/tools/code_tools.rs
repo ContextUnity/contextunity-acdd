@@ -1,7 +1,7 @@
 use super::super::{response, server::Server};
 use super::inputs::{
     Analyze, Ast, Explain, GetDoc, Guide, Impact, Inspect, Lint, OverviewInput, PageUriOptions,
-    Query, SearchDocs, SearchSymbols, Snippet,
+    Query, SearchSymbols, Snippet,
 };
 use crate::{
     engine::{ast, guide},
@@ -242,7 +242,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             .ok()
             .flatten();
             let read = |conn: Option<&rusqlite::Connection>| {
-                crate::engine::reader::acdd_read_tool(
+                crate::engine::reader::acdd_read_tool_with_digest(
                     &server.root,
                     adapter,
                     &p.read,
@@ -252,25 +252,74 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
                     node_ctx.as_ref(),
                 )
             };
-            let structural = p.read.requires_index(adapter)?;
-            if structural {
-                server.read_with_adapter(adapter, |conn| read(Some(conn)))
-            } else if server.db.is_file()
-                && (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
-                    || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
-            {
-                server
-                    .read_with_adapter(adapter, |conn| read(Some(conn)))
-                    .or_else(|_| read(None))
+            let mode = p.read.resolved_mode();
+            let mut result = if mode == acdd_core::model::ReadMode::Delta {
+                let locked = reader::open_strict_readonly_snapshot(&server.db, &server.root, None)
+                    .ok()
+                    .or_else(|| {
+                        server
+                            .request_workspace_root()
+                            .filter(|primary| *primary != server.root.as_path())
+                            .and_then(|primary| {
+                                reader::open_strict_readonly_snapshot(
+                                    &primary.join(".acdd").join("code-map.sqlite"),
+                                    primary,
+                                    None,
+                                )
+                                .ok()
+                            })
+                    });
+                read(locked.as_deref())?
             } else {
-                read(None)
+                let structural = p.read.requires_index(adapter)?;
+                if structural {
+                    server.read_with_adapter(adapter, |conn| read(Some(conn)))?
+                } else if server.db.is_file()
+                    && (adapter.modules.is_subsystem_enabled(SubsystemId::Code)
+                        || adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
+                {
+                    server
+                        .read_with_adapter(adapter, |conn| read(Some(conn)))
+                        .or_else(|_| read(None))?
+                } else {
+                    read(None)?
+                }
+            };
+            if let Ok(mut dedup) = server.read_dedup.lock() {
+                let req_key = format!(
+                    "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+                    mode,
+                    p.read.selector,
+                    p.read.pattern,
+                    p.read.regex,
+                    p.read.start_line,
+                    p.read.line_count,
+                    p.read.context,
+                    p.read.baseline,
+                    p.page.generation,
+                    source,
+                    page.detail,
+                    page.limit,
+                    page.offset,
+                    format,
+                    p.read.include_hints,
+                );
+                dedup.apply(
+                    &server.root,
+                    &req_key,
+                    mode,
+                    p.read.start_line,
+                    p.read.line_count,
+                    &mut result,
+                );
             }
+            Ok(result)
         },
     )
     .await
 }
 
-pub(super) async fn code_map_search(server: &Server, p: SearchSymbols) -> CallToolResult {
+pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolResult {
     let format = p.page.output_format();
     let uri_options = p.page.uri_options(None);
     responding_blocking(
@@ -278,31 +327,120 @@ pub(super) async fn code_map_search(server: &Server, p: SearchSymbols) -> CallTo
         format,
         uri_options,
         OperationKind::Navigation,
-        "code_map_search",
+        "acdd_search",
         None,
         Some(DiscoveryKind::Search),
         move |server, adapter, policy| {
             let pattern = p.pattern()?;
             let path = p.path()?;
+            let scope = p.resolve_scope()?;
+            let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
+            let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
+            match scope {
+                symbols::SearchScope::Code
+                | symbols::SearchScope::Rules
+                | symbols::SearchScope::Config
+                    if !code_ok =>
+                {
+                    anyhow::bail!(
+                        "FEATURE_DISABLED: acdd_search scope '{}' requires enabled 'code' subsystem",
+                        scope.as_str()
+                    );
+                }
+                symbols::SearchScope::Docs if !docs_ok => {
+                    anyhow::bail!(
+                        "FEATURE_DISABLED: acdd_search scope 'docs' requires enabled 'docs' subsystem"
+                    );
+                }
+                symbols::SearchScope::All if !code_ok && !docs_ok => {
+                    anyhow::bail!(
+                        "FEATURE_DISABLED: acdd_search requires enabled 'code' or 'docs' subsystem"
+                    );
+                }
+                _ => {}
+            }
             server.read_with_adapter(adapter, |c| {
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve_with_default_detail(policy, default_detail)?;
-                let mut res = symbols::search_results_with_navigation(
-                    c,
-                    &server.root,
-                    pattern,
-                    &symbols::SearchOptions {
-                        kind: p.kind.as_deref(),
-                        classification: p.classification,
-                        path: path.filter(|path| !path.is_empty()),
-                        include_docs: p.include_docs,
-                        exact: p.exact,
-                        page: &page,
-                    },
-                    p.include_preview,
-                    p.include_pulse.unwrap_or(true),
-                )?;
+                let run_docs = |c: &rusqlite::Connection| {
+                    reader::search_docs_with_options(
+                        c,
+                        pattern,
+                        &reader::DocSearchOptions {
+                            doc_type: p.doc_type.as_deref(),
+                            component: path.filter(|s| !s.is_empty()),
+                            include_excerpt: p.include_excerpt,
+                            page: &page,
+                        },
+                    )
+                };
+                let search_opts = symbols::SearchOptions {
+                    kind: p.kind.as_deref(),
+                    classification: p.classification,
+                    path: path.filter(|path| !path.is_empty()),
+                    include_docs: p.include_docs,
+                    exact: p.exact,
+                    page: &page,
+                };
+                let mut res = if scope == symbols::SearchScope::Docs
+                    || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
+                {
+                    let docs = run_docs(c)?;
+                    let sections = docs.get("sections").cloned().unwrap_or_default();
+                    serde_json::json!({
+                        "pattern": pattern,
+                        "scope": scope.as_str(),
+                        "docs": sections,
+                        "sections": sections,
+                    })
+                } else if scope == symbols::SearchScope::All
+                    && code_ok
+                    && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
+                {
+                    let mut combined = symbols::search_federated(
+                        c,
+                        &server.root,
+                        pattern,
+                        symbols::SearchScope::Code,
+                        &search_opts,
+                        p.include_preview,
+                        p.include_pulse.unwrap_or(true),
+                    )?;
+                    for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
+                        let sub = symbols::search_federated(
+                            c,
+                            &server.root,
+                            pattern,
+                            extra,
+                            &search_opts,
+                            p.include_preview,
+                            p.include_pulse.unwrap_or(true),
+                        )?;
+                        let key = extra.as_str();
+                        if let Some(bucket) = sub.get(key).cloned() {
+                            combined[key] = bucket;
+                        }
+                    }
+                    if docs_ok {
+                        let docs = run_docs(c)?;
+                        let sections = docs.get("sections").cloned().unwrap_or_default();
+                        combined["docs"] = sections.clone();
+                        combined["sections"] = sections;
+                    }
+                    combined["scope"] = serde_json::json!("all");
+                    combined
+                } else {
+                    symbols::search_federated(
+                        c,
+                        &server.root,
+                        pattern,
+                        scope,
+                        &search_opts,
+                        p.include_preview,
+                        p.include_pulse.unwrap_or(true),
+                    )?
+                };
                 if p.group_by_file {
                     if let Some(items) = res
                         .get_mut("nodes")
@@ -326,6 +464,7 @@ pub(super) async fn code_map_search(server: &Server, p: SearchSymbols) -> CallTo
                     res["request_scope"] = serde_json::json!({
                         "workspace_root": server.root.display().to_string(),
                         "pattern": pattern,
+                        "scope": scope.as_str(),
                         "kind": p.kind,
                         "classification": p.classification.map(acdd_core::response::SymbolClassification::as_str),
                         "path": path,
@@ -638,35 +777,6 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
                     });
                 }
                 Ok(result)
-            })
-        },
-    )
-    .await
-}
-
-pub(super) async fn search_docs(server: &Server, p: SearchDocs) -> CallToolResult {
-    let format = p.page.output_format();
-    let uri_options = p.page.uri_options(None);
-    responding_blocking(
-        server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "search_docs",
-        None,
-        None,
-        move |server, adapter, policy| {
-            server.read_with_adapter(adapter, |c| {
-                reader::search_docs_with_options(
-                    c,
-                    p.query()?,
-                    &reader::DocSearchOptions {
-                        doc_type: p.doc_type.as_deref(),
-                        component: p.component()?,
-                        include_excerpt: p.include_excerpt,
-                        page: &p.page.resolve(policy)?,
-                    },
-                )
             })
         },
     )

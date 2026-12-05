@@ -27,7 +27,7 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
             json!({"selector":"main.rs:current","format":"json"}),
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"current","detail":"compact","limit":10}),
         ),
         (
@@ -49,7 +49,7 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
             "ast_grep_search",
             json!({"pattern":"pub fn current() {}","language":"rust","path":"main.rs"}),
         ),
-        ("search_docs", json!({"query":"documentation"})),
+        ("acdd_search", json!({"query":"documentation"})),
         ("get_doc", json!({"path_or_id":"docs/intro.md"})),
         ("acdd_guide", json!({"topic":"query"})),
         ("acdd_state", json!({"action":"list"})),

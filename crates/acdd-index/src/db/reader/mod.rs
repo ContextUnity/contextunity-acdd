@@ -33,8 +33,9 @@ pub fn analyze_paged(
 }
 pub use docs::{get_doc_paged, search_docs_with_options};
 pub use inspect::{
-    batch_enclosing_ranges, governing_invariants, governing_invariants_for_scope,
-    inspect_paged_with_path, preload_governance, PreloadedGovernance,
+    batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, governing_invariants,
+    governing_invariants_for_scope, inspect_paged_with_path, preload_governance, EnclosingSymbol,
+    PreloadedGovernance,
 };
 pub use open::{
     inventory_snapshot, open, open_locked, open_raw_confined_readonly,

@@ -237,7 +237,7 @@ fn module_indexed_text_and_snippetless_hits_are_deprioritized() {
     let mut search = |path, limit, offset, generation| {
         client
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"pattern":pattern,"path":path,"detail":"full",
                        "limit":limit,"offset":offset,"generation":generation,"include_pulse":false}),
             )
@@ -352,7 +352,7 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
     ] {
         let result = client
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"pattern":pattern,"kind":"function",
                 "path":"pkg","exact":exact,"include_pulse":include_pulse}),
             )

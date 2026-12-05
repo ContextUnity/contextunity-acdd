@@ -156,7 +156,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
         );
         let result = client
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"worktree":alias, "pattern":symbol, "exact":true}),
             )
             .expect("MCP tool should succeed");
@@ -167,7 +167,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     }
     let explicit = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"worktree":"./task", "pattern":"local_shadow", "exact":true}),
         )
         .expect("MCP tool should succeed");
@@ -494,7 +494,7 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     workspace.write(".worktrees/task/src/lib.rs", "pub fn exact_only() {}\n");
     let exact = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"worktree":"task", "pattern":"exact_only", "exact":true}),
         )
         .expect("MCP tool should succeed");

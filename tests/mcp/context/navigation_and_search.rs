@@ -267,7 +267,7 @@ fn mcp_zero_match_search_has_compact_page() {
             .expect("MCP initialize");
     let query = json!({"pattern":"*noise*","path":"service.py"});
     let payload = client
-        .payload("code_map_search", query)
+        .payload("acdd_search", query)
         .expect("MCP tool should succeed");
     assert_eq!(
         payload,
@@ -315,7 +315,7 @@ fn mcp_symbol_search_groups_the_current_page_by_file() {
     for (pattern, expected) in [("target", 1), ("target*", 2)] {
         let response = client
             .payload(
-                "code_map_search",
+                "acdd_search",
                 json!({"pattern":pattern,"kind":"function","group_by_file":true}),
             )
             .expect("MCP tool should succeed");
@@ -373,7 +373,7 @@ fn code_map_search_compact_default_single_uri_omits_zero_pulse_and_resolves_inde
 
     // Even when workspace response.detail is `full`, code_map_search defaults to `compact` for limit > 10.
     let compact_default = client
-        .payload("code_map_search", json!({"pattern":"*","path":"src"}))
+        .payload("acdd_search", json!({"pattern":"*","path":"src"}))
         .expect("MCP tool should succeed");
     let first_item = &compact_default["nodes"]["items"][0];
     assert!(first_item.get("details").is_none(), "{compact_default}");
@@ -381,10 +381,7 @@ fn code_map_search_compact_default_single_uri_omits_zero_pulse_and_resolves_inde
     // code_map_search with explicit limit <= 10 or detail=full preserves full details,
     // and unrelated code_map_query retains configured response.detail=full when limit > 10.
     let small_full = client
-        .payload(
-            "code_map_search",
-            json!({"pattern":"*","path":"src","limit":5}),
-        )
+        .payload("acdd_search", json!({"pattern":"*","path":"src","limit":5}))
         .expect("MCP tool should succeed");
     assert!(
         small_full["nodes"]["items"][0].get("details").is_some(),
@@ -405,7 +402,7 @@ fn code_map_search_compact_default_single_uri_omits_zero_pulse_and_resolves_inde
     // must not exhaust PREVIEW_BYTES_PER_HIT before reaching the matched line #L6.
     let mod_hit = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"needle_ref_token","path":"src/caller.rs"}),
         )
         .expect("MCP tool should succeed");
@@ -430,7 +427,7 @@ fn code_map_search_compact_default_single_uri_omits_zero_pulse_and_resolves_inde
 
     let (_, md_resp) = client
         .call(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"needle_ref_token","path":"src/caller.rs","format":"markdown"}),
         )
         .expect("MCP transport");

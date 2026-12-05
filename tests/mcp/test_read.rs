@@ -38,7 +38,7 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
         "forge_read must not be registered after one-pass rename"
     );
     for preserved in [
-        "code_map_search",
+        "acdd_search",
         "code_map_inspect",
         "code_map_impact",
         "code_map_query",
@@ -81,11 +81,14 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
         }
         let expected = read_tool(&mut client, selector);
         let actual = read_tool(&mut client, symbol);
-        assert_eq!(actual["source"], expected["source"]);
         assert!(
-            actual["source"].as_str().unwrap().contains(expected_source),
-            "{actual}"
+            expected["source"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected_source))
+                || expected["dedup_unchanged"] == json!(true),
+            "{expected}"
         );
+        assert_eq!(actual["dedup_unchanged"], json!(true), "{actual}");
         assert_eq!(actual["node"]["path"], expected_path);
     }
     let mut rejected = vec![
@@ -120,7 +123,10 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
     ] {
         let result = read_tool(&mut client, arguments);
         assert!(
-            result["source"].as_str().unwrap().contains("example"),
+            result["source"]
+                .as_str()
+                .is_some_and(|s| s.contains("example"))
+                || result["dedup_unchanged"] == json!(true),
             "{result}"
         );
     }
@@ -139,7 +145,11 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
         json!({"selector":"paged_symbol","max_body_lines":1,"leading_lines":0,
         "source_offset":first["source_preview"]["next_source_offset"],"generation":first["generation"]}),
     );
-    assert_eq!(next["source"], selector_next["source"]);
+    assert_eq!(
+        selector_next["dedup_unchanged"],
+        json!(true),
+        "{selector_next}"
+    );
     assert_eq!(next["source_preview"]["body_offset"], 1, "{next}");
     assert_eq!(next["generation"], first["generation"]);
     let response = read_tool(
@@ -748,7 +758,10 @@ fn acdd_read_delta_uses_the_admitted_linked_git_context() {
     }
     for (path, baseline, before, after) in cases {
         let raw = read_tool(&mut client, json!({"path":path,"mode":"raw"}));
-        assert_eq!(raw["content"], format!("{after}\n"));
+        assert!(
+            raw["content"] == format!("{after}\n") || raw["dedup_unchanged"] == json!(true),
+            "{raw}"
+        );
         let mut request = json!({"path":path,"mode":"delta"});
         let mut args = vec!["read", "--mode", "delta"];
         if let Some(baseline) = baseline {
@@ -1127,7 +1140,7 @@ fn acdd_read_docs_outline_keeps_hierarchy_and_filters_disabled_navigation() {
     assert!(!outline.contains("Code example"), "{result}");
     let hints = result["Hints"].as_str().unwrap();
     assert!(
-        hints.contains("get_doc(") && hints.contains("search_docs("),
+        hints.contains("get_doc(") && hints.contains("acdd_search("),
         "{result}"
     );
     assert!(
