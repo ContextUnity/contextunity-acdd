@@ -15,18 +15,108 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
+  preflight:
+    name: preflight
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    outputs:
+      run_tests: ${{ steps.plan.outputs.run_tests }}
+      run_release: ${{ steps.plan.outputs.run_release }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
+      REF: ${{ github.ref }}
+      RUN_ID: ${{ github.run_id }}
+    steps:
+      - name: Deduplicate ref triggers and reuse green test runs
+        id: plan
+        run: |
+          set -euo pipefail
+          emit() {
+            echo "run_tests=$1" >> "$GITHUB_OUTPUT"
+            echo "run_release=$2" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          if [ "$EVENT_NAME" = pull_request ]; then
+            emit true false
+          fi
+
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            emit true true
+          fi
+
+          runs_json=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$GITHUB_SHA&per_page=30" 2>/dev/null || echo '{"workflow_runs":[]}')
+
+          # When multiple refs (main, dev, v*) are pushed for the same commit,
+          # let the highest-priority ref own the run instead of cancelling mid-flight:
+          # tags/v* > heads/dev (nightly) > heads/main.
+          if [[ "$REF" == refs/heads/* ]]; then
+            has_tag_run=$(echo "$runs_json" | jq -r --argjson self "$RUN_ID" '
+              [.workflow_runs[] | select(.id != $self and .name == "CI" and .event == "push" and (.head_branch | startswith("v")) and .conclusion != "cancelled")] | length
+            ')
+            if [ "$has_tag_run" -gt 0 ]; then
+              echo "Skipping $REF: tag release CI run already active/completed for $GITHUB_SHA"
+              emit false false
+            fi
+          fi
+
+          if [ "$REF" = "refs/heads/main" ]; then
+            dev_sha=$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq '.object.sha' 2>/dev/null || true)
+            has_dev_run=$(echo "$runs_json" | jq -r --argjson self "$RUN_ID" '
+              [.workflow_runs[] | select(.id != $self and .name == "CI" and .event == "push" and .head_branch == "dev" and .conclusion != "cancelled")] | length
+            ')
+            if [ "$dev_sha" = "$GITHUB_SHA" ] && [ "$has_dev_run" -gt 0 ]; then
+              echo "Skipping main: dev CI run already active/completed for $GITHUB_SHA"
+              emit false false
+            fi
+          fi
+
+          # If a previous CI run for this exact commit already passed both test jobs,
+          # skip re-running tests (e.g. tagging a commit after main/dev already tested it).
+          tests_passed=false
+          completed_ids=$(echo "$runs_json" | jq -r --argjson self "$RUN_ID" '
+            .workflow_runs[] | select(.id != $self and .name == "CI" and .status == "completed" and (.conclusion == "success" or .conclusion == "failure")) | .id
+          ')
+          for rid in $completed_ids; do
+            passed_count=$(gh api "repos/$GH_REPO/actions/runs/$rid/jobs" --jq '
+              [.jobs[] | select((.name == "test (ubuntu-24.04)" or .name == "test (macos-15)") and .conclusion == "success")] | length
+            ' 2>/dev/null || echo 0)
+            if [ "$passed_count" -ge 2 ]; then
+              tests_passed=true
+              break
+            fi
+          done
+
+          run_tests=true
+          if [ "$tests_passed" = true ]; then
+            echo "Reusing already-green test results for $GITHUB_SHA"
+            run_tests=false
+          fi
+
+          run_release=false
+          if [[ "$REF" == refs/tags/v* ]] || [ "$REF" = "refs/heads/dev" ]; then
+            run_release=true
+          fi
+
+          emit "$run_tests" "$run_release"
+
   test:
     name: test (${{ matrix.os }})
+    needs: [preflight]
+    if: needs.preflight.outputs.run_tests == 'true'
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -63,8 +153,8 @@ jobs:
 
   decide:
     name: decide release
-    needs: [test]
-    if: github.event_name != 'pull_request'
+    needs: [preflight, test]
+    if: always() && !cancelled() && needs.preflight.outputs.run_release == 'true' && (needs.test.result == 'success' || (needs.preflight.outputs.run_tests == 'false' && needs.test.result == 'skipped'))
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     outputs:
@@ -149,8 +239,8 @@ jobs:
           emit nightly nightly
 
   build-release:
-    needs: [test, decide]
-    if: needs.decide.outputs.mode != 'skip'
+    needs: [preflight, test, decide]
+    if: always() && !cancelled() && needs.decide.result == 'success' && needs.decide.outputs.mode != 'skip' && (needs.test.result == 'success' || (needs.preflight.outputs.run_tests == 'false' && needs.test.result == 'skipped'))
     timeout-minutes: 30
     strategy:
       fail-fast: false
