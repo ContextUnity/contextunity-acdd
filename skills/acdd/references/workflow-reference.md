@@ -11,7 +11,7 @@ and compiles via `acdd validate`. Repository defaults live in `.acdd/workflows/d
 - **`version: 2`** (required).
 - **`inherit`**:
   - `base`: domain-pure worktree-isolated baseline (`gates: []`, `save: commit`, `contours: [paths, claims, administration]`, 7 core tools).
-  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]`, all 18 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `code.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
+  - `code`: inherits `base`, adds full software lifecycle (`blueprint_synthesis` -> `tasks:` -> `run_tests` -> `polish` -> `integration_review` -> `handoff`), `tags: [default, docs]`, all 17 tools, `architecture`/`concurrency`/`project_isolation` contours, `code.seam` + `code.lint` checks, and automatic stripping of disabled `code.*`/`docs.*` hooks when `modules.code: false` or `modules.docs: false`.
   - `documentation`: inherits `base`, sets `modules: { required: [docs, code] }`, and provides a compiler-free documentation/invariant lifecycle (`blueprint_synthesis` -> per-task `build`/`review`/`deliver` -> `verify_docs` -> `polish` -> `integration_review` -> `handoff`) gated on `docs.links` and `code.lint` (`[arch, docs]`).
   - `none`: standalone graph with zero inherited settings.
   - `<relpath>[:<sha256_prefix>]`: inherit from a repo-confined YAML file (optional min-7-hex SHA-256 content pin; ready-to-copy `audit.yaml`, `spec_planning.yaml`, and `hotfix.yaml` templates ship under `references/acdd-workflow-examples/`).

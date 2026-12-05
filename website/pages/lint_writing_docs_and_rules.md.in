@@ -18,7 +18,7 @@ doc_type: architecture
 ---
 ```
 
-`doc_type` powers filtered search via `search_docs(doc_type="...")`.
+`doc_type` powers filtered search via `acdd_search(scope="docs", doc_type="...")`.
 
 ### Heading chunking (BM25 sections)
 Use clear `##` and `###` headings. ACDD splits every document at headings into independent `DocSection` units indexed into SQLite FTS5/BM25.

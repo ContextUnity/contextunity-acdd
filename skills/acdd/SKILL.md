@@ -39,7 +39,7 @@ When invoking `acdd` from the CLI (`acdd` on `$PATH`, or a pre-built binary when
 ```sh
 # 1. Orient, search & inspect code (no rg/grep/cat/read_file on indexed code)
 acdd query overview
-acdd query search "SymbolName" [--path src/] [--kind function] [--classification production] [--limit 15]
+acdd search "SymbolName" [--scope code|docs|rules|config|all] [--path src/] [--kind function] [--classification production] [--limit 15]
 acdd query inspect "src/mod.rs:SymbolName" [--show-source]
 acdd query explain "src/mod.rs:SymbolName"
 acdd query impact "src/mod.rs:SymbolName" --depth 1    # or: acdd query impact --changes unstaged
@@ -51,13 +51,14 @@ acdd ast grep 'fn $NAME($$$ARGS) {}' [--lang rust] [--path src/]
 # 2. Layered reads & indexed Markdown docs
 acdd read --selector SymbolName [src/mod.rs | --path src/mod.rs] [--detail full]
 acdd read src/mod.rs --mode outline|delta|search [--pattern "literal"] [--start-line 1 --line-count 80] [--detail full]
-acdd docs search "query terms" [--doc-type architecture]
+acdd search "query terms" --scope docs [--doc-type architecture]
 acdd docs get docs/guide.md [--detail compact | --section "Heading Title"]
 acdd docs check
 
 # 3. Hygiene, lint & index refresh
 acdd delta src/mod.rs                                  # or: acdd build
 acdd lint [src/] --categories all
+acdd lint --live-edit src/mod.rs                       # optional PostToolUse read-only advisory pulse (silent on clean, exit 0)
 acdd query run duplicates --level symbol --min-lines 5 --path src/
 acdd query run dead_tails --path src/
 
@@ -77,8 +78,8 @@ acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]
 
 Start every codebase and documentation lookup with ACDD's structural graph and docs tools (MCP when registered, otherwise the `acdd` CLI commands above). Do not use `cat`, `sed`, `head`, `tail`, or raw `sqlite3` on indexed code or docs, and do not default to `read_file`/`rg`/`grep` for symbol or doc discovery. Permitted exceptions: use `rg -n` for gitignored/unadmitted paths (`.acdd/run/**`, `.acdd/tmp/**`, `/tmp/**`, build artifacts), exhaustive literal/comment leftover sweeps after renames or removals, or when ACDD is unavailable; use `read_file` for unadmitted/unindexed files or narrow edit-prep fallback when `acdd_read` is unavailable.
 
-1. **Discover symbols, implementations & syntax (`code_map_search`, `ast_grep_search`, `code_map_query`, `code_map_analyze`)**:
-   - Locate definitions by name, prefix, FTS5 tokens, or type signature with `code_map_search(pattern=..., detail="compact")` (`takes:Type`, `returns:Type`, `prefix*`; filter with `kind:`, `classification: "production" | "test" | "documentation"`, `path:` / `file_path:`). Reuse returned `signature`, `inspect_selector`, and automatic previews instead of re-reading files.
+1. **Discover symbols, implementations & syntax (`acdd_search`, `ast_grep_search`, `code_map_query`, `code_map_analyze`)**:
+   - Locate definitions by name, prefix, FTS5 tokens, or type signature with `acdd_search(pattern=..., scope="code" | "docs" | "rules" | "config" | "all", detail="compact")` (`takes:Type`, `returns:Type`, `prefix*`; filter with `kind:`, `classification: "production" | "test" | "documentation"`, `path:` / `file_path:`). Symbol hits include `inbound_callers` counts and `inspect_selector` arguments; reuse returned `signature` and previews instead of re-reading files.
    - Match structural syntax with `ast_grep_search` (`$NAME`, `$$$SEQ` over `complete_syntax`, `declaration_without_body`, `fragment_probe`).
    - Query covering tests, removal safety, architectural slices, trait/class implementors, untested surfaces, or custom relations with `code_map_query(operation="tests" | "prove_removal" | "slice" | "implementations" | "untested" | "unwired" | "sql")`.
    - Run read-only architecture and change diagnostics with `code_map_analyze(mode="summary" | "hotspots" | "boundary" | "path" | "entrypoints" | "diff_impact" | "cochange", target=..., to=..., base=...)`.
@@ -89,14 +90,15 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
    - Check adjacent modules/formatters for semantic duplicates before adding local grouping/matching/walk helpers, inspect already-populated DTO/domain fields before re-deriving data downstream, split production files into directory modules once approaching ~600-800 LOC instead of piling onto monoliths, and guard byte-index slicing with UTF-8 `is_char_boundary` plus empty-scope fail-closed checks.
    - Call `code_map_query(operation="tests")` to traverse verified `calls` paths from `test_case` nodes (`possible_calls` and lexical suggestions remain hints, not verified coverage).
    - *(Unified aliases: `symbol` aliases `selector` and `file_path` aliases `path` across `inspect`, `explain`, `impact`, `query`, and `acdd_read`.)*
-3. **Discover & read documentation (`search_docs`, `get_doc`)**:
-   - Search guides, ADRs, and architecture docs with `search_docs(query=..., include_excerpt=true)`.
+3. **Discover & read documentation (`acdd_search(scope="docs")`, `get_doc`)**:
+   - Search guides, ADRs, and architecture docs with `acdd_search(pattern=..., scope="docs", include_excerpt=true)`.
    - Inspect structure with `get_doc(path_or_id=..., detail="compact")` (accepts `path`, `file_path`, `doc_id`, or `selector`), then read only the needed section via `get_doc(path_or_id=..., section="...")` (pass `include_candidates=true` only when ambiguous symbol candidates are needed). Archived `*/archive/` docs are excluded from default search and emit no graph edges.
 4. **Targeted `acdd_read` (`<= 9,000` bytes default; `detail="full"` up to `48 KiB`)**:
-   - **Full symbol body (`selector=` / `symbol=`)**: Use `acdd_read(selector="SymbolName")` (optionally `path="..."`) after locating a symbol when its full body is needed beyond `search`/`inspect` previews; follow `source_offset` + `generation`.
+   - Mode-aware `pre_edit_shield` summaries specialize per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), while MCP `acdd_read` applies a 60s-TTL per-server dedup cache on repeated reads.
+   - **Full symbol body (`selector=` / `symbol=`)**: Use `acdd_read(selector="SymbolName")` (optionally `path="..."`) after locating a symbol when its full body is needed beyond `acdd_search`/`inspect` previews; follow `source_offset` + `generation`.
    - **File outline (`mode="outline"`)**: Use `acdd_read(path=..., mode="outline")` for a declaration/heading map of a known file (`paths: [...]` batches multiple files with `next_path_index` / `remaining_count` continuation).
-   - **Git diff (`mode="delta"`)**: Use `acdd_read(path=..., mode="delta")` to inspect uncommitted/baseline diffs on a known file.
-   - **Targeted lines (`mode="lines"`)**: Use for narrow known line coordinates (`<= 9,000` bytes default), and pass `detail="full"` (up to `48 KiB`) when a larger slice is needed rather than many small line pages, continuing truncated reads with `next_start_line` / `next_path_index` (read tools never write files). Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `search_docs`, and use `selector`, `outline`, or `mode="search"` before line ranges.
+   - **Git diff (`mode="delta"`)**: Use `acdd_read(path=..., mode="delta")` to inspect uncommitted/baseline diffs on a known file via strict read-only snapshot admission (`open_strict_readonly_snapshot`, zero SQLite writes or rebuilds) plus `evaluate_edit_pulse` advisories.
+   - **Targeted lines (`mode="lines"`)**: Use for narrow known line coordinates (`<= 9,000` bytes default), and pass `detail="full"` (up to `48 KiB`) when a larger slice is needed rather than many small line pages, continuing truncated reads with `next_start_line` / `next_path_index` (read tools never write files). Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `acdd_search(scope="docs")`, and use `selector`, `outline`, or `mode="search"` before line ranges.
    - **Literal text search (`mode="search"`)**: Use for literal config values, YAML/TOML keys, or string constants scoped with `path:` (`regex=true|false`); use `rg -n` for gitignored or unadmitted paths.
    - **Tool help (`acdd_guide`)**: Call `acdd_guide` / `acdd guide` for built-in schema, tool, and workflow help.
 - **Graph hygiene & unified lint (`duplicates`, `dead_tails`, `code_map_lint`)**: Before submitting `build`,
@@ -174,6 +176,30 @@ MCP equivalent:
 ```
 
 This call is strictly read-only (`SQLITE_OPEN_READ_ONLY`) and must not create `.acdd/state.sqlite` or mutate `claim_revision`.
+
+## Live-edit advisory hook (optional `PostToolUse`)
+
+For read-only, sub-25ms post-edit advisories (signature/caller impact, local duplicate clones, broken doc links) without SQLite write locks or rebuilds, wire `acdd lint --live-edit` in a harness `PostToolUse` hook (emits zero stdout bytes with exit `0` when clean; `<= 6` priority lines with exit `0` when triggered):
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "acdd lint --live-edit \"$TOOL_INPUT_FILE_PATH\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Workflows that opt into `code.edit_pulse` in gate `context:` also surface uncommitted edit-pulse advisories and `specs.memories` owner overlaps during `acdd context` / `acdd_claim`.
 
 ## Blackboard
 

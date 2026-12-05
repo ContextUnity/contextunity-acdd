@@ -14,7 +14,7 @@
    - **Language linkers**: resolve relative imports, type-aliased Python/TS paths, and method receivers.
    - **Framework packs**: evaluate declarative `FrameworkManifest` rules for Django, HTMX, Alpine, Nuxt/Vue/Pinia, GridViewSpec, and Rust (`rmcp`, `axum`, `actix`, `clap`).
 4. **Documentation BM25 & code linking**:
-   - **`DocSection` chunks**: splits Markdown/MDX under `docs:` at `##` / `###` headings for FTS5 BM25 search (`search_docs`, `get_doc`).
+   - **`DocSection` chunks**: splits Markdown/MDX under `docs:` at `##` / `###` headings for FTS5 BM25 search (`acdd_search(scope="docs")`, `get_doc`).
    - **Traceable edges**: resolves exact code claims and `INV-*` invariants into `governs` edges surfaced by `code_map_inspect` and `code_map_explain`.
 5. **Auto-refresh & digest verification**:
    - **MCP (`acdd serve`)**: validates workspace identity and `adapter.digest` per request, running `delta` or `build` automatically on changes (reusing warm inventory checks for up to 5 seconds).

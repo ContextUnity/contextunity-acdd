@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **Read-only `<25ms` live-edit advisory pulse (`UX-005`)**: Added `acdd lint --live-edit <path>...` (backed by `evaluate_edit_pulse` and `open_strict_readonly_snapshot` with primary-worktree and RAM-only fallbacks, compact `statement_skeletons` `v2` tuples bypassing `local_facts` Zstd decoding, zero SQLite write locks or rebuilds, silent zero-byte stdout with exit `0` when clean, and `<= 6` priority lines with exit `0` when triggered) plus opt-in `code.edit_pulse` workflow context lens (`acdd context`).
+- **Federated search (`acdd_search` / `acdd search`) & `inbound_callers` ranking (`UX-005`)**: Added unified federated search across `code`, `docs`, `rules`, `config`, and `all` scopes with `inbound_callers` ranking weights and counts on symbol hits, plus directory architecture zone and memory summaries in `code_map_overview`.
+- **Mode-aware `acdd_read` pre-edit shields (`UX-005`)**: Specialized `pre_edit_shield` summaries per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), routed `ReadMode::Delta` through non-blocking strict read-only snapshot admission, and added a 60s-TTL per-`Server` read dedup cache.
+- **Actionable `acdd submit` & `acdd blackboard` CLI error hints (`UX-005`)**: Improved flag and schema validation hints on CLI `submit` and `blackboard` errors.
+
+### Changed
+
+- **17-tool static MCP surface (`UX-005`)**: Consolidated `code_map_search` and `search_docs` into `acdd_search` (`18 -> 17` built-in static MCP tools in `BUILTIN_MCP_TOOLS`), keeping retired names reserved with explicit redirect hints.
+
 ## [0.8.2] - 2026-12-03
 
 ### Changed (behavior)
