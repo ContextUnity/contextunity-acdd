@@ -169,10 +169,12 @@ struct SearchHitWire<'a> {
     details: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     match_reason: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inbound_callers: Option<u64>,
 }
 
 impl TypedSearchHit {
-    pub(super) fn to_wire_json(&self) -> Result<Value> {
+    pub(super) fn to_wire_json(&self, inbound_callers: Option<u64>) -> Result<Value> {
         let (node_id, is_test, generated, details) = match &self.full {
             Some(full) => (
                 Some(full.node_id),
@@ -196,8 +198,47 @@ impl TypedSearchHit {
             generated,
             details,
             match_reason: self.match_reason.as_deref(),
+            inbound_callers,
         })?)
     }
+}
+
+/// Computes distinct inbound caller counts for a page of symbol IDs in one batched `json_each` query.
+pub(super) fn batched_inbound_caller_counts(
+    conn: &Connection,
+    ids: &[&str],
+) -> Result<HashMap<String, u64>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut hash_to_ids: HashMap<i64, Vec<&str>> = HashMap::with_capacity(ids.len());
+    for &id in ids {
+        hash_to_ids
+            .entry(crate::models::stable_hash64(id))
+            .or_default()
+            .push(id);
+    }
+    let hashes: Vec<i64> = hash_to_ids.keys().copied().collect();
+    let hashes_json = serde_json::to_string(&hashes)?;
+    let calls = crate::models::tags::EdgeKind::Calls.as_str();
+    let possible = crate::models::tags::EdgeKind::PossibleCalls.as_str();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT e.dst_hash, COUNT(DISTINCT e.src_hash) \
+         FROM edges e JOIN json_each(?1) j ON e.dst_hash = j.value \
+         WHERE e.kind IN ('{calls}', '{possible}') GROUP BY e.dst_hash"
+    ))?;
+    let mut counts = HashMap::with_capacity(ids.len());
+    let mut rows = stmt.query([hashes_json])?;
+    while let Some(row) = rows.next()? {
+        let dst_hash: i64 = row.get(0)?;
+        let count: u64 = row.get(1)?;
+        if let Some(matched_ids) = hash_to_ids.get(&dst_hash) {
+            for &id in matched_ids {
+                counts.insert(id.to_owned(), count);
+            }
+        }
+    }
+    Ok(counts)
 }
 
 impl TypedSearchPage {

@@ -66,7 +66,10 @@ fn scope_filter_sql(
     )
 }
 
-fn graph_degree_ctes_sql() -> String {
+fn graph_degree_ctes_sql(include_graph: bool) -> String {
+    if !include_graph {
+        return "graph_ranked AS (SELECT NULL AS node_id, NULL AS graph_rank WHERE 0)".to_owned();
+    }
     let contains = EdgeKind::Contains.as_str();
     let documents = EdgeKind::Documents.as_str();
     let references_doc = EdgeKind::ReferencesDoc.as_str();
@@ -95,6 +98,7 @@ struct ExactSearchContext<'a> {
     path_start: &'a str,
     path_end: &'a str,
     include_docs: bool,
+    include_graph: bool,
     options: &'a QueryOptions,
 }
 
@@ -112,6 +116,7 @@ fn run_exact_search_query(
         path_start,
         path_end,
         include_docs,
+        include_graph,
         options,
     } = *ctx;
     let fts_query = quoted_fts_terms(&fts_tokens(pattern)).join(" AND ");
@@ -132,7 +137,7 @@ fn run_exact_search_query(
     };
     let where_clause = format!("{match_pred}{scope_filter}");
     let sql = if ranked {
-        let graph_ctes = graph_degree_ctes_sql();
+        let graph_ctes = graph_degree_ctes_sql(include_graph);
         format!(
             "WITH exact_probe AS MATERIALIZED (
                 SELECT n.node_id,n.node_hash,{match_rank_expr} AS match_rank,pd.path,n.line,n.id
@@ -195,6 +200,7 @@ fn run_wildcard_search_query(
         path_start,
         path_end,
         include_docs,
+        include_graph,
         options,
         ..
     } = *ctx;
@@ -209,7 +215,7 @@ fn run_wildcard_search_query(
             "FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary pd ON pd.path_id=n.path_id WHERE node_search MATCH ?3 AND (n.name LIKE ?1 ESCAPE '\\' OR n.qualname LIKE ?1 ESCAPE '\\' OR n.qualname LIKE '%::' || ?1 ESCAPE '\\' OR n.qualname LIKE '%.' || ?1 ESCAPE '\\') AND {scope_filter}"
         );
         let probe = format!("SELECT n.node_id {from} LIMIT 1001");
-        let graph_ctes = graph_degree_ctes_sql();
+        let graph_ctes = graph_degree_ctes_sql(include_graph);
         let sql = format!(
             "WITH fts_raw AS MATERIALIZED (
                 SELECT n.node_id,n.node_hash,pd.path,n.line,n.id,
@@ -379,10 +385,38 @@ fn try_default_exact_search(
     Ok((candidates.total != Some(0) && !has_type_match).then_some(candidates))
 }
 
+pub(super) fn normalize_search_path(path: Option<&str>) -> Result<Option<&str>> {
+    let Some(value) = path else {
+        return Ok(None);
+    };
+    let path = strip_selector_uri_prefix(value.trim())
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        bail!("path must be a nonempty workspace-relative file or directory");
+    }
+    Ok(Some(path))
+}
+
 pub(super) fn search_typed(
     conn: &Connection,
     pattern: &str,
     options: &SearchOptions<'_>,
+) -> Result<(String, TypedSearchPage)> {
+    search_typed_with_graph(conn, pattern, options, true)
+}
+
+pub(super) fn search_typed_with_graph(
+    conn: &Connection,
+    pattern: &str,
+    options: &SearchOptions<'_>,
+    include_graph: bool,
 ) -> Result<(String, TypedSearchPage)> {
     let SearchOptions {
         kind,
@@ -452,6 +486,7 @@ pub(super) fn search_typed(
         path_start: &path_start,
         path_end: &path_end,
         include_docs,
+        include_graph,
         options,
     };
     let default_exact = if !exact && !pattern.contains('*') {
@@ -480,7 +515,7 @@ pub(super) fn search_typed(
             WHEN n.name LIKE ?7 ESCAPE '\\' THEN 1 \
             WHEN n.name LIKE '%' || ?7 ESCAPE '\\' THEN 3 ELSE 4 END";
         let module_kind = NodeKind::Module.as_str();
-        let graph_ctes = graph_degree_ctes_sql();
+        let graph_ctes = graph_degree_ctes_sql(include_graph);
         let sql = format!(
             "WITH
             fts_and_raw AS MATERIALIZED (

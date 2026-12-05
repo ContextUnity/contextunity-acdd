@@ -1,15 +1,19 @@
+use super::super::lint::{
+    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
+};
 use super::super::paging;
 use super::selectors::select_detail_with_path;
 use super::sql::rows;
 use super::types::{ExplainDirection, ExplainOptions};
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
+use acdd_core::path_policy::{glob_matches, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, ToSql};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize, Serialize)]
 struct DirectedEdgeDto<'a> {
@@ -185,13 +189,58 @@ pub(crate) fn populate_edge_relations(
     Ok(())
 }
 
+const DIRECT_INVARIANT_LIMIT: usize = 5;
+
+struct DirectInvariantRow {
+    id: String,
+    rule: Option<String>,
+    source_path: String,
+    source_line: u64,
+}
+
+fn direct_invariants_for_groups(
+    conn: &Connection,
+    groups_cte: &str,
+    param: &dyn ToSql,
+) -> Result<BTreeMap<String, Vec<DirectInvariantRow>>> {
+    let governs = EdgeKind::Governs.as_str();
+    let mut stmt = conn.prepare(&format!(
+        "{groups_cte} \
+         SELECT DISTINCT g.group_key, n.name, json_extract(n.details,'$.{rule}'), ip.path, n.line \
+         FROM groups g \
+         JOIN edges e ON e.dst_hash = g.hash AND e.kind = '{governs}' \
+         JOIN nodes n ON n.node_hash = e.src_hash \
+         JOIN path_dictionary ip ON ip.path_id = n.path_id \
+         ORDER BY g.group_key, n.name, ip.path, n.line",
+        rule = NodeDetailKey::RULE,
+    ))?;
+    let mut grouped: BTreeMap<String, Vec<DirectInvariantRow>> = BTreeMap::new();
+    for row in stmt.query_map([param], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            DirectInvariantRow {
+                id: r.get(1)?,
+                rule: r.get(2)?,
+                source_path: r.get(3)?,
+                source_line: r.get(4)?,
+            },
+        ))
+    })? {
+        let (group_key, item) = row?;
+        let list = grouped.entry(group_key).or_default();
+        if list.len() < DIRECT_INVARIANT_LIMIT {
+            list.push(item);
+        }
+    }
+    Ok(grouped)
+}
+
 fn governing_invariants_for_cte(
     conn: &Connection,
     scope_nodes_cte: &str,
     param: &dyn ToSql,
     exclude_direct_from_transitive: bool,
 ) -> Result<Value> {
-    const DIRECT_LIMIT: usize = 5;
     const TRANSITIVE_LIMIT: usize = 5;
     let governs = EdgeKind::Governs.as_str();
     let calls = EdgeKind::Calls.as_str();
@@ -212,24 +261,22 @@ fn governing_invariants_for_cte(
         &format!("{scope_nodes_cte}, {direct_cte} SELECT count(*) FROM direct"),
         &[param],
     )?;
-    let direct_rows = rows(
+    let direct_rows = direct_invariants_for_groups(
         conn,
         &format!(
-            "{scope_nodes_cte} SELECT DISTINCT n.name AS id,json_extract(n.details,'$.{rule}') AS rule,p.path,n.line \
-             FROM edges e JOIN scope_nodes s ON s.hash=e.dst_hash JOIN nodes n ON n.node_hash=e.src_hash \
-             JOIN path_dictionary p ON p.path_id=n.path_id WHERE e.kind='{governs}' ORDER BY n.name,p.path,n.line LIMIT ?2",
-            rule = NodeDetailKey::RULE,
+            "{scope_nodes_cte}, groups(group_key, hash) AS (SELECT '', hash FROM scope_nodes)"
         ),
-        &[param, &(DIRECT_LIMIT as i64)],
-        DIRECT_LIMIT,
-    )?;
+        param,
+    )?
+    .remove("")
+    .unwrap_or_default();
     let direct = direct_rows
         .iter()
         .map(|item| {
             json!({
-                "id": item["id"],
-                "rule": item["rule"],
-                "source": {"path": item["path"], "line": item["line"]},
+                "id": item.id,
+                "rule": item.rule,
+                "source": {"path": item.source_path, "line": item.source_line},
             })
         })
         .collect::<Vec<_>>();
@@ -297,4 +344,271 @@ pub fn governing_invariants_for_scope(conn: &Connection, scope: &[String]) -> Re
     let scope_json = serde_json::to_string(scope)?;
     let scope_nodes = "WITH scope_nodes(hash) AS (SELECT DISTINCT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE EXISTS(SELECT 1 FROM json_each(?1) s WHERE p.path=trim(s.value,'/') OR substr(p.path,1,length(trim(s.value,'/'))+1)=trim(s.value,'/')||'/'))";
     governing_invariants_for_cte(conn, scope_nodes, &scope_json, true)
+}
+
+/// Compact invariant summary attached to file governance lookups.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GovernanceInvariant {
+    pub id: String,
+    pub rule: Option<String>,
+}
+
+/// Compact pre-edit governance summary for a workspace-relative file path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FileGovernanceSummary {
+    pub zones: Vec<String>,
+    pub arch_rules: Vec<String>,
+    pub invariants: Vec<GovernanceInvariant>,
+    pub protected: bool,
+    pub covering_tests: Vec<String>,
+}
+
+/// Innermost indexed symbol enclosing a requested source line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EnclosingSymbol {
+    pub id: String,
+    pub name: String,
+    pub qualname: String,
+    pub kind: String,
+    pub selector: String,
+    pub line: u64,
+    pub end_line: u64,
+    pub is_test: bool,
+}
+
+/// Preloaded architecture rules and optional per-path governance cache for zero-N+1 lookups.
+#[derive(Clone, Debug)]
+pub struct PreloadedGovernance {
+    pub(crate) arch_rules: ValidatedArchitectureRules,
+    file_langs: BTreeMap<String, String>,
+    summaries: BTreeMap<String, FileGovernanceSummary>,
+}
+
+/// Loads validated architecture rules and precomputes governance summaries for `paths` once.
+pub fn preload_governance(
+    conn: &Connection,
+    paths: &[String],
+    protected_paths: &[String],
+    include_summaries: bool,
+) -> Result<PreloadedGovernance> {
+    let arch_rules = load_validated_architecture_and_rules(conn)?;
+    let norm_paths: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.trim()
+                .trim_start_matches("./")
+                .trim_matches('/')
+                .to_owned()
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut file_langs = BTreeMap::new();
+    let paths_json = (!norm_paths.is_empty())
+        .then(|| serde_json::to_string(&norm_paths))
+        .transpose()?;
+    if let Some(ref json_arg) = paths_json {
+        let mut stmt = conn.prepare(
+            "SELECT f.path, f.language FROM files f JOIN json_each(?1) j ON f.path = j.value",
+        )?;
+        for row in stmt.query_map([json_arg], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (p, l) = row?;
+            if !l.is_empty() {
+                file_langs.insert(p, l);
+            }
+        }
+    }
+    let mut summaries = BTreeMap::new();
+    if include_summaries {
+        if let Some(ref json_arg) = paths_json {
+            let mut invariants_by_path = direct_invariants_for_groups(
+                conn,
+                "WITH groups(group_key, hash) AS ( \
+                    SELECT pd.path, t.node_hash FROM json_each(?1) j \
+                    JOIN path_dictionary pd ON pd.path = j.value \
+                    JOIN nodes t ON t.path_id = pd.path_id \
+                 )",
+                json_arg,
+            )?;
+            let mut tests_by_path =
+                crate::db::symbols::batch_verified_covering_tests_for_paths(conn, &norm_paths, 5)?;
+            let policy = WorkspacePathPolicy::default();
+            for p in &norm_paths {
+                let (zones, arch_rules_for_file) = zones_and_rules_for_file_inner(
+                    &arch_rules,
+                    p,
+                    file_langs.get(p).map(String::as_str),
+                );
+                let protected = policy.is_protected_path(p, protected_paths);
+                let invariants = invariants_by_path
+                    .remove(p)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|row| GovernanceInvariant {
+                        id: row.id,
+                        rule: row.rule,
+                    })
+                    .collect();
+                summaries.insert(
+                    p.clone(),
+                    FileGovernanceSummary {
+                        zones,
+                        arch_rules: arch_rules_for_file,
+                        invariants,
+                        protected,
+                        covering_tests: tests_by_path.remove(p).unwrap_or_default(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(PreloadedGovernance {
+        arch_rules,
+        file_langs,
+        summaries,
+    })
+}
+
+impl PreloadedGovernance {
+    /// Resolves matching lint zone names and applicable `ARCH-*` rule IDs for one real file path.
+    pub fn zones_and_rules_for_file(
+        &self,
+        rel_path: &str,
+        file_lang: Option<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
+        let lang = file_lang.or_else(|| self.file_langs.get(norm).map(String::as_str));
+        zones_and_rules_for_file_inner(&self.arch_rules, norm, lang)
+    }
+
+    /// Returns a preloaded governance summary if precomputed for `rel_path`.
+    pub fn cached_summary(&self, rel_path: &str) -> Option<&FileGovernanceSummary> {
+        let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
+        self.summaries.get(norm)
+    }
+}
+
+pub(crate) fn zones_and_rules_for_file_inner(
+    validated: &ValidatedArchitectureRules,
+    rel_path: &str,
+    file_lang: Option<&str>,
+) -> (Vec<String>, Vec<String>) {
+    let norm = rel_path.trim().trim_matches('/');
+    if norm.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let arch = &validated.arch;
+    let zones: BTreeSet<String> = arch
+        .zones
+        .iter()
+        .filter(|(_, globs)| globs.iter().any(|pat| glob_matches(pat, norm)))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let rules: BTreeSet<String> = validated
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.from
+                .as_ref()
+                .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
+                || rule
+                    .to
+                    .as_ref()
+                    .is_some_and(|s| selector_matches_file(s, norm, &arch.zones, file_lang))
+                || rule.owner_paths.iter().any(|p| glob_matches(p, norm))
+                || rule.zones.iter().any(|z| zones.contains(z))
+        })
+        .map(|r| r.id.clone())
+        .collect();
+    (zones.into_iter().collect(), rules.into_iter().collect())
+}
+
+/// Resolves applicable lint zones and active `ARCH-*` rules across all indexed files in a directory or file scope.
+pub(crate) fn zones_and_rules_for_scope(
+    conn: &Connection,
+    validated: &ValidatedArchitectureRules,
+    norm_scope: &str,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let (start, end) = super::selectors::path_bounds(norm_scope);
+    let mut stmt = conn.prepare(
+        "SELECT path, language FROM files WHERE path=?1 OR (path>=?2 AND path<?3) ORDER BY path",
+    )?;
+    let files: Vec<(String, String)> = stmt
+        .query_map(rusqlite::params![norm_scope, start, end], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    if files.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let (mut zones, mut rules) = (BTreeSet::new(), BTreeSet::new());
+    for (path, lang) in files {
+        let (fz, fr) =
+            zones_and_rules_for_file_inner(validated, &path, (!lang.is_empty()).then_some(&lang));
+        zones.extend(fz);
+        rules.extend(fr);
+    }
+    Ok((zones.into_iter().collect(), rules.into_iter().collect()))
+}
+
+/// Resolves the innermost enclosing symbol for each `(start_line, end_line)` range in one SQLite query,
+/// preferring a symbol covering the full range and falling back to `start_line`.
+pub fn batch_enclosing_ranges(
+    conn: &Connection,
+    rel_path: &str,
+    ranges: &[(u64, u64)],
+) -> Result<BTreeMap<(u64, u64), EnclosingSymbol>> {
+    let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
+    if ranges.is_empty() || norm.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let min_line = ranges.iter().map(|(s, _)| *s).min().unwrap_or(0);
+    let max_line = ranges.iter().map(|(s, e)| (*e).max(*s)).max().unwrap_or(0);
+    let mut stmt = conn.prepare_cached(
+        "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, n.is_test, \
+         CASE WHEN (SELECT count(*) FROM nodes d WHERE d.path_id=n.path_id AND d.name=n.name) > 1 \
+             THEN CASE WHEN (SELECT count(*) FROM nodes q WHERE q.path_id=n.path_id AND q.qualname=n.qualname) = 1 \
+                 THEN n.qualname ELSE n.id END ELSE n.name END AS selector \
+         FROM path_dictionary p JOIN nodes n ON n.path_id=p.path_id \
+         WHERE (p.path=?1 OR (substr(p.path,-length(?1)-1)='/'||?1 \
+                AND NOT EXISTS (SELECT 1 FROM path_dictionary e WHERE e.path=?1))) \
+           AND n.kind IN('function','method','struct','class','trait','interface','enum') \
+           AND n.line<=?2 AND n.end_line>=?3 \
+         ORDER BY (p.path=?1) DESC, (n.end_line - n.line) ASC, n.line DESC, n.id ASC",
+    )?;
+    let symbols: Vec<EnclosingSymbol> = stmt
+        .query_map(rusqlite::params![norm, max_line, min_line], |row| {
+            Ok(EnclosingSymbol {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                qualname: row.get(2)?,
+                kind: row.get(3)?,
+                line: row.get(4)?,
+                end_line: row.get(5)?,
+                is_test: row.get::<_, i64>(6)? != 0,
+                selector: row.get(7)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut out = BTreeMap::new();
+    for &(start, end_raw) in ranges {
+        let end = end_raw.max(start);
+        if let std::collections::btree_map::Entry::Vacant(slot) = out.entry((start, end_raw)) {
+            if let Some(sym) = symbols
+                .iter()
+                .find(|s| s.line <= start && s.end_line >= end)
+                .or_else(|| {
+                    symbols
+                        .iter()
+                        .find(|s| s.line <= start && start <= s.end_line)
+                })
+            {
+                slot.insert(sym.clone());
+            }
+        }
+    }
+    Ok(out)
 }

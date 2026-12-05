@@ -317,6 +317,34 @@ pub fn acdd_read_tool(
     }
     let normalized_req = with_stripped_root_path(request, root);
     let request = normalized_req.as_ref().unwrap_or(request);
+    let gov_paths: Vec<String> = if let Some(paths) = &request.paths {
+        paths
+            .iter()
+            .map(|p| strip_root_path(p, root).unwrap_or_else(|| p.clone()))
+            .collect()
+    } else if let Some(p) = &request.path {
+        vec![p.clone()]
+    } else {
+        Vec::new()
+    };
+    let protected = node_ctx
+        .map(|c| c.protected_paths.as_slice())
+        .unwrap_or(&[]);
+    let preloaded_gov = adapter
+        .modules
+        .is_enabled("codemap")
+        .then(|| {
+            conn.and_then(|c| {
+                acdd_index::db::reader::preload_governance(
+                    c,
+                    &gov_paths,
+                    protected,
+                    request.resolved_mode() == ReadMode::Outline,
+                )
+                .ok()
+            })
+        })
+        .flatten();
     if let Some(paths) = &request.paths {
         if !paths.is_empty() {
             let normalized_paths: Vec<String> = paths
@@ -353,6 +381,7 @@ pub fn acdd_read_tool(
                         source,
                         conn,
                         node_ctx,
+                        preloaded_gov.as_ref(),
                         budget,
                     ) {
                         Ok(mut val) => {
@@ -442,6 +471,7 @@ pub fn acdd_read_tool(
         source,
         conn,
         node_ctx,
+        preloaded_gov.as_ref(),
         inline_budget_cap(adapter, page.detail),
     )
 }
@@ -475,50 +505,22 @@ fn rendered_content(value: &Value) -> Option<&str> {
     value["source"].as_str().or(value["content"].as_str())
 }
 
-fn query_enclosing_symbol(
-    conn: &Connection,
-    clean_path: &str,
-    start_line: i64,
-    end_line: i64,
-) -> Result<Option<(String, String)>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT n.kind, CASE WHEN (SELECT count(*) FROM nodes duplicate
-             WHERE duplicate.path_id = n.path_id AND duplicate.name = n.name) > 1
-             THEN CASE WHEN (SELECT count(*) FROM nodes qualified
-                 WHERE qualified.path_id = n.path_id AND qualified.qualname = n.qualname) = 1
-                 THEN n.qualname ELSE n.id END ELSE n.name END
-         FROM path_dictionary p
-         JOIN nodes n ON n.path_id = p.path_id
-         WHERE (p.path = ?1 OR (substr(p.path, -length(?1) - 1) = '/' || ?1
-                AND NOT EXISTS (SELECT 1 FROM path_dictionary exact WHERE exact.path = ?1)))
-           AND n.line <= ?2
-           AND n.end_line >= ?3
-           AND n.kind IN ('function', 'method', 'struct', 'class', 'trait', 'interface', 'enum')
-         ORDER BY (p.path = ?1) DESC, (n.end_line - n.line) ASC, n.id
-         LIMIT 1",
-    )?;
-    let mut rows = stmt.query(params![clean_path, start_line, end_line])?;
-    if let Some(row) = rows.next()? {
-        return Ok(Some((row.get(0)?, row.get(1)?)));
-    }
-    Ok(None)
-}
-
 fn find_enclosing_symbol(
     conn: &Connection,
     path: &str,
     start_line: i64,
     end_line: Option<i64>,
 ) -> Result<Option<(String, String)>> {
-    let clean_path = path.strip_prefix("./").unwrap_or(path);
-    let check_end = end_line.unwrap_or(start_line);
-    if let Some(found) = query_enclosing_symbol(conn, clean_path, start_line, check_end)? {
-        return Ok(Some(found));
+    if start_line <= 0 {
+        return Ok(None);
     }
-    if check_end != start_line {
-        return query_enclosing_symbol(conn, clean_path, start_line, start_line);
-    }
-    Ok(None)
+    let start = start_line as u64;
+    let end = end_line.unwrap_or(start_line).max(start_line) as u64;
+    Ok(
+        acdd_index::db::reader::batch_enclosing_ranges(conn, path, &[(start, end)])?
+            .remove(&(start, end))
+            .map(|sym| (sym.kind, sym.selector)),
+    )
 }
 
 fn read_snippet_value(
@@ -705,6 +707,7 @@ fn acdd_read_single(
     source: &SourceOptions,
     conn: Option<&Connection>,
     node_ctx: Option<&ActiveNodeContext>,
+    preloaded_gov: Option<&acdd_index::db::reader::PreloadedGovernance>,
     inline_budget: usize,
 ) -> Result<Value> {
     let normalized_req = with_stripped_root_path(request, root);
@@ -739,9 +742,16 @@ fn acdd_read_single(
         .to_owned();
     if adapter.modules.is_enabled("codemap") {
         if let Some(conn) = conn {
-            let pulse = graph_signals(conn, &path, value.get("node"), adapter)?;
+            let pulse = graph_signals(conn, &path, value.get("node"), adapter, preloaded_gov)?;
             if pulse.as_object().is_some_and(|map| !map.is_empty()) {
                 value["graph_pulse"] = pulse;
+            }
+            if mode == ReadMode::Outline {
+                if let Some(gov) = preloaded_gov {
+                    if let Some(summary) = gov.cached_summary(&path) {
+                        value["governance"] = serde_json::to_value(summary)?;
+                    }
+                }
             }
         }
     }
@@ -1394,6 +1404,7 @@ fn graph_signals(
     path: &str,
     node: Option<&Value>,
     adapter: &Adapter,
+    preloaded_gov: Option<&acdd_index::db::reader::PreloadedGovernance>,
 ) -> Result<Value> {
     let id = node.and_then(|n| n["id"].as_str()).unwrap_or("");
     let (edges, callers, implementations, invariants): (u64,u64,u64,u64) = conn.query_row(
@@ -1412,20 +1423,27 @@ fn graph_signals(
     .and_then(|v| v["nodes"]["total"].as_u64())
     .unwrap_or(0);
     let mut pulse = serde_json::Map::new();
-    if edges > 0 {
-        pulse.insert("edges".into(), json!(edges));
+    for (key, val) in [
+        ("edges", edges),
+        ("callers", callers),
+        ("covering_tests", tests),
+        ("implementations", implementations),
+        ("invariants", invariants),
+    ] {
+        if val > 0 {
+            pulse.insert(key.into(), json!(val));
+        }
     }
-    if callers > 0 {
-        pulse.insert("callers".into(), json!(callers));
-    }
-    if tests > 0 {
-        pulse.insert("covering_tests".into(), json!(tests));
-    }
-    if implementations > 0 {
-        pulse.insert("implementations".into(), json!(implementations));
-    }
-    if invariants > 0 {
-        pulse.insert("invariants".into(), json!(invariants));
+    if let Some(gov) = preloaded_gov {
+        let lang = node.and_then(|n| n["language"].as_str());
+        let (zones, arch_rules) =
+            gov.zones_and_rules_for_file(path, lang.filter(|l| !l.is_empty()));
+        if !zones.is_empty() {
+            pulse.insert("zones".into(), json!(zones));
+        }
+        if !arch_rules.is_empty() {
+            pulse.insert("arch_rules".into(), json!(arch_rules));
+        }
     }
     Ok(Value::Object(pulse))
 }

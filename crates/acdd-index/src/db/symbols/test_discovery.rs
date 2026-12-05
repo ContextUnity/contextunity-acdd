@@ -476,3 +476,43 @@ pub fn tests_paged_with_path(
         json!({"selector":node,"direction":direction,"nodes":nodes,"discovery_method":discovery_method,"unresolved_references":unresolved_count,"scope":scope_note}),
     )
 }
+
+/// Batches transitive verified `calls` covering `test_case` discovery across multiple file paths in one query.
+pub(crate) fn batch_verified_covering_tests_for_paths(
+    conn: &Connection,
+    paths: &[String],
+    max_per_path: usize,
+) -> Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    if paths.is_empty() || max_per_path == 0 {
+        return Ok(out);
+    }
+    let paths_json = serde_json::to_string(paths)?;
+    let calls = EdgeKind::Calls.as_str();
+    let mut stmt = conn.prepare(&format!(
+        "WITH RECURSIVE inbound(target_path, hash) AS ( \
+            SELECT pd.path, e.src_hash FROM json_each(?1) j \
+            JOIN path_dictionary pd ON pd.path = j.value \
+            JOIN nodes n ON n.path_id = pd.path_id \
+            JOIN edges e ON e.dst_hash = n.node_hash AND e.kind = '{calls}' \
+            UNION \
+            SELECT w.target_path, e.src_hash FROM inbound w \
+            JOIN edges e ON e.dst_hash = w.hash AND e.kind = '{calls}' \
+         ) \
+         SELECT DISTINCT w.target_path, tp.path || ':' || tc.name FROM inbound w \
+         JOIN nodes tc ON tc.node_hash = w.hash JOIN path_dictionary tp ON tp.path_id = tc.path_id \
+         WHERE tc.is_test = 1 AND json_extract(tc.details, '$.test_role') = 'test_case' \
+         ORDER BY 1, 2"
+    ))?;
+    for row in stmt.query_map([paths_json], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (target_path, test_id) = row?;
+        let entry = out.entry(target_path).or_default();
+        if entry.len() < max_per_path {
+            entry.push(test_id);
+        }
+    }
+    Ok(out)
+}
