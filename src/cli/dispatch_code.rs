@@ -237,7 +237,14 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     node_ctx.as_ref(),
                 )
             };
-            if request.requires_index(ctx.adapter)? {
+            if request.mode == acdd_core::model::ReadMode::Delta {
+                let locked = crate::state_bridge::code_domain::open_strict_readonly_code_snapshot(
+                    ctx.root,
+                    ctx.root,
+                    Some(ctx.db),
+                );
+                run_read(locked.as_deref())?
+            } else if request.requires_index(ctx.adapter)? {
                 let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
                 run_read(Some(&conn))?
             } else if ctx.db.is_file()
@@ -384,6 +391,32 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             }
             result
         }
+        Command::Search {
+            pattern,
+            scope,
+            kind,
+            classification,
+            path,
+            limit,
+            exact,
+            include_docs,
+            include_preview,
+            doc_type,
+            include_excerpt,
+        } => dispatch_federated_search(
+            ctx,
+            pattern,
+            scope,
+            kind,
+            classification,
+            path,
+            limit,
+            exact,
+            include_docs,
+            include_preview,
+            doc_type,
+            include_excerpt,
+        )?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
             let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
@@ -443,7 +476,11 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     live_paths.insert(0, t.to_owned());
                 }
                 let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-                let snapshot = reader::open_strict_readonly_snapshot(ctx.db, ctx.root, None).ok();
+                let snapshot = crate::state_bridge::code_domain::open_strict_readonly_code_snapshot(
+                    ctx.root,
+                    ctx.root,
+                    Some(ctx.db),
+                );
                 let report = db_lint::evaluate_edit_pulse(&db_lint::EditPulseRequest {
                     workspace_root: ctx.root,
                     paths: &live_paths,
@@ -454,9 +491,17 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     adapter: Some(ctx.adapter),
                     link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
                 })?;
-                let rendered =
-                    (ctx.output_format != OutputFormat::Json).then(|| report.lines.join("\n"));
-                return Ok((serde_json::to_value(&report)?, rendered));
+                let val = serde_json::to_value(&report)?;
+                let rendered = (ctx.output_format != OutputFormat::Json).then(|| {
+                    crate::format::render_for_operation(
+                        &val,
+                        ctx.output_format,
+                        "code_map_lint",
+                        None,
+                        crate::format::OperationKind::Navigation,
+                    )
+                });
+                return Ok((val, rendered));
             }
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
             let parsed_categories = parse_cli_lint_categories(categories)?;
@@ -766,4 +811,144 @@ fn dispatch_query(
             }
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_federated_search(
+    ctx: &CliCodeCtx<'_>,
+    pattern: String,
+    scope: String,
+    kind: Option<String>,
+    classification: Option<String>,
+    path: Option<String>,
+    limit: usize,
+    exact: bool,
+    include_docs: bool,
+    include_preview: bool,
+    doc_type: Option<String>,
+    include_excerpt: bool,
+) -> Result<Value> {
+    let scope: symbols::SearchScope = scope.parse()?;
+    let code_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code);
+    let docs_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
+    match scope {
+        symbols::SearchScope::Code | symbols::SearchScope::Rules | symbols::SearchScope::Config
+            if !code_ok =>
+        {
+            bail!(
+                "FEATURE_DISABLED: acdd search scope '{}' requires enabled 'code' subsystem",
+                scope.as_str()
+            );
+        }
+        symbols::SearchScope::Docs if !docs_ok => {
+            bail!("FEATURE_DISABLED: acdd search scope 'docs' requires enabled 'docs' subsystem");
+        }
+        symbols::SearchScope::All if !code_ok && !docs_ok => {
+            bail!("FEATURE_DISABLED: acdd search requires enabled 'code' or 'docs' subsystem");
+        }
+        _ => {}
+    }
+
+    let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
+    let page = cli_page(limit)?;
+    let parsed_classification = classification
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse::<acdd_core::response::SymbolClassification>)
+        .transpose()?;
+    let scoped_path = path.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let run_docs = || {
+        reader::search_docs_with_options(
+            &conn,
+            &pattern,
+            &reader::DocSearchOptions {
+                doc_type: doc_type.as_deref(),
+                component: scoped_path,
+                include_excerpt,
+                page: &page,
+            },
+        )
+    };
+    let search_opts = symbols::SearchOptions {
+        kind: kind.as_deref(),
+        classification: parsed_classification,
+        path: scoped_path,
+        include_docs,
+        exact,
+        page: &page,
+    };
+
+    let mut result = if scope == symbols::SearchScope::Docs
+        || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
+    {
+        let docs = run_docs()?;
+        let sections = docs.get("sections").cloned().unwrap_or_default();
+        json!({
+            "pattern": pattern,
+            "scope": scope.as_str(),
+            "docs": sections,
+            "sections": sections,
+        })
+    } else if scope == symbols::SearchScope::All
+        && code_ok
+        && (!docs_ok || doc_type.is_some() || include_excerpt)
+    {
+        let mut combined = symbols::search_federated(
+            &conn,
+            ctx.root,
+            &pattern,
+            symbols::SearchScope::Code,
+            &search_opts,
+            include_preview,
+            true,
+        )?;
+        for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
+            let sub = symbols::search_federated(
+                &conn,
+                ctx.root,
+                &pattern,
+                extra,
+                &search_opts,
+                include_preview,
+                true,
+            )?;
+            let key = extra.as_str();
+            if let Some(bucket) = sub.get(key).cloned() {
+                combined[key] = bucket;
+            }
+        }
+        if docs_ok {
+            let docs = run_docs()?;
+            let sections = docs.get("sections").cloned().unwrap_or_default();
+            combined["docs"] = sections.clone();
+            combined["sections"] = sections;
+        }
+        combined["scope"] = json!("all");
+        combined
+    } else {
+        symbols::search_federated(
+            &conn,
+            ctx.root,
+            &pattern,
+            scope,
+            &search_opts,
+            include_preview,
+            true,
+        )?
+    };
+
+    if ctx.output_format == OutputFormat::Markdown {
+        result["request_scope"] = json!({
+            "workspace_root": ctx.root.display().to_string(),
+            "pattern": pattern,
+            "scope": scope.as_str(),
+            "kind": kind,
+            "classification": parsed_classification.map(acdd_core::response::SymbolClassification::as_str),
+            "path": path,
+            "exact": exact,
+            "include_docs": include_docs,
+        });
+    }
+    Ok(result)
 }

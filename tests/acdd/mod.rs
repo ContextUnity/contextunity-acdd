@@ -4,6 +4,7 @@ mod cli_worktree_exec;
 mod fixtures_matrix;
 mod lifecycle_and_state;
 mod lint_gate_and_docs_profile;
+mod live_edit_cli_and_context;
 mod profiles_and_inheritance;
 mod roadmap_cli;
 mod runner_and_waves;

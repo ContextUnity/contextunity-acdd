@@ -251,6 +251,7 @@ Every gate declares its exact context lenses in `context:` (either as a string s
 | `code.symbols` | `CodeDomainProvider` | Indexed production symbols inside `admitted_scope` plus repo-wide RRF/FTS5 orientation hits (`discovery: repo_rrf`, prioritizing blueprint `cited_symbols`/`canonical_owners`/`exported_interfaces` and `target`, with cold-worktree root-index fallback and bounded indexed signatures). |
 | `code.tests` | `CodeDomainProvider` | Deduplicated covering test paths for `admitted_scope` symbols (capped at top 8). |
 | `code.external_callers` | `CodeDomainProvider` | Inbound callers and SQL table consumers outside `admitted_scope` (capped at top 5 plus overflow count). |
+| `code.edit_pulse` | `CodeDomainProvider` | Opt-in read-only post-edit overlay over active diff/scoped paths (`evaluate_edit_pulse` + `specs.memories` owner overlap); omitted cleanly with zero tokens when clean (activate by declaring `code.edit_pulse` in a workflow gate `context:` list). |
 
 **5-Tier Diff-Aware Relevance Ranking** ([ADR 0006](../adr/0006-budgeted-gate-context-and-dual-surface-parity.md), [ADR 0014](../adr/0014-declarative-spec-schemas-and-items.md), [ADR 0015](../adr/0015-retrospective-memory-and-diff-aware-context.md)):
 `specs.<name|base>` and `paths.<name>` lenses rank candidate items/documents deterministically before bounded 0-1 knapsack / `max_bytes` packing (`pack_knapsack_indices`):

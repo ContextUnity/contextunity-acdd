@@ -5,12 +5,17 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_command, git_common_dir, primary_worktree_root};
-use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
+use acdd_core::path_policy::{
+    expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
+};
 use acdd_core::ports::{
     CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::reader::open_raw_confined_readonly;
+use acdd_index::db::reader::{
+    open_raw_confined_readonly, open_strict_readonly_snapshot, LockedConnection,
+};
+use acdd_spec::SpecStatus;
 use acdd_state::context::budget::pack_json_lens;
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
@@ -284,9 +289,18 @@ pub(super) fn worktree_code_db_candidate(
             .ok()
             .map(Path::to_path_buf)
     });
+    let primary_override: Option<PathBuf> = code_db.filter(|p| p.is_absolute()).and_then(|p| {
+        let canon = acdd_core::fs::canonicalize_macos_var(p);
+        canon
+            .strip_prefix(acdd_core::fs::canonicalize_macos_var(worktree))
+            .or_else(|_| canon.strip_prefix(acdd_core::fs::canonicalize_macos_var(root)))
+            .ok()
+            .map(Path::to_path_buf)
+    });
     let wt_candidate =
         acdd_core::config::resolve_code_db_path(worktree, wt_override.as_deref().or(code_db));
-    let primary_candidate = acdd_core::config::resolve_code_db_path(&primary, code_db);
+    let primary_candidate =
+        acdd_core::config::resolve_code_db_path(&primary, primary_override.as_deref().or(code_db));
     (wt_candidate, primary_candidate)
 }
 
@@ -301,6 +315,29 @@ pub(super) fn open_code_db_readonly(
             if let Ok(conn) = open_raw_confined_readonly(&candidate) {
                 return Some(conn);
             }
+        }
+    }
+    None
+}
+
+/// Strictly non-mutating, non-blocking read-only snapshot admission with primary-worktree fallback.
+pub(crate) fn open_strict_readonly_code_snapshot(
+    root: &Path,
+    worktree: &Path,
+    code_db: Option<&Path>,
+) -> Option<LockedConnection> {
+    let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
+    let primary_root = primary_worktree_root(worktree)
+        .or_else(|| primary_worktree_root(root))
+        .unwrap_or_else(|| root.to_path_buf());
+    if wt_candidate.is_file() {
+        if let Ok(locked) = open_strict_readonly_snapshot(&wt_candidate, worktree, None) {
+            return Some(locked);
+        }
+    }
+    if primary_candidate != wt_candidate && primary_candidate.is_file() {
+        if let Ok(locked) = open_strict_readonly_snapshot(&primary_candidate, &primary_root, None) {
+            return Some(locked);
         }
     }
     None
@@ -582,6 +619,399 @@ pub(super) fn budget_scored_items(kind: &str, items: Vec<(u64, Value)>, max_byte
     let mut envelope = serde_json::Map::new();
     envelope.insert("kind".to_owned(), json!(kind));
     pack_json_lens(envelope, items.into_iter(), max_bytes).0
+}
+
+#[derive(Default)]
+pub(super) struct FrontmatterMeta {
+    pub(super) id: Option<String>,
+    pub(super) title: Option<String>,
+    pub(super) scopes: Vec<String>,
+}
+
+pub(super) struct SpecCollectionEntry {
+    pub(super) doc_id: String,
+    pub(super) rel_path: String,
+    pub(super) item_heading_ref: Option<String>,
+    pub(super) item_ref: Option<String>,
+    pub(super) explicit_scopes: Vec<String>,
+    pub(super) explicit_symbols: Vec<String>,
+    pub(super) is_global_fallback: bool,
+    pub(super) title: String,
+    pub(super) payload: Value,
+}
+
+pub(super) struct SpecMemoryOverlap {
+    pub(super) spec_id: String,
+    pub(super) item_ref: String,
+    pub(super) summary: String,
+    pub(super) path: String,
+}
+
+pub(super) fn push_json_scope_values(val: Option<&Value>, out: &mut Vec<String>) {
+    match val {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        Some(Value::Array(items)) => {
+            for item in items {
+                push_json_scope_values(Some(item), out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn is_global_wildcard(pattern: &str) -> bool {
+    matches!(pattern.trim(), "**" | "*" | "**/*")
+}
+
+pub(super) fn scalar_json_preview(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+pub(super) fn summarize_spec_item_fields(
+    fields: &BTreeMap<String, Value>,
+    item_schema: Option<&acdd_spec::schema::SpecItemSchemaDef>,
+    fallback_title: &str,
+) -> String {
+    let mut pairs: Vec<(&str, String)> = Vec::new();
+    if let Some(schema) = item_schema {
+        for req_key in &schema.fields.required {
+            if let Some(val) = fields.get(req_key).and_then(scalar_json_preview) {
+                pairs.push((req_key.as_str(), val));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        for (k, v) in fields {
+            if let Some(val) = scalar_json_preview(v) {
+                pairs.push((k.as_str(), val));
+            }
+        }
+    }
+    match pairs.as_slice() {
+        [] => fallback_title.to_owned(),
+        [(_, single)] => single.clone(),
+        many => many
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+pub(super) fn parse_frontmatter_metadata(markdown: &str) -> FrontmatterMeta {
+    let mut meta = FrontmatterMeta::default();
+    let Some(rest) = markdown
+        .strip_prefix("---\n")
+        .or_else(|| markdown.strip_prefix("---\r\n"))
+    else {
+        return meta;
+    };
+    let Some((header, _)) = rest.split_once("\n---") else {
+        return meta;
+    };
+    let Ok(yaml) = serde_yaml::from_str::<Value>(header) else {
+        return meta;
+    };
+    let non_empty_str = |key: &str| {
+        yaml.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    meta.id = non_empty_str("id");
+    meta.title = non_empty_str("title");
+    push_json_scope_values(yaml.get("scope"), &mut meta.scopes);
+    push_json_scope_values(yaml.get("owners"), &mut meta.scopes);
+    meta
+}
+
+pub(super) fn candidate_matches_diff_symbols(
+    explicit_symbols: &[String],
+    diff_symbols: &BTreeSet<String>,
+) -> bool {
+    explicit_symbols.iter().any(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let dotted = trimmed.replace("::", ".");
+        let suffix = format!(".{dotted}");
+        diff_symbols
+            .iter()
+            .any(|sym| sym == trimmed || sym == &dotted || sym.ends_with(&suffix))
+    })
+}
+
+fn any_spec_glob_matches(globs: &[String], rel_path: &str) -> bool {
+    globs.iter().any(|pattern| {
+        expand_glob_braces(pattern).into_iter().any(|variant| {
+            glob_matches(&variant, rel_path)
+                || variant
+                    .strip_prefix("**/")
+                    .is_some_and(|rest| glob_matches(rest, rel_path))
+        })
+    })
+}
+
+fn is_markdown_spec_rel(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+fn collect_matching_spec_files(
+    root: &Path,
+    globs: &[String],
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if globs.is_empty() || !root.is_dir() {
+        return Vec::new();
+    }
+    let mut matched = Vec::new();
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            if e.file_type().is_dir() {
+                return !matches!(
+                    name.as_ref(),
+                    ".git" | ".acdd" | ".worktrees" | "target" | "node_modules"
+                ) && !name.starts_with('.');
+            }
+            true
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        let Some(rel_str) = rel.to_str().and_then(normalize_rel_path) else {
+            continue;
+        };
+        if any_spec_glob_matches(globs, &rel_str) && predicate(&rel_str) {
+            matched.push(rel_str);
+        }
+    }
+    matched.sort();
+    matched.dedup();
+    matched
+}
+
+pub(super) fn collect_spec_collection_entries(
+    workspace_root: &Path,
+    worktree: &Path,
+    worktree_adapter: &Adapter,
+    name: &str,
+) -> Result<Vec<SpecCollectionEntry>, AcddError> {
+    let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
+    if acdd_spec::matching_spec_collections(&effective_cols, name).is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("unknown spec collection 'specs.{name}'"),
+        ));
+    }
+    let col_globs: Vec<String> = effective_cols
+        .values()
+        .flat_map(|cfg| cfg.patterns().into_iter().map(str::to_owned))
+        .collect();
+    let is_active_spec = |rel: &str| {
+        is_markdown_spec_rel(rel)
+            && effective_cols
+                .values()
+                .any(|cfg| is_active_collection_spec_rel(rel, cfg))
+    };
+    let worktree_matched = collect_matching_spec_files(worktree, &col_globs, is_active_spec);
+    let mut seen_rels: BTreeSet<String> = worktree_matched.iter().cloned().collect();
+    let mut sources: Vec<(PathBuf, String)> = worktree_matched
+        .into_iter()
+        .map(|rel| (worktree.to_path_buf(), rel))
+        .collect();
+    if acdd_core::fs::canonicalize_macos_var(workspace_root)
+        != acdd_core::fs::canonicalize_macos_var(worktree)
+    {
+        let ignored_in_primary = acdd_core::git::collect_gitignored_untracked_files(workspace_root);
+        if !ignored_in_primary.is_empty() {
+            for rel in collect_matching_spec_files(workspace_root, &col_globs, is_active_spec) {
+                if ignored_in_primary.contains(&rel) && seen_rels.insert(rel.clone()) {
+                    sources.push((workspace_root.to_path_buf(), rel));
+                }
+            }
+        }
+    }
+    let mut entries = Vec::with_capacity(sources.len());
+    for (source_root, rel) in sources {
+        let Ok(text) = acdd_core::fs::read_confined_utf8(&source_root, Path::new(&rel)) else {
+            continue;
+        };
+        let owning_col_key = acdd_spec::match_spec_collection(&effective_cols, &rel);
+        let owning_col = owning_col_key
+            .as_deref()
+            .and_then(|k| effective_cols.get(k).map(|cfg| (k, cfg)));
+        let Ok(doc) = acdd_spec::parse_spec_with_collections(&text, owning_col, &effective_cols)
+        else {
+            continue;
+        };
+        let belongs = acdd_spec::schema::spec_matches_selector(
+            doc.spec.as_deref(),
+            owning_col_key.as_deref(),
+            name,
+            &effective_cols,
+        );
+        if !belongs || doc.status == SpecStatus::Cancelled {
+            continue;
+        }
+        let meta = parse_frontmatter_metadata(&text);
+        let mut doc_scopes = meta.scopes;
+        for owner in &doc.owners {
+            if !doc_scopes.contains(owner) {
+                doc_scopes.push(owner.clone());
+            }
+        }
+        for task in &doc.tasks {
+            for scope in &task.scope {
+                if !doc_scopes.contains(scope) {
+                    doc_scopes.push(scope.clone());
+                }
+            }
+        }
+        let title = if doc.title.trim().is_empty() {
+            rel.clone()
+        } else {
+            doc.title.clone()
+        };
+        if !doc.items.values().any(|v| !v.is_empty()) {
+            let is_global_fallback =
+                doc_scopes.is_empty() || doc_scopes.iter().any(|s| is_global_wildcard(s));
+            entries.push(SpecCollectionEntry {
+                doc_id: doc.id.clone(),
+                rel_path: rel.clone(),
+                item_heading_ref: None,
+                item_ref: None,
+                explicit_scopes: doc_scopes,
+                explicit_symbols: Vec::new(),
+                is_global_fallback,
+                title: title.clone(),
+                payload: json!({
+                    "spec_id": doc.id,
+                    "id": doc.id,
+                    "title": title,
+                    "path": rel,
+                    "status": doc.status,
+                }),
+            });
+        } else {
+            let resolved_schema = acdd_spec::schema::resolve_spec_schema(
+                doc.spec.as_deref(),
+                owning_col,
+                &effective_cols,
+            )
+            .ok();
+            for (item_col_key, items_vec) in &doc.items {
+                let item_schema = resolved_schema
+                    .as_ref()
+                    .and_then(|s| s.items.get(item_col_key));
+                for spec_item in items_vec {
+                    if spec_item.status == SpecStatus::Cancelled {
+                        continue;
+                    }
+                    let mut item_scopes = Vec::new();
+                    push_json_scope_values(spec_item.fields.get("scope"), &mut item_scopes);
+                    push_json_scope_values(spec_item.fields.get("owners"), &mut item_scopes);
+                    let mut explicit_symbols = Vec::new();
+                    push_json_scope_values(spec_item.fields.get("symbols"), &mut explicit_symbols);
+                    let explicit_scopes = if item_scopes.is_empty() {
+                        doc_scopes.clone()
+                    } else {
+                        item_scopes
+                    };
+                    let is_global_fallback = explicit_scopes.is_empty()
+                        || explicit_scopes.iter().any(|s| is_global_wildcard(s));
+                    let item_ref = spec_item.item_ref.as_str();
+                    let summary =
+                        summarize_spec_item_fields(&spec_item.fields, item_schema, title.as_str());
+                    entries.push(SpecCollectionEntry {
+                        doc_id: doc.id.clone(),
+                        rel_path: rel.clone(),
+                        item_heading_ref: Some(format!("{}: {item_ref}", spec_item.item)),
+                        item_ref: Some(item_ref.to_owned()),
+                        explicit_scopes,
+                        explicit_symbols,
+                        is_global_fallback,
+                        title: summary.clone(),
+                        payload: json!({
+                            "spec_id": doc.id,
+                            "ref": item_ref,
+                            "summary": summary,
+                            "path": rel,
+                            "status": spec_item.status,
+                        }),
+                    });
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+pub(super) fn collect_memory_owner_overlaps(
+    workspace_root: &Path,
+    worktree: &Path,
+    worktree_adapter: &Adapter,
+    target_paths: &[String],
+    target_symbols: &BTreeSet<String>,
+) -> Vec<SpecMemoryOverlap> {
+    if target_paths.is_empty() && target_symbols.is_empty() {
+        return Vec::new();
+    }
+    let Ok(entries) =
+        collect_spec_collection_entries(workspace_root, worktree, worktree_adapter, "memories")
+    else {
+        return Vec::new();
+    };
+    let mut overlaps = Vec::new();
+    for entry in entries {
+        let non_global_scopes: Vec<String> = entry
+            .explicit_scopes
+            .into_iter()
+            .filter(|s| !is_global_wildcard(s))
+            .collect();
+        let scope_hit = !target_paths.is_empty()
+            && !non_global_scopes.is_empty()
+            && scopes_overlap(target_paths, &non_global_scopes);
+        let symbol_hit = !target_symbols.is_empty()
+            && candidate_matches_diff_symbols(&entry.explicit_symbols, target_symbols);
+        if scope_hit || symbol_hit {
+            overlaps.push(SpecMemoryOverlap {
+                spec_id: entry.doc_id.clone(),
+                item_ref: entry.item_ref.unwrap_or(entry.doc_id),
+                summary: entry.title,
+                path: entry.rel_path,
+            });
+        }
+    }
+    overlaps
 }
 
 #[cfg(test)]

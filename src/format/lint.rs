@@ -2,6 +2,17 @@ use super::core::{escape_text, inline_code, line_number, text_field, u64_field};
 use serde_json::Value;
 
 pub(super) fn render(value: &Value, title: &str) -> String {
+    if value.get("checked_paths").is_some() && value.get("lines").is_some() {
+        return value
+            .get("lines")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     let mut out = format!("# {}\n\n", escape_text(title));
     out.push_str("## Summary\n\n");
 
