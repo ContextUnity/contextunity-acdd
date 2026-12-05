@@ -424,13 +424,15 @@ impl Explain {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Full-text and name-ranked symbol search parameters.
+/// Unified federated search parameters across code symbols, docs, rules, and config.
 pub struct SearchSymbols {
-    /// Symbol pattern (alias: query). Use '*' with path or kind scope to list symbols.
+    /// Search pattern or natural-language query (alias: query). Use '*' with path or kind scope to list symbols.
     #[serde(default)]
     pub pattern: String,
     /// Alias for pattern.
     pub query: Option<String>,
+    /// Federated search scope: 'code' (default), 'docs', 'rules', 'config', or 'all'.
+    pub scope: Option<String>,
     /// Match complete name or qualname only.
     #[serde(default)]
     pub exact: bool,
@@ -438,14 +440,21 @@ pub struct SearchSymbols {
     pub kind: Option<String>,
     /// Optional classification filter ('production', 'test', or 'documentation').
     pub classification: Option<SymbolClassification>,
-    /// Relative file or directory scope (alias: file_path).
+    /// Relative file, directory, or component scope (aliases: file_path, component).
     pub path: Option<String>,
     /// Alias for path.
     pub file_path: Option<String>,
-    /// Group results by file path.
+    /// Documentation component or directory prefix (alias for path; implies scope='docs' if scope is omitted).
+    pub component: Option<String>,
+    /// Filter docs by frontmatter `doc_type` (e.g. `architecture`, `adr`, `reference`; implies scope='docs' if scope is omitted).
+    pub doc_type: Option<String>,
+    /// Include short match-centered excerpt for doc hits (implies scope='docs' if scope is omitted).
+    #[serde(default)]
+    pub include_excerpt: bool,
+    /// Group symbol results by file path.
     #[serde(default)]
     pub group_by_file: bool,
-    /// Include Markdown documentation nodes.
+    /// Include Markdown documentation nodes in code search.
     #[serde(default)]
     pub include_docs: bool,
     /// Include source previews for up to 3 hits (auto-included when total <= 3).
@@ -463,7 +472,26 @@ impl SearchSymbols {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(
+            self.path.as_deref(),
+            &[self.file_path.as_deref(), self.component.as_deref()],
+            "path",
+        )
+    }
+
+    pub(super) fn resolve_scope(&self) -> anyhow::Result<acdd_index::db::symbols::SearchScope> {
+        match self
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => raw.parse(),
+            None if self.doc_type.is_some() || self.component.is_some() || self.include_excerpt => {
+                Ok(acdd_index::db::symbols::SearchScope::Docs)
+            }
+            None => Ok(acdd_index::db::symbols::SearchScope::Code),
+        }
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -630,42 +658,6 @@ impl Ast {
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
         resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
-    }
-}
-#[derive(Deserialize, JsonSchema)]
-/// Indexed Markdown documentation search parameters.
-pub struct SearchDocs {
-    /// Documentation search query (alias: pattern).
-    #[serde(default)]
-    pub query: String,
-    /// Alias for query.
-    pub pattern: Option<String>,
-    /// Filter results by frontmatter `doc_type` (for example `architecture`, `adr`, `reference`).
-    pub doc_type: Option<String>,
-    /// Documentation component or directory prefix (aliases: path, file_path).
-    pub component: Option<String>,
-    /// Alias for component.
-    pub path: Option<String>,
-    /// Alias for component.
-    pub file_path: Option<String>,
-    /// Include short match-centered excerpt.
-    #[serde(default)]
-    pub include_excerpt: bool,
-    #[serde(flatten)]
-    /// Pagination, detail, worktree, and output format options.
-    pub page: PageInput,
-}
-impl SearchDocs {
-    pub(super) fn query(&self) -> anyhow::Result<&str> {
-        aliased_string(&self.query, &[self.pattern.as_deref()], "query")
-    }
-
-    pub(super) fn component(&self) -> anyhow::Result<Option<&str>> {
-        aliased_value(
-            self.component.as_deref(),
-            &[self.path.as_deref(), self.file_path.as_deref()],
-            "component",
-        )
     }
 }
 #[derive(Deserialize, JsonSchema)]

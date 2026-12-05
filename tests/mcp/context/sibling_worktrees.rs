@@ -69,7 +69,7 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
         }
         assert_eq!(
             client
-                .payload("code_map_search", args)
+                .payload("acdd_search", args)
                 .expect("MCP tool should succeed")["nodes"]["total"],
             1
         );
@@ -255,19 +255,19 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
     let uri_cases = [
         (
             "relative root symbol",
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"linked_only","exact":true,"worktree":".","file_uris":true,"format":"markdown"}),
             expected_linked_source,
         ),
         (
             "registered linked-workspace symbol",
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"sibling_only","exact":true,"worktree":"external","file_uris":true,"format":"markdown"}),
             expected_sibling_source.clone(),
         ),
         (
             "encoded physical path",
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"escaped_path_symbol","exact":true,"worktree":"external","file_uris":true,"format":"markdown"}),
             expected_special_source.clone(),
         ),
@@ -303,8 +303,8 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
         ),
         (
             "documentation section",
-            "search_docs",
-            json!({"query":"linked symbol reference","format":"markdown"}),
+            "acdd_search",
+            json!({"query":"linked symbol reference","scope":"docs","format":"markdown"}),
             "— `docs/linked symbols.md`".to_owned(),
         ),
     ];

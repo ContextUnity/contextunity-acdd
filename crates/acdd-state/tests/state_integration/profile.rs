@@ -231,7 +231,7 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     let code_p = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
     assert!(!code_p.roles["independent_reviewer"].reuse_on_reject);
     assert!(code_p.roles["builder"].reuse_on_reject);
-    assert_eq!(code_p.default_tools.len(), 18);
+    assert_eq!(code_p.default_tools.len(), 17);
     assert!(code_p.default_tools.contains(&"code_map_lint".to_owned()));
     assert!(code_p.tags.contains("docs"));
     assert!(code_p.roles["independent_reviewer"]
@@ -284,7 +284,7 @@ fn embedded_profiles_resolve_and_validate_matrix() {
         code_build.tools.is_none(),
         "inherited tools must stay deduplicated as None"
     );
-    assert_eq!(code_p.effective_tools(code_build).len(), 18);
+    assert_eq!(code_p.effective_tools(code_build).len(), 17);
     assert_eq!(
         code_build.context.first().map(ContextEntry::as_str),
         Some("paths.instructions")
@@ -381,7 +381,7 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     assert_eq!(audit_p.git.isolation, IsolationMode::InPlace);
     assert_eq!(audit_p.git.worktrees, WorktreeLifecycle::Manual);
     assert_eq!(audit_p.save, SaveAction::None);
-    assert_eq!(audit_p.default_tools.len(), 18);
+    assert_eq!(audit_p.default_tools.len(), 17);
     assert!(audit_p.default_tools.contains(&"code_map_lint".to_owned()));
     let audit_gate_ids: Vec<&str> = audit_p.gates.iter().map(|g| g.id.as_str()).collect();
     assert_eq!(audit_gate_ids, vec!["recon", "analyze", "triage"]);
@@ -419,11 +419,10 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     for expected_tool in [
         "code_map_lint",
         "get_doc",
-        "search_docs",
         "acdd_read",
         "acdd_guide",
         "code_map_overview",
-        "code_map_search",
+        "acdd_search",
         "code_map_inspect",
     ] {
         assert!(
@@ -923,7 +922,7 @@ gates:
           role: builder
           command: build_check
           proof: command
-          tools_add: [code_map_search]
+          tools_add: [acdd_search]
           tools_remove: [acdd_blackboard]
           save: { post: commit, immutable: true }
           pass: review
@@ -1059,7 +1058,7 @@ gates_patch:
     assert_eq!(tasks_block.gates[1].id, "build_audit");
     assert!(patched
         .effective_tools(&tasks_block.gates[0])
-        .contains(&"code_map_search".to_owned()));
+        .contains(&"acdd_search".to_owned()));
     assert!(!patched
         .effective_tools(&tasks_block.gates[0])
         .contains(&"acdd_blackboard".to_owned()));
@@ -1469,7 +1468,7 @@ fn v061_profile_purity_docs_strip_patches_and_scope_args_matrix() {
     .unwrap();
     assert_eq!(default_no_ws.workflow_id, "code");
     assert_eq!(default_no_ws.git.isolation, IsolationMode::Worktree);
-    assert_eq!(default_no_ws.default_tools.len(), 18);
+    assert_eq!(default_no_ws.default_tools.len(), 17);
 
     let default_no_domains = resolve_optional_workflow_ref_with_dirs(
         None,

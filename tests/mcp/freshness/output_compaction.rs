@@ -34,7 +34,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     let cases = [
         ("code_map_overview", json!({})),
         ("code_map_overview", json!({"path": "src/other"})),
-        ("code_map_search", json!({"pattern": "service_op_*"})),
+        ("acdd_search", json!({"pattern": "service_op_*"})),
         (
             "code_map_inspect",
             json!({"selector": "src/service.rs:core_target"}),
@@ -133,7 +133,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
 
     // 3. Search compaction: default limit=12, 8-char continuing generation replay, include_pulse=false, and opt-in file_uris/detail=full.
     let search_json = client
-        .payload("code_map_search", json!({"pattern": "service_op_*"}))
+        .payload("acdd_search", json!({"pattern": "service_op_*"}))
         .unwrap();
     assert_eq!(search_json["nodes"]["limit"], 12);
     assert_eq!(search_json["nodes"]["has_more"], true);
@@ -145,7 +145,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     );
     let page2 = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern": "service_op_*", "offset": 12, "generation": short_gen}),
         )
         .unwrap();
@@ -154,7 +154,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
 
     let no_pulse = client
         .payload(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern": "core_target", "include_pulse": false}),
         )
         .unwrap();
@@ -162,7 +162,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
 
     let uri_md = client
         .text(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern": "core_target", "file_uris": true}),
         )
         .unwrap();
@@ -172,7 +172,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     );
     let full_md = client
         .text(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern": "core_target", "detail": "full"}),
         )
         .unwrap();
@@ -215,7 +215,7 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
             }
         }),
         contextunity_acdd::format::OutputFormat::Markdown,
-        "code_map_search",
+        "acdd_search",
         Some(contextunity_acdd::format::DiscoveryKind::Search),
         contextunity_acdd::format::OperationKind::Navigation,
     );

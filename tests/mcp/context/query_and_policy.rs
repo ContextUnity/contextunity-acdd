@@ -61,19 +61,19 @@ fn mcp_budget_and_query_errors_explain_how_to_retry() {
             "for 'body', try 'payload'",
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"Indexed","cursor":"1"}),
             "for 'cursor', try 'offset' and 'generation'",
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"Indexed","scope":"README.md"}),
-            "for 'scope', try 'path'",
+            "unsupported search scope",
         ),
         (
             "get_doc",
             json!({"query":"Indexed"}),
-            "search_docs(query=...)",
+            "acdd_search(query=...",
         ),
     ] {
         let (_, response) = client.call(name, arguments).expect("MCP transport");
@@ -88,12 +88,12 @@ fn mcp_budget_and_query_errors_explain_how_to_retry() {
             "'node' for 'body'",
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"Indexed","cursor":"1"}),
             "try 'node'",
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"Indexed","run_id":"r1"}),
             "'run'",
         ),
@@ -313,7 +313,7 @@ fn mcp_caps_documents_scalars_checkpoints_and_tool_errors() {
             json!({"operation":"\"\\Привіт".repeat(30_000)}),
         ),
         (
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"*","detail":"\"\\Привіт".repeat(30_000)}),
         ),
     ];
@@ -431,7 +431,7 @@ fn adapter_response_policy_reloads_without_reindexing_and_rejects_invalid_settin
     );
     let (bytes, response) = client
         .call(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"*","detail":"A".repeat(10_000)}),
         )
         .expect("MCP transport");
@@ -482,20 +482,20 @@ fn mcp_default_pages_and_stale_continuation_are_explicit() {
     colliding_prefix.replace_range(0..1, if &generation[0..1] == "0" { "1" } else { "0" });
     let (_, stale_prefix) = client
         .call(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"symbol_*","limit":100,"offset":30,"generation":colliding_prefix}),
         )
         .expect("MCP transport");
     assert_eq!(stale_prefix["result"]["isError"], true);
     let (_, missing) = client
-        .call("code_map_search", json!({"pattern":"symbol_*","offset":30}))
+        .call("acdd_search", json!({"pattern":"symbol_*","offset":30}))
         .expect("MCP transport");
     assert_eq!(missing["result"]["isError"], true);
     workspace.write("service.py", &format!("{source}\ndef added(): return 0\n"));
     invalidate_mcp_connection_cache(&workspace.db()).unwrap();
     let (_, stale) = client
         .call(
-            "code_map_search",
+            "acdd_search",
             json!({"pattern":"symbol_*","offset":30,"generation":initial["nodes"]["generation"]}),
         )
         .expect("MCP transport");

@@ -331,3 +331,154 @@ pub(super) fn is_tool_metadata(object: &Map<String, Value>) -> bool {
             _ => false,
         })
 }
+
+pub(super) fn compact_inline(text: &str, max_chars: usize) -> String {
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.chars().count() <= max_chars {
+        normalized
+    } else {
+        let mut s: String = normalized.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+pub(super) fn strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+pub(super) fn render_overview_lint_zones(out: &mut String, value: &Value) {
+    for (field, key, label) in [
+        ("lint_zones", "name", "Lint zones"),
+        ("active_lint_rules", "id", "Active lint rules"),
+    ] {
+        if let Some(arr) = value.get(field).and_then(Value::as_array) {
+            let names: Vec<String> = arr
+                .iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| text_field(v, key))
+                        .map(|s| format!("`{}`", escape_text(s)))
+                })
+                .collect();
+            if !names.is_empty() {
+                out.push_str(&format!("\n- **{label}:** {}\n", names.join(", ")));
+            }
+        }
+    }
+}
+
+pub(super) fn select_search_page(value: &Value, has_code: bool) -> &Value {
+    if has_code {
+        return &value["nodes"];
+    }
+    for key in ["docs", "rules", "config"] {
+        if page_items(&value[key]).is_some_and(|items| !items.is_empty()) {
+            return &value[key];
+        }
+    }
+    &value["nodes"]
+}
+
+pub(super) fn render_federated_buckets(
+    out: &mut String,
+    docs_items: &[Value],
+    rules_items: &[Value],
+    config_items: &[Value],
+) {
+    if !docs_items.is_empty() {
+        out.push_str("\n### Docs\n\n");
+        for (i, item) in docs_items.iter().enumerate() {
+            let title = text_field(item, "section_title")
+                .or_else(|| text_field(item, "title"))
+                .unwrap_or("section");
+            let path = text_field(item, "path").unwrap_or("");
+            let line = u64_field(item, "start_line")
+                .or_else(|| u64_field(item, "line"))
+                .map(|l| format!("#L{l}"))
+                .unwrap_or_default();
+            let loc = match text_field(item, "uri") {
+                Some(u) => format!("[{}{}]({u})", escape_text(path), line),
+                None => format!("`{}{}`", escape_text(path), line),
+            };
+            out.push_str(&format!("{}. **{}** — {loc}\n", i + 1, escape_text(title)));
+            if let Some(excerpt) = text_field(item, "excerpt").filter(|e| !e.is_empty()) {
+                out.push_str(&format!(
+                    "   > {}\n",
+                    escape_text(&compact_inline(excerpt, 200))
+                ));
+            }
+        }
+    }
+    for (heading, items, id_key, alt_key, desc_key, alt_desc) in [
+        ("Rules", rules_items, "id", "id", "rule", "message"),
+        ("Config", config_items, "path", "key", "language", "value"),
+    ] {
+        if !items.is_empty() {
+            out.push_str(&format!("\n### {heading}\n\n"));
+            for (i, item) in items.iter().enumerate() {
+                let id = text_field(item, id_key)
+                    .or_else(|| text_field(item, alt_key))
+                    .or_else(|| text_field(item, "name"))
+                    .unwrap_or(heading);
+                let path = text_field(item, "path");
+                let line = u64_field(item, "line")
+                    .or_else(|| u64_field(item, "start_line"))
+                    .map(|l| format!("#L{l}"))
+                    .unwrap_or_default();
+                let uri = text_field(item, "uri");
+                let label = if heading == "Config" {
+                    match uri {
+                        Some(u) => format!("[{}{}]({u})", escape_text(id), line),
+                        None => format!("**`{}`**", escape_text(id)),
+                    }
+                } else {
+                    let loc = match (path, uri) {
+                        (Some(p), Some(u)) => format!(" ([{}{}]({u}))", escape_text(p), line),
+                        (Some(p), None) => format!(" (`{}{}`)", escape_text(p), line),
+                        _ => String::new(),
+                    };
+                    format!("**`{}`**{loc}", escape_text(id))
+                };
+                let desc = text_field(item, desc_key)
+                    .or_else(|| text_field(item, alt_desc))
+                    .or_else(|| text_field(item, "description"))
+                    .unwrap_or("");
+                let suffix = if desc.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", escape_text(&compact_inline(desc, 120)))
+                };
+                out.push_str(&format!("{}. {label}{suffix}\n", i + 1));
+            }
+        }
+    }
+}
+
+pub(super) fn format_link(path: &str, line: Option<u64>, uri: Option<&str>) -> String {
+    let label = line
+        .map(|l| format!("{path}#L{l}"))
+        .unwrap_or_else(|| path.to_owned());
+    match uri {
+        Some(u) => format!("[{}]({u})", escape_text(&label)),
+        None => format!("`{}`", escape_text(&label)),
+    }
+}
+
+pub(crate) fn search_continuation_buckets(value: &Value) -> Vec<(&Value, &'static str)> {
+    [
+        (&value["nodes"], "search results"),
+        (&value["docs"], "doc results"),
+        (&value["rules"], "rule results"),
+        (&value["config"], "config results"),
+    ]
+    .into_iter()
+    .filter(|(b, _)| b.get("has_more") == Some(&Value::Bool(true)))
+    .collect()
+}

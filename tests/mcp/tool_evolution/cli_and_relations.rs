@@ -22,7 +22,7 @@ fn mcp_and_cli_expose_evolution_tools_and_selector_errors() {
             serde_json::json!({"selector":"compute","show_source":true,"format":"json"}),
         ),
         (
-            "code_map_search",
+            "acdd_search",
             serde_json::json!({"pattern":"comp*","kind":"function","format":"json"}),
         ),
         (
@@ -68,9 +68,12 @@ fn mcp_and_cli_expose_evolution_tools_and_selector_errors() {
         explicit_markdown["result"]["isError"], false,
         "{explicit_markdown}"
     );
-    assert_eq!(
-        explicit_markdown["result"]["content"][0]["text"], default_text,
-        "MCP-only source snippet defaults to Markdown and honors explicit Markdown"
+    let explicit_text = explicit_markdown["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        explicit_text.starts_with("# acdd_read") && explicit_text.contains("dedup_unchanged"),
+        "MCP-only source snippet defaults to Markdown and deduplicates normalized explicit Markdown repeat: {explicit_text}"
     );
 
     let explicit_json = client
@@ -79,7 +82,11 @@ fn mcp_and_cli_expose_evolution_tools_and_selector_errors() {
             serde_json::json!({"selector":"compute","format":"json"}),
         )
         .expect("MCP tool should succeed");
-    assert_eq!(explicit_json["source"], "def compute():\n    return 42\n");
+    assert!(
+        explicit_json["source"] == "def compute():\n    return 42\n"
+            || explicit_json["dedup_unchanged"] == serde_json::json!(true),
+        "{explicit_json}"
+    );
     assert_eq!(explicit_json["node"]["path"], "service.py");
 
     let output = run_cli(

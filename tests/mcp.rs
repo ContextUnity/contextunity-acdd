@@ -139,7 +139,7 @@ mod binary_identity_guard {
         let delta_reply = warm_client
             .request_value(
                 "tools/call",
-                json!({ "name": "code_map_search", "arguments": { "query": "after_drift" } }),
+                json!({ "name": "acdd_search", "arguments": { "query": "after_drift" } }),
             )
             .unwrap();
         let delta_text = delta_reply.to_string();
@@ -210,7 +210,7 @@ mod binary_identity_guard {
         let reply = client
             .request_value(
                 "tools/call",
-                json!({ "name": "code_map_search", "arguments": { "query": "after_drift" } }),
+                json!({ "name": "acdd_search", "arguments": { "query": "after_drift" } }),
             )
             .expect("JSON-RPC BINARY_DRIFT_RELOAD response must flush before re-exec");
         assert!(
@@ -244,7 +244,7 @@ mod binary_identity_guard {
         let post_reload = loop {
             match client.request_value(
                 "tools/call",
-                json!({ "name": "code_map_search", "arguments": { "query": "after_drift" } }),
+                json!({ "name": "acdd_search", "arguments": { "query": "after_drift" } }),
             ) {
                 Ok(resp) if !resp.to_string().contains("BINARY_DRIFT_RELOAD") => break resp,
                 Ok(_) | Err(_) if Instant::now() < deadline => {

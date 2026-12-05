@@ -163,6 +163,266 @@ pub struct Server {
     pub(crate) extra_domain_providers: Vec<Arc<dyn acdd_core::ports::DomainProvider>>,
     pub(super) startup_executable: std::result::Result<acdd_core::fs::ExecutableIdentity, String>,
     pub(super) reload_signal: Option<Arc<ReloadSignal>>,
+    pub(crate) read_dedup: Arc<Mutex<ReadDedupCache>>,
+}
+
+const READ_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const READ_DEDUP_MAX_ENTRIES: usize = 128;
+
+type LastLineEntry = (usize, usize, String, bool, Instant);
+
+#[derive(Default)]
+pub(crate) struct ReadDedupCache {
+    exact: std::collections::HashMap<String, (String, Instant)>,
+    governance: std::collections::HashMap<(PathBuf, String), (String, Instant)>,
+    last_lines: std::collections::HashMap<(PathBuf, String), LastLineEntry>,
+}
+
+impl ReadDedupCache {
+    fn prune(&mut self, now: Instant) {
+        self.exact
+            .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < READ_DEDUP_TTL);
+        self.governance
+            .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < READ_DEDUP_TTL);
+        self.last_lines
+            .retain(|_, (_, _, _, _, ts)| now.saturating_duration_since(*ts) < READ_DEDUP_TTL);
+        if self.exact.len() > READ_DEDUP_MAX_ENTRIES {
+            self.exact.clear();
+        }
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        workspace_root: &std::path::Path,
+        req_key: &str,
+        mode: acdd_core::model::ReadMode,
+        start_line: Option<usize>,
+        line_count: Option<usize>,
+        result: &mut serde_json::Value,
+    ) {
+        self.apply_at(
+            workspace_root,
+            req_key,
+            mode,
+            start_line,
+            line_count,
+            result,
+            Instant::now(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_at(
+        &mut self,
+        workspace_root: &std::path::Path,
+        req_key: &str,
+        mode: acdd_core::model::ReadMode,
+        start_line: Option<usize>,
+        line_count: Option<usize>,
+        result: &mut serde_json::Value,
+        now: Instant,
+    ) {
+        self.prune(now);
+        if result.get("batch").and_then(|v| v.as_array()).is_some() {
+            let orig_sections: Vec<String> = result
+                .as_object_mut()
+                .and_then(|o| o.remove("_sections"))
+                .and_then(|v| v.as_array().cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut all_unchanged = false;
+            let mut any_unchanged = false;
+            let mut sections = Vec::new();
+            if let Some(items) = result.get_mut("batch").and_then(|v| v.as_array_mut()) {
+                all_unchanged = !items.is_empty();
+                for (idx, item) in items.iter_mut().enumerate() {
+                    self.apply_item_at(
+                        workspace_root,
+                        req_key,
+                        mode,
+                        start_line,
+                        line_count,
+                        item,
+                        now,
+                    );
+                    let unchanged =
+                        item.get("dedup_unchanged").and_then(|v| v.as_bool()) == Some(true);
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("content");
+                    }
+                    any_unchanged |= unchanged;
+                    all_unchanged &= unchanged;
+                    let orig = orig_sections.get(idx).map(String::as_str).unwrap_or("");
+                    if unchanged {
+                        let p = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        let short = format!("## {p}\n[unchanged <60s]");
+                        sections.push(if orig.is_empty() || short.len() < orig.len() {
+                            short
+                        } else {
+                            orig.to_owned()
+                        });
+                    } else if !orig.is_empty() {
+                        sections.push(orig.to_owned());
+                    }
+                }
+            }
+            if let Some(obj) = result.as_object_mut() {
+                obj.remove("_file_digest");
+                if all_unchanged {
+                    obj.insert("dedup_unchanged".into(), serde_json::json!(true));
+                    obj.insert(
+                        "content".into(),
+                        serde_json::json!(
+                            "[unchanged since last read <60s ago; edit file or change range/mode to refresh]"
+                        ),
+                    );
+                } else if any_unchanged {
+                    obj.insert(
+                        "content".into(),
+                        serde_json::json!(sections.join("\n\n---\n\n")),
+                    );
+                }
+            }
+            return;
+        }
+        if let Some(obj) = result.as_object_mut() {
+            obj.remove("_sections");
+        }
+        self.apply_item_at(
+            workspace_root,
+            req_key,
+            mode,
+            start_line,
+            line_count,
+            result,
+            now,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_item_at(
+        &mut self,
+        workspace_root: &std::path::Path,
+        req_key: &str,
+        mode: acdd_core::model::ReadMode,
+        start_line: Option<usize>,
+        line_count: Option<usize>,
+        result: &mut serde_json::Value,
+        now: Instant,
+    ) {
+        let Some(digest) = result
+            .as_object_mut()
+            .and_then(|obj| obj.remove("_file_digest"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let Some(path) = result
+            .get("path")
+            .or_else(|| result.pointer("/node/path"))
+            .and_then(|v| v.as_str())
+            .and_then(acdd_core::path_policy::normalize_rel_path)
+        else {
+            return;
+        };
+        let full_key = format!("{}|{}|{}", workspace_root.display(), path, req_key);
+        if let Some((prev_digest, _)) = self.exact.get(&full_key) {
+            if *prev_digest == digest {
+                if let Some(obj) = result.as_object_mut() {
+                    obj.insert("dedup_unchanged".into(), serde_json::json!(true));
+                    obj.insert(
+                        "content".into(),
+                        serde_json::json!(
+                            "[unchanged since last read <60s ago; edit file or change range/mode to refresh]"
+                        ),
+                    );
+                    for key in [
+                        "source",
+                        "graph_pulse",
+                        "governance",
+                        "pre_edit_shield",
+                        "Hints",
+                        "footer",
+                    ] {
+                        obj.remove(key);
+                    }
+                }
+                self.exact.insert(full_key, (digest, now));
+                return;
+            }
+        }
+        self.exact.insert(full_key, (digest.clone(), now));
+
+        let gov_key = (workspace_root.to_path_buf(), path);
+        if let Some((prev_digest, _)) = self.governance.get(&gov_key) {
+            if *prev_digest == digest {
+                if let Some(obj) = result.as_object_mut() {
+                    let mut removed = obj.remove("governance").is_some()
+                        | obj.remove("pre_edit_shield").is_some();
+                    if let Some(pulse) = obj.get_mut("graph_pulse").and_then(|v| v.as_object_mut())
+                    {
+                        removed |=
+                            pulse.remove("zones").is_some() | pulse.remove("arch_rules").is_some();
+                    }
+                    if removed {
+                        obj.insert("dedup_governance".into(), serde_json::json!(true));
+                    }
+                }
+            }
+        }
+        self.governance
+            .insert(gov_key.clone(), (digest.clone(), now));
+
+        if mode == acdd_core::model::ReadMode::Lines {
+            let start = start_line.unwrap_or(1).max(1);
+            let end = result
+                .get("next_start_line")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).saturating_sub(1).max(start))
+                .or_else(|| {
+                    line_count
+                        .filter(|&c| c > 0)
+                        .map(|c| start.saturating_add(c.saturating_sub(1)))
+                })
+                .unwrap_or_else(|| {
+                    let count = result
+                        .get("content")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.lines().count())
+                        .unwrap_or(1)
+                        .max(1);
+                    start.saturating_add(count.saturating_sub(1))
+                });
+            let mut tipped = false;
+            if let Some((prev_start, prev_end, prev_digest, prev_tipped, _)) =
+                self.last_lines.get(&gov_key)
+            {
+                if *prev_digest == digest {
+                    tipped = *prev_tipped;
+                    let adjacent =
+                        start == prev_end.saturating_add(1) || end.saturating_add(1) == *prev_start;
+                    if adjacent && !tipped {
+                        tipped = true;
+                        if let Some(obj) = result.as_object_mut() {
+                            obj.insert(
+                                "slice_tip".into(),
+                                serde_json::json!(
+                                    "Tip: prefer acdd_read(selector=...) or detail=\"full\" over sequential line paging."
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            self.last_lines
+                .insert(gov_key, (start, end, digest, tipped, now));
+        }
+    }
 }
 
 pub(super) struct ReloadSignal {
@@ -223,6 +483,7 @@ impl Server {
             startup_executable: acdd_core::fs::ExecutableIdentity::current()
                 .map_err(|err| err.to_string()),
             reload_signal: None,
+            read_dedup: Arc::new(Mutex::new(ReadDedupCache::default())),
         }
     }
 
@@ -374,6 +635,7 @@ impl Server {
             extra_domain_providers: self.extra_domain_providers.clone(),
             startup_executable: self.startup_executable.clone(),
             reload_signal: self.reload_signal.clone(),
+            read_dedup: Arc::clone(&self.read_dedup),
         }
     }
 

@@ -427,7 +427,7 @@ fn guide_content_and_surfaces_matrix() {
             "code",
             &[
                 "code_map_overview",
-                "code_map_search",
+                "acdd_search",
                 "code_map_inspect",
                 "acdd_read",
                 "code_map_explain",
@@ -441,7 +441,7 @@ fn guide_content_and_surfaces_matrix() {
         ),
         (
             "docs",
-            &["search_docs", "get_doc", "docs search", "docs get"][..],
+            &["acdd_search", "get_doc", "docs search", "docs get"][..],
         ),
     ] {
         let value = harness.payload("acdd_guide", json!({"topic":topic}));
@@ -461,7 +461,7 @@ fn guide_content_and_surfaces_matrix() {
         assert!(
             matches!(
                 name,
-                "code_map_overview" | "code_map_search" | "search_docs" | "get_doc" | "acdd_read"
+                "code_map_overview" | "acdd_search" | "get_doc" | "acdd_read"
             ),
             "navigation example must use a read operation"
         );
@@ -556,7 +556,7 @@ fn guide_content_and_surfaces_matrix() {
         "code_map_",
         "acdd_read",
         "ast_grep_search",
-        "search_docs",
+        "acdd_search",
         "get_doc",
         "acdd_guide",
         "acdd_state",

@@ -62,3 +62,8 @@ Archived documents emit no `documents`, `references_doc`, `governs`, or `governe
 - `acdd claim` / `acdd_claim` responses remain compact and deterministic within `ResponsePolicy.max_output_bytes` across multi-revision runs.
 - UTF-8-safe truncation prevents slicing panics on multilingual text.
 - Archived specs stay discoverable via explicit `get_doc` or `archive` filters without polluting live invariant governance or `documented_in` links.
+
+### UX-005 Mode-Aware Reader & Unified Search Addendum
+
+- **Unified `acdd_search` (17 static MCP tools)**: Consolidates `code_map_search` and `search_docs` into `acdd_search` (`scope: code | docs | rules | config | all`), retiring `code_map_search` and `search_docs` with explicit redirects.
+- **Mode-aware `acdd_read` shields & non-blocking `delta`**: Emits UTF-8-safe `<= 250 B` `pre_edit_shield` summaries per `ReadMode`, routes MCP `ReadMode::Delta` through strict read-only snapshot admission (`open_strict_readonly_snapshot`: non-blocking shared flock with primary-root retry before RAM fallback, zero rebuilds/WAL-SHM sidecars) with `evaluate_edit_pulse`, and applies a 60s-TTL per-`Server` read dedup cache.

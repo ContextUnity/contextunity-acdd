@@ -5,7 +5,7 @@ tags: [default, docs]
 
 modules: { required: [docs, code] }
 
-default_tools: [code_map_overview, code_map_search, code_map_inspect, code_map_impact, code_map_query, code_map_lint, ast_grep_search, get_doc, search_docs, acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
+default_tools: [code_map_overview, code_map_inspect, code_map_impact, code_map_query, code_map_lint, ast_grep_search, get_doc, acdd_search, acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
 
 proofs:
   blueprint:
@@ -81,7 +81,7 @@ guidance:
   docs.tools:
     description: "DOCUMENTATION & LINT NAVIGATION PROTOCOL"
     criteria:
-      - "ACDD-FIRST: use MCP or `acdd` CLI for docs/code discovery (omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`; reserve `rg -n` for unadmitted paths, leftover sweeps, or fallback). Docs: `search_docs`/`get_doc` (`acdd docs search|get <path> [--detail compact|--section <h>]`); Code: `code_map_overview|search|inspect|explain`, `acdd_read` (`acdd read --selector <Sym> [<path>]`); Lint/help: `code_map_lint` (`acdd lint --categories arch,docs`), `acdd_guide`; Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json`."
+      - "ACDD-FIRST: use MCP or `acdd` CLI for docs/code discovery (omit `-C` in target CWD or set `ACDD_WORKSPACE_ROOT`; reserve `rg -n` for unadmitted paths, leftover sweeps, or fallback). Docs: `acdd_search(scope=\"docs\")`/`get_doc` (`acdd search <q> --scope docs` / `acdd docs get <path> [--detail compact|--section <h>]`); Code: `code_map_overview|inspect|explain`, `acdd_search`, `acdd_read` (`acdd read --selector <Sym> [<path>]`); Lint/help: `code_map_lint` (`acdd lint --categories arch,docs`), `acdd_guide`; Proofs >8 KiB: `--evidence @.acdd/tmp/<name>.json`."
   docs.synthesis:
     description: "DOCUMENTATION BLUEPRINT SYNTHESIS"
     criteria:

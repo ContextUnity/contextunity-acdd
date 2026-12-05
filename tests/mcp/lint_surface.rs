@@ -81,7 +81,7 @@ message: "avoid direct connect calls"
         .iter()
         .filter_map(|t| t["name"].as_str())
         .collect();
-    assert_eq!(tool_names.len(), 18);
+    assert_eq!(tool_names.len(), 17);
     assert!(tool_names
         .iter()
         .all(|name| acdd_core::ports::is_builtin_mcp_tool(name)));

@@ -5,8 +5,8 @@ title: MCP tool reference
 
 # MCP tool reference
 
-The server exposes **18 built-in static tools** over standard input and output
-(9 code tools, 2 docs tools, 2 core tools, 5 state tools), plus any dynamic
+The server exposes **17 built-in static tools** over standard input and output
+(8 code tools, 1 docs tool, 3 core tools, 5 state tools), plus any dynamic
 `<domain>_<name>` plugin tools registered by active `DomainProvider`
 implementations. Start with `code_map_overview` to identify the indexed
 workspace. Search for a symbol, inspect its exact identifier, then use graph
@@ -32,13 +32,12 @@ MCP navigation accepts unified parameter spellings alongside the canonical field
 | Tool | Canonical field | Accepted aliases |
 | --- | --- | --- |
 | `code_map_overview` | `path` | `file_path` (optional workspace-relative directory or file scope) |
-| `code_map_search` | `pattern`, `path` | `query`, `file_path` respectively |
+| `acdd_search` | `pattern`, `path` | `query`, `file_path` / `component`; `scope` (`code` [default], `docs`, `rules`, `config`, `all`) |
 | `code_map_inspect` | `selector`, `path` | `symbol`, `file_path` respectively |
 | `code_map_explain` | `selector`, `path` | `symbol`, `file_path` respectively |
 | `code_map_impact` | `selector`, `path` | `symbol`, `file_path` respectively |
 | `acdd_read` | `path`, `selector`, `pattern`, `line_count` | `file_path`, `symbol`, `query`, `max_lines` (`lines`) respectively |
 | `ast_grep_search` | `pattern`, `path` | `query`, `file_path` respectively |
-| `search_docs` | `query`, `component` | `pattern`, `path` / `file_path` respectively |
 | `get_doc` | `path_or_id` | `path`, `file_path`, `doc_id`, `selector` |
 | `code_map_analyze` | `target`, `mode` | `path`, `file_path`, `selector` alias `target`; optional `mode`, `to`, `base` |
 | `code_map_lint` | `target` | `path`, `file_path`; omission lints the full workspace |
@@ -57,10 +56,10 @@ occur (such as `query` on `get_doc`).
 Recommended navigation sequence:
 
 - **`code_map_overview`**: confirm workspace root, generation token, and indexed language/doc counts.
-- **`code_map_search`**: find candidate symbols (reuse search previews directly when sufficient).
+- **`acdd_search`**: find candidate symbols, docs, rules, and config (`scope`: `all | code | docs | rules | config`; reuse search previews directly when sufficient).
 - **`code_map_inspect` / `code_map_explain`**: inspect one declaration's summary (`inspect`) or direct incoming/outgoing edges (`explain`).
 - **`acdd_read`**: read complete digest-verified symbol bodies (`max_body_lines` optional) instead of slicing files manually.
-- **`search_docs` / `get_doc`**: triage sections with `search_docs(include_excerpt=true)`, view outlines with `get_doc(detail="compact")`, and read one section with `get_doc(section="...")`.
+- **`acdd_search(scope="docs")` / `get_doc`**: triage sections with `acdd_search(scope="docs", include_excerpt=true)`, view outlines with `get_doc(detail="compact")`, and read one section with `get_doc(section="...")`.
 - **`code_map_query(operation="tests" | "prove_removal")`**: trace verified `calls` paths from `test_case` nodes and assess static incoming dependencies before deleting symbols.
 - **`code_map_lint` & `code_map_analyze`**: run unified architectural/hygiene rules (`code_map_lint`), summary diagnostics/cycles/syntax (`mode="summary"`), or read-only `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, and `cochange` analysis (`code_map_analyze`).
 - **`worktree` selector**: pass optional `worktree` on any tool call when targeting a secondary Git worktree (see [worktree selection](#worktree-selection)).
@@ -121,7 +120,7 @@ Every static capability runs over identical index and state engines on both surf
 | MCP Tool | CLI Equivalent | Purpose |
 | --- | --- | --- |
 | `code_map_overview` | `acdd query overview` | Summarize workspace-wide counts, languages, docs hubs, entrypoints, topology, and per-workspace coverage, or scope counts/languages/files to one `path` / `file_path`. |
-| `code_map_search` | `acdd query search` | Search symbols via weighted RRF (`k = 60` over structural tier, FTS5 BM25, and bounded graph degree), exact name, prefix (`parse*`), `kind`, `classification` (`production`, `test`, `documentation`), or type filter (`takes:`, `returns:`), with optional `include_pulse`. |
+| `acdd_search` | `acdd search` / `acdd query search` / `acdd docs search` | Unified federated search across code symbols (with `inbound_callers` counts and weighted RRF), indexed Markdown docs (`doc_type`, `include_excerpt`), `ARCH-*`/`INV-*` rules, and config (`scope`: `code` [default], `docs`, `rules`, `config`, `all`). |
 | `code_map_inspect` | `acdd query inspect` | Inspect one symbol's signature, docstring, caller/callee summary, governing invariants, and linked docs (`include_coverage` off by default). |
 | `acdd_read` | `acdd read` | Read line slices, search matches, Git deltas, outlines, or digest-verified symbol bodies (read-only; never writes files). |
 | `code_map_explain` | `acdd query explain` | List direct `incoming`, `outgoing`, or `both` relationship edges and analysis gaps for a symbol. |
@@ -130,7 +129,6 @@ Every static capability runs over identical index and state engines on both surf
 | `code_map_lint` | `acdd lint` | Evaluate architectural (`acdd-rule` / `.acdd/lint/*.yaml`), `docs`, `syntax`, `duplicates`, `dead_tails`, and `cycles` rules. |
 | `code_map_analyze` | `acdd query analyze` | Read-only diagnostics (`summary`, PageRank `hotspots`, `boundary`, `path` with `to`, `entrypoints`, `diff_impact`, `cochange` with optional `base`), stored syntax lint, cycles, and read-only SQL. |
 | `ast_grep_search` | `acdd ast grep` | Match structural Tree-sitter patterns (`$NAME`, `$$$SEQ`) narrowed by indexed file candidates. |
-| `search_docs` | `acdd docs search` | Search indexed Markdown/MDX heading sections with BM25 ranking and optional `include_excerpt`. |
 | `get_doc` | `acdd docs get` | Read a document outline, specific heading section, citations, verified symbol references, and opt-in ambiguous candidates (`include_candidates: true`). |
 | `acdd_guide` | `acdd guide` | Return capability-filtered usage guidance across 11 built-in topics (`query`, `code`, `ast`, `docs`, `acdd`, ...). |
 | `acdd_state` | `acdd start\|status\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
@@ -139,13 +137,13 @@ Every static capability runs over identical index and state engines on both surf
 | `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`review_evidence`, structured `findings`, commits, reports, archive/prune). |
 | `acdd_blackboard` | `acdd blackboard` | Read or post scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`). |
 
-In addition to the 18 built-in static tools above (with retired `code_map_tests` and `code_map_prove_removal` permanently reserved and redirecting callers to `code_map_query`), active `DomainProvider` plugins
+In addition to the 17 built-in static tools above (with retired `code_map_tests`, `code_map_prove_removal`, `code_map_search`, and `search_docs` permanently reserved and redirecting callers to `code_map_query` / `acdd_search`), active `DomainProvider` plugins
 can register domain-scoped tools as `<domain>_<name>` (dispatched dynamically by
 `src/mcp/tools/dispatch.rs` when `modules.domains.<domain>` is enabled). See
 [state, tasks & lifecycle](tasks.md) for action schemas, receipts, and recovery,
 and the `acdd` skill for agent execution workflows.
 
-Look up `acdd.yaml` `preset:` (`full`, `index`, `spec`, `state`, `minimal`) in [configuration](configuration.md#state-storage-and-module-toggles); `preset: spec` enables `get_doc`, `search_docs`, `acdd_read`, and `acdd_guide` in MCP while keeping state disabled. Registry-local `modules.required` mismatches emit `ACDD_WORKFLOW_SCHEMA_INVALID` with `FEATURE_REQUIRED_BY_PRESET` in `message`, whereas an effective workspace-vs-workflow capability mismatch emits `DOMAIN_CAPABILITY_UNAVAILABLE`.
+Look up `acdd.yaml` `preset:` (`full`, `index`, `spec`, `state`, `minimal`) in [configuration](configuration.md#state-storage-and-module-toggles); `preset: spec` enables `get_doc`, `acdd_search`, `acdd_read`, and `acdd_guide` in MCP while keeping state disabled. Registry-local `modules.required` mismatches emit `ACDD_WORKFLOW_SCHEMA_INVALID` with `FEATURE_REQUIRED_BY_PRESET` in `message`, whereas an effective workspace-vs-workflow capability mismatch emits `DOMAIN_CAPABILITY_UNAVAILABLE`.
 
 ### `acdd_state` parameters (`start` / `sync` / `show` / `context`)
 
@@ -202,9 +200,9 @@ Every built-in and plugin MCP tool accepts an optional `worktree` selector:
 ## Selectors and graph queries
 
 - **Selector syntax**:
-  - **Known symbol / file**: pass a unique symbol name directly (or an identifier returned by `code_map_search`), or pass a file path to select that module/file.
+  - **Known symbol / file**: pass a unique symbol name directly (or an identifier returned by `acdd_search(scope="code")`), or pass a file path to select that module/file.
   - **Qualified selectors** use `path:name`, `path::name`, `path:known_kind:name` (for registered node kinds), `Type::method` / `path + Type.method`, or `path:line` / `path#Lline` (narrowest symbol covering that line). With a `path` scope, unresolved selectors also check declarations reached by one resolved import binding, including re-exports.
-  - **Prefixes & ambiguity**: relative paths accept `./`, `file:`, or `file://`. Add the path when a bare name matches both a module and a symbol. Markdown belongs in `get_doc` / `search_docs`.
+  - **Prefixes & ambiguity**: relative paths accept `./`, `file:`, or `file://`. Add the path when a bare name matches both a module and a symbol. Markdown belongs in `get_doc` / `acdd_search(scope="docs")`.
 
 - **`code_map_query` operations & aliases**:
   - **Supported operations**: `overview`, `inspect`, `explain`, `impact`, `tests`, `prove_removal`, `slice`, `unwired`, `untested`, `implementations`, `duplicates`, `dead_tails`, and `sql` (aliases: `doctor` -> `overview`; `search` / `discover` / `find` -> symbol search).
@@ -218,7 +216,7 @@ Every built-in and plugin MCP tool accepts an optional `worktree` selector:
 
 - **`code_map_overview`** accepts a workspace-relative directory or file as `path` (alias `file_path`). It normalizes separators and rejects empty, absolute, drive-prefixed, parent-traversing, and NUL-containing scopes. Omit the field for workspace totals.
 
-- **`code_map_search`**:
+- **`acdd_search`** (`scope: "all" | "code" | "docs" | "rules" | "config"`):
   - **`pattern` / `query`**: `query` is an alias for `pattern`. Use `pattern: "*"` with a non-empty `path` or `kind` to enumerate symbols in that scope (`path: ""` searches the whole workspace; bare/repeated `*` is rejected).
   - **Type & decorator filters**: searches indexed parameter types, return types, and decorators via `takes:WorkflowDef`, `returns:Result`, or `@pytest.fixture` (wildcards rejected in type filters; `exact: true` matches names unless a type filter is given).
   - **Top-hit graph pulse** is enabled by default for non-exact searches. Set `include_pulse: false` to skip its graph queries. `exact: true` skips graph reads across ranking and enrichment, including when `include_pulse: true` is supplied.
@@ -295,7 +293,7 @@ breadcrumb. JSON continues to return the structured semantic result.
   - Compact Markdown omits `file://` URIs by default (`response.file_uris: false`); pass `file_uris: true` or `detail: "full"` to opt into workspace-confined `file:///` links.
   - Completed zero-result code-map pages return `total` and `items` cleanly without pagination fields; trimming removes tail records cleanly and advances `next_offset`.
   - Task-list pagination (`acdd_state`) reports `total`, `limit`, `offset`, `returned`, `has_more`, and a separate `runs.generation` bound to task/subtask state.
-- **Search previews (`code_map_search`)**:
+- **Search previews (`acdd_search(scope="code")`)**:
   - Automatically attaches previews when total hits `<= 3` (or whenever `include_preview: true`, up to 3 hits / 20 lines / 12 KiB combined) after verifying the indexed SHA-256 digest.
   - Every hit returns `signature` plus a copy-ready `inspect_selector` object for `code_map_inspect`.
 
@@ -369,7 +367,7 @@ Missing-table or missing-column SQL errors retain the SQLite error and append a 
 
 ## Documentation queries
 
-Use `search_docs`'s optional `component` (alias `path`) for a documentation component or directory
+Use `acdd_search(scope="docs")`'s optional `component` (alias `path`) for a documentation component or directory
 prefix filter, and `query` (alias `pattern`) for search terms. Prefer
 `include_excerpt=true` for match-centered triage. Omit `get_doc.section` with
 `detail="compact"` to inspect the outline, then supply an exact section title to
@@ -382,7 +380,7 @@ collection's page metadata independently. Keep verified document citations,
 referenced symbols, and invariant metadata separate from ambiguous candidates;
 candidates are navigation, not verified references or governance edges.
 
-- **Document indexing (`DocSection` & `search_docs`)**:
+- **Document indexing (`DocSection` & `acdd_search(scope="docs")`)**:
   - Admitted Markdown/MDX (including `AGENTS.md`, milestones, and plans) indexes with optional `doc_type`, `title`, and `status`.
   - Section titles carry 3x the BM25 weight of body/invariant text (`include_excerpt=true` adds match-centered excerpts; stop-word-only queries return empty pages).
   - `get_doc` requires a document path and exact heading title (`detail="compact"` returns a content-free outline).
@@ -397,5 +395,5 @@ candidates are navigation, not verified references or governance edges.
 - **Invariants (`INV-*`) & `governs` edges**:
   - Uniquely resolved symbol claims within an invariant node's line span emit `governs` / `governed_by` edges (surfaced up to 5 direct + 5 one-hop rules cleanly without truncating task contracts or guidance).
 - **Archive exclusion rule**:
-  - Documents under any `archive/` path are omitted from default `search_docs` and overview hubs unless `component`/`path` targets `archive` (though `get_doc` remains available).
+  - Documents under any `archive/` path are omitted from default `acdd_search(scope="docs")` and overview hubs unless `component`/`path` targets `archive` (though `get_doc` remains available).
   - Archived documents emit no `documents`, `references_doc`, `governs`, or `governed_by` edges; `ClaimResp` lenses (`paths.adrs`, `docs.invariants`, `documented_by`) exclude `archive/**`, `docs/milestones/**`, and `docs/contracts/**` (see [ADR 0006](../adr/0006-budgeted-gate-context-and-dual-surface-parity.md#archive-exclusion-from-documentation-search-and-code-documentation-graph)).

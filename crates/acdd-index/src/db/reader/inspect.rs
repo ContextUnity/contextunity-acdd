@@ -394,13 +394,7 @@ pub fn preload_governance(
     let arch_rules = load_validated_architecture_and_rules(conn)?;
     let norm_paths: Vec<String> = paths
         .iter()
-        .map(|p| {
-            p.trim()
-                .trim_start_matches("./")
-                .trim_matches('/')
-                .to_owned()
-        })
-        .filter(|p| !p.is_empty())
+        .filter_map(|p| acdd_core::path_policy::normalize_rel_path(p))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -479,15 +473,17 @@ impl PreloadedGovernance {
         rel_path: &str,
         file_lang: Option<&str>,
     ) -> (Vec<String>, Vec<String>) {
-        let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
-        let lang = file_lang.or_else(|| self.file_langs.get(norm).map(String::as_str));
-        zones_and_rules_for_file_inner(&self.arch_rules, norm, lang)
+        let Some(norm) = acdd_core::path_policy::normalize_rel_path(rel_path) else {
+            return (Vec::new(), Vec::new());
+        };
+        let lang = file_lang.or_else(|| self.file_langs.get(&norm).map(String::as_str));
+        zones_and_rules_for_file_inner(&self.arch_rules, &norm, lang)
     }
 
     /// Returns a preloaded governance summary if precomputed for `rel_path`.
     pub fn cached_summary(&self, rel_path: &str) -> Option<&FileGovernanceSummary> {
-        let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
-        self.summaries.get(norm)
+        let norm = acdd_core::path_policy::normalize_rel_path(rel_path)?;
+        self.summaries.get(&norm)
     }
 }
 
@@ -554,6 +550,94 @@ pub(crate) fn zones_and_rules_for_scope(
     Ok((zones.into_iter().collect(), rules.into_iter().collect()))
 }
 
+/// Selects the innermost enclosing symbol covering `(start, end_raw)`, falling back to `start`.
+pub fn find_enclosing_range(
+    symbols: &[EnclosingSymbol],
+    start: u64,
+    end_raw: u64,
+) -> Option<&EnclosingSymbol> {
+    let end = end_raw.max(start);
+    symbols
+        .iter()
+        .find(|s| s.line <= start && s.end_line >= end)
+        .or_else(|| {
+            symbols
+                .iter()
+                .find(|s| s.line <= start && start <= s.end_line)
+        })
+}
+
+/// Resolves all enclosing symbol spans for multiple paths in one SQLite query,
+/// preserving canonical path normalization, unique-suffix-only resolution, and empty entries.
+pub fn batch_enclosing_for_paths(
+    conn: &Connection,
+    paths: &[&str],
+) -> Result<BTreeMap<String, Vec<EnclosingSymbol>>> {
+    let mut out: BTreeMap<String, Vec<EnclosingSymbol>> = BTreeMap::new();
+    let mut norm_to_raw: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for &raw in paths {
+        out.entry(raw.to_owned()).or_default();
+        if let Some(norm) = acdd_core::path_policy::normalize_rel_path(raw) {
+            norm_to_raw
+                .entry(norm)
+                .or_default()
+                .push(raw.to_owned());
+        }
+    }
+    if norm_to_raw.is_empty() {
+        return Ok(out);
+    }
+    let norms: Vec<&str> = norm_to_raw.keys().map(String::as_str).collect();
+    let paths_json = serde_json::to_string(&norms)?;
+    let mut stmt = conn.prepare_cached(
+        "WITH target_paths(req_path) AS (SELECT value FROM json_each(?1)), \
+         suffix_matches(req_path, path_id) AS ( \
+           SELECT tp.req_path, p.path_id FROM target_paths tp \
+           JOIN path_dictionary p ON substr(p.path, -length(tp.req_path) - 1) = '/' || tp.req_path \
+           WHERE NOT EXISTS (SELECT 1 FROM path_dictionary e WHERE e.path = tp.req_path) \
+         ), \
+         matched_paths(req_path, path_id) AS ( \
+           SELECT tp.req_path, p.path_id FROM target_paths tp \
+           JOIN path_dictionary p ON p.path = tp.req_path \
+           UNION ALL \
+           SELECT req_path, min(path_id) FROM suffix_matches GROUP BY req_path HAVING count(*) = 1 \
+         ) \
+         SELECT mp.req_path, n.id, n.name, n.qualname, n.kind, n.line, n.end_line, n.is_test, \
+           CASE WHEN (SELECT count(*) FROM nodes d WHERE d.path_id=n.path_id AND d.name=n.name) > 1 \
+             THEN CASE WHEN (SELECT count(*) FROM nodes q WHERE q.path_id=n.path_id AND q.qualname=n.qualname) = 1 \
+               THEN n.qualname ELSE n.id END \
+             ELSE n.name END AS selector \
+         FROM matched_paths mp \
+         JOIN nodes n ON n.path_id = mp.path_id \
+         WHERE n.kind IN('function','method','struct','class','trait','interface','enum') \
+         ORDER BY mp.req_path ASC, (n.end_line - n.line) ASC, n.line DESC, n.id ASC",
+    )?;
+    let rows = stmt.query_map([&paths_json], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            EnclosingSymbol {
+                id: row.get(1)?,
+                name: row.get(2)?,
+                qualname: row.get(3)?,
+                kind: row.get(4)?,
+                line: row.get(5)?,
+                end_line: row.get(6)?,
+                is_test: row.get::<_, i64>(7)? != 0,
+                selector: row.get(8)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (norm, sym) = row?;
+        if let Some(raws) = norm_to_raw.get(&norm) {
+            for raw in raws {
+                out.entry(raw.clone()).or_default().push(sym.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Resolves the innermost enclosing symbol for each `(start_line, end_line)` range in one SQLite query,
 /// preferring a symbol covering the full range and falling back to `start_line`.
 pub fn batch_enclosing_ranges(
@@ -561,51 +645,15 @@ pub fn batch_enclosing_ranges(
     rel_path: &str,
     ranges: &[(u64, u64)],
 ) -> Result<BTreeMap<(u64, u64), EnclosingSymbol>> {
-    let norm = rel_path.trim().trim_start_matches("./").trim_matches('/');
-    if ranges.is_empty() || norm.is_empty() {
+    if ranges.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let min_line = ranges.iter().map(|(s, _)| *s).min().unwrap_or(0);
-    let max_line = ranges.iter().map(|(s, e)| (*e).max(*s)).max().unwrap_or(0);
-    let mut stmt = conn.prepare_cached(
-        "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, n.is_test, \
-         CASE WHEN (SELECT count(*) FROM nodes d WHERE d.path_id=n.path_id AND d.name=n.name) > 1 \
-             THEN CASE WHEN (SELECT count(*) FROM nodes q WHERE q.path_id=n.path_id AND q.qualname=n.qualname) = 1 \
-                 THEN n.qualname ELSE n.id END ELSE n.name END AS selector \
-         FROM path_dictionary p JOIN nodes n ON n.path_id=p.path_id \
-         WHERE (p.path=?1 OR (substr(p.path,-length(?1)-1)='/'||?1 \
-                AND NOT EXISTS (SELECT 1 FROM path_dictionary e WHERE e.path=?1))) \
-           AND n.kind IN('function','method','struct','class','trait','interface','enum') \
-           AND n.line<=?2 AND n.end_line>=?3 \
-         ORDER BY (p.path=?1) DESC, (n.end_line - n.line) ASC, n.line DESC, n.id ASC",
-    )?;
-    let symbols: Vec<EnclosingSymbol> = stmt
-        .query_map(rusqlite::params![norm, max_line, min_line], |row| {
-            Ok(EnclosingSymbol {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                qualname: row.get(2)?,
-                kind: row.get(3)?,
-                line: row.get(4)?,
-                end_line: row.get(5)?,
-                is_test: row.get::<_, i64>(6)? != 0,
-                selector: row.get(7)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let all = batch_enclosing_for_paths(conn, &[rel_path])?;
+    let symbols = all.get(rel_path).map(Vec::as_slice).unwrap_or(&[]);
     let mut out = BTreeMap::new();
     for &(start, end_raw) in ranges {
-        let end = end_raw.max(start);
         if let std::collections::btree_map::Entry::Vacant(slot) = out.entry((start, end_raw)) {
-            if let Some(sym) = symbols
-                .iter()
-                .find(|s| s.line <= start && s.end_line >= end)
-                .or_else(|| {
-                    symbols
-                        .iter()
-                        .find(|s| s.line <= start && start <= s.end_line)
-                })
-            {
+            if let Some(sym) = find_enclosing_range(symbols, start, end_raw) {
                 slot.insert(sym.clone());
             }
         }

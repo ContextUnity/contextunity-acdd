@@ -10,11 +10,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// Canonical list of the 18 built-in static MCP tools that plugin tools must never collide with.
-const BUILTIN_MCP_TOOLS: [&str; 18] = [
-    // 9 code tools
+/// Canonical list of the 17 built-in static MCP tools that plugin tools must never collide with.
+const BUILTIN_MCP_TOOLS: [&str; 17] = [
+    // 8 code tools
     "code_map_overview",
-    "code_map_search",
     "code_map_inspect",
     "code_map_impact",
     "code_map_analyze",
@@ -22,10 +21,10 @@ const BUILTIN_MCP_TOOLS: [&str; 18] = [
     "code_map_query",
     "code_map_lint",
     "ast_grep_search",
-    // 2 docs tools
+    // 1 docs tool
     "get_doc",
-    "search_docs",
-    // 2 core tools
+    // 3 core tools
+    "acdd_search",
     "acdd_read",
     "acdd_guide",
     // 5 state tools
@@ -37,9 +36,14 @@ const BUILTIN_MCP_TOOLS: [&str; 18] = [
 ];
 
 /// Retired static MCP tool names kept permanently reserved against external plugin registration.
-const RETIRED_MCP_TOOLS: [&str; 2] = ["code_map_tests", "code_map_prove_removal"];
+const RETIRED_MCP_TOOLS: [&str; 4] = [
+    "code_map_tests",
+    "code_map_prove_removal",
+    "code_map_search",
+    "search_docs",
+];
 
-/// Return `true` if `name` matches one of the 18 built-in static MCP tools.
+/// Return `true` if `name` matches one of the 17 built-in static MCP tools.
 pub fn is_builtin_mcp_tool(name: &str) -> bool {
     BUILTIN_MCP_TOOLS.contains(&name)
 }
@@ -1168,7 +1172,7 @@ mod tests {
 
     #[test]
     fn composite_registration_rejects_duplicates_and_builtin_collisions() {
-        assert_eq!(BUILTIN_MCP_TOOLS.len(), 18);
+        assert_eq!(BUILTIN_MCP_TOOLS.len(), 17);
         assert!(!is_builtin_mcp_tool("code_map_tests"));
         assert!(!is_builtin_mcp_tool("code_map_prove_removal"));
 

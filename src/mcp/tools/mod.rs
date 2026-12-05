@@ -6,7 +6,7 @@ mod state_tools;
 
 use inputs::{
     Analyze, Ast, BlackboardInput, ClaimInput, Explain, GetDoc, Guide, Impact, Inspect, Lint,
-    OverviewInput, Query, SearchDocs, SearchSymbols, Snippet, StateInput, SubmitInput, VerifyInput,
+    OverviewInput, Query, SearchSymbols, Snippet, StateInput, SubmitInput, VerifyInput,
 };
 
 use super::server::Server;
@@ -67,17 +67,17 @@ impl Server {
     }
 
     #[tool(
-        description = "Read code/config slices (`selector`/`symbol`, `outline`, `delta`, `search`, or bounded `lines`). Prefer `selector` (digest-verified complete symbol body) or `outline` first, and pass `detail=\"full\"` (48 KiB) when a larger slice is needed rather than many small line pages; continue truncated reads with `next_start_line` / `next_path_index`. Read tools never write files. Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `search_docs`. Auto selects snippet for symbol/selector, search for pattern, otherwise lines."
+        description = "Read code/config slices (`selector`/`symbol`, `outline`, `delta`, `search`, or bounded `lines`). Prefer `selector` (digest-verified complete symbol body) or `outline` first, and pass `detail=\"full\"` (48 KiB) when a larger slice is needed rather than many small line pages; continue truncated reads with `next_start_line` / `next_path_index`. Read tools never write files. Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `acdd_search(scope=\"docs\")`. Auto selects snippet for symbol/selector, search for pattern, otherwise lines."
     )]
     async fn acdd_read(&self, Parameters(p): Parameters<Snippet>) -> CallToolResult {
         code_tools::acdd_read(self, p).await
     }
 
     #[tool(
-        description = "Search names, qualified names, indexed parameter and return types, decorators, and tokens. Filter optionally by kind, classification ('production', 'test', 'documentation'), or path; use takes:Type or returns:Type for type filters. A trailing * is a name prefix. exact=true matches an indexed name or qualname without full text. Hits include indexed signatures and inspect_selector arguments for code_map_inspect; previews appear automatically for at most three total hits or on request, capped at three hits, 20 lines, and 12 KiB combined."
+        description = "Unified federated search across code symbols, indexed Markdown docs, rules (ARCH-*/INV-*), and config (scope: 'code' [default], 'docs', 'rules', 'config', or 'all'). Supports kind, classification, path/component, doc_type, include_excerpt, exact, takes:Type/returns:Type, and prefix* matching. Symbol hits include inbound_callers counts and inspect_selector arguments."
     )]
-    async fn code_map_search(&self, Parameters(p): Parameters<SearchSymbols>) -> CallToolResult {
-        code_tools::code_map_search(self, p).await
+    async fn acdd_search(&self, Parameters(p): Parameters<SearchSymbols>) -> CallToolResult {
+        code_tools::acdd_search(self, p).await
     }
 
     #[tool(
@@ -120,13 +120,6 @@ impl Server {
     )]
     async fn ast_grep_search(&self, Parameters(p): Parameters<Ast>) -> CallToolResult {
         code_tools::ast_grep_search(self, p).await
-    }
-
-    #[tool(
-        description = "Search indexed Markdown sections with natural-language terms: common English stop words are ignored, any remaining term can match, and section-title matches receive three times the BM25 weight of body text. Returns paths and section anchors for get_doc. include_excerpt adds a short match-centered preview."
-    )]
-    async fn search_docs(&self, Parameters(p): Parameters<SearchDocs>) -> CallToolResult {
-        code_tools::search_docs(self, p).await
     }
 
     #[tool(
@@ -300,8 +293,8 @@ mod tests {
         assert_eq!(info.server_info.version, env!("CARGO_PKG_VERSION"));
         let instructions = info.instructions.as_deref().unwrap_or("");
         assert!(
-            instructions.contains("19 tools"),
-            "expected dynamic 18+1=19 tools in instructions: {instructions}"
+            instructions.contains("18 tools"),
+            "expected dynamic 17+1=18 tools in instructions: {instructions}"
         );
 
         let (_running, _client, ctx) = make_peer_ctx(1).await;
@@ -311,14 +304,14 @@ mod tests {
             .iter()
             .map(|t| t.name.as_ref().to_owned())
             .collect();
-        assert_eq!(names.len(), 19);
+        assert_eq!(names.len(), 18);
         assert!(names.contains("http_probe"));
         assert_eq!(
             names
                 .iter()
                 .filter(|name| name.as_str() != "http_probe" && is_builtin_mcp_tool(name))
                 .count(),
-            18
+            17
         );
         for legacy in [
             "code_map_tests",
@@ -488,19 +481,28 @@ mod tests {
             },
             ModuleCase {
                 yaml: "roots: [.]\nmodules:\n  disabled: [code]\n",
-                hidden: &["code_map_overview", "code_map_search", "ast_grep_search"],
+                hidden: &["code_map_overview", "ast_grep_search"],
                 disabled_call: (
-                    "code_map_search",
-                    serde_json::json!({"pattern": "main"}),
+                    "acdd_search",
+                    serde_json::json!({"pattern": "main", "scope": "code"}),
                     "FEATURE_DISABLED",
                 ),
             },
             ModuleCase {
                 yaml: "roots: [.]\nmodules:\n  disabled: [docs]\n",
-                hidden: &["get_doc", "search_docs"],
+                hidden: &["get_doc"],
                 disabled_call: (
-                    "search_docs",
-                    serde_json::json!({"query": "readme"}),
+                    "acdd_search",
+                    serde_json::json!({"pattern": "readme", "scope": "docs"}),
+                    "FEATURE_DISABLED",
+                ),
+            },
+            ModuleCase {
+                yaml: "roots: [.]\nmodules:\n  disabled: [code, docs]\n",
+                hidden: &["code_map_overview", "get_doc"],
+                disabled_call: (
+                    "acdd_search",
+                    serde_json::json!({"pattern": "main", "scope": "all"}),
                     "FEATURE_DISABLED",
                 ),
             },

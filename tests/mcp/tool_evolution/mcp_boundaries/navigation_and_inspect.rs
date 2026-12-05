@@ -16,7 +16,7 @@ fn ergonomic_search_parameters_preserve_scope_and_paging() {
         json!({"query":"first","path":""}),
     ] {
         let result = m
-            .payload("code_map_search", args)
+            .payload("acdd_search", args)
             .expect("MCP tool should succeed");
         assert_eq!(result["nodes"], canonical["nodes"]);
     }
@@ -27,7 +27,7 @@ fn ergonomic_search_parameters_preserve_scope_and_paging() {
     ] {
         let scope = args["path"].as_str().unwrap().to_owned();
         let result = m
-            .payload("code_map_search", args)
+            .payload("acdd_search", args)
             .expect("MCP tool should succeed");
         let hits = crate::json_array(&result["nodes"]["items"]);
         assert!(!hits.is_empty());
@@ -64,7 +64,7 @@ fn ergonomic_search_parameters_preserve_scope_and_paging() {
         json!({"pattern":"\""}),
     ] {
         let rejection = m
-            .text("code_map_search", args)
+            .text("acdd_search", args)
             .expect_err("tool should reject input");
         let expected: &str = "pattern must contain";
         assert!(
@@ -77,7 +77,7 @@ fn ergonomic_search_parameters_preserve_scope_and_paging() {
     }
     for path in ["../src", "/src", "src//app.py"] {
         let rejection = m
-            .text("code_map_search", json!({"pattern":"*","path":path}))
+            .text("acdd_search", json!({"pattern":"*","path":path}))
             .expect_err("tool should reject input");
         let expected: &str = "workspace-relative";
         assert!(
@@ -231,7 +231,7 @@ fn symbol_boundaries_preserve_source_across_direct_and_mcp_callers() {
             assert_eq!(result["source_preview"]["end_line"], rows[0]["end_line"]);
         }
         let result = m
-            .payload("code_map_search", json!({"pattern":name,"exact":true}))
+            .payload("acdd_search", json!({"pattern":name,"exact":true}))
             .expect("MCP tool should succeed");
         let hit = &result["nodes"]["items"][0];
         assert_eq!(hit["id"], id);

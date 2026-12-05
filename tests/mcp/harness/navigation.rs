@@ -44,7 +44,7 @@ impl McpTestHarness {
         self.select("code_map_explain", "selector", selector, options)
     }
     pub fn search(&mut self, pattern: &str, options: Value) -> HarnessResult<Value> {
-        self.select("code_map_search", "pattern", pattern, options)
+        self.select("acdd_search", "pattern", pattern, options)
     }
     pub fn document(&mut self, path: &str, options: Value) -> HarnessResult<Value> {
         self.select("get_doc", "path_or_id", path, options)
