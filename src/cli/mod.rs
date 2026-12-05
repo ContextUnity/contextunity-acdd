@@ -57,6 +57,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Read { .. } => (OperationKind::Navigation, "acdd_read", None),
         Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
         Command::Ast { .. } => (OperationKind::Navigation, "ast_grep_search", None),
+        Command::Search { .. } => (OperationKind::Navigation, "acdd_search", None),
         Command::Lint { .. } => (OperationKind::Navigation, "code_map_lint", None),
         Command::Query {
             command: QueryCommand::Sql { .. },
@@ -119,6 +120,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
 fn command_discovery(command: &Command) -> Option<format::DiscoveryKind> {
     match command {
         Command::Ast { .. } => Some(format::DiscoveryKind::Ast),
+        Command::Search { .. } => Some(format::DiscoveryKind::Search),
         Command::Query { command } => match command {
             QueryCommand::Overview { .. } => Some(format::DiscoveryKind::Overview),
             QueryCommand::Inspect { .. } => Some(format::DiscoveryKind::Inspect),
@@ -598,6 +600,13 @@ impl Cli {
             output_format,
         };
 
+        let is_live_edit_lint = matches!(
+            &command,
+            Command::Lint {
+                live_edit: Some(_),
+                ..
+            }
+        );
         let exec_result: Result<(Value, Option<String>)> = (|| async {
             match command {
                 Command::Init { .. } | Command::Validate { .. } | Command::Exec { .. } => {
@@ -631,6 +640,7 @@ impl Cli {
                 | Command::Scan { .. }
                 | Command::Delta { .. }
                 | Command::Ast { .. }
+                | Command::Search { .. }
                 | Command::Lint { .. }
                 | Command::Query { .. }
                 | Command::Docs { .. }) => dispatch_code::dispatch(&code_ctx, cmd),
@@ -658,7 +668,7 @@ impl Cli {
         };
 
         if let Some(text) = pre_rendered {
-            if text.is_empty() && title == "server" {
+            if text.is_empty() && (title == "server" || is_live_edit_lint) {
                 return Ok(());
             }
             if adapter.debug {

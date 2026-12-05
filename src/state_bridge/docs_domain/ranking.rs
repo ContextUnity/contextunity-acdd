@@ -1,6 +1,9 @@
 //! Candidate ranking, citation matching, and frontmatter metadata parsing for `paths.*` / `specs.*` lenses.
 
-use super::super::common::{budget_scored_items, collect_active_diff_paths, open_code_db_readonly};
+use super::super::common::{
+    budget_scored_items, candidate_matches_diff_symbols, collect_active_diff_paths,
+    is_global_wildcard, open_code_db_readonly,
+};
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
 };
@@ -21,13 +24,6 @@ pub(super) struct RankedDocCandidate {
     pub(super) title: Option<String>,
     pub(super) priority_bonus: u64,
     pub(super) payload: Value,
-}
-
-#[derive(Default)]
-pub(super) struct FrontmatterMeta {
-    pub(super) id: Option<String>,
-    pub(super) title: Option<String>,
-    pub(super) scopes: Vec<String>,
 }
 
 pub(super) fn rank_and_budget_candidates(
@@ -142,44 +138,12 @@ pub(super) fn rank_and_budget_candidates(
     Ok(budget_scored_items(kind, scored, max_bytes))
 }
 
-pub(super) fn parse_frontmatter_metadata(markdown: &str) -> FrontmatterMeta {
-    let mut meta = FrontmatterMeta::default();
-    let Some(rest) = markdown
-        .strip_prefix("---\n")
-        .or_else(|| markdown.strip_prefix("---\r\n"))
-    else {
-        return meta;
-    };
-    let Some((header, _)) = rest.split_once("\n---") else {
-        return meta;
-    };
-    let Ok(yaml) = serde_yaml::from_str::<Value>(header) else {
-        return meta;
-    };
-    let non_empty_str = |key: &str| {
-        yaml.get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    meta.id = non_empty_str("id");
-    meta.title = non_empty_str("title");
-    push_json_scope_values(yaml.get("scope"), &mut meta.scopes);
-    push_json_scope_values(yaml.get("owners"), &mut meta.scopes);
-    meta
-}
-
 pub(super) fn first_markdown_heading(markdown: &str) -> Option<String> {
     markdown
         .lines()
         .find_map(|line| line.trim().strip_prefix("# ").map(str::trim))
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-}
-
-pub(super) fn is_global_wildcard(pattern: &str) -> bool {
-    matches!(pattern.trim(), "**" | "*" | "**/*")
 }
 
 pub(super) fn is_archived_doc_rel(rel_path: &str) -> bool {
@@ -247,23 +211,6 @@ pub(super) fn classify_path_candidate(
     let is_global =
         frontmatter_scopes.is_empty() || frontmatter_scopes.iter().any(|s| is_global_wildcard(s));
     (frontmatter_scopes.to_vec(), is_global, 0)
-}
-
-pub(super) fn push_json_scope_values(val: Option<&Value>, out: &mut Vec<String>) {
-    match val {
-        Some(Value::String(s)) => {
-            let trimmed = s.trim();
-            if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
-                out.push(trimmed.to_owned());
-            }
-        }
-        Some(Value::Array(items)) => {
-            for item in items {
-                push_json_scope_values(Some(item), out);
-            }
-        }
-        _ => {}
-    }
 }
 
 fn is_generic_basename_stem(stem: &str) -> bool {
@@ -347,23 +294,6 @@ fn is_direct_citation(cand: &RankedDocCandidate, citation_lower: &str) -> bool {
     cand.title
         .as_deref()
         .is_some_and(|title| title.len() >= 4 && contains_ascii_ci_word(citation_lower, title))
-}
-
-fn candidate_matches_diff_symbols(
-    explicit_symbols: &[String],
-    diff_symbols: &BTreeSet<String>,
-) -> bool {
-    explicit_symbols.iter().any(|raw| {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let dotted = trimmed.replace("::", ".");
-        let suffix = format!(".{dotted}");
-        diff_symbols
-            .iter()
-            .any(|sym| sym == trimmed || sym == &dotted || sym.ends_with(&suffix))
-    })
 }
 
 type DocEdgeMatches = (

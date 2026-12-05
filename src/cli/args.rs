@@ -586,6 +586,41 @@ pub enum Command {
         /// Selected AST operation.
         command: AstCommand,
     },
+    /// Unified federated search across code symbols, indexed docs, rules (`ARCH-*`/`INV-*`), and config.
+    Search {
+        /// Search query or symbol pattern (`*` lists all in scope).
+        pattern: String,
+        /// Search scope (`all`, `code`, `docs`, `rules`, or `config`).
+        #[arg(long, default_value = "all")]
+        scope: String,
+        /// Optional node kind filter (for example `function`, `struct`, `class`).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Optional symbol classification filter (`production`, `test`, or `documentation`).
+        #[arg(long)]
+        classification: Option<String>,
+        /// Optional workspace-relative file, directory prefix, or docs component filter.
+        #[arg(long, alias = "file-path")]
+        path: Option<String>,
+        /// Maximum number of matches per bucket to return.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Require exact symbol name match.
+        #[arg(long)]
+        exact: bool,
+        /// Include documentation nodes in code search results.
+        #[arg(long)]
+        include_docs: bool,
+        /// Include matched symbol source previews.
+        #[arg(long)]
+        include_preview: bool,
+        /// Optional documentation type filter for docs scope.
+        #[arg(long)]
+        doc_type: Option<String>,
+        /// Include matching section excerpts in docs scope.
+        #[arg(long)]
+        include_excerpt: bool,
+    },
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
     Lint {
         /// Optional workspace-relative file, directory, or glob target (omit for full workspace).

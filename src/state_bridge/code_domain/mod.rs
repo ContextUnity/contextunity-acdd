@@ -6,6 +6,8 @@ mod lint;
 mod seam;
 mod signature_scope;
 
+pub(crate) use super::common::open_strict_readonly_code_snapshot;
+
 pub use common::CodeDomainProvider;
 pub(crate) use lint::ensure_fresh_worktree_index;
 
@@ -56,6 +58,7 @@ impl DomainProvider for CodeDomainProvider {
                     input_schema: SchemaDef::object(),
                 },
                 ContextCapability::simple("external_callers"),
+                ContextCapability::simple("edit_pulse"),
             ],
             supports_collection_context: false,
             tools: Vec::new(),
@@ -127,6 +130,7 @@ impl DomainProvider for CodeDomainProvider {
             "symbols" => self.provide_symbols(req),
             "tests" => self.provide_tests(req),
             "external_callers" => self.provide_external_callers(req),
+            "edit_pulse" => self.provide_edit_pulse(req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code context lens 'code.{lens}'"),

@@ -57,12 +57,14 @@ acdd read notes.txt --mode raw --detail full --format json > .acdd/tmp/read.json
 
 - **`read [<path> | --path <path>]`**: shares the same layered reader, response detail policy (`response.detail`, `compact` by default), and budgets as MCP `acdd_read` (`lines`/`search` default `line_count` `100`; default `<= 9,000` bytes inline with `next_start_line` continuation; pass `--detail full` for the `48 KiB` slice ceiling, or redirect stdout to a file; `search` accepts `--pattern` or `--query`, defaults to `--context 0`, groups directory matches under `## <path>`, and excludes `**/archive/**` unless targeting `archive`; see [layered file reader](mcp-tools.md#layered-file-reader)). Positional `<path>` is optional when `--selector` or `--path` (`--file-path`) is passed.
 - **Auto mode**: selects `snippet` when `--selector` is given, `search` when `--pattern` is given, and `lines` otherwise (or pass a symbol selector directly with `--mode snippet`).
-- **Index requirements**: `lines`, `raw`, `search`, and `delta` run without an index; Markdown `outline` requires `docs`; code `outline` and `snippet` require the code index.
+- **Index requirements**: `lines`, `raw`, `search`, and `delta` run without an index; `delta` uses strictly non-blocking, non-mutating read-only snapshot admission (`open_strict_readonly_snapshot` with primary-worktree or RAM-only fallback, bypassing exclusive/blocking index locks); Markdown `outline` requires `docs`; code `outline` and `snippet` require the code index.
 - **Symbol paging**: bound output with `--max-body-lines` and `--leading-lines`, and continue across pages using `--source-offset` + `--generation`.
 
 ## Queries
 
 ```sh
+acdd search 'parse*' --scope all --path src/ --kind function --limit 30
+acdd search 'ARCH-' --scope rules
 acdd query overview
 acdd query overview --aspects entrypoints
 acdd query overview --aspects entrypoints_with_tests
@@ -89,6 +91,7 @@ acdd query run dead_tails --path crates/acdd-state --limit 30
 acdd --format json query overview
 ```
 
+- **`acdd search <pattern>`**: top-level unified federated search matching MCP `acdd_search` (`--scope all|code|docs|rules|config`, defaulting to `all`; plus `--kind`, `--classification`, `--path`, `--limit`, `--exact`, `--include-docs`, `--include-preview`, `--doc-type`, and `--include-excerpt`). Renders categorized Markdown buckets (`Nodes`, `Docs`, `Rules`, `Config`) or structured JSON.
 - **`query overview --aspects`**: accepts comma-separated aspects:
   - `entrypoints`: production entrypoints (excludes tests).
   - `entrypoints_with_tests`: entrypoints plus covering tests.
@@ -123,9 +126,11 @@ acdd lint
 acdd lint crates/acdd-state --categories arch,docs --severity warn
 acdd lint --rule INV-CORE-LEAF --format json
 acdd lint --categories all --limit 50 --offset 0
+acdd lint --live-edit src/lib.rs
 ```
 
 `acdd lint [TARGET]` runs the unified language-agnostic lint engine over `.acdd/code-map.sqlite` (matching MCP `code_map_lint`):
+- `--live-edit <PATH>...`: strictly read-only, non-blocking post-edit advisory pulse (`evaluate_edit_pulse`) designed for `PostToolUse` hooks. Uses `open_strict_readonly_snapshot` with primary-worktree or RAM-only fallback (zero SQLite writes, blocking locks, or rebuilds), silently skips missing/deleted/ignored/symlink-escaping paths, emits **zero stdout bytes with exit `0`** when clean, and emits `<= 6` priority-sorted advisory lines with exit `0` when triggered (`--format json` returns the full `EditPulseReport`).
 - `--categories`: comma-separated `arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`, or `all` (omitted defaults to `arch,syntax,docs`). `syntax` evaluates stored parser diagnostics (`syntax.parse`), `syntax.fact_budget_exceeded`, and `syntax.intra_crate_type_homonym` (using `.acdd/lint/*.yaml` `complexity.severity`, while `cognitive_complexity` and `max_nesting_depth` are recorded as `node.details` telemetry); `cycles` inspects multi-node non-test/non-archive module `imports` SCCs (enforceable as errors via `forbid_cycles` rules); `duplicates` inspects AST-statement clones (with Type-2 local-identifier normalization and test exclusion by default); `dead_tails` computes workspace-wide production liveness and reports `dead_tails.phantom_tested`, `dead_tails.unreachable`, `dead_tails.dangling_call` (`error`), and—when `.acdd/lint/*.yaml` `unused_public_api: true` is enabled—`dead_tails.unused_public_api` (`error` on unused/test-only `pub use` re-exports and internal `pub` items lacking non-test cross-module production callers).
 - `--rule <ID>`: repeat or pass comma-separated rule/invariant IDs to filter evaluated diagnostics.
 - `--severity <warn|error>`: minimum diagnostic severity threshold.
