@@ -9,28 +9,27 @@ ContextUnity ACDD exposes **dual-surface parity**: every code-graph query, linte
 
 ---
 
-## 1. Code Graph & AST Navigation (9 MCP tools)
+## 1. Code Graph & AST Navigation (8 MCP tools)
 
 | Capability | MCP Tool | CLI Equivalent | Typical Input |
 | --- | --- | --- | --- |
 | **Workspace summary** | `code_map_overview` | `acdd query overview` | Optional `path` scope, `aspects: ["entrypoints", "topology"]` |
-| **Symbol search** | `code_map_search` | `acdd query search <pattern>` | `"parse*"`, `"takes:Config"`, `"returns:Result"` |
 | **Inspect declaration** | `code_map_inspect` | `acdd query inspect <selector>` | `"src/auth.rs:verify_token"`, `show_source: true` |
 | **Direct edges** | `code_map_explain` | `acdd query explain <selector>` | `direction: "incoming" \| "outgoing" \| "both"` |
 | **Blast radius / Git diff** | `code_map_impact` | `acdd query impact <selector>` | `selector` or `changes: "staged" \| "unstaged" \| "head"` |
 | **Tests, removal, clones & SQL** | `code_map_query` | `acdd query tests \| remove \| run <op> \| sql` | `operation: "tests" \| "prove_removal" \| "duplicates" \| "dead_tails" \| "untested" \| "slice" \| "sql"` |
 | **Diagnostics, hotspots & diff** | `code_map_analyze` | `acdd query analyze [target] [--mode ...]` | `mode: "summary" \| "hotspots" \| "boundary" \| "path" \| "entrypoints" \| "diff_impact" \| "cochange"`, `to`, `base`, `lint: true`, `include_cycles: true` |
-| **Unified arch & docs lint** | `code_map_lint` | `acdd lint [target]` | `categories: ["arch", "docs", "syntax", "duplicates", "dead_tails", "cycles"]` |
+| **Unified arch & docs lint** | `code_map_lint` | `acdd lint [target] [--live-edit <path>]` | `categories: ["arch", "docs", "syntax", "duplicates", "dead_tails", "cycles"]`, or `--live-edit` for `<25ms` read-only `PostToolUse` pulses |
 | **Structural AST match** | `ast_grep_search` | `acdd ast grep <pattern>` | `'fn $NAME($$$) -> Result<$T>'`, `--lang rust` |
 
 ---
 
-## 2. File Reader, Living Docs & Built-in Guide (4 MCP tools)
+## 2. Unified Search, File Reader, Living Docs & Built-in Guide (4 MCP tools)
 
 | Capability | MCP Tool | CLI Equivalent | Typical Input |
 | --- | --- | --- | --- |
-| **Single-shot symbol / file read** | `acdd_read` | `acdd read <path>` | `selector: "SymbolName"`, `detail: "compact" \| "full"` (`<= 9,000` B inline / `48 KiB` full), or `mode: "search" \| "delta" \| "outline"` |
-| **Search Markdown sections** | `search_docs` | `acdd docs search <query>` | `doc_type: "architecture" \| "adr" \| "guide"`, `include_excerpt: true` |
+| **Unified federated search** | `acdd_search` | `acdd search <pattern> [--scope ...]` | `scope: "code" \| "docs" \| "rules" \| "config" \| "all"`, `"parse*"`, `"takes:Config"`, `doc_type: "adr"`, `include_excerpt: true` |
+| **Single-shot symbol / file read** | `acdd_read` | `acdd read <path>` | `selector: "SymbolName"`, `detail: "compact" \| "full"` (`<= 9,000` B inline / `48 KiB` full), `mode: "search" \| "delta" \| "outline"`, with mode-aware `pre_edit_shield` summaries |
 | **Read doc section & links** | `get_doc` | `acdd docs get <path>` | `section: "Heading Title"`, `detail: "compact" \| "full"` |
 | **Verify all doc links** | *(via `code_map_lint`)* | `acdd docs check` | Checks relative Markdown links and `#heading` anchors |
 | **Interactive manual** | `acdd_guide` | `acdd guide [topic] [--mcp]` | Defaults to CLI-focused guidance across 11 topics (`query`, `init`, `adapter`, `validate`, `code`, `ast`, `docs`, `lifecycle`, `acdd`, `gates`, `subtasks`); pass `--mcp` for MCP guidance matching `acdd_guide` |

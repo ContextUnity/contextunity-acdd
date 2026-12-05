@@ -116,7 +116,7 @@ guidance:
     criteria:
       - "Author or amend the target spec/plan/milestone inside the configured `acdd.yaml` `specs.<spec>` directory as a concise behavioral delta (updating `ROADMAP.md` when milestone scope or sequencing changes) within claim context budgets."
       - "Bind every `AC-*` in `ac_mapping`, cite only verified symbols/invariants (`code_map_*`, `acdd_search`), record explicit `negative_boundaries`, exclude `protected_paths`, and keep same-wave `scope:` globs disjoint."
-      - "Run a workspace-wide consumer census (`code_map_impact` inbound depth >= 2, `code_map_search`, `ast_grep_search`, `acdd_search(scope=\"docs\")`) for every changed contract and admit each affected consumer into some task's `scope:`; list per-task boundary cases as `condition -> expected outcome` and the existing sibling feature each task mirrors (`contract-planning` section 4)."
+      - "Run a workspace-wide consumer census (`code_map_impact` inbound depth >= 2, `acdd_search`, `ast_grep_search`, `acdd_search(scope=\"docs\")`) for every changed contract and admit each affected consumer into some task's `scope:`; list per-task boundary cases as `condition -> expected outcome` and the existing sibling feature each task mirrors (`contract-planning` section 4)."
       - "Run `acdd_verify` (`docs.specs`, `docs.links`, and `code.lint` `[arch, docs]`) and resolve any schema, prefix/digit, scope-overlap, broken-link, or lint diagnostics before submitting `spec_plan` proof."
   plan.review:
     description: "PHASE 2: INDEPENDENT ARCHITECTURAL & CONTRACT AUDIT"

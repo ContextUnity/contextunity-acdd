@@ -66,7 +66,8 @@ These milestones make up the `v0.9` release line before cutting `v0.9.0` to `mai
 - Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog for CLI, guide, docs check, and the website.
 
 ### Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)
-- Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`).
+- Unifies `code_map_search` and `search_docs` into `acdd_search` (reducing static MCP tools `18 -> 17`) and adds federated `acdd search` (`code`, `docs`, `rules`, `config`, `all`).
+- Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), routes `delta` through strict read-only snapshot admission, and adds a 60s-TTL per-server read dedup cache.
 - Adds `inbound_callers` search ranking and directory zone/memory summaries to `code_map_overview`.
 - Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `code.edit_pulse` in `acdd context`.
 
