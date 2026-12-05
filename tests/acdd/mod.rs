@@ -8,5 +8,6 @@ mod profiles_and_inheritance;
 mod roadmap_cli;
 mod runner_and_waves;
 mod spec_schemas;
+mod submit_blackboard_hints;
 mod support;
 mod verification_and_git;
