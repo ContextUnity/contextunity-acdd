@@ -50,12 +50,12 @@ acdd validate .acdd/workflows/hotfix.yaml                                       
 | `protected_paths` | `[<glob>, ...]` | Paths protected from normal task edits even if matched elsewhere. |
 | `default_tools` | `[<tool_name>, ...]` | Default MCP allowlist for gates omitting `tools:`. |
 | `modules` | `{ preset?, enabled?, disabled?, required?, domains? }` | Subsystem preset/toggles (`domains.<id>: false \| null` patches domains). |
-| `limits` | Object of 8 numeric caps | Bounds logs, guidance, diagnostics, metadata, and execution timeouts. |
+| `limits` | Object of 9 numeric caps | Bounds logs, guidance, diagnostics, metadata, execution timeouts, and cumulative review cycles per task. |
 
 **`limits:` defaults**: `max_guidance_bytes: 32768`, `max_log_bytes: 1048576`,
 `max_capture_bytes: 262144`, `max_line_bytes: 65536`, `diagnostic_inline_bytes: 4096`,
 `max_metadata_bytes: 2048`, `max_trace_summary_bytes: 2048`,
-`max_command_timeout_seconds: 1800`.
+`max_command_timeout_seconds: 1800`, `max_review_cycles: 3`.
 
 ## 3. Roles, Commands, Proofs & Reusable Catalogs
 

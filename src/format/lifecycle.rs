@@ -279,6 +279,12 @@ fn render_status_markdown(resp: &StatusResp) -> String {
             out.push_str(&row);
         }
     }
+    if !resp.review_cycles.is_empty() {
+        out.push_str("\n## Review Cycles\n\n");
+        for (task, cycles) in &resp.review_cycles {
+            out.push_str(&format!("- `{task}`: {}/{}\n", cycles.count, cycles.limit));
+        }
+    }
     out
 }
 
@@ -382,6 +388,12 @@ fn render_show_markdown(resp: &ShowResp) -> String {
     push_run_summary(&mut out, &resp.run);
     if let Some(ref node) = resp.node {
         push_node_details(&mut out, node);
+    }
+    if let Some(cycles) = resp.review_cycles {
+        out.push_str(&format!(
+            "- **Review Cycles**: {}/{}\n",
+            cycles.count, cycles.limit
+        ));
     }
     if !resp.subtasks.is_empty() {
         out.push_str("\n## Subtasks\n\n");

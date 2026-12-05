@@ -29,9 +29,9 @@ under one of the seven canonical domain binaries (`acdd.rs`, `core.rs`,
 integration suites in crate-local `crates/acdd-state/tests/state_integration.rs`
 (`cargo test -p acdd-state`). Prefer coherent domain modules:
 
-- `crates/acdd-state/tests/state_integration.rs`: `acdd-state` integration suite (profile resolution, machine transitions, git ops, runner, and usecases E2E)
+- `crates/acdd-state/tests/state_integration.rs`: `acdd-state` integration suite (profile resolution, machine transitions, git ops, runner, and usecases E2E; the Git failpoint crash-recovery matrix runs in every `cargo test` build because the self dev-dependency enables `failpoints`)
 - `tests/acdd.rs` (`tests/acdd/`): unified CLI/bridge `acdd-state` + `acdd-core` `RunHarness` suite (`< 15s`: fixtures matrix, profiles/inheritance, lifecycle/state, blackboard, verification/Git, runner/waves)
-- `tests/core.rs` (`tests/core/`, `tests/incremental/`): storage, adapters, scanner limits, docs checks, release packaging, delta indexing and scopes
+- `tests/core.rs` (`tests/core/`, `tests/incremental/`): storage, adapters, scanner limits, `acdd_core::git` worktree helpers, docs checks, release packaging, delta indexing and scopes
 - `tests/languages.rs` (`tests/languages/`, `tests/framework_manifests/`): extraction, language semantics, packs and manifests
 - `tests/linker.rs` (`tests/linker/`, `tests/receivers/`): linking and receivers
 - `tests/mcp.rs` (`tests/mcp/`, `tests/mcp_context/`): MCP protocol, CLI roots, and tools

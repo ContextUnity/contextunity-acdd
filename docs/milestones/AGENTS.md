@@ -38,7 +38,7 @@ linked_to: []
 
 ### Frontmatter Invariants
 
-1. **`id`**: Must match `<TAG>-<NNN>-<slug>` conforming to the Domain Taxonomy (`AC`, `LS`, `PF`, `AR`, `UX`, `IN`) or numeric legacy format.
+1. **`id`**: Must match `<TAG>-<NNN>-<slug>` conforming to the Domain Taxonomy (`AC`, `LS`, `PF`, `AR`, `UX`, `IN`, `LN` for lint rules and lint engine) or numeric legacy format.
 2. **`spec: contract`** (per [ADR 0014](../adr/0014-declarative-spec-schemas-and-items.md)): Milestones are execution contracts (defaults to `contract` when omitted under `specs.milestones`; `spec: memory` or custom collections override the owning directory).
 3. **`workflow`**: Optional workflow selector (`base | code | documentation | <path>`). When omitted, spec defaults apply (`specs.milestones.workflow` -> `code`).
 4. **`status`**: One of `planned`, `active`, `completed`, or `cancelled` (cancelled manifests require a non-empty `cancellation_reason`).
@@ -91,7 +91,7 @@ subtasks:
   - Declare every workspace-relative path or glob the worker may write (`is_agent_writable`).
   - **Disjoint Scopes**: Concurrent tasks in the same wave MUST have disjoint `scope:` declarations to avoid Git integration conflicts and `TASK_SCOPE_CONFLICT`.
   - **Co-Evolution of Documentation**: Include affected `docs/` files directly in `scope:` when modifying public interfaces, CLI/MCP surfaces, or runtime contracts.
-  - Workers may expand admitted scope at runtime via `acdd extend-scope <node> --path <glob> --reason "..."` (or `acdd_state(action: "extend_scope")`), which increments `contract_revision` in `.acdd/state.sqlite` and fails closed with `TASK_SCOPE_CONFLICT` if the path overlaps another already-claimed incomplete task.
+  - Workers may expand admitted scope at runtime via `acdd extend-scope <node> --path <glob> --reason "..."` (or `acdd_state(action: "extend_scope")`), which increments `contract_revision` in `.acdd/state.sqlite`; it admits only paths inside the spec `owners` roots (`OUT_OF_SCOPE_CHANGES`) and raises `TASK_SCOPE_CONFLICT` for paths that overlap the `scope:` or `extended_scope` of any other non-terminal task, pending tasks and distinct worktrees included.
 - **`tags:`**: Defaults to `["default"]`. Must match declared `tags:` in the active `WorkflowDef` (`acdd validate` fails closed on unknown tags).
 - **No per-task workflow overrides**: Unknown or removed per-task fields fail `acdd validate` via `#[serde(deny_unknown_fields)]`.
 
@@ -99,7 +99,7 @@ subtasks:
 
 ## 3. Wave 0 Bootstrap Task Template & Contract Quality Checklist
 
-For non-trivial multi-wave milestones, declare an initial **Wave 0 Bootstrap Task** (`Task 0`) to freeze shared types, register test modules inside canonical binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, etc.), and confirm disjoint Wave 1 scopes before parallel builders begin.
+For non-trivial multi-wave milestones, declare an initial **Wave 0 Bootstrap Task** (`Task 0`) to register test modules inside canonical binaries (`tests/acdd.rs`, `tests/core.rs`, `tests/mcp.rs`, etc.), and confirm disjoint Wave 1 scopes before parallel builders begin.
 
 ### Canonical Wave 0 (Task 0) Template
 
@@ -123,7 +123,7 @@ scope:
 status: planned
 subtasks:
   - subtask_ref: cross-task-data-contract-matrix
-    title: "Define canonical cross-task contract matrix and shared data structures"
+    title: "Define canonical cross-task contract matrix"
   - subtask_ref: deterministic-priority-waves-dag
     title: "Establish deterministic topological execution waves and explicit DAG dependencies"
   - subtask_ref: seam-test-harness-pre-registration
@@ -156,7 +156,7 @@ blueprint_synthesis.synthesize -> blueprint_synthesis.review
   -> run_tests (or `verify` in base `code`) -> (fail -> polish -> run_tests) -> integration_review -> handoff
 ```
 
-- **Rejection routing**: `acdd submit <node> --action reject --findings <json>` records structured `RejectionFindings` (`summary`, optional `blackboard_message_id`, and `items` with `{ severity, path?, message, remediation }`) and transitions to `gate.fail` (e.g. `build` or `polish`) up to `max_attempts` (escalating to `escalated` when exhausted).
+- **Rejection routing**: `acdd submit <node> --action reject --findings <json>` records structured `RejectionFindings` (`summary`, optional `blackboard_message_id`, and `items` with `{ severity, path?, message, remediation }`) and transitions to `gate.fail` (e.g. `build` or `polish`) up to `max_attempts` (escalating to `escalated` when exhausted); `acdd reopen` resets the attempt counter.
 - **HITL Governance Tiers (`guidance.hitl`)**:
   - `careless`: Escalate only on DAG deadlocks or environment failures.
   - `curious`: Surface interface evolution on `acdd_blackboard`; escalate breaking public APIs or schema migrations.

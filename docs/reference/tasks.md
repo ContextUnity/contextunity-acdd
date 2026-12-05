@@ -107,8 +107,10 @@ required before `submit` whenever the gate declares `command:`, `call:`,
 - **Submit (`submit`)**:
   - **Concurrency & independence**: verifies active claim ownership (`TASK_ALREADY_CLAIMED`), `claim_revision` (`STALE_CLAIM_REVISION`), and `independent_from` worker separation (`TASK_REVIEW_NOT_INDEPENDENT`).
   - **Trace & tree/LOC guards**: requires a fresh passing `verify` trace and non-mutating `observe_freshness` parity without auto-running `verify` (`TASK_PROOF_UNOBSERVED` when missing or stale), plus `save.immutable` checks against `claim_tree` (`TASK_CANDIDATE_MISMATCH`), `need:` predecessor parity, and `max_net_loc` budgets on `tasks.build`.
+  - **Budget approvals**: when the scoped production net LOC exceeds the blueprint `max_net_loc`, only a numeric open `decisions` item on the task container lifts the budget: JSON `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line. The latest numeric approval governs, even when an older one approved more. It must cover the measured net LOC, and its author must not be the claiming worker or the gate role. Free-text `BUDGET_OVERRIDE` lines never lift the budget. Each failure returns `GATE_VERIFICATION_FAILED` with the measured net LOC and the required numeric form.
   - **On `--action pass`**: validates proofs (`command`, `review_evidence`, or JSON Schema `custom_evidence`), confirms all task `subtasks` have terminal evidence when `receipt: true`, runs `save.post` (`none`, `commit`, or `snapshot`), writes `save.report`, and advances along `pass:`.
   - **On `--action reject`**: requires structured `RejectionFindings` (`defect` routes to `fail:`; `architectural_drift` routes to `fail_drift:`), or marks the node `escalated` at `max_attempts`.
+  - **Cumulative review loop**: each rejection persists a `findings` artifact. The task's count of these artifacts is its cumulative build/review cycle count. `reopen`, `sync`, and `rearchitect` never reset it. The rejection that brings the count to `limits.max_review_cycles` (default `3`) marks the rejecting gate `escalated`. After that, every operator `acdd reopen` allows one more claim, and the next rejection escalates again. `ClaimResp.review_cycles`, `acdd status` (`review_cycles` per task), and `acdd show` on task nodes report `{count, limit}`.
 
 ### 6-Tier Claim Context Budget (`ClaimResp`)
 
@@ -143,7 +145,8 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    excerpt, cleared automatically once the rejecting node passes or the latest
    container trace passes/runs; drops trace tail first and omits
    `unresolved_findings` into `omitted_sections` when compact budget is exceeded.
-3. **Tier 3 (`pre_task_slice`)**: Per-task slice (`proof.tasks[<task_ref>]`)
+3. **Tier 3 (`pre_task_slice`)**: Per-task slice (`proof.tasks[<task_ref>]`,
+   including optional `consumers`, `edge_cases`, and `reference_patterns`)
    with global negative boundaries and cited invariants, or the global
    blueprint slice on post-task root gates, plus `predecessor_proofs` from
    completed same-container sibling gates emitting `ArtifactKind::Proof`
@@ -211,15 +214,28 @@ authority, and agent writes never conflate:
 ### Scope extension and worktree integration
 
 - **`extend-scope`**: Extends `admitted_scope` for a claimed node with a
-  non-empty `--reason`, rejecting protected paths (`.acdd/**`, `protected_paths`)
-  with `OUT_OF_SCOPE_CHANGES` and overlapping active incomplete tasks with
-  `TASK_SCOPE_CONFLICT`.
+  non-empty `--reason`. Protected paths (`.acdd/**`, `protected_paths`) and,
+  when the run spec declares `owners`, paths outside those roots fail with
+  `OUT_OF_SCOPE_CHANGES`.
+  Paths that overlap the `scope` or `extended_scope` of any other non-terminal
+  task (pending, ready, in progress, or escalated) fail with
+  `TASK_SCOPE_CONFLICT`, even when the tasks use distinct worktrees.
+- **Run spec source**: The run worktree spec is the source of truth for an
+  active run. `acdd sync` reads the spec from the run worktree; in an
+  ACDD-managed run worktree (`run/<run_name>`) it commits an amended spec to the
+  run branch after the sync plan commits; live task worktrees stay untouched and
+  their next claim fails closed until the task branch is rebased onto the run
+  branch. User-owned
+  checkouts are never committed to. New task worktrees copy the spec from the run
+  worktree. `claim` fails with `ACDD_SPEC_SCHEMA_INVALID` when the spec file in
+  the claimed worktree differs from the run `spec_digest`.
 - **Worktree integration**: Headless `acdd run` waves land completed task
   branches into the run worktree internally via `rebase-ff`
   (`integrate_task_branch`), protecting `main`/`master` unless `--allow-main`
   is supplied (`MAIN_BRANCH_PROTECTED`) and aborting cleanly on conflicts
-  (`GIT_INTEGRATION_CONFLICT`). Manual worktree runs integrate via standard
-  `git merge` / `git rebase`, and terminal verification checks content parity
+  (`GIT_INTEGRATION_CONFLICT`). Manual worktree runs integrate linearly with
+  `git rebase <run-branch>` in the task worktree followed by
+  `git merge --ff-only <task-branch>` in the run worktree, and terminal verification checks content parity
   by Git `TreeOid` (`verify_tasks_integrated` / `TASK_NOT_INTEGRATED`).
 
 ### Linked repository tasks

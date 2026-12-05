@@ -124,10 +124,8 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         ErrorCode::PreTaskArtifactStale
     );
 
-    // 2. `extend_scope`:
-    // Claim T1.build; T3 is still unclaimed (claim_revision == 0) so extending T1 into `docs/guide/**` is ALLOWED,
-    // while extending into `Cargo.toml` fails with OUT_OF_SCOPE_CHANGES;
-    // then claiming T3 and extending T1 into `docs/guide/foo.md` fails with TASK_SCOPE_CONFLICT!
+    // 2. `extend_scope` (INV-RESERVED-TASK-SCOPES): with T1.build claimed, T2 pending and T3 ready,
+    // every non-terminal task's declared scope is reserved and extensions stay inside spec owners.
     let c1 = admit_claim(
         &snap,
         &profile,
@@ -149,33 +147,41 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     .unwrap();
     apply_claim_in_memory(&mut snap, &c1);
 
-    assert_eq!(
+    let extend_t1 = |snap: &RunGraphSnapshot, path: &str, owners: &[&str]| {
         plan_extend_scope(
-            &snap,
+            snap,
             &profile,
             &ExtendScopeInput {
                 node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-                paths: vec!["Cargo.toml".to_owned()],
-                reason: "forbidden".to_owned(),
+                paths: vec![path.to_owned()],
+                reason: "scope matrix".to_owned(),
                 worker_id: Some(w("w1")),
+                owners: owners.iter().map(|o| (*o).to_owned()).collect(),
             },
         )
-        .unwrap_err()
-        .code,
-        ErrorCode::OutOfScopeChanges
-    );
+    };
+    let owners: &[&str] = &["crates/", "docs/"];
+    for (path, owners, expected) in [
+        ("Cargo.toml", &[][..], Some(ErrorCode::OutOfScopeChanges)),
+        (
+            "crates/b/lib.rs",
+            &[][..],
+            Some(ErrorCode::TaskScopeConflict),
+        ),
+        ("docs/guide/**", owners, Some(ErrorCode::TaskScopeConflict)),
+        ("src/outside.rs", owners, Some(ErrorCode::OutOfScopeChanges)),
+        ("crates/shared/**", owners, None),
+        // A single-segment owner glob never admits recursive widening.
+        ("lib/**", &["lib/*"][..], Some(ErrorCode::OutOfScopeChanges)),
+    ] {
+        match (extend_t1(&snap, path, owners), expected) {
+            (Ok(_), None) => {}
+            (Err(err), Some(code)) => assert_eq!(err.code, code, "{path}: {err}"),
+            (res, exp) => panic!("{path}: expected {exp:?}, got {res:?}"),
+        }
+    }
 
-    let ext_ok = plan_extend_scope(
-        &snap,
-        &profile,
-        &ExtendScopeInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-            paths: vec!["crates/shared/**".to_owned()],
-            reason: "shared helper".to_owned(),
-            worker_id: Some(w("w1")),
-        },
-    )
-    .unwrap();
+    let ext_ok = extend_t1(&snap, "crates/shared/**", owners).unwrap();
     apply_plan_in_memory(&mut snap, &ext_ok);
     assert_eq!(
         snap.nodes
@@ -207,18 +213,13 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     .unwrap();
     apply_claim_in_memory(&mut snap, &c3);
 
-    // Under IsolationMode::Worktree (`ScopeMode::Lazy`), overlapping scopes across isolated worktrees are admitted.
-    assert!(plan_extend_scope(
-        &snap,
-        &profile,
-        &ExtendScopeInput {
-            node_cursor: NodeCursor::task(t("T1"), vec![g("build")]),
-            paths: vec!["docs/guide/page.md".to_owned()],
-            reason: "collides with claimed T3".to_owned(),
-            worker_id: Some(w("w1")),
-        },
-    )
-    .is_ok());
+    // Claimed T3 in a distinct worktree still reserves its scope against extend_scope.
+    assert_eq!(
+        extend_t1(&snap, "docs/guide/page.md", owners)
+            .unwrap_err()
+            .code,
+        ErrorCode::TaskScopeConflict
+    );
 
     // 2b. `#459`: `extend_scope` supports non-terminal `root:polish`, rejects other `RootGate`s and `protected_paths`, and rejects terminal `root:polish`.
     let mut polish_snap = snap.clone();
@@ -259,6 +260,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
             paths: vec!["crates/polish-extra.md".to_owned()],
             reason: "polish extra".to_owned(),
             worker_id: None,
+            owners: Vec::new(),
         },
     )
     .unwrap();
@@ -295,6 +297,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
                     paths: vec![path.to_owned()],
                     reason: "negative check".to_owned(),
                     worker_id: None,
+                    owners: Vec::new(),
                 },
             )
             .unwrap_err()
@@ -317,6 +320,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
                 paths: vec!["docs/late.md".to_owned()],
                 reason: "terminal polish".to_owned(),
                 worker_id: None,
+                owners: Vec::new(),
             },
         )
         .unwrap_err()

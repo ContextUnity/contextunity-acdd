@@ -5,7 +5,7 @@ doc_type: guide
 
 # Installation, Workspace Setup, and Operational Guide
 
-ContextUnity ACDD (`0.8.0`) is a local-first, zero-daemon Rust engine for AI coding agents. It provides deep code graph navigation, documentation indexing, and a unified `WorkflowDef` state machine — a system that injects tailored context into verified gates. The same binary serves both as a standard stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server (18 built-in tools plus optional `DomainProvider` plugin tools) and as a command-line interface (CLI).
+ContextUnity ACDD (`0.8.2`) is a local-first, zero-daemon Rust engine for AI coding agents. It provides deep code graph navigation, documentation indexing, and a unified `WorkflowDef` state machine — a system that injects tailored context into verified gates. The same binary serves both as a standard stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server (18 built-in tools plus optional `DomainProvider` plugin tools) and as a command-line interface (CLI).
 
 This guide walks you through installing ACDD MCP, configuring your workspace, selecting workflows, installing companion skills globally, establishing repository rules, authoring indexed documentation, and running milestones, plans, and workflows.
 
@@ -595,7 +595,8 @@ acdd extend-scope t1 --path src/auth/utils.rs --reason "Share token helper acros
 
 ```bash
 # Integrate completed task branches into the run worktree (automated `acdd run` lands via rebase-ff)
-git merge --no-ff <task-branch>
+git -C <task-worktree> rebase <run-branch>
+git merge --ff-only <task-branch>
 
 # Run terminal verification and submit handoff (commits receipt, archives spec, prunes run)
 acdd verify run_tests

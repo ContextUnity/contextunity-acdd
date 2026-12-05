@@ -482,15 +482,9 @@ enum DocumentKind {
 }
 
 fn is_rel_under_dirs(rel: &str, dirs: &[String]) -> bool {
-    dirs.iter().any(|dir| {
-        let norm = dir
-            .trim()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_end_matches('/')
-            .to_owned();
-        !norm.is_empty() && (rel == norm || rel.starts_with(&format!("{norm}/")))
-    })
+    dirs.iter()
+        .filter_map(|dir| acdd_core::path_policy::normalize_rel_path(dir))
+        .any(|norm| rel == norm || rel.starts_with(&format!("{norm}/")))
 }
 
 fn path_kind(path: &Path) -> Option<DocumentKind> {

@@ -41,39 +41,22 @@ pub(super) fn compute_docs_digest(
     Ok(combine_file_hashes(&digests))
 }
 
-fn split_literal_glob_prefix(replaced: &str) -> (Vec<&str>, bool) {
-    let mut literal_segs: Vec<&str> = Vec::new();
-    let mut has_wildcard = false;
-    for seg in replaced.split('/') {
-        if seg.is_empty() || seg == "." {
-            continue;
-        }
-        if seg == ".." {
-            literal_segs.clear();
-            has_wildcard = false;
-            break;
-        }
-        if seg.contains('*') || seg.contains('?') || seg.contains('[') {
-            has_wildcard = true;
-            break;
-        }
-        literal_segs.push(seg);
-    }
-    (literal_segs, has_wildcard)
-}
-
+/// Calls `on_prefix` with each brace variant's literal leading segments and whether a wildcard
+/// segment follows; variants that are not normalized workspace-relative paths are skipped.
 fn for_each_glob_literal_prefix<F>(pattern: &str, mut on_prefix: F)
 where
     F: FnMut(&[&str], bool),
 {
     for variant in expand_glob_braces(pattern) {
-        let trimmed = variant.trim().trim_start_matches("./");
-        if trimmed.is_empty() {
+        let Some(normalized) = normalize_rel_path(&variant) else {
             continue;
-        }
-        let replaced = trimmed.replace('\\', "/");
-        let (literal_segs, has_wildcard) = split_literal_glob_prefix(&replaced);
-        on_prefix(&literal_segs, has_wildcard);
+        };
+        const WILDCARDS: [char; 3] = ['*', '?', '['];
+        let literal_segs: Vec<&str> = normalized
+            .split('/')
+            .take_while(|seg| !seg.contains(WILDCARDS))
+            .collect();
+        on_prefix(&literal_segs, normalized.contains(WILDCARDS));
     }
 }
 

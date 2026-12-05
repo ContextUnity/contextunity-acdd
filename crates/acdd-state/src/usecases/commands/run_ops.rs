@@ -1,6 +1,7 @@
 //! Run-level mutation handlers (`draft`, `sync`, `clear`).
 
 use crate::context::slices::read_spec_readonly;
+use crate::git_ops::commit::commit_paths_onto_head;
 use crate::git_ops::worktree::remove_worktree_and_branch;
 use crate::machine::{evaluate_transition, SyncInput, TransitionInput, TransitionOutcome};
 use crate::observability::build_completed_run_digest;
@@ -141,6 +142,26 @@ pub(crate) fn handle_sync_dyn(
             tx.apply_sync_plan(&snapshot.run.run_id, &sync_plan, pair)?;
             tx.update_run_spec_id(&snapshot.run.run_id, Some(doc_id.as_str()))
         })?;
+
+        // After the sync plan commits, record the amended spec on the run branch of an
+        // ACDD-managed run worktree (never a user-owned checkout). Live task worktrees keep
+        // their candidate trees untouched; their next claim fails closed on the digest until
+        // the task branch is rebased onto the run branch.
+        if layout.is_some()
+            && !snapshot.run.is_ephemeral
+            && source.as_path() != primary
+            && snapshot
+                .run
+                .branch
+                .as_deref()
+                .is_some_and(|br| is_managed_run_branch(&snapshot.run, br))
+        {
+            commit_paths_onto_head(
+                &source,
+                std::slice::from_ref(&spec_rel),
+                &format!("chore(acdd): sync run spec {spec_rel}"),
+            )?;
+        }
 
         if let Some(ref rebound) = rebound_resolved {
             if let Ok(resolved_yaml) = serde_yaml::to_string(rebound) {

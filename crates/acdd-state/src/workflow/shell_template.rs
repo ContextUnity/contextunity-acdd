@@ -680,7 +680,7 @@ pub fn resolve_and_budget_guidance(
 pub fn check_guidance_budget(
     contract_bytes: usize,
     guidance_bytes: usize,
-    limits: &super::schema::ResourceLimits,
+    limits: &super::limits::ResourceLimits,
     response_max_bytes: usize,
 ) -> Result<usize, AcddError> {
     let total = contract_bytes.saturating_add(guidance_bytes);

@@ -183,6 +183,8 @@ pub struct MachineProfileInput {
     pub tags: BTreeSet<String>,
     /// Named custom proof JSON schemas from `profile.proofs`.
     pub proof_schemas: BTreeMap<String, SchemaDef>,
+    /// Cumulative rejected build/review cycles per task before escalation (`limits.max_review_cycles`).
+    pub max_review_cycles: u32,
     /// Ordered top-level root gates and `- tasks:` blocks.
     pub gates: Vec<MachineGraphItem>,
 }
@@ -445,6 +447,9 @@ pub struct ExtendScopeInput {
     pub reason: String,
     /// Optional worker identity check.
     pub worker_id: Option<WorkerId>,
+    /// Run spec `owners` roots confining extensions (empty when the spec declares none).
+    #[serde(default)]
+    pub owners: Vec<String>,
 }
 
 /// Input parameters for `plan_reopen`.

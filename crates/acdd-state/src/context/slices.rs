@@ -7,12 +7,32 @@ use acdd_core::config::ACDD_DIR;
 use acdd_spec::discovery::match_spec_collection;
 use acdd_spec::{parse_spec_with_collections, Receipt, SpecDocument};
 
-/// Read and parse the specification Markdown file for `run` read-only, if present on disk.
+/// Checkout that owns `run`'s spec (INV-RUN-SCOPED-SPEC-SSOT): the run worktree of a
+/// non-ephemeral run while it exists on disk, otherwise the primary checkout.
+pub(crate) fn run_spec_root(
+    config: &StateEngineConfig,
+    run: &crate::types::RunRecord,
+) -> std::path::PathBuf {
+    match run.worktree.as_deref().map(std::path::Path::new) {
+        Some(wt) if !run.is_ephemeral && wt.is_dir() => wt.to_path_buf(),
+        _ => primary_workspace_root(config),
+    }
+}
+
+/// Read and parse the specification Markdown file for `run` read-only from its owning checkout.
 pub(crate) fn read_spec_readonly(
     config: &StateEngineConfig,
     run: &crate::types::RunRecord,
 ) -> Option<SpecDocument> {
-    let primary = primary_workspace_root(config);
+    read_spec_readonly_at(config, run, &run_spec_root(config, run))
+}
+
+/// Read and parse the specification Markdown file for `run` read-only from checkout `root`.
+fn read_spec_readonly_at(
+    config: &StateEngineConfig,
+    run: &crate::types::RunRecord,
+    root: &std::path::Path,
+) -> Option<SpecDocument> {
     let rel = if let Some(ref sp) = run.spec_path {
         sp.clone()
     } else if run.is_ephemeral {
@@ -20,7 +40,7 @@ pub(crate) fn read_spec_readonly(
     } else {
         return None;
     };
-    let raw = read_confined_utf8(&primary, &rel).ok()?;
+    let raw = read_confined_utf8(root, &rel).ok()?;
     let owning_col = match_spec_collection(&config.spec_collections, &rel).and_then(|col_key| {
         config
             .spec_collections

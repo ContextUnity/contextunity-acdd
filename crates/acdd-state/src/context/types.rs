@@ -2,7 +2,7 @@
 
 use crate::store::traits::StateReader;
 use crate::types::{
-    BlackboardRecord, GateNodeRecord, RejectionFindings, RunGraphSnapshot, RunRecord,
+    BlackboardRecord, GateNodeRecord, RejectionFindings, ReviewCycles, RunGraphSnapshot, RunRecord,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::{GateDef, ResolvedWorkflow};
@@ -50,6 +50,8 @@ pub struct ClaimContextRequest {
     pub blackboard_items: Vec<BlackboardRecord>,
     /// True when prior `architectural_drift` findings require discarding cached builder context.
     pub context_reset_required: bool,
+    /// Cumulative rejected build/review cycles of the owning task (task gates only).
+    pub review_cycles: Option<ReviewCycles>,
     /// Target response byte ceiling (`10,000` compact soft ceiling, `32,768` full ceiling, or explicit test cap).
     pub response_max_bytes: usize,
     /// Optional hard response envelope byte cap (`ResponsePolicy.max_output_bytes` when `response_max_bytes` is a soft ceiling).
@@ -114,6 +116,9 @@ pub struct ClaimResp {
     /// True when prior `architectural_drift` findings require discarding cached builder context.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context_reset_required: bool,
+    /// Cumulative rejected build/review cycles of the owning task against `limits.max_review_cycles`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_cycles: Option<ReviewCycles>,
     /// Tier 1: Mandatory contract/task specification excerpt.
     pub contract: Value,
     /// Tier 1: Mandatory resolved guidance entries (never truncated; fails with `GuidanceBudgetExceeded` on hard-cap overflow).

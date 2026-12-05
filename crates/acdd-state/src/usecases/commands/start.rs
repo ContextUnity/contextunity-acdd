@@ -762,14 +762,6 @@ fn assign_root_gate_scopes(gates: &mut [crate::workflow::GateDef], scope: &[Stri
     }
 }
 
-fn normalize_scope_entry(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .to_owned()
-}
-
 fn derive_spec_planning_scope(
     primary: &Path,
     checkout: &StateEngineConfig,
@@ -778,10 +770,9 @@ fn derive_spec_planning_scope(
     let mut scope = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut push_entry = |raw: &str, check_file: bool| {
-        let norm = normalize_scope_entry(raw);
-        if norm.is_empty() {
+        let Some(norm) = acdd_core::path_policy::normalize_rel_path(raw) else {
             return;
-        }
+        };
         let pat = if norm.contains(['*', '?', '[', '{'])
             || (check_file
                 && (checked_child(primary, Path::new(&norm)).is_ok_and(|p| p.is_file())

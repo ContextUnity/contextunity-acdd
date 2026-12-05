@@ -563,6 +563,7 @@ fn validate_workspace_config_profile_and_spec_matrix() {
             paths: vec!["src/{a".to_owned()],
             reason: "need malformed".to_owned(),
             worker_id: None,
+            owners: Vec::new(),
         }),
     )
     .unwrap_err();

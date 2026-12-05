@@ -1,5 +1,6 @@
 use crate::models::DocSection;
 use acdd_core::lint::ArchRuleSpec;
+use acdd_core::path_policy::normalize_rel_path;
 use acdd_spec::frontmatter::split_frontmatter;
 use anyhow::Result;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -495,32 +496,18 @@ fn parse_acdd_rule_block(
 
 /// Returns `true` when `path` is a non-archived Spec document under any configured `specs.*.path`.
 fn is_spec_path(path: &str, spec_paths: &[String]) -> bool {
-    let relative = path
-        .strip_prefix('[')
-        .and_then(|rest| rest.split_once("]/").map(|(_, rel)| rel))
-        .unwrap_or(path)
-        .trim_start_matches("./")
-        .replace('\\', "/");
-    let rel_parts: Vec<&str> = relative
-        .split('/')
-        .filter(|part| !part.is_empty())
-        .collect();
-    let Some(file_name) = rel_parts.last().copied() else {
+    let Some(relative) = normalize_rel_path(
+        path.strip_prefix('[')
+            .and_then(|rest| rest.split_once("]/").map(|(_, rel)| rel))
+            .unwrap_or(path),
+    ) else {
         return false;
     };
-    if file_name == "README.md" || file_name == "AGENTS.md" {
+    let rel_parts: Vec<&str> = relative.split('/').collect();
+    if matches!(rel_parts.last(), Some(&("README.md" | "AGENTS.md"))) {
         return false;
     }
-    for spec_path in spec_paths {
-        let spec_norm = spec_path
-            .trim()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_matches('/')
-            .to_owned();
-        if spec_norm.is_empty() {
-            continue;
-        }
+    for spec_norm in spec_paths.iter().filter_map(|raw| normalize_rel_path(raw)) {
         for variant in acdd_core::path_policy::expand_glob_braces(&spec_norm) {
             let has_wildcards =
                 variant.contains('*') || variant.contains('?') || variant.contains('[');

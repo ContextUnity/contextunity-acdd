@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use super::traverse::{workspace_walk, WalkOptions};
 use acdd_core::config::Adapter;
 use acdd_core::fs::checked_child;
-use ignore::WalkBuilder;
 
 pub(super) fn error(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
@@ -100,25 +100,21 @@ fn walk_non_symlinked(
     base: &Path,
     rel_prefix: &str,
 ) -> ignore::Walk {
-    let mut builder = WalkBuilder::new(root);
-    builder
-        .hidden(false)
-        .follow_links(false)
-        .same_file_system(true)
-        .git_ignore(true)
-        .require_git(false);
     let ignored = ignored_names.clone();
     let watch_entry = watch.cloned();
     let watch_root = base.to_path_buf();
     let watch_prefix = rel_prefix.to_owned();
-    builder.filter_entry(move |item| {
+    let options = WalkOptions {
+        same_file_system: true,
+        ..WalkOptions::default()
+    };
+    workspace_walk(root, options, move |item| {
         if let Some(watch) = &watch_entry {
             watch.observe(item, &watch_root, &watch_prefix);
         }
         !item.path_is_symlink()
             && !ignored.contains(&item.file_name().to_string_lossy().to_string())
-    });
-    builder.build()
+    })
 }
 
 struct CandidateWalker<'a, F> {

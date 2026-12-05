@@ -94,15 +94,16 @@ impl JavascriptPackageRegistry {
                 } else {
                     continue;
                 };
-                let included = patterns.iter().any(|pattern| {
-                    !pattern.starts_with('!')
-                        && match_mapping(pattern.trim_start_matches("./"), relative).is_some()
-                });
-                let excluded = patterns.iter().any(|pattern| {
-                    pattern.strip_prefix('!').is_some_and(|pattern| {
-                        match_mapping(pattern.trim_start_matches("./"), relative).is_some()
-                    })
-                });
+                let matches = |pattern: &str| {
+                    acdd_core::path_policy::normalize_rel_path(pattern)
+                        .is_some_and(|pattern| match_mapping(&pattern, relative).is_some())
+                };
+                let included = patterns
+                    .iter()
+                    .any(|pattern| !pattern.starts_with('!') && matches(pattern));
+                let excluded = patterns
+                    .iter()
+                    .any(|pattern| pattern.strip_prefix('!').is_some_and(matches));
                 if !included || excluded {
                     continue;
                 }

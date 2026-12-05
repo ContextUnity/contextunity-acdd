@@ -372,3 +372,55 @@ fn scanner_delta_policy_matrix() {
         }
     }
 }
+
+#[test]
+fn resolve_file_path_handles_dot_slash_and_absolute_paths() {
+    let workspace = Workspace::new();
+    workspace.write("test.rs", "pub fn test() {}");
+    let temp_dir = workspace.canonical_root();
+    let file_path = temp_dir.join("test.rs");
+
+    let adapter = acdd_core::config::Adapter {
+        roots: vec![temp_dir.clone()],
+        ..Default::default()
+    };
+
+    // 1. Plain relative
+    let resolved = acdd_core::config::resolve_file_path(&temp_dir, &adapter, "test.rs").unwrap();
+    assert_eq!(resolved, file_path);
+
+    // 2. Leading ./
+    let resolved = acdd_core::config::resolve_file_path(&temp_dir, &adapter, "./test.rs").unwrap();
+    assert_eq!(resolved, file_path);
+
+    // 3. Absolute path inside root
+    let resolved =
+        acdd_core::config::resolve_file_path(&temp_dir, &adapter, file_path.to_str().unwrap())
+            .unwrap();
+    assert_eq!(resolved, file_path);
+
+    // 4. Absolute path outside root
+    let outside = std::env::temp_dir().join("some_outside_file_123.rs");
+    let err = acdd_core::config::resolve_file_path(&temp_dir, &adapter, outside.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn check_root_scope_rejects_system_and_macos_private_roots_but_allows_projects() {
+    for system in [
+        "/var",
+        "/tmp",
+        "/etc",
+        "/private/var",
+        "/private/tmp",
+        "/private/etc",
+    ] {
+        let err = acdd_core::config::check_root_scope(Path::new(system), false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{system}");
+    }
+
+    let workspace = Workspace::new();
+    workspace.write("Cargo.toml", "[package]\nname = \"ok\"\n");
+    assert!(acdd_core::config::check_root_scope(&workspace.canonical_root(), false).is_ok());
+}

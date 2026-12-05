@@ -1,8 +1,8 @@
 # Upcoming Release: `v0.9`
 
-The **`v0.9`** release line builds on the shipped `v0.8.0` three-system architecture with mode-aware reads, the unified swarm gate engine, host SQLite isolation, live observability, zero-daemon approvals, and the ACP multi-harness connector.
+The **`v0.9`** release line builds on the shipped `v0.8.x` three-system architecture with mode-aware reads, the unified swarm gate engine, host SQLite isolation, live observability, zero-daemon approvals, and the ACP multi-harness connector.
 
-- **Current stable**: `v0.8.0` (`main`)
+- **Current stable**: `v0.8.2` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
 
 ---
@@ -38,9 +38,28 @@ Installed by default with `install.sh`:
 - Fixed false `unresolved` `shadowed_binding` accounting on local-variable `EdgeKind::Mutates` across all languages.
 - Organized built-in framework manifests under `manifests/{rust,python,typescript,web}/` with declarative `rmcp`, `axum`, `actix`, and `clap` packs.
 
+## Shipped in `v0.8.2`
+
+### Governance Enforcement (`AC-011`)
+- Budget overruns lift only under a numeric, non-self `{"approved_max_net_loc": N}` decision; the latest decision governs and free-text `BUDGET_OVERRIDE` lines never count.
+- Cumulative rejected build/review cycles per task escalate at `limits.max_review_cycles` (default `3`); `reopen` never resets the count.
+- `extend-scope` reserves the declared scope of every non-terminal task (pending and distinct worktrees included) and stays inside the spec `owners` roots.
+- The run worktree spec is the single source: task worktrees copy it from there, `sync` commits it to the run branch after the state update, and `claim` fails on a spec digest mismatch.
+
+### Canonical Owner Lint Rules (`LN-001`)
+- Directory walks and gitignore/glob matching go through `scanner::traverse`; path normalization goes through `acdd_core::path_policy`; temp directories and `tempfile` stay with their canonical owners.
+- `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce them at `error`.
+
 ## Planned for `v0.9`
 
 These milestones make up the `v0.9` release line before cutting `v0.9.0` to `main`:
+
+### Review Signals & Blueprint Behavior Contract (`AC-012`)
+- Reviewers see per-round net LOC deltas, weakened assertions, and foreign-scope writes; blueprints require consumers, edge cases, reference patterns, and a spec audit.
+
+### Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)
+- Built-in language-agnostic `tangle`, `shallow-module`, `field-leak`, `wide-directory`, pass-through, and complexity-ratchet rules with allow-file baselines.
+- Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog for CLI, guide, docs check, and the website.
 
 ### Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)
 - Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`).

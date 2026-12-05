@@ -267,6 +267,16 @@ pub fn normalize_rel_path(raw: &str) -> Option<String> {
     normalize_rel_path_exact(raw.trim())
 }
 
+/// Normalize like [`normalize_rel_path`], additionally mapping workspace-root spellings
+/// (`.`, `./`, `.\`) to the empty path.
+pub fn normalize_rel_path_or_root(raw: &str) -> Option<String> {
+    normalize_rel_path(raw).or_else(|| {
+        let replaced = raw.trim().replace('\\', "/");
+        (replaced.starts_with('.') && replaced.split('/').all(|seg| matches!(seg, "" | ".")))
+            .then(String::new)
+    })
+}
+
 /// Normalize a workspace-relative path without trimming leading/trailing whitespace on components.
 ///
 /// Preserves literal spaces in filenames (e.g. `"src/ leading.rs"`) while rejecting empty paths,
@@ -278,11 +288,6 @@ pub(crate) fn normalize_rel_path_exact(raw: &str) -> Option<String> {
     if raw.starts_with('/') || raw.starts_with('\\') {
         return None;
     }
-    let bytes = raw.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return None;
-    }
-
     let replaced = raw.replace('\\', "/");
     let mut segments = Vec::new();
     for seg in replaced.split('/') {
@@ -292,7 +297,9 @@ pub(crate) fn normalize_rel_path_exact(raw: &str) -> Option<String> {
             other => segments.push(other),
         }
     }
-    if segments.is_empty() {
+    // Reject Windows drive prefixes, including ones hidden behind leading `./` segments.
+    let first = segments.first()?.as_bytes();
+    if first.len() >= 2 && first[0].is_ascii_alphabetic() && first[1] == b':' {
         return None;
     }
     Some(segments.join("/"))

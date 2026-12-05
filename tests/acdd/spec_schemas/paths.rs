@@ -646,6 +646,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         dependency_receipts: Vec::new(),
         blackboard_items: Vec::new(),
         context_reset_required: false,
+        review_cycles: None,
         response_max_bytes: 32_768,
         hard_max_bytes: None,
         full_detail: true,

@@ -14,7 +14,7 @@ use crate::machine::{
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, NodeVersionExpectation,
-    StoragePreconditions, TransitionPlan, ValidatedObservations, WorktreeLifecycle,
+    RunRecord, StoragePreconditions, TransitionPlan, ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
@@ -22,12 +22,13 @@ use crate::usecases::dto::ClaimReq;
 use crate::usecases::lifecycle::{
     append_trace_event, auto_select_ready_cursor, compute_unintegrated_tasks,
     current_session_fingerprint, is_local_pid_alive, load_active_run_graph,
-    parse_cursor_for_snapshot, resolve_node_worktree, with_repo_lock_and_maintenance,
-    LoadedRunGraph,
+    parse_cursor_for_snapshot, read_confined_utf8, resolve_node_worktree,
+    with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def;
 use acdd_core::config::WORKTREES_DIR;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::format::sha256_hex;
 use acdd_core::ids::TreeOid;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::telemetry::SpanId;
@@ -132,7 +133,8 @@ fn claim_holding_repo_lock(
 
     let (target_worktree, target_branch, created_managed) = if let Some(ref wt_req) = create_wt_req
     {
-        let created = create_task_worktree(wt_req)?;
+        let run_wt = loaded.snapshot.run.worktree.as_deref().map(Path::new);
+        let created = create_task_worktree(wt_req, run_wt)?;
         (
             canonicalize_macos_var(&created.worktree),
             Some(created.branch.clone()),
@@ -143,6 +145,7 @@ fn claim_holding_repo_lock(
     };
 
     let result = (|| -> Result<crate::context::ClaimResp, AcddError> {
+        ensure_claimed_spec_matches_run(&loaded.snapshot.run, &target_worktree)?;
         let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
         let claim_tree = current_scope_tree(&target_worktree, None, &policy)?;
         let baseline_commit = if layout.is_some() {
@@ -313,6 +316,32 @@ fn claim_holding_repo_lock(
     );
 
     Ok(claim_resp)
+}
+
+/// Fail closed when the run spec present in the claimed worktree differs from the run's
+/// `spec_digest` (a manual worktree without the spec file has no divergent copy to reject).
+fn ensure_claimed_spec_matches_run(run: &RunRecord, worktree: &Path) -> Result<(), AcddError> {
+    let Some(rel) = run.spec_path.as_deref().filter(|_| !run.is_ephemeral) else {
+        return Ok(());
+    };
+    // Only a genuinely absent path is skipped; symlinks and non-files fail closed below.
+    if std::fs::symlink_metadata(worktree.join(rel))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(());
+    }
+    let raw = read_confined_utf8(worktree, rel)?;
+    if sha256_hex(raw.as_bytes()) == run.spec_digest {
+        return Ok(());
+    }
+    Err(AcddError::new(
+        ErrorCode::SpecSchemaInvalid,
+        format!(
+            "spec '{rel}' in claimed worktree '{}' does not match the run spec digest",
+            worktree.display()
+        ),
+    )
+    .with_hint("rebase the task branch onto the run branch (which carries the synced spec), or amend the spec in the run worktree and run `acdd sync`"))
 }
 
 fn plan_claim_worktree(

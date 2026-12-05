@@ -9,7 +9,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_command;
 use acdd_core::ids::TreeOid;
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
-use acdd_core::subsystems::SubsystemId;
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -62,24 +61,24 @@ pub(super) fn enforce_blueprint_max_net_loc(
         return Ok(());
     }
 
-    if has_container_budget_decision(
-        config,
-        backend,
-        snapshot,
-        node,
-        machine_gate.role.as_deref(),
-        task_ref.as_str(),
-        net_loc,
-    )? {
-        return Ok(());
+    let required = format!(
+        "escalate (`submit --action escalate`) for a numeric `{{\"approved_max_net_loc\": N}}` decision (N >= {net_loc}) from architect/coordinator/operator in `acdd_blackboard` (topic: decisions); free-text `BUDGET_OVERRIDE` lines never lift the budget"
+    );
+    let fail = |message: String| Err(AcddError::new(ErrorCode::GateVerificationFailed, message));
+    match latest_container_budget_approval(config, backend, snapshot, node)? {
+        None => fail(format!(
+            "task '{task_ref}' production net LOC delta (+{net_loc}) exceeds blueprint budget max_net_loc={max_net_loc}; reuse existing canonical owners or simplify the implementation, or {required}"
+        )),
+        Some((author, _)) if is_self_author(snapshot, node, machine_gate.role.as_deref(), &author) => {
+            fail(format!(
+                "budget approval for task '{task_ref}' (+{net_loc} net LOC) cannot be self-approved by implementer '{author}'; {required}"
+            ))
+        }
+        Some((author, approved)) if approved < net_loc => fail(format!(
+            "latest budget approval for task '{task_ref}' (approved_max_net_loc={approved} by '{author}') does not cover the production net LOC delta (+{net_loc}); the latest approval governs, so {required}"
+        )),
+        Some(_) => Ok(()),
     }
-
-    Err(AcddError::new(
-        ErrorCode::GateVerificationFailed,
-        format!(
-            "task '{task_ref}' production net LOC delta (+{net_loc}) exceeds blueprint budget max_net_loc={max_net_loc}; reuse existing canonical owners or simplify the implementation, or escalate (`submit --action escalate`) for an independent `BUDGET_OVERRIDE: <reason>` decision from architect/coordinator/operator in `acdd_blackboard` (topic: decisions)"
-        ),
-    ))
 }
 
 fn compute_scoped_prod_net_loc(
@@ -174,18 +173,32 @@ fn is_test_path(rel: &str) -> bool {
         || file_name.contains(".spec.")
 }
 
-fn has_container_budget_decision(
+/// Whether `author` is the claiming worker of `node` (any revision) or the gate role itself.
+fn is_self_author(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    gate_role: Option<&str>,
+    author: &str,
+) -> bool {
+    let author = author.trim();
+    gate_role.is_some_and(|role| author.eq_ignore_ascii_case(role))
+        || node
+            .worker_id
+            .as_ref()
+            .is_some_and(|w| w.as_str() == author)
+        || snapshot
+            .claims
+            .iter()
+            .any(|c| c.node_id == node.node_id && c.worker_id.as_str() == author)
+}
+
+/// Latest open numeric budget decision `(author, approved_max_net_loc)` posted on the task container.
+fn latest_container_budget_approval(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    gate_role: Option<&str>,
-    task_ref: &str,
-    net_loc: i64,
-) -> Result<bool, AcddError> {
-    if !config.modules.is_subsystem_enabled(SubsystemId::Blackboard) {
-        return Ok(false);
-    }
+) -> Result<Option<(String, i64)>, AcddError> {
     let container_id = node.parent_id.as_deref().unwrap_or(&node.node_id);
     let container_node_ids: BTreeSet<&str> = snapshot
         .nodes
@@ -193,87 +206,38 @@ fn has_container_budget_decision(
         .filter(|n| n.node_id == container_id || n.parent_id.as_deref() == Some(container_id))
         .map(|n| n.node_id.as_str())
         .collect();
-    let mut self_authors: BTreeSet<&str> = BTreeSet::new();
-    if let Some(ref w) = node.worker_id {
-        self_authors.insert(w.as_str());
-    }
-    for claim in &snapshot.claims {
-        if claim.node_id == node.node_id {
-            self_authors.insert(claim.worker_id.as_str());
-        }
-    }
-    let is_self_author = |author: &str| -> bool {
-        gate_role.is_some_and(|role| author.eq_ignore_ascii_case(role))
-            || self_authors.contains(author)
-    };
-
-    let items = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?;
-    let mut saw_self_approved = None;
-    for item in items {
-        if item.status != BlackboardStatus::Open
-            || item.topic != BlackboardTopic::Decisions
-            || !item
-                .node_id
-                .as_deref()
-                .is_some_and(|nid| container_node_ids.contains(nid))
-            || !is_explicit_budget_override(&item.payload, net_loc)
-        {
-            continue;
-        }
-        if !is_self_author(item.author.trim()) {
-            return Ok(true);
-        }
-        saw_self_approved = Some(item.author);
-    }
-    if let Some(author) = saw_self_approved {
-        return Err(AcddError::new(
-            ErrorCode::GateVerificationFailed,
-            format!(
-                "BUDGET_OVERRIDE for task '{task_ref}' (+{net_loc} net LOC) cannot be self-approved by implementer '{author}'; escalate (`submit --action escalate`) and record approval from architect, coordinator, or operator"
-            ),
-        ));
-    }
-    Ok(false)
+    let latest = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?
+        .into_iter()
+        .filter(|item| {
+            item.status == BlackboardStatus::Open
+                && item.topic == BlackboardTopic::Decisions
+                && item
+                    .node_id
+                    .as_deref()
+                    .is_some_and(|nid| container_node_ids.contains(nid))
+        })
+        .filter_map(|item| {
+            let approved = parse_numeric_budget_approval(&item.payload)?;
+            Some(((item.created_at, item.id), item.author, approved))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, author, approved)| (author, approved));
+    Ok(latest)
 }
 
-fn is_explicit_budget_override(payload: &str, net_loc: i64) -> bool {
+/// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line; anything else is not an approval.
+fn parse_numeric_budget_approval(payload: &str) -> Option<i64> {
+    const TEXT_PREFIX: &str = "approved_budget:";
     let trimmed = payload.trim();
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if val
-            .get("budget_override")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true)
-        {
-            return true;
-        }
-        if val
+        return val
             .get("approved_max_net_loc")
-            .and_then(serde_json::Value::as_i64)
-            .is_some_and(|approved| approved >= net_loc)
-        {
-            return true;
-        }
-        return false;
+            .and_then(serde_json::Value::as_i64);
     }
-    trimmed.lines().any(|raw_line| {
+    trimmed.lines().find_map(|raw_line| {
         let line = raw_line.trim();
-        let rest = ["budget_override:", "approved_budget:"]
-            .iter()
-            .find_map(|prefix| {
-                line.get(..prefix.len())
-                    .filter(|head| head.eq_ignore_ascii_case(prefix))
-                    .map(|_| (prefix, line[prefix.len()..].trim()))
-            });
-        match rest {
-            Some((&"approved_budget:", value)) => {
-                if let Ok(approved) = value.parse::<i64>() {
-                    approved >= net_loc
-                } else {
-                    !value.is_empty()
-                }
-            }
-            Some((_, value)) => !value.is_empty(),
-            None => false,
-        }
+        line.get(..TEXT_PREFIX.len())
+            .filter(|head| head.eq_ignore_ascii_case(TEXT_PREFIX))?;
+        line[TEXT_PREFIX.len()..].trim().parse::<i64>().ok()
     })
 }

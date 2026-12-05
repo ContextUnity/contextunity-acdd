@@ -269,64 +269,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolve_file_path_handles_dot_slash_and_absolute_paths() {
-        let _cleanup = crate::fs::ScopedTempDir::create("acdd_test").unwrap();
-        let temp_dir = _cleanup.path().to_path_buf();
-        let file_path = temp_dir.join("test.rs");
-        std::fs::write(&file_path, "pub fn test() {}").unwrap();
-
-        let adapter = Adapter {
-            roots: vec![temp_dir.clone()],
-            ..Default::default()
-        };
-
-        // 1. Plain relative
-        let resolved = resolve_file_path(&temp_dir, &adapter, "test.rs").unwrap();
-        assert_eq!(resolved, file_path);
-
-        // 2. Leading ./
-        let resolved = resolve_file_path(&temp_dir, &adapter, "./test.rs").unwrap();
-        assert_eq!(resolved, file_path);
-
-        // 3. Absolute path inside root
-        let resolved = resolve_file_path(&temp_dir, &adapter, file_path.to_str().unwrap()).unwrap();
-        assert_eq!(resolved, file_path);
-
-        // 4. Absolute path outside root
-        let outside = std::env::temp_dir().join("some_outside_file_123.rs");
-        let err = resolve_file_path(&temp_dir, &adapter, outside.to_str().unwrap()).unwrap_err();
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-
-        std::fs::remove_file(&file_path).ok();
-        std::fs::remove_dir(&temp_dir).ok();
-    }
-
-    #[test]
-    fn check_root_scope_rejects_system_and_macos_private_roots_but_allows_projects() {
-        for system in [
-            "/var",
-            "/tmp",
-            "/etc",
-            "/private/var",
-            "/private/tmp",
-            "/private/etc",
-        ] {
-            let err = check_root_scope(Path::new(system), false).unwrap_err();
-            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{system}");
-        }
-
-        let _cleanup = crate::fs::ScopedTempDir::create("acdd_scope_ok").unwrap();
-        let temp_project = _cleanup.path().to_path_buf();
-        std::fs::write(
-            temp_project.join("Cargo.toml"),
-            "[package]\nname = \"ok\"\n",
-        )
-        .unwrap();
-        assert!(check_root_scope(&temp_project, false).is_ok());
-        let _ = std::fs::remove_dir_all(&temp_project);
-    }
-
-    #[test]
     fn workspace_constants_and_db_path_resolution_matrix() {
         assert_eq!(
             super::super::constants::ACDD_CONFIG_FILE,

@@ -361,14 +361,30 @@ pub(crate) fn handle_extend_scope_dyn(
     with_repo_lock_and_maintenance(config, backend, |_primary, _layout| {
         let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
         let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
-        let run_wt = loaded
-            .snapshot
-            .run
+        let run = &loaded.snapshot.run;
+        let run_wt = run
             .worktree
             .as_deref()
             .map(Path::new)
             .unwrap_or(&config.worktree);
         let policy = loaded.path_policy(config, backend, Some(run_wt))?;
+        // Ephemeral goal specs declare no owners; a non-ephemeral spec that cannot be read must
+        // not silently disable owners confinement.
+        let owners = match crate::context::slices::read_spec_readonly(config, run) {
+            Some(doc) => doc.owners,
+            None if run.is_ephemeral => Vec::new(),
+            None => {
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "cannot read run spec '{}' from '{}' to confine extend_scope to its owners",
+                        run.spec_path.as_deref().unwrap_or("<none>"),
+                        crate::context::slices::run_spec_root(config, run).display()
+                    ),
+                )
+                .with_hint("restore the spec in the run worktree, then retry extend-scope"));
+            }
+        };
         let obs = ValidatedObservations {
             path_policy: Some(policy),
             now_utc: acdd_core::telemetry::now_utc_iso_ms(),
@@ -384,6 +400,7 @@ pub(crate) fn handle_extend_scope_dyn(
                 paths: req.paths,
                 reason: req.reason,
                 worker_id: req.worker_id,
+                owners,
             }),
         )?;
         let TransitionOutcome::Plan(plan) = outcome else {

@@ -6,6 +6,7 @@ use crate::languages::registries::{
     javascript_packages::JavascriptPackageRegistry, typescript_paths::TypeScriptPathsRegistry,
 };
 use crate::languages::types::{workspace_path, ImportPath, LanguageFamily};
+use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::{
@@ -121,11 +122,10 @@ impl DependencyRegistry {
     pub fn workspace_entrypoint_candidates(&self) -> Vec<String> {
         let mut out = BTreeSet::new();
         let join_scope = |scope: &str, rel: &str| {
-            let rel = rel.trim_start_matches("./");
             if scope.is_empty() {
-                rel.to_owned()
+                normalize_rel_path(rel)
             } else {
-                format!("{scope}/{rel}")
+                normalize_rel_path(&format!("{scope}/{rel}"))
             }
         };
 
@@ -142,42 +142,42 @@ impl DependencyRegistry {
                     .trim()
                     .replace('.', "/");
                 if !mod_path.is_empty() {
-                    out.insert(join_scope(&entry.scope, &format!("{mod_path}.py")));
-                    out.insert(join_scope(&entry.scope, &format!("{mod_path}/__init__.py")));
+                    out.extend(join_scope(&entry.scope, &format!("{mod_path}.py")));
+                    out.extend(join_scope(&entry.scope, &format!("{mod_path}/__init__.py")));
                 }
             } else if !entry.target.trim().is_empty() {
-                let target = entry.target.trim().trim_start_matches("./");
-                out.insert(join_scope(&entry.scope, target));
+                let target = entry.target.trim();
+                out.extend(join_scope(&entry.scope, target));
                 for ext in ["ts", "tsx", "js", "jsx", "mjs", "cjs"] {
-                    out.insert(join_scope(&entry.scope, &format!("{target}.{ext}")));
-                    out.insert(join_scope(&entry.scope, &format!("{target}/index.{ext}")));
+                    out.extend(join_scope(&entry.scope, &format!("{target}.{ext}")));
+                    out.extend(join_scope(&entry.scope, &format!("{target}/index.{ext}")));
                 }
             }
         }
 
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("rust")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
-                out.insert(join_scope(scope, "src/lib.rs"));
-                out.insert(join_scope(scope, "src/main.rs"));
+                out.extend(join_scope(scope, "src/lib.rs"));
+                out.extend(join_scope(scope, "src/main.rs"));
             }
         }
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("javascript")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
                 for ext in ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"] {
-                    out.insert(join_scope(scope, &format!("index.{ext}")));
-                    out.insert(join_scope(scope, &format!("src/index.{ext}")));
+                    out.extend(join_scope(scope, &format!("index.{ext}")));
+                    out.extend(join_scope(scope, &format!("src/index.{ext}")));
                 }
             }
         }
         if let Some(scopes) = self.scoped_packages.get(&LanguageFamily("python")) {
             for scope in scopes.keys().filter(|s| !s.starts_with('[')) {
-                out.insert(join_scope(scope, "__init__.py"));
-                out.insert(join_scope(scope, "src/__init__.py"));
+                out.extend(join_scope(scope, "__init__.py"));
+                out.extend(join_scope(scope, "src/__init__.py"));
                 if let Some(names) = self.own_packages.get(scope) {
                     for name in names {
                         let pkg = name.replace('-', "_");
-                        out.insert(join_scope(scope, &format!("{pkg}/__init__.py")));
-                        out.insert(join_scope(scope, &format!("src/{pkg}/__init__.py")));
+                        out.extend(join_scope(scope, &format!("{pkg}/__init__.py")));
+                        out.extend(join_scope(scope, &format!("src/{pkg}/__init__.py")));
                     }
                 }
             }

@@ -401,23 +401,27 @@ pub(super) fn search_typed(
         bail!("pattern must contain a symbol fragment and be at most 1024 bytes");
     }
     let kind = kind.unwrap_or("");
-    let path = path.map(|value| {
-        strip_selector_uri_prefix(value.trim())
-            .trim_start_matches("./")
-            .trim_end_matches('/')
-    });
-    if let Some(path) = path {
-        if path.is_empty()
-            || path.starts_with('/')
-            || path.contains('\\')
-            || path
+    let normalized_path = path
+        .map(|value| {
+            let value = strip_selector_uri_prefix(value.trim());
+            // Beyond leading `./` and trailing `/`, the spelling must already be normalized:
+            // normalization may not drop interior empty or `.` segments.
+            let spelled_segments = value
+                .trim_end_matches('/')
                 .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-        {
-            bail!("path must be a nonempty workspace-relative file or directory");
-        }
-    }
-    let path = path.unwrap_or("");
+                .skip_while(|segment| *segment == ".")
+                .count();
+            acdd_core::path_policy::normalize_rel_path(value)
+                .filter(|normalized| {
+                    !value.contains('\\') && normalized.split('/').count() == spelled_segments
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!("path must be a nonempty workspace-relative file or directory")
+                })
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let path = normalized_path.as_str();
     if pattern == "*" && kind.is_empty() && path.is_empty() && classification.is_none() {
         bail!("pattern must contain a symbol fragment, or use '*' with a path, kind, or classification scope");
     }

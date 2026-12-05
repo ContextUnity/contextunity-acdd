@@ -22,7 +22,7 @@ use acdd_state::types::{
     ValidatedObservations, WorktreeLifecycle,
 };
 use acdd_state::usecases::lifecycle::to_machine_profile;
-use acdd_state::workflow::{inherit::*, schema::*, shell_template::*, validate::*};
+use acdd_state::workflow::{inherit::*, schema::*, shell_template::*, validate::*, ResourceLimits};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -816,6 +816,11 @@ fn profile_schema_and_legacy_rejection_matrix() {
             "version: 2\nprotected_paths: [Cargo.toml]\ngates:\n  - id: a\n    save:\n      report: \"CARGO.TOML\"\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
+        (
+            "zero_review_cycles",
+            "version: 2\nlimits:\n  max_review_cycles: 0\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
     ];
 
     let opts = WorkflowValidationOptions {
@@ -831,6 +836,23 @@ fn profile_schema_and_legacy_rejection_matrix() {
             .expect_err("expected validation failure");
         assert_eq!(err.code, expected_code, "case '{label}': {err}");
     }
+
+    // A workflow `limits.max_review_cycles` override reaches the resolved and machine profiles.
+    let tuned = resolve_workflow_from_str_with_dirs(
+        "version: 2\ninherit: code\nlimits:\n  max_review_cycles: 5\n",
+        "tuned_review_cycles",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    validate_workflow(&tuned, &opts).unwrap();
+    assert_eq!(tuned.limits.max_review_cycles, 5);
+    assert_eq!(
+        to_machine_profile(&tuned, None).unwrap().max_review_cycles,
+        5
+    );
 
     let cases = [
         ("default", "save: {action}\ngates:\n  - id: root", false),

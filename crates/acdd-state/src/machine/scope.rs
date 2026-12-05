@@ -1,9 +1,10 @@
 //! Pure `extend_scope` planning, `is_agent_writable` / `protected_paths` validation,
-//! and `TASK_SCOPE_CONFLICT` checks against already-claimed unfinished tasks.
+//! spec `owners` confinement, and `TASK_SCOPE_CONFLICT` checks against every non-terminal
+//! task's reserved scope.
 
 use crate::machine::graph::{build_preconditions, container_scope, find_node};
 use crate::machine::inputs::{ExtendScopeInput, MachineProfileInput};
-use crate::machine::schedule::check_task_scope_overlap;
+use crate::machine::schedule::{check_task_scope_overlap, ScopeContention};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
     TransitionPlan, ValidatedObservations,
@@ -246,6 +247,39 @@ pub(crate) fn plan_auto_admit_lazy_scope(
     )))
 }
 
+/// Whether `norm` (a path or glob) stays inside the spec `owners`. A glob candidate is admitted
+/// only when an owner equals it or is recursive (`dir/` or `dir/**`) and contains its literal
+/// prefix, so a single-segment owner such as `src/*` can never be widened to `src/**`.
+fn within_owners(
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    norm: &str,
+    owners: &[String],
+) -> bool {
+    let is_glob = |s: &str| s.contains(['*', '?', '[']);
+    if !is_glob(norm) {
+        return policy.is_scope_admitted(norm, owners);
+    }
+    let literal_prefix = norm
+        .split('/')
+        .take_while(|seg| !is_glob(seg))
+        .collect::<Vec<_>>()
+        .join("/");
+    owners.iter().any(|owner| {
+        if owner == norm {
+            return true;
+        }
+        let root = if let Some(dir) = owner.strip_suffix("/**") {
+            dir
+        } else if let Some(dir) = owner.strip_suffix('/') {
+            dir
+        } else {
+            return false;
+        };
+        !is_glob(root)
+            && (literal_prefix == root || literal_prefix.starts_with(&format!("{root}/")))
+    })
+}
+
 /// Plan a pure `extend_scope` update honoring shell `ValidatedObservations` (e.g. custom DB path policy).
 pub(crate) fn plan_extend_scope_with_obs(
     snapshot: &RunGraphSnapshot,
@@ -352,13 +386,23 @@ pub(crate) fn plan_extend_scope_with_obs(
             ));
         }
 
-        // Check conflict against other already-claimed unfinished tasks ONLY.
+        if !input.owners.is_empty() && !within_owners(&policy, &norm, &input.owners) {
+            return Err(AcddError::new(
+                ErrorCode::OutOfScopeChanges,
+                format!("extend_scope path '{norm}' is outside the spec owners roots"),
+            )
+            .with_hint(format!(
+                "extend only inside owners [{}], or amend the spec owners and run `acdd sync`",
+                input.owners.join(", ")
+            )));
+        }
         check_task_scope_overlap(
             snapshot,
             &task_node.node_id,
             None,
             std::slice::from_ref(&norm),
             &format!("extend_scope path '{norm}' conflicts with"),
+            ScopeContention::Reserved,
         )?;
         normalized_paths.push(norm);
     }

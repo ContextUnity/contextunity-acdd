@@ -117,12 +117,14 @@ guidance:
     criteria:
       - "Author or amend the target spec/plan/milestone inside the configured `acdd.yaml` `specs.<spec>` directory as a concise behavioral delta (updating `ROADMAP.md` when milestone scope or sequencing changes) within claim context budgets."
       - "Bind every `AC-*` in `ac_mapping`, cite only verified symbols/invariants (`code_map_*`, `search_docs`), record explicit `negative_boundaries`, exclude `protected_paths`, and keep same-wave `scope:` globs disjoint."
+      - "Run a workspace-wide consumer census (`code_map_impact` inbound depth >= 2, `code_map_search`, `ast_grep_search`, `search_docs`) for every changed contract and admit each affected consumer into some task's `scope:`; list per-task boundary cases as `condition -> expected outcome` and the existing sibling feature each task mirrors (`contract-planning` section 4)."
       - "Run `acdd_verify` (`docs.specs`, `docs.links`, and `code.lint` `[arch, docs]`) and resolve any schema, prefix/digit, scope-overlap, broken-link, or lint diagnostics before submitting `spec_plan` proof."
   plan.review:
     description: "PHASE 2: INDEPENDENT ARCHITECTURAL & CONTRACT AUDIT"
     criteria:
       - "Audit Completeness, Correctness, and Coherence: confirm 1:1 `Goal`/`AC-*` -> task/subtask -> seam mapping, falsifiable `Trigger -> Outcome / Fail-Closed` testability across edge/concurrency/error boundaries, and alignment with ADRs, `INV-*`, and `protected_paths`."
       - "Audit `acdd.yaml` spec fit (`prefixes`, `digits`, `workflow`), wave acyclicity, strict same-wave write-scope disjointness, explicit `negative_boundaries`, and authentic symbol/invariant citations; reject to `synthesize` with actionable findings if over-engineered or underspecified."
+      - "Re-run the consumer census independently and reject when an affected consumer is outside every task scope, when boundary cases are missing or generic, or when no existing sibling feature is named for conventions to mirror."
 
 contours:
   architecture:

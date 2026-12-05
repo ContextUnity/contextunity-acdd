@@ -80,6 +80,7 @@ guidance:
       - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`); prove `Ok(None) => slow_path` non-fallbacks and benchmark hot paths on `--release`."
       - "Run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs before editing; reuse adjacent owners/DTO fields; split >600-800 LOC modules; guard UTF-8 `is_char_boundary` and empty scopes."
       - "Never add language-name checks in universal `linker/` or `db/lint/` or write parallel walkers/parsers/lexers: extend the canonical upstream owner or escalate."
+      - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests); move host owners down, never copy."
       - "Route all Spec consumers through one `acdd-spec` resolver and cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."
       - "Before submitting `tasks.build`, run `acdd context <node_cursor>` (and `code_map_analyze(mode=\"diff\")`) to re-check `specs.memories` against the live diff."
   repo.tests:
@@ -87,7 +88,7 @@ guidance:
     criteria:
       - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`; run scoped `cargo test {scope_target} <filter>` and `acdd verify`."
       - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration tests `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`, `docs/architecture/test-harness.md`)."
-      - "Do not add FS/`temp_dir`/`Workspace` tests in `crates/**/src/**` `#[cfg(test)]`: add matrix rows in canonical `tests/<domain>.rs` binaries."
+      - "No wall-clock asserts in seam tests (debug, macOS SSH): prove hot paths structurally; latency goes to `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups and verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"

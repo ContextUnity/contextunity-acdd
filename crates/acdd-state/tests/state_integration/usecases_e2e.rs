@@ -1371,7 +1371,7 @@ gates:
     fs::create_dir_all(np_linked_spec.parent().unwrap()).unwrap();
     fs::write(
         &np_linked_spec,
-        "---\nid: AC-NP\ntitle: Prune Without Archive\nstatus: planned\n---\n# Keep Linked\n",
+        "---\nid: AC-NP\ntitle: Prune Without Archive\nstatus: planned\n---\n# Keep\n",
     )
     .unwrap();
     let np_s = start_run(
@@ -1751,28 +1751,55 @@ gates:
         "pub fn u1() {}\npub fn u2() {}\n",
     )
     .unwrap();
-    for (author, decision_payload, expect_ok) in [
-        ("builder-loc", "Budget exception denied.", false),
-        ("builder-loc", "{\"approved_max_net_loc\": 2}", false),
-        ("builder-loc", "BUDGET_OVERRIDE: self-approved", false),
+    // Decisions accumulate across rows; only the latest numeric non-self approval covering +4 lifts the budget.
+    type DecisionPosts<'a> = &'a [(&'a str, &'a str)];
+    let budget_rows: [(DecisionPosts, Option<&str>); 6] = [
         (
-            "architect",
-            "BUDGET_OVERRIDE: expanded error handling",
-            true,
+            &[("architect", "BUDGET_OVERRIDE: expanded error handling")],
+            Some("exceeds blueprint budget"),
         ),
-    ] {
-        loc_eng
-            .execute(StateCommand::BlackboardPost(BlackboardPostReq {
-                run: Some(loc_rid.to_string()),
-                node: Some("t1.build".to_owned()),
-                recipient_node: None,
-                subtask_ref: None,
-                gate: Some("build".to_owned()),
-                author: author.to_owned(),
-                topic: BlackboardTopic::Decisions,
-                payload: decision_payload.to_owned(),
-            }))
-            .unwrap();
+        (
+            &[("builder-loc", "Budget exception denied.")],
+            Some("exceeds blueprint budget"),
+        ),
+        (
+            &[
+                ("architect", "{\"approved_max_net_loc\": 10}"),
+                ("coordinator", "approved_budget: 3"),
+            ],
+            Some("approved_max_net_loc=3"),
+        ),
+        (
+            &[("builder-loc", "{\"approved_max_net_loc\": 4}")],
+            Some("self-approved"),
+        ),
+        (
+            &[("builder-loc", "BUDGET_OVERRIDE: self-approved")],
+            Some("self-approved"),
+        ),
+        (
+            &[(
+                "coordinator",
+                "{\"approved_max_net_loc\": 4, \"reason\": \"error handling\"}",
+            )],
+            None,
+        ),
+    ];
+    for (posts, expect_err) in budget_rows {
+        for (author, payload) in posts {
+            loc_eng
+                .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+                    run: Some(loc_rid.to_string()),
+                    node: Some("t1.build".to_owned()),
+                    recipient_node: None,
+                    subtask_ref: None,
+                    gate: Some("build".to_owned()),
+                    author: (*author).to_owned(),
+                    topic: BlackboardTopic::Decisions,
+                    payload: (*payload).to_owned(),
+                }))
+                .unwrap();
+        }
         let res = submit_req(
             &loc_eng,
             pass_req(
@@ -1783,16 +1810,138 @@ gates:
                 true,
             ),
         );
-        if expect_ok {
-            res.expect(decision_payload);
-        } else {
-            assert_eq!(
-                res.unwrap_err().code,
-                ErrorCode::GateVerificationFailed,
-                "author={author} payload={decision_payload}"
-            );
+        match expect_err {
+            None => {
+                res.unwrap_or_else(|err| panic!("posts={posts:?}: {err:?}"));
+            }
+            Some(needle) => {
+                let err = res.unwrap_err();
+                assert_eq!(err.code, ErrorCode::GateVerificationFailed, "{posts:?}");
+                for part in [needle, "+4", "approved_max_net_loc"] {
+                    assert!(err.message.contains(part), "{posts:?}: {}", err.message);
+                }
+            }
         }
     }
+
+    // Cumulative review loop (`limits.max_review_cycles` = 3; one rejection persisted above): a coordinator
+    // build reopen never resets the count, the third rejection escalates review, and an operator reopen
+    // of the escalated review releases one claim whose rejection escalates again.
+    let loc_query = StateQueryEngine::open_read_only(loc_cfg.clone(), loc_prov.clone()).unwrap();
+    for (reopen, cycles_at_claim, escalates) in [
+        (None, 1, false),
+        (Some("t1.build"), 2, true),
+        (Some("t1.review"), 3, true),
+    ] {
+        if let Some(target) = reopen {
+            loc_eng
+                .execute(StateCommand::Reopen(ReopenReq {
+                    run: Some(loc_rid.to_string()),
+                    node: target.to_owned(),
+                    cascade: false,
+                    reason: Some("loop row".to_owned()),
+                }))
+                .unwrap();
+        }
+        if reopen == Some("t1.build") {
+            let rb = claim_node(
+                &loc_eng,
+                loc_rid.as_str(),
+                "t1.build",
+                "builder-loc",
+                None,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+            submit_req(
+                &loc_eng,
+                pass_req(
+                    loc_rid.as_str(),
+                    "t1.build",
+                    "builder-loc",
+                    Some(rb.claim_revision),
+                    true,
+                ),
+            )
+            .unwrap();
+        }
+        let rc = claim_node(
+            &loc_eng,
+            loc_rid.as_str(),
+            "t1.review",
+            "rev-loc",
+            None,
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            rc.review_cycles.map(|c| (c.count, c.limit)),
+            Some((cycles_at_claim, 3)),
+            "reopen={reopen:?}"
+        );
+        submit_req(
+            &loc_eng,
+            SubmitReq {
+                action: SubmitAction::Reject,
+                rejection_findings: Some(RejectionFindings {
+                    kind: RejectionKind::Defect,
+                    summary: "still incomplete".to_owned(),
+                    blackboard_message_id: None,
+                    items: vec![FindingItem {
+                        severity: FindingSeverity::Low,
+                        path: Some("src/lib.rs".to_owned()),
+                        message: "incomplete".to_owned(),
+                        remediation: "finish".to_owned(),
+                    }],
+                }),
+                ..pass_req(
+                    loc_rid.as_str(),
+                    "t1.review",
+                    "rev-loc",
+                    Some(rc.claim_revision),
+                    true,
+                )
+            },
+        )
+        .unwrap();
+        let StateQueryOutput::Status(status) = loc_query
+            .query(StateQuery::Status(StatusReq {
+                run: Some(loc_rid.to_string()),
+            }))
+            .unwrap()
+        else {
+            panic!("expected status output");
+        };
+        assert_eq!(status.review_cycles["task:t1"].count, cycles_at_claim + 1);
+        assert_eq!(
+            status
+                .nodes
+                .iter()
+                .any(|n| n.node_id == "task:t1:review" && n.status == NodeStatus::Escalated),
+            escalates,
+            "reopen={reopen:?}"
+        );
+    }
+    // `sync` re-plans the run from the spec but never resets the persisted cycle count.
+    loc_eng
+        .execute(StateCommand::Sync(acdd_state::usecases::dto::SyncReq {
+            run: Some(loc_rid.to_string()),
+            rebind_workflow: false,
+        }))
+        .unwrap();
+    let StateQueryOutput::Status(status) = loc_query
+        .query(StateQuery::Status(StatusReq {
+            run: Some(loc_rid.to_string()),
+        }))
+        .unwrap()
+    else {
+        panic!("expected status output");
+    };
+    assert_eq!(status.review_cycles["task:t1"].count, 4);
 
     // 7. Audit pipeline (`recon -> analyze -> triage`): predecessor_proofs propagation, `save.report` (.md/.json), and `--in-place`.
     let audit_tmp = make_temp_dir("audit-report-e2e");

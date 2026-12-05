@@ -49,43 +49,60 @@ pub(crate) fn is_task_claimed_unfinished(
     })
 }
 
-/// Reject `candidate_scope` if it overlaps any other already-claimed unfinished task.
-///
-/// Only bypasses `TASK_SCOPE_CONFLICT` against another claimed unfinished task when both tasks
-/// are `Worktree`-isolated and resolve to concrete, distinct canonical worktree paths.
+/// Which other tasks a candidate scope is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScopeContention {
+    /// Claim-time scheduling: already-claimed unfinished tasks, bypassed when both tasks are
+    /// `Worktree`-isolated and resolve to concrete, distinct canonical worktree paths.
+    ClaimedUnfinished,
+    /// `extend_scope` reservation: every non-terminal (not `Completed`/`Cancelled`) task's
+    /// declared `scope ∪ extended_scope`, regardless of worktree isolation.
+    Reserved,
+}
+
+/// Reject `candidate_scope` if it overlaps another task selected by `contention`.
 pub(crate) fn check_task_scope_overlap(
     snapshot: &RunGraphSnapshot,
     excluding_task_id: &str,
     candidate_worktree: Option<&str>,
     candidate_scope: &[String],
     conflict_prefix: &str,
+    contention: ScopeContention,
 ) -> Result<(), AcddError> {
     let my_task = crate::machine::graph::find_node(snapshot, excluding_task_id).ok();
     for other in &snapshot.nodes {
         if other.kind != NodeKind::Task || other.node_id == excluding_task_id {
             continue;
         }
-        if is_task_claimed_unfinished(snapshot, other) {
-            if my_task.is_some_and(|mine| {
-                crate::machine::scope::tasks_have_distinct_worktrees(
-                    snapshot,
-                    mine,
-                    candidate_worktree,
-                    other,
-                )
-            }) {
-                continue;
-            }
-            let other_scope = container_scope(snapshot, other);
-            if scopes_overlap(candidate_scope, &other_scope) {
-                return Err(AcddError::new(
-                    ErrorCode::TaskScopeConflict,
-                    format!(
-                        "{conflict_prefix} already-claimed unfinished task '{}'",
-                        other.node_id
-                    ),
-                ));
-            }
+        let (contended, label, hint) = match contention {
+            ScopeContention::ClaimedUnfinished => (
+                is_task_claimed_unfinished(snapshot, other)
+                    && !my_task.is_some_and(|mine| {
+                        crate::machine::scope::tasks_have_distinct_worktrees(
+                            snapshot,
+                            mine,
+                            candidate_worktree,
+                            other,
+                        )
+                    }),
+                "already-claimed unfinished",
+                None,
+            ),
+            ScopeContention::Reserved => (
+                !matches!(other.status, NodeStatus::Completed | NodeStatus::Cancelled),
+                "the reserved scope of non-terminal",
+                Some("extend only into paths no other open task declares, or escalate the task boundary"),
+            ),
+        };
+        if contended && scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
+            let err = AcddError::new(
+                ErrorCode::TaskScopeConflict,
+                format!("{conflict_prefix} {label} task '{}'", other.node_id),
+            );
+            return Err(match hint {
+                Some(h) => err.with_hint(h),
+                None => err,
+            });
         }
     }
     Ok(())

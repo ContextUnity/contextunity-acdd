@@ -169,6 +169,7 @@ pub fn to_machine_profile(
         protected_paths: profile.protected_paths.clone(),
         tags: profile.tags.clone(),
         proof_schemas,
+        max_review_cycles: profile.limits.max_review_cycles,
         gates,
     })
 }

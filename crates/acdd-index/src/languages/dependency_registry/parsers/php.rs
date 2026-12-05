@@ -80,20 +80,10 @@ fn is_composer_platform_package(name: &str) -> bool {
         || name.starts_with("lib-")
 }
 
+/// Normalizes a PSR-4 source directory; empty and project-root spellings map to `""`.
 fn normalize_psr4_dir(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().replace('\\', "/");
-    if trimmed.starts_with('/') {
-        return None;
-    }
-    let cleaned = trimmed.trim_start_matches("./").trim_matches('/');
-    if cleaned.is_empty() {
+    if raw.trim().is_empty() {
         return Some(String::new());
     }
-    if cleaned
-        .split('/')
-        .any(|segment| segment.is_empty() || matches!(segment, "." | ".."))
-    {
-        return None;
-    }
-    Some(cleaned.to_owned())
+    acdd_core::path_policy::normalize_rel_path_or_root(raw)
 }

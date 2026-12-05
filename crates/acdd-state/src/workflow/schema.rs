@@ -1,5 +1,6 @@
 //! Version-2 `WorkflowDef` schema definitions, patch types, and strict `deny_unknown_fields` deserialization.
 
+use super::limits::{ResourceLimits, ResourceLimitsPatch};
 use crate::types::{IsolationMode, SaveAction, WorktreeLifecycle};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::{canonical_json_sha256, canonical_json_string};
@@ -786,65 +787,6 @@ impl<'de> Deserialize<'de> for SavePolicyPatch {
             }),
         }
     }
-}
-
-/// Global byte and timeout limits for logs, guidance, diagnostics, and metadata (`limits:`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ResourceLimits {
-    /// Reserved maximum bytes for mandatory `contract + guidance` in `ClaimResp`/`ShowResp`.
-    pub max_guidance_bytes: usize,
-    /// Maximum log bytes persisted per trace log file.
-    pub max_log_bytes: usize,
-    /// Maximum raw stdout/stderr capture bytes held in memory.
-    pub max_capture_bytes: usize,
-    /// Maximum single log line byte length before truncation.
-    pub max_line_bytes: usize,
-    /// Maximum inline diagnostic snippet bytes included in responses.
-    pub diagnostic_inline_bytes: usize,
-    /// Maximum metadata bytes stored in spec/receipt summaries.
-    pub max_metadata_bytes: usize,
-    /// Maximum trace summary bytes persisted per trace.
-    pub max_trace_summary_bytes: usize,
-    /// Maximum wall-clock seconds before killing a gate command process group.
-    pub max_command_timeout_seconds: u64,
-}
-
-impl Default for ResourceLimits {
-    fn default() -> Self {
-        Self {
-            max_guidance_bytes: 32_768,
-            max_log_bytes: 1_048_576,
-            max_capture_bytes: 262_144,
-            max_line_bytes: 65_536,
-            diagnostic_inline_bytes: 4_096,
-            max_metadata_bytes: 2_048,
-            max_trace_summary_bytes: 2_048,
-            max_command_timeout_seconds: 1_800,
-        }
-    }
-}
-
-/// Field-wise patch for `ResourceLimits`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ResourceLimitsPatch {
-    /// Override `max_guidance_bytes`.
-    pub max_guidance_bytes: Option<usize>,
-    /// Override `max_log_bytes`.
-    pub max_log_bytes: Option<usize>,
-    /// Override `max_capture_bytes`.
-    pub max_capture_bytes: Option<usize>,
-    /// Override `max_line_bytes`.
-    pub max_line_bytes: Option<usize>,
-    /// Override `diagnostic_inline_bytes`.
-    pub diagnostic_inline_bytes: Option<usize>,
-    /// Override `max_metadata_bytes`.
-    pub max_metadata_bytes: Option<usize>,
-    /// Override `max_trace_summary_bytes`.
-    pub max_trace_summary_bytes: Option<usize>,
-    /// Override `max_command_timeout_seconds`.
-    pub max_command_timeout_seconds: Option<u64>,
 }
 
 /// Field-wise patch for `SubsystemRegistry` (`modules:`).

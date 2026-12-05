@@ -11,6 +11,7 @@ use acdd_index::db::paging;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
+use acdd_index::scanner::{workspace_files, WalkOptions};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,26 +131,22 @@ pub(crate) fn for_each_candidate_file(
     skip_internal_artifacts: bool,
     mut f: impl FnMut(&Path, String),
 ) {
-    let walker = ignore::WalkBuilder::new(worktree)
-        .follow_links(false)
-        .standard_filters(true)
-        .hidden(false)
-        .filter_entry(move |e| {
-            !matches!(e.file_name().to_str(), Some(".git" | ".worktrees"))
-                && (!skip_internal_artifacts
-                    || !matches!(e.file_name().to_str(), Some("target" | ".acdd")))
-        })
-        .build();
-    for entry in walker.flatten() {
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(worktree) else {
+    let options = WalkOptions {
+        ignore_requires_git: true,
+        ..WalkOptions::default()
+    };
+    let files = workspace_files(worktree, options, move |name| match name.to_str() {
+        Some(".git" | ".worktrees") => false,
+        Some("target" | ".acdd") => !skip_internal_artifacts,
+        _ => true,
+    });
+    for path in files {
+        let Ok(rel) = path.strip_prefix(worktree) else {
             continue;
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if policy.is_candidate_included(&rel_str) {
-            f(entry.path(), rel_str);
+            f(&path, rel_str);
         }
     }
 }

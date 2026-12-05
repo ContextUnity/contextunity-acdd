@@ -5,9 +5,6 @@ mod process;
 pub mod spawner;
 pub mod waves;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) use command::render_deduped_segments;
 pub use command::{execute_gate_commands, CommandExecReq};
 pub use spawner::{

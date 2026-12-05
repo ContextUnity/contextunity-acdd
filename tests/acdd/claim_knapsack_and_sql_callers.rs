@@ -215,6 +215,7 @@ fn sample_claim_request(
         dependency_receipts: Vec::new(),
         blackboard_items: Vec::new(),
         context_reset_required: false,
+        review_cycles: None,
         response_max_bytes,
         hard_max_bytes: None,
         full_detail: response_max_bytes > 10_000,

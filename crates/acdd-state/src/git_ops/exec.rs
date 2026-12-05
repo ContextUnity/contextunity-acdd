@@ -141,8 +141,6 @@ pub(super) fn format_message_with_trailer(message: &str, trailer: &str) -> Strin
 
 pub(super) fn failpoint_hit(step: &str) {
     acdd_core::failpoint::hit(step);
-    #[cfg(all(test, not(feature = "failpoints")))]
-    acdd_core::failpoint::hit_from_env(step);
 }
 
 pub(super) fn ensure_non_empty_git_identity<'a>(worktree: &Path) -> Vec<(&'a str, &'a str)> {

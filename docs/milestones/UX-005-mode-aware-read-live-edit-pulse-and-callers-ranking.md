@@ -6,6 +6,8 @@ status: planned
 depends_on:
   - AC-006-universal-repository-memory-synthesis
   - UX-004-mcp-tool-surface-consolidation
+  - AC-011-governance-enforcement-and-review-loop-integrity
+  - LN-001-canonical-owner-lint-rules
 guidance:
   hitl: pro
 owners:

@@ -81,6 +81,11 @@ checks, mask failures, or invent speculative layers.
 
 ## 5. Generalize Mechanism Without Test Bloat
 
+Fix lint and design findings from first principles: ask what layer each part
+belongs to and which interface should hide it, and fix related findings
+together. Never hide a finding with mechanical moves (renames, pass-through
+wrappers, relocations that keep the same coupling, test-only callers).
+
 Eliminate the defect class in production code (consolidate duplicate branches into
 one shared validator or delegate to canonical backend semantics). **Do not spawn
 standalone bug-fix tests or extra heavy harnesses per finding**; keep
@@ -109,4 +114,14 @@ Before submitting a fix or scheduling repeat review:
    rejections, or if a follow-up round mostly uncovers `incomplete-remediation`
    on the same owners or lacks index coverage or mutation proof, stop patching
    incrementally—escalate for an architectural or capacity decision and report
-   the open clusters and missing seam evidence cleanly.
+   the open clusters and missing seam evidence cleanly. Count rounds
+   cumulatively per task: reopening a gate does not reset the count.
+4. **Remediation must not grow the system**: Prefer deleting or consolidating
+   code over adding layers. Measure net production LOC per remediation round;
+   when one round adds more than the owner's defect-fix threshold, or the task
+   would exceed its approved budget, stop and escalate with options to split,
+   descope, or simplify instead of requesting a larger budget.
+5. **Never weaken existing assertions**: Do not delete, loosen, or make
+   conditional an existing test assertion to accommodate new behavior unless
+   the frozen contract changed it; migrate the assertion to the new behavior
+   with equal or stronger strength.
