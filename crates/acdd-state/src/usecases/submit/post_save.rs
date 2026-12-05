@@ -36,6 +36,39 @@ use std::path::Path;
 
 pub(super) type PersistPostSaveOutcome = (Option<CommitOid>, Option<String>, Option<String>);
 
+fn format_gate_commit_message(
+    cursor: &NodeCursor,
+    snapshot: &RunGraphSnapshot,
+    req: &SubmitReq,
+) -> String {
+    let run_name = snapshot.run.run_name.as_str();
+    let spec_line = snapshot
+        .run
+        .spec_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(summary) = req
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut msg = format!("{summary}\n\nGate: {cursor}\nRun: {run_name}");
+        if let Some(spec_id) = spec_line {
+            let _ = write!(msg, "\nSpec: {spec_id}");
+        }
+        return msg;
+    }
+
+    match spec_line {
+        Some(spec_id) => format!("acdd({cursor}): {spec_id} ({run_name})"),
+        None if !run_name.is_empty() => format!("acdd({cursor}): {run_name}"),
+        None => format!("acdd({cursor}): accept gate"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute_post_save_git(
     config: &StateEngineConfig,
@@ -225,7 +258,7 @@ pub(super) fn execute_post_save_git(
                 base_head,
                 admitted_scope: commit_scope,
                 path_policy: policy.clone(),
-                message: format!("acdd({cursor}): accept gate"),
+                message: format_gate_commit_message(cursor, snapshot, req),
                 allow_main: req.allow_main,
             },
             Some(expected_scoped_tree),
