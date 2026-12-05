@@ -20,7 +20,7 @@ use acdd_state::usecases::{
     StateCommandOutput, StateQuery, StatusReq, SubmitReq, SubtaskReq, SyncReq, VerifyReq,
 };
 use acdd_state::workflow::{ProofDef, ProofKind};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
 use std::str::FromStr;
@@ -183,21 +183,37 @@ fn render_cli_state_output<T: serde::Serialize>(
     Ok((val, md))
 }
 
-fn parse_json_or_at_file(root: &Path, raw: &str) -> Result<Value> {
+const REVIEW_EVIDENCE_HINT: &str = r#"hint: review --evidence requires {"decision":"pass"|"reject","contours":{"<contour>":{"applicable":true,"evidence":"..."}},"summary":"..."} (optional "notes")"#;
+const REJECTION_FINDINGS_HINT: &str = r#"hint: --findings requires {"summary":"...","items":[{"severity":"critical"|"high"|"medium"|"low","message":"...","remediation":"..."}]} (optional "kind":"defect"|"architectural_drift", "blackboard_message_id":<id>, item "path")"#;
+const BLACKBOARD_TOPICS_HINT: &str = "draft, notes, findings, blockers, decisions, deferred";
+const BLACKBOARD_STATUSES_HINT: &str = "open, acknowledged, resolved, carried_over";
+
+fn parse_json_or_at_file(root: &Path, raw: &str, flag: &str) -> Result<Value> {
     let trimmed = raw.trim();
     let payload = if let Some(rel) = trimmed.strip_prefix('@') {
-        let confined = paths::confined_file(root, Path::new(rel))?;
-        std::fs::read_to_string(&confined)
-            .with_context(|| format!("reading JSON payload '{}'", confined.display()))?
+        if rel.trim().is_empty() {
+            return Err(state_err_invalid(format!(
+                "empty @file path for {flag}\nhint: pass inline JSON or a workspace-relative @path (e.g. {flag} @.acdd/tmp/payload.json)"
+            )));
+        }
+        let confined = paths::confined_file(root, Path::new(rel)).map_err(|err| {
+            state_err_invalid(format!(
+                "invalid {flag} @file path '{rel}': {err}\nhint: use a workspace-relative path (e.g. {flag} @.acdd/tmp/payload.json)"
+            ))
+        })?;
+        std::fs::read_to_string(&confined).map_err(|err| {
+            state_err_invalid(format!(
+                "failed to read {flag} JSON payload '{}': {err}\nhint: verify the file exists inside the workspace or pass inline JSON",
+                confined.display()
+            ))
+        })?
     } else {
         trimmed.to_owned()
     };
     serde_json::from_str(&payload).map_err(|err| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid JSON payload: {err}"),
-        )
-        .into()
+        state_err_invalid(format!(
+            "invalid JSON payload for {flag}: {err}\nhint: pass valid JSON inline or via a workspace-relative @file (e.g. {flag} @.acdd/tmp/payload.json)"
+        ))
     })
 }
 
@@ -516,12 +532,18 @@ pub(super) fn dispatch(
             allow_main,
             worktree,
         } => {
-            let submit_action = SubmitAction::from_str(&action)?;
+            let submit_action = SubmitAction::from_str(&action).map_err(|err| {
+                state_err_invalid(format!(
+                    "invalid submit --action '{action}': {err}\nhint: use --action pass or --action reject"
+                ))
+            })?;
             let worker_id = WorkerId::new(&worker)?;
             let mut review_evidence: Option<ReviewEvidence> = None;
             let mut custom_evidence: Option<Value> = None;
+            let mut evidence_is_custom: Option<bool> = None;
+            let mut submit_run: Option<String> = None;
             if let Some(raw) = evidence.as_deref() {
-                let parsed = parse_json_or_at_file(root, raw)?;
+                let parsed = parse_json_or_at_file(root, raw, "--evidence")?;
                 let effective_run =
                     effective_run_selector(state_ctx, run.clone(), worktree.is_some());
                 let target_wt = worktree.as_deref().unwrap_or(root);
@@ -534,46 +556,92 @@ pub(super) fn dispatch(
                     effective_run.as_deref(),
                     &node,
                 )?;
+                submit_run = effective_run;
                 match proof_def {
                     ProofDef::Kind(ProofKind::Review) => {
                         let re =
                             serde_json::from_value::<ReviewEvidence>(parsed).map_err(|err| {
-                                state_err_invalid(format!("invalid review evidence: {err}"))
+                                state_err_invalid(format!(
+                                    "invalid review evidence: {err}\n{REVIEW_EVIDENCE_HINT}"
+                                ))
                             })?;
                         review_evidence = Some(re);
                     }
                     ProofDef::Scheme { .. }
                     | ProofDef::Named(_)
-                    | ProofDef::ResolvedNamed { .. }
-                    | ProofDef::Kind(_) => {
+                    | ProofDef::ResolvedNamed { .. } => {
                         custom_evidence = Some(parsed);
+                        evidence_is_custom = Some(true);
+                    }
+                    ProofDef::Kind(_) => {
+                        custom_evidence = Some(parsed);
+                        evidence_is_custom = Some(false);
                     }
                 }
             }
             let rejection_findings = findings
                 .as_deref()
                 .map(|raw| {
-                    let parsed = parse_json_or_at_file(root, raw)?;
+                    let parsed = parse_json_or_at_file(root, raw, "--findings")?;
                     serde_json::from_value::<RejectionFindings>(parsed).map_err(|err| {
-                        state_err_invalid(format!("invalid rejection findings: {err}"))
+                        state_err_invalid(format!(
+                            "invalid rejection findings: {err}\n{REJECTION_FINDINGS_HINT}"
+                        ))
                     })
                 })
                 .transpose()?;
-            state_ctx.command(StateCommand::Submit(Box::new(SubmitReq {
-                run,
-                node,
-                action: submit_action,
-                worker_id,
-                claim_revision,
-                test_target: test,
-                review_evidence,
-                rejection_findings,
-                custom_evidence,
-                verified_invariants: invariants,
-                summary,
-                allow_main,
-                worktree,
-            })))
+            let submit_node = node.clone();
+            let submit_worktree = worktree.as_ref().map(|p| p.display().to_string());
+            state_ctx
+                .command(StateCommand::Submit(Box::new(SubmitReq {
+                    run,
+                    node,
+                    action: submit_action,
+                    worker_id,
+                    claim_revision,
+                    test_target: test,
+                    review_evidence,
+                    rejection_findings,
+                    custom_evidence,
+                    verified_invariants: invariants,
+                    summary,
+                    allow_main,
+                    worktree,
+                })))
+                .map_err(|err| {
+                    if let Some(is_custom) = evidence_is_custom {
+                        if let Some(acdd_err) = err.downcast_ref::<AcddError>() {
+                            if acdd_err.code == ErrorCode::WorkflowSchemaInvalid {
+                                let show_cmd = match (
+                                    submit_run.as_deref(),
+                                    submit_worktree.as_deref(),
+                                ) {
+                                    (Some(r), _) => format!("acdd show {submit_node} --run {r}"),
+                                    (None, Some(wt)) => {
+                                        let quoted = format!("'{}'", wt.replace('\'', "'\\''"));
+                                        format!("acdd --root {quoted} show {submit_node}")
+                                    }
+                                    (None, None) => format!("acdd show {submit_node}"),
+                                };
+                                let hint = if is_custom {
+                                    format!(
+                                        "hint: custom --evidence must match the proof schema for gate '{submit_node}'; inspect it with `{show_cmd}` and resubmit corrected JSON via `--evidence '<json>'` or `--evidence @.acdd/tmp/evidence.json`"
+                                    )
+                                } else {
+                                    format!(
+                                        "hint: gate '{submit_node}' does not accept --evidence; omit --evidence and re-run `acdd submit` (inspect gate proof with `{show_cmd}`)"
+                                    )
+                                };
+                                return AcddError::new(
+                                    acdd_err.code,
+                                    format!("{}\n{hint}", acdd_err.message),
+                                )
+                                .into();
+                            }
+                        }
+                    }
+                    err
+                })
         }
         Command::ExtendScope {
             node,
@@ -645,11 +713,23 @@ pub(super) fn dispatch(
             "read" => {
                 let topic = topic
                     .as_deref()
-                    .map(BlackboardTopic::from_str)
+                    .map(|raw| {
+                        BlackboardTopic::from_str(raw).map_err(|err| {
+                            state_err_invalid(format!(
+                                "invalid blackboard --topic '{raw}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
+                            ))
+                        })
+                    })
                     .transpose()?;
                 let status = status
                     .as_deref()
-                    .map(BlackboardStatus::from_str)
+                    .map(|raw| {
+                        BlackboardStatus::from_str(raw).map_err(|err| {
+                            state_err_invalid(format!(
+                                "invalid blackboard --status '{raw}': {err}\nhint: valid statuses are {BLACKBOARD_STATUSES_HINT}"
+                            ))
+                        })
+                    })
                     .transpose()?;
                 state_ctx.query(
                     root,
@@ -666,11 +746,20 @@ pub(super) fn dispatch(
                 )
             }
             "post" => {
-                let topic_val = BlackboardTopic::from_str(topic.as_deref().ok_or_else(|| {
-                    state_err_invalid("--topic is required for blackboard --action post")
-                })?)?;
+                let raw_topic = topic.as_deref().ok_or_else(|| {
+                    state_err_invalid(format!(
+                        "--topic is required for blackboard --action post\nhint: pass --topic <{BLACKBOARD_TOPICS_HINT}> --payload \"<text>\""
+                    ))
+                })?;
+                let topic_val = BlackboardTopic::from_str(raw_topic).map_err(|err| {
+                    state_err_invalid(format!(
+                        "invalid blackboard --topic '{raw_topic}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
+                    ))
+                })?;
                 let payload_val = payload.ok_or_else(|| {
-                    state_err_invalid("--payload is required for blackboard --action post")
+                    state_err_invalid(format!(
+                        "--payload is required for blackboard --action post\nhint: pass --payload \"<text>\" alongside --topic <{BLACKBOARD_TOPICS_HINT}>"
+                    ))
                 })?;
                 let author_val = author.unwrap_or_else(|| "cli".to_owned());
                 let subtask_ref = subtask_ref.as_deref().map(SubtaskRef::new).transpose()?;
@@ -686,7 +775,7 @@ pub(super) fn dispatch(
                 }))
             }
             other => Err(state_err_invalid(format!(
-                "blackboard --action must be 'read' or 'post', got '{other}'"
+                "blackboard --action must be 'read' or 'post', got '{other}'\nhint: use --action read [--topic ...] [--status ...] or --action post --topic <topic> --payload \"<text>\""
             ))),
         },
         Command::Snapshot {
@@ -776,7 +865,7 @@ pub(super) fn dispatch(
             node,
             worktree,
         } => {
-            let parsed_args = parse_json_or_at_file(root, &args)?;
+            let parsed_args = parse_json_or_at_file(root, &args, "--args")?;
             let run = effective_run_selector(state_ctx, run, worktree.is_some());
             if run.is_none() && node.is_none() {
                 let providers =
