@@ -54,7 +54,8 @@ pub fn search_federated(
 ) -> Result<Value> {
     let generation = crate::db::paging::generation(conn, options.page)?;
     let needle = pattern.trim().to_ascii_lowercase();
-    let path_filter = query::normalize_search_path(options.path)?;
+    let path_filter_owned = query::normalize_search_path(options.path)?;
+    let path_filter = path_filter_owned.as_deref();
     let normalized_opts = SearchOptions {
         path: path_filter,
         ..*options

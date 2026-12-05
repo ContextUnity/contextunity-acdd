@@ -256,11 +256,18 @@ pub(super) fn resolve_preload_targets(
                     .iter()
                     .map(|p| {
                         let sel = request.selector.as_deref().unwrap_or(p.as_str());
-                        (p.clone(), sel, request.selector.as_deref().map(|_| p.as_str()))
+                        (
+                            p.clone(),
+                            sel,
+                            request.selector.as_deref().map(|_| p.as_str()),
+                        )
                     })
                     .collect()
             } else if let Some(sel) = request.selector.as_deref().or(request.path.as_deref()) {
-                let pf = request.path.as_deref().filter(|_| request.selector.is_some());
+                let pf = request
+                    .path
+                    .as_deref()
+                    .filter(|_| request.selector.is_some());
                 vec![(String::new(), sel, pf)]
             } else {
                 Vec::new()

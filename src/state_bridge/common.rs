@@ -782,6 +782,7 @@ fn collect_matching_spec_files(
     if globs.is_empty() || !root.is_dir() {
         return Vec::new();
     }
+    let allow_dot_acdd = globs.iter().any(|g| g.starts_with(".acdd/"));
     let mut matched = Vec::new();
     for entry in WalkDir::new(root)
         .follow_links(false)
@@ -792,10 +793,13 @@ fn collect_matching_spec_files(
             }
             let name = e.file_name().to_string_lossy();
             if e.file_type().is_dir() {
+                if name.as_ref() == ".acdd" && allow_dot_acdd && e.depth() == 1 {
+                    return true;
+                }
                 return !matches!(
                     name.as_ref(),
                     ".git" | ".acdd" | ".worktrees" | "target" | "node_modules"
-                ) && !name.starts_with('.');
+                );
             }
             true
         })

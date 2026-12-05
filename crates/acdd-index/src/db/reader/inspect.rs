@@ -578,10 +578,7 @@ pub fn batch_enclosing_for_paths(
     for &raw in paths {
         out.entry(raw.to_owned()).or_default();
         if let Some(norm) = acdd_core::path_policy::normalize_rel_path(raw) {
-            norm_to_raw
-                .entry(norm)
-                .or_default()
-                .push(raw.to_owned());
+            norm_to_raw.entry(norm).or_default().push(raw.to_owned());
         }
     }
     if norm_to_raw.is_empty() {
