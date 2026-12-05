@@ -342,6 +342,32 @@ pub fn create_scoped_commit_with_expected(
     })
 }
 
+/// Commit the working-tree contents of `paths` onto `HEAD` in `worktree` without a claim trailer,
+/// returning `None` when every path is already clean against `HEAD`.
+pub fn commit_paths_onto_head(
+    worktree: &Path,
+    paths: &[String],
+    message: &str,
+) -> Result<Option<CommitOid>, AcddError> {
+    let rels: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let clean = acdd_core::git::git_paths_clean_against_head(worktree, &rels).map_err(|err| {
+        AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("failed inspecting {paths:?} status: {err:#}"),
+        )
+    })?;
+    if clean {
+        return Ok(None);
+    }
+    ensure_branch_writable(worktree, false)?;
+    let base_head = current_head_commit(worktree)?;
+    let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(worktree)?;
+    temp_index.read_tree(base_head.as_str())?;
+    temp_index.stage_paths(paths)?;
+    let tree = temp_index.write_tree()?;
+    commit_temp_index(worktree, temp_index, idx_dir, &base_head, &tree, message).map(Some)
+}
+
 /// Write `archive_relpath` (confined + atomic), optionally commit, or idempotently recover after crash.
 pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp, AcddError> {
     let Some(norm_spec) = normalize_rel_path(&req.spec_relpath) else {

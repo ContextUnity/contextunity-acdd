@@ -16,7 +16,7 @@ light_theme = "catppuccin-latte"
 dark_theme = "catppuccin-mocha"
 
 [extra]
-version = "0.8.0"
+version = "0.8.2"
 next_minor = "0.9"
 github_url = "https://github.com/ContextUnity/contextunity-acdd"
 github_issues_url = "https://github.com/ContextUnity/contextunity-acdd/issues"

@@ -205,6 +205,13 @@ Each entry in `commands:` is one of:
   allowed on `- tasks:` blocks and `task_gate` nodes (forbidden on `root_gate`).
   All referenced tags must appear in workflow `tags:` (or `"default"`).
 - `max_attempts`: Failure/rejection budget before escalation (default `3`, `>= 1`).
+  `acdd reopen` resets this per-gate counter; the task-wide cumulative limit is
+  `limits.max_review_cycles`.
+- `limits.max_review_cycles`: Cumulative rejected build/review cycles per task
+  (default `3`, `>= 1`). The count comes from persisted rejection findings on the
+  task's gates, so `reopen`, `sync`, and `rearchitect` never reset it. The
+  rejection that reaches the limit escalates the rejecting gate. An operator
+  `acdd reopen` releases one more claim, and the next rejection escalates again.
 - `independent_from`: Requires a `worker_id` distinct from the accepted worker of named predecessor gates (`TASK_REVIEW_NOT_INDEPENDENT`).
 - `need`: Predecessor gate selectors whose accepted candidate `TreeOid` must match at submit.
 - `receipt: true`: Marks a terminal gate that records a durable receipt and closes its container.

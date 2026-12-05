@@ -264,16 +264,10 @@ impl SpecConfig {
         let variants = crate::path_policy::expand_glob_braces(other_pat);
         !variants.is_empty()
             && variants.into_iter().all(|variant| {
-                let trimmed = variant
-                    .trim()
-                    .replace('\\', "/")
-                    .trim_start_matches("./")
-                    .trim_end_matches('/')
-                    .to_owned();
-                let base = trimmed.strip_suffix("/**").unwrap_or(&trimmed);
-                if base.is_empty() {
+                let Some(normalized) = crate::path_policy::normalize_rel_path(&variant) else {
                     return false;
-                }
+                };
+                let base = normalized.strip_suffix("/**").unwrap_or(&normalized);
                 let Some(root) = self.matched_concrete_root(&format!("{base}/__probe__")) else {
                     return false;
                 };
@@ -440,21 +434,16 @@ fn validate_spec_fields_schema(
 }
 
 pub(super) fn normalize_spec_collection_path(raw: &str) -> std::result::Result<String, AcddError> {
-    let normalized = raw
-        .trim()
-        .replace('\\', "/")
-        .trim_start_matches("./")
-        .trim_end_matches('/')
-        .to_owned();
-    if normalized.is_empty() || !crate::path_policy::is_valid_scope_glob(&normalized) {
-        return Err(AcddError::new(
-            ErrorCode::SpecSchemaInvalid,
-            format!(
-                "spec collection path '{raw}' must be a normalized workspace-relative path or glob"
-            ),
-        ));
-    }
-    Ok(normalized)
+    crate::path_policy::normalize_rel_path(raw)
+        .filter(|normalized| crate::path_policy::is_valid_scope_glob(normalized))
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "spec collection path '{raw}' must be a normalized workspace-relative path or glob"
+                ),
+            )
+        })
 }
 
 pub(super) fn validate_and_normalize_specs(

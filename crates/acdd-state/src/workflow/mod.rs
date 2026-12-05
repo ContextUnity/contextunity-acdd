@@ -1,6 +1,7 @@
 //! Version-2 `WorkflowDef` parser, inheritance/patch resolver, and fail-closed validator.
 
 pub mod inherit;
+pub mod limits;
 pub mod schema;
 pub mod shell_template;
 pub mod validate;
@@ -10,9 +11,10 @@ pub use inherit::{
     embedded_workflow, resolve_optional_workflow_ref_with_dirs,
     resolve_workflow_from_str_with_dirs, resolve_workflow_ref_with_dirs,
 };
+pub use limits::ResourceLimits;
 pub use schema::{
-    CommandDef, GateDef, GateDispatchInfo, ProofDef, ProofKind, ResolvedWorkflow, ResourceLimits,
-    RoleDef, RoleExecutionMode,
+    CommandDef, GateDef, GateDispatchInfo, ProofDef, ProofKind, ResolvedWorkflow, RoleDef,
+    RoleExecutionMode,
 };
 pub use shell_template::{render_command_with_scope_target, render_command_with_test_filter};
 pub use validate::{

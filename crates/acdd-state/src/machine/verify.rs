@@ -730,6 +730,7 @@ mod tests {
                 protected_paths: Vec::new(),
                 tags: BTreeSet::from(["default".to_owned()]),
                 proof_schemas: BTreeMap::new(),
+                max_review_cycles: 3,
                 gates: vec![MachineGraphItem::TasksBlock(MachineTasksBlockDef {
                     when: None,
                     gates: vec![gate],
@@ -784,6 +785,7 @@ mod tests {
             protected_paths: vec!["Cargo.toml".to_owned()],
             tags: BTreeSet::from(["default".to_owned()]),
             proof_schemas: BTreeMap::new(),
+            max_review_cycles: 3,
             gates: Vec::new(),
         };
         let scope = vec!["**".to_owned()];

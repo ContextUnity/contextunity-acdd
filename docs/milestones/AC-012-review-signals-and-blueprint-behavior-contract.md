@@ -1,0 +1,94 @@
+---
+id: AC-012-review-signals-and-blueprint-behavior-contract
+title: "Review signals in tasks.review context and an enforced blueprint behavior contract (consumers, edge cases, reference patterns, spec audit)"
+doc_type: contract
+status: planned
+depends_on:
+  - AC-011-governance-enforcement-and-review-loop-integrity
+guidance:
+  hitl: pro
+owners:
+  - crates/acdd-state/src/context/
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/usecases/submit/
+  - crates/acdd-state/tests/state_integration/
+  - .acdd/workflows/default.yaml
+  - docs/reference/
+  - skills/
+  - website/
+  - CHANGELOG.md
+  - docs/milestones/AC-012-review-signals-and-blueprint-behavior-contract.md
+invariants:
+  - 'INV-REVIEW-SIGNALS: tasks.review context reports, for the candidate under review, the per-round production net LOC delta, existing test assertions removed or loosened by the diff, and changed paths declared in another task scope, computed by the same owners that measure budgets and scopes.'
+  - 'INV-BLUEPRINT-BEHAVIOR-CONTRACT: A blueprint task slice carries non-empty consumers, edge_cases, and reference_patterns, and blueprint_synthesis.review evidence carries a spec_audit verdict; submit fails closed when any is missing.'
+acceptance_criteria:
+  - 'AC-01: GIVEN a task candidate that adds production code across two rejected rounds, deletes or weakens an assertion in an existing test file, and edits a path declared by another task, WHEN the reviewer claims tasks.review, THEN ClaimResp reports each round delta, each weakened assertion location, and each foreign-scope path within the claim Tier 1 budget.'
+  - 'AC-02: GIVEN a blueprint slice without consumers, edge_cases, or reference_patterns, or a blueprint review without spec_audit, WHEN submitted, THEN submit fails closed naming the missing field; a complete blueprint passes.'
+  - 'AC-03: GIVEN the completed milestone, WHEN acdd validate, acdd docs check, ./website/build.sh --check, and workspace tests run, THEN they pass and guidance that restated these checks shrinks to pointers.'
+required_skills:
+  - acdd
+  - contract-planning
+  - test-suite-rules
+  - agent-instructions
+---
+
+# AC-012: Review signals and blueprint behavior contract
+
+## Goal & Non-goals
+
+**Goal.** Give reviewers the growth and drift signals that the `UX-005` run hid inside long diffs, and turn the blueprint consumer census, edge-case catalog, reference patterns, and spec audit from guidance into a schema the engine enforces.
+
+**Non-goals.**
+- Reviewer model-family diversity (operator decision: not required).
+- Authenticated operator approval for budget overrides (stays procedural per [AC-011](archive/AC-011-governance-enforcement-and-review-loop-integrity.md)).
+
+## Tasks in this milestone
+
+### task: review-signals-lens
+
+```yaml
+task_ref: review-signals-lens
+target: "Expose per-round net LOC deltas, weakened existing assertions, and foreign-scope writes in tasks.review context, reusing the submit budget measurement and the reserved-scope owner"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/context/
+  - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/tests/state_integration/
+  - docs/reference/tasks.md
+status: planned
+subtasks:
+  - subtask_ref: review-signals
+    title: "Compute and render the three review signals inside the Tier 1 claim budget"
+```
+
+- **Wave**: `0` | **Budget**: `~150` net prod LOC.
+
+### task: blueprint-behavior-contract
+
+```yaml
+task_ref: blueprint-behavior-contract
+target: "Require consumers, edge_cases, and reference_patterns in blueprint task slices and a spec_audit verdict in blueprint review evidence, then shrink the guidance that restates them"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/usecases/submit/
+  - crates/acdd-state/tests/state_integration/
+  - skills/
+  - docs/reference/workflows.md
+  - website/
+  - CHANGELOG.md
+status: planned
+subtasks:
+  - subtask_ref: schema-required-fields
+    title: "Make the slice fields and spec_audit required in the embedded code workflow proof schemas"
+  - subtask_ref: guidance-shrink
+    title: "Replace guidance that restates the enforced fields with pointers; reconcile docs and website"
+```
+
+- **Wave**: `0` (disjoint from `review-signals-lens` except `crates/acdd-state/tests/state_integration/`, split by matrix file) | **Budget**: `~80` net prod LOC.

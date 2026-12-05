@@ -117,28 +117,13 @@ pub(super) fn normalize_scope_path(path: Option<&str>, selector: &str) -> Result
     let Some(path) = path else {
         return Ok(String::new());
     };
-    let raw_path = path.trim();
-    let path = raw_path.replace('\\', "/");
-    let path = path.trim_start_matches("./");
-    let invalid = raw_path.is_empty()
-        || path.starts_with('/')
-        || path.as_bytes().contains(&0)
-        || path.split('/').any(|part| part == "..")
-        || path.split_once(':').is_some_and(|(drive, _)| {
-            drive.len() == 1 && drive.as_bytes()[0].is_ascii_alphabetic()
-        });
-    if invalid {
-        return Err(SelectorError::InvalidSyntax {
+    acdd_core::path_policy::normalize_rel_path_or_root(path).ok_or_else(|| {
+        SelectorError::InvalidSyntax {
             selector: selector.to_owned(),
             reason: "path must be workspace-relative and cannot contain parent traversal".into(),
         }
-        .into());
-    }
-    Ok(path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/"))
+        .into()
+    })
 }
 
 fn bounded_chars(value: &str, maximum: usize) -> String {

@@ -125,9 +125,13 @@ pub fn create_run_worktree(req: &CreateWorktreeReq) -> Result<CreatedWorktree, A
     create_managed_worktree(req, None)
 }
 
-/// Create a managed task-level worktree under `.worktrees/<run_name>-<task_ref>`.
-pub fn create_task_worktree(req: &CreateWorktreeReq) -> Result<CreatedWorktree, AcddError> {
-    create_managed_worktree(req, None)
+/// Create a managed task-level worktree under `.worktrees/<run_name>-<task_ref>`, copying
+/// `copy_uncommitted_paths` from `copy_source` (the run worktree) or the primary checkout.
+pub fn create_task_worktree(
+    req: &CreateWorktreeReq,
+    copy_source: Option<&Path>,
+) -> Result<CreatedWorktree, AcddError> {
+    create_managed_worktree(req, copy_source)
 }
 
 pub(crate) fn create_managed_worktree(

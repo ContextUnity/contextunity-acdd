@@ -55,6 +55,28 @@ rules:
       - "src/state_bridge/common.rs"
     message: "walkdir traversal is confined to canonical scanner, docs_check, docs_domain/walk, and state_bridge/common owners"
 
+  - id: ARCH-WALK-SINGLE-OWNER
+    invariant: INV-CANONICAL-WALK-OWNER
+    severity: error
+    kind: single_owner
+    to:
+      external_symbols: ["ignore"]
+    owner_paths:
+      - "crates/acdd-index/src/scanner/**"
+    message: "ignore-crate walks and gitignore/override matchers are built only by acdd_index::scanner (workspace_files, PathPatterns)"
+
+  - id: ARCH-PATH-NORMALIZE-SINGLE-OWNER
+    invariant: INV-CANONICAL-PATH-NORMALIZATION
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "crates/acdd-core/src/path_policy.rs"
+      languages: ["rust"]
+    ast_pattern: "$S.trim_start_matches(\"./\")"
+    message: "Normalize workspace-relative paths through acdd_core::path_policy (normalize_rel_path, normalize_rel_path_or_root) instead of hand-rolled \"./\" trimming"
+
   - id: ARCH-INDEX-SPEC-ENTRY
     severity: error
     kind: boundary_entry
@@ -217,17 +239,33 @@ rules:
     ast_pattern: "std::process::Command::new($PROGRAM)"
     message: "Subprocess spawning is confined to acdd_core::{git,sys}, acdd_state::runner, and mcp::server"
 
-  - id: ARCH-NO-PROD-TEMP-DIR
+  - id: ARCH-TEMPDIR-SINGLE-OWNER
+    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
     severity: error
     kind: ast_pattern
+    include_tests: true
     from:
       paths: ["src/**", "crates/**"]
       exclude_paths:
         - "crates/acdd-core/src/fs.rs"
-        - "crates/acdd-state/src/harness.rs"
+        - "crates/*/tests/**"
       languages: ["rust"]
     ast_pattern: "std::env::temp_dir()"
-    message: "Use acdd_core::fs::ScopedTempDir instead of raw std::env::temp_dir() in production"
+    message: "std::env::temp_dir() is owned by acdd_core::fs (temp_dir_root, ScopedTempDir); move FS/tempdir tests into canonical tests/ binaries"
+
+  - id: ARCH-TEMPFILE-SINGLE-OWNER
+    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
+    severity: error
+    kind: ast_pattern
+    include_tests: true
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "crates/acdd-state/src/harness.rs"
+        - "crates/*/tests/**"
+      languages: ["rust"]
+    ast_pattern: "tempfile::$A"
+    message: "tempfile is used in library sources only by the acdd-state test-support harness; move FS/tempdir tests into canonical tests/ binaries"
 
   - id: ARCH-NO-SET-CURRENT-DIR
     severity: error

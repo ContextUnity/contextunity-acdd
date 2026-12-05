@@ -483,6 +483,7 @@ impl RunHarness {
             protected_paths: vec!["Cargo.toml".to_owned(), "build.rs".to_owned()],
             tags: BTreeSet::from(["code".to_owned(), "docs".to_owned(), "urgent".to_owned()]),
             proof_schemas: BTreeMap::from([("blueprint".to_owned(), bp_schema)]),
+            max_review_cycles: 3,
             gates: vec![
                 MachineGraphItem::Gate(Box::new(blueprint_synthesis)),
                 MachineGraphItem::TasksBlock(MachineTasksBlockDef {
@@ -602,7 +603,7 @@ mod tests {
     }
 
     fn count_contextunity_temp_dirs() -> usize {
-        let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+        let Ok(entries) = fs::read_dir(acdd_core::fs::temp_dir_root()) else {
             return 0;
         };
         entries

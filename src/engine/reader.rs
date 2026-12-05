@@ -129,6 +129,7 @@ impl ReadRequest {
 use acdd_index::db::source::{
     check_sensitive_path as sensitive, check_sensitive_path_with_case as sensitive_with_case,
 };
+use acdd_index::scanner::{workspace_files, PathPatterns, WalkOptions};
 
 fn admitted_file(root: &Path, adapter: &Adapter, path: &str) -> Result<std::path::PathBuf> {
     let stripped = strip_root_path(path, root);
@@ -984,7 +985,7 @@ fn normalize_rel_display(path: &Path) -> String {
 struct SearchScope<'a> {
     base_root: &'a Path,
     walk_dir: std::path::PathBuf,
-    glob_matcher: Option<ignore::overrides::Override>,
+    glob_matcher: Option<PathPatterns>,
     linked_prefix: Option<String>,
 }
 
@@ -1023,10 +1024,11 @@ fn resolve_search_scope<'a>(
             }
             dir
         };
-        let mut ov = ignore::overrides::OverrideBuilder::new(base_root);
-        ov.add(rel_spec.trim_start_matches("./"))
+        let matcher = acdd_core::path_policy::normalize_rel_path(rel_spec)
+            .context("search glob pattern must name a workspace-relative path")
+            .and_then(|pattern| PathPatterns::glob(&pattern))
             .with_context(|| format!("invalid search glob pattern '{raw_path}'"))?;
-        (walk_dir, Some(ov.build()?))
+        (walk_dir, Some(matcher))
     } else {
         if rel_spec != "." && !rel_spec.is_empty() {
             sensitive(adapter, root, raw_path)?;
@@ -1072,7 +1074,7 @@ fn ensure_export_not_in_search_scope(
                 .ok()
                 .map(normalize_rel_display);
             let in_scope = match (&scope.glob_matcher, rel_match) {
-                (Some(ov), Some(rel)) => ov.matched(Path::new(&rel), false).is_whitelist(),
+                (Some(matcher), Some(rel)) => matcher.matches(&rel),
                 (None, _) => true,
                 _ => false,
             };
@@ -1117,23 +1119,22 @@ fn search_directory_or_glob(
     let mut kept = 0;
     let mut truncated = false;
 
-    let walker = ignore::WalkBuilder::new(&walk_dir)
-        .follow_links(false)
-        .standard_filters(true)
-        .filter_entry(move |entry| {
-            let name = entry.file_name();
-            name != ".git" && name != ".acdd" && (targets_archive || name != "archive")
-        })
-        .sort_by_file_name(|a, b| a.cmp(b))
-        .build();
+    let options = WalkOptions {
+        skip_hidden: true,
+        ignore_requires_git: true,
+        sort_by_name: true,
+        ..WalkOptions::default()
+    };
+    let files = workspace_files(&walk_dir, options, move |name| {
+        name != ".git" && name != ".acdd" && (targets_archive || name != "archive")
+    });
 
-    for entry in walker {
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+    for file in files {
+        let path = file.as_path();
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
             continue;
-        }
-        let path = entry.path();
-        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        };
+        if meta.file_type().is_symlink() {
             continue;
         }
         let Ok(rel) = path.strip_prefix(base_root) else {
@@ -1143,10 +1144,11 @@ fn search_directory_or_glob(
         if !targets_archive && (rel_str.starts_with("archive/") || rel_str.contains("/archive/")) {
             continue;
         }
-        if let Some(ref ov) = glob_matcher {
-            if !ov.matched(Path::new(&rel_str), false).is_whitelist() {
-                continue;
-            }
+        if glob_matcher
+            .as_ref()
+            .is_some_and(|matcher| !matcher.matches(&rel_str))
+        {
+            continue;
         }
         if let Some(dest) = export_dest {
             ensure!(
@@ -1163,9 +1165,6 @@ fn search_directory_or_glob(
         {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
         if meta.len() > adapter.limits.max_file_bytes {
             continue;
         }

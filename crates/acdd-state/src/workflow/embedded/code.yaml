@@ -103,6 +103,18 @@ proofs:
                 type: array
                 items:
                   type: string
+              consumers:
+                type: array
+                items:
+                  type: string
+              edge_cases:
+                type: array
+                items:
+                  type: string
+              reference_patterns:
+                type: array
+                items:
+                  type: string
               max_net_loc:
                 type: integer
                 minimum: 1
@@ -157,11 +169,11 @@ roles:
   architect:
     mode: subagent
     reuse_on_reject: true
-    guidance: "Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt; reuse the same worker on blueprint rejection."
+    guidance: "Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt; reuse the same worker on blueprint rejection. Amend the spec only in the run worktree and run `acdd sync` (commits it to the run branch; new task worktrees copy it), leave live task worktrees untouched and rebase each task branch onto the run branch before resuming its builder (claim rejects a spec digest mismatch). Re-plan a new AC, CLI/MCP surface, or tool-count change as its own task with its own budget, never as a scope extension of an in-progress task."
   builder:
     mode: subagent
     reuse_on_reject: true
-    guidance: "Spawn a builder subagent in the assigned worktree with thin prompt; reuse the same worker on review rejection and handle BUDGET_OVERRIDE escalations."
+    guidance: "Spawn a builder subagent in the assigned worktree with thin prompt; reuse the same worker on review rejection. Approve budget overruns only as numeric `{\"approved_max_net_loc\": N, \"reason\": \"...\"}` decisions (the engine applies only the latest non-self numeric approval covering the measured net LOC; free text never lifts the budget), raise a task's ceiling at most once, and above 2x the blueprint `max_net_loc` stop: critically assess the growth (duplicates, speculative layers, scope drift, split or descope options), present the conclusion and recommendation to the operator, and wait for their decision. The engine counts rejected build/review cycles per task across reopen (`review_cycles`) and escalates at `limits.max_review_cycles`; hand an escalated task to the operator instead of reopening it."
   independent_reviewer:
     mode: subagent
     reuse_on_reject: false
@@ -189,12 +201,20 @@ guidance:
       - "Audit canonical owners (`code_map_*`, `get_doc` / ADRs) first and map every spec `AC-*` in `ac_mapping` and `cited_invariants` at the architectural seam level."
       - "Keep blueprints strictly at architectural seams — canonical owners, layer boundaries, `incoming_seams`/`outgoing_seams`, `negative_boundaries`, realistic `max_net_loc`, and behavioral `verification_seam`s. Do NOT write pseudocode, exact CLI flags, raw SQL queries, or line-by-line implementation recipes in blueprint prose; defer missing upstream capabilities in unrelated subsystems to a separate milestone or escalate instead of expanding task scope."
       - "Verify disjoint same-wave write scopes, `protected_paths` exclusion, and required doc/ADR deltas, then post a concise architectural decision via `acdd_blackboard` (`topic: decisions`) and cite its ID in `blackboard_decision_id`."
+      - "Slice tasks vertically: land each new public producer with its first real production consumer in the same task, because per-task `dead_tails` forces producer-only tasks to wire consumers inside other tasks' scopes. Size `max_net_loc` from every touched producer and consumer surface and split instead of planning on overrides."
+      - "CONSUMER CENSUS: for every new or changed contract (type, function signature, enum variant, CLI flag, MCP field or tool, config key, DB column, file format, error code, rendered output), enumerate producers and consumers workspace-wide — `code_map_impact` (inbound, depth >= 2), `code_map_search`, `ast_grep_search`, and `search_docs` — across CLI, MCP, state bridge, formatters, embedded workflows, tests, docs, skills, examples, and website. Record each in the task slice `consumers` as `<path or symbol> — <how it changes or why unaffected>`, and put every affected consumer inside some task's `scope:`."
+      - "EDGE-CASE CATALOG: for each task, record in `edge_cases` the boundary conditions as `<condition> -> <expected observable outcome>`: empty, missing, malformed, legacy, and exact-limit or oversized inputs; UTF-8 boundaries; path confinement, symlinks, ignored or deleted files; missing, stale, locked, or concurrently rebuilt state; partial failure and error propagation; CLI vs MCP parity; pagination and continuation; cache keys and invalidation; test vs production code; cross-platform paths. State outcomes, not code; bind each case to the task's `verification_seam`."
+      - "DEPTH: split tasks by the knowledge each hides, not by execution order (read/process/render) or layer; give each module the narrowest interface hiding the most; weigh two designs per new module and record the rejected one in the decision; prefer designs that define edge cases out of existence (normalize once at the boundary) over handling them downstream."
+      - "REFERENCE PATTERNS: for each task, name in `reference_patterns` the existing sibling feature(s) it extends or mirrors (error codes and hints, rendering and byte budgets, pagination, fallback and fail-closed semantics, test harness and matrix) and follow their conventions; record every intentional deviation with its reason."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
       - "Audit architectural viability only: 1:1 `AC-*` coverage, canonical-owner reuse (`INV-SINGLE-OWNER`, zero duplicate parsers/resolvers/stores), crate DAG layers, `incoming_seams`/`outgoing_seams` consistency, disjoint same-wave scopes, `protected_paths`, realistic `max_net_loc`, and a valid `blackboard_decision_id`."
       - "Reject blueprints that bundle `>= 2` independent `AC-*` subsystems into one task, set `max_net_loc > 500` without split justification, omit `code_map_impact` callers of changed signatures, or cite flat `.rs` files that are directory modules."
-      - "Require a clean architectural plan WITHOUT pseudocode: do NOT demand or reject over low-level implementation details (exact CLI flag ordering, internal helper signatures, raw SQL predicates, or micro edge-case recipes) — verify those against live code and tests during `tasks.review`."
+      - "Reject temporal or layer-wise decomposition that spreads one piece of knowledge across tasks, pass-through layers, and interfaces wider than what they hide."
+      - "Reject blueprints that place a new public producer and its only production consumer in different waves, and specs whose invariants prescribe internal mechanisms or wall-clock test assertions instead of observable behavior."
+      - "Require a clean architectural plan WITHOUT pseudocode: do NOT demand implementation recipes (exact CLI flag ordering, internal helper signatures, raw SQL predicates, or how a case is coded). DO reject plans whose `consumers`, `edge_cases`, or `reference_patterns` are missing, generic, or incomplete: those are behavioral contracts, not recipes."
+      - "Verify the census independently: run `code_map_impact` / `code_map_search` / `search_docs` yourself for each changed contract, compare with the slice `consumers`, and reject any affected consumer missing from every task's `scope:`. Challenge `edge_cases` against the input, state, concurrency, parity, and pagination dimensions and against how the named `reference_patterns` already behave."
   task.code:
     description: "TASK BUILD & SEAM PROOF"
     criteria:
@@ -202,17 +222,22 @@ guidance:
       - "Route every configuration and domain-model consumer through one canonical resolver/owner without parallel parsers or ad-hoc fallback heuristics, and cover precedence/override boundaries in seam tests."
       - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`) and verify hot-path budgets proportionally."
       - "If `context_reset_required` is set, read the latest `rearchitect` decision from `acdd_blackboard` and rebuild cleanly from scratch."
+      - "extend_scope admits only spec `owners` roots that no other open task declares (`OUT_OF_SCOPE_CHANGES` / `TASK_SCOPE_CONFLICT`). Never extend scope to add a production caller for another task's surface; escalate the task boundary instead."
+      - "Fix lint and review findings from first principles: restructure the owning abstraction holistically, never hide a finding with mechanical moves (renames, pass-through wrappers, early wiring, test-only callers)."
+      - "Before editing, read `pre_task_slice` `consumers`, `edge_cases`, and `reference_patterns`: update every listed consumer, handle and test every listed case, and mirror the named sibling feature's conventions. When you find a boundary case or consumer the slice missed, post it on `acdd_blackboard` (`topic: findings`, tagged `blueprint_gap`) before handling it."
+      - "Never post or request `BUDGET_OVERRIDE`. On overrun or when a remediation round adds more than the defect-fix threshold, delete duplicate or speculative code first, then escalate the measured net LOC. Never delete, loosen, or make conditional an existing test assertion unless the contract changed it."
   task.review:
     description: "INDEPENDENT TASK REVIEW"
     criteria:
-      - "Gate 0 (Mechanism & Ownership Audit before edge-case review): verify that the change reuses existing canonical subsystems (`INV-SINGLE-OWNER`) and single-owner configuration/domain resolution without parallel parsers or fallback heuristics. If a candidate introduces a parallel parser, resolver, or heuristic for a domain already owned by an upstream subsystem, reject the mechanism immediately and route to the canonical owner — never request edge-case patches on top of a duplicate mechanism."
-      - "Verify every `AC` 1:1, concurrency/path safety, non-self-approved `BUDGET_OVERRIDE` vs measured net LOC, and `code_map_impact` / `code_map_query` (`duplicates`, `dead_tails`, `phantom_tested`, `dangling_calls`) across all contours."
-      - "Reject localized bugs as `kind: defect` (`fail: build`); reject structural violations or duplicate subsystem implementations requiring context reset as `kind: architectural_drift` (`fail_drift: rearchitect`)."
-      - "Reject N+1 loops, duplicate `>= 5`-line logic, artificial single-use micro-helper fragmentation, orphan helpers, missing assertions, or slow disk/subprocess tests for pure logic (recommend >150 LOC splits only when responsibilities are genuinely distinct)."
+      - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope; reject a parallel parser/resolver/walker/heuristic outright instead of patching it."
+      - "Verify every `AC` 1:1, each slice `consumers` entry updated, each `edge_cases` entry handled and tested, `reference_patterns` followed, net LOC within the numeric budget, and `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`; report missed cases or consumers as `blueprint_gap` findings."
+      - "Reject weakened existing assertions, writes into other tasks' `scope:`, test-only branches behind one live entry, N+1 loops, `>= 5`-line clones, single-use micro-helpers, and disk/subprocess tests for pure logic."
+      - "Route localized bugs as `kind: defect` (`fail: build`) and duplicate mechanisms or structural violations as `kind: architectural_drift` (`fail_drift: rearchitect`)."
   task.rearchitect:
     description: "ARCHITECTURAL RECOVERY AFTER DRIFT"
     criteria:
       - "Diagnose the structural drift against invariants/canonical owners and post the simplest seam correction to `acdd_blackboard` (`topic: decisions`) before routing to `build`."
+      - "Prefer deleting, consolidating, splitting the task, or descoping an `AC-*` over enlarging the budget; propose a split or descope to the operator whenever the correction would push the task beyond `2×` its blueprint `max_net_loc`."
   milestone.polish:
     description: "INTEGRATION POLISH & DOCS RECONCILIATION"
     criteria:

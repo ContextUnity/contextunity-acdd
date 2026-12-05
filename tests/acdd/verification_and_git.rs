@@ -7,7 +7,7 @@ use acdd_state::types::{
     ReviewContourResult, ReviewEvidence, RunStatus, SubmitAction,
 };
 use acdd_state::usecases::dto::{
-    BlackboardPostReq, ClaimReq, ListReq, RunReq, StartReq, SubmitReq, VerifyReq,
+    BlackboardPostReq, ClaimReq, ListReq, RunReq, StartReq, SubmitReq, SyncReq, VerifyReq,
 };
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateQuery, StateQueryEngine, StateQueryOutput,
@@ -507,6 +507,110 @@ scope: [src/lib.rs]
     assert!(ws.path(".git/acdd/state.bak.sqlite").is_file());
 }
 
+/// INV-RUN-SCOPED-SPEC-SSOT (`AC-04`): the run worktree spec is the single source for an active run.
+#[test]
+fn run_worktree_spec_ssot_sync_commit_task_copy_and_digest_guard() {
+    let ws = Workspace::new();
+    init_git_repo_on_branch(ws.root(), "main");
+    let spec = "docs/milestones/AC-011-ssot.md";
+    let spec_body = |target: &str| {
+        format!("---\nid: AC-011\ntitle: Spec SSOT\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\ntarget: {target}\nscope: [src/lib.rs]\n```\n")
+    };
+    ws.write(".acdd/workflows/e2e.yaml", GIT_E2E_PROFILE);
+    ws.write(spec, &spec_body("original"));
+    git_cmd(ws.root(), &["add", "."]);
+    git_cmd(ws.root(), &["commit", "-m", "seed ssot spec"]);
+    let engine = StateEngine::open(
+        base_engine_config(ws.root()),
+        TestProvider::full_composite(),
+    )
+    .unwrap();
+    let StateCommandOutput::Start(started) = engine
+        .execute(StateCommand::Start(StartReq {
+            spec_path: Some(spec.to_owned()),
+            workflow: Some(".acdd/workflows/e2e.yaml".to_owned()),
+            worktree: true,
+            ..StartReq::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected StartResp");
+    };
+    let rid = started.run.run_id.to_string();
+    let run_wt = PathBuf::from(started.run.worktree.clone().unwrap());
+    let run_branch = started.run.branch.clone().unwrap();
+
+    // Amend in the run worktree while the primary checkout holds a different uncommitted copy.
+    fs::write(run_wt.join(spec), spec_body("amended")).unwrap();
+    ws.write(spec, &spec_body("primary draft"));
+    engine
+        .execute(StateCommand::Sync(SyncReq {
+            run: Some(rid.clone()),
+            rebind_workflow: false,
+        }))
+        .unwrap();
+    assert_eq!(
+        git_cmd(ws.root(), &["show", &format!("{run_branch}:{spec}")]).trim_end(),
+        spec_body("amended").trim_end()
+    );
+    assert!(git_cmd(&run_wt, &["status", "--porcelain", "--", spec]).is_empty());
+
+    let claim = |force: bool| {
+        engine.execute(StateCommand::Claim(ClaimReq {
+            run: Some(rid.clone()),
+            node: Some("t1.build".to_owned()),
+            worker_id: WorkerId::new("builder-ssot").unwrap(),
+            session_fingerprint: force.then(|| "ssot-reclaim".to_owned()),
+            force,
+            steal_remote: false,
+            worktree: None,
+            detail: Default::default(),
+        }))
+    };
+    let StateCommandOutput::Claim(claimed) = claim(false).unwrap() else {
+        panic!("expected ClaimResp");
+    };
+    let task_wt = PathBuf::from(&claimed.worktree);
+    assert_ne!(task_wt, run_wt);
+    assert_eq!(
+        fs::read_to_string(task_wt.join(spec)).unwrap(),
+        spec_body("amended")
+    );
+    assert_eq!(claimed.contract["target"], "amended");
+
+    // A diverging spec copy, or a symlink in its place, fails closed in the claimed worktree.
+    fs::write(task_wt.join(spec), spec_body("diverged")).unwrap();
+    assert_eq!(claim(true).unwrap_err().code, ErrorCode::SpecSchemaInvalid);
+    #[cfg(unix)]
+    {
+        fs::remove_file(task_wt.join(spec)).unwrap();
+        std::os::unix::fs::symlink("missing.md", task_wt.join(spec)).unwrap();
+        assert_eq!(claim(true).unwrap_err().code, ErrorCode::SpecSchemaInvalid);
+        fs::remove_file(task_wt.join(spec)).unwrap();
+    }
+
+    // A later sync commits only to the run branch and leaves the live task candidate untouched;
+    // the task claim fails closed until the task branch is rebased onto the run branch.
+    git_cmd(&task_wt, &["checkout", "--", spec]);
+    fs::write(run_wt.join(spec), spec_body("amended twice")).unwrap();
+    engine
+        .execute(StateCommand::Sync(SyncReq {
+            run: Some(rid.clone()),
+            rebind_workflow: false,
+        }))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(task_wt.join(spec)).unwrap(),
+        spec_body("amended")
+    );
+    assert_eq!(claim(true).unwrap_err().code, ErrorCode::SpecSchemaInvalid);
+    git_cmd(&task_wt, &["rebase", &run_branch]);
+    let StateCommandOutput::Claim(reclaimed) = claim(true).unwrap() else {
+        panic!("expected ClaimResp");
+    };
+    assert_eq!(reclaimed.contract["target"], "amended twice");
+}
+
 #[test]
 fn blueprint_max_net_loc_and_architectural_drift_runner_seams() {
     let providers = TestProvider::full_composite();
@@ -528,6 +632,7 @@ fn blueprint_max_net_loc_and_architectural_drift_runner_seams() {
             r#"version: 2
 inherit: code
 git: { isolation: in_place, worktrees: manual }
+limits: { max_review_cycles: 2 }
 commands:
   test:
     command: "true"
@@ -766,7 +871,7 @@ gates:
                 .code,
             ErrorCode::GateVerificationFailed
         );
-        // Builder self-posting `BUDGET_OVERRIDE:` must be rejected; only architect/coordinator/operator may authorize it.
+        // Builder self-posting a numeric approval must be rejected; only architect/coordinator/operator may authorize it.
         engine
             .execute(StateCommand::BlackboardPost(BlackboardPostReq {
                 run: Some(rid.clone()),
@@ -776,7 +881,8 @@ gates:
                 gate: Some("build".to_owned()),
                 author: "w-build".to_owned(),
                 topic: BlackboardTopic::Decisions,
-                payload: "BUDGET_OVERRIDE: self-approved attempt".to_owned(),
+                payload: "{\"approved_max_net_loc\": 10, \"reason\": \"self-approved attempt\"}"
+                    .to_owned(),
             }))
             .unwrap();
         let self_override_err = engine
@@ -813,7 +919,9 @@ gates:
                 gate: Some("build".to_owned()),
                 author: "architect".to_owned(),
                 topic: BlackboardTopic::Decisions,
-                payload: "BUDGET_OVERRIDE: justified helper expansion".to_owned(),
+                payload:
+                    "{\"approved_max_net_loc\": 4, \"reason\": \"justified helper expansion\"}"
+                        .to_owned(),
             }))
             .unwrap();
         engine
@@ -854,7 +962,7 @@ gates:
                 run: Some(rid.clone()),
                 node: "t1.review".to_owned(),
                 action: SubmitAction::Reject,
-                worker_id: w_rev,
+                worker_id: w_rev.clone(),
                 claim_revision: Some(c_rev.claim_revision),
                 test_target: None,
                 review_evidence: None,
@@ -912,9 +1020,9 @@ gates:
 
         let StateCommandOutput::Claim(c_b2) = engine
             .execute(StateCommand::Claim(ClaimReq {
-                run: Some(rid),
+                run: Some(rid.clone()),
                 node: Some("t1.build".to_owned()),
-                worker_id: w_build,
+                worker_id: w_build.clone(),
                 session_fingerprint: None,
                 force: false,
                 steal_remote: false,
@@ -929,10 +1037,72 @@ gates:
             c_b2.context_reset_required,
             "t1.build claim after rearchitect must require builder context reset"
         );
+
+        // The drift rejection persists across rearchitect -> build, and the configured
+        // `limits.max_review_cycles: 2` escalates review on the second cumulative rejection.
+        let submit =
+            |node: &str, worker: &WorkerId, rev: u32, findings: Option<RejectionFindings>| {
+                engine.execute(StateCommand::Submit(Box::new(SubmitReq {
+                    run: Some(rid.clone()),
+                    node: node.to_owned(),
+                    action: if findings.is_some() {
+                        SubmitAction::Reject
+                    } else {
+                        SubmitAction::Pass
+                    },
+                    worker_id: worker.clone(),
+                    claim_revision: Some(rev),
+                    test_target: None,
+                    review_evidence: None,
+                    rejection_findings: findings,
+                    custom_evidence: None,
+                    verified_invariants: Vec::new(),
+                    summary: None,
+                    allow_main: false,
+                    worktree: None,
+                })))
+            };
+        submit("t1.build", &w_build, c_b2.claim_revision, None).unwrap();
+        let StateCommandOutput::Claim(c_rev2) = engine
+            .execute(StateCommand::Claim(ClaimReq {
+                run: Some(rid.clone()),
+                node: Some("t1.review".to_owned()),
+                worker_id: w_rev.clone(),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: None,
+                detail: Default::default(),
+            }))
+            .unwrap()
+        else {
+            panic!("expected ClaimResp on t1.review after rearchitect");
+        };
+        assert_eq!(
+            c_rev2.review_cycles.map(|c| (c.count, c.limit)),
+            Some((1, 2))
+        );
+        let defect = RejectionFindings {
+            kind: RejectionKind::Defect,
+            summary: "still incomplete".to_owned(),
+            blackboard_message_id: None,
+            items: vec![FindingItem {
+                severity: FindingSeverity::Low,
+                path: Some("src/lib.rs".to_owned()),
+                message: "incomplete".to_owned(),
+                remediation: "finish".to_owned(),
+            }],
+        };
+        let rejected = submit("t1.review", &w_rev, c_rev2.claim_revision, Some(defect)).unwrap();
+        let StateCommandOutput::Submit(rejected) = rejected else {
+            panic!("expected SubmitResp");
+        };
+        assert_eq!(rejected.new_node_status, NodeStatus::Escalated);
     }
 
-    // (b) Driven via `StateCommand::Run` + `RoleDef.runner`, `ArchitecturalDrift` -> `rearchitect`
-    // rotates `ACDD_AGENT_SESSION_ID` for the builder role and injects the CONTEXT RESET banner on stdin.
+    // (b) Driven via `StateCommand::Run` + `RoleDef.runner`: a `defect` rejection reuses the cached
+    // builder `ACDD_AGENT_SESSION_ID`, while `ArchitecturalDrift` -> `rearchitect` rotates it and
+    // injects the CONTEXT RESET banner on stdin.
     {
         let ws = Workspace::new();
         init_git_repo_on_branch(ws.root(), "dev");
@@ -951,7 +1121,7 @@ gates:
         ws.write(
             ".acdd/runner-review.sh",
             &format!(
-                "#!/bin/sh\nset -eu\ncat >/dev/null\nif [ ! -f .acdd/drift-once ]; then\n  : > .acdd/drift-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"architectural_drift\",\"summary\":\"drift\",\"items\":[{{\"severity\":\"high\",\"path\":\"src/lib.rs\",\"message\":\"drift\",\"remediation\":\"rearchitect\"}}]}}'\nfi\nexec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\"\n"
+                "#!/bin/sh\nset -eu\ncat >/dev/null\nif [ ! -f .acdd/defect-once ]; then\n  : > .acdd/defect-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"minor defect\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"typo\",\"remediation\":\"fix typo\"}}]}}'\nfi\nif [ ! -f .acdd/drift-once ]; then\n  : > .acdd/drift-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"architectural_drift\",\"summary\":\"drift\",\"items\":[{{\"severity\":\"high\",\"path\":\"src/lib.rs\",\"message\":\"drift\",\"remediation\":\"rearchitect\"}}]}}'\nfi\nexec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\"\n"
             ),
         );
         ws.write(
@@ -1043,13 +1213,18 @@ gates:
             .collect();
         assert_eq!(
             build_entries.len(),
-            2,
-            "expected two builder invocations in role-sessions.log:\n{log}"
+            3,
+            "expected three builder invocations in role-sessions.log:\n{log}"
         );
         assert_eq!(build_entries[0].1, "no", "{log}");
-        assert_eq!(build_entries[1].1, "yes", "{log}");
-        assert_ne!(
+        assert_eq!(build_entries[1].1, "no", "{log}");
+        assert_eq!(build_entries[2].1, "yes", "{log}");
+        assert_eq!(
             build_entries[0].0, build_entries[1].0,
+            "defect rejection must reuse builder session:\n{log}"
+        );
+        assert_ne!(
+            build_entries[1].0, build_entries[2].0,
             "architectural_drift -> rearchitect must rotate ACDD_AGENT_SESSION_ID:\n{log}"
         );
     }

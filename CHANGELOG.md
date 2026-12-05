@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-03
+
+### Changed (behavior)
+
+- **Numeric budget approvals (`AC-011`)**: A task exceeding its blueprint `max_net_loc` passes only under a non-self numeric `decisions` item (`{"approved_max_net_loc": N}` or `approved_budget: N`) covering the measured net LOC. The latest approval governs; free-text `BUDGET_OVERRIDE:` lines and `{"budget_override": true}` no longer lift the budget.
+- **Cumulative review-cycle limit (`AC-011`)**: Rejected build/review cycles are counted per task from persisted findings and escalate at `limits.max_review_cycles` (default `3`, configurable per workflow). `reopen`, `sync`, and `rearchitect` never reset the count; `ClaimResp`, `acdd status`, and `acdd show` report it.
+- **Reserved task scopes (`AC-011`)**: `extend-scope` rejects paths declared by any other non-terminal task, including pending tasks and tasks in distinct worktrees (`TASK_SCOPE_CONFLICT`), and paths outside the spec `owners` roots (`OUT_OF_SCOPE_CHANGES`).
+- **Run worktree spec as the single source (`AC-011`)**: Task worktrees copy the spec from the run worktree instead of the primary checkout; `acdd sync` in an ACDD-managed run worktree commits the amended spec to the run branch after the state update (live task worktrees stay untouched and claim again after rebasing onto the run branch); `claim` fails with `ACDD_SPEC_SCHEMA_INVALID` when the claimed worktree spec differs from the run digest.
+- **Canonical owner lint rules (`LN-001`)**: Directory walks and gitignore/glob matching go through `acdd_index::scanner::traverse`, path normalization through `acdd_core::path_policy` (new `normalize_rel_path_or_root`; `./C:\...` drive prefixes are rejected), and FS/tempdir tests move out of `crates/**/src`. `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce this at `error`, replacing `ARCH-NO-PROD-TEMP-DIR`.
+- **Gate guidance**: The embedded `code` workflow asks blueprints for a consumer census, edge-case catalog, reference patterns, and decomposition by hidden knowledge; review guidance checks them and reports `blueprint_gap` findings. Blueprint task slices accept and render optional `consumers`, `edge_cases`, and `reference_patterns`.
+
+### Fixed
+
+- **`seam_start_and_sync_owned_worktree_checkout_matrix`** failed since `v0.8.1` because its fixtures declared zero tasks under a workflow starting with a tasks block.
+- **Failpoint crash-recovery matrix** runs in every `cargo test` build (`acdd-state` self dev-dependency enables `failpoints`).
+
+### Migration
+
+- Replace free-text `BUDGET_OVERRIDE:` decisions with `{"approved_max_net_loc": N, "reason": "..."}`.
+- Repositories that relied on `extend-scope` into another task's declared scope must move that path through the task boundary (re-plan or `acdd sync`).
+
 ## [0.8.1] - 2026-12-01
 
 ### Added

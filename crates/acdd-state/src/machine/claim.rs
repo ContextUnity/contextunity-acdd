@@ -8,7 +8,7 @@ use crate::machine::graph::{
 use crate::machine::inputs::{ClaimDecision, ClaimInput, MachineProfileInput};
 use crate::machine::schedule::{
     check_post_task_integration_barrier, check_task_scope_overlap, pre_task_barrier_satisfied,
-    task_dependencies_satisfied,
+    task_dependencies_satisfied, ScopeContention,
 };
 use crate::types::{
     ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, IsolationMode, NodeKind, NodeStatus,
@@ -274,6 +274,7 @@ pub fn admit_claim(
             Some(input.worktree.as_str()),
             &my_scope,
             &format!("task '{task_ref}' scope overlaps"),
+            ScopeContention::ClaimedUnfinished,
         )?;
 
         if parent_task.status == NodeStatus::Ready {

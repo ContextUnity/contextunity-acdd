@@ -28,6 +28,7 @@ specs:
       - PF
       - LS
       - UX
+      - LN
     digits: 3
   plans:
     path: docs/plans

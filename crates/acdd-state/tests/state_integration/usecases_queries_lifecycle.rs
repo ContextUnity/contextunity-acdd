@@ -1970,12 +1970,16 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
     for (path, body) in [
         (
             spec,
-            "---\nid: AC-001\ntitle: Linked checkout\nstatus: active\n---\n",
+            "---\nid: AC-001\ntitle: Linked checkout\nstatus: active\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
         ),
         (".acdd/workflows/default.yaml", "version: 2\ninherit: shared\n"),
         (
             dependent,
-            "---\nid: AC-003\ntitle: Linked dependency\nstatus: active\ndepends_on: [AC-002]\n---\n",
+            "---\nid: AC-003\ntitle: Linked dependency\nstatus: active\ndepends_on: [AC-002]\n---\n### task: build\n```yaml\ntask_ref: build\ntarget: build\nscope: [src/]\n```\n",
+        ),
+        (
+            "work/AC-010.md",
+            "---\nid: AC-010\ntitle: Taskless lineage\nstatus: active\n---\n",
         ),
         (
             "work/archive/AC-002.md",
@@ -2195,22 +2199,21 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
             )
             .unwrap();
         }
+        let case_spec = match name {
+            "dependencies" | "base-missing" => dependent,
+            "alias-case" => "work/AC-004.md",
+            "relative" | "relative-cwd" => "work/AC-005.md",
+            "archive-task" | "archive-base" => "work/AC-007.md",
+            "configured" => "work/AC-009.md",
+            "rebind-worktree" => "work/AC-008.md",
+            "lineage" => "work/AC-010.md",
+            _ => spec,
+        };
         let start = |engine: &StateEngine, worktree_path| {
             start_run(
                 engine,
                 StartReq {
-                    spec_path: Some(
-                        match name {
-                            "dependencies" | "base-missing" => dependent,
-                            "alias-case" => "work/AC-004.md",
-                            "relative" | "relative-cwd" => "work/AC-005.md",
-                            "archive-task" | "archive-base" => "work/AC-007.md",
-                            "configured" => "work/AC-009.md",
-                            "rebind-worktree" => "work/AC-008.md",
-                            _ => spec,
-                        }
-                        .to_owned(),
-                    ),
+                    spec_path: Some(case_spec.to_owned()),
                     run_name: Some(RunName::new(name).unwrap()),
                     worktree_path,
                     worktree: matches!(
@@ -2325,8 +2328,8 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                     assert!(graph.dependencies[0].satisfied);
                 } else {
                     assert_eq!(
-                        fs::read(expected.join(spec)).unwrap(),
-                        fs::read(linked.join(spec)).unwrap()
+                        fs::read(expected.join(case_spec)).unwrap(),
+                        fs::read(linked.join(case_spec)).unwrap()
                     );
                 }
                 let profile = ".acdd/workflows/default.yaml";
@@ -2575,6 +2578,42 @@ fn seam_in_memory_lifecycle_subtask_blackboard_extend_scope_reopen_sync_clear() 
         }
         other => panic!("unexpected ExtendScope output: {other:?}"),
     }
+
+    // Spec `owners` confine extend_scope; an unreadable non-ephemeral run spec fails closed.
+    let spec_file = tmp.path().join(graph.run.spec_path.as_deref().unwrap());
+    let original_spec = fs::read_to_string(&spec_file).unwrap();
+    let owned_spec = original_spec.replacen("---\n", "---\nowners: [crates/c]\n", 1);
+    for (spec_body, path, expected) in [
+        (Some(&owned_spec), "crates/c/extra.rs", None),
+        (
+            Some(&owned_spec),
+            "crates/d/**",
+            Some(ErrorCode::OutOfScopeChanges),
+        ),
+        (
+            None,
+            "crates/c/other.rs",
+            Some(ErrorCode::SpecSchemaInvalid),
+        ),
+    ] {
+        match spec_body {
+            Some(body) => fs::write(&spec_file, body).unwrap(),
+            None => fs::remove_file(&spec_file).unwrap(),
+        }
+        let outcome = harness.execute(
+            &cfg,
+            &provider,
+            StateCommand::ExtendScope(ExtendScopeReq {
+                run: Some("run-life-001".to_owned()),
+                node: "t1".to_owned(),
+                paths: vec![path.to_owned()],
+                reason: "owners confinement".to_owned(),
+                worker_id: None,
+            }),
+        );
+        assert_eq!(outcome.err().map(|e| e.code), expected, "path {path}");
+    }
+    fs::write(&spec_file, &original_spec).unwrap();
 
     let snap = harness
         .load_run_graph(&RunId::new("run-life-001").unwrap())
@@ -3442,4 +3481,341 @@ fn seam_show_artifacts_profile_omission_and_context_detail_matrix() {
         };
         assert_eq!(ctx.full_detail, expect_full);
     }
+}
+
+/// `Start` replays pending tombstone cleanups: a linked-workspace spec entry is removed while an
+/// entry for a removed (missing) workspace is skipped, and the tombstone is marked cleaned.
+#[test]
+fn resume_pending_tombstone_cleanups_handles_linked_and_missing_worktree() {
+    use acdd_state::types::ArchiveCleanupEntry;
+    let cskip_tmp = make_temp_dir("tombstone-cleanup");
+    let cs_root = cskip_tmp.path();
+    init_git_repo(cs_root, "main");
+    fs::create_dir_all(cs_root.join("docs/milestones/archive")).unwrap();
+    let cskip_p = write_profile(
+        cs_root,
+        "cskip.yaml",
+        "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n",
+    );
+    let mut cs_cfg = base_config(cs_root);
+    cs_cfg.spec_collections = acdd_core::config::default_specs();
+    let cs_eng = StateEngine::open(
+        cs_cfg.clone(),
+        std::sync::Arc::new(acdd_core::ports::CompositeDomainProvider::default()),
+    )
+    .unwrap();
+    let linked_spec = cs_root.join("linked-wt/docs/milestones/AC-LNK.md");
+    fs::create_dir_all(linked_spec.parent().unwrap()).unwrap();
+    fs::write(&linked_spec, "# linked spec\n").unwrap();
+    for (id, title) in [
+        ("AC-LNK", "Linked Spec Replay"),
+        ("AC-FAIL", "Failed Cleanup Retry"),
+        ("AC-LNK2", "Replay Trigger"),
+    ] {
+        fs::write(
+            cs_root.join(format!("docs/milestones/{id}.md")),
+            format!("---\nid: {id}\ntitle: {title}\nstatus: planned\n---\n# Empty\n"),
+        )
+        .unwrap();
+    }
+    let linked_wt_abs = cs_root.join("linked-wt").canonicalize().unwrap();
+    let start = |spec: &str| {
+        start_run(
+            &cs_eng,
+            StartReq {
+                spec_path: Some(spec.to_owned()),
+                workflow: Some(cskip_p.clone()),
+                in_place: true,
+                ..StartReq::default()
+            },
+        )
+        .unwrap()
+    };
+    let lnk_s = start("docs/milestones/AC-LNK.md");
+    let mut link_tomb = sample_tombstone(
+        lnk_s.run.run_id.as_str(),
+        lnk_s.run.run_name.as_str(),
+        Some("AC-LNK"),
+        TerminalStatus::Completed,
+        Some("docs/milestones/archive/AC-LNK.md"),
+    );
+    link_tomb.workspace = linked_wt_abs.to_string_lossy().into_owned();
+    link_tomb.title = "AC-LNK".to_owned();
+    link_tomb.generation = lnk_s.run.generation + 1;
+    link_tomb.cleanup_pending = true;
+    link_tomb.cleanup_manifest = vec![
+        ArchiveCleanupEntry {
+            kind: "spec_file".to_owned(),
+            path_or_ref: "docs/milestones/AC-LNK.md".to_owned(),
+            workspace: Some(linked_wt_abs.to_string_lossy().into_owned()),
+            force: false,
+        },
+        ArchiveCleanupEntry {
+            kind: "spec_file".to_owned(),
+            path_or_ref: "docs/milestones/AC-LNK.md".to_owned(),
+            workspace: Some(
+                cs_root
+                    .parent()
+                    .unwrap()
+                    .join("removed-wt-gone")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            force: false,
+        },
+    ];
+    backend_for(&cs_cfg)
+        .exec_tx(|tx| {
+            tx.archive_and_prune_run(&empty_preconditions(lnk_s.run.generation), &link_tomb)
+        })
+        .unwrap();
+
+    // A worktree entry that Git refuses to remove (the primary checkout) keeps the tombstone pending.
+    let fail_s = start("docs/milestones/AC-FAIL.md");
+    let mut fail_tomb = sample_tombstone(
+        fail_s.run.run_id.as_str(),
+        fail_s.run.run_name.as_str(),
+        Some("AC-FAIL"),
+        TerminalStatus::Cleared,
+        None,
+    );
+    fail_tomb.workspace = cs_root.to_string_lossy().into_owned();
+    fail_tomb.generation = fail_s.run.generation + 1;
+    fail_tomb.cleanup_pending = true;
+    fail_tomb.cleanup_manifest = vec![ArchiveCleanupEntry {
+        kind: "worktree".to_owned(),
+        path_or_ref: cs_root.to_string_lossy().into_owned(),
+        workspace: None,
+        force: false,
+    }];
+    backend_for(&cs_cfg)
+        .exec_tx(|tx| {
+            tx.archive_and_prune_run(&empty_preconditions(fail_s.run.generation), &fail_tomb)
+        })
+        .unwrap();
+
+    // Each `Start` resumes pending tombstone cleanups before admitting the new run.
+    start("docs/milestones/AC-LNK2.md");
+    assert!(
+        reader_for(&cs_cfg)
+            .load_tombstone(&fail_s.run.run_id)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending,
+        "failed worktree cleanup must leave cleanup_pending=true for retry"
+    );
+    assert!(
+        !linked_spec.exists(),
+        "linked-workspace spec_file entry must be cleaned"
+    );
+    assert!(
+        cs_root.join("docs/milestones/AC-LNK.md").is_file(),
+        "primary checkout spec must not be touched by linked-workspace entries"
+    );
+    assert!(
+        !reader_for(&cs_cfg)
+            .load_tombstone(&lnk_s.run.run_id)
+            .unwrap()
+            .unwrap()
+            .cleanup_pending
+    );
+}
+
+#[test]
+fn build_path_policy_trace_pruning_and_checkout_config_invariants() {
+    use acdd_core::config::{ACDD_DIR, WORKTREES_DIR};
+    use acdd_state::store::sqlite::SqliteStateReader;
+    use acdd_state::types::NodeKind;
+    use acdd_state::usecases::lifecycle::{
+        build_path_policy, checkout_config, prune_old_run_trace_dirs,
+    };
+    let dir = make_temp_dir("lifecycle-policy");
+    let root = dir.path();
+    let harness = RunHarness::in_memory().expect("in-memory harness");
+    let mut graph = RunHarness::build_sample_graph(
+        "run-life-1",
+        "AC-001",
+        root.to_str().unwrap(),
+        None,
+        &["t1"],
+    )
+    .expect("build sample graph");
+    graph.run.collection = Some("milestones".to_owned());
+    graph.run.spec_path = Some("docs/milestones/AC-001.md".to_owned());
+    graph.run.branch = Some("feature/user-owned".to_owned());
+    for node in &mut graph.nodes {
+        if node.kind == NodeKind::Task {
+            node.branch = Some("task/AC-001-t1".to_owned());
+            node.worktree = Some(
+                root.join(WORKTREES_DIR)
+                    .join("AC-001-t1")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    harness
+        .exec_tx(|tx| tx.insert_run_graph(&graph))
+        .expect("insert graph");
+
+    let mut cfg = base_config(root);
+    cfg.spec_collections = acdd_core::config::default_specs();
+    cfg.retain_traces = 10;
+
+    // 1. build_path_policy marks active spec_path and derived archive_path as engine-managed,
+    //    isolates sibling worktree runs via zero-SQLite fast path, and scans shared checkouts.
+    let policy = build_path_policy(&cfg, &harness, &[], None, None).expect("build_path_policy");
+    assert!(!policy.is_candidate_included("docs/milestones/AC-001.md"));
+    assert!(!policy.is_candidate_included("docs/milestones/archive/AC-001.md"));
+    assert!(policy.is_candidate_included("src/lib.rs"));
+
+    let mut sibling_graph = RunHarness::build_sample_graph(
+        "run-life-2",
+        "AC-002",
+        root.to_str().unwrap(),
+        None,
+        &["t1"],
+    )
+    .expect("build sibling graph");
+    sibling_graph.run.collection = Some("milestones".to_owned());
+    sibling_graph.run.spec_path = Some("docs/milestones/AC-002.md".to_owned());
+    let wt1 = root.join(WORKTREES_DIR).join("AC-001");
+    let wt2 = root.join(WORKTREES_DIR).join("AC-002");
+    fs::create_dir_all(&wt1).expect("mkdir wt1");
+    fs::create_dir_all(&wt2).expect("mkdir wt2");
+    sibling_graph.run.worktree = Some(wt2.to_string_lossy().into_owned());
+    harness
+        .exec_tx(|tx| tx.insert_run_graph(&sibling_graph))
+        .expect("insert sibling graph");
+
+    let scoped_wt1 = build_path_policy(&cfg, &harness, &[], Some(&graph.run), Some(&wt1))
+        .expect("scoped policy wt1");
+    assert!(!scoped_wt1.is_candidate_included("docs/milestones/AC-001.md"));
+    assert!(!scoped_wt1.is_candidate_included("docs/milestones/archive/AC-001.md"));
+    assert!(
+        scoped_wt1.is_candidate_included("docs/milestones/AC-002.md"),
+        "sibling run in another worktree must not alter candidate_tree inclusion"
+    );
+
+    let corrupt_db = root.join("not-sqlite.db");
+    fs::write(&corrupt_db, b"not a sqlite database").expect("write corrupt db");
+    let bad_reader = SqliteStateReader::new(corrupt_db);
+    let fast_wt1 = build_path_policy(&cfg, &bad_reader, &[], Some(&graph.run), Some(&wt1))
+        .expect("isolated worktree fast path must bypass SQLite list_runs");
+    assert!(!fast_wt1.is_candidate_included("docs/milestones/AC-001.md"));
+    assert!(!fast_wt1.is_candidate_included("docs/milestones/archive/AC-001.md"));
+    assert!(fast_wt1.is_candidate_included("docs/milestones/AC-002.md"));
+
+    let scoped_shared =
+        build_path_policy(&cfg, &harness, &[], Some(&sibling_graph.run), Some(root))
+            .expect("scoped policy shared root");
+    assert!(!scoped_shared.is_candidate_included("docs/milestones/AC-001.md"));
+    assert!(!scoped_shared.is_candidate_included("docs/milestones/AC-002.md"));
+
+    let mut in_place_a = RunHarness::build_sample_graph(
+        "run-life-3",
+        "AC-003",
+        root.to_str().unwrap(),
+        None,
+        &["t1"],
+    )
+    .expect("build in_place_a");
+    in_place_a.run.isolation = IsolationMode::InPlace;
+    in_place_a.run.collection = Some("milestones".to_owned());
+    in_place_a.run.spec_path = Some("docs/milestones/AC-003.md".to_owned());
+    in_place_a.run.worktree = Some(wt1.to_string_lossy().into_owned());
+    let mut in_place_b = RunHarness::build_sample_graph(
+        "run-life-4",
+        "AC-004",
+        root.to_str().unwrap(),
+        None,
+        &["t1"],
+    )
+    .expect("build in_place_b");
+    in_place_b.run.isolation = IsolationMode::InPlace;
+    in_place_b.run.collection = Some("milestones".to_owned());
+    in_place_b.run.spec_path = Some("docs/milestones/AC-004.md".to_owned());
+    harness
+        .exec_tx(|tx| {
+            tx.insert_run_graph(&in_place_a)?;
+            tx.insert_run_graph(&in_place_b)
+        })
+        .expect("insert in_place runs");
+    assert!(
+        build_path_policy(&cfg, &bad_reader, &[], Some(&in_place_a.run), Some(&wt1)).is_err(),
+        "in_place runs must not skip SQLite list_runs fast path"
+    );
+    let in_place_policy = build_path_policy(&cfg, &harness, &[], Some(&in_place_b.run), Some(root))
+        .expect("shared in_place checkout policy");
+    assert!(!in_place_policy.is_candidate_included("docs/milestones/AC-001.md"));
+    assert!(!in_place_policy.is_candidate_included("docs/milestones/AC-004.md"));
+    assert!(in_place_policy.is_candidate_included("docs/milestones/AC-003.md"));
+    assert!(in_place_policy.is_candidate_included("docs/milestones/AC-002.md"));
+
+    // 2. `prune_old_run_trace_dirs` preserves active runs & `exempt_run_id` under count & byte
+    //    budgets, and fails closed (deletes nothing) when the state DB reader errors.
+    let run_root = root.join(ACDD_DIR).join("run");
+    let active_dir = run_root.join("run-active-keep");
+    let exempt_dir = run_root.join("run-exempt-keep");
+    let closed_small = run_root.join("run-closed-small");
+    let closed_big = run_root.join("run-closed-big");
+    for d in [&active_dir, &exempt_dir, &closed_small, &closed_big] {
+        fs::create_dir_all(d).expect("mkdir trace dir");
+    }
+    fs::write(active_dir.join("traces.jsonl"), vec![b'a'; 64]).unwrap();
+    fs::write(exempt_dir.join("traces.jsonl"), vec![b'e'; 64]).unwrap();
+    fs::write(closed_big.join("traces.jsonl"), vec![b'b'; 256]).unwrap();
+    fs::write(closed_small.join("traces.jsonl"), vec![b's'; 32]).unwrap();
+    let active_graph = RunHarness::build_sample_graph(
+        "run-active-keep",
+        "AC-ACTIVE",
+        root.to_str().unwrap(),
+        None,
+        &[],
+    )
+    .expect("active graph");
+    harness
+        .exec_tx(|tx| tx.insert_run_graph(&active_graph))
+        .expect("seed active");
+
+    // Budget = 160 bytes (active 64 + exempt 64 = 128 -> closed_small 32 fits, closed_big 256 pruned!).
+    prune_old_run_trace_dirs(root, &harness, 10, Some(160), Some("run-exempt-keep"))
+        .expect("prune with budget");
+    assert!(active_dir.is_dir(), "active run dir must never be pruned");
+    assert!(
+        exempt_dir.is_dir(),
+        "exempt_run_id dir must never be pruned"
+    );
+    assert!(
+        !closed_big.exists(),
+        "closed dir exceeding byte budget must be pruned"
+    );
+    assert!(
+        closed_small.is_dir(),
+        "closed dir within count & byte budget kept"
+    );
+
+    // Fail closed when the state DB cannot be read: preserve existing closed dirs.
+    let corrupt_db = root.join(ACDD_DIR).join("corrupt-state.sqlite");
+    fs::write(&corrupt_db, b"not-a-valid-sqlite-database").unwrap();
+    let corrupt_reader = SqliteStateReader::new(corrupt_db);
+    assert!(prune_old_run_trace_dirs(root, &corrupt_reader, 0, Some(0), None).is_err());
+    assert!(
+        closed_small.is_dir(),
+        "corrupt reader must fail closed without deleting trace dirs"
+    );
+
+    // 3. `checkout_config` overlays `limits.{max_snapshot_file_bytes,allowed_binary_extensions}`.
+    let mut ad = acdd_core::config::Adapter::default();
+    ad.limits.max_snapshot_file_bytes = Some(8192);
+    ad.limits.allowed_binary_extensions = Some(vec![".PNG".to_owned(), "mo".to_owned()]);
+    let overlaid = checkout_config(&cfg, root, root, Some(&ad)).expect("checkout_config");
+    assert_eq!(overlaid.max_snapshot_file_bytes, Some(8192));
+    assert_eq!(
+        overlaid.allowed_binary_extensions,
+        Some(std::collections::BTreeSet::from([
+            "mo".to_owned(),
+            "png".to_owned()
+        ]))
+    );
 }

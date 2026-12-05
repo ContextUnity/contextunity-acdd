@@ -2,7 +2,7 @@
 
 use super::schema::{
     CommandDef, ContextEntry, DetailedCommandDef, GateDef, GateGuidanceRef, ProofDef, ProofKind,
-    ResolvedWorkflow, ResourceLimits, TestFilterConfig,
+    ResolvedWorkflow, TestFilterConfig,
 };
 use super::shell_template::{glob_specificity, validate_shell_template_placeholders};
 use super::when::WhenExpr;
@@ -108,7 +108,7 @@ pub fn validate_workflow(
             "snapshot save is only allowed on leaf task gates",
         ));
     }
-    validate_limits(&profile.limits)?;
+    profile.limits.validate()?;
     validate_protected_paths(profile)?;
     validate_paths_map(profile)?;
     validate_proof_catalog(profile)?;
@@ -155,24 +155,6 @@ pub fn validate_workflow(
         }
     }
 
-    Ok(())
-}
-
-fn validate_limits(limits: &ResourceLimits) -> Result<(), AcddError> {
-    if limits.max_guidance_bytes == 0
-        || limits.max_log_bytes == 0
-        || limits.max_capture_bytes == 0
-        || limits.max_line_bytes == 0
-        || limits.diagnostic_inline_bytes == 0
-        || limits.max_metadata_bytes == 0
-        || limits.max_trace_summary_bytes == 0
-        || limits.max_command_timeout_seconds == 0
-    {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            "all ResourceLimits byte and timeout bounds must be > 0",
-        ));
-    }
     Ok(())
 }
 

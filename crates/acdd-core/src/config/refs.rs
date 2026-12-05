@@ -4,6 +4,7 @@ use crate::errors::{AcddError, ErrorCode};
 use crate::format::sha256_hex;
 use crate::fs::{checked_child, is_normalized_relative, open_confined, safe_relative};
 use crate::ids::is_valid_short_hex_prefix;
+use crate::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -116,15 +117,9 @@ pub fn resolve_confined_ref_path(
     }
 
     for dir in search_dirs {
-        let dir_clean = dir
-            .trim()
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_end_matches('/')
-            .to_owned();
-        if dir_clean.is_empty() {
+        let Some(dir_clean) = normalize_rel_path(dir) else {
             continue;
-        }
+        };
         checked_child(root, Path::new(&dir_clean)).map_err(|err| {
             AcddError::new(
                 error_code,
@@ -263,17 +258,12 @@ pub fn collect_confined_yaml_files(
             }
             continue;
         }
-        let norm = trimmed
-            .replace('\\', "/")
-            .trim_start_matches("./")
-            .trim_end_matches('/')
-            .to_owned();
-        if norm.is_empty() || trimmed.contains('\\') || !is_normalized_relative(Path::new(&norm)) {
+        let Some(norm) = normalize_rel_path(trimmed).filter(|_| !trimmed.contains('\\')) else {
             return Err(AcddError::new(
                 error_code,
                 format!("{kind_label} path '{entry}' must be a normalized workspace-relative path"),
             ));
-        }
+        };
         let abs = match checked_child(root, Path::new(&norm)) {
             Ok(abs) => abs,
             Err(err)

@@ -14,6 +14,5 @@ Read [root instructions](../../AGENTS.md), [source router](../../src/AGENTS.md),
 ```bash
 cargo clippy -p acdd-state --all-targets --all-features -- -D warnings
 cargo test -p acdd-state
-cargo test -p acdd-state --features failpoints --lib
 cargo test --test acdd
 ```

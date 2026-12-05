@@ -21,7 +21,7 @@ schemars = { workspace = true }
 libc = { workspace = true }
 
 [dev-dependencies]
-acdd-state = { path = ".", features = ["test-support"] }
+acdd-state = { path = ".", features = ["test-support", "failpoints"] }
 tempfile = { workspace = true }
 
 [features]

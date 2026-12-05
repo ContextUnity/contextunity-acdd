@@ -219,6 +219,28 @@ rules:
         "pub trait DomainTrait { fn id(&self) -> i32; }\npub struct GoodProvider;\nimpl DomainTrait for GoodProvider { fn id(&self) -> i32 { 1 } }\npub struct BadProvider;\npub fn prov_helper() {}\n",
     );
 
+    // Canonical-owner rows: walk owner, path normalization owner, temp-dir owner (tests included).
+    ws.write(
+        "src/owners/walk.rs",
+        "use ignore::WalkBuilder;\npub fn owned_walk() { let _ = WalkBuilder::new(\".\"); }\n",
+    );
+    ws.write(
+        "src/owners/path_policy.rs",
+        "pub fn owned_trim(p: &str) -> &str { p.trim_start_matches(\"./\") }\n",
+    );
+    ws.write(
+        "src/owners/fs.rs",
+        "pub fn owned_temp() -> std::path::PathBuf { std::env::temp_dir() }\n",
+    );
+    ws.write(
+        "src/owners/harness.rs",
+        "use tempfile::TempDir;\npub fn owned_tempfile() -> TempDir { TempDir::new().unwrap() }\n",
+    );
+    ws.write(
+        "src/owners/rogue.rs",
+        "use ignore::WalkBuilder;\npub fn rogue_walk() { let _ = WalkBuilder::new(\".\"); }\npub fn rogue_trim(p: &str) -> &str { p.trim_start_matches(\"./\") }\n#[cfg(test)]\nmod tests {\n    use tempfile::TempDir;\n    #[test]\n    fn rogue_temp() { let _ = std::env::temp_dir(); }\n    #[test]\n    fn rogue_tempfile() { let _ = TempDir::new(); }\n}\n",
+    );
+
     // Python files
     ws.write(
         "py/domain/service.py",
@@ -324,6 +346,28 @@ doc_type: architecture
   kind: ast_pattern
   from: { paths: ["src/**"], exclude_paths: ["src/core/git_owner.rs"], languages: ["rust"] }
   ast_pattern: 'Command::new("git")'
+- id: INV-WALK-OWNER
+  severity: error
+  kind: single_owner
+  owner_paths: ["src/owners/walk.rs"]
+  to: { external_symbols: ["ignore"] }
+- id: INV-PATH-NORMALIZE
+  severity: error
+  kind: ast_pattern
+  from: { paths: ["src/**"], exclude_paths: ["src/owners/path_policy.rs"], languages: ["rust"] }
+  ast_pattern: '$S.trim_start_matches("./")'
+- id: INV-TEMPDIR-OWNER
+  severity: error
+  kind: ast_pattern
+  include_tests: true
+  from: { paths: ["src/**"], exclude_paths: ["src/owners/fs.rs"], languages: ["rust"] }
+  ast_pattern: 'std::env::temp_dir()'
+- id: INV-TEMPFILE-OWNER
+  severity: error
+  kind: ast_pattern
+  include_tests: true
+  from: { paths: ["src/**"], exclude_paths: ["src/owners/harness.rs"], languages: ["rust"] }
+  ast_pattern: 'tempfile::$A'
 - id: INV-DOC-CHECK
   severity: error
   kind: doc_integrity
@@ -442,6 +486,18 @@ doc_type: architecture
     );
     assert!(has_rule_at("INV-AST-GIT", "src/app/entry.rs"), "{items:?}");
     assert!(!has_rule_at("INV-AST-GIT", "src/core/git_owner.rs"));
+    for (rule_id, owner) in [
+        ("INV-WALK-OWNER", "src/owners/walk.rs"),
+        ("INV-PATH-NORMALIZE", "src/owners/path_policy.rs"),
+        ("INV-TEMPDIR-OWNER", "src/owners/fs.rs"),
+        ("INV-TEMPFILE-OWNER", "src/owners/harness.rs"),
+    ] {
+        assert!(
+            has_rule_at(rule_id, "src/owners/rogue.rs"),
+            "{rule_id}: {items:?}"
+        );
+        assert!(!has_rule_at(rule_id, owner), "{rule_id}: {items:?}");
+    }
     assert!(
         has_rule_at("INV-DOC-CHECK", "docs/broken_claim.md"),
         "{items:?}"

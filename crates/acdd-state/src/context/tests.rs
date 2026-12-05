@@ -223,6 +223,7 @@ fn base_request() -> ClaimContextRequest {
         dependency_receipts: Vec::new(),
         blackboard_items: Vec::new(),
         context_reset_required: false,
+        review_cycles: None,
         response_max_bytes: CLAIM_DEFAULT_MAX_BYTES,
         hard_max_bytes: None,
         full_detail: false,

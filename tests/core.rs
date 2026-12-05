@@ -23,6 +23,8 @@ mod docs_check;
 mod edge_aggregation;
 #[path = "core/fact_persistence.rs"]
 mod fact_persistence;
+#[path = "core/git_worktrees.rs"]
+mod git_worktrees;
 #[path = "core/reader_row_limits.rs"]
 mod reader_row_limits;
 #[cfg(unix)]

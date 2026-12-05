@@ -40,7 +40,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 
 ---
 
-## 2. `limits:` (all 8 resource ceilings)
+## 2. `limits:` (all 9 resource ceilings)
 
 | Field | Default (`base`) | Bounds |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 | `max_metadata_bytes` | `2048` (2 KiB) | Metadata payload ceiling for gate and task records. |
 | `max_trace_summary_bytes` | `2048` (2 KiB) | Stored summary size cap per verification trace. |
 | `max_command_timeout_seconds` | `1800` (30 min) | Maximum allowed `timeout_seconds` for any gate or `verify` command. |
+| `max_review_cycles` | `3` | Cumulative rejected build/review cycles per task before escalation (`>= 1`); `reopen`, `sync`, and `rearchitect` never reset it. |
 
 ---
 
@@ -163,7 +164,8 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 | `proof` | Any gate | Validation mode: `"none"`, `"command"`, `"call"`, `"review"`, `"<catalog_id>"`, or `{ scheme }`. |
 | `need` | Any gate | Sibling/predecessor cursors that must complete with matching `accepted_tree`. |
 | `independent_from` | Review / deliver | Gate cursors (e.g. `[build]`, `[polish, "tasks.build"]`) whose `worker_id` cannot match this claimer. |
-| `max_attempts` | Any gate | Retry ceiling before escalation (default `3`). |
+| `max_attempts` | Any gate | Retry ceiling before escalation (default `3`); `reopen` resets it. |
+| `limits.max_review_cycles` | Workflow `limits:` | Cumulative rejected build/review cycles per task before escalation (default `3`); `reopen` never resets it. |
 | `receipt` | Terminal gate | `true` closes the task/run container and records `ArtifactKind::Proof`. |
 | `save` | Any gate | Persistence policy (`"none"`, `"commit"`, `"snapshot"`, or object). |
 

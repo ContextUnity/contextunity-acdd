@@ -376,30 +376,19 @@ fn scanner_manifest_paths(
 fn walked_manifest_paths(root: &Path, ignored_names: BTreeSet<String>) -> Vec<PathBuf> {
     let ignored_names: HashSet<std::ffi::OsString> =
         ignored_names.into_iter().map(Into::into).collect();
-    let mut walk = ignore::WalkBuilder::new(root);
-    walk.hidden(false)
-        .follow_links(false)
-        .git_ignore(true)
-        .require_git(false)
-        .filter_entry(move |entry| {
-            !entry.path_is_symlink()
-                && !ignored_names.contains(entry.file_name())
-                && !matches!(
-                    entry.file_name().to_str(),
-                    Some(".git" | "node_modules" | "target" | ".venv" | "venv" | "__pycache__")
-                )
-        });
-    walk.build()
-        .filter_map(std::result::Result::ok)
-        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(is_dependency_manifest_filename)
-        })
-        .map(|entry| entry.into_path())
-        .collect()
+    crate::scanner::workspace_files(root, Default::default(), move |name| {
+        !ignored_names.contains(name)
+            && !matches!(
+                name.to_str(),
+                Some(".git" | "node_modules" | "target" | ".venv" | "venv" | "__pycache__")
+            )
+    })
+    .filter(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(is_dependency_manifest_filename)
+    })
+    .collect()
 }
 
 /// Reports whether a filename matches any registered parser manifest pattern.

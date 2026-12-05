@@ -115,6 +115,11 @@ impl GateContextAssembler {
             dependency_receipts,
             blackboard_items,
             context_reset_required,
+            review_cycles: crate::machine::task_review_cycles(
+                snapshot,
+                node,
+                profile.limits.max_review_cycles,
+            ),
             response_max_bytes: config.response_policy.max_output_bytes.min(match detail {
                 acdd_core::response::Detail::Compact => CLAIM_DEFAULT_MAX_BYTES,
                 acdd_core::response::Detail::Full => CLAIM_FULL_MAX_BYTES,

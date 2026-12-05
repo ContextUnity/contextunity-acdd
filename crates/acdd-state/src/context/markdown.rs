@@ -452,6 +452,9 @@ fn render_slice_markdown(out: &mut String, slice: &Value) {
             ("canonical_owners", "Canonical Owners"),
             ("exported_interfaces", "Exported Interfaces"),
             ("mechanism_rules", "Mechanism Rules"),
+            ("consumers", "Consumers"),
+            ("edge_cases", "Edge Cases"),
+            ("reference_patterns", "Reference Patterns"),
             ("negative_boundaries", "Negative Boundaries"),
             ("cited_invariants", "Cited Invariants"),
             ("global_negative_boundaries", "Global Negative Boundaries"),
@@ -919,6 +922,12 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
         claim.candidate_tree,
         claim.inspect_cmd,
     );
+    if let Some(cycles) = claim.review_cycles {
+        out.push_str(&format!(
+            "- Review Cycles: `{}/{}` (cumulative rejections; reopen does not reset)\n",
+            cycles.count, cycles.limit
+        ));
+    }
     if claim.context_reset_required {
         out.push_str(
             "\n> [!WARNING]\n\

@@ -139,9 +139,12 @@ preserving `save.immutable: true`), and `save.report` (written strictly under
 2. Inspect ready cursors (`acdd_state(action="next")` / `acdd next`). For `mode: subagent` gates, the coordinator dispatches `(run, node_cursor, worker_id)` and the **worker itself** calls `acdd_claim` / `acdd claim` first before editing files (default `<= 10,000` bytes compact soft cap with `omitted_sections`; pass `detail="full"` for up to `32 KiB`; omit `worktree` under `git.worktrees: managed` so `claim` creates/reuses `.worktrees/<run_name>-<task_ref>`, because passing an explicit `worktree` overrides auto-creation; `session_fingerprint` and full `ClaimResp` bind to the real worker process, which then indexes/syncs `ClaimResp.worktree` via `acdd -C <ClaimResp.worktree> build` or MCP `worktree` before reading/querying code and works strictly inside `ClaimResp.worktree`); the coordinator calls `acdd_claim` directly only for `mode: inline` gates or dead-worker recovery.
 3. Follow `ClaimResp` (`contract`, `guidance`, `unresolved_findings`, `pre_task_slice`
    including `predecessor_proofs`, `blackboard`, and `context_lenses`). Stay within
-   admitted write scope (`in_write_scope: ALLOWED`); extend autonomously via
-   `acdd_state(action="extend_scope", ...)` (`acdd extend-scope`) inside module
-   roots when needed. Keep scratch files in `.acdd/tmp/`. When updating
+   admitted write scope (`in_write_scope: ALLOWED`). Use
+   `acdd_state(action="extend_scope", ...)` (`acdd extend-scope`) for paths
+   inside the spec `owners` roots; the engine rejects paths outside them
+   (`OUT_OF_SCOPE_CHANGES`) and paths any other open task declares
+   (`TASK_SCOPE_CONFLICT`). Escalate on `acdd_blackboard`
+   (`topic: decisions`) instead of extending into another task's surface. Keep scratch files in `.acdd/tmp/`. When updating
    documentation or running a pre-handoff documentation scan in a repository
    that maintains a `website/` site (`website/pages/`, `website/templates/`,
    `website/sync-docs.py`), reconcile affected `website/` sources in the same

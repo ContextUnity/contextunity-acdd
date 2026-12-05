@@ -24,7 +24,7 @@ Clone the repository and build the binary:
 git clone https://github.com/ContextUnity/contextunity-acdd.git
 cd contextunity-acdd
 
-# Build default profiles (Python, Rust, TS/JS, Vue, HTML, YAML, TOML, Protobuf)
+# Build default profiles (13 languages: Python, Rust, TypeScript, JavaScript, Vue, HTML/Jinja2, SQL, Protobuf, Bash, CSS, JSON, YAML, TOML)
 cargo build --locked
 
 # Build with all extended language profiles (Go, Java, C#, Kotlin, PHP, Ruby, C/C++)

@@ -5,8 +5,8 @@ use crate::runner::WaveExecutionReport;
 use crate::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, CheckResultRecord,
     GateNodeRecord, IsolationMode, ListRunsPage, ObservabilitySnapshot, RejectionFindings,
-    ReviewEvidence, RunRecord, RunStatus, RunTombstoneRecord, SubmitAction, SubtaskRecord,
-    TraceStatus,
+    ReviewCycles, ReviewEvidence, RunRecord, RunStatus, RunTombstoneRecord, SubmitAction,
+    SubtaskRecord, TraceStatus,
 };
 use crate::workflow::GateDispatchInfo;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -467,6 +467,9 @@ pub struct StatusResp {
     pub ready_nodes: Vec<String>,
     /// Spec status summary if available.
     pub spec_status: Option<SpecStatus>,
+    /// Cumulative rejected build/review cycles keyed by task node ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub review_cycles: std::collections::BTreeMap<String, ReviewCycles>,
 }
 
 /// Read-only query request for `StateQuery::List`.
@@ -601,6 +604,9 @@ pub struct ShowResp {
     pub gate_artifacts: Vec<GateArtifactEntry>,
     /// Optional budgeted context preview when showing a gate node.
     pub context_preview: Option<Value>,
+    /// Cumulative rejected build/review cycles of the shown task or task gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_cycles: Option<ReviewCycles>,
 }
 
 /// Read-only query request for `StateQuery::Context`.

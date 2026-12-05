@@ -748,6 +748,15 @@ pub struct RunGraphSnapshot {
     pub artifacts: Vec<GateArtifactRecord>,
 }
 
+/// Cumulative rejected build/review cycles of one task against its workflow limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewCycles {
+    /// Persisted rejection `findings` across the task's gates (survives reopen, sync, rearchitect).
+    pub count: u32,
+    /// Effective `limits.max_review_cycles`.
+    pub limit: u32,
+}
+
 /// Optimistic concurrency check on a single `gate_nodes` row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct NodeVersionExpectation {

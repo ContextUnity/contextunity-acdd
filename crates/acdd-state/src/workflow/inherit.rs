@@ -2,8 +2,8 @@
 
 use super::schema::{
     parse_workflow, GateDef, GateTemplate, GitPolicy, GitPolicyPatch, PatchField, ProofDef,
-    RawGateDef, RawGateItem, ResolvedWorkflow, ResourceLimits, RoleDef, RolePatch, SavePolicy,
-    SavePolicyPatch, SubsystemRegistryPatch, TasksBlock, WorkflowDef, DEFAULT_MAX_ATTEMPTS,
+    RawGateDef, RawGateItem, ResolvedWorkflow, RoleDef, RolePatch, SavePolicy, SavePolicyPatch,
+    SubsystemRegistryPatch, TasksBlock, WorkflowDef, DEFAULT_MAX_ATTEMPTS,
 };
 use super::when::{normalize_optional_when, WhenExpr};
 use crate::types::SaveAction;
@@ -762,7 +762,7 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
     }
 
     if let Some(lim_patch) = parsed.limits {
-        merge_limits(&mut res.limits, lim_patch);
+        res.limits.apply(lim_patch);
     }
 
     if let Some(gate_items) = parsed.gates {
@@ -839,33 +839,6 @@ fn merge_modules(target: &mut SubsystemRegistry, patch: SubsystemRegistryPatch) 
                 target.domains.insert(domain, b);
             }
         }
-    }
-}
-
-fn merge_limits(target: &mut ResourceLimits, patch: super::schema::ResourceLimitsPatch) {
-    if let Some(v) = patch.max_guidance_bytes {
-        target.max_guidance_bytes = v;
-    }
-    if let Some(v) = patch.max_log_bytes {
-        target.max_log_bytes = v;
-    }
-    if let Some(v) = patch.max_capture_bytes {
-        target.max_capture_bytes = v;
-    }
-    if let Some(v) = patch.max_line_bytes {
-        target.max_line_bytes = v;
-    }
-    if let Some(v) = patch.diagnostic_inline_bytes {
-        target.diagnostic_inline_bytes = v;
-    }
-    if let Some(v) = patch.max_metadata_bytes {
-        target.max_metadata_bytes = v;
-    }
-    if let Some(v) = patch.max_trace_summary_bytes {
-        target.max_trace_summary_bytes = v;
-    }
-    if let Some(v) = patch.max_command_timeout_seconds {
-        target.max_command_timeout_seconds = v;
     }
 }
 

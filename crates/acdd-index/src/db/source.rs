@@ -1,11 +1,11 @@
 use crate::db::commitments::{self, read_metadata_optional, MetadataKey};
+use crate::scanner::PathPatterns;
 use acdd_core::{
     config,
     fs::is_case_insensitive_volume,
     path_policy::{normalize_rel_path, WorkspacePathPolicy},
 };
 use anyhow::{bail, ensure, Context, Result};
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
@@ -16,27 +16,20 @@ use std::{
 
 /// Compiled canonical matcher for adapter `sensitive` glob patterns (`INV-SINGLE-OWNER`).
 pub struct SensitivePathMatcher {
-    matcher: Gitignore,
+    matcher: PathPatterns,
 }
 
 impl SensitivePathMatcher {
     /// Compiles `patterns` using the requested volume case-sensitivity semantics.
     pub fn new(patterns: &[String], case_insensitive: bool) -> Result<Self> {
-        let mut builder = GitignoreBuilder::new("");
-        builder.case_insensitive(case_insensitive)?;
-        for pattern in patterns {
-            builder.add_line(None, pattern)?;
-        }
         Ok(Self {
-            matcher: builder.build()?,
+            matcher: PathPatterns::gitignore(patterns, case_insensitive)?,
         })
     }
 
     /// Returns `true` when `path` or any parent directory matches the sensitive policy.
     pub fn is_sensitive(&self, path: &str) -> bool {
-        self.matcher
-            .matched_path_or_any_parents(path, false)
-            .is_ignore()
+        self.matcher.matches_path_or_parents(path)
     }
 }
 

@@ -79,6 +79,7 @@ pub(super) fn preflight_mandatory(
         candidate_tree: req.candidate_tree.clone(),
         inspect_cmd,
         context_reset_required: req.context_reset_required,
+        review_cycles: req.review_cycles,
         contract,
         guidance,
         unresolved_findings: None,

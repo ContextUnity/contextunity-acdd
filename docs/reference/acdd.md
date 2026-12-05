@@ -51,7 +51,8 @@ ordered across 6 priority tiers inside a default `<= 10,000`-byte (`10 KiB`) com
 2. **Tier 2 (`unresolved_findings` + failed trace tail)**: Structured findings and
    the tail of the latest failed trace log after a reject/fail rewind (omitted
    into `omitted_sections` when exceeding compact budget).
-3. **Tier 3 (`pre_task_slice`)**: Pre-task blueprint slice (`proof.tasks[<task_ref>]`)
+3. **Tier 3 (`pre_task_slice`)**: Pre-task blueprint slice (`proof.tasks[<task_ref>]`,
+   including optional `consumers`, `edge_cases`, and `reference_patterns`)
    emitted by `blueprint_synthesis`, and `predecessor_proofs` from completed
    upstream sibling gates in the same container (e.g., `audit` `recon -> analyze -> triage`).
 4. **Tier 4 (`dependency_receipts`)**: Receipts from completed dependency tasks.
@@ -169,7 +170,9 @@ groups that only repeat an already-reported whole-symbol **`exact`** or
 - **Conditional Task Tracks (`when`) & Retry Budgets (`max_attempts`)**: `- tasks:`
   and `task_gate` nodes support boolean `when:` tag expressions evaluated
   against each task's effective `tags` (`tags:` in workflow + task YAML). Explicit
-  `max_attempts` (default `3`, `>= 1`) caps failures/cycles before escalation.
+  `max_attempts` (default `3`, `>= 1`) caps failures per gate before escalation;
+  `limits.max_review_cycles` (default `3`) caps cumulative rejected build/review
+  cycles per task, and `reopen` never resets that count.
 - **Save & Candidate Immutability (`save`)**: Claim admission records `claim_tree`
   from the scoped candidate tree (`TreeOid`); `save.immutable: true` rejects
   candidate drift at submit (`TASK_CANDIDATE_MISMATCH`); `save.post: commit`

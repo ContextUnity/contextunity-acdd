@@ -5,6 +5,3 @@ mod exec;
 pub mod integrate;
 pub mod snapshot;
 pub mod worktree;
-
-#[cfg(test)]
-mod tests;

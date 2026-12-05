@@ -105,6 +105,7 @@ fn handle_status(
             nodes: Vec::new(),
             ready_nodes: Vec::new(),
             spec_status: None,
+            review_cycles: Default::default(),
         });
     };
 
@@ -114,6 +115,7 @@ fn handle_status(
             nodes: Vec::new(),
             ready_nodes: Vec::new(),
             spec_status: None,
+            review_cycles: Default::default(),
         });
     };
 
@@ -129,12 +131,22 @@ fn handle_status(
 
     let ready_nodes = collect_ready_cursors(&graph, &obs)?;
     let spec_status = read_spec_status_readonly(config, &graph);
+    let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
+    let review_cycles = graph
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Task)
+        .filter_map(|n| {
+            crate::machine::task_review_cycles(&graph, n, limit).map(|c| (n.node_id.clone(), c))
+        })
+        .collect();
 
     Ok(StatusResp {
         run: Some(graph.run),
         nodes: graph.nodes,
         ready_nodes,
         spec_status,
+        review_cycles,
     })
 }
 
@@ -250,6 +262,7 @@ fn handle_show(
             subtasks: graph.subtasks,
             gate_artifacts,
             context_preview: None,
+            review_cycles: None,
         });
     };
 
@@ -292,6 +305,12 @@ fn handle_show(
     } else {
         None
     };
+    let review_cycles = if matches!(node.kind, NodeKind::Task | NodeKind::TaskGate) {
+        let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
+        crate::machine::task_review_cycles(&graph, &node, limit)
+    } else {
+        None
+    };
 
     if !req.include_profile {
         graph.run.profile_json.clear();
@@ -303,6 +322,7 @@ fn handle_show(
         subtasks,
         gate_artifacts,
         context_preview,
+        review_cycles,
     })
 }
 
