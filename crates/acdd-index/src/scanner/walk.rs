@@ -425,3 +425,87 @@ fn collect_source_root_manifests(
     }
     Ok(())
 }
+
+/// Returns `true` when `rel_path` is excluded by workspace ignore policy:
+/// `ignored_names` (defaulting to `DEFAULT_IGNORED_NAMES`), confined ancestor
+/// `.gitignore` / `.git/info/exclude` rules, or `is_spec_collection_path` for code files.
+pub fn is_rel_path_ignored(
+    canonical_root: &Path,
+    rel_path: &str,
+    adapter: Option<&Adapter>,
+) -> bool {
+    let default_adapter;
+    let active = match adapter {
+        Some(a) => a,
+        None => {
+            default_adapter = Adapter::default();
+            &default_adapter
+        }
+    };
+    let rel = Path::new(rel_path);
+    for component in rel.components() {
+        if let std::path::Component::Normal(os) = component {
+            let s = os.to_string_lossy();
+            if active.ignored_names.contains(s.as_ref()) {
+                return true;
+            }
+        }
+    }
+    let is_doc = matches!(rel.extension().and_then(|e| e.to_str()), Some("md" | "mdx"));
+    if !is_doc && is_spec_collection_path(rel_path, active) {
+        return true;
+    }
+    let mut matchers: Vec<(PathBuf, ignore::gitignore::Gitignore)> = Vec::new();
+    let load_gi = |dir_abs: &Path, content: &str| {
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(dir_abs);
+        for line in content.lines() {
+            let _ = builder.add_line(None, line);
+        }
+        builder.build().ok()
+    };
+    let eval_matchers =
+        |ms: &[(PathBuf, ignore::gitignore::Gitignore)], target: &Path, is_dir: bool| {
+            let mut state = false;
+            for (prefix, gi) in ms {
+                let match_rel = target.strip_prefix(prefix).unwrap_or(target);
+                match gi.matched_path_or_any_parents(match_rel, is_dir) {
+                    ignore::Match::Ignore(_) => state = true,
+                    ignore::Match::Whitelist(_) => state = false,
+                    ignore::Match::None => {}
+                }
+            }
+            state
+        };
+    if let Ok(content) =
+        acdd_core::fs::read_confined_regular_utf8(canonical_root, Path::new(".git/info/exclude"))
+    {
+        if let Some(gi) = load_gi(canonical_root, &content) {
+            matchers.push((PathBuf::new(), gi));
+        }
+    }
+    let mut ancestor = PathBuf::new();
+    let parent_components: Vec<_> = rel
+        .parent()
+        .map(|p| p.components().collect())
+        .unwrap_or_default();
+    for depth in 0..=parent_components.len() {
+        if depth > 0 {
+            ancestor.push(parent_components[depth - 1].as_os_str());
+            if eval_matchers(&matchers, &ancestor, true) {
+                return true;
+            }
+        }
+        let gi_rel = if ancestor.as_os_str().is_empty() {
+            PathBuf::from(".gitignore")
+        } else {
+            ancestor.join(".gitignore")
+        };
+        if let Ok(content) = acdd_core::fs::read_confined_regular_utf8(canonical_root, &gi_rel) {
+            let dir_abs = canonical_root.join(&ancestor);
+            if let Some(gi) = load_gi(&dir_abs, &content) {
+                matchers.push((ancestor.clone(), gi));
+            }
+        }
+    }
+    eval_matchers(&matchers, rel, false)
+}

@@ -1,0 +1,228 @@
+//! Public signature diff detection and batched external caller / covering test lookup.
+
+use super::types::{is_test_line, EditPulseFinding, LiveCodeFile, PRIORITY_SIGNATURE_CHANGED};
+use crate::models::{details::NodeDetailKey, tags::NodeKind};
+use crate::typed_facts::TypedFacts;
+use anyhow::Result;
+use rusqlite::Connection;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+const MAX_EXTERNAL_CALLERS: usize = 5;
+const MAX_COVERING_TESTS: usize = 3;
+
+fn normalize_sig(sig: &str) -> String {
+    sig.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn public_callable_signatures<'a>(
+    file_is_test: bool,
+    test_spans: &[(usize, usize)],
+    typed: &'a TypedFacts,
+) -> BTreeMap<(&'a str, &'a str), (String, usize)> {
+    let exports: BTreeSet<&str> = typed
+        .facts
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Module)
+        .filter_map(|n| {
+            n.details
+                .get(NodeDetailKey::EXPORTS)
+                .and_then(Value::as_array)
+        })
+        .flatten()
+        .filter(|e| e["module"].is_null() && e["type_only"] != Value::Bool(true))
+        .filter_map(|e| e["local"].as_str())
+        .collect();
+    let mut sigs = BTreeMap::new();
+    for node in &typed.facts.nodes {
+        if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
+            continue;
+        }
+        if node.is_test || is_test_line(test_spans, file_is_test, node.line) {
+            continue;
+        }
+        let explicit_is_public = node.details.get("is_public").and_then(Value::as_bool);
+        let is_public = super::super::arch::is_public_by_language_default(
+            explicit_is_public,
+            node.language.as_str(),
+        ) || node.details.get("visibility").and_then(Value::as_str)
+            == Some("public")
+            || node.detail_bool(NodeDetailKey::DEFAULT_EXPORT) == Some(true)
+            || exports.contains(node.name.as_str());
+        if !is_public {
+            continue;
+        }
+        let sig = normalize_sig(
+            node.detail_str(NodeDetailKey::SIGNATURE)
+                .unwrap_or_default(),
+        );
+        sigs.insert(
+            (node.kind.as_str(), node.qualname.as_str()),
+            (sig, node.line),
+        );
+    }
+    sigs
+}
+
+struct ChangedSignature<'a> {
+    path: &'a str,
+    qualname: &'a str,
+    line: usize,
+}
+
+pub(super) fn evaluate_signature_changes(
+    conn: Option<&Connection>,
+    pairs: &[(&LiveCodeFile, &TypedFacts)],
+    out: &mut Vec<EditPulseFinding>,
+) -> Result<()> {
+    let mut changed: Vec<ChangedSignature<'_>> = Vec::new();
+    for &(live, base) in pairs {
+        let (base_file_is_test, base_test_spans) = super::compute_test_scope(&live.path, base);
+        let old_sigs = public_callable_signatures(base_file_is_test, &base_test_spans, base);
+        let live_sigs =
+            public_callable_signatures(live.file_is_test, &live.test_spans, &live.typed);
+        for ((kind, qn), (old_sig, old_line)) in old_sigs {
+            match live_sigs.get(&(kind, qn)) {
+                Some((new_sig, _)) if new_sig == &old_sig => {}
+                Some((_, live_line)) => changed.push(ChangedSignature {
+                    path: &live.path,
+                    qualname: qn,
+                    line: *live_line,
+                }),
+                None => changed.push(ChangedSignature {
+                    path: &live.path,
+                    qualname: qn,
+                    line: old_line,
+                }),
+            }
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+
+    let mut callers_by_target: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
+    let mut tests_by_target: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
+    if let Some(conn) = conn {
+        let req_json = serde_json::to_string(
+            &changed
+                .iter()
+                .map(|c| (c.path, c.qualname))
+                .collect::<Vec<_>>(),
+        )?;
+        let mut stmt = conn.prepare(
+            "WITH RECURSIVE
+             req_targets AS (
+                 SELECT DISTINCT
+                     json_extract(r.value, '$[0]') AS target_path,
+                     json_extract(r.value, '$[1]') AS target_qualname,
+                     target.node_hash AS target_hash,
+                     target.path_id AS target_path_id
+                 FROM json_each(?1) r
+                 JOIN path_dictionary tp ON tp.path = json_extract(r.value, '$[0]')
+                 JOIN nodes target ON target.path_id = tp.path_id
+                   AND target.qualname = json_extract(r.value, '$[1]')
+                   AND target.kind IN ('function', 'method')
+             ),
+             direct_ext_callers AS (
+                 SELECT DISTINCT
+                     rt.target_path,
+                     rt.target_qualname,
+                     cp.path || ':' || caller.qualname AS item_label,
+                     0 AS sort_depth
+                 FROM req_targets rt
+                 JOIN edges e ON e.dst_hash = rt.target_hash
+                   AND e.kind IN ('calls', 'possible_calls', 'imports', 'implements', 'overrides')
+                 JOIN nodes caller ON caller.node_hash = e.src_hash AND caller.is_test = 0
+                 JOIN path_dictionary cp ON cp.path_id = caller.path_id
+                 WHERE caller.path_id != rt.target_path_id
+             ),
+             inbound_walk(target_path, target_qualname, node_hash, depth) AS (
+                 SELECT rt.target_path, rt.target_qualname, rt.target_hash, 0
+                 FROM req_targets rt
+                 UNION
+                 SELECT w.target_path, w.target_qualname, e.src_hash, w.depth + 1
+                 FROM inbound_walk w
+                 JOIN edges e ON e.dst_hash = w.node_hash AND e.kind IN ('calls', 'possible_calls')
+                 WHERE w.depth < 6
+             ),
+             covering AS (
+                 SELECT
+                     w.target_path,
+                     w.target_qualname,
+                     tp.path || ':' || tc.name AS item_label,
+                     MIN(w.depth) AS sort_depth
+                 FROM inbound_walk w
+                 JOIN nodes tc ON tc.node_hash = w.node_hash
+                 JOIN path_dictionary tp ON tp.path_id = tc.path_id
+                 WHERE w.depth > 0
+                   AND tc.is_test = 1
+                   AND json_extract(tc.details, '$.test_role') = 'test_case'
+                 GROUP BY w.target_path, w.target_qualname, item_label
+             )
+             SELECT 'caller' AS kind, target_path, target_qualname, item_label, sort_depth FROM direct_ext_callers
+             UNION ALL
+             SELECT 'test' AS kind, target_path, target_qualname, item_label, sort_depth FROM covering
+             ORDER BY target_path, target_qualname, kind, sort_depth, item_label",
+        )?;
+        let rows = stmt.query_map([&req_json], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (kind, target_path, target_qualname, label) = row?;
+            for c in &changed {
+                if c.path == target_path && c.qualname == target_qualname {
+                    let key = (c.path, c.qualname);
+                    if kind == "caller" {
+                        let list = callers_by_target.entry(key).or_default();
+                        if list.len() < MAX_EXTERNAL_CALLERS && !list.contains(&label) {
+                            list.push(label.clone());
+                        }
+                    } else {
+                        let list = tests_by_target.entry(key).or_default();
+                        if list.len() < MAX_COVERING_TESTS && !list.contains(&label) {
+                            list.push(label.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for item in changed {
+        let key = (item.path, item.qualname);
+        let external_callers = callers_by_target.remove(&key).unwrap_or_default();
+        let covering_tests = tests_by_target.remove(&key).unwrap_or_default();
+        let mut message = format!("public signature changed for `{}`", item.qualname);
+        if !external_callers.is_empty() {
+            message.push_str(&format!(
+                "; {} external_callers: [{}]",
+                external_callers.len(),
+                external_callers.join(", ")
+            ));
+        }
+        if !covering_tests.is_empty() {
+            message.push_str(&format!(
+                "; {} covering_tests: [{}]",
+                covering_tests.len(),
+                covering_tests.join(", ")
+            ));
+        }
+        out.push(EditPulseFinding {
+            priority: PRIORITY_SIGNATURE_CHANGED,
+            kind: "signature_changed".to_owned(),
+            path: item.path.to_owned(),
+            line: item.line.max(1),
+            message,
+            external_callers,
+            covering_tests,
+        });
+    }
+    Ok(())
+}

@@ -34,9 +34,9 @@ pub fn analyze_paged(
 pub use docs::{get_doc_paged, search_docs_with_options};
 pub use inspect::{governing_invariants, governing_invariants_for_scope, inspect_paged_with_path};
 pub use open::{
-    inventory_snapshot, open, open_locked, open_raw_confined_readonly, open_with_diagnostics,
-    read_policy, validate_database_header, validate_database_integrity, validate_workspace,
-    LockedConnection,
+    inventory_snapshot, open, open_locked, open_raw_confined_readonly,
+    open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,
+    validate_database_integrity, validate_workspace, LockedConnection,
 };
 pub use search::{documentation_hubs, overview_for_path, overview_with_options};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};

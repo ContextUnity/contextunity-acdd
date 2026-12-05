@@ -1,0 +1,282 @@
+//! Read-only post-edit advisory evaluator (`evaluate_edit_pulse`).
+
+mod docs;
+mod rules;
+mod signatures;
+pub mod types;
+
+pub use types::EditPulseRequest;
+
+use super::duplicates::{
+    callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
+    LiveDuplicateFile,
+};
+use super::types::{is_archived_path, is_test_context_path};
+use crate::models::{details::NodeDetailFlags, tags::NodeKind};
+use crate::typed_facts::TypedFacts;
+use acdd_core::path_policy::normalize_rel_path;
+use anyhow::Result;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use types::{
+    EditPulseFinding, EditPulseReport, LiveCodeFile, LiveDocFile, MAX_PULSE_LINES, PRIORITY_CLONE,
+    PRIORITY_REUSE_HINT, PRIORITY_SYNTAX_OR_ERROR,
+};
+
+fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize)>) {
+    let mut test_spans = Vec::new();
+    let mut non_module_total = 0usize;
+    let mut non_module_test = 0usize;
+    for node in &typed.facts.nodes {
+        if node.kind != NodeKind::Module {
+            non_module_total += 1;
+            if node.is_test {
+                non_module_test += 1;
+            }
+        }
+        if node.is_test || NodeDetailFlags::from_value(&node.details).has_cfg_test {
+            test_spans.push((node.line.max(1), node.end_line.max(node.line).max(1)));
+        }
+    }
+    let file_is_test =
+        is_test_context_path(rel) || (non_module_total > 0 && non_module_total == non_module_test);
+    (file_is_test, test_spans)
+}
+
+/// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot.
+pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseReport> {
+    let canonical_root = request.workspace_root.canonicalize()?;
+    let mut report = EditPulseReport::default();
+    let mut seen_paths = HashSet::new();
+    let mut suppressed_paths = HashSet::new();
+    let mut admitted_files: Vec<(String, String)> = Vec::new();
+
+    for raw in request.paths {
+        let Some(rel) = normalize_rel_path(raw) else {
+            report.skipped_paths.push(raw.clone());
+            continue;
+        };
+        if !seen_paths.insert(rel.clone()) {
+            continue;
+        }
+        if !request.policy.is_candidate_included(&rel)
+            || is_archived_path(&rel)
+            || crate::scanner::is_rel_path_ignored(&canonical_root, &rel, request.adapter)
+        {
+            report.skipped_paths.push(rel);
+            continue;
+        }
+        match acdd_core::fs::read_confined_regular_utf8(&canonical_root, Path::new(&rel)) {
+            Ok(source) => {
+                report.checked_paths.push(rel.clone());
+                admitted_files.push((rel, source));
+            }
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound
+                    && acdd_core::fs::checked_child(&canonical_root, Path::new(&rel)).is_ok()
+                {
+                    suppressed_paths.insert(rel.clone());
+                }
+                report.skipped_paths.push(rel);
+            }
+        }
+    }
+    if admitted_files.is_empty() {
+        return Ok(report);
+    }
+
+    let baselines: HashMap<String, String> = match request.git_baseline {
+        Some(rev) => {
+            let pairs: Vec<(&str, &str)> = admitted_files
+                .iter()
+                .map(|(p, _)| (rev, p.as_str()))
+                .collect();
+            acdd_core::git::read_git_blobs_at_paths_batch(&canonical_root, &pairs)
+                .ok()
+                .into_iter()
+                .flatten()
+                .zip(admitted_files.iter().map(|(p, _)| p.as_str()))
+                .filter_map(|(res, path)| res.ok().flatten().map(|s| (path.to_string(), s)))
+                .collect()
+        }
+        None => HashMap::new(),
+    };
+
+    let (arch_cfg, loaded_rules) = rules::resolve_live_rules(request.conn, request.architecture)?;
+    let known_zones = arch_cfg.zone_names();
+
+    let mut live_code: Vec<LiveCodeFile> = Vec::new();
+    let mut base_typed_by_idx: Vec<Option<TypedFacts>> = Vec::new();
+    let mut live_docs: Vec<LiveDocFile> = Vec::new();
+
+    for (rel, source) in admitted_files {
+        if baselines.get(&rel).is_some_and(|base| base == &source) {
+            continue;
+        }
+        if rel.ends_with(".md") || rel.ends_with(".mdx") {
+            let sections = crate::docs::extract_with_details_with_zones(
+                &rel,
+                &source,
+                0.0,
+                &[],
+                Some(&known_zones),
+            )?;
+            let anchors = sections
+                .iter()
+                .map(|(sec, _)| crate::docs::markdown_slug(&sec.section_title))
+                .filter(|slug| !slug.is_empty())
+                .collect();
+            live_docs.push(LiveDocFile {
+                path: rel,
+                sections,
+                anchors,
+            });
+            continue;
+        }
+        let Some(lang) = crate::languages::for_path(Path::new(&rel)).map(|p| p.id()) else {
+            continue;
+        };
+        let typed = match crate::ast::extract_typed(&rel, lang, &source) {
+            Ok(typed) => {
+                for err in &typed.facts.errors {
+                    report.findings.push(EditPulseFinding::new(
+                        PRIORITY_SYNTAX_OR_ERROR,
+                        "syntax",
+                        rel.clone(),
+                        err.line,
+                        err.message.clone(),
+                    ));
+                }
+                typed
+            }
+            Err(err) => {
+                report.findings.push(EditPulseFinding::new(
+                    PRIORITY_SYNTAX_OR_ERROR,
+                    "syntax",
+                    rel,
+                    1,
+                    format!("parse error while extracting live AST: {err}"),
+                ));
+                continue;
+            }
+        };
+        let (file_is_test, test_spans) = compute_test_scope(&rel, &typed);
+        let base_typed = baselines
+            .get(&rel)
+            .and_then(|base_src| crate::ast::extract_typed(&rel, lang, base_src).ok());
+        let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);
+        base_typed_by_idx.push(base_typed);
+        live_code.push(LiveCodeFile {
+            path: rel,
+            lang,
+            source,
+            typed,
+            file_is_test,
+            test_spans,
+            unchanged_callables,
+        });
+    }
+
+    if !live_code.is_empty() {
+        rules::evaluate_live_rules(
+            &canonical_root,
+            request.conn,
+            &arch_cfg,
+            &loaded_rules,
+            &live_code,
+            request.adapter,
+            request.link_fn,
+            &mut report.findings,
+        )?;
+        let sig_pairs: Vec<(&LiveCodeFile, &TypedFacts)> = live_code
+            .iter()
+            .zip(base_typed_by_idx.iter())
+            .filter_map(|(live, base)| base.as_ref().map(|b| (live, b)))
+            .collect();
+        if !sig_pairs.is_empty() {
+            signatures::evaluate_signature_changes(request.conn, &sig_pairs, &mut report.findings)?;
+        }
+        let dirty_paths: Vec<String> = live_code.iter().map(|f| f.path.clone()).collect();
+        let dirty_set: HashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
+        let live_overlays: Vec<LiveDuplicateFile<'_>> = live_code
+            .iter()
+            .map(|f| LiveDuplicateFile {
+                path: &f.path,
+                typed: &f.typed,
+                unchanged_callables: f.unchanged_callables.as_ref(),
+            })
+            .collect();
+        let scan = DuplicateScanRequest {
+            scope: "",
+            probe_paths: Some(&dirty_paths),
+            min_lines: 5,
+        };
+        let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
+        if let Ok(dups) = collect_symbol_duplicates_with_live(
+            request.conn,
+            &scan,
+            &live_overlays,
+            &suppressed_refs,
+        ) {
+            for group in dups.groups.iter().take(MAX_PULSE_LINES) {
+                let loc = group
+                    .locations
+                    .iter()
+                    .find(|l| dirty_set.contains(dups.candidates[l.candidate_idx].path.as_str()))
+                    .or_else(|| group.locations.first());
+                if let Some(loc) = loc {
+                    let cand = &dups.candidates[loc.candidate_idx];
+                    report.findings.push(EditPulseFinding::new(
+                        PRIORITY_CLONE,
+                        "clone",
+                        cand.path.clone(),
+                        loc.line,
+                        format!(
+                            "{} duplicate `{}` ({} lines across {} locations)",
+                            group.match_type,
+                            cand.name,
+                            group.line_count,
+                            group.locations.len()
+                        ),
+                    ));
+                }
+            }
+            for hint in dups.reuse_hints.iter().take(2) {
+                report.findings.push(EditPulseFinding::new(
+                    PRIORITY_REUSE_HINT,
+                    "reuse_hint",
+                    hint.probe_path.clone(),
+                    hint.probe_line,
+                    format!(
+                        "reuse candidate `{}` in {}:{} ({} callers)",
+                        hint.owner_name, hint.owner_path, hint.owner_line, hint.inbound_callers
+                    ),
+                ));
+            }
+        }
+    }
+
+    if !live_docs.is_empty() || (!live_code.is_empty() && request.conn.is_some()) {
+        docs::evaluate_live_docs(
+            &canonical_root,
+            request.conn,
+            &live_docs,
+            &live_code,
+            &suppressed_paths,
+            &mut report.findings,
+        )?;
+    }
+
+    report.findings.sort_by(|a, b| {
+        (a.priority, &a.path, a.line, &a.kind, &a.message)
+            .cmp(&(b.priority, &b.path, b.line, &b.kind, &b.message))
+    });
+    report.findings.dedup();
+    report.lines = report
+        .findings
+        .iter()
+        .take(MAX_PULSE_LINES)
+        .map(|f| format!("[{}] {}:{} — {}", f.kind, f.path, f.line, f.message))
+        .collect();
+    Ok(report)
+}

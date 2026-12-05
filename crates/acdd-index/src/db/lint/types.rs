@@ -261,7 +261,7 @@ impl ExternalOccurrence {
     }
 }
 
-fn extract_external_module_from_evidence(evidence: &str) -> Option<String> {
+pub(super) fn extract_external_module_from_evidence(evidence: &str) -> Option<String> {
     let raw =
         if let Some((_, rest)) = evidence.split_once("no indexed provider for absolute import ") {
             rest.split(';').next().unwrap_or(rest)
@@ -510,7 +510,7 @@ impl LintIndexData {
     }
 }
 
-fn parse_node_lint_details(
+pub(super) fn parse_node_lint_details(
     raw: &str,
 ) -> (Vec<String>, Option<String>, Option<String>, Option<bool>) {
     if !raw.starts_with('{')

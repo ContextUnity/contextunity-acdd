@@ -13,23 +13,24 @@ use std::{
     time::Duration,
 };
 
+const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+
+fn read_confined_regular_header<const N: usize>(open_path: &Path) -> Result<[u8; N]> {
+    let parent = open_path.parent().context("database path needs a parent")?;
+    let name = open_path
+        .file_name()
+        .context("database path needs a file name")?;
+    let mut file = acdd_core::fs::open_confined_regular_readonly(parent, Path::new(name))?;
+    let mut header = [0u8; N];
+    file.read_exact(&mut header)?;
+    Ok(header)
+}
+
 /// Validates SQLite database header magic using a confined `O_NOFOLLOW` open.
 pub fn validate_database_header(path: &Path) -> Result<()> {
     let confined = acdd_core::fs::confined_database_open_path(path)?;
-    let parent = confined.parent().context("database path needs a parent")?;
-    let name = confined
-        .file_name()
-        .context("database path needs a file name")?;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    let mut file = acdd_core::fs::open_confined(parent, Path::new(name), &mut opts)?;
-    ensure!(
-        file.metadata()?.is_file(),
-        "database path must be a regular file"
-    );
-    let mut header = [0; 16];
-    file.read_exact(&mut header)?;
-    if &header != b"SQLite format 3\0" {
+    let header: [u8; 16] = read_confined_regular_header(&confined)?;
+    if &header != SQLITE_HEADER_MAGIC {
         bail!("database has an invalid SQLite header");
     }
     Ok(())
@@ -90,9 +91,7 @@ impl Deref for LockedConnection {
 }
 
 fn wal_is_absent_or_empty(db_path: &Path) -> bool {
-    let mut wal_name = db_path.as_os_str().to_owned();
-    wal_name.push("-wal");
-    match std::fs::symlink_metadata(PathBuf::from(wal_name)) {
+    match std::fs::symlink_metadata(cache::suffix(db_path, "-wal")) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
         Ok(meta) => meta.is_file() && !meta.file_type().is_symlink() && meta.len() == 0,
         Err(_) => false,
@@ -181,6 +180,89 @@ pub fn open_locked(path: &Path, root: &Path) -> Result<LockedConnection> {
     let lock = cache::shared_lock(path)?;
     Ok(LockedConnection {
         connection: open(path, root)?,
+        _lock: lock,
+    })
+}
+
+fn sidecar_strictly_absent(db_path: &Path, suffix: &str) -> bool {
+    matches!(
+        std::fs::symlink_metadata(cache::suffix(db_path, suffix)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn validate_rollback_header(open_path: &Path) -> Result<()> {
+    let header: [u8; 20] = read_confined_regular_header(open_path)?;
+    ensure!(
+        &header[..16] == SQLITE_HEADER_MAGIC,
+        "database has an invalid SQLite header"
+    );
+    ensure!(
+        header[18] == 1 && header[19] == 1,
+        "database is not in rollback journal mode"
+    );
+    Ok(())
+}
+
+/// Strictly non-mutating, non-blocking read-only snapshot admission for live-edit paths.
+///
+/// Acquires a non-blocking shared OS flock on the existing `<db>.lock` without creating it,
+/// verifies rollback-journal header bytes and absent `-wal`/`-shm` sidecars, opens plain
+/// `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NOFOLLOW` (never `?immutable=1` or `READ_WRITE`),
+/// validates schema/workspace under `BEGIN DEFERRED`, and checks pre/post `FileIdentity`.
+pub fn open_strict_readonly_snapshot(
+    path: &Path,
+    root: &Path,
+    after_open: Option<&dyn Fn(&Path)>,
+) -> Result<LockedConnection> {
+    let open_path = acdd_core::fs::confined_database_open_path(path)?;
+    let lock = cache::try_shared_lock_existing(&open_path)?;
+    let before = cache::identity(&open_path)?;
+    validate_rollback_header(&open_path)?;
+    ensure!(
+        sidecar_strictly_absent(&open_path, "-wal") && sidecar_strictly_absent(&open_path, "-shm"),
+        "WAL or SHM sidecar present; declining strict read-only admission"
+    );
+    let conn = Connection::open_with_flags(
+        &open_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF; PRAGMA busy_timeout = 10; BEGIN DEFERRED;",
+    )?;
+    let has_metadata: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(has_metadata, "database missing metadata table");
+    let version = read_metadata(&conn, MetadataKey::SchemaVersion)?;
+    let engine = read_metadata(&conn, MetadataKey::IndexerEngine)?;
+    ensure!(
+        version == acdd_core::config::ENGINE_SCHEMA_VERSION && engine == "contextunity-acdd-rust",
+        "incompatible database schema or engine"
+    );
+    let semantics = read_metadata_optional(&conn, MetadataKey::IndexSemanticsVersion)?;
+    ensure!(
+        semantics.as_deref() == Some(crate::models::INDEX_SEMANTICS_VERSION),
+        "incompatible index semantics"
+    );
+    validate_workspace(&conn, root)?;
+    if let Some(hook) = after_open {
+        hook(&open_path);
+    }
+    let current = cache::identity(&open_path)?;
+    ensure!(
+        current == before,
+        "database changed during strict read-only snapshot admission"
+    );
+    conn.set_limit(
+        rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+        MAX_SQLITE_VALUE_BYTES,
+    );
+    conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 64 * 1024);
+    Ok(LockedConnection {
+        connection: conn,
         _lock: lock,
     })
 }

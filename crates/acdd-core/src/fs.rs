@@ -145,6 +145,40 @@ pub fn open_confined(
     options.open(target)
 }
 
+/// Opens an existing regular file confined within `root` read-only, rejecting symlinks
+/// (`O_NOFOLLOW`) and non-regular files such as FIFOs/sockets without blocking (`O_NONBLOCK`).
+pub fn open_confined_regular_readonly(root: &Path, relative: &Path) -> std::io::Result<fs::File> {
+    let target = checked_child(root, relative)?;
+    let meta = fs::symlink_metadata(&target)?;
+    if !meta.is_file() {
+        return Err(path_error(format!(
+            "path must be a regular file: {}",
+            target.display()
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&target)?;
+    if !file.metadata()?.is_file() {
+        return Err(path_error(format!(
+            "path must be a regular file: {}",
+            target.display()
+        )));
+    }
+    Ok(file)
+}
+
+/// Reads an existing regular UTF-8 file confined within `root` without following symlinks or blocking on FIFOs.
+pub fn read_confined_regular_utf8(root: &Path, relative: &Path) -> std::io::Result<String> {
+    let file = open_confined_regular_readonly(root, relative)?;
+    std::io::read_to_string(file)
+}
+
 /// Read a UTF-8 file confined within `root` without following symlinks (`O_NOFOLLOW`).
 pub fn read_confined_utf8(root: &Path, relative: &Path) -> std::io::Result<String> {
     let mut opts = OpenOptions::new();

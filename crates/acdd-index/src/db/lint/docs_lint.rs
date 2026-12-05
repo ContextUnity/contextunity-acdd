@@ -15,13 +15,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
-struct SymbolClaimRef {
-    doc_path: String,
-    line: usize,
-    name: String,
-    target_path: String,
-    start_line: Option<usize>,
-    end_line: Option<usize>,
+pub(super) struct SymbolClaimRef {
+    pub(super) doc_path: String,
+    pub(super) line: usize,
+    pub(super) name: String,
+    pub(super) target_path: String,
+    pub(super) start_line: Option<usize>,
+    pub(super) end_line: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,12 +33,12 @@ struct DeclaredInvariantRef {
 }
 
 #[derive(Debug, Clone)]
-struct TargetCandidateNode {
-    id: String,
-    name: String,
-    qualname: String,
-    line: usize,
-    end_line: usize,
+pub(super) struct TargetCandidateNode {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) qualname: String,
+    pub(super) line: usize,
+    pub(super) end_line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -79,7 +79,7 @@ impl DocIntegrityFinding {
     }
 }
 
-fn is_document_link_target(target: &str) -> bool {
+pub(super) fn is_document_link_target(target: &str) -> bool {
     if target.starts_with('#') {
         return true;
     }
@@ -96,7 +96,7 @@ fn is_document_link_target(target: &str) -> bool {
     }
 }
 
-fn match_symbol_claim<'a>(
+pub(super) fn match_symbol_claim<'a>(
     candidates: &'a [TargetCandidateNode],
     name: &str,
 ) -> (
@@ -172,7 +172,7 @@ fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<
     Ok(diagnostics)
 }
 
-fn collect_claim_refs_from_details(
+pub(super) fn collect_claim_refs_from_details(
     path: &str,
     section_line: i64,
     details: &Value,
@@ -274,9 +274,9 @@ struct ScannedDocClaims {
     non_contract_by_id: BTreeMap<String, Vec<DeclaredInvariantRef>>,
 }
 
-struct SymbolClaimTargets {
-    candidates_by_path: HashMap<String, Vec<TargetCandidateNode>>,
-    indexed_code_paths: HashSet<String>,
+pub(super) struct SymbolClaimTargets {
+    pub(super) candidates_by_path: HashMap<String, Vec<TargetCandidateNode>>,
+    pub(super) indexed_code_paths: HashSet<String>,
 }
 
 fn scan_doc_metadata_claims(
@@ -371,16 +371,10 @@ fn collect_stored_doc_errors(
     Ok(())
 }
 
-fn load_symbol_claim_targets(
+pub(super) fn load_symbol_claim_targets_for_paths(
     conn: &Connection,
-    scope: Option<&LintScope>,
-    symbol_claims: &[SymbolClaimRef],
+    target_paths: &BTreeSet<&str>,
 ) -> Result<SymbolClaimTargets> {
-    let target_paths: BTreeSet<&str> = symbol_claims
-        .iter()
-        .filter(|c| scope.is_none_or(|s| s.in_scope(&c.doc_path)))
-        .map(|c| c.target_path.as_str())
-        .collect();
     let mut candidates_by_path: HashMap<String, Vec<TargetCandidateNode>> = HashMap::new();
     let mut indexed_code_paths: HashSet<String> = HashSet::new();
     if target_paths.is_empty() {
@@ -430,6 +424,23 @@ fn load_symbol_claim_targets(
         candidates_by_path,
         indexed_code_paths,
     })
+}
+
+pub(super) fn claim_line_range_mismatch(
+    claim: &SymbolClaimRef,
+    matched: &[&TargetCandidateNode],
+    source_lines: Option<usize>,
+    check_oob: bool,
+) -> Option<(usize, usize, bool)> {
+    let (Some(start), Some(end)) = (claim.start_line, claim.end_line) else {
+        return None;
+    };
+    if start == 0 || end < start {
+        return None;
+    }
+    let out_of_bounds = check_oob && source_lines.is_some_and(|lines| end > lines);
+    let disjoint_all = matched.iter().all(|t| end < t.line || start > t.end_line);
+    (out_of_bounds || disjoint_all).then_some((start, end, out_of_bounds))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -510,10 +521,7 @@ fn check_symbol_claims(
         if !is_lint_mode && matched.len() > 1 {
             continue;
         }
-        let (Some(start), Some(end)) = (claim.start_line, claim.end_line) else {
-            continue;
-        };
-        if start == 0 || end < start {
+        if claim.start_line.is_none() || claim.end_line.is_none() {
             continue;
         }
         let source_lines = resolved_root.and_then(|root| {
@@ -530,14 +538,14 @@ fn check_symbol_claims(
             let Some(source_lines) = source_lines else {
                 continue;
             };
-            if end > source_lines {
+            if claim.end_line.is_some_and(|end| end > source_lines) {
                 continue;
             }
         }
         let target = matched[0];
-        let out_of_bounds = is_lint_mode && source_lines.is_some_and(|lines| end > lines);
-        let disjoint_all = matched.iter().all(|t| end < t.line || start > t.end_line);
-        if out_of_bounds || disjoint_all {
+        if let Some((start, end, out_of_bounds)) =
+            claim_line_range_mismatch(claim, &matched, source_lines, is_lint_mode)
+        {
             let raw = json!({
                 "kind": "stale_doc_sections",
                 "reason": "documented_symbol_range_mismatch",
@@ -673,10 +681,15 @@ fn collect_doc_findings(
         collect_stored_doc_errors(conn, scope, &mut findings)?;
     }
 
+    let target_paths: BTreeSet<&str> = symbol_claims
+        .iter()
+        .filter(|c| scope.is_none_or(|s| s.in_scope(&c.doc_path)))
+        .map(|c| c.target_path.as_str())
+        .collect();
     let SymbolClaimTargets {
         candidates_by_path,
         indexed_code_paths,
-    } = load_symbol_claim_targets(conn, scope, &symbol_claims)?;
+    } = load_symbol_claim_targets_for_paths(conn, &target_paths)?;
 
     let resolved_root: Option<PathBuf> = workspace_root.map(Path::to_path_buf).or_else(|| {
         read_metadata_optional(conn, MetadataKey::WorkspaceRoot)

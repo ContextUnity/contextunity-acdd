@@ -56,6 +56,14 @@ pub struct LintDiffContext<'a> {
     pub baseline_ref: Option<&'a str>,
 }
 
+/// Live in-memory file overlay injected into canonical symbol duplicate scanning.
+pub(in crate::db::lint) struct LiveDuplicateFile<'a> {
+    pub(in crate::db::lint) path: &'a str,
+    pub(in crate::db::lint) typed: &'a crate::typed_facts::TypedFacts,
+    pub(in crate::db::lint) unchanged_callables:
+        Option<&'a std::collections::HashSet<super::baseline::BaselineCallableEntry>>,
+}
+
 /// Unified request for asymmetric Probe-vs-Workspace duplicate scanning.
 pub(crate) struct DuplicateScanRequest<'a> {
     pub(crate) scope: &'a str,

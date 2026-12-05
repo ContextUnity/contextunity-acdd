@@ -11,8 +11,11 @@ use rusqlite::Connection;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
+pub(in crate::db::lint) use baseline::{callable_baseline_set, BaselineCallableEntry};
 pub(crate) use similarity::collect_symbol_duplicates;
+pub(in crate::db::lint) use similarity::collect_symbol_duplicates_with_live;
 pub use types::LintDiffContext;
+pub(in crate::db::lint) use types::LiveDuplicateFile;
 pub(crate) use types::{
     DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, FileDuplicateGroup, ReuseHint,
 };

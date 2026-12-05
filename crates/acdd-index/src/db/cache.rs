@@ -131,7 +131,7 @@ fn file_identity(path: &Path) -> Result<FileIdentity> {
         bail!("generation identity cache requires Unix metadata")
     }
 }
-fn suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
@@ -168,6 +168,22 @@ fn generation_lock(path: &Path, exclusive: bool) -> Result<FileLockGuard> {
 /// Acquires a shared lock on the SQLite generation lock file.
 pub fn shared_lock(path: &Path) -> Result<FileLockGuard> {
     generation_lock(path, false)
+}
+
+/// Attempts a non-creating, non-blocking shared lock on an existing SQLite generation lock file.
+pub fn try_shared_lock_existing(path: &Path) -> Result<FileLockGuard> {
+    #[cfg(unix)]
+    {
+        match acdd_core::lock::try_acquire_existing_shared(&suffix(path, ".lock"))? {
+            Some(guard) => Ok(guard),
+            None => bail!("database writer holds exclusive generation lock"),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        bail!("generation locks require Unix file locking")
+    }
 }
 
 /// Acquires an exclusive lock on the SQLite generation lock file.

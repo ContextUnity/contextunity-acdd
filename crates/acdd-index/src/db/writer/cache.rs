@@ -20,7 +20,7 @@ use std::{
 
 const MAGIC_V4: &[u8] = b"ACDD-EXTRACTION-FACTS\0\x04";
 const MAGIC_V5: &[u8] = b"ACDD-EXTRACTION-FACTS\0\x05";
-const MAGIC_V6: &[u8] = b"ACDD-EXTRACTION-FACTS\0\x06";
+const MAGIC_V8: &[u8] = b"ACDD-EXTRACTION-FACTS\0\x08";
 const CHECKSUM_BYTES: usize = 32;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -320,7 +320,7 @@ impl ExtractionCache {
     ) -> bool {
         self.store_entry(key, |bytes| {
             bytes.clear();
-            bytes.extend_from_slice(MAGIC_V6);
+            bytes.extend_from_slice(MAGIC_V8);
             key.encode(bytes);
             bytes.extend_from_slice(&(encoded_facts.len() as u64).to_le_bytes());
             bytes.extend_from_slice(&uncompressed_len.to_le_bytes());
@@ -499,9 +499,9 @@ fn decode_entry_for_build(
     expected_key: &str,
     max_payload_bytes: u64,
 ) -> Option<BuildCacheEntry> {
-    let v6 = bytes.starts_with(MAGIC_V6);
+    let v8 = bytes.starts_with(MAGIC_V8);
     let v5 = bytes.starts_with(MAGIC_V5);
-    let compressed_format = v5 || v6;
+    let compressed_format = v5 || v8;
     if !compressed_format && !bytes.starts_with(MAGIC_V4) {
         return None;
     }
@@ -526,7 +526,7 @@ fn decode_entry_for_build(
         None
     };
     let payload = decode_checked_payload(bytes, &mut cursor, payload_len)?;
-    let skeleton_blob = if v6 {
+    let skeleton_blob = if v8 {
         let skeleton_len = u64::decode(bytes, &mut cursor)?;
         if skeleton_len > max_payload_bytes {
             return None;

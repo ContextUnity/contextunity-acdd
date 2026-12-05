@@ -1,8 +1,8 @@
 use super::context::*;
+use crate::docs::{markdown_slug, resolve_document_target};
 use crate::models::tags::{EdgeConfidence, EdgeKind};
 use crate::models::Node;
 use hashbrown::HashMap;
-use std::borrow::Cow;
 
 fn emit_doc_citations(
     all: &dyn crate::FactsLookup,
@@ -222,83 +222,4 @@ where
             graph,
         );
     }
-}
-
-fn resolve_document_target<'a>(
-    source_path: &'a str,
-    target: &str,
-) -> Option<(Cow<'a, str>, String)> {
-    if target.starts_with('/') || target.contains("\\") || target.contains('?') {
-        return None;
-    }
-    let (target_path, anchor) = target.split_once('#').unwrap_or((target, ""));
-    let (workspace_prefix, source_relative) = if source_path.starts_with('[') {
-        let close = source_path.find("]/")? + 2;
-        (&source_path[..close], &source_path[close..])
-    } else {
-        ("", source_path)
-    };
-    if target_path.is_empty() {
-        return Some((Cow::Borrowed(source_path), markdown_slug(anchor)));
-    }
-    let mut normalized = String::with_capacity(
-        workspace_prefix.len() + source_relative.len() + target_path.len() + 3,
-    );
-    normalized.push_str(workspace_prefix);
-    let prefix_len = normalized.len();
-    for component in std::path::Path::new(source_relative).parent()?.components() {
-        let component = component.as_os_str().to_str()?;
-        if normalized.len() > prefix_len && !normalized.ends_with('/') {
-            normalized.push('/');
-        }
-        normalized.push_str(component);
-    }
-    for component in target_path.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                if normalized.len() <= prefix_len {
-                    return None;
-                }
-                if let Some(separator) = normalized.rfind('/').filter(|&index| index >= prefix_len)
-                {
-                    normalized.truncate(separator);
-                } else {
-                    normalized.truncate(prefix_len);
-                }
-            }
-            value if value.contains(':') => return None,
-            value => {
-                if !normalized.is_empty() && !normalized.ends_with('/') {
-                    normalized.push('/');
-                }
-                normalized.push_str(value);
-            }
-        }
-    }
-    if normalized.len() == prefix_len {
-        return None;
-    }
-    if std::path::Path::new(&normalized).extension().is_none() {
-        normalized.push_str(".md");
-    }
-    Some((Cow::Owned(normalized), markdown_slug(anchor)))
-}
-
-fn markdown_slug(anchor: &str) -> String {
-    anchor
-        .trim_start_matches('#')
-        .chars()
-        .filter_map(|character| {
-            if character.is_alphanumeric() {
-                Some(character.to_ascii_lowercase())
-            } else if character.is_whitespace() || character == '-' {
-                Some('-')
-            } else {
-                None
-            }
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_owned()
 }

@@ -15,7 +15,9 @@ pub use catalog::SymbolCatalog;
 pub(crate) use catalog::{decode_catalog_references, CatalogStoragePayload};
 pub use flow_store::{FlowState, FlowStore};
 pub use semantic_store::SemanticState;
-pub use skeletons::{decode_statement_skeletons, encode_statement_skeletons};
+pub use skeletons::{
+    decode_statement_skeleton_tuples, decode_statement_skeletons, encode_statement_skeletons,
+};
 
 pub(crate) const LOCAL_FACTS_BINARY_MAGIC: &[u8] = b"ACDD-LOCAL-FACTS\0\x06";
 

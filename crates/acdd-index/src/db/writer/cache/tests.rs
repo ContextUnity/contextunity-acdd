@@ -19,6 +19,7 @@ fn binary_bool_decoder_rejects_noncanonical_values() {
 #[test]
 fn invalid_cache_magic_and_collection_lengths_are_misses() {
     assert!(decode_entry(b"invalid cache header", "key", 1024).is_none());
+    assert!(decode_entry(b"ACDD-EXTRACTION-FACTS\0\x06", "key", 1024).is_none());
     let encoded = crate::typed_facts::encode_facts(&TypedFacts::default()).unwrap();
     let raw_len = zstd::zstd_safe::get_frame_content_size(&encoded[LOCAL_MAGIC.len()..])
         .unwrap()
@@ -91,6 +92,19 @@ fn invalid_cache_magic_and_collection_lengths_are_misses() {
     assert_eq!(
         crate::typed_facts::decode_statement_skeletons(&fp_skel),
         Some(vec![("fn:cached".to_owned(), vec![0x1234_5678_9abc_def0])])
+    );
+    assert_eq!(
+        crate::typed_facts::decode_statement_skeleton_tuples(&fp_skel),
+        Some(vec![(
+            "fn:cached".to_owned(),
+            vec![crate::models::StatementFingerprint {
+                hash: 11,
+                skeleton_hash: 0x1234_5678_9abc_def0,
+                line: 1,
+                end_line: 1,
+                token_count: 3,
+            }]
+        )])
     );
     assert!(cache.store_encoded_with_skeletons(&key, &fp_encoded, fp_raw_len, Some(&fp_skel)));
     let (loaded_fp, loaded_encoded, _, loaded_skel) = cache.load_for_build(&key, 4096).unwrap();
