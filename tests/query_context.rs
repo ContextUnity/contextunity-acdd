@@ -98,6 +98,8 @@ mod impact_context;
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[path = "query_context/linked_workspaces.rs"]
 mod linked_workspaces;
+#[path = "query_context/live_edit_pulse.rs"]
+mod live_edit_pulse;
 #[cfg(feature = "lang-python")]
 #[path = "query_context/ranking_and_coverage.rs"]
 mod ranking_and_coverage;

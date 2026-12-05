@@ -436,7 +436,28 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             offset,
             detail,
             generation,
+            live_edit,
         } => {
+            if let Some(mut live_paths) = live_edit {
+                if let Some(t) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    live_paths.insert(0, t.to_owned());
+                }
+                let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
+                let snapshot = reader::open_strict_readonly_snapshot(ctx.db, ctx.root, None).ok();
+                let report = db_lint::evaluate_edit_pulse(&db_lint::EditPulseRequest {
+                    workspace_root: ctx.root,
+                    paths: &live_paths,
+                    conn: snapshot.as_deref(),
+                    architecture: Some(&ctx.adapter.architecture),
+                    policy: &policy,
+                    git_baseline: Some("HEAD"),
+                    adapter: Some(ctx.adapter),
+                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                })?;
+                let rendered =
+                    (ctx.output_format != OutputFormat::Json).then(|| report.lines.join("\n"));
+                return Ok((serde_json::to_value(&report)?, rendered));
+            }
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
             let parsed_categories = parse_cli_lint_categories(categories)?;
             let minimum_severity = severity

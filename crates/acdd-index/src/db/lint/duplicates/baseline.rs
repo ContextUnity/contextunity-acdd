@@ -1,10 +1,11 @@
 use super::types::{effective_stmt_hash, path_matches_probe, SymbolDuplicateReport};
 use crate::models::{details::NodeDetailKey, tags::NodeKind, StatementFingerprint};
+use crate::typed_facts::TypedFacts;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-type CallableFingerprintSeq = Vec<(u64, u64, usize)>;
-type BaselineCallableEntry = (
+pub(in crate::db::lint) type CallableFingerprintSeq = Vec<(u64, u64, usize)>;
+pub(in crate::db::lint) type BaselineCallableEntry = (
     String,
     String,
     Option<String>,
@@ -24,6 +25,84 @@ fn statement_seq(stmts: &[StatementFingerprint], include_skeleton: bool) -> Call
             (s.hash, skel, s.token_count)
         })
         .collect()
+}
+
+pub(in crate::db::lint) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&str, &str> {
+    let impl_trait_by_owner: HashMap<&str, &str> = typed
+        .facts
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Impl)
+        .filter_map(|n| {
+            n.details
+                .get(NodeDetailKey::IMPL_TRAIT)
+                .and_then(|v| v.as_str())
+                .map(|tr| (n.id.as_str(), tr))
+        })
+        .collect();
+    let mut method_impl_trait: HashMap<&str, &str> = HashMap::new();
+    for edge in &typed.facts.edges {
+        if edge.kind == "contains" {
+            if let Some(&tr) = impl_trait_by_owner.get(edge.src.as_str()) {
+                method_impl_trait.insert(edge.dst.as_str(), tr);
+            }
+        }
+    }
+    method_impl_trait
+}
+
+pub(in crate::db::lint) fn callable_baseline_set(
+    typed: &TypedFacts,
+) -> HashSet<BaselineCallableEntry> {
+    let mut fp_map: HashMap<&str, &[StatementFingerprint]> = HashMap::new();
+    for entry in &typed.facts.statement_fingerprints {
+        fp_map.insert(entry.node_id.as_str(), entry.statements.as_slice());
+    }
+    let method_impl_trait = method_impl_traits(typed);
+    let mut callables = HashSet::new();
+    for node in &typed.facts.nodes {
+        if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
+            continue;
+        }
+        let stmts = fp_map.get(node.id.as_str()).copied().unwrap_or(&[]);
+        let resolved_trait = node
+            .details
+            .get(NodeDetailKey::IMPL_TRAIT)
+            .and_then(|v| v.as_str())
+            .or_else(|| method_impl_trait.get(node.id.as_str()).copied())
+            .map(str::to_owned);
+        callables.insert((
+            node.qualname.clone(),
+            node.kind.as_str().to_owned(),
+            resolved_trait,
+            statement_seq(stmts, true),
+            statement_seq(stmts, false),
+        ));
+    }
+    callables
+}
+
+pub(in crate::db::lint) fn callable_matches_baseline(
+    baseline_set: &HashSet<BaselineCallableEntry>,
+    qualname: &str,
+    kind: &str,
+    impl_trait: Option<&str>,
+    stmts: &[StatementFingerprint],
+) -> bool {
+    let has_skeleton = stmts.iter().any(|s| s.skeleton_hash != 0);
+    let live_seq = statement_seq(stmts, has_skeleton);
+    baseline_set
+        .iter()
+        .any(|(b_qualname, b_kind, b_impl_trait, with_skel, no_skel)| {
+            b_qualname == qualname
+                && b_kind == kind
+                && b_impl_trait.as_deref() == impl_trait
+                && if has_skeleton {
+                    with_skel == &live_seq
+                } else {
+                    no_skel == &live_seq
+                }
+        })
 }
 
 /// Computes the set of candidate indices in `diff_paths` that are newly introduced or
@@ -76,51 +155,7 @@ pub(super) fn changed_candidates_vs_baseline(
             baseline_by_path.insert(path.as_str(), None);
             continue;
         };
-        let mut fp_map: HashMap<&str, &[StatementFingerprint]> = HashMap::new();
-        for entry in &typed.facts.statement_fingerprints {
-            fp_map.insert(entry.node_id.as_str(), entry.statements.as_slice());
-        }
-        let impl_trait_by_owner: HashMap<&str, &str> = typed
-            .facts
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Impl)
-            .filter_map(|n| {
-                n.details
-                    .get(NodeDetailKey::IMPL_TRAIT)
-                    .and_then(|v| v.as_str())
-                    .map(|tr| (n.id.as_str(), tr))
-            })
-            .collect();
-        let mut method_impl_trait: HashMap<&str, &str> = HashMap::new();
-        for edge in &typed.facts.edges {
-            if edge.kind == "contains" {
-                if let Some(&tr) = impl_trait_by_owner.get(edge.src.as_str()) {
-                    method_impl_trait.insert(edge.dst.as_str(), tr);
-                }
-            }
-        }
-        let mut callables = HashSet::new();
-        for node in &typed.facts.nodes {
-            if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
-                continue;
-            }
-            let stmts = fp_map.get(node.id.as_str()).copied().unwrap_or(&[]);
-            let resolved_trait = node
-                .details
-                .get(NodeDetailKey::IMPL_TRAIT)
-                .and_then(|v| v.as_str())
-                .or_else(|| method_impl_trait.get(node.id.as_str()).copied())
-                .map(str::to_owned);
-            callables.insert((
-                node.qualname.clone(),
-                node.kind.as_str().to_owned(),
-                resolved_trait,
-                statement_seq(stmts, true),
-                statement_seq(stmts, false),
-            ));
-        }
-        baseline_by_path.insert(path.as_str(), Some(callables));
+        baseline_by_path.insert(path.as_str(), Some(callable_baseline_set(&typed)));
     }
 
     let mut changed = HashSet::new();
@@ -131,22 +166,13 @@ pub(super) fn changed_candidates_vs_baseline(
             changed.insert(idx);
             continue;
         };
-        let has_skeleton = live_stmts.iter().any(|s| s.skeleton_hash != 0);
-        let live_seq = statement_seq(live_stmts, has_skeleton);
-        let unchanged =
-            baseline_set
-                .iter()
-                .any(|(qualname, kind, impl_trait, with_skel, no_skel)| {
-                    qualname == &cand.qualname
-                        && kind == &cand.kind
-                        && impl_trait == &cand.impl_trait
-                        && if has_skeleton {
-                            with_skel == &live_seq
-                        } else {
-                            no_skel == &live_seq
-                        }
-                });
-        if !unchanged {
+        if !callable_matches_baseline(
+            baseline_set,
+            &cand.qualname,
+            &cand.kind,
+            cand.impl_trait.as_deref(),
+            live_stmts,
+        ) {
             changed.insert(idx);
         }
     }

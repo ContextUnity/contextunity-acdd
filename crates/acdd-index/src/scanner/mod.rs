@@ -17,7 +17,7 @@ pub use crate::models::INDEX_SEMANTICS_VERSION;
 pub use acdd_core::config::ENGINE_SCHEMA_VERSION;
 pub use acdd_core::config::*;
 pub use traverse::{workspace_files, PathPatterns, WalkOptions};
-pub use walk::dependency_manifests_for_build;
+pub use walk::{dependency_manifests_for_build, is_rel_path_ignored};
 use walk::{error, language, walk_candidate_paths, WatchedEntries};
 
 #[derive(Debug, Clone, Serialize)]

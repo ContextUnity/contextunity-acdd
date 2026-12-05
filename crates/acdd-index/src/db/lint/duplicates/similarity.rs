@@ -3,10 +3,14 @@ use super::provenance::{
 };
 use super::types::{
     effective_stmt_hash, path_matches_probe, DuplicateCandidate, DuplicateGroup, DuplicateLocation,
-    DuplicateScanRequest, ReuseHint, SymbolDuplicateReport,
+    DuplicateScanRequest, LiveDuplicateFile, ReuseHint, SymbolDuplicateReport,
 };
 use crate::db::lint::types::{is_archived_path, is_test_context_path, load_test_line_spans};
-use crate::models::{details::NodeDetailKey, tags::NodeKind, StatementFingerprint};
+use crate::models::{
+    details::{NodeDetailFlags, NodeDetailKey},
+    tags::NodeKind,
+    StatementFingerprint,
+};
 use anyhow::Result;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -206,23 +210,8 @@ fn load_statement_fingerprints_for_paths(
     if needed_paths.is_empty() {
         return Ok(fp_by_node);
     }
-    let mut stmt = conn.prepare("SELECT path, facts_blob FROM local_facts")?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        if !needed_paths.contains(&path) {
-            continue;
-        }
-        let blob: Vec<u8> = row.get(1)?;
-        let Ok(typed) = crate::typed_facts::decode_facts(&blob) else {
-            continue;
-        };
-        for entry in typed.facts.statement_fingerprints {
-            fp_by_node.insert((path.clone(), entry.node_id), entry.statements);
-        }
-    }
-    // Hydrate non-committed literal-masked skeleton hashes when `statement_skeletons` exists
-    // (gracefully absent in synthetic in-memory DBs).
+    let mut resolved_v2: HashSet<String> = HashSet::new();
+    let mut v1_skeletons: HashMap<String, Vec<(String, Vec<u64>)>> = HashMap::new();
     if let Ok(mut skel_stmt) = conn.prepare("SELECT path, skeleton_blob FROM statement_skeletons") {
         if let Ok(mut skel_rows) = skel_stmt.query([]) {
             while let Ok(Some(row)) = skel_rows.next() {
@@ -235,9 +224,36 @@ fn load_statement_fingerprints_for_paths(
                 let Ok(blob) = row.get::<_, Vec<u8>>(1) else {
                     continue;
                 };
-                let Some(decoded) = crate::typed_facts::decode_statement_skeletons(&blob) else {
-                    continue;
-                };
+                if let Some(decoded) = crate::typed_facts::decode_statement_skeleton_tuples(&blob) {
+                    for (node_id, stmts) in decoded {
+                        fp_by_node.insert((path.clone(), node_id), stmts);
+                    }
+                    resolved_v2.insert(path);
+                } else if let Some(decoded) = crate::typed_facts::decode_statement_skeletons(&blob)
+                {
+                    v1_skeletons.insert(path, decoded);
+                }
+            }
+        }
+    }
+    // Fall back to Zstd `local_facts` decompression only for paths missing v2 skeletons
+    // (cold/synthetic DBs or pre-UX-005 v1 rows).
+    if resolved_v2.len() < needed_paths.len() {
+        let mut stmt = conn.prepare("SELECT path, facts_blob FROM local_facts")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            if !needed_paths.contains(&path) || resolved_v2.contains(&path) {
+                continue;
+            }
+            let blob: Vec<u8> = row.get(1)?;
+            let Ok(typed) = crate::typed_facts::decode_facts(&blob) else {
+                continue;
+            };
+            for entry in typed.facts.statement_fingerprints {
+                fp_by_node.insert((path.clone(), entry.node_id), entry.statements);
+            }
+            if let Some(decoded) = v1_skeletons.remove(&path) {
                 for (node_id, skel_hashes) in decoded {
                     if let Some(stmts) = fp_by_node.get_mut(&(path.clone(), node_id)) {
                         for (stmt, skel) in stmts.iter_mut().zip(skel_hashes) {
@@ -365,90 +381,183 @@ pub(crate) fn collect_symbol_duplicates(
     conn: &Connection,
     req: &DuplicateScanRequest<'_>,
 ) -> Result<SymbolDuplicateReport> {
+    collect_symbol_duplicates_with_live(Some(conn), req, &[], &HashSet::new())
+}
+
+pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
+    conn: Option<&Connection>,
+    req: &DuplicateScanRequest<'_>,
+    live_files: &[LiveDuplicateFile<'_>],
+    suppressed_paths: &HashSet<&str>,
+) -> Result<SymbolDuplicateReport> {
     let min_stmts = req.min_lines.max(1);
+    let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
     let include_tests = is_test_context_path(req.scope)
         || req.probe_paths.is_some_and(|paths| {
             !paths.is_empty() && paths.iter().all(|p| is_test_context_path(p))
         });
-    let test_spans = if include_tests {
-        HashMap::new()
-    } else {
-        load_test_line_spans(conn)?
+    let mut test_spans = match (conn, include_tests) {
+        (Some(c), false) => load_test_line_spans(c)?,
+        _ => HashMap::new(),
     };
-
-    let shadowed_paths = load_shadowed_paths(conn)?;
-    let standard_mapper_methods = load_standard_mapper_method_ids(conn, &shadowed_paths)?;
-
-    let mut stmt = conn.prepare(&format!(
-        "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, p.path,
-                COALESCE(json_extract(n.details, '$.signature'), ''),
-                (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = 'calls') AS inbound_callers,
-                COALESCE(
-                    json_extract(n.details, '$.{impl_trait}'),
-                    (SELECT json_extract(owner.details, '$.{impl_trait}')
-                     FROM edges e_own
-                     JOIN nodes owner ON owner.node_hash = e_own.src_hash
-                     WHERE e_own.dst_hash = n.node_hash
-                       AND e_own.kind = 'contains'
-                       AND owner.kind = '{impl_kind}'
-                     LIMIT 1)
-                ) AS resolved_impl_trait
-         FROM nodes n
-         JOIN path_dictionary p ON p.path_id = n.path_id
-         LEFT JOIN files f ON f.path = p.path
-         WHERE n.kind IN ('{function}', '{method}')
-           AND (?1 = 1 OR (n.is_test = 0 AND n.generated = 0 AND COALESCE(f.is_test, 0) = 0))
-         ORDER BY p.path, n.line",
-        impl_trait = NodeDetailKey::IMPL_TRAIT,
-        impl_kind = NodeKind::Impl.as_str(),
-        function = NodeKind::Function.as_str(),
-        method = NodeKind::Method.as_str(),
-    ))?;
+    if !include_tests {
+        for live in live_files {
+            test_spans.remove(live.path);
+            for n in &live.typed.facts.nodes {
+                if n.is_test || NodeDetailFlags::from_value(&n.details).has_cfg_test {
+                    test_spans
+                        .entry(live.path.to_owned())
+                        .or_default()
+                        .push((n.line.max(1), n.end_line.max(n.line).max(1)));
+                }
+            }
+        }
+    }
+    let skip_candidate = |path: &str, line: usize| {
+        is_archived_path(path)
+            || (!include_tests
+                && (is_test_context_path(path)
+                    || test_spans
+                        .get(path)
+                        .is_some_and(|spans| spans.iter().any(|&(s, e)| line >= s && line <= e))))
+    };
 
     let mut needed_paths: HashSet<String> = HashSet::new();
     let mut node_ids: Vec<String> = Vec::new();
     let mut raw_candidates = Vec::new();
     let mut is_probe = Vec::new();
+    let mut fp_by_node: HashMap<(String, String), Vec<StatementFingerprint>> = HashMap::new();
 
-    let mapped = stmt.query_map(rusqlite::params![i64::from(include_tests)], |row| {
-        let id: String = row.get(0)?;
-        let is_standard_mapper_impl = standard_mapper_methods.contains(&id);
-        Ok((
-            id,
-            DuplicateCandidate {
-                name: row.get(1)?,
-                qualname: row.get(2)?,
-                kind: row.get(3)?,
-                line: row.get(4)?,
-                end_line: row.get(5)?,
-                path: row.get(6)?,
-                signature: row.get(7)?,
-                inbound_callers: row.get(8)?,
-                impl_trait: row.get(9)?,
-                is_standard_mapper_impl,
-            },
-        ))
-    })?;
-    for entry in mapped {
-        let (id, cand) = entry?;
-        if is_archived_path(&cand.path)
-            || (!include_tests
-                && (is_test_context_path(&cand.path)
-                    || test_spans.get(&cand.path).is_some_and(|spans| {
-                        spans.iter().any(|&(s, e)| cand.line >= s && cand.line <= e)
-                    })))
-        {
-            continue;
+    if let Some(conn) = conn {
+        let shadowed_paths = load_shadowed_paths(conn)?;
+        let standard_mapper_methods = load_standard_mapper_method_ids(conn, &shadowed_paths)?;
+
+        let mut stmt = conn.prepare(&format!(
+            "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, p.path,
+                    COALESCE(json_extract(n.details, '$.signature'), ''),
+                    (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = 'calls') AS inbound_callers,
+                    COALESCE(
+                        json_extract(n.details, '$.{impl_trait}'),
+                        (SELECT json_extract(owner.details, '$.{impl_trait}')
+                         FROM edges e_own
+                         JOIN nodes owner ON owner.node_hash = e_own.src_hash
+                         WHERE e_own.dst_hash = n.node_hash
+                           AND e_own.kind = 'contains'
+                           AND owner.kind = '{impl_kind}'
+                         LIMIT 1)
+                    ) AS resolved_impl_trait
+             FROM nodes n
+             JOIN path_dictionary p ON p.path_id = n.path_id
+             LEFT JOIN files f ON f.path = p.path
+             WHERE n.kind IN ('{function}', '{method}')
+               AND (?1 = 1 OR (n.is_test = 0 AND n.generated = 0 AND COALESCE(f.is_test, 0) = 0))
+             ORDER BY p.path, n.line",
+            impl_trait = NodeDetailKey::IMPL_TRAIT,
+            impl_kind = NodeKind::Impl.as_str(),
+            function = NodeKind::Function.as_str(),
+            method = NodeKind::Method.as_str(),
+        ))?;
+
+        let mapped = stmt.query_map(rusqlite::params![i64::from(include_tests)], |row| {
+            let id: String = row.get(0)?;
+            let is_standard_mapper_impl = standard_mapper_methods.contains(&id);
+            Ok((
+                id,
+                DuplicateCandidate {
+                    name: row.get(1)?,
+                    qualname: row.get(2)?,
+                    kind: row.get(3)?,
+                    line: row.get(4)?,
+                    end_line: row.get(5)?,
+                    path: row.get(6)?,
+                    signature: row.get(7)?,
+                    inbound_callers: row.get(8)?,
+                    impl_trait: row.get(9)?,
+                    is_standard_mapper_impl,
+                },
+            ))
+        })?;
+        for entry in mapped {
+            let (id, cand) = entry?;
+            if live_paths.contains(cand.path.as_str())
+                || suppressed_paths.contains(cand.path.as_str())
+                || skip_candidate(&cand.path, cand.line)
+            {
+                continue;
+            }
+            let probe_hit = path_matches_probe(&cand.path, req.scope, req.probe_paths);
+            needed_paths.insert(cand.path.clone());
+            node_ids.push(id);
+            is_probe.push(probe_hit);
+            raw_candidates.push(cand);
         }
-        let probe_hit = path_matches_probe(&cand.path, req.scope, req.probe_paths);
-        needed_paths.insert(cand.path.clone());
-        node_ids.push(id);
-        is_probe.push(probe_hit);
-        raw_candidates.push(cand);
-    }
-    drop(stmt);
+        drop(stmt);
 
-    let mut fp_by_node = load_statement_fingerprints_for_paths(conn, &needed_paths)?;
+        fp_by_node = load_statement_fingerprints_for_paths(conn, &needed_paths)?;
+    }
+
+    for live in live_files {
+        let method_impl_trait = super::baseline::method_impl_traits(live.typed);
+        let mut live_fp: HashMap<&str, &[StatementFingerprint]> = HashMap::new();
+        for entry in &live.typed.facts.statement_fingerprints {
+            live_fp.insert(entry.node_id.as_str(), entry.statements.as_slice());
+        }
+        for node in &live.typed.facts.nodes {
+            if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
+                continue;
+            }
+            if (!include_tests && (node.is_test || node.generated))
+                || skip_candidate(live.path, node.line)
+            {
+                continue;
+            }
+            let resolved_trait = node
+                .detail_str(NodeDetailKey::IMPL_TRAIT)
+                .map(str::to_owned)
+                .or_else(|| {
+                    method_impl_trait
+                        .get(node.id.as_str())
+                        .copied()
+                        .map(str::to_owned)
+                });
+            let stmts = live_fp
+                .get(node.id.as_str())
+                .map(|s| s.to_vec())
+                .unwrap_or_default();
+            let mut probe_hit = path_matches_probe(live.path, req.scope, req.probe_paths);
+            if probe_hit
+                && live.unchanged_callables.is_some_and(|base| {
+                    super::baseline::callable_matches_baseline(
+                        base,
+                        &node.qualname,
+                        node.kind.as_str(),
+                        resolved_trait.as_deref(),
+                        &stmts,
+                    )
+                })
+            {
+                probe_hit = false;
+            }
+            fp_by_node.insert((live.path.to_owned(), node.id.clone()), stmts);
+            node_ids.push(node.id.clone());
+            is_probe.push(probe_hit);
+            raw_candidates.push(DuplicateCandidate {
+                name: node.name.clone(),
+                qualname: node.qualname.clone(),
+                kind: node.kind.as_str().to_owned(),
+                line: node.line,
+                end_line: node.end_line,
+                path: live.path.to_owned(),
+                signature: node
+                    .detail_str(NodeDetailKey::SIGNATURE)
+                    .unwrap_or_default()
+                    .to_owned(),
+                inbound_callers: 0,
+                impl_trait: resolved_trait,
+                is_standard_mapper_impl: false,
+            });
+        }
+    }
 
     let prepared: Vec<PreparedDupCandidate> = raw_candidates
         .iter()

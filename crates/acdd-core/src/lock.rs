@@ -3,7 +3,7 @@
 use crate::fs::ensure_confined_dir_all_abs;
 use anyhow::{bail, Context, Result};
 use std::fs::{self, File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// An exclusive or shared OS file lock guard that explicitly unlocks on drop.
@@ -21,7 +21,7 @@ impl Drop for FileLockGuard {
     }
 }
 
-fn open_confined_lock_file(path: &Path) -> Result<File> {
+fn resolve_confined_lock_target(path: &Path) -> Result<(PathBuf, PathBuf)> {
     if path.as_os_str().is_empty() || path == Path::new(":memory:") {
         bail!("file lock requires a filesystem path");
     }
@@ -32,8 +32,14 @@ fn open_confined_lock_file(path: &Path) -> Result<File> {
     };
     let parent = absolute
         .parent()
-        .context("file lock path requires a parent directory")?;
-    ensure_confined_dir_all_abs(parent)?;
+        .context("file lock path requires a parent directory")?
+        .to_path_buf();
+    Ok((absolute, parent))
+}
+
+fn open_confined_lock_file(path: &Path) -> Result<File> {
+    let (absolute, parent) = resolve_confined_lock_target(path)?;
+    ensure_confined_dir_all_abs(&parent)?;
     if fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.file_type().is_symlink()) {
         bail!("file lock must not be a symlink: {}", absolute.display());
     }
@@ -131,6 +137,21 @@ pub fn try_acquire_exclusive(path: &Path) -> Result<Option<FileLockGuard>> {
     }
 }
 
+/// Attempts a non-creating, non-blocking read-only shared lock on an existing regular file at `path`.
+pub fn try_acquire_existing_shared(path: &Path) -> Result<Option<FileLockGuard>> {
+    let (absolute, parent) = resolve_confined_lock_target(path)?;
+    crate::fs::check_ancestors_no_symlinks_abs(&absolute)?;
+    let name = absolute
+        .file_name()
+        .context("file lock path requires a file name")?;
+    let file = crate::fs::open_confined_regular_readonly(&parent, Path::new(name))?;
+    match file.try_lock_shared() {
+        Ok(()) => Ok(Some(FileLockGuard { file })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
 /// Acquires a blocking shared lock on `path` using `std::fs::File::lock_shared`.
 #[cfg(test)]
 fn acquire_shared(path: &Path) -> Result<FileLockGuard> {
@@ -160,9 +181,16 @@ mod tests {
         let dir = _cleanup.path();
         let lock_path = dir.join("nested/repo.lock");
 
+        assert!(try_acquire_existing_shared(&lock_path).is_err());
+
         let guard = acquire_exclusive(&lock_path).unwrap();
         assert!(try_acquire_exclusive(&lock_path).unwrap().is_none());
+        assert!(try_acquire_existing_shared(&lock_path).unwrap().is_none());
         drop(guard);
+
+        let shared_existing = try_acquire_existing_shared(&lock_path).unwrap().unwrap();
+        assert!(try_acquire_exclusive(&lock_path).unwrap().is_none());
+        drop(shared_existing);
 
         let shared1 = acquire_shared(&lock_path).unwrap();
         let shared2 = try_acquire_shared(&lock_path).unwrap();

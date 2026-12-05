@@ -301,6 +301,27 @@ fn edge_allowed_for_test_policy(
         && !index.is_test_location(&edge.path, edge.line)
 }
 
+pub(super) fn external_source_matches_selector<'a>(
+    from_sel: &ZoneSelector,
+    arch: &ArchitectureConfig,
+    path: &str,
+    lang: Option<&str>,
+    line: Option<usize>,
+    nodes: impl IntoIterator<Item = &'a IndexedNode>,
+) -> bool {
+    if !selector_matches_file(from_sel, path, &arch.zones, lang) {
+        return false;
+    }
+    if from_sel.symbols.is_empty() && from_sel.decorators.is_empty() {
+        return true;
+    }
+    let line_num = line.unwrap_or(1);
+    nodes.into_iter().any(|n| {
+        (line.is_none() || (line_num >= n.line && line_num <= n.end_line))
+            && selector_matches_node(from_sel, n, &arch.zones, lang)
+    })
+}
+
 fn external_matches_from_selector(
     index: &LintIndexData,
     from_sel: &ZoneSelector,
@@ -309,23 +330,21 @@ fn external_matches_from_selector(
     line: Option<usize>,
 ) -> bool {
     let lang = index.file_language(path);
-    if !selector_matches_file(from_sel, path, &arch.zones, lang) {
-        return false;
+    let nodes = index
+        .nodes
+        .as_ref()
+        .zip(index.nodes_by_path.as_ref())
+        .and_then(|(nodes, by_path)| {
+            by_path
+                .get(path)
+                .map(|hashes| hashes.iter().filter_map(move |h| nodes.get(h)))
+        });
+    match nodes {
+        Some(iter) => external_source_matches_selector(from_sel, arch, path, lang, line, iter),
+        None => {
+            external_source_matches_selector(from_sel, arch, path, lang, line, std::iter::empty())
+        }
     }
-    if from_sel.symbols.is_empty() && from_sel.decorators.is_empty() {
-        return true;
-    }
-    let (Some(nodes), Some(by_path)) = (index.nodes.as_ref(), index.nodes_by_path.as_ref()) else {
-        return false;
-    };
-    let Some(hashes) = by_path.get(path) else {
-        return false;
-    };
-    let line_num = line.unwrap_or(1);
-    hashes.iter().filter_map(|h| nodes.get(h)).any(|n| {
-        (line.is_none() || (line_num >= n.line && line_num <= n.end_line))
-            && selector_matches_node(from_sel, n, &arch.zones, lang)
-    })
 }
 
 fn iter_rule_edges<'a>(
@@ -398,6 +417,119 @@ where
     !ifaces.is_empty() && ifaces.iter().all(|iface| iface_allowed(iface))
 }
 
+pub(super) fn check_dependency_edge_violation(
+    arch: &ArchitectureConfig,
+    spec: &ArchRuleSpec,
+    allow_only: bool,
+    src: &IndexedNode,
+    src_lang: Option<&str>,
+    dst: &IndexedNode,
+    dst_lang: Option<&str>,
+) -> Option<String> {
+    let (Some(from_sel), Some(to_sel)) = (&spec.from, &spec.to) else {
+        return None;
+    };
+    if !selector_matches_node(from_sel, src, &arch.zones, src_lang) {
+        return None;
+    }
+    let in_to = selector_has_internal_criteria(to_sel)
+        && selector_matches_node(to_sel, dst, &arch.zones, dst_lang);
+    let violated = if allow_only {
+        let same_file = src.path == dst.path;
+        let in_from = selector_matches_node(from_sel, dst, &arch.zones, dst_lang);
+        !same_file && !in_from && !in_to
+    } else {
+        in_to
+    };
+    violated.then(|| {
+        if allow_only {
+            format!(
+                "disallowed dependency '{}' -> '{}' (target '{}' outside allow_only_dependencies whitelist)",
+                src.qualname, dst.qualname, dst.path
+            )
+        } else {
+            format!(
+                "forbidden dependency '{}' -> '{}' ({} -> {})",
+                src.qualname, dst.qualname, src.path, dst.path
+            )
+        }
+    })
+}
+
+pub(super) fn check_single_owner_edge_violation(
+    arch: &ArchitectureConfig,
+    spec: &ArchRuleSpec,
+    src: &IndexedNode,
+    src_lang: Option<&str>,
+    dst: &IndexedNode,
+    dst_lang: Option<&str>,
+) -> Option<String> {
+    let to_sel = spec.to.as_ref()?;
+    if spec
+        .owner_paths
+        .iter()
+        .any(|pat| glob_matches(pat, &src.path))
+    {
+        return None;
+    }
+    if let Some(from_sel) = &spec.from {
+        if !selector_matches_node(from_sel, src, &arch.zones, src_lang) {
+            return None;
+        }
+    }
+    selector_matches_node(to_sel, dst, &arch.zones, dst_lang).then(|| {
+        format!(
+            "single_owner violation: '{}' accesses '{}' outside owner_paths",
+            src.path, dst.qualname
+        )
+    })
+}
+
+pub(super) fn check_external_rule_violation(
+    spec: &ArchRuleSpec,
+    allow_only: bool,
+    single_owner: bool,
+    ext: &ExternalOccurrence,
+) -> Option<(String, String)> {
+    let to_sel = spec.to.as_ref()?;
+    if to_sel.external_symbols.is_empty() {
+        return None;
+    }
+    if single_owner
+        && spec
+            .owner_paths
+            .iter()
+            .any(|pat| glob_matches(pat, &ext.path))
+    {
+        return None;
+    }
+    let matched = to_sel
+        .external_symbols
+        .iter()
+        .find(|pre| ext.matches_prefix(pre));
+    let violated = if allow_only {
+        matched.is_none()
+    } else {
+        matched.is_some()
+    };
+    violated.then(|| {
+        let display = ext.display_symbol().to_owned();
+        let msg = if single_owner {
+            format!(
+                "single_owner violation: '{}' accesses external '{}' outside owner_paths",
+                ext.path, display
+            )
+        } else if let Some(prefix) = matched {
+            format!("forbidden external dependency '{display}' matching '{prefix}'")
+        } else {
+            format!(
+                "disallowed external dependency '{display}' outside allow_only_dependencies whitelist"
+            )
+        };
+        (msg, display)
+    })
+}
+
 fn eval_dependency_rule(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
@@ -413,9 +545,6 @@ fn eval_dependency_rule(
     let check_internal = allow_only || selector_has_internal_criteria(to_sel);
     if check_internal {
         for (edge, src, dst) in iter_rule_edges(index, spec, true) {
-            if !selector_matches_node(from_sel, src, &arch.zones, index.file_language(&src.path)) {
-                continue;
-            }
             if is_permitted_interface_dispatch(dispatch_idx, spec, edge, dst, |iface| {
                 let iface_lang = index.file_language(&iface.path);
                 if allow_only {
@@ -428,28 +557,15 @@ fn eval_dependency_rule(
             }) {
                 continue;
             }
-            let dst_lang = index.file_language(&dst.path);
-            let in_to = selector_has_internal_criteria(to_sel)
-                && selector_matches_node(to_sel, dst, &arch.zones, dst_lang);
-            let violated = if allow_only {
-                let same_file = src.path == dst.path;
-                let in_from = selector_matches_node(from_sel, dst, &arch.zones, dst_lang);
-                !same_file && !in_from && !in_to
-            } else {
-                in_to
-            };
-            if violated {
-                let msg = if allow_only {
-                    format!(
-                        "disallowed dependency '{}' -> '{}' (target '{}' outside allow_only_dependencies whitelist)",
-                        src.qualname, dst.qualname, dst.path
-                    )
-                } else {
-                    format!(
-                        "forbidden dependency '{}' -> '{}' ({} -> {})",
-                        src.qualname, dst.qualname, src.path, dst.path
-                    )
-                };
+            if let Some(msg) = check_dependency_edge_violation(
+                arch,
+                spec,
+                allow_only,
+                src,
+                index.file_language(&src.path),
+                dst,
+                index.file_language(&dst.path),
+            ) {
                 push_edge_violation(violations, loaded, edge, dst, msg);
             }
         }
@@ -457,24 +573,9 @@ fn eval_dependency_rule(
 
     if !to_sel.external_symbols.is_empty() {
         for ext in iter_rule_externals(index, arch, spec, Some(from_sel)) {
-            let matched = to_sel
-                .external_symbols
-                .iter()
-                .find(|pre| ext.matches_prefix(pre));
-            let violated = if allow_only {
-                matched.is_none()
-            } else {
-                matched.is_some()
-            };
-            if violated {
-                let display = ext.display_symbol().to_owned();
-                let msg = if let Some(prefix) = matched {
-                    format!("forbidden external dependency '{display}' matching '{prefix}'")
-                } else {
-                    format!(
-                        "disallowed external dependency '{display}' outside allow_only_dependencies whitelist"
-                    )
-                };
+            if let Some((msg, display)) =
+                check_external_rule_violation(spec, allow_only, false, ext)
+            {
                 push_ext_violation(violations, loaded, ext, msg, display);
             }
         }
@@ -491,59 +592,26 @@ fn eval_single_owner(
     let Some(to_sel) = &spec.to else {
         return;
     };
-    let is_owner = |path: &str| spec.owner_paths.iter().any(|pat| glob_matches(pat, path));
 
     if selector_has_internal_criteria(to_sel) {
         for (edge, src, dst) in iter_rule_edges(index, spec, true) {
-            if is_owner(&src.path) {
-                continue;
-            }
-            if let Some(from_sel) = &spec.from {
-                if !selector_matches_node(
-                    from_sel,
-                    src,
-                    &arch.zones,
-                    index.file_language(&src.path),
-                ) {
-                    continue;
-                }
-            }
-            if selector_matches_node(to_sel, dst, &arch.zones, index.file_language(&dst.path)) {
-                push_edge_violation(
-                    violations,
-                    loaded,
-                    edge,
-                    dst,
-                    format!(
-                        "single_owner violation: '{}' accesses '{}' outside owner_paths",
-                        src.path, dst.qualname
-                    ),
-                );
+            if let Some(msg) = check_single_owner_edge_violation(
+                arch,
+                spec,
+                src,
+                index.file_language(&src.path),
+                dst,
+                index.file_language(&dst.path),
+            ) {
+                push_edge_violation(violations, loaded, edge, dst, msg);
             }
         }
     }
 
     if !to_sel.external_symbols.is_empty() {
         for ext in iter_rule_externals(index, arch, spec, spec.from.as_ref()) {
-            if is_owner(&ext.path) {
-                continue;
-            }
-            if to_sel
-                .external_symbols
-                .iter()
-                .any(|pre| ext.matches_prefix(pre))
-            {
-                let display = ext.display_symbol().to_owned();
-                push_ext_violation(
-                    violations,
-                    loaded,
-                    ext,
-                    format!(
-                        "single_owner violation: '{}' uses restricted symbol '{display}' outside owner_paths",
-                        ext.path
-                    ),
-                    display,
-                );
+            if let Some((msg, display)) = check_external_rule_violation(spec, false, true, ext) {
+                push_ext_violation(violations, loaded, ext, msg, display);
             }
         }
     }
@@ -737,16 +805,23 @@ fn eval_boundary_entry(
     }
 }
 
-fn is_public_for_must_implement(node: &IndexedNode) -> bool {
-    match node.explicit_is_public {
+pub(super) fn is_public_by_language_default(
+    explicit_is_public: Option<bool>,
+    language: &str,
+) -> bool {
+    match explicit_is_public {
         Some(flag) => flag,
         // `compact_node_details` strips `"is_public": false` before persistence; for languages
         // whose extractors always emit `is_public`, an absent flag means non-public.
         None => !matches!(
-            node.language.as_str(),
+            language,
             "rust" | "python" | "typescript" | "tsx" | "javascript" | "vue"
         ),
     }
+}
+
+fn is_public_for_must_implement(node: &IndexedNode) -> bool {
+    is_public_by_language_default(node.explicit_is_public, node.language.as_str())
 }
 
 fn eval_must_implement(
@@ -893,7 +968,7 @@ fn eval_must_implement(
     }
 }
 
-fn compile_ast_matcher(
+pub(super) fn compile_ast_matcher(
     lang: &str,
     pattern: &str,
     sample: Option<&str>,
@@ -924,29 +999,26 @@ struct CompiledAstRule<'a> {
     matcher: PreparedAstMatcher,
 }
 
-fn eval_ast_patterns_batched(
-    conn: &Connection,
-    index: &LintIndexData,
-    arch: &ArchitectureConfig,
-    ast_rules: &[&LoadedRule],
-    workspace_root: Option<&Path>,
-    source_cache: &mut VerifiedSourceCache,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let match_limit = SEARCH_MATCH_HORIZON;
-    let timeout = std::time::Duration::from_secs(2);
-    if ast_rules.is_empty() {
-        return Ok(());
-    }
-    let Some(root) = workspace_root else {
-        bail!(
-            "ast_pattern rule '{}' requires workspace_root for digest-verified source reads",
-            ast_rules[0].spec.id
-        );
-    };
+pub(super) struct AstPatternFileCandidate<'a> {
+    pub(super) path: &'a str,
+    pub(super) lang: &'a str,
+    pub(super) file_is_test: bool,
+}
 
-    let mut by_lang_rules: BTreeMap<&str, Vec<CompiledAstRule<'_>>> = BTreeMap::new();
-    let mut by_lang_files: BTreeMap<&str, BTreeMap<&str, Vec<usize>>> = BTreeMap::new();
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_ast_pattern_rules_on_files<'a>(
+    arch: &ArchitectureConfig,
+    ast_rules: &[&'a LoadedRule],
+    candidates: &[AstPatternFileCandidate<'a>],
+    match_limit: usize,
+    timeout: std::time::Duration,
+    strict_errors: bool,
+    mut read_source: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>>,
+    mut is_test_line: impl FnMut(&str, usize) -> bool,
+    mut on_match: impl FnMut(&'a LoadedRule, &'a str, usize, &str),
+) -> Result<()> {
+    let mut by_lang_rules: BTreeMap<&str, Vec<CompiledAstRule<'a>>> = BTreeMap::new();
+    let mut by_lang_files: BTreeMap<&str, BTreeMap<&'a str, Vec<usize>>> = BTreeMap::new();
 
     for &loaded in ast_rules {
         let spec = &loaded.spec;
@@ -956,22 +1028,16 @@ fn eval_ast_patterns_batched(
         let Some(pattern) = spec.ast_pattern.as_deref() else {
             continue;
         };
-        let mut files_by_lang: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (path, info) in &index.files {
-            if is_archived_path(path) || !index.scope.in_scope(path) {
+        let mut files_by_lang: BTreeMap<&str, Vec<&'a str>> = BTreeMap::new();
+        for cand in candidates {
+            if !spec.include_tests && cand.file_is_test {
                 continue;
             }
-            if !spec.include_tests && index.is_file_test(path) {
+            if crate::languages::by_id(cand.lang).is_none() {
                 continue;
             }
-            let Some(lang) = info.language.as_deref() else {
-                continue;
-            };
-            if crate::languages::by_id(lang).is_none() {
-                continue;
-            }
-            if selector_matches_file(from_sel, path, &arch.zones, Some(lang)) {
-                files_by_lang.entry(lang).or_default().push(path.as_str());
+            if selector_matches_file(from_sel, cand.path, &arch.zones, Some(cand.lang)) {
+                files_by_lang.entry(cand.lang).or_default().push(cand.path);
             }
         }
 
@@ -1003,7 +1069,7 @@ fn eval_ast_patterns_batched(
                 lang_files.entry(path).or_default().push(rule_slot);
             }
         }
-        if !compiled_any {
+        if strict_errors && !compiled_any {
             if let Some(err) = first_compile_err {
                 return Err(err);
             }
@@ -1014,8 +1080,8 @@ fn eval_ast_patterns_batched(
         let Some(file_map) = by_lang_files.get(lang) else {
             continue;
         };
-        for (path, rule_slots) in file_map {
-            let source = source_cache.read(conn, root, path)?;
+        for (&path, rule_slots) in file_map {
+            let source = read_source(path)?;
             let mut active_set: Vec<bool> = vec![false; rules_for_lang.len()];
             for &slot in rule_slots {
                 active_set[slot] = true;
@@ -1040,14 +1106,14 @@ fn eval_ast_patterns_batched(
             for entry in matches {
                 let rule_entry = &rules_for_lang[slot_by_matcher_idx[entry.matcher_index]];
                 let spec = &rule_entry.loaded.spec;
-                if entry.page.work_limited {
+                if strict_errors && entry.page.work_limited {
                     bail!(
                         "ast_pattern rule '{}' hit AST search work limit/timeout on '{}'",
                         spec.id,
                         path
                     );
                 }
-                if !entry.page.complete {
+                if strict_errors && !entry.page.complete {
                     bail!(
                         "ast_pattern rule '{}' returned incomplete AST search results (limit {match_limit}) on '{}'",
                         spec.id,
@@ -1056,23 +1122,79 @@ fn eval_ast_patterns_batched(
                 }
                 for item in entry.page.items {
                     let line = item["line"].as_u64().unwrap_or(1) as usize;
-                    if !spec.include_tests && index.is_test_location(path, line) {
+                    if !spec.include_tests && is_test_line(path, line) {
                         continue;
                     }
                     let matched_text = item["text"].as_str().unwrap_or(rule_entry.pattern).trim();
-                    let msg = format!("forbidden AST pattern match `{matched_text}`");
-                    push_arch_violation(
-                        violations,
-                        rule_entry.loaded,
-                        (*path).to_owned(),
-                        Some(line),
-                        msg,
-                        None,
-                        None,
-                    );
+                    on_match(rule_entry.loaded, path, line, matched_text);
                 }
             }
         }
     }
     Ok(())
+}
+
+fn eval_ast_patterns_batched(
+    conn: &Connection,
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    ast_rules: &[&LoadedRule],
+    workspace_root: Option<&Path>,
+    source_cache: &mut VerifiedSourceCache,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let match_limit = SEARCH_MATCH_HORIZON;
+    let timeout = std::time::Duration::from_secs(2);
+    if ast_rules.is_empty() {
+        return Ok(());
+    }
+    let Some(root) = workspace_root else {
+        bail!(
+            "ast_pattern rule '{}' requires workspace_root for digest-verified source reads",
+            ast_rules[0].spec.id
+        );
+    };
+
+    let candidates: Vec<AstPatternFileCandidate<'_>> = index
+        .files
+        .iter()
+        .filter_map(|(path, info)| {
+            if is_archived_path(path) || !index.scope.in_scope(path) {
+                return None;
+            }
+            let lang = info.language.as_deref()?;
+            Some(AstPatternFileCandidate {
+                path: path.as_str(),
+                lang,
+                file_is_test: index.is_file_test(path),
+            })
+        })
+        .collect();
+
+    run_ast_pattern_rules_on_files(
+        arch,
+        ast_rules,
+        &candidates,
+        match_limit,
+        timeout,
+        true,
+        |path| {
+            Ok(std::borrow::Cow::Owned(
+                source_cache.read(conn, root, path)?,
+            ))
+        },
+        |path, line| index.is_test_location(path, line),
+        |loaded, path, line, matched_text| {
+            let msg = format!("forbidden AST pattern match `{matched_text}`");
+            push_arch_violation(
+                violations,
+                loaded,
+                path.to_owned(),
+                Some(line),
+                msg,
+                None,
+                None,
+            );
+        },
+    )
 }

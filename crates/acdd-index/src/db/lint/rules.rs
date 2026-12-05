@@ -329,18 +329,19 @@ fn node_matches_decorators(node: &IndexedNode, decorators: &[String]) -> bool {
     })
 }
 
-pub(super) fn edge_matches_rule(edge: &IndexedEdge, rule: &ArchRuleSpec) -> bool {
+pub(super) fn edge_kind_and_confidence_match_rule(
+    kind: &str,
+    confidence: &str,
+    rule: &ArchRuleSpec,
+) -> bool {
     let kind_ok = if rule.edge_kinds.is_empty() {
         match rule.kind {
-            ArchRuleKind::ForbidCycles => matches!(edge.kind.as_str(), "calls" | "imports"),
+            ArchRuleKind::ForbidCycles => matches!(kind, "calls" | "imports"),
             ArchRuleKind::MustImplement => {
-                matches!(
-                    edge.kind.as_str(),
-                    "implements" | "inherits" | "bases" | "extends"
-                )
+                matches!(kind, "implements" | "inherits" | "bases" | "extends")
             }
             _ => matches!(
-                edge.kind.as_str(),
+                kind,
                 "imports"
                     | "calls"
                     | "possible_calls"
@@ -353,17 +354,19 @@ pub(super) fn edge_matches_rule(edge: &IndexedEdge, rule: &ArchRuleSpec) -> bool
             ),
         }
     } else {
-        rule.edge_kinds.iter().any(|k| k.as_str() == edge.kind)
+        rule.edge_kinds.iter().any(|k| k.as_str() == kind)
     };
     if !kind_ok {
         return false;
     }
     if rule.confidences.is_empty() {
-        matches!(edge.confidence.as_str(), "exact" | "inferred")
-            || (edge.kind == "possible_calls" && edge.confidence == "possible")
+        matches!(confidence, "exact" | "inferred")
+            || (kind == "possible_calls" && confidence == "possible")
     } else {
-        rule.confidences
-            .iter()
-            .any(|c| c.as_str() == edge.confidence)
+        rule.confidences.iter().any(|c| c.as_str() == confidence)
     }
+}
+
+pub(super) fn edge_matches_rule(edge: &IndexedEdge, rule: &ArchRuleSpec) -> bool {
+    edge_kind_and_confidence_match_rule(&edge.kind, &edge.confidence, rule)
 }

@@ -611,6 +611,9 @@ pub enum Command {
         /// Continuation generation from the preceding result page.
         #[arg(long)]
         generation: Option<String>,
+        /// Strictly read-only live post-edit advisory pulse for 1+ workspace-relative paths.
+        #[arg(long = "live-edit", num_args = 1..)]
+        live_edit: Option<Vec<String>>,
     },
     /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | validate | lifecycle | gates | subtasks | code`).
     Guide {

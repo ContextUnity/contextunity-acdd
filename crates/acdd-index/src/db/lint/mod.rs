@@ -5,6 +5,7 @@ mod cycles;
 mod dead_tails;
 mod docs_lint;
 mod duplicates;
+pub mod edit_pulse;
 mod rules;
 mod syntax;
 mod types;
@@ -26,6 +27,7 @@ pub(crate) use duplicates::{
     collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
     DuplicateScanRequest,
 };
+pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use rules::enforced_invariant_ids;
 pub use syntax::syntax_paged;
 use types::{LintIndexData, LintScope, LintViolation};
