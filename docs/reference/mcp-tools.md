@@ -110,8 +110,8 @@ allowlists layered over `default_tools` in the active v2 `WorkflowDef`.
   - **Workspace-prefix stripping**: absolute paths inside the workspace automatically normalize to relative paths.
   - **Enclosing symbol footer**: reading raw lines inside an indexed function/struct appends a compact `Enclosing: \`<kind> <name>\` — acdd_read(...)` hint with its exact `selector`.
 - **Safety & bounds**:
-  - **Inline budget & 48 KiB cap**: `lines` and `raw` default to `<= 9,000` bytes inline (`detail="compact"`), returning `truncated: true` with `next_start_line` (single-file) or `next_path_index` and `remaining_count` (batch `paths`); `detail="full"` and `output_file` exports retain the `48 KiB` slice ceiling (`49,152` bytes), and lines above `1 MiB` error cleanly.
-  - **Binary & secret guards**: NUL bytes in the first `8 KiB` return `BINARY_FILE`; symlinks, path traversal, and `sensitive` patterns are blocked on both reads and `output_file` exports (see [sensitive paths](configuration.md#sensitive-reader-paths)).
+  - **Inline budget & 48 KiB cap**: `lines` and `raw` default to `<= 9,000` bytes inline (`detail="compact"`), returning `truncated: true` with `next_start_line` (single-file) or `next_path_index` and `remaining_count` (batch `paths`); `detail="full"` retains the `48 KiB` slice ceiling (`49,152` bytes), and lines above `1 MiB` error cleanly.
+  - **Binary & secret guards**: NUL bytes in the first `8 KiB` return `BINARY_FILE`; symlinks, path traversal, and `sensitive` patterns are blocked on direct file and directory reads, with built-in `SENSITIVE_FILE` denials for `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` (see [sensitive paths](configuration.md#sensitive-reader-paths)).
   - **Active gate hints**: when a task gate is claimed in the selected worktree, responses include `in_write_scope: ALLOWED|OUT_OF_SCOPE` and copy-ready graph/verify/blackboard hints.
 
 ### Built-in MCP tools & CLI parity
@@ -123,7 +123,7 @@ Every static capability runs over identical index and state engines on both surf
 | `code_map_overview` | `acdd query overview` | Summarize workspace-wide counts, languages, docs hubs, entrypoints, topology, and per-workspace coverage, or scope counts/languages/files to one `path` / `file_path`. |
 | `code_map_search` | `acdd query search` | Search symbols via weighted RRF (`k = 60` over structural tier, FTS5 BM25, and bounded graph degree), exact name, prefix (`parse*`), `kind`, `classification` (`production`, `test`, `documentation`), or type filter (`takes:`, `returns:`), with optional `include_pulse`. |
 | `code_map_inspect` | `acdd query inspect` | Inspect one symbol's signature, docstring, caller/callee summary, governing invariants, and linked docs (`include_coverage` off by default). |
-| `acdd_read` | `acdd read` | Read line slices, search matches, Git deltas, outlines, or digest-verified symbol bodies (plus `output_file` export). |
+| `acdd_read` | `acdd read` | Read line slices, search matches, Git deltas, outlines, or digest-verified symbol bodies (read-only; never writes files). |
 | `code_map_explain` | `acdd query explain` | List direct `incoming`, `outgoing`, or `both` relationship edges and analysis gaps for a symbol. |
 | `code_map_impact` | `acdd query impact` | Trace multi-hop blast radius (`inbound` / `outbound`) for a symbol or `--changes staged\|unstaged\|head`. |
 | `code_map_query` | `acdd query tests\|remove\|run\|sql` | Execute named graph operations (`tests`, `prove_removal`, `slice`, `unwired`, `untested`, `implementations`, `duplicates`, `dead_tails`, `sql`). |

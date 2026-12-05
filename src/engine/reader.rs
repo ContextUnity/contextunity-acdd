@@ -11,6 +11,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     fs::File,
     io::{BufRead, BufReader, Read},
     path::Path,
@@ -43,8 +44,6 @@ pub struct ReadRequest {
     pub context: Option<usize>,
     /// Git revision for delta; defaults to the active task baseline or HEAD.
     pub baseline: Option<String>,
-    /// Export the returned content to a confined workspace-relative file.
-    pub output_file: Option<String>,
     /// Include Hints footer with follow-up MCP suggestions (default false).
     #[serde(default)]
     pub include_hints: bool,
@@ -69,7 +68,10 @@ pub fn strip_root_path(path: &str, root: &Path) -> Option<String> {
     if let Ok(rel) = p.strip_prefix(root) {
         return Some(rel.to_string_lossy().into_owned());
     }
-    if let (Ok(can_p), Ok(can_root)) = (p.canonicalize(), root.canonicalize()) {
+    if let (Some(can_p), Ok(can_root)) = (
+        acdd_core::fs::canonicalize_with_missing_tail(p),
+        root.canonicalize(),
+    ) {
         if let Ok(rel) = can_p.strip_prefix(&can_root) {
             return Some(rel.to_string_lossy().into_owned());
         }
@@ -126,40 +128,48 @@ impl ReadRequest {
     }
 }
 
-use acdd_index::db::source::{
-    check_sensitive_path as sensitive, check_sensitive_path_with_case as sensitive_with_case,
-};
+use acdd_index::db::source::check_sensitive_path_with_case as sensitive_with_case;
 use acdd_index::scanner::{workspace_files, PathPatterns, WalkOptions};
 
 fn admitted_file(root: &Path, adapter: &Adapter, path: &str) -> Result<std::path::PathBuf> {
     let stripped = strip_root_path(path, root);
     let path = stripped.as_deref().unwrap_or(path);
-    sensitive(adapter, root, path)?;
+    // Every spelling under an admitted owner (`rel`, `[name]/rel`, absolute) is checked against the
+    // owner's policy identities before any filesystem access, then again after confinement.
+    let (base, rel, prefix) = split_linked_workspace(root, adapter, path)?;
+    if !Path::new(rel.as_ref()).is_absolute() {
+        let base_ci = acdd_core::fs::is_case_insensitive_volume(base);
+        check_scope_sensitive(adapter, &rel, prefix.as_deref(), base_ci)?;
+    }
     let file = resolve_file_path(root, adapter, path)?;
+    let file_str = file.to_string_lossy();
+    let file_ci = acdd_core::fs::is_case_insensitive_volume(&file);
+    let owners = std::iter::once((root, None)).chain(
+        adapter
+            .linked_workspaces
+            .iter()
+            .map(|l| (&*l.path, Some(format!("[{}]/", l.name)))),
+    );
+    let mut owned = false;
+    for (base, prefix) in owners {
+        if let Some(relative) = strip_root_path(&file_str, base).or_else(|| {
+            file.strip_prefix(base)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+        }) {
+            if !relative.is_empty() {
+                let base_ci = acdd_core::fs::is_case_insensitive_volume(base) || file_ci;
+                check_scope_sensitive(adapter, &relative, prefix.as_deref(), base_ci)?;
+            }
+            owned = true;
+        }
+    }
+    ensure!(owned, "path must resolve under an admitted workspace root");
     ensure!(
         file.exists(),
         "FILE_NOT_FOUND: file '{path}' does not exist"
     );
     ensure!(file.is_file(), "reader path must name a regular file");
-    let file_str = file.to_string_lossy();
-    let file_ci = acdd_core::fs::is_case_insensitive_volume(&file);
-    let relative = strip_root_path(&file_str, root).unwrap_or_else(|| {
-        file.strip_prefix(root)
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .into_owned()
-    });
-    sensitive_with_case(adapter, &relative, file_ci)?;
-    for linked in &adapter.linked_workspaces {
-        if let Some(relative) = strip_root_path(&file_str, &linked.path).or_else(|| {
-            file.strip_prefix(&linked.path)
-                .ok()
-                .map(|rel| rel.to_string_lossy().into_owned())
-        }) {
-            let linked_ci = acdd_core::fs::is_case_insensitive_volume(&linked.path) || file_ci;
-            sensitive_with_case(adapter, &relative, linked_ci)?;
-        }
-    }
     let mut prefix = [0; 8192];
     let count = File::open(&file)?.read(&mut prefix)?;
     ensure!(
@@ -217,23 +227,13 @@ fn inline_budget_cap(adapter: &Adapter, detail: Detail) -> usize {
     adapter.response.max_output_bytes.min(limit)
 }
 
-fn strip_oversized_export_content(value: &mut Value, adapter: &Adapter, exported_bytes: usize) {
-    if serialized_pretty_json_len(value) > inline_budget_cap(adapter, Detail::Full) {
-        if let Some(obj) = value.as_object_mut() {
-            obj.remove("content");
-            obj.remove("source");
-            obj.insert("exported_bytes".to_owned(), json!(exported_bytes));
-        }
-    }
-}
-
 fn build_batch_response(
     paths: &[String],
     results: &[Value],
     markdown_sections: &[String],
     truncated: bool,
     next_path_index: Option<usize>,
-    inline_cap: Option<usize>,
+    inline_cap: usize,
 ) -> Value {
     let mut response = json!({
         "mode": "batch",
@@ -256,7 +256,7 @@ fn build_batch_response(
         if let Some(v) = val {
             response[key] = v;
             let len = serialized_pretty_json_len(&response);
-            if !inline_cap.is_none_or(|cap| len <= cap && (len <= cap / 4 || !results.is_empty())) {
+            if !(len <= inline_cap && (len <= inline_cap / 4 || !results.is_empty())) {
                 response.as_object_mut().and_then(|o| o.remove(key));
             }
         }
@@ -291,7 +291,7 @@ fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) ->
             .unwrap_or(0);
         if kept == 0 {
             bail!(
-                "LINE_TOO_LONG: line {start_line} exceeds inline serialized byte limit ({cap} bytes); use output_file or detail=\"full\""
+                "LINE_TOO_LONG: line {start_line} exceeds inline serialized byte limit ({cap} bytes); use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern"
             );
         }
         value["content"] = json!(content);
@@ -324,55 +324,27 @@ pub fn acdd_read_tool(
                 .map(|p| strip_root_path(p, root).unwrap_or_else(|| p.clone()))
                 .collect();
             let paths = &normalized_paths;
-            if let Some(output) = &request.output_file {
-                sensitive(adapter, root, output)?;
-                let destination = acdd_core::fs::checked_child(root, Path::new(output))?;
-                for p in paths {
-                    if let Ok(input_res) = resolve_file_path(root, adapter, p) {
-                        ensure!(
-                            !acdd_core::fs::same_filesystem_path(&destination, &input_res),
-                            "output_file must differ from any input file in paths"
-                        );
-                    }
-                    if request.resolved_mode() == ReadMode::Search
-                        && is_directory_or_glob_search(root, adapter, p)?
-                    {
-                        if let Some(scope) = resolve_search_scope(root, adapter, p)? {
-                            ensure_export_not_in_search_scope(&scope, Some(&destination))?;
-                        }
-                    }
-                }
-            }
-            let aggregate_cap = request
-                .output_file
-                .is_none()
-                .then(|| inline_budget_cap(adapter, page.detail));
+            let cap = inline_budget_cap(adapter, page.detail);
             let make_resp = |res: &[Value], secs: &[String], trunc: bool, next_i: Option<usize>| {
-                build_batch_response(paths, res, secs, trunc, next_i, aggregate_cap)
+                build_batch_response(paths, res, secs, trunc, next_i, cap)
             };
             let mut results = Vec::new();
             let mut markdown_sections = Vec::new();
             let mut batch_truncated = false;
             for (idx, p) in paths.iter().enumerate() {
-                let item_budget = if let Some(cap) = aggregate_cap {
-                    let probe = make_resp(&results, &markdown_sections, true, Some(idx));
-                    let remaining = cap.saturating_sub(serialized_pretty_json_len(&probe));
-                    if remaining < 160 {
-                        batch_truncated = true;
-                        break;
-                    }
-                    Some(remaining)
-                } else {
-                    None
-                };
+                let probe = make_resp(&results, &markdown_sections, true, Some(idx));
+                let item_budget = cap.saturating_sub(serialized_pretty_json_len(&probe));
+                if item_budget < 160 {
+                    batch_truncated = true;
+                    break;
+                }
 
                 let single_req = ReadRequest {
                     path: Some(p.clone()),
                     paths: None,
-                    output_file: None,
                     ..request.clone()
                 };
-                let read_entry = |budget: Option<usize>| -> Result<Option<(String, Value)>> {
+                let read_entry = |budget: usize| -> Result<Option<(String, Value)>> {
                     match acdd_read_single(
                         root,
                         adapter,
@@ -384,11 +356,11 @@ pub fn acdd_read_tool(
                         budget,
                     ) {
                         Ok(mut val) => {
-                            let content = exportable_content(&val).unwrap_or("").to_owned();
+                            let content = rendered_content(&val).unwrap_or("").to_owned();
                             val.as_object_mut().and_then(|obj| obj.remove("content"));
                             Ok(Some((format!("### {p}\n\n{content}"), val)))
                         }
-                        Err(e) if budget.is_some() && e.to_string().contains("LINE_TOO_LONG") => {
+                        Err(e) if e.to_string().contains("LINE_TOO_LONG") => {
                             if idx == 0 {
                                 Err(e)
                             } else {
@@ -405,79 +377,63 @@ pub fn acdd_read_tool(
                     batch_truncated = true;
                     break;
                 };
-                if let Some(cap) = aggregate_cap {
-                    let mut measure = |sec: &str, ent: &Value| {
-                        results.push(ent.clone());
-                        markdown_sections.push(sec.to_owned());
-                        let trunc = ent["truncated"] == true || idx + 1 < paths.len();
-                        let next_i = (idx + 1 < paths.len()).then_some(idx + 1);
-                        let len = serialized_pretty_json_len(&make_resp(
-                            &results,
-                            &markdown_sections,
-                            trunc,
-                            next_i,
-                        ));
-                        results.pop();
-                        markdown_sections.pop();
-                        len
-                    };
-                    let mut len = measure(&section, &entry);
-                    if len > cap {
-                        if let Some(excess) =
-                            item_budget.and_then(|b| b.checked_sub(len - cap + 64))
-                        {
-                            if let Some((sec2, ent2)) = read_entry(Some(excess))? {
-                                let len2 = measure(&sec2, &ent2);
-                                if len2 <= cap {
-                                    (section, entry, len) = (sec2, ent2, len2);
-                                }
+                let mut measure = |sec: &str, ent: &Value| {
+                    results.push(ent.clone());
+                    markdown_sections.push(sec.to_owned());
+                    let trunc = ent["truncated"] == true || idx + 1 < paths.len();
+                    let next_i = (idx + 1 < paths.len()).then_some(idx + 1);
+                    let len = serialized_pretty_json_len(&make_resp(
+                        &results,
+                        &markdown_sections,
+                        trunc,
+                        next_i,
+                    ));
+                    results.pop();
+                    markdown_sections.pop();
+                    len
+                };
+                let mut len = measure(&section, &entry);
+                if len > cap {
+                    if let Some(excess) = item_budget.checked_sub(len - cap + 64) {
+                        if let Some((sec2, ent2)) = read_entry(excess)? {
+                            let len2 = measure(&sec2, &ent2);
+                            if len2 <= cap {
+                                (section, entry, len) = (sec2, ent2, len2);
                             }
                         }
                     }
-                    if len > cap {
-                        ensure!(
-                            idx > 0,
-                            "BATCH_ITEM_EXCEEDS_BUDGET: batch read for '{p}' exceeds inline byte limit ({cap} bytes); use detail=\"full\" or output_file"
-                        );
-                        batch_truncated = true;
-                        break;
-                    }
+                }
+                if len > cap {
+                    ensure!(
+                        idx > 0,
+                        "BATCH_ITEM_EXCEEDS_BUDGET: batch read for '{p}' exceeds inline byte limit ({cap} bytes); use detail=\"full\" or read '{p}' alone and continue with next_start_line"
+                    );
+                    batch_truncated = true;
+                    break;
                 }
                 let item_truncated = entry["truncated"] == true;
                 markdown_sections.push(section);
                 results.push(entry);
-                if aggregate_cap.is_some() && item_truncated {
+                if item_truncated {
                     batch_truncated = true;
                     break;
                 }
             }
             let next_path_index =
                 (batch_truncated && results.len() < paths.len()).then_some(results.len());
-            let mut response = make_resp(
+            let response = make_resp(
                 &results,
                 &markdown_sections,
                 batch_truncated,
                 next_path_index,
             );
-            if let Some(output) = &request.output_file {
-                let aggregate_content = markdown_sections.join("\n\n---\n\n");
-                let destination = acdd_core::fs::checked_child(root, Path::new(output))?;
-                acdd_core::fs::atomic_write(&destination, aggregate_content.as_bytes(), false)?;
-                response["output_file"] = json!(output);
-                strip_oversized_export_content(&mut response, adapter, aggregate_content.len());
-            } else if let Some(cap) = aggregate_cap {
-                ensure!(
-                    serialized_pretty_json_len(&response) <= cap,
-                    "BATCH_EXCEEDS_BUDGET: batch response exceeds inline byte limit ({cap} bytes); pass fewer paths or use detail=\"full\" or output_file"
-                );
-            }
+            ensure!(
+                serialized_pretty_json_len(&response) <= cap,
+                "BATCH_EXCEEDS_BUDGET: batch response exceeds inline byte limit ({cap} bytes); pass fewer paths, use detail=\"full\", or continue from next_path_index"
+            );
             return Ok(response);
         }
     }
-    let single_budget = request
-        .output_file
-        .is_none()
-        .then(|| inline_budget_cap(adapter, page.detail));
     acdd_read_single(
         root,
         adapter,
@@ -486,7 +442,7 @@ pub fn acdd_read_tool(
         source,
         conn,
         node_ctx,
-        single_budget,
+        inline_budget_cap(adapter, page.detail),
     )
 }
 
@@ -515,7 +471,7 @@ fn with_stripped_root_path(request: &ReadRequest, root: &Path) -> Option<ReadReq
     Some(normalized)
 }
 
-fn exportable_content(value: &Value) -> Option<&str> {
+fn rendered_content(value: &Value) -> Option<&str> {
     value["source"].as_str().or(value["content"].as_str())
 }
 
@@ -683,7 +639,7 @@ fn read_non_snippet_value(
     mode: ReadMode,
     markdown: bool,
     node_ctx: Option<&ActiveNodeContext>,
-    inline_budget: Option<usize>,
+    inline_budget: usize,
 ) -> Result<(Value, bool)> {
     let path = request
         .path
@@ -694,29 +650,13 @@ fn read_non_snippet_value(
         start_line: request.start_line,
         line_count: request.line_count,
     };
-    let export_dest = request
-        .output_file
-        .as_deref()
-        .map(|output| -> Result<std::path::PathBuf> {
-            sensitive(adapter, root, output)?;
-            Ok(acdd_core::fs::checked_child(root, Path::new(output))?)
-        })
-        .transpose()?;
-    let max_slice_bytes = match inline_budget {
-        None => MAX_SLICE_BYTES,
-        Some(cap) => cap.saturating_sub(READ_INLINE_FRAMING_RESERVE).max(cap / 2),
-    };
+    let max_slice_bytes = inline_budget
+        .saturating_sub(READ_INLINE_FRAMING_RESERVE)
+        .max(inline_budget / 2);
     let (content, truncated, next_start_line, single_file) = if mode == ReadMode::Search
         && is_directory_or_glob_search(root, adapter, path)?
     {
-        let (content, truncated) = search_directory_or_glob(
-            root,
-            adapter,
-            path,
-            &bounds,
-            request,
-            export_dest.as_deref(),
-        )?;
+        let (content, truncated) = search_directory_or_glob(root, adapter, path, &bounds, request)?;
         (content, truncated, None, false)
     } else {
         let file = admitted_file(root, adapter, path)?;
@@ -730,14 +670,7 @@ fn read_non_snippet_value(
                 let (content, truncated) = read_outline_content(adapter, &file, path, markdown)?;
                 (content, truncated, None)
             }
-            _ => extract_file_slice(
-                &file,
-                mode,
-                &bounds,
-                request,
-                max_slice_bytes,
-                request.output_file.is_none(),
-            )?,
+            _ => extract_file_slice(&file, mode, &bounds, request, max_slice_bytes)?,
         };
         (content, truncated, next_start_line, true)
     };
@@ -760,15 +693,7 @@ fn read_non_snippet_value(
             }
         }
     }
-    if !single_file {
-        if let (Some(output), Some(destination)) = (&request.output_file, export_dest) {
-            let content = exportable_content(&val).context("read has no exportable content")?;
-            acdd_core::fs::atomic_write(&destination, content.as_bytes(), false)?;
-            val["output_file"] = json!(output);
-        }
-        return Ok((val, true));
-    }
-    Ok((val, false))
+    Ok((val, !single_file))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -780,7 +705,7 @@ fn acdd_read_single(
     source: &SourceOptions,
     conn: Option<&Connection>,
     node_ctx: Option<&ActiveNodeContext>,
-    inline_budget: Option<usize>,
+    inline_budget: usize,
 ) -> Result<Value> {
     let normalized_req = with_stripped_root_path(request, root);
     let request = normalized_req.as_ref().unwrap_or(request);
@@ -793,9 +718,6 @@ fn acdd_read_single(
     let mut value = if mode == ReadMode::Snippet {
         read_snippet_value(root, adapter, request, page, source, conn)?
     } else {
-        let effective_budget = (request.output_file.is_none())
-            .then_some(inline_budget)
-            .flatten();
         let (val, returned) = read_non_snippet_value(
             root,
             adapter,
@@ -803,7 +725,7 @@ fn acdd_read_single(
             mode,
             markdown,
             node_ctx,
-            effective_budget,
+            inline_budget,
         )?;
         if returned {
             return Ok(val);
@@ -882,23 +804,8 @@ fn acdd_read_single(
             value["Hints"] = json!(hints);
         }
     }
-    if let Some(output) = &request.output_file {
-        sensitive(adapter, root, output)?;
-        let destination = acdd_core::fs::checked_child(root, Path::new(output))?;
-        let input_res = resolve_file_path(root, adapter, &path)?;
-        ensure!(
-            !acdd_core::fs::same_filesystem_path(&destination, &input_res),
-            "output_file must differ from input"
-        );
-        let content = exportable_content(&value).context("read has no exportable content")?;
-        let content_len = content.len();
-        acdd_core::fs::atomic_write(&destination, content.as_bytes(), false)?;
-        value["output_file"] = json!(output);
-        strip_oversized_export_content(&mut value, adapter, content_len);
-    } else if let Some(cap) = inline_budget {
-        if matches!(mode, ReadMode::Lines | ReadMode::Raw) {
-            trim_lines_to_inline_cap(&mut value, request.start_line.unwrap_or(1), cap)?;
-        }
+    if matches!(mode, ReadMode::Lines | ReadMode::Raw) {
+        trim_lines_to_inline_cap(&mut value, request.start_line.unwrap_or(1), inline_budget)?;
     }
     Ok(value)
 }
@@ -933,20 +840,27 @@ fn split_linked_workspace<'a>(
     root: &'a Path,
     adapter: &'a Adapter,
     raw_path: &'a str,
-) -> Result<(&'a Path, &'a str, Option<String>)> {
+) -> Result<(&'a Path, Cow<'a, str>, Option<String>)> {
     if raw_path.starts_with('[') {
         if let Some((prefix, rest)) = raw_path.split_once("]/") {
             let ws_name = prefix.trim_start_matches('[');
             if let Some(lw) = adapter.linked_workspaces.iter().find(|w| w.name == ws_name) {
                 return Ok((
                     lw.path.as_path(),
-                    rest.strip_prefix("./").unwrap_or(rest),
+                    Cow::Borrowed(rest.strip_prefix("./").unwrap_or(rest)),
                     Some(format!("[{ws_name}]/")),
                 ));
             }
         }
     }
-    Ok((root, raw_path.strip_prefix("./").unwrap_or(raw_path), None))
+    // Absolute spellings inside a linked workspace map to that owning root and its `[name]/` prefix.
+    for lw in &adapter.linked_workspaces {
+        if let Some(rel) = strip_root_path(raw_path, &lw.path) {
+            return Ok((&lw.path, Cow::Owned(rel), Some(format!("[{}]/", lw.name))));
+        }
+    }
+    let rel = raw_path.strip_prefix("./").unwrap_or(raw_path);
+    Ok((root, Cow::Borrowed(rel), None))
 }
 
 fn has_glob_meta(path: &str) -> bool {
@@ -955,6 +869,7 @@ fn has_glob_meta(path: &str) -> bool {
 
 fn is_directory_or_glob_search(root: &Path, adapter: &Adapter, path: &str) -> Result<bool> {
     let (_, rel_spec, linked) = split_linked_workspace(root, adapter, path)?;
+    let rel_spec = rel_spec.as_ref();
     if linked.is_none() && path.starts_with('[') && path.contains("]/") {
         return Ok(false);
     }
@@ -982,9 +897,45 @@ fn normalize_rel_display(path: &Path) -> String {
         .join("/")
 }
 
+/// Single reader owner of configured and built-in sensitive checks for an owner-relative `rel`:
+/// the owner-relative identity plus, for linked owners, the `[name]/rel` display identity, both
+/// under the owning base volume's case rule (direct file, directory, glob, and batch reads).
+fn check_scope_sensitive(
+    adapter: &Adapter,
+    rel: &str,
+    linked_prefix: Option<&str>,
+    base_ci: bool,
+) -> Result<()> {
+    if let Some(prefix) = linked_prefix {
+        sensitive_with_case(adapter, &format!("{prefix}{rel}"), base_ci)?;
+    }
+    sensitive_with_case(adapter, rel, base_ci)
+}
+
+/// Linked owner of a searched subtree other than the search base: canonical root, `[name]/`
+/// prefix, and the owner's volume case rule.
+type NestedOwner<'a> = (&'a Path, String, bool);
+
+/// Checks a canonical searched `path` against every nested linked owner containing it, so walked
+/// files keep the policy identity of the workspace that owns them (as direct reads do).
+fn check_nested_owners(adapter: &Adapter, owners: &[NestedOwner<'_>], path: &Path) -> Result<()> {
+    for (owner, prefix, owner_ci) in owners {
+        if let Ok(rel) = path.strip_prefix(owner) {
+            let rel = normalize_rel_display(rel);
+            if !rel.is_empty() {
+                check_scope_sensitive(adapter, &rel, Some(prefix), *owner_ci)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct SearchScope<'a> {
     base_root: &'a Path,
+    base_ci: bool,
     walk_dir: std::path::PathBuf,
+    canonical_walk: std::path::PathBuf,
+    nested_owners: Vec<NestedOwner<'a>>,
     glob_matcher: Option<PathPatterns>,
     linked_prefix: Option<String>,
 }
@@ -995,6 +946,8 @@ fn resolve_search_scope<'a>(
     raw_path: &'a str,
 ) -> Result<Option<SearchScope<'a>>> {
     let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path)?;
+    let rel_spec = rel_spec.as_ref();
+    let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
     ensure!(
         !rel_spec.starts_with('/')
             && !rel_spec.contains('\\')
@@ -1017,7 +970,7 @@ fn resolve_search_scope<'a>(
             base_root.to_path_buf()
         } else {
             let prefix_rel = prefix_parts.join("/");
-            sensitive(adapter, root, &prefix_rel)?;
+            check_scope_sensitive(adapter, &prefix_rel, linked_prefix.as_deref(), base_ci)?;
             let dir = acdd_core::fs::checked_child(base_root, Path::new(&prefix_rel))?;
             if !dir.is_dir() {
                 return Ok(None);
@@ -1031,7 +984,7 @@ fn resolve_search_scope<'a>(
         (walk_dir, Some(matcher))
     } else {
         if rel_spec != "." && !rel_spec.is_empty() {
-            sensitive(adapter, root, raw_path)?;
+            check_scope_sensitive(adapter, rel_spec, linked_prefix.as_deref(), base_ci)?;
         }
         let walk_dir = if rel_spec.is_empty() || rel_spec == "." {
             base_root.to_path_buf()
@@ -1044,44 +997,30 @@ fn resolve_search_scope<'a>(
         );
         (walk_dir, None)
     };
+    let canonical_base = base_root.canonicalize()?;
+    let canonical_walk = walk_dir.canonicalize()?;
+    let nested_owners: Vec<NestedOwner<'a>> = adapter
+        .linked_workspaces
+        .iter()
+        .filter(|lw| {
+            lw.path != canonical_base
+                && (lw.path.starts_with(&canonical_walk) || canonical_walk.starts_with(&lw.path))
+        })
+        .map(|lw| {
+            let owner_ci = acdd_core::fs::is_case_insensitive_volume(&lw.path);
+            (lw.path.as_path(), format!("[{}]/", lw.name), owner_ci)
+        })
+        .collect();
+    check_nested_owners(adapter, &nested_owners, &canonical_walk)?;
     Ok(Some(SearchScope {
         base_root,
+        base_ci,
         walk_dir,
+        canonical_walk,
+        nested_owners,
         glob_matcher,
         linked_prefix,
     }))
-}
-
-fn ensure_export_not_in_search_scope(
-    scope: &SearchScope<'_>,
-    export_dest: Option<&Path>,
-) -> Result<()> {
-    let Some(dest) = export_dest else {
-        return Ok(());
-    };
-    if let (Some(dest_name), Ok(can_parent), Ok(can_walk), Ok(can_base)) = (
-        dest.file_name(),
-        dest.parent()
-            .context("export destination has no parent")
-            .and_then(|p| Ok(p.canonicalize()?)),
-        scope.walk_dir.canonicalize(),
-        scope.base_root.canonicalize(),
-    ) {
-        let can_dest = can_parent.join(dest_name);
-        if can_dest.starts_with(&can_walk) {
-            let rel_match = can_dest
-                .strip_prefix(&can_base)
-                .ok()
-                .map(normalize_rel_display);
-            let in_scope = match (&scope.glob_matcher, rel_match) {
-                (Some(matcher), Some(rel)) => matcher.matches(&rel),
-                (None, _) => true,
-                _ => false,
-            };
-            ensure!(!in_scope, "output_file must differ from input");
-        }
-    }
-    Ok(())
 }
 
 fn search_directory_or_glob(
@@ -1090,7 +1029,6 @@ fn search_directory_or_glob(
     raw_path: &str,
     bounds: &ReadBounds,
     request: &ReadRequest,
-    export_dest: Option<&Path>,
 ) -> Result<(String, bool)> {
     const MAX_SEARCH_BYTES: usize = 48 * 1024;
     let start = bounds.start_line.unwrap_or(1);
@@ -1105,16 +1043,17 @@ fn search_directory_or_glob(
     let Some(scope) = resolve_search_scope(root, adapter, raw_path)? else {
         return Ok((String::new(), false));
     };
-    ensure_export_not_in_search_scope(&scope, export_dest)?;
 
     let SearchScope {
         base_root,
+        base_ci,
         walk_dir,
+        canonical_walk,
+        nested_owners,
         glob_matcher,
         linked_prefix,
     } = scope;
 
-    let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
     let mut output = String::new();
     let mut kept = 0;
     let mut truncated = false;
@@ -1150,21 +1089,19 @@ fn search_directory_or_glob(
         {
             continue;
         }
-        if let Some(dest) = export_dest {
-            ensure!(
-                !acdd_core::fs::same_filesystem_path(dest, path),
-                "output_file must differ from input"
-            );
+        if check_scope_sensitive(adapter, &rel_str, linked_prefix.as_deref(), base_ci).is_err() {
+            continue;
+        }
+        let Ok(walk_rel) = path.strip_prefix(&walk_dir) else {
+            continue;
+        };
+        if check_nested_owners(adapter, &nested_owners, &canonical_walk.join(walk_rel)).is_err() {
+            continue;
         }
         let display_path = match &linked_prefix {
             Some(prefix) => format!("{prefix}{rel_str}"),
             None => rel_str.clone(),
         };
-        if sensitive(adapter, root, &display_path).is_err()
-            || (linked_prefix.is_some() && sensitive_with_case(adapter, &rel_str, base_ci).is_err())
-        {
-            continue;
-        }
         if meta.len() > adapter.limits.max_file_bytes {
             continue;
         }
@@ -1333,7 +1270,6 @@ fn extract_file_slice(
     bounds: &ReadBounds,
     request: &ReadRequest,
     max_slice_bytes: usize,
-    enforce_json_escaped: bool,
 ) -> Result<(String, bool, Option<usize>)> {
     let start = bounds.start_line.unwrap_or(1);
     let count = bounds.line_count.unwrap_or(100);
@@ -1386,11 +1322,7 @@ fn extract_file_slice(
             number.ilog10() as usize + 3
         };
         let line_raw = prefix_len + line.len();
-        let line_escaped = if enforce_json_escaped {
-            prefix_len + json_escaped_len(&line)
-        } else {
-            line_raw
-        };
+        let line_escaped = prefix_len + json_escaped_len(&line);
         if kept >= count
             || escaped_bytes + line_escaped > max_slice_bytes
             || raw_bytes + line_raw > max_slice_bytes
@@ -1400,7 +1332,7 @@ fn extract_file_slice(
                     || raw_bytes + line_raw > max_slice_bytes)
             {
                 bail!(
-                    "LINE_TOO_LONG: line {number} exceeds inline byte limit ({} > {max_slice_bytes}); use output_file or detail=\"full\"",
+                    "LINE_TOO_LONG: line {number} exceeds inline byte limit ({} > {max_slice_bytes}); use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern",
                     line_escaped.max(line_raw)
                 );
             }

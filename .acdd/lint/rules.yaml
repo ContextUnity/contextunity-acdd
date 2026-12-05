@@ -470,3 +470,139 @@ rules:
       languages: ["rust"]
     ast_pattern: "\"retrospectives\""
     message: "Library crates must resolve spec collections from config instead of hardcoding \"retrospectives\""
+
+  # INV-READ-SURFACES-RESPONSE-ONLY (ADR 0006): read, query, and navigation surfaces never write files.
+  # Index build (src/engine/pipeline, crates/acdd-index/src/db/writer, db/cache.rs), init
+  # (src/engine/init.rs), and state commands stay outside this owner set; CLI read/query dispatch,
+  # the shared CLI/MCP overview and analyze owners (src/state_bridge/overview.rs, dispatch_analyze
+  # in src/state_bridge/mod.rs), and guide navigation (whose `init` topic delegates to
+  # src/engine/init.rs) stay inside it.
+  - id: ARCH-READ-SURFACE-NO-WRITE
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: &read_surfaces
+      paths:
+        - "src/engine/reader.rs"
+        - "src/engine/ast.rs"
+        - "src/engine/docs_check.rs"
+        - "src/engine/guide.rs"
+        - "src/cli/dispatch_code.rs"
+        - "src/cli/docs_check.rs"
+        - "src/mcp/tools/code_tools.rs"
+        - "src/state_bridge/overview.rs"
+        - "src/state_bridge/mod.rs"
+        - "src/format/**"
+        - "crates/acdd-index/src/db/reader/**"
+        - "crates/acdd-index/src/db/symbols/**"
+        - "crates/acdd-index/src/db/traversal/**"
+        - "crates/acdd-index/src/db/analyze/**"
+        - "crates/acdd-index/src/db/lint/**"
+        - "crates/acdd-index/src/db/source.rs"
+      languages: ["rust"]
+    ast_pattern: "std::fs::write($P, $C)"
+    message: &read_surface_message "Read/query surfaces return results through the response envelope and never write files (INV-READ-SURFACES-RESPONSE-ONLY)"
+
+  - id: ARCH-READ-SURFACE-NO-WRITE-SHORT
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "fs::write($P, $C)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "File::create($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-FS
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "fs::File::create($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-STD
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "std::fs::File::create($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "File::create_new($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW-FS
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "fs::File::create_new($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW-STD
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "std::fs::File::create_new($P)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-OPEN-CREATE-NEW
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "$O.create_new(true)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-OPEN-APPEND
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "$O.append(true)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-OPEN-WRITE
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "$O.write(true)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-OPEN-CREATE
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "$O.create(true)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-ATOMIC-WRITE
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "acdd_core::fs::atomic_write($P, $C, $F)"
+    message: *read_surface_message
+
+  - id: ARCH-READ-SURFACE-NO-ATOMIC-WRITE-SHORT
+    invariant: INV-READ-SURFACES-RESPONSE-ONLY
+    severity: error
+    kind: ast_pattern
+    from: *read_surfaces
+    ast_pattern: "atomic_write($P, $C, $F)"
+    message: *read_surface_message

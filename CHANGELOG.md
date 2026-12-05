@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Canonical owner lint rules (`LN-001`)**: Directory walks and gitignore/glob matching go through `acdd_index::scanner::traverse`, path normalization through `acdd_core::path_policy` (new `normalize_rel_path_or_root`; `./C:\...` drive prefixes are rejected), and FS/tempdir tests move out of `crates/**/src`. `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce this at `error`, replacing `ARCH-NO-PROD-TEMP-DIR`.
 - **Gate guidance**: The embedded `code` workflow asks blueprints for a consumer census, edge-case catalog, reference patterns, and decomposition by hidden knowledge; review guidance checks them and reports `blueprint_gap` findings. Blueprint task slices accept and render optional `consumers`, `edge_cases`, and `reference_patterns`.
 
+### Security
+
+- **Read tools never write files**: `acdd_read` `output_file` and `acdd read --output-file` are removed; both surfaces reject them as unknown arguments. Large reads use `detail="full"` (`48 KiB`) and `next_start_line` / `next_path_index` continuations, and every reader error hint (`LINE_TOO_LONG`, `BATCH_ITEM_EXCEEDS_BUDGET`, `BATCH_EXCEEDS_BUDGET`) points there.
+- **Default read denials**: Direct file and directory reads deny `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` with `SENSITIVE_FILE` on CLI and MCP alike; configured `sensitive` patterns, including `!` negations, cannot re-allow them.
+
 ### Fixed
 
 - **`seam_start_and_sync_owned_worktree_checkout_matrix`** failed since `v0.8.1` because its fixtures declared zero tasks under a workflow starting with a tasks block.
@@ -26,6 +31,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Replace free-text `BUDGET_OVERRIDE:` decisions with `{"approved_max_net_loc": N, "reason": "..."}`.
 - Repositories that relied on `extend-scope` into another task's declared scope must move that path through the task boundary (re-plan or `acdd sync`).
+- `acdd_read` `output_file` and `acdd read --output-file` are removed: request `detail="full"` and follow `next_start_line` / `next_path_index`, or redirect CLI stdout (`acdd read <path> --detail full --format json > .acdd/tmp/out.json`). Configured `sensitive: [".env*"]` entries are now redundant.
 
 ## [0.8.1] - 2026-12-01
 

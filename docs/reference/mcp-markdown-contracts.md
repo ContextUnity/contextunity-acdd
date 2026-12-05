@@ -20,9 +20,9 @@ Every registered MCP tool advertises the same optional `format` selector with
 the exact string enum `markdown` and `json`; clients can omit it to receive the
 default. The shared CLI/MCP seam tests compare omitted and explicit Markdown,
 then compare parsed JSON for operations with CLI equivalents. `acdd_read`
-shares its reader and bounded renderer with CLI `read`; core text/export tests
+shares its reader and bounded renderer with CLI `read`; core text tests
 compare parsed JSON across both transports. See
-[`acdd_read_core_modes_and_cli_share_bounded_text_and_exports`](../../tests/mcp/test_read.rs)
+[`acdd_read_core_modes_and_cli_share_bounded_text`](../../tests/mcp/test_read.rs)
 and [`mcp_and_cli_expose_evolution_tools_and_selector_errors`](../../tests/mcp/tool_evolution/cli_and_relations.rs).
 For every shared operation, route equivalent validated input and semantic data
 through the same formatter. Compare Markdown content exactly and JSON after
@@ -362,7 +362,7 @@ relation headings unless the page is an intentional compact omission stub.
 | Diagnostics / docs | `crates/acdd-index/src/db/reader/`, `crates/acdd-index/src/docs.rs` | Analyze/search-doc/get-doc |
 | State & Lifecycle | `crates/acdd-state/src/`, `src/state_bridge/`, `src/format/lifecycle.rs` | `acdd_state`/`acdd_claim`/`acdd_verify`/`acdd_submit`/`acdd_blackboard`, flat CLI, `acdd run` |
 | Blocker alerts | Canonical `blockers` topic, stored blackboard rows and existing claim summaries | Standalone blackboard and embedded `ClaimResp` callouts |
-| Guide & Init | `src/engine/guide.rs` | `acdd_guide` and `acdd guide` / `acdd init` |
+| Guide & Init | `src/engine/guide.rs`, `src/engine/init.rs` | `acdd_guide` and `acdd guide` / `acdd init` |
 | Test intent | Deferred (no baseline producer) | No inferred badges |
 
 ## Presentation examples
