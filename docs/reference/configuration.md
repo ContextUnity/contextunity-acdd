@@ -320,10 +320,11 @@ See [MCP tools](mcp-tools.md) for response paging and [limits and freshness](../
 
 ## Sensitive reader paths
 
-Block secret files from `acdd_read` / `acdd read` (both inputs and `output_file` exports) across primary and linked workspaces using gitignore-style patterns:
+Block secret files from `acdd_read` / `acdd read` direct file and directory reads across primary and linked workspaces using gitignore-style patterns:
 
 ```yaml
 sensitive:
-  - '.env*'
   - 'secrets/**'
 ```
+
+Built-in denials `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` always apply and return `SENSITIVE_FILE`; configured patterns, including `!` negations, add denials or exceptions among themselves but never re-allow a built-in denial. Paths match by exact filename (whitespace preserved; `./` and repeated separators ignored). Inside a linked workspace, patterns match both the owner-relative path and its `[name]/` display path (escape the brackets, for example `'\[shared\]/vault'`) under the linked root's case rule, whether the request spells it `[name]/…` or as an absolute path. Directory and glob `search` reads skip matching files silently.

@@ -33,23 +33,45 @@ impl SensitivePathMatcher {
     }
 }
 
-/// Validates that `path` is not blocked by `adapter.sensitive` under `case_insensitive` matching.
+/// Built-in reader denials (VCS internals, dotenv secrets, engine SQLite state, debug command logs).
+/// Compiled as a separate matcher that is consulted before user `sensitive` patterns, so configured
+/// `!` negations can add exceptions among user rules but never re-allow a built-in denial.
+const BUILTIN_SENSITIVE_PATTERNS: [&str; 4] = [
+    ".git",
+    ".env*",
+    ".acdd/*.sqlite*",
+    ".acdd/command-log-debug--*",
+];
+
+/// Validates that `path` is not blocked by built-in denials or `adapter.sensitive` under `case_insensitive` matching.
+///
+/// `path` must be a relative plain path (`.` components, repeated and trailing separators are
+/// dropped by the native path parser; filename bytes such as whitespace are preserved exactly).
+/// Rooted, prefixed, or `..` spellings are refused with an ordinary path diagnostic.
 pub fn check_sensitive_path_with_case(
     adapter: &config::Adapter,
     path: &str,
     case_insensitive: bool,
 ) -> Result<()> {
-    let matcher = SensitivePathMatcher::new(&adapter.sensitive, case_insensitive)?;
+    let plain = Path::new(path);
     ensure!(
-        !matcher.is_sensitive(path),
-        "SENSITIVE_FILE: blocked by sensitive policy"
+        acdd_core::fs::safe_relative(plain),
+        "path must be a relative plain path"
     );
+    let rel = plain
+        .iter()
+        .filter_map(std::ffi::OsStr::to_str)
+        .filter(|segment| *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
+    for patterns in [&builtin[..], &adapter.sensitive[..]] {
+        ensure!(
+            !SensitivePathMatcher::new(patterns, case_insensitive)?.is_sensitive(&rel),
+            "SENSITIVE_FILE: blocked by sensitive policy"
+        );
+    }
     Ok(())
-}
-
-/// Validates that `path` is not blocked by `adapter.sensitive` using `root`'s volume case semantics.
-pub fn check_sensitive_path(adapter: &config::Adapter, root: &Path, path: &str) -> Result<()> {
-    check_sensitive_path_with_case(adapter, path, is_case_insensitive_volume(root))
 }
 
 /// Combined canonical sensitive-path and [`WorkspacePathPolicy`] exposure filter for Git diagnostics.

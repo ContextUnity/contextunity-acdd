@@ -50,6 +50,10 @@ Installed by default with `install.sh`:
 - Directory walks and gitignore/glob matching go through `scanner::traverse`; path normalization goes through `acdd_core::path_policy`; temp directories and `tempfile` stay with their canonical owners.
 - `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce them at `error`.
 
+### Read Hardening
+- `acdd_read` and `acdd read` never write files: `output_file` / `--output-file` are removed; use `detail="full"` (48 KiB) with `next_start_line` / `next_path_index` continuations.
+- Reads of `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` return `SENSITIVE_FILE` by default on CLI and MCP.
+
 ## Planned for `v0.9`
 
 These milestones make up the `v0.9` release line before cutting `v0.9.0` to `main`:

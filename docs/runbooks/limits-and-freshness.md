@@ -46,6 +46,6 @@ These are protective ceilings, not latency promises. A query may finish earlier,
 ## Reader layer admission
 
 - **Text modes**: `mode="lines"` (index-free), `mode="raw"` (preserves line endings), and `mode="search"` (`pattern`, `regex`, bounded `context`).
-- **Inline 9,000-byte default & 48 KiB full/export cap**: `acdd_read` and `acdd read` default to `<= 9,000` bytes inline (`detail="compact"`), setting `truncated: true` plus `next_start_line` (single-file `lines`/`raw`) or `next_path_index` and `remaining_count` (batch `paths`); pass `detail="full"` or `output_file` for the `48 KiB` slice ceiling (`49,152` bytes).
+- **Inline 9,000-byte default & 48 KiB full cap**: `acdd_read` and `acdd read` default to `<= 9,000` bytes inline (`detail="compact"`), setting `truncated: true` plus `next_start_line` (single-file `lines`/`raw`) or `next_path_index` and `remaining_count` (batch `paths`); pass `detail="full"` for the `48 KiB` slice ceiling (`49,152` bytes).
 - **Layer fallback**: core text reads still succeed even if the optional code index is absent; graph hints appear only when an index is admitted.
-- **`sensitive` & `output_file`**: `sensitive` glob/regex rules block protected files before reading/exporting; `output_file` writes only to plain workspace-relative paths (see [layered reader inputs](../reference/mcp-tools.md#layered-file-reader)).
+- **`sensitive` & read-only reads**: built-in denials (`.git`, `.env*`, `.acdd/*.sqlite*`, `.acdd/command-log-debug--*`) and configured `sensitive` glob/regex rules block protected files before reading; read tools never write files (see [layered reader inputs](../reference/mcp-tools.md#layered-file-reader)).

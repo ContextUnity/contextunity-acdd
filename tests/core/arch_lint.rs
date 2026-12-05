@@ -240,6 +240,24 @@ rules:
         "src/owners/rogue.rs",
         "use ignore::WalkBuilder;\npub fn rogue_walk() { let _ = WalkBuilder::new(\".\"); }\npub fn rogue_trim(p: &str) -> &str { p.trim_start_matches(\"./\") }\n#[cfg(test)]\nmod tests {\n    use tempfile::TempDir;\n    #[test]\n    fn rogue_temp() { let _ = std::env::temp_dir(); }\n    #[test]\n    fn rogue_tempfile() { let _ = TempDir::new(); }\n}\n",
     );
+    // Read-surface rows at the production owner paths of `.acdd/lint/rules.yaml` (asserted below):
+    // read/query/guide/CLI-dispatch owners fire; init and index-build writers stay silent.
+    let read_surface_rows = [
+        ("src/cli/dispatch_code.rs", true),
+        ("src/engine/guide.rs", true),
+        ("src/engine/reader.rs", true),
+        ("src/state_bridge/overview.rs", true),
+        ("src/state_bridge/mod.rs", true),
+        ("crates/acdd-index/src/db/lint/rogue.rs", true),
+        ("src/engine/init.rs", false),
+        ("src/engine/pipeline/publish.rs", false),
+    ];
+    for (path, _) in read_surface_rows {
+        ws.write(
+            path,
+            "pub fn export(p: &std::path::Path, o: &mut std::fs::OpenOptions) { let _ = std::fs::write(p, b\"x\"); let _ = std::fs::File::create(p); o.append(true); }\n",
+        );
+    }
 
     // Python files
     ws.write(
@@ -486,6 +504,42 @@ doc_type: architecture
     );
     assert!(has_rule_at("INV-AST-GIT", "src/app/entry.rs"), "{items:?}");
     assert!(!has_rule_at("INV-AST-GIT", "src/core/git_owner.rs"));
+    let repo_arch = load_adapter(std::path::Path::new(env!("CARGO_MANIFEST_DIR")), None)
+        .unwrap()
+        .architecture;
+    let read_rule_ids: Vec<String> = repo_arch
+        .rules
+        .iter()
+        .map(|rule| rule.id.clone())
+        .filter(|id| id.starts_with("ARCH-READ-SURFACE-"))
+        .collect();
+    let read_lint = run_lint(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: Some(&read_rule_ids),
+            minimum_severity: None,
+            architecture: Some(&repo_arch),
+            workspace_root: Some(ws.root()),
+            page: &page(100, 0, None),
+        },
+    )
+    .unwrap();
+    let read_items = read_lint["items"].as_array().unwrap();
+    for (path, owned) in read_surface_rows {
+        for rule_id in [
+            "ARCH-READ-SURFACE-NO-WRITE",
+            "ARCH-READ-SURFACE-NO-FILE-CREATE-STD",
+            "ARCH-READ-SURFACE-NO-OPEN-APPEND",
+        ] {
+            let fired = read_items
+                .iter()
+                .any(|it| it["rule_id"] == rule_id && it["path"] == path);
+            assert_eq!(fired, owned, "{rule_id} at {path}: {read_items:?}");
+        }
+    }
     for (rule_id, owner) in [
         ("INV-WALK-OWNER", "src/owners/walk.rs"),
         ("INV-PATH-NORMALIZE", "src/owners/path_policy.rs"),

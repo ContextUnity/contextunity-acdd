@@ -505,9 +505,6 @@ pub enum Command {
         /// Git baseline revision.
         #[arg(long)]
         baseline: Option<String>,
-        /// Workspace-relative export destination.
-        #[arg(long)]
-        output_file: Option<String>,
         /// Include Hints footer with follow-up suggestions.
         #[arg(long)]
         include_hints: bool,

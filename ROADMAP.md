@@ -22,6 +22,7 @@ ContextUnity ACDD evolves around one local-first Rust workspace organized into t
 
 - **Governance Enforcement & Review-Loop Integrity ([AC-011](docs/milestones/archive/AC-011-governance-enforcement-and-review-loop-integrity.md))**: Enforces numeric, latest-wins, non-self budget approvals, a cumulative build/review cycle limit (default `3`, configurable) that survives `reopen`, reserved task scopes for `extend_scope` across pending tasks and worktrees, and the run worktree spec as the single source for task worktrees (commit-on-sync, claim digest check).
 - **Canonical Owner Lint Rules ([LN-001](docs/milestones/archive/LN-001-canonical-owner-lint-rules.md))**: Consolidates directory walks, gitignore matching, and path normalization into their canonical owners, relocates FS tests out of `crates/**/src`, and enforces all three owners as `error` lint rules.
+- **Read Hardening**: Removes `acdd_read` `output_file` / `acdd read --output-file` so read tools never write files (large reads use `detail="full"` and continuations), and denies `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` reads by default (`SENSITIVE_FILE`) ahead of configured `sensitive` patterns.
 
 ## `v0.9.0` (Next): Swarm Engine, Live-Edit Pulse, Observability, Reactive Automation & Multi-Harness ACP
 

@@ -67,7 +67,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read code/config slices (`selector`/`symbol`, `outline`, `delta`, `search`, or bounded `lines`). Prefer `selector` (digest-verified complete symbol body) or `outline` first, and pass `detail=\"full\"` (48 KiB) or `output_file` when a larger slice is needed rather than sequential line paging. Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `search_docs`. Auto selects snippet for symbol/selector, search for pattern, otherwise lines."
+        description = "Read code/config slices (`selector`/`symbol`, `outline`, `delta`, `search`, or bounded `lines`). Prefer `selector` (digest-verified complete symbol body) or `outline` first, and pass `detail=\"full\"` (48 KiB) when a larger slice is needed rather than many small line pages; continue truncated reads with `next_start_line` / `next_path_index`. Read tools never write files. Read Markdown docs (`docs/**`, ADRs, `AGENTS.md`, specs) via `get_doc` / `search_docs`. Auto selects snippet for symbol/selector, search for pattern, otherwise lines."
     )]
     async fn acdd_read(&self, Parameters(p): Parameters<Snippet>) -> CallToolResult {
         code_tools::acdd_read(self, p).await

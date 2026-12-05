@@ -155,6 +155,7 @@ Strategic direction and active specifications are tracked in **[`ROADMAP.md`](RO
 - **Shipped in `v0.8.2`**:
   - **Governance Enforcement (`AC-011`)**: Numeric latest-wins budget approvals, a cumulative review-cycle limit that survives `reopen`, reserved task scopes for `extend-scope`, and the run worktree spec as the single source for task worktrees.
   - **Canonical Owner Lint Rules (`LN-001`)**: One owner each for directory walks, path normalization, temp directories, and `tempfile`, enforced at `error`.
+  - **Read Hardening**: `acdd_read` / `acdd read` no longer write files (`output_file` removed), and reads deny `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` by default.
 - **Shipped in `v0.8.0`**:
   - **Three-System Architecture (`AR-006`)**: Dedicated `acdd-spec` crate, stateless `preset: spec`, and symmetrical `.acdd/{workflows,specs,lint}/` layout.
   - **Lean 18-Tool MCP Surface (`UX-004`)**: Consolidated `code_map_query`, read-only `code_map_analyze` modes (`diff_impact`, `boundary`, `hotspots`, `cochange`), and tighter inline budgets (`<= 10 KB` `acdd_claim`, `<= 9 KB` `acdd_read`).

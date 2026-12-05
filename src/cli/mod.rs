@@ -12,7 +12,7 @@ use args::Cli;
 pub(crate) use args::{Command, DocsCommand, QueryCommand};
 
 use crate::{
-    engine::{guide, pipeline as writer},
+    engine::{guide, init, pipeline as writer},
     format::{self, OperationKind, OutputFormat},
     state_bridge::InvocationSettings,
 };
@@ -355,7 +355,7 @@ impl Cli {
         // `init` and `guide init` must work even before `.acdd/workflows/default.yaml` exists.
         if matches!(self.command.as_ref(), Some(Command::Init { .. })) {
             let force = matches!(self.command.as_ref(), Some(Command::Init { force: true }));
-            let result = guide::initialize(&root, force)?;
+            let result = init::initialize(&root, force)?;
             let formatted = format::render_for_operation(
                 &result,
                 OutputFormat::from(self.format),

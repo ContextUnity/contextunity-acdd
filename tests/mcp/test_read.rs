@@ -22,7 +22,7 @@ fn read_tool(client: &mut McpTestHarness, arguments: Value) -> Value {
 
 #[test]
 fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
-    let (w, harness) = McpTestHarness::indexed_workspace(&[
+    let (_workspace, harness) = McpTestHarness::indexed_workspace(&[
         ("src/lib.rs", "pub fn unique_symbol() -> u32 {\n    42\n}\npub fn example() {}\npub fn paged_symbol() {\n    let x = 1;\n    let y = 2;\n    println!(\"{} {}\", x, y);\n}\n"),
         ("first.py", "def repeated():\n    return 1\n"),
         ("second.py", "def repeated():\n    return 2\n"),
@@ -144,11 +144,10 @@ fn acdd_read_symbol_alias_matches_selector_with_and_without_path() {
     assert_eq!(next["generation"], first["generation"]);
     let response = read_tool(
         &mut client,
-        json!({"paths":["values.py"], "selector":"value", "output_file":"exports/snippets.txt"}),
+        json!({"paths":["values.py"], "selector":"value"}),
     );
     let source = response["batch"][0]["source"].as_str().unwrap();
-    let exported = std::fs::read_to_string(w.path("exports/snippets.txt")).unwrap();
-    assert_eq!(exported, format!("### values.py\n\n{source}"));
+    assert_eq!(response["content"], format!("### values.py\n\n{source}"));
     client.finish().expect("server must finish successfully");
 }
 
@@ -285,7 +284,7 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
 }
 
 #[test]
-fn acdd_read_core_modes_and_cli_share_bounded_text_and_exports() {
+fn acdd_read_core_modes_and_cli_share_bounded_text() {
     use crate::cli::run_cli_json;
     let linked = Workspace::with_files(&[("lib.rs", "pub fn linked() { /* needle */ }\n")]);
     let w = Workspace::with_files(&[
@@ -348,27 +347,22 @@ fn acdd_read_core_modes_and_cli_share_bounded_text_and_exports() {
         assert_eq!(result["content"], expected, "{result}");
         assert!(result.get("Hints").is_none(), "{result}");
     }
-    let args = json!({"path":"notes.txt","mode":"raw","start_line":2,"line_count":1,"output_file":"exports/read.txt"});
-    let mcp = read_tool(&mut client, args);
-    assert_eq!(
-        std::fs::read_to_string(w.path("exports/read.txt")).unwrap(),
-        "Привіт 42\r\n"
+    let read_args = [
+        "read",
+        "notes.txt",
+        "--mode",
+        "raw",
+        "--start-line",
+        "2",
+        "--line-count",
+        "1",
+    ];
+    let mcp = read_tool(
+        &mut client,
+        json!({"path":"notes.txt","mode":"raw","start_line":2,"line_count":1}),
     );
-    let output = run_cli_json(
-        &w,
-        &[
-            "read",
-            "notes.txt",
-            "--mode",
-            "raw",
-            "--start-line",
-            "2",
-            "--line-count",
-            "1",
-            "--output-file",
-            "exports/read.txt",
-        ],
-    );
+    assert_eq!(mcp["content"], "Привіт 42\r\n", "{mcp}");
+    let output = run_cli_json(&w, &read_args);
     assert!(
         output.status.success(),
         "{}",
@@ -423,20 +417,6 @@ fn acdd_read_core_modes_and_cli_share_bounded_text_and_exports() {
         );
     }
 
-    for export_args in [
-        json!({"path": "src", "mode": "search", "pattern": "needle", "line_count": 1, "output_file": "src/notes.txt"}),
-        json!({"paths": ["src/**/*.rs"], "mode": "search", "pattern": "needle", "output_file": "src/alpha.rs"}),
-    ] {
-        let (_, err) = client
-            .call("acdd_read", export_args)
-            .expect("MCP transport");
-        assert_eq!(err["result"]["isError"], true, "{err}");
-    }
-    assert_eq!(
-        std::fs::read_to_string(w.path("src/notes.txt")).unwrap(),
-        "needle in non-rust file\n"
-    );
-
     let linked_res = read_tool(
         &mut client,
         json!({"path": "[extra]/lib.rs", "mode": "search", "pattern": "needle", "context": 0}),
@@ -451,18 +431,37 @@ fn acdd_read_core_modes_and_cli_share_bounded_text_and_exports() {
 
 #[test]
 fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
-    let linked = Workspace::with_files(&[("secrets/token.txt", "linked-secret\n")]);
+    use crate::cli::run_cli_json;
+    let linked = Workspace::with_files(&[
+        ("secrets/token.txt", "linked-secret\n"),
+        (".git/HEAD", "x\n"),
+        (".acdd/state.sqlite", "x\n"),
+        ("notes.txt", "x\n"),
+        ("vault/key.txt", "x\n"),
+    ]);
     let w = Workspace::with_files(&[
         (
             "acdd.yaml",
-            &format!("preset: minimal\nsensitive: ['secrets/**', '.env*']\nlinked_workspaces:\n  - name: linked\n    path: {}\n", linked.root().display()),
+            &format!("preset: minimal\nsensitive: ['secrets/**', '!secrets/public.txt', '!.env.local', '!.acdd/state.sqlite', '!.git/HEAD', 'kept.txt\\ ', '\\[linked\\]/vault', '\\[inner\\]/vault']\nlinked_workspaces:\n  - name: linked\n    path: {}\n  - name: inner\n    path: inner\n", linked.root().display()),
         ),
+        ("inner/note.txt", "x inner-note\n"),
+        ("inner/vault/key.txt", "x inner-vault\n"),
         ("notes.txt", "safe\n"),
         ("small.txt", "inside\n"),
         ("data.txt", "alpha\nbeta\ngamma needle\ndelta\n"),
         ("docs/guide.md", "# Guide\n"),
         ("secrets/token.txt", "secret\n"),
-        (".env.local", "secret\n"),
+        ("secrets/public.txt", "x\n"),
+        (" .env", "x\n"),
+        (".env", "x\n"),
+        (".env.local", "x\n"),
+        (".git/HEAD", "x\n"),
+        (".gitignore", "x\n"),
+        ("config/env.txt", "x\n"),
+        (".acdd/state.sqlite", "x\n"),
+        (".acdd/state.sqlite-wal", "x\n"),
+        (".acdd/command-log-debug--2026-12-01.jsonl", "x\n"),
+        (".acdd/tmp/scratch.txt", "x\n"),
     ]);
     w.write_bytes("binary.dat", b"abc\0def");
     #[cfg(unix)]
@@ -512,23 +511,8 @@ fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
         (json!({"path":parent_absolute}), Some("relative")),
         (json!({"path":sibling}), None),
         (json!({"path":"/etc/passwd"}), Some("relative")),
-        (
-            json!({"path":"secrets/token.txt","output_file":"leaked.txt"}),
-            Some("SENSITIVE_FILE"),
-        ),
-        (json!({"path":".env.local"}), Some("SENSITIVE_FILE")),
-        (
-            json!({"path":"binary.dat","output_file":"leaked.txt"}),
-            Some("BINARY_FILE"),
-        ),
-        (
-            json!({"path":"notes.txt","output_file":"../escaped.txt"}),
-            Some("relative"),
-        ),
-        (
-            json!({"path":"notes.txt","output_file":".env.export"}),
-            Some("SENSITIVE_FILE"),
-        ),
+        (json!({"path":"secrets/token.txt"}), Some("SENSITIVE_FILE")),
+        (json!({"path":"binary.dat"}), Some("BINARY_FILE")),
         (
             json!({"path":"notes.txt","mode":"snippet"}),
             Some("FEATURE_DISABLED"),
@@ -555,10 +539,7 @@ fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
             rejected_paths.push((json!({"path":path}), None));
         }
         std::os::unix::fs::symlink(w.path("notes.txt"), w.path("alias.txt")).unwrap();
-        rejected_paths.extend([
-            (json!({"path":"alias.txt"}), None),
-            (json!({"path":"notes.txt","output_file":"alias.txt"}), None),
-        ]);
+        rejected_paths.push((json!({"path":"alias.txt"}), None));
     }
     for (arguments, expected_error) in rejected_paths {
         let response = read_response(&mut client, arguments);
@@ -567,24 +548,123 @@ fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
             assert!(response.to_string().contains(expected_error), "{response}");
         }
     }
-    assert!(!w.path("leaked.txt").exists());
-    std::fs::hard_link(w.path("notes.txt"), w.path("notes-hardlink.txt"))
-        .expect("create hardlink alias");
-    for args in [
-        json!({"path": "notes.txt", "mode": "raw", "output_file": "notes-hardlink.txt"}),
-        json!({"paths": ["notes.txt"], "mode": "outline", "output_file": "notes-hardlink.txt"}),
-    ] {
-        let response = read_response(&mut client, args);
-        assert_eq!(response["result"]["isError"], true, "{response}");
+    // Built-in denials apply identically on CLI and MCP, win over configured `!` negations, hold in
+    // every path spelling (`./`, `//`, trailing `/`, absolute, linked) for file and directory reads,
+    // and match filenames exactly (whitespace preserved); configured negations still order user rules.
+    let absolute_state = format!("{}/.acdd/./state.sqlite", w.root().display());
+    let linked_git = format!("{}/.git", linked.root().display());
+    let linked_state = format!("{}/.acdd/./state.sqlite", linked.root().display());
+    let linked_notes = format!("{}/notes.txt", linked.root().display());
+    // A configured `[linked]/` display-identity denial holds for every equivalent linked spelling.
+    let linked_vault = format!("{}/vault", linked.root().display());
+    let linked_vault_key = format!("{}/vault/./key.txt", linked.root().display());
+    let linked_vault_glob = format!("{}//vault/*.txt", linked.root().display());
+    #[cfg(unix)]
+    w.write("kept.txt ", "x\n");
+    let mut rows = vec![
+        (".env", true),
+        (".env.local", true),
+        (".git/HEAD", true),
+        (".git", true),
+        (".git/", true),
+        (".git/.", true),
+        (".acdd/state.sqlite", true),
+        (".acdd/state.sqlite-wal", true),
+        (".acdd/command-log-debug--2026-12-01.jsonl", true),
+        (".acdd/./state.sqlite", true),
+        (".acdd//state.sqlite", true),
+        ("./.env", true),
+        (".acdd//command-log-debug--2026-12-01.jsonl", true),
+        (absolute_state.as_str(), true),
+        ("[linked]/.acdd/./state.sqlite", true),
+        ("[linked]/.acdd//state.sqlite", true),
+        ("[linked]/.git/", true),
+        (".gitignore", false),
+        ("config/env.txt", false),
+        ("./config//env.txt", false),
+        (".acdd/tmp/scratch.txt", false),
+        ("[linked]/notes.txt", false),
+        (linked_git.as_str(), true),
+        (linked_state.as_str(), true),
+        (linked_notes.as_str(), false),
+        ("[linked]/vault", true),
+        ("[linked]/./vault//key.txt", true),
+        ("[linked]/vault/*.txt", true),
+        (linked_vault.as_str(), true),
+        (linked_vault_key.as_str(), true),
+        (linked_vault_glob.as_str(), true),
+        ("secrets/public.txt", false),
+        (" .env", false),
+        // A linked root nested in the primary keeps its `[inner]/` policy for primary spellings.
+        ("inner/vault", true),
+        ("inner/vault/*.txt", true),
+        ("inner/./vault//key.txt", true),
+        ("inner/note.txt", false),
+    ];
+    #[cfg(unix)]
+    rows.push(("kept.txt ", true));
+    for (path, denied) in rows {
+        for mode in ["search", "lines"] {
+            let mcp = read_response(&mut client, json!({"path":path,"mode":mode,"pattern":"x"}));
+            let cli = run_cli_json(&w, &["read", path, "--mode", mode, "--pattern", "x"]);
+            let cli_text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&cli.stdout),
+                String::from_utf8_lossy(&cli.stderr)
+            );
+            if denied {
+                assert_eq!(mcp["result"]["isError"], true, "{path} {mode}: {mcp}");
+                assert!(
+                    mcp.to_string().contains("SENSITIVE_FILE"),
+                    "{path} {mode}: {mcp}"
+                );
+                assert!(!cli.status.success(), "{path} {mode}: {cli_text}");
+                assert!(
+                    cli_text.contains("SENSITIVE_FILE"),
+                    "{path} {mode}: {cli_text}"
+                );
+            } else {
+                assert_ne!(mcp["result"]["isError"], true, "{path} {mode}: {mcp}");
+                assert!(cli.status.success(), "{path} {mode}: {cli_text}");
+                assert!(cli_text.contains("1: x"), "{path} {mode}: {cli_text}");
+            }
+        }
     }
-    assert_eq!(
-        std::fs::read_to_string(w.path("notes.txt")).expect("read notes.txt"),
-        "safe\n"
+    // Searches walking into the nested linked root skip its denied files and keep allowed siblings.
+    for path in [".", "inner", "inner/*/*.txt", "[inner]/."] {
+        let mcp = read_tool(
+            &mut client,
+            json!({"path":path,"mode":"search","pattern":"inner-"}),
+        );
+        let cli = run_cli_json(
+            &w,
+            &["read", path, "--mode", "search", "--pattern", "inner-"],
+        );
+        let cli_text = String::from_utf8_lossy(&cli.stdout);
+        assert!(cli.status.success(), "{path}: {cli_text}");
+        let glob = path.contains('*');
+        for text in [mcp.to_string(), cli_text.into_owned()] {
+            assert!(glob || text.contains("inner-note"), "{path}: {text}");
+            assert!(!text.contains("inner-vault"), "{path}: {text}");
+        }
+    }
+    let batch = read_tool(
+        &mut client,
+        json!({"paths":["notes.txt", ".acdd//command-log-debug--2026-12-01.jsonl", linked_vault_key],"mode":"raw"}),
     );
+    let errors: Vec<_> = batch["batch"]
+        .as_array()
+        .expect("batch items")
+        .iter()
+        .map(|item| item["error"].as_str().unwrap_or_default())
+        .collect();
+    assert!(errors.len() == 3 && errors[0].is_empty(), "{batch}");
+    for error in &errors[1..] {
+        assert!(error.starts_with("SENSITIVE_FILE"), "{batch}");
+    }
+    assert!(batch.to_string().contains("safe"), "{batch}");
     if acdd_core::fs::is_case_insensitive_volume(w.root()) {
         for args in [
-            json!({"path": "notes.txt", "mode": "raw", "output_file": "NOTES.TXT"}),
-            json!({"paths": ["notes.txt"], "mode": "outline", "output_file": "NOTES.TXT"}),
             json!({"path": ".ENV.local", "mode": "raw"}),
             json!({"paths": [".ENV.local"], "mode": "outline"}),
             json!({"path": "[linked]/SECRETS/token.txt", "mode": "raw"}),
@@ -592,10 +672,6 @@ fn acdd_read_handles_path_aliases_and_rejects_unsafe_paths() {
             let response = read_response(&mut client, args);
             assert_eq!(response["result"]["isError"], true, "{response}");
         }
-        assert_eq!(
-            std::fs::read_to_string(w.path("notes.txt")).expect("notes intact"),
-            "safe\n"
-        );
     }
     client.finish().expect("server must finish successfully");
 }
@@ -670,11 +746,10 @@ fn acdd_read_delta_uses_the_admitted_linked_git_context() {
             ));
         }
     }
-    for (index, (path, baseline, before, after)) in cases.into_iter().enumerate() {
+    for (path, baseline, before, after) in cases {
         let raw = read_tool(&mut client, json!({"path":path,"mode":"raw"}));
         assert_eq!(raw["content"], format!("{after}\n"));
-        let export = format!("exports/delta-{index}.txt");
-        let mut request = json!({"path":path,"mode":"delta","output_file":export});
+        let mut request = json!({"path":path,"mode":"delta"});
         let mut args = vec!["read", "--mode", "delta"];
         if let Some(baseline) = baseline {
             request["baseline"] = json!(baseline);
@@ -694,10 +769,6 @@ fn acdd_read_delta_uses_the_admitted_linked_git_context() {
             );
         }
         assert_eq!(content.matches("diff --git ").count(), 1, "{result}");
-        assert_eq!(
-            std::fs::read_to_string(primary.path(export)).unwrap(),
-            content
-        );
         let output = run_cli_json(&primary, &args);
         assert!(
             output.status.success(),
@@ -1300,28 +1371,13 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     );
     assert_eq!(reconstructed, big_lines);
 
-    // 2. `detail="full"` and `output_file` exports preserve > 9,000-byte slices.
+    // 2. `detail="full"` preserves > 9,000-byte slices.
     let full = read_tool(
         &mut client,
         json!({"path": "src/big.rs", "mode": "raw", "line_count": 300, "detail": "full"}),
     );
     assert_eq!(full["truncated"], false, "{full}");
     assert_eq!(full["content"], big_lines);
-
-    let exported = read_tool(
-        &mut client,
-        json!({
-            "path": "src/big.rs",
-            "mode": "raw",
-            "line_count": 300,
-            "output_file": "exports/big.rs"
-        }),
-    );
-    assert_eq!(exported["truncated"], false, "{exported}");
-    assert_eq!(
-        std::fs::read_to_string(w.path("exports/big.rs")).unwrap(),
-        big_lines
-    );
 
     // 3. Oversized single line fails closed on default inline read (no stuck next_start_line loop),
     // while `detail="full"` succeeds.
@@ -1526,7 +1582,8 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     );
 
     // 6. Metadata-oversized batch (700 paths) stays <= 9,000 bytes with forward continuation,
-    // and 30,001-byte tabbed `output_file` export preserves the 48 KiB raw slice ceiling.
+    // and a 30,001-tab line whose JSON escaping exceeds 48 KiB fails closed on both surfaces
+    // with a `detail`/`search` hint.
     std::fs::write(w.path("src/tiny.txt"), "ok\n").unwrap();
     let many_paths: Vec<&str> = vec!["src/tiny.txt"; 700];
     let (many_md_bytes, many_md) = client
@@ -1561,39 +1618,32 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
 
     let tabs_30k = format!("{}\n", "\t".repeat(30_001));
     std::fs::write(w.path("src/tabs_30k.txt"), &tabs_30k).unwrap();
-    let cli_export_30k = crate::common::cli::run_cli_json(
+    let cli_tabs_30k = crate::common::cli::run_cli_json(
         &w,
         &[
             "read",
             "src/tabs_30k.txt",
             "--mode",
             "raw",
-            "--output-file",
-            "exports/tabs_30k_cli.txt",
+            "--detail",
+            "full",
         ],
     );
-    assert!(
-        cli_export_30k.status.success(),
-        "{}",
-        String::from_utf8_lossy(&cli_export_30k.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(w.path("exports/tabs_30k_cli.txt")).unwrap(),
-        tabs_30k
-    );
-    let mcp_export_30k = read_tool(
-        &mut client,
-        json!({
-            "path": "src/tabs_30k.txt",
-            "mode": "raw",
-            "output_file": "exports/tabs_30k_mcp.txt"
-        }),
-    );
-    assert_eq!(mcp_export_30k["output_file"], "exports/tabs_30k_mcp.txt");
-    assert_eq!(
-        std::fs::read_to_string(w.path("exports/tabs_30k_mcp.txt")).unwrap(),
-        tabs_30k
-    );
+    let cli_tabs_err = String::from_utf8_lossy(&cli_tabs_30k.stderr);
+    assert!(!cli_tabs_30k.status.success(), "{cli_tabs_err}");
+    let (_, mcp_tabs_30k) = client
+        .call(
+            "acdd_read",
+            json!({"path": "src/tabs_30k.txt", "mode": "raw", "detail": "full"}),
+        )
+        .expect("MCP transport");
+    assert_eq!(mcp_tabs_30k["result"]["isError"], true, "{mcp_tabs_30k}");
+    for text in [cli_tabs_err.to_string(), mcp_tabs_30k.to_string()] {
+        assert!(
+            text.contains("LINE_TOO_LONG") && text.contains("detail=") && text.contains("mode="),
+            "{text}"
+        );
+    }
 
     client.finish().expect("server must finish successfully");
 }

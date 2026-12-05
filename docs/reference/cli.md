@@ -52,10 +52,10 @@ acdd read --selector acdd_read_tool
 acdd read src/engine/reader.rs --selector acdd_read_tool
 acdd read --selector acdd_read_tool --path src/engine/reader.rs
 acdd read notes.txt --mode delta --baseline HEAD
-acdd read notes.txt --mode raw --output-file exports/read.txt
+acdd read notes.txt --mode raw --detail full --format json > .acdd/tmp/read.json
 ```
 
-- **`read [<path> | --path <path>]`**: shares the same layered reader, response detail policy (`response.detail`, `compact` by default), and budgets as MCP `acdd_read` (`lines`/`search` default `line_count` `100`; default `<= 9,000` bytes inline with `next_start_line` continuation; pass `--detail full` or `--output-file` for the `48 KiB` slice ceiling; `search` accepts `--pattern` or `--query`, defaults to `--context 0`, groups directory matches under `## <path>`, and excludes `**/archive/**` unless targeting `archive`; see [layered file reader](mcp-tools.md#layered-file-reader)). Positional `<path>` is optional when `--selector` or `--path` (`--file-path`) is passed.
+- **`read [<path> | --path <path>]`**: shares the same layered reader, response detail policy (`response.detail`, `compact` by default), and budgets as MCP `acdd_read` (`lines`/`search` default `line_count` `100`; default `<= 9,000` bytes inline with `next_start_line` continuation; pass `--detail full` for the `48 KiB` slice ceiling, or redirect stdout to a file; `search` accepts `--pattern` or `--query`, defaults to `--context 0`, groups directory matches under `## <path>`, and excludes `**/archive/**` unless targeting `archive`; see [layered file reader](mcp-tools.md#layered-file-reader)). Positional `<path>` is optional when `--selector` or `--path` (`--file-path`) is passed.
 - **Auto mode**: selects `snippet` when `--selector` is given, `search` when `--pattern` is given, and `lines` otherwise (or pass a symbol selector directly with `--mode snippet`).
 - **Index requirements**: `lines`, `raw`, `search`, and `delta` run without an index; Markdown `outline` requires `docs`; code `outline` and `snippet` require the code index.
 - **Symbol paging**: bound output with `--max-body-lines` and `--leading-lines`, and continue across pages using `--source-offset` + `--generation`.

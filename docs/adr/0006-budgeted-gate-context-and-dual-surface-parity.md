@@ -26,9 +26,13 @@ AI coding assistants and human/CI terminal operators must observe identical sema
 ### 2. `96 KiB` Response Budget Ceiling and Generational Paging
 
 - [`ResponsePolicy`](../../crates/acdd-core/src/response.rs) enforces `max_output_bytes` in `1_024..=98_304` (`96 KiB` ceiling; smaller configured limits remain authoritative), `page_size` in `1..=100` (default `12`), `source_context.max_body_lines` default `100`, and `file_uris` default `false` so routine compact Markdown navigation responses stay under the `< 4 KiB` inline threshold.
-- `acdd_read` (`src/engine/reader.rs`) caps default inline line reads (`READ_DEFAULT_MAX_INLINE_BYTES = 9_000`) at `<= 9,000` bytes with exact `next_start_line` (single file) and `next_path_index` / `remaining_count` (batch `paths`) continuations, while `detail: "full"` and `output_file` exports retain the `48 KiB` slice ceiling (`MAX_SLICE_BYTES`).
+- `acdd_read` (`src/engine/reader.rs`) caps default inline line reads (`READ_DEFAULT_MAX_INLINE_BYTES = 9_000`) at `<= 9,000` bytes with exact `next_start_line` (single file) and `next_path_index` / `remaining_count` (batch `paths`) continuations, while `detail: "full"` retains the `48 KiB` slice ceiling (`MAX_SLICE_BYTES`).
 - Serialized UTF-8 content, response metadata, and Markdown/JSON framing all count toward the byte budget.
 - Code-map continuations bind `next_offset` / `source_offset` to the snapshot `generation`; `acdd list` and `acdd blackboard` bind continuations to `runs.generation` independently of the code index. Oversized indivisible records fail with explicit recovery guidance rather than silent truncation.
+
+> [!IMPORTANT]
+> Invariant: Read, query, and navigation surfaces deliver results only through the budgeted response envelope.
+> - INV-READ-SURFACES-RESPONSE-ONLY: `acdd_read`, `code_map_*`, `ast_grep_search`, `search_docs` / `get_doc`, `acdd_guide` (other than `topic: "init"`), and their CLI equivalents return results only through the response envelope under this budget and its continuations and never write files; file writes stay with state commands, index build, and init (`acdd init` / `acdd_guide(topic: "init")`). Opt-in debug telemetry is owned by `src/telemetry.rs`, is not a tool output surface, and its content redaction is governed by the planned AC-013 trust-boundary milestone. `ARCH-READ-SURFACE-NO-WRITE*` lint rules in `.acdd/lint/rules.yaml` enforce it. [`acdd_read_tool`](../../src/engine/reader.rs)
 
 ### 3. Six-Tier `ClaimResp` Context Budget Reservation
 
