@@ -29,6 +29,9 @@ pub(crate) use duplicates::{
 };
 pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use rules::enforced_invariant_ids;
+pub(crate) use rules::{
+    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
+};
 pub use syntax::syntax_paged;
 use types::{LintIndexData, LintScope, LintViolation};
 

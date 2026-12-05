@@ -22,6 +22,23 @@ pub(super) struct RuleLoadResult {
     pub(super) violations: Vec<LintViolation>,
 }
 
+/// Canonical validated architecture config and active rules projection.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidatedArchitectureRules {
+    pub(crate) arch: ArchitectureConfig,
+    pub(crate) rules: Vec<ArchRuleSpec>,
+}
+
+/// Loads the canonical validated architecture configuration and active rules (config + valid non-archived doc rules).
+pub(crate) fn load_validated_architecture_and_rules(
+    conn: &Connection,
+) -> Result<ValidatedArchitectureRules> {
+    let arch = resolve_architecture(conn, None)?.into_owned();
+    let loaded = load_all_rules(conn, &arch)?;
+    let rules = loaded.rules.into_iter().map(|r| r.spec).collect();
+    Ok(ValidatedArchitectureRules { arch, rules })
+}
+
 pub(super) fn resolve_architecture<'a>(
     conn: &Connection,
     explicit: Option<&'a ArchitectureConfig>,
@@ -244,7 +261,7 @@ pub(super) fn rule_invariant_id(spec: &ArchRuleSpec) -> Option<String> {
         .or_else(|| spec.id.starts_with("INV-").then(|| spec.id.clone()))
 }
 
-pub(super) fn selector_matches_file(
+pub(crate) fn selector_matches_file(
     selector: &ZoneSelector,
     path: &str,
     zones: &BTreeMap<String, Vec<String>>,

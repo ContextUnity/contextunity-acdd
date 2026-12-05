@@ -32,7 +32,10 @@ pub fn analyze_paged(
     )
 }
 pub use docs::{get_doc_paged, search_docs_with_options};
-pub use inspect::{governing_invariants, governing_invariants_for_scope, inspect_paged_with_path};
+pub use inspect::{
+    batch_enclosing_ranges, governing_invariants, governing_invariants_for_scope,
+    inspect_paged_with_path, preload_governance, PreloadedGovernance,
+};
 pub use open::{
     inventory_snapshot, open, open_locked, open_raw_confined_readonly,
     open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,

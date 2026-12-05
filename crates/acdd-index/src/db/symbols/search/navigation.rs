@@ -1,7 +1,8 @@
 use super::projection::{
-    bounded_signature, indexed_node_metadata, parse_details_json, IndexedNodeMetadata,
+    batched_inbound_caller_counts, bounded_signature, indexed_node_metadata, parse_details_json,
+    IndexedNodeMetadata,
 };
-use super::query::search_typed;
+use super::query::search_typed_with_graph;
 use crate::db::reader::sql::QueryBudget;
 use crate::db::source::VerifiedSourceCache;
 use crate::db::symbols::inspect::direct_call_summary;
@@ -55,6 +56,8 @@ struct SearchNavigationItemDto {
     details: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     match_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inbound_callers: Option<u64>,
     signature: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     inspect_selector: Option<InspectSelectorDto>,
@@ -136,11 +139,30 @@ pub fn search_results_with_navigation(
     include_preview: bool,
     include_pulse: bool,
 ) -> Result<Value> {
+    crate::db::symbols::search_federated(
+        conn,
+        root,
+        pattern,
+        crate::db::symbols::SearchScope::Code,
+        options,
+        include_preview,
+        include_pulse,
+    )
+}
+
+pub(super) fn search_code_with_navigation(
+    conn: &Connection,
+    root: &Path,
+    pattern: &str,
+    options: &SearchOptions<'_>,
+    include_preview: bool,
+    include_pulse: bool,
+) -> Result<Value> {
     const SIGNATURE_CHAR_LIMIT: usize = 512;
     const PREVIEW_HIT_LIMIT: usize = 3;
     const PREVIEW_BYTES_PER_HIT: usize = 4096;
 
-    let (pattern, mut page) = search_typed(conn, pattern, options)?;
+    let (pattern, mut page) = search_typed_with_graph(conn, pattern, options, include_pulse)?;
     let has_small_total = page
         .total
         .is_some_and(|total| total <= PREVIEW_HIT_LIMIT as u64);
@@ -151,6 +173,11 @@ pub fn search_results_with_navigation(
     let mut sources = SearchSourceCache::new(conn, root);
     let ids: Vec<&str> = page.items.iter().map(|hit| hit.id.as_str()).collect();
     let metadata = indexed_node_metadata(conn, &ids)?;
+    let caller_counts = if !options.exact && include_pulse {
+        batched_inbound_caller_counts(conn, &ids).ok()
+    } else {
+        None
+    };
 
     let previews_enabled = include_preview || has_small_total;
     let markdown = LanguageId::Markdown.as_str();
@@ -197,6 +224,9 @@ pub fn search_results_with_navigation(
             generated,
             details,
             match_reason: hit.match_reason,
+            inbound_callers: caller_counts
+                .as_ref()
+                .map(|counts| counts.get(&hit.id).copied().unwrap_or(0)),
             signature: signature.map(|value| bounded_signature(&value, SIGNATURE_CHAR_LIMIT)),
             inspect_selector: Some(InspectSelectorDto {
                 selector: hit.id,

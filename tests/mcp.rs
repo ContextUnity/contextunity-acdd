@@ -43,6 +43,8 @@ mod installer;
 mod lint_surface;
 #[path = "mcp/lint_tools.rs"]
 mod lint_tools;
+#[path = "mcp/mode_aware_read.rs"]
+mod mode_aware_read;
 #[path = "mcp/query_ranking.rs"]
 mod query_ranking;
 #[path = "mcp/test_read.rs"]

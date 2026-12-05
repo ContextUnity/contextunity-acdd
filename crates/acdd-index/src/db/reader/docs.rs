@@ -127,6 +127,24 @@ pub fn search_docs_with_options(
     query: &str,
     request: &DocSearchOptions<'_>,
 ) -> Result<Value> {
+    search_docs_inner(conn, query, request, true)
+}
+
+/// Search indexed documentation using a literal workspace-relative path prefix (no alias expansion).
+pub(crate) fn search_docs_with_literal_path(
+    conn: &Connection,
+    query: &str,
+    request: &DocSearchOptions<'_>,
+) -> Result<Value> {
+    search_docs_inner(conn, query, request, false)
+}
+
+fn search_docs_inner(
+    conn: &Connection,
+    query: &str,
+    request: &DocSearchOptions<'_>,
+    resolve_alias: bool,
+) -> Result<Value> {
     let doc_type = request.doc_type;
     let component = request.component;
     let include_excerpt = request.include_excerpt;
@@ -153,7 +171,15 @@ pub fn search_docs_with_options(
     }
     let query = terms.join(" OR ");
     let kind = doc_type.unwrap_or("");
-    let resolved = resolve_component_prefix(conn, component.unwrap_or(""));
+    let resolved = if resolve_alias {
+        resolve_component_prefix(conn, component.unwrap_or(""))
+    } else {
+        component
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('/')
+            .to_owned()
+    };
     let component = resolved.as_str();
     let archive_filter = if component == "archive"
         || component.starts_with("archive/")
