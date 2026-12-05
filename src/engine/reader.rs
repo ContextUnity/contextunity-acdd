@@ -96,7 +96,11 @@ impl ReadRequest {
     }
 }
 
-pub(super) fn admitted_file(root: &Path, adapter: &Adapter, path: &str) -> Result<std::path::PathBuf> {
+pub(super) fn admitted_file(
+    root: &Path,
+    adapter: &Adapter,
+    path: &str,
+) -> Result<std::path::PathBuf> {
     let stripped = strip_root_path(path, root);
     let path = stripped.as_deref().unwrap_or(path);
     // Every spelling under an admitted owner (`rel`, `[name]/rel`, absolute) is checked against the
@@ -318,15 +322,8 @@ pub(crate) fn acdd_read_tool_with_digest(
         .map(|c| c.protected_paths.as_slice())
         .unwrap_or(&[]);
     let mode = request.resolved_mode();
-    let targets = shields::resolve_preload_targets(
-        root,
-        adapter,
-        conn,
-        request,
-        page,
-        source,
-        gov_paths,
-    )?;
+    let targets =
+        shields::resolve_preload_targets(root, adapter, conn, request, page, source, gov_paths)?;
     let (cm, dh) = (
         adapter.modules.is_enabled("codemap"),
         request.include_hints && adapter.modules.is_enabled("docs"),
@@ -696,13 +693,8 @@ fn read_non_snippet_value(
             }
             _ => {
                 let mut reader = BufReader::new(shields::HashingReader::new(File::open(&file)?));
-                let (c, t, n) = extract_file_slice(
-                    &mut reader,
-                    mode,
-                    &bounds,
-                    request,
-                    max_slice_bytes,
-                )?;
+                let (c, t, n) =
+                    extract_file_slice(&mut reader, mode, &bounds, request, max_slice_bytes)?;
                 let d = Some(reader.into_inner().finish_hex()?);
                 (c, t, n, d)
             }
@@ -890,8 +882,6 @@ fn acdd_read_single(
     }
     Ok(value)
 }
-
-
 
 /// Read bounded text windows or matching lines without loading the complete file.
 fn extract_file_slice(

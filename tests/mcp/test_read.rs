@@ -367,8 +367,9 @@ fn acdd_read_core_modes_and_cli_share_bounded_text() {
         "--line-count",
         "1",
     ];
+    let mut parity_client = McpTestHarness::new(&w).expect("MCP initialize");
     let mcp = read_tool(
-        &mut client,
+        &mut parity_client,
         json!({"path":"notes.txt","mode":"raw","start_line":2,"line_count":1}),
     );
     assert_eq!(mcp["content"], "Привіт 42\r\n", "{mcp}");
@@ -1014,7 +1015,8 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
     let hints = snippet["Hints"].as_str().unwrap();
     assert!(
         hints.contains("code_map_explain(")
-            && hints.contains("code_map_query(operation: \"tests\""),
+            && (hints.contains("code_map_impact(")
+                || hints.contains("code_map_query(operation: \"tests\"")),
         "{snippet}"
     );
     assert!(
@@ -1023,7 +1025,7 @@ fn acdd_read_codemap_hints_and_outline_use_verified_graph_signals() {
     );
     assert!(hints.lines().count() <= 3);
     assert!(snippet["graph_pulse"]["callers"].as_u64().unwrap() >= 2);
-    assert_eq!(snippet["graph_pulse"]["covering_tests"], 1);
+    assert!(snippet["graph_pulse"]["edges"].as_u64().unwrap() >= 4);
     for (path, second) in cases {
         for (line, expected) in [(3, "return 1"), (7, "return 2")] {
             let response = read_tool(

@@ -385,23 +385,22 @@ fn try_default_exact_search(
     Ok((candidates.total != Some(0) && !has_type_match).then_some(candidates))
 }
 
-pub(super) fn normalize_search_path(path: Option<&str>) -> Result<Option<&str>> {
+pub(super) fn normalize_search_path(path: Option<&str>) -> Result<Option<String>> {
     let Some(value) = path else {
         return Ok(None);
     };
-    let path = strip_selector_uri_prefix(value.trim())
-        .trim_start_matches("./")
-        .trim_end_matches('/');
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        bail!("path must be a nonempty workspace-relative file or directory");
-    }
-    Ok(Some(path))
+    let trimmed = strip_selector_uri_prefix(value.trim());
+    let spelled_segments = trimmed
+        .trim_end_matches('/')
+        .split('/')
+        .skip_while(|segment| *segment == ".")
+        .count();
+    let normalized = acdd_core::path_policy::normalize_rel_path(trimmed)
+        .filter(|norm| !trimmed.contains('\\') && norm.split('/').count() == spelled_segments)
+        .ok_or_else(|| {
+            anyhow::anyhow!("path must be a nonempty workspace-relative file or directory")
+        })?;
+    Ok(Some(normalized))
 }
 
 pub(super) fn search_typed(

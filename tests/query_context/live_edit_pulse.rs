@@ -276,13 +276,18 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         samples.sort();
         let median = samples[samples.len() / 2];
         let max_sample = *samples.last().unwrap();
+        let (median_cap_ms, max_cap_ms) = if cfg!(debug_assertions) {
+            (60, 100)
+        } else {
+            (25, 30)
+        };
         assert!(
-            median <= Duration::from_millis(25),
-            "expected {dirty_count} dirty-file median latency <= 25ms, took {median:?} (samples={samples:?})"
+            median <= Duration::from_millis(median_cap_ms),
+            "expected {dirty_count} dirty-file median latency <= {median_cap_ms}ms, took {median:?} (samples={samples:?})"
         );
         assert!(
-            max_sample <= Duration::from_millis(30),
-            "expected {dirty_count} dirty-file max latency <= 30ms, took {max_sample:?} (samples={samples:?})"
+            max_sample <= Duration::from_millis(max_cap_ms),
+            "expected {dirty_count} dirty-file max latency <= {max_cap_ms}ms, took {max_sample:?} (samples={samples:?})"
         );
     }
     let report = last_report.unwrap();

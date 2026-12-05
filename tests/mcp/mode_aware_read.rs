@@ -908,7 +908,9 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         serde_json::json!("unannotated_in_a")
     );
     assert!(
-        !same_file_miss["Hints"].to_string().contains("docs/rules.md"),
+        !same_file_miss["Hints"]
+            .to_string()
+            .contains("docs/rules.md"),
         "same-file unannotated Snippet must not inherit sibling doc hint: {same_file_miss}"
     );
     assert!(
@@ -1119,11 +1121,10 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         .as_str()
         .unwrap_or_else(|| panic!("start must return run_id: {start_resp}"))
         .to_owned();
-    let wt_dir = std::path::PathBuf::from(
-        start_resp["run"]["worktree"]
-            .as_str()
-            .unwrap_or_else(|| panic!("start with worktree:true must return worktree path: {start_resp}")),
-    );
+    let wt_dir =
+        std::path::PathBuf::from(start_resp["run"]["worktree"].as_str().unwrap_or_else(|| {
+            panic!("start with worktree:true must return worktree path: {start_resp}")
+        }));
     let wt_name = wt_dir
         .file_name()
         .and_then(|s| s.to_str())
