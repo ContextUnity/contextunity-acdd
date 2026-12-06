@@ -543,7 +543,27 @@ fn has_external_scheme(destination: &str) -> bool {
     valid_scheme && !scheme.eq_ignore_ascii_case("file")
 }
 
-fn resolve_link_target(root: &Path, source: &Path, path: &str) -> PathBuf {
+fn normalize_under_root(root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let rel = candidate.strip_prefix(root).ok()?;
+    let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    for component in rel.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => parts.push(part.to_os_string()),
+            std::path::Component::ParentDir => {
+                parts.pop()?;
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    let mut normalized = root.to_path_buf();
+    for part in parts {
+        normalized.push(part);
+    }
+    Some(normalized)
+}
+
+fn resolve_link_target(root: &Path, source: &Path, path: &str) -> Option<PathBuf> {
     if let Some(file_path) = path
         .get(..7)
         .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
@@ -556,13 +576,13 @@ fn resolve_link_target(root: &Path, source: &Path, path: &str) -> PathBuf {
         } else {
             file_path.to_string()
         };
-        PathBuf::from(decode(&file_path))
+        Some(PathBuf::from(decode(&file_path)))
     } else if path.is_empty() {
-        source.to_path_buf()
+        Some(source.to_path_buf())
     } else if path.starts_with('/') {
-        root.join(decode(path.trim_start_matches('/')))
+        normalize_under_root(root, &root.join(decode(path.trim_start_matches('/'))))
     } else {
-        source.parent().unwrap_or(root).join(decode(path))
+        normalize_under_root(root, &source.parent().unwrap_or(root).join(decode(path)))
     }
 }
 
@@ -580,8 +600,14 @@ fn check_link_target(
     }
     let (path, anchor) = destination.split_once('#').unwrap_or((destination, ""));
     let path = path.split('?').next().unwrap_or(path);
-    let target = resolve_link_target(root, source, path);
     let display = source.strip_prefix(root).unwrap_or(source).display();
+    let Some(target) = resolve_link_target(root, source, path) else {
+        errors.push(format!(
+            "{display}:{}: missing target {}",
+            link.line, link.target
+        ));
+        return Ok(());
+    };
     if !target.exists() {
         if !(is_archive && !acdd_core::fs::is_doc_path(&target.to_string_lossy())) {
             errors.push(format!(
@@ -663,8 +689,10 @@ mod tests {
     #[test]
     fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
         let dir = ScopedTempDir::create("acdd-ut-docs-check").unwrap();
-        let root = dir.path();
+        let repo = dir.path().join("repo");
+        let root = repo.as_path();
         fs::create_dir_all(root.join("docs/archive")).unwrap();
+        fs::write(dir.path().join("outside.md"), "# Outside\n").unwrap();
         fs::write(root.join("README.md"), "# Root\n").unwrap();
         // Historical archive doc pointing at deleted Rust source and valid README succeeds;
         // missing doc target inside archive still fails, and missing code target in active doc fails.
@@ -673,7 +701,11 @@ mod tests {
             "[deleted code](../../src/deleted_mod.rs)\n[readme](../../README.md)\n",
         )
         .unwrap();
-        fs::write(root.join("docs/active.md"), "[readme](../README.md)\n").unwrap();
+        fs::write(
+            root.join("docs/active.md"),
+            "[readme](../README.md#root)\n[line](../README.md#L1-L1)\n",
+        )
+        .unwrap();
 
         let (checked, errors) = collect_link_errors(root, None).unwrap();
         assert!(checked >= 3);
@@ -684,6 +716,21 @@ mod tests {
                 "docs/active.md",
                 "[missing code](../src/missing.rs)\n",
                 "active doc missing code target",
+            ),
+            (
+                "docs/active.md",
+                "[missing anchor](../README.md#missing-anchor)\n",
+                "active doc missing anchor across .. traversal",
+            ),
+            (
+                "docs/active.md",
+                "[bad line](../README.md#L99-L99)\n",
+                "active doc out-of-range line anchor across .. traversal",
+            ),
+            (
+                "docs/active.md",
+                "[escape](../../outside.md#root)\n",
+                "active doc escaping workspace root",
             ),
             (
                 "docs/archive/old-milestone.md",

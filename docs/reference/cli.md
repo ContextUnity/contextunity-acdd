@@ -49,8 +49,8 @@ acdd read notes.txt --mode search --pattern 'timeout' --context 2
 acdd read notes.txt --mode search --pattern 'error|warning' --regex
 acdd read docs/reference/tasks.md --mode outline
 acdd read --selector acdd_read_tool
-acdd read src/engine/reader.rs --selector acdd_read_tool
-acdd read --selector acdd_read_tool --path src/engine/reader.rs
+acdd read crates/acdd-index/src/reader/mod.rs --selector acdd_read_tool
+acdd read --selector acdd_read_tool --path crates/acdd-index/src/reader/mod.rs
 acdd read notes.txt --mode delta --baseline HEAD
 acdd read notes.txt --mode raw --detail full --format json > .acdd/tmp/read.json
 ```

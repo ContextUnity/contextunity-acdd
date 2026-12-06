@@ -13,13 +13,13 @@ A domain extension crate sits alongside `acdd-state` and `acdd-index` in the wor
 
 - **Allowed dependencies**: `acdd-core` (for `ports`, `errors`, `ids`, `schema`) plus the wrapped Rust ecosystem library (for example an OpenAPI validator, SQL parser/linter, or JSON Schema engine), `serde_json`, and `anyhow`.
 - **Forbidden dependencies**: Never depend on `acdd-state`, `acdd-index`, `rusqlite`, `tree-sitter`, `rmcp`, or `clap`.
-- **Single host integration site**: Instantiate and register the provider inside [`build_domain_providers`](../../src/state_bridge/mod.rs), controlled by `modules.domains.<name>` in `acdd.yaml`.
+- **Single host integration site**: Instantiate and register the provider inside [`build_domain_providers`](../../src/state_bridge/services.rs), controlled by `modules.domains.<name>` in `acdd.yaml`.
 
 ```text
 crates/acdd-domain-<name>  ──► crates/acdd-core (DomainProvider, DomainCapabilities, SchemaDef)
         │
         ▼ (registered once)
-src/state_bridge/mod.rs (build_domain_providers -> CompositeDomainProvider)
+src/state_bridge/services.rs (build_domain_providers -> CompositeDomainProvider)
         │
         ├──► crates/acdd-state (calls checks:, context:, call: via CompositeDomainProvider)
         └──► src/mcp & src/cli (exposes <domain>_<name> plugin tools & `acdd tool`)
@@ -178,8 +178,8 @@ gates_patch:
 
 ## 4. Wiring, Module Toggles, and Fail-Closed Validation
 
-1. **Single-site registration (`src/state_bridge/mod.rs`)**:
-   Built-in providers (`CodeDomainProvider`, `DocsDomainProvider`, and `SpecDomainProvider` for `spec.deltas_applied`) are wired in [`build_domain_providers`](../../src/state_bridge/mod.rs). Add custom providers such as `Arc::new(SchemaDomainProvider)` to the same provider vector, passing `config.modules.domains` (merged with `code`, `docs`, and `spec` flags) to `CompositeDomainProvider::with_module_flags`.
+1. **Single-site registration (`src/state_bridge/services.rs`)**:
+   Built-in providers (`CodeDomainProvider`, `DocsDomainProvider`, and `SpecDomainProvider` for `spec.deltas_applied`) are wired in [`build_domain_providers`](../../src/state_bridge/services.rs). Add custom providers such as `Arc::new(SchemaDomainProvider)` to the same provider vector, passing `config.modules.domains` (merged with `code`, `docs`, and `spec` flags) to `CompositeDomainProvider::with_module_flags`.
 2. **Workspace toggle (`acdd.yaml`)**:
    External domain providers default to disabled (`false`) in [`SubsystemRegistry::is_domain_enabled`](../../crates/acdd-core/src/subsystems.rs) unless explicitly enabled in `acdd.yaml` (or passed via `with_module_flags`):
    ```yaml
