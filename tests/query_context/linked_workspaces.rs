@@ -87,13 +87,10 @@ linked_workspaces:
     // 5. Initial read: should index traverse + commerce + gridviewspec
     let overview_res = server
         .read(|conn| {
-            let ov = reader::overview_with_options(
-                conn,
-                &reader::OverviewOptions {
-                    aspects: None,
-                    page: &page(100),
-                },
-            )?;
+            let ov = conn.overview_with_options(&reader::OverviewOptions {
+                aspects: None,
+                page: &page(100),
+            })?;
             Ok(ov)
         })
         .expect("read overview");
@@ -105,36 +102,51 @@ linked_workspaces:
         "expected 5 indexed files across 3 workspaces"
     );
 
+    let src_opts = acdd_core::response::SourceOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(false),
+        None,
+        None,
+        0,
+    )
+    .unwrap();
+    let page_100 = page(100);
+    let inspect_opts = acdd_index::db::symbols::InspectOptions {
+        show_doc: false,
+        source: &src_opts,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page_100,
+    };
     // Check symbols from all workspaces are queryable
     let node_check = server
         .read(|conn| {
             // Inspect symbol from traverse
-            let tr = reader::inspect_paged_with_path(
-                conn,
-                "function:run_traverse",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
+            let tr = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "function:run_traverse",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
             // Inspect symbol from commerce
-            let cm = reader::inspect_paged_with_path(
-                conn,
-                "function:revert_confirmed_bindings",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
+            let cm = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "function:revert_confirmed_bindings",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
             // Inspect symbol from gridviewspec
-            let gr = reader::inspect_paged_with_path(
-                conn,
-                "interface:GridColumn",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
+            let gr = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "interface:GridColumn",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
             Ok(serde_json::json!({
                 "tr": tr,
                 "cm": cm,
@@ -158,8 +170,7 @@ linked_workspaces:
     // Check docs from both traverse and commerce are indexed
     let doc_check = server
         .read(|conn| {
-            let tr_doc = reader::search_docs_with_options(
-                conn,
+            let tr_doc = conn.search_docs_with_options(
                 "Route Planning",
                 &reader::DocSearchOptions {
                     doc_type: None,
@@ -168,8 +179,7 @@ linked_workspaces:
                     page: &page(5),
                 },
             )?;
-            let cm_doc = reader::search_docs_with_options(
-                conn,
+            let cm_doc = conn.search_docs_with_options(
                 "Binding Rules",
                 &reader::DocSearchOptions {
                     doc_type: None,
@@ -199,13 +209,10 @@ linked_workspaces:
     // 7. Next read: server must detect missing workspace, skip it, and automatically reindex without errors!
     let overview_res2 = server
         .read(|conn| {
-            let ov = reader::overview_with_options(
-                conn,
-                &reader::OverviewOptions {
-                    aspects: None,
-                    page: &page(100),
-                },
-            )?;
+            let ov = conn.overview_with_options(&reader::OverviewOptions {
+                aspects: None,
+                page: &page(100),
+            })?;
             Ok(ov)
         })
         .expect("read overview after workspace removed");
@@ -219,30 +226,30 @@ linked_workspaces:
 
     let node_check2 = server
         .read(|conn| {
-            let tr = reader::inspect_paged_with_path(
-                conn,
-                "function:run_traverse",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
-            let cm = reader::inspect_paged_with_path(
-                conn,
-                "function:revert_confirmed_bindings",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
-            let gr = reader::inspect_paged_with_path(
-                conn,
-                "interface:GridColumn",
-                None,
-                false,
-                &page(100),
-            )
-            .is_ok();
+            let tr = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "function:run_traverse",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
+            let cm = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "function:revert_confirmed_bindings",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
+            let gr = conn
+                .inspect_with_path_options(
+                    &ws_traverse,
+                    "interface:GridColumn",
+                    None,
+                    &inspect_opts,
+                )
+                .is_ok();
             Ok(serde_json::json!({
                 "tr": tr,
                 "cm": cm,
@@ -374,13 +381,10 @@ linked_workspaces:
 
     // Initial read must succeed without looping or erroring on admission
     let res = server.read(|conn| {
-        let ov = reader::overview_with_options(
-            conn,
-            &reader::OverviewOptions {
-                aspects: None,
-                page: &page(100),
-            },
-        )?;
+        let ov = conn.overview_with_options(&reader::OverviewOptions {
+            aspects: None,
+            page: &page(100),
+        })?;
         Ok(ov)
     });
 

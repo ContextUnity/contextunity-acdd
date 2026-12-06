@@ -2,10 +2,7 @@ use super::args::{Command, SwarmCommand};
 use super::paths;
 use crate::{
     format::{self, OutputFormat},
-    state_bridge::{
-        build_domain_providers, execute_state_command_with_config, execute_state_query,
-        resolve_gate_proof,
-    },
+    state_bridge::WorkspaceServices,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
@@ -26,16 +23,12 @@ use serde_json::Value;
 use std::path::Path;
 use std::str::FromStr;
 
-pub(super) struct CliStateCtx<'a> {
-    pub root: &'a Path,
-    pub checkout_root: &'a Path,
+pub(super) struct CliStateOpts<'a> {
+    pub services: &'a WorkspaceServices,
     pub root_from_cli: bool,
     pub run_from_cli: bool,
     pub explicit_config: bool,
     pub stdout_is_tty: bool,
-    pub state_db: Option<&'a Path>,
-    pub code_db: Option<&'a Path>,
-    pub adapter: &'a acdd_core::config::Adapter,
     pub output_format: OutputFormat,
     pub title: &'a str,
 }
@@ -66,7 +59,7 @@ pub(crate) fn resolve_ansi_color(
 }
 
 fn effective_run_selector(
-    state_ctx: &CliStateCtx<'_>,
+    state_ctx: &CliStateOpts<'_>,
     run: Option<String>,
     has_explicit_worktree: bool,
 ) -> Option<String> {
@@ -77,7 +70,7 @@ fn effective_run_selector(
     }
 }
 
-impl CliStateCtx<'_> {
+impl CliStateOpts<'_> {
     fn command(&self, mut cmd: StateCommand) -> Result<(Value, Option<String>)> {
         if let Some((slot, has_wt)) = match &mut cmd {
             StateCommand::Claim(r) => Some((&mut r.run, r.worktree.is_some())),
@@ -99,7 +92,9 @@ impl CliStateCtx<'_> {
             *slot = effective_run_selector(self, slot.take(), has_wt);
         }
         let worktree = match &cmd {
-            StateCommand::Start(_) | StateCommand::Sync(_) => Some(self.checkout_root),
+            StateCommand::Start(_) | StateCommand::Sync(_) => {
+                Some(self.services.target_root())
+            }
             StateCommand::Claim(req) => req.worktree.as_deref(),
             StateCommand::SwarmClaim(req) => req.claim.worktree.as_deref(),
             StateCommand::Verify(req) => req.worktree.as_deref(),
@@ -109,18 +104,11 @@ impl CliStateCtx<'_> {
             _ => None,
         }
         .map(Path::to_path_buf);
-        let providers = build_domain_providers(self.root, self.adapter, self.code_db, Vec::new())?;
-        let res = execute_state_command_with_config(
-            self.root,
-            worktree.as_deref().unwrap_or(self.root),
-            self.state_db,
-            self.code_db,
-            self.adapter,
-            providers,
-            cmd,
-            self.explicit_config,
-        )?;
-        render_cli_state_output(&res, self.output_format, self.adapter.debug, || {
+        let svc = self.services.with_target_root(
+            worktree.unwrap_or_else(|| self.services.workspace_root().to_path_buf()),
+        );
+        let res = svc.execute_state_command(cmd, self.explicit_config, None)?;
+        render_cli_state_output(&res, self.output_format, self.services.adapter().debug, || {
             format::render_state_command_markdown(&res, self.title)
         })
     }
@@ -142,21 +130,15 @@ impl CliStateCtx<'_> {
         } {
             *slot = effective_run_selector(self, slot.take(), false);
         }
-        let providers = build_domain_providers(self.root, self.adapter, self.code_db, Vec::new())?;
         let roadmap_detail = matches!(
             &query,
             StateQuery::Roadmap(req) if req.spec_id.is_some()
         );
-        let res = execute_state_query(
-            self.root,
-            worktree,
-            self.state_db,
-            self.code_db,
-            self.adapter,
-            providers,
-            query,
-        )?;
-        render_cli_state_output(&res, self.output_format, self.adapter.debug, || {
+        let res = self
+            .services
+            .with_target_root(worktree.to_path_buf())
+            .execute_state_query(query)?;
+        render_cli_state_output(&res, self.output_format, self.services.adapter().debug, || {
             format::render_state_query_markdown(&res, self.title, roadmap_detail)
         })
     }
@@ -168,9 +150,12 @@ impl CliStateCtx<'_> {
         opts: &format::RoadmapRenderOptions,
     ) -> Result<(Value, Option<String>)> {
         let wrapped = acdd_state::usecases::StateQueryOutput::Roadmap(Box::new(resp.clone()));
-        render_cli_state_output(&wrapped, self.output_format, self.adapter.debug, || {
-            format::render_roadmap_markdown_with_options(resp, detail, opts)
-        })
+        render_cli_state_output(
+            &wrapped,
+            self.output_format,
+            self.services.adapter().debug,
+            || format::render_roadmap_markdown_with_options(resp, detail, opts),
+        )
     }
 }
 
@@ -228,12 +213,12 @@ fn state_err_invalid(msg: impl Into<String>) -> anyhow::Error {
 }
 
 pub(super) fn dispatch(
-    state_ctx: &CliStateCtx<'_>,
+    state_ctx: &CliStateOpts<'_>,
     explicit_workflow_ref: Option<String>,
     cli_workflow: Option<&Path>,
     command: Command,
 ) -> Result<(Value, Option<String>)> {
-    let root = state_ctx.root;
+    let root = state_ctx.services.workspace_root();
     match command {
         Command::Start {
             specs,
@@ -290,7 +275,8 @@ pub(super) fn dispatch(
             title: spec_title,
         } => {
             if !state_ctx
-                .adapter
+                .services
+                .adapter()
                 .modules
                 .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::Spec)
             {
@@ -308,7 +294,8 @@ pub(super) fn dispatch(
                 workflow: explicit_workflow_ref,
             };
             if state_ctx
-                .adapter
+                .services
+                .adapter()
                 .modules
                 .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::State)
             {
@@ -316,7 +303,7 @@ pub(super) fn dispatch(
             } else {
                 let primary = acdd_core::git::primary_worktree_root(root)
                     .unwrap_or_else(|| root.to_path_buf());
-                let cols = acdd_spec::effective_spec_collections(&state_ctx.adapter.specs);
+                let cols = acdd_spec::effective_spec_collections(&state_ctx.services.adapter().specs);
                 let resp = acdd_spec::draft_spec(
                     &primary,
                     &cols,
@@ -327,7 +314,7 @@ pub(super) fn dispatch(
                 render_cli_state_output(
                     &wrapped,
                     state_ctx.output_format,
-                    state_ctx.adapter.debug,
+                    state_ctx.services.adapter().debug,
                     || format::render_state_command_markdown(&wrapped, state_ctx.title),
                 )
             }
@@ -412,7 +399,8 @@ pub(super) fn dispatch(
             tasks,
         } => {
             if !state_ctx
-                .adapter
+                .services
+                .adapter()
                 .modules
                 .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::Spec)
             {
@@ -422,15 +410,15 @@ pub(super) fn dispatch(
                 )
                 .into());
             }
-            let effective_group_by =
-                group_by.or_else(|| state_ctx.adapter.roadmap.group_by.clone());
+            let roadmap_cfg = &state_ctx.services.adapter().roadmap;
+            let effective_group_by = group_by.or_else(|| roadmap_cfg.group_by.clone());
             let no_color_active = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
             let render_opts = format::RoadmapRenderOptions {
                 ansi_color: resolve_ansi_color(
                     color.map(Into::into),
                     no_color_active,
                     state_ctx.stdout_is_tty,
-                    state_ctx.adapter.roadmap.color,
+                    roadmap_cfg.color,
                 ),
                 group_by: effective_group_by.clone(),
             };
@@ -441,7 +429,7 @@ pub(super) fn dispatch(
                 tags: tag,
                 fields: field,
                 group_by: effective_group_by,
-                badges: state_ctx.adapter.roadmap.badges.clone(),
+                badges: roadmap_cfg.badges.clone(),
                 ready_only: ready,
                 active_only: active,
                 include_tasks: tasks,
@@ -449,25 +437,16 @@ pub(super) fn dispatch(
             };
             let roadmap_detail = req.spec_id.is_some();
             let resp = if state_ctx
-                .adapter
+                .services
+                .adapter()
                 .modules
                 .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::State)
             {
-                let providers = build_domain_providers(
-                    state_ctx.root,
-                    state_ctx.adapter,
-                    state_ctx.code_db,
-                    Vec::new(),
-                )?;
-                match execute_state_query(
-                    root,
-                    root,
-                    state_ctx.state_db,
-                    state_ctx.code_db,
-                    state_ctx.adapter,
-                    providers,
-                    StateQuery::Roadmap(req),
-                )? {
+                match state_ctx
+                    .services
+                    .with_target_root(root.to_path_buf())
+                    .execute_state_query(StateQuery::Roadmap(req))?
+                {
                     acdd_state::usecases::StateQueryOutput::Roadmap(resp) => *resp,
                     other => anyhow::bail!("unexpected roadmap query output: {other:?}"),
                 }
@@ -475,7 +454,8 @@ pub(super) fn dispatch(
                 let primary = acdd_core::git::primary_worktree_root(root)
                     .unwrap_or_else(|| root.to_path_buf());
                 let linked: std::collections::BTreeMap<String, std::path::PathBuf> = state_ctx
-                    .adapter
+                    .services
+                    .adapter()
                     .linked_workspaces
                     .iter()
                     .map(|lw| (lw.name.clone(), lw.path.clone()))
@@ -483,7 +463,7 @@ pub(super) fn dispatch(
                 let cfg = acdd_spec::roadmap::RoadmapConfig {
                     workspace_root: &primary,
                     worktree: root,
-                    spec_collections: &state_ctx.adapter.specs,
+                    spec_collections: &state_ctx.services.adapter().specs,
                     linked_workspaces: &linked,
                 };
                 acdd_spec::roadmap::build_roadmap(
@@ -565,15 +545,10 @@ pub(super) fn dispatch(
                 let effective_run =
                     effective_run_selector(state_ctx, run.clone(), worktree.is_some());
                 let target_wt = worktree.as_deref().unwrap_or(root);
-                let proof_def = resolve_gate_proof(
-                    state_ctx.root,
-                    target_wt,
-                    state_ctx.state_db,
-                    state_ctx.code_db,
-                    state_ctx.adapter,
-                    effective_run.as_deref(),
-                    &node,
-                )?;
+                let proof_def = state_ctx
+                    .services
+                    .with_target_root(target_wt.to_path_buf())
+                    .resolve_gate_proof(effective_run.as_deref(), &node)?;
                 submit_run = effective_run;
                 match proof_def {
                     ProofDef::Kind(ProofKind::Review) => {
@@ -969,8 +944,6 @@ pub(super) fn dispatch(
             let parsed_args = parse_json_or_at_file(root, &args, "--args")?;
             let run = effective_run_selector(state_ctx, run, worktree.is_some());
             if run.is_none() && node.is_none() {
-                let providers =
-                    build_domain_providers(root, state_ctx.adapter, state_ctx.code_db, Vec::new())?;
                 let primary = acdd_core::git::primary_worktree_root(root)
                     .unwrap_or_else(|| root.to_path_buf());
                 let wt = worktree.map(|p| acdd_core::fs::canonicalize_macos_var(&p));
@@ -980,7 +953,9 @@ pub(super) fn dispatch(
                     run_id: None,
                     node_cursor: None,
                 };
-                let output = providers
+                let output = state_ctx
+                    .services
+                    .providers()
                     .call_tool(&tool_name, &parsed_args, &tool_req)
                     .map_err(|err| {
                         if let Some(se) = AcddError::from_anyhow(&err) {
@@ -997,7 +972,7 @@ pub(super) fn dispatch(
                 render_cli_state_output(
                     &wrapped,
                     state_ctx.output_format,
-                    state_ctx.adapter.debug,
+                    state_ctx.services.adapter().debug,
                     || format::render_state_command_markdown(&wrapped, state_ctx.title),
                 )
             } else {

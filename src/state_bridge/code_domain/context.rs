@@ -516,7 +516,7 @@ impl CodeDomainProvider {
             acdd_index::db::lint::evaluate_edit_pulse(&acdd_index::db::lint::EditPulseRequest {
                 workspace_root: &req.worktree,
                 paths: &target_paths,
-                conn: snapshot.as_deref(),
+                reader: snapshot.as_ref().map(|s| s.reader()),
                 architecture: Some(&worktree_adapter.architecture),
                 policy: &req.path_policy,
                 git_baseline: Some(effective_baseline_ref(req.baseline_ref.as_deref())),

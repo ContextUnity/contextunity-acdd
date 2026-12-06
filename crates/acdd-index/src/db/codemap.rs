@@ -3,104 +3,28 @@
 //! Confines all `rusqlite::Connection` handles and raw SQL queries inside `crates/acdd-index/src/db/`
 //! without exposing `Connection` or `Deref<Target = Connection>` to callers.
 
-use super::analyze::collect_untouched_cochange_siblings;
-use super::lint::{enforced_invariant_ids, run_lint_with_diff, LintDiffContext, LintRequest};
+use super::analyze::{analyze_with_mode, collect_untouched_cochange_siblings, AnalyzeRequest};
+use super::codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
+use super::lint::{
+    enforced_invariant_ids, run_lint, run_lint_with_diff, syntax_paged, LintDiffContext,
+    LintRequest,
+};
 use super::paging;
 use super::reader::types::IndexRebuildRequired;
-use super::reader::{self, governing_invariants_for_scope};
-use super::symbols::{self, SearchOptions, SearchSignatureHit};
-use crate::models::{FileEntry, SourceSnapshotMismatch};
+use super::reader::{self, governing_invariants_for_scope, DocSearchOptions, OverviewOptions};
+use super::symbols::{
+    self, InspectOptions, SearchOptions, SearchScope, SearchSignatureHit, SymbolExplainOptions,
+};
+use super::traversal::{self, GraphQueryOptions, TraversalOptions};
+use crate::models::FileEntry;
 use acdd_core::config::Adapter;
 use acdd_core::lint::ArchRuleSpec;
-use acdd_core::lock::FileLockGuard;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::response::QueryOptions;
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::fmt;
 use std::path::Path;
-
-/// Typed diagnostic error for code-map database admission, query execution, and indexing.
-#[derive(Debug)]
-pub enum IndexError {
-    /// The index database is missing, corrupt, or has an incompatible schema/workspace and must be rebuilt.
-    RebuildRequired(String),
-    /// A query was interrupted by its execution budget (`SQLITE_INTERRUPT`).
-    OperationInterrupted(String),
-    /// A query exceeded the 8 MiB row-budget cap (`SQLITE_TOOBIG` or row budget overflow).
-    RowBudgetExceeded(String),
-    /// Incremental delta indexing detected a source snapshot mismatch against the working tree.
-    SourceSnapshotMismatch(String),
-    /// Underlying storage, confinement, or query execution error.
-    Storage(anyhow::Error),
-}
-
-impl IndexError {
-    /// Classify an `anyhow::Error` from index admission, query execution, or pipeline runs.
-    pub fn from_anyhow(err: anyhow::Error) -> Self {
-        if let Some(rebuild) = err.downcast_ref::<IndexRebuildRequired>() {
-            return Self::RebuildRequired(rebuild.0.to_owned());
-        }
-        if err.is::<SourceSnapshotMismatch>() {
-            return Self::SourceSnapshotMismatch(err.to_string());
-        }
-        for cause in err.chain() {
-            let msg = cause.to_string();
-            if msg == "graph query exceeds two second budget" {
-                return Self::OperationInterrupted(msg);
-            }
-            if msg.contains("exceeds the 8 MiB row budget") {
-                return Self::RowBudgetExceeded(msg);
-            }
-            if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) =
-                cause.downcast_ref::<rusqlite::Error>()
-            {
-                match sqlite_err.code {
-                    rusqlite::ErrorCode::OperationInterrupted => {
-                        return Self::OperationInterrupted(err.to_string());
-                    }
-                    rusqlite::ErrorCode::TooBig => {
-                        return Self::RowBudgetExceeded(err.to_string());
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Self::Storage(err)
-    }
-
-    /// Returns `true` when the error indicates the code-map index must be rebuilt.
-    pub fn is_rebuild_required(&self) -> bool {
-        matches!(self, Self::RebuildRequired(_))
-    }
-
-    /// Returns `true` when delta indexing detected a source snapshot mismatch.
-    pub fn is_source_snapshot_mismatch(&self) -> bool {
-        matches!(self, Self::SourceSnapshotMismatch(_))
-    }
-}
-
-impl fmt::Display for IndexError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::RebuildRequired(msg)
-            | Self::OperationInterrupted(msg)
-            | Self::RowBudgetExceeded(msg)
-            | Self::SourceSnapshotMismatch(msg) => f.write_str(msg),
-            Self::Storage(err) => fmt::Display::fmt(err, f),
-        }
-    }
-}
-
-impl std::error::Error for IndexError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage(err) => Some(err.root_cause()),
-            _ => None,
-        }
-    }
-}
 
 /// Directed edge projected from the code-map database for seam analysis.
 #[derive(Debug, Clone)]
@@ -145,60 +69,137 @@ pub struct DocEdgeEndpointRow {
     pub dst_hash: i64,
 }
 
-/// Opaque read-only facade over an admitted code-map SQLite connection.
-pub struct CodeMapReader {
-    conn: Connection,
-}
-
-/// Generation-locked read-only code-map session guarding against concurrent index rebuilds.
-pub struct LockedCodeMapSession {
-    reader: CodeMapReader,
-    _lock: FileLockGuard,
-}
-
 impl LockedCodeMapSession {
-    /// Borrow the underlying [`CodeMapReader`] within the lock lifetime.
-    pub fn reader(&self) -> &CodeMapReader {
-        &self.reader
+    /// Open a non-mutating, non-blocking generation-locked read-only snapshot.
+    pub fn open_strict_readonly_snapshot(
+        path: &Path,
+        root: &Path,
+        after_open: Option<&dyn Fn(&Path)>,
+    ) -> Result<Self, IndexError> {
+        let locked = reader::open_strict_readonly_snapshot(path, root, after_open)
+            .map_err(IndexError::from_anyhow)?;
+        let (conn, lock) = locked.into_parts();
+        Ok(Self::from_parts(conn, lock))
     }
 }
 
 impl CodeMapReader {
+    /// Open a validated read-only code-map reader against `root`.
+    pub fn open(path: &Path, root: &Path) -> Result<Self, IndexError> {
+        reader::open(path, root)
+            .map(Self::from_connection)
+            .map_err(IndexError::from_anyhow)
+    }
+
+    /// Open a validated read-only code-map reader, reporting non-fatal diagnostics via `on_warning`.
+    pub fn open_with_diagnostics(
+        path: &Path,
+        root: &Path,
+        on_warning: &mut dyn FnMut(String),
+    ) -> Result<Self, IndexError> {
+        reader::open_with_diagnostics(path, root, on_warning)
+            .map(Self::from_connection)
+            .map_err(IndexError::from_anyhow)
+    }
+
     /// Open a confined read-only connection without schema/workspace metadata checks.
     pub fn open_raw_confined_readonly(db_path: &Path) -> Result<Self, IndexError> {
         reader::open_raw_confined_readonly(db_path)
-            .map(|conn| Self { conn })
+            .map(Self::from_connection)
             .map_err(IndexError::from_anyhow)
+    }
+
+    /// Check whether the persisted index at `db_path` needs a full rebuild for `current_adapter`.
+    pub fn check_rebuild_needed(db_path: &Path, root: &Path, current_adapter: &Adapter) -> Result<bool, IndexError> {
+        match std::fs::symlink_metadata(db_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(IndexError::from_anyhow(error.into())),
+            Ok(metadata) if !metadata.is_file() => return Err(IndexError::from_anyhow(anyhow::anyhow!("database must be a regular file"))),
+            Ok(_) => {}
+        }
+        let _generation_lock = super::cache::shared_lock(db_path).map_err(IndexError::from_anyhow)?;
+        let conn = reader::open_raw_confined_readonly(db_path).map_err(IndexError::from_anyhow)?;
+        conn.execute_batch("BEGIN DEFERRED").map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let meta_opt = |key: &str| -> Result<Option<String>, IndexError> {
+            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| r.get(0)).optional().map_err(|err| IndexError::from_anyhow(err.into()))
+        };
+        let meta_req = |key: &str| -> Result<String, IndexError> {
+            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| r.get(0)).map_err(|err| IndexError::from_anyhow(err.into()))
+        };
+        let has_metadata_table: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')", [], |row| row.get(0))
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        if !has_metadata_table {
+            reader::validate_database_header(db_path).map_err(IndexError::from_anyhow)?;
+            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
+            return Ok(true);
+        }
+        if let Err(err) = reader::validate_workspace(&conn, root) {
+            if err.downcast_ref::<IndexRebuildRequired>().is_some() { return Ok(true); }
+            return Err(IndexError::from_anyhow(err));
+        }
+        if meta_req("indexer_engine")? != "contextunity-acdd-rust" {
+            return Err(IndexError::from_anyhow(anyhow::anyhow!("incompatible database engine")));
+        }
+        if meta_req("schema_version")? != crate::scanner::ENGINE_SCHEMA_VERSION
+            || meta_opt("index_semantics_version")?.as_deref() != Some(crate::scanner::INDEX_SEMANTICS_VERSION)
+        {
+            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
+            return Ok(true);
+        }
+        let admit_rebuild = || -> Result<bool, IndexError> {
+            reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
+            reader::open(db_path, root).map_err(IndexError::from_anyhow)?;
+            Ok(true)
+        };
+        let persisted = reader::read_policy(root, &conn).map_err(IndexError::from_anyhow)?;
+        if current_adapter.adapter_path != persisted.adapter_path
+            || current_adapter.digest != meta_req("adapter_digest")?
+            || current_adapter.adapter_version.as_deref().unwrap_or("") != meta_req("adapter_version")?
+        {
+            return admit_rebuild();
+        }
+        let persisted_policy: Value = serde_json::from_str(&meta_req("adapter")?).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let persisted_roots: Vec<String> = serde_json::from_value(persisted_policy["roots"].clone()).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let canon_root = crate::scanner::canonical_root(root).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let current_roots: Vec<_> = current_adapter.roots.iter()
+            .map(|p| p.strip_prefix(&canon_root).or_else(|_| p.strip_prefix(root)).unwrap_or(p).to_string_lossy().into_owned())
+            .collect();
+        if current_roots != persisted_roots { return admit_rebuild(); }
+        let current_linked_json = serde_json::to_string(&current_adapter.linked_workspaces).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let linked_mismatch = match meta_opt("adapter_linked_workspaces")? {
+            Some(persisted) => persisted != current_linked_json,
+            None => !current_adapter.linked_workspaces.is_empty(),
+        };
+        if linked_mismatch { return admit_rebuild(); }
+        Ok(false)
     }
 
     /// Open a generation-locked read-only session validated against `root`.
     pub fn open_locked(path: &Path, root: &Path) -> Result<LockedCodeMapSession, IndexError> {
         let locked = reader::open_locked(path, root).map_err(IndexError::from_anyhow)?;
-        let (conn, _lock) = locked.into_parts();
-        Ok(LockedCodeMapSession {
-            reader: Self { conn },
-            _lock,
-        })
+        let (conn, lock) = locked.into_parts();
+        Ok(LockedCodeMapSession::from_parts(conn, lock))
     }
 
     /// Read the active index generation token for `options`.
     pub fn generation(&self, options: &QueryOptions) -> Result<String, IndexError> {
-        paging::generation(&self.conn, options).map_err(IndexError::from_anyhow)
+        paging::generation(self.conn(), options).map_err(IndexError::from_anyhow)
     }
 
     /// Read the persisted workspace `Adapter` policy stored in the index.
     pub fn read_policy(&self, root: &Path) -> Result<Adapter, IndexError> {
-        reader::read_policy(root, &self.conn).map_err(IndexError::from_anyhow)
+        reader::read_policy(root, self.conn()).map_err(IndexError::from_anyhow)
     }
 
     /// Read the persisted file inventory snapshot from the index.
     pub fn inventory_snapshot(&self) -> Result<Vec<FileEntry>, IndexError> {
-        reader::inventory_snapshot(&self.conn).map_err(IndexError::from_anyhow)
+        reader::inventory_snapshot(self.conn()).map_err(IndexError::from_anyhow)
     }
 
     /// Read the persisted dependency `manifest_digest` metadata value, if present.
     pub fn manifest_digest(&self) -> Result<Option<String>, IndexError> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT value FROM metadata WHERE key='manifest_digest'",
                 [],
@@ -214,7 +215,7 @@ impl CodeMapReader {
         req: &LintRequest<'_>,
         diff: Option<&LintDiffContext<'_>>,
     ) -> Result<Value, IndexError> {
-        run_lint_with_diff(&self.conn, req, diff).map_err(IndexError::from_anyhow)
+        run_lint_with_diff(self.conn(), req, diff).map_err(IndexError::from_anyhow)
     }
 
     /// Collect untouched co-change siblings for `changed_paths`.
@@ -225,7 +226,7 @@ impl CodeMapReader {
         policy: Option<&WorkspacePathPolicy>,
         limit: usize,
     ) -> Result<Vec<(String, String, usize)>, IndexError> {
-        collect_untouched_cochange_siblings(&self.conn, root, changed_paths, policy, limit)
+        collect_untouched_cochange_siblings(self.conn(), root, changed_paths, policy, limit)
             .map_err(IndexError::from_anyhow)
     }
 
@@ -236,7 +237,7 @@ impl CodeMapReader {
         opts: &SearchOptions<'_>,
         max_sig_chars: usize,
     ) -> Result<Vec<SearchSignatureHit>, IndexError> {
-        symbols::search_signature_hits(&self.conn, query, opts, max_sig_chars)
+        symbols::search_signature_hits(self.conn(), query, opts, max_sig_chars)
             .map_err(IndexError::from_anyhow)
     }
 
@@ -248,7 +249,7 @@ impl CodeMapReader {
         dir: &str,
         page: &QueryOptions,
     ) -> Result<Value, IndexError> {
-        symbols::tests_paged_with_path(&self.conn, selector, path, dir, page)
+        symbols::tests_paged_with_path(self.conn(), selector, path, dir, page)
             .map_err(IndexError::from_anyhow)
     }
 
@@ -279,7 +280,7 @@ impl CodeMapReader {
                  ORDER BY tp.path, target.qualname, cp.path"
             );
             let mut stmt = self
-                .conn
+                .conn()
                 .prepare(&sql)
                 .map_err(|err| IndexError::from_anyhow(err.into()))?;
             let params: Vec<SqlValue> = chunk
@@ -311,7 +312,7 @@ impl CodeMapReader {
         src_qualname: Option<&str>,
     ) -> Result<Vec<DbSeamEdge>, IndexError> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare_cached(
                 "SELECT e.kind, dst.id, dp.path, dst.kind, dst.name, dst.qualname, dst.is_test
                  FROM nodes src
@@ -342,7 +343,7 @@ impl CodeMapReader {
 
     /// Read the indexed SHA-256 digest for `rel_path`, if present.
     pub fn file_digest(&self, rel_path: &str) -> Option<String> {
-        self.conn
+        self.conn()
             .prepare_cached("SELECT digest FROM files WHERE path = ?1")
             .ok()?
             .query_row(params![rel_path], |row| row.get(0))
@@ -352,7 +353,7 @@ impl CodeMapReader {
     /// Query distinct file paths containing test nodes matching `target_sym`.
     pub fn test_paths_for_symbol(&self, target_sym: &str) -> Result<Vec<String>, IndexError> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT DISTINCT p.path FROM nodes n
                  JOIN path_dictionary p ON p.path_id = n.path_id
@@ -372,12 +373,12 @@ impl CodeMapReader {
         &self,
         rules: &[ArchRuleSpec],
     ) -> Result<BTreeSet<String>, IndexError> {
-        enforced_invariant_ids(&self.conn, rules).map_err(IndexError::from_anyhow)
+        enforced_invariant_ids(self.conn(), rules).map_err(IndexError::from_anyhow)
     }
 
     /// Resolve governing invariants for `scope`.
     pub fn governing_invariants_for_scope(&self, scope: &[String]) -> Result<Value, IndexError> {
-        governing_invariants_for_scope(&self.conn, scope).map_err(IndexError::from_anyhow)
+        governing_invariants_for_scope(self.conn(), scope).map_err(IndexError::from_anyhow)
     }
 
     /// Query prioritized invariant sections from `doc_sections` up to `limit`.
@@ -386,7 +387,7 @@ impl CodeMapReader {
         limit: usize,
     ) -> Result<Vec<DocInvariantSection>, IndexError> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT path, section_title, invariants
                  FROM doc_sections
@@ -417,7 +418,7 @@ impl CodeMapReader {
         baseline_ref: Option<&str>,
         diff_paths: &BTreeSet<String>,
     ) -> Result<(BTreeSet<String>, BTreeSet<i64>), IndexError> {
-        super::traversal::collect_changed_symbol_seeds(&self.conn, root, baseline_ref, diff_paths)
+        super::traversal::collect_changed_symbol_seeds(self.conn(), root, baseline_ref, diff_paths)
             .map_err(IndexError::from_anyhow)
     }
 
@@ -429,7 +430,7 @@ impl CodeMapReader {
         let candidates_json = serde_json::to_string(candidate_paths)
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT DISTINCT p_src.path, n_src.kind, n_src.name, e.src_hash, p_dst.path, n_dst.kind, n_dst.name, e.dst_hash
                  FROM edges e
@@ -460,12 +461,134 @@ impl CodeMapReader {
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
         Ok(rows.flatten().collect())
     }
+
+    /// Query path-scoped overview metrics.
+    pub fn overview_for_path(&self, scoped: &str, page: &QueryOptions) -> Result<Value, IndexError> {
+        reader::overview_for_path(self.conn(), scoped, page).map_err(IndexError::from_anyhow)
+    }
+    /// Query workspace overview metrics with aspect filtering.
+    pub fn overview_with_options(&self, opts: &OverviewOptions<'_>) -> Result<Value, IndexError> {
+        reader::overview_with_options(self.conn(), opts).map_err(IndexError::from_anyhow)
+    }
+    /// Query indexed documentation hubs.
+    pub fn documentation_hubs(&self, page: &QueryOptions) -> Result<Value, IndexError> {
+        reader::documentation_hubs(self.conn(), page).map_err(IndexError::from_anyhow)
+    }
+    /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
+    pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
+        analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
+    }
+    /// Query stored syntax diagnostics paged by `page`.
+    pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {
+        syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)
+    }
+    /// Execute unified lint evaluation without diff context.
+    pub fn run_lint(&self, req: &LintRequest<'_>) -> Result<Value, IndexError> {
+        run_lint(self.conn(), req).map_err(IndexError::from_anyhow)
+    }
+    /// Inspect a symbol or path with `InspectOptions`.
+    pub fn inspect_with_path_options(&self, root: &Path, selector: &str, path: Option<&str>, opts: &InspectOptions<'_>) -> Result<Value, IndexError> {
+        symbols::inspect_with_path_options(self.conn(), root, selector, path, opts).map_err(IndexError::from_anyhow)
+    }
+    /// Attach document section contents onto an inspect result payload.
+    pub fn attach_inspect_document_contents(&self, result: &mut Value) -> Result<(), IndexError> {
+        symbols::attach_inspect_document_contents(self.conn(), result).map_err(IndexError::from_anyhow)
+    }
+    /// Search indexed documentation sections.
+    pub fn search_docs_with_options(&self, pattern: &str, opts: &DocSearchOptions<'_>) -> Result<Value, IndexError> {
+        reader::search_docs_with_options(self.conn(), pattern, opts).map_err(IndexError::from_anyhow)
+    }
+    /// Federated symbol/rule/config search.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_federated(&self, root: &Path, query: &str, scope: SearchScope, opts: &SearchOptions<'_>, include_preview: bool, include_pulse: bool) -> Result<Value, IndexError> {
+        symbols::search_federated(self.conn(), root, query, scope, opts, include_preview, include_pulse).map_err(IndexError::from_anyhow)
+    }
+    /// Symbol search with navigation metadata.
+    pub fn search_results_with_navigation(&self, root: &Path, query: &str, opts: &SearchOptions<'_>, include_preview: bool, include_pulse: bool) -> Result<Value, IndexError> {
+        symbols::search_results_with_navigation(self.conn(), root, query, opts, include_preview, include_pulse).map_err(IndexError::from_anyhow)
+    }
+    /// Query graph impact edges for `selector`.
+    pub fn impact_with_path_options(&self, root: &Path, selector: Option<&str>, changes: Option<&str>, path: Option<&str>, opts: &TraversalOptions<'_>) -> Result<Value, IndexError> {
+        traversal::impact_with_path_options(self.conn(), root, selector, changes, path, opts).map_err(IndexError::from_anyhow)
+    }
+    /// Explain inbound/outbound symbol relationships for `selector`.
+    pub fn explain_with_path_options(&self, root: &Path, selector: &str, path: Option<&str>, opts: &SymbolExplainOptions<'_>) -> Result<Value, IndexError> {
+        symbols::explain_with_path_options(self.conn(), root, selector, path, opts).map_err(IndexError::from_anyhow)
+    }
+    /// Query removal safety / callers for `selector`.
+    pub fn removal_paged_with_path(&self, selector: &str, path: Option<&str>, page: &QueryOptions) -> Result<Value, IndexError> {
+        traversal::removal_paged_with_path(self.conn(), selector, path, page).map_err(IndexError::from_anyhow)
+    }
+    /// Query symbol/block duplicates paged by `options`.
+    pub fn duplicates_paged(&self, target: Option<&str>, path: Option<&str>, level: Option<&str>, min_lines: Option<usize>, options: &QueryOptions) -> Result<Value, IndexError> {
+        traversal::duplicates_paged(self.conn(), target, path, level, min_lines, options).map_err(IndexError::from_anyhow)
+    }
+    /// Execute a read-only SQL or graph query with `GraphQueryOptions`.
+    pub fn query_with_path_options(&self, sql: &str, selector: Option<&str>, path: Option<&str>, opts: &GraphQueryOptions<'_>) -> Result<Value, IndexError> {
+        traversal::query_with_path_options(self.conn(), sql, selector, path, opts).map_err(IndexError::from_anyhow)
+    }
+    /// Fetch paged documentation sections for `path_or_id`.
+    pub fn get_doc_paged(&self, path_or_id: &str, section: Option<&str>, include_candidates: bool, page: &QueryOptions) -> Result<Value, IndexError> {
+        reader::get_doc_paged(self.conn(), path_or_id, section, include_candidates, page).map_err(IndexError::from_anyhow)
+    }
+    /// Resolve target languages for an AST grep query.
+    pub fn resolve_ast_languages(&self, root: &Path, adapter: &Adapter, pattern: &str, language: Option<&str>, path: Option<&str>) -> Result<Vec<String>, IndexError> {
+        super::ast_search::resolve_ast_languages(self.conn(), root, adapter, pattern, language, path).map_err(IndexError::from_anyhow)
+    }
+    /// Execute paged AST grep across `languages`.
+    pub fn search_paged_languages_with_adapter(&self, root: &Path, adapter: &Adapter, pattern: &str, languages: &[&str], path: Option<&str>, page: &QueryOptions) -> Result<Value, IndexError> {
+        super::ast_search::search_paged_languages_with_adapter(self.conn(), root, adapter, pattern, languages, path, page).map_err(IndexError::from_anyhow)
+    }
+    /// Execute AST grep with an explicit item limit across `languages`.
+    pub fn search_languages_with_adapter(&self, root: &Path, adapter: &Adapter, pattern: &str, languages: &[&str], path: Option<&str>, limit: usize) -> Result<Value, IndexError> {
+        super::ast_search::search_languages_with_adapter(self.conn(), root, adapter, pattern, languages, path, limit).map_err(IndexError::from_anyhow)
+    }
+
+    #[doc(hidden)]
+    pub fn attach_table_read_counter(&self, tables: &'static [&'static str], deny: bool) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        let counter = Arc::new(AtomicUsize::new(0));
+        let cloned = Arc::clone(&counter);
+        self.conn().authorizer(Some(move |ctx: AuthContext<'_>| {
+            if let AuthAction::Read { table_name, .. } = ctx.action {
+                if tables.is_empty() || tables.contains(&table_name) {
+                    cloned.fetch_add(1, Ordering::SeqCst);
+                    if deny { return Authorization::Deny; }
+                }
+            }
+            Authorization::Allow
+        }));
+        counter
+    }
+    #[doc(hidden)]
+    pub fn count_executed_statements<T>(&self, f: impl FnOnce() -> T) -> (usize, T) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        unsafe extern "C" fn trace_cb(_m: std::os::raw::c_uint, ctx: *mut std::os::raw::c_void, _p: *mut std::os::raw::c_void, _x: *mut std::os::raw::c_void) -> std::os::raw::c_int {
+            (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+            0
+        }
+        let count = AtomicUsize::new(0);
+        unsafe { rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), rusqlite::ffi::SQLITE_TRACE_STMT as u32, Some(trace_cb), (&count as *const AtomicUsize) as *mut std::os::raw::c_void); }
+        let res = f();
+        unsafe { rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), 0, None, std::ptr::null_mut()); }
+        (count.load(Ordering::SeqCst), res)
+    }
+    #[doc(hidden)]
+    pub fn set_busy_timeout_ms(&self, millis: u64) -> Result<(), IndexError> {
+        self.conn().busy_timeout(std::time::Duration::from_millis(millis)).map_err(|e| IndexError::from_anyhow(e.into()))
+    }
+    #[doc(hidden)]
+    pub fn busy_timeout_ms(&self) -> Result<i64, IndexError> {
+        self.conn().query_row("PRAGMA busy_timeout", [], |r| r.get(0)).map_err(|e| IndexError::from_anyhow(e.into()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::schema::initialize_code_map_schema;
+    use crate::models::SourceSnapshotMismatch;
 
     #[test]
     fn index_error_classifies_rebuild_interrupt_budget_and_snapshot_mismatch() {
@@ -497,7 +620,7 @@ mod tests {
 
     #[test]
     fn codemap_reader_queries_in_memory_schema() {
-        let conn = Connection::open_in_memory().unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
         initialize_code_map_schema(&conn).unwrap();
         conn.execute(
             "INSERT INTO metadata(key, value) VALUES ('manifest_digest', 'abc123')",
@@ -511,7 +634,7 @@ mod tests {
         )
         .unwrap();
 
-        let reader = CodeMapReader { conn };
+        let reader = CodeMapReader::from_connection(conn);
         assert_eq!(
             reader.manifest_digest().unwrap().as_deref(),
             Some("abc123")

@@ -11,7 +11,6 @@ use crate::{
     },
     state_bridge,
 };
-use acdd_index::db::ast_search as ast;
 use acdd_core::response::{CoverageOptions, Detail, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::{
@@ -189,8 +188,7 @@ pub(super) async fn code_map_inspect(server: &Server, p: Inspect) -> CallToolRes
             let (page, source, coverage) =
                 resolve_symbol_view_options(&p.page, &p.source_input, p.include_coverage, policy)?;
             let mut result = server.read_with_adapter(adapter, |c| {
-                let mut result = symbols::inspect_with_path_options(
-                    c,
+                let mut result = c.inspect_with_path_options(
                     &server.root,
                     selector,
                     path,
@@ -202,7 +200,7 @@ pub(super) async fn code_map_inspect(server: &Server, p: Inspect) -> CallToolRes
                     },
                 )?;
                 if format == OutputFormat::Markdown && p.show_doc && page.detail == Detail::Full {
-                    symbols::attach_inspect_document_contents(c, &mut result)?;
+                    c.attach_inspect_document_contents(&mut result)?;
                 }
                 Ok(result)
             })?;
@@ -242,27 +240,32 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             )
             .ok()
             .flatten();
-            let read = |conn: Option<&rusqlite::Connection>| {
+            let read = |reader: Option<&acdd_index::db::CodeMapReader>| {
                 acdd_index::reader::acdd_read_tool_with_digest(
                     &server.root,
                     adapter,
                     &p.read,
                     &page,
                     &source,
-                    conn.map(acdd_index::db::DbReadRef::from_connection),
+                    reader,
                     node_ctx.as_ref(),
                 )
             };
             let mode = p.read.resolved_mode();
             let mut result = if mode == acdd_core::model::ReadMode::Delta {
-                let locked = reader::open_strict_readonly_snapshot(&server.db, &server.root, None)
+                let locked =
+                    acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
+                        &server.db,
+                        &server.root,
+                        None,
+                    )
                     .ok()
                     .or_else(|| {
                         server
                             .request_workspace_root()
                             .filter(|primary| *primary != server.root.as_path())
                             .and_then(|primary| {
-                                reader::open_strict_readonly_snapshot(
+                                acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
                                     &primary.join(".acdd").join("code-map.sqlite"),
                                     primary,
                                     None,
@@ -270,7 +273,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
                                 .ok()
                             })
                     });
-                read(locked.as_deref())?
+                read(locked.as_ref().map(|s| s.reader()))?
             } else {
                 let structural = p.read.requires_index(adapter)?;
                 if structural {
@@ -364,9 +367,8 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve_with_default_detail(policy, default_detail)?;
-                let run_docs = |c: &rusqlite::Connection| {
-                    reader::search_docs_with_options(
-                        c,
+                let run_docs = |c: &acdd_index::db::CodeMapReader| -> anyhow::Result<Value> {
+                    c.search_docs_with_options(
                         pattern,
                         &reader::DocSearchOptions {
                             doc_type: p.doc_type.as_deref(),
@@ -375,6 +377,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                             page: &page,
                         },
                     )
+                    .map_err(anyhow::Error::from)
                 };
                 let search_opts = symbols::SearchOptions {
                     kind: p.kind.as_deref(),
@@ -399,8 +402,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                     && code_ok
                     && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
                 {
-                    let mut combined = symbols::search_federated(
-                        c,
+                    let mut combined = c.search_federated(
                         &server.root,
                         pattern,
                         symbols::SearchScope::Code,
@@ -409,8 +411,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                         p.include_pulse.unwrap_or(true),
                     )?;
                     for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-                        let sub = symbols::search_federated(
-                            c,
+                        let sub = c.search_federated(
                             &server.root,
                             pattern,
                             extra,
@@ -432,8 +433,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                     combined["scope"] = serde_json::json!("all");
                     combined
                 } else {
-                    symbols::search_federated(
-                        c,
+                    c.search_federated(
                         &server.root,
                         pattern,
                         scope,
@@ -498,8 +498,7 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
             server.read_with_adapter(adapter, |c| {
                 let direction = p.direction.parse::<traversal::ImpactDirection>()?;
                 let mode = traversal::TraversalMode::parse_optional(p.mode.as_deref());
-                traversal::impact_with_path_options(
-                    c,
+                Ok(c.impact_with_path_options(
                     &server.root,
                     selector,
                     p.changes.as_deref(),
@@ -511,7 +510,7 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
                         edge_types: p.edge_types.as_deref(),
                         page: &page,
                     },
-                )
+                )?)
             })
         },
     )
@@ -536,8 +535,7 @@ pub(super) async fn code_map_explain(server: &Server, p: Explain) -> CallToolRes
                 resolve_symbol_view_options(&p.page, &p.source_input, p.include_coverage, policy)?;
             server.read_with_adapter(adapter, |c| {
                 let direction = reader::ExplainDirection::parse_optional(p.direction.as_deref())?;
-                symbols::explain_with_path_options(
-                    c,
+                Ok(c.explain_with_path_options(
                     &server.root,
                     selector,
                     path,
@@ -550,7 +548,7 @@ pub(super) async fn code_map_explain(server: &Server, p: Explain) -> CallToolRes
                         source: &source,
                         coverage,
                     },
-                )
+                )?)
             })
         },
     )
@@ -611,8 +609,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                     );
                 }
                 let mut result = if effective_op.trim() == "duplicates" {
-                    traversal::duplicates_paged(
-                        c,
+                    c.duplicates_paged(
                         effective_selector,
                         path,
                         p.level.as_deref(),
@@ -620,8 +617,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                         &page,
                     )?
                 } else {
-                    traversal::query_with_path_options(
-                        c,
+                    c.query_with_path_options(
                         effective_op,
                         effective_selector,
                         path,
@@ -638,7 +634,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                     )?
                 };
                 if is_inspect && format == OutputFormat::Markdown && page.detail == Detail::Full {
-                    symbols::attach_inspect_document_contents(c, &mut result)?;
+                    c.attach_inspect_document_contents(&mut result)?;
                 }
                 Ok(result)
             })
@@ -720,7 +716,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                     workspace_root: Some(&server.root),
                     page: &page,
                 };
-                acdd_index::db::lint::run_lint(c, &req)
+                Ok(c.run_lint(&req)?)
             })
         },
     )
@@ -744,8 +740,7 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
             let pattern = p.pattern()?;
             let path = p.path()?;
             server.read_with_adapter(adapter, |conn| {
-                let languages = ast::resolve_ast_languages(
-                    conn,
+                let languages = conn.resolve_ast_languages(
                     &server.root,
                     adapter,
                     pattern,
@@ -757,8 +752,7 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
                 if p.page.limit.is_none() {
                     options.limit = DEFAULT_AST_SEARCH_LIMIT.min(policy.page_size).max(1);
                 }
-                let mut result = ast::search_paged_languages_with_adapter(
-                    conn,
+                let mut result = conn.search_paged_languages_with_adapter(
                     &server.root,
                     adapter,
                     pattern,
@@ -801,13 +795,12 @@ pub(super) async fn get_doc(server: &Server, p: GetDoc) -> CallToolResult {
                 page.detail = Detail::Full;
             }
             server.read_with_adapter(adapter, |c| {
-                reader::get_doc_paged(
-                    c,
+                Ok(c.get_doc_paged(
                     p.path_or_id()?,
                     p.section.as_deref(),
                     p.include_candidates,
                     &page,
-                )
+                )?)
             })
         },
     )

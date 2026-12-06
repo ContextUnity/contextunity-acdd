@@ -1,11 +1,11 @@
 //! Shared advisory finding and live-file overlay types for `evaluate_edit_pulse`.
 
 use super::super::duplicates::BaselineCallableEntry;
+use crate::db::codemap_handle::CodeMapReader;
 use crate::models::DocSection;
 use crate::typed_facts::TypedFacts;
 use acdd_core::lint::{ArchitectureConfig, LintSeverity};
 use acdd_core::path_policy::WorkspacePathPolicy;
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -32,7 +32,7 @@ pub(super) const PRIORITY_DOC_LINK: u8 = 5;
 pub struct EditPulseRequest<'a> {
     pub workspace_root: &'a Path,
     pub paths: &'a [String],
-    pub conn: Option<&'a Connection>,
+    pub reader: Option<&'a CodeMapReader>,
     pub architecture: Option<&'a ArchitectureConfig>,
     pub policy: &'a WorkspacePathPolicy,
     pub git_baseline: Option<&'a str>,

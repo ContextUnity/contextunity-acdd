@@ -93,8 +93,9 @@ pub(crate) fn result_for_presented(
             if let Some(acdd_index::db::reader::SelectorError::Ambiguous {
                 selector,
                 candidates,
-            }) = error.downcast_ref::<acdd_index::db::reader::SelectorError>()
-            {
+            }) = error.chain().find_map(|cause| {
+                cause.downcast_ref::<acdd_index::db::reader::SelectorError>()
+            }) {
                 let bounded =
                     |text: &str, maximum: usize| text.chars().take(maximum).collect::<String>();
                 let candidate_values = candidates
@@ -119,7 +120,10 @@ pub(crate) fn result_for_presented(
                 });
                 return CallToolResult::error(vec![ContentBlock::text(envelope.to_string())]);
             }
-            if let Some(state_err) = error.downcast_ref::<acdd_core::errors::AcddError>() {
+            if let Some(state_err) = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<acdd_core::errors::AcddError>())
+            {
                 let mut err_obj = serde_json::Map::new();
                 err_obj.insert("code".into(), json!(state_err.code.as_str()));
                 err_obj.insert("message".into(), json!(state_err.message));
@@ -137,11 +141,9 @@ pub(crate) fn result_for_presented(
                 };
             }
             let interrupted = error.chain().any(|cause| {
-                matches!(
-                    cause.downcast_ref::<rusqlite::Error>(),
-                    Some(rusqlite::Error::SqliteFailure(code, _))
-                        if code.code == rusqlite::ErrorCode::OperationInterrupted
-                )
+                cause
+                    .downcast_ref::<acdd_index::db::IndexError>()
+                    .is_some_and(|e| e.is_operation_interrupted())
             });
             if interrupted {
                 bounded_error(
@@ -461,15 +463,53 @@ mod tests {
 
     #[test]
     fn interrupted_sqlite_query_reports_a_recovery_path() {
-        let sqlite_error = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
-            None,
-        );
-        let result = result(Err(sqlite_error.into()), &ResponsePolicy::default());
+        let index_error =
+            acdd_index::db::IndexError::OperationInterrupted("query interrupted".into());
+        let result = result(Err(index_error.into()), &ResponsePolicy::default());
         assert_eq!(result.is_error, Some(true));
         let message = result.content[0].as_text().unwrap().text.as_str();
         assert!(message.contains("2-second SQLite budget"), "{message}");
         assert!(message.contains("reduce traversal depth"), "{message}");
+    }
+
+    #[test]
+    fn index_error_wrapped_ambiguous_selector_preserves_structured_json_envelope() {
+        let selector_err = acdd_index::db::reader::SelectorError::Ambiguous {
+            selector: "scanner".to_owned(),
+            candidates: vec![
+                acdd_index::db::reader::AmbiguousCandidate {
+                    id: "py:scanner.py:1".to_owned(),
+                    path: "scanner.py".to_owned(),
+                    line: 1,
+                    qualname: "scanner".to_owned(),
+                    signature: "def scanner():".to_owned(),
+                },
+                acdd_index::db::reader::AmbiguousCandidate {
+                    id: "py:other.py:5".to_owned(),
+                    path: "other.py".to_owned(),
+                    line: 5,
+                    qualname: "scanner".to_owned(),
+                    signature: "def scanner(x):".to_owned(),
+                },
+            ],
+        };
+        let wrapped = acdd_index::db::IndexError::from_anyhow(
+            anyhow::Error::new(selector_err).context("query context"),
+        );
+        let res = result(Err(wrapped.into()), &ResponsePolicy::default());
+        assert_eq!(res.is_error, Some(true));
+        let payload: Value =
+            serde_json::from_str(res.content[0].as_text().unwrap().text.as_str()).unwrap();
+        assert_eq!(payload["outcome"], "ambiguous");
+        assert_eq!(payload["selector"], "scanner");
+        assert_eq!(payload["total"], 2);
+        let candidates = payload["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0]["id"], "py:scanner.py:1");
+        assert_eq!(candidates[0]["path"], "scanner.py");
+        assert_eq!(candidates[0]["line"], 1);
+        assert_eq!(candidates[0]["qualname"], "scanner");
+        assert_eq!(candidates[0]["signature"], "def scanner():");
     }
 
     #[test]

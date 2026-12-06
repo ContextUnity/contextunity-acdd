@@ -325,20 +325,10 @@ fn exact_search_retains_the_matching_symbol_without_reading_graph_tables() {
     )]);
     ws.build();
     let server = Server::new(ws.root().to_owned(), ws.db());
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let authorizer_attempts = Arc::clone(&attempts);
+    let mut attempts: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
     server
-        .read(|conn| {
-            conn.authorizer(Some(move |context: AuthContext<'_>| match context.action {
-                AuthAction::Read {
-                    table_name: "edges" | "shared_owners",
-                    ..
-                } => {
-                    authorizer_attempts.fetch_add(1, Ordering::Relaxed);
-                    Authorization::Deny
-                }
-                _ => Authorization::Allow,
-            }));
+        .read(|reader| {
+            attempts = reader.attach_table_read_counter(&["edges", "shared_owners"], true);
             Ok(Value::Null)
         })
         .unwrap();

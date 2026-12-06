@@ -3,8 +3,8 @@
 use crate::db::read_facade::{
     batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, evaluate_edit_pulse_for_read,
     inspect_paged_for_read, snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
-    DbReadRef,
 };
+use crate::db::CodeMapReader;
 pub(super) use crate::db::read_facade::PreloadedReadData;
 use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
 use crate::scanner::Adapter;
@@ -21,7 +21,7 @@ use super::search::{
 const PRE_EDIT_SHIELD_MAX_BYTES: usize = 250;
 
 pub(super) fn graph_signals(
-    db: DbReadRef<'_>,
+    db: &CodeMapReader,
     path: &str,
     node: Option<&Value>,
     adapter: &Adapter,
@@ -134,7 +134,7 @@ pub(super) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
 pub(super) fn attach_delta_edit_pulse(
     root: &Path,
     adapter: &Adapter,
-    db: Option<DbReadRef<'_>>,
+    db: Option<&CodeMapReader>,
     path: &str,
     revision: &str,
     value: &mut Value,
@@ -173,7 +173,7 @@ pub(super) struct PreloadedTargets {
 pub(super) fn resolve_snippet_entry(
     root: &Path,
     adapter: &Adapter,
-    db: DbReadRef<'_>,
+    db: &CodeMapReader,
     selector: &str,
     path_filter: Option<&str>,
     page: &super::QueryOptions,
@@ -212,7 +212,7 @@ pub(super) fn resolve_snippet_entry(
 pub(super) fn resolve_preload_targets(
     root: &Path,
     adapter: &Adapter,
-    db: Option<DbReadRef<'_>>,
+    db: Option<&CodeMapReader>,
     request: &super::ReadRequest,
     page: &super::QueryOptions,
     source: &super::SourceOptions,
@@ -347,7 +347,7 @@ impl<R: std::io::Read> std::io::Read for HashingReader<R> {
 pub(super) fn render_search_hits(
     hits: &[SearchHit],
     default_path: &str,
-    db: Option<DbReadRef<'_>>,
+    db: Option<&CodeMapReader>,
     preloaded: Option<&PreloadedReadData>,
 ) -> String {
     if hits.is_empty() {

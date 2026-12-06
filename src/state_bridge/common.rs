@@ -12,8 +12,7 @@ use acdd_core::ports::{
     CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::reader::{open_strict_readonly_snapshot, LockedConnection};
-use acdd_index::db::CodeMapReader;
+use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
 use acdd_spec::SpecStatus;
 use acdd_state::context::budget::pack_json_lens;
 use acdd_state::usecases::{
@@ -195,30 +194,6 @@ pub(crate) fn unsupported_domain_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_state_command_with_config(
-    root: &Path,
-    worktree: &Path,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-    config: &Adapter,
-    providers: Arc<CompositeDomainProvider>,
-    cmd: StateCommand,
-    explicit_config: bool,
-) -> Result<StateCommandOutput, AcddError> {
-    execute_state_command_with_budget(
-        root,
-        worktree,
-        state_db,
-        code_db,
-        config,
-        providers,
-        cmd,
-        explicit_config,
-        None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_state_command_with_budget(
     root: &Path,
     worktree: &Path,
@@ -334,18 +309,24 @@ pub(crate) fn open_strict_readonly_code_snapshot(
     root: &Path,
     worktree: &Path,
     code_db: Option<&Path>,
-) -> Option<LockedConnection> {
+) -> Option<LockedCodeMapSession> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
     let primary_root = primary_worktree_root(worktree)
         .or_else(|| primary_worktree_root(root))
         .unwrap_or_else(|| root.to_path_buf());
     if wt_candidate.is_file() {
-        if let Ok(locked) = open_strict_readonly_snapshot(&wt_candidate, worktree, None) {
+        if let Ok(locked) =
+            LockedCodeMapSession::open_strict_readonly_snapshot(&wt_candidate, worktree, None)
+        {
             return Some(locked);
         }
     }
     if primary_candidate != wt_candidate && primary_candidate.is_file() {
-        if let Ok(locked) = open_strict_readonly_snapshot(&primary_candidate, &primary_root, None) {
+        if let Ok(locked) = LockedCodeMapSession::open_strict_readonly_snapshot(
+            &primary_candidate,
+            &primary_root,
+            None,
+        ) {
             return Some(locked);
         }
     }

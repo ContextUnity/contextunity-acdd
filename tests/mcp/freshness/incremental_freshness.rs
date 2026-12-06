@@ -435,8 +435,31 @@ fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
         let reader = active.then(|| {
             let server = server.clone();
             std::thread::spawn(move || {
-                server.read(|conn| {
-                    let name = crate::sqlite_fixture::first_function_name(conn)?;
+                let page = acdd_core::response::QueryOptions::resolve(
+                    &acdd_core::response::ResponsePolicy::default(),
+                    Some(10),
+                    0,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let opts = acdd_index::db::traversal::GraphQueryOptions {
+                    depth: 1,
+                    direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+                    coverage: acdd_core::response::CoverageOptions::default(),
+                    page: &page,
+                };
+                server.read(|reader| {
+                    let res = reader.query_with_path_options(
+                        "sql",
+                        Some("SELECT name FROM nodes WHERE kind='function' ORDER BY name LIMIT 1"),
+                        None,
+                        &opts,
+                    )?;
+                    let name = res["rows"]["items"][0]["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
                     entered_tx.send(()).unwrap();
                     release_rx.recv().unwrap();
                     Ok(json!({"name": name}))
@@ -521,14 +544,14 @@ fn unchanged_warm_reads_and_metadata_only_touch_do_not_rewrite_database() {
     let server = in_process_server(&ws);
     let before = snapshot(&server).unwrap();
     server
-        .read(|conn| {
-            conn.busy_timeout(Duration::from_millis(1234))?;
+        .read(|reader| {
+            reader.set_busy_timeout_ms(1234)?;
             Ok(json!({}))
         })
         .unwrap();
     let response = server
-        .read(|conn| {
-            let timeout: i64 = conn.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+        .read(|reader| {
+            let timeout = reader.busy_timeout_ms()?;
             Ok(json!({"timeout": timeout}))
         })
         .unwrap();

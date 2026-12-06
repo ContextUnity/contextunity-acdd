@@ -5,8 +5,7 @@ use acdd_core::git::primary_worktree_root;
 use acdd_core::lock::acquire_exclusive;
 use acdd_core::telemetry::{now_utc_iso_ms, SpanId, TraceId, TraceParent, WorktreeSpanContext};
 use acdd_state::git_ops::worktree::resolve_repo_layout;
-use acdd_state::store::sqlite::SqliteStateReader;
-use acdd_state::usecases::lifecycle::prune_old_run_trace_dirs;
+use acdd_state::usecases::lifecycle::prune_old_run_trace_dirs_for_state_db;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::fs::OpenOptions;
@@ -302,11 +301,10 @@ fn enforce_trace_retention(
         return;
     };
     // Fail closed if `state.sqlite` exists but cannot be opened/queried (corrupt/locked/symlink).
-    let reader = SqliteStateReader::new(resolved_state_db);
     let max_total_bytes = max_retained_trace_mib.saturating_mul(1024 * 1024);
-    let _ = prune_old_run_trace_dirs(
+    let _ = prune_old_run_trace_dirs_for_state_db(
         primary,
-        &reader,
+        resolved_state_db,
         retain_traces,
         Some(max_total_bytes),
         Some(current_run_id),

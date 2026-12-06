@@ -4,58 +4,22 @@ pub(crate) mod code_domain;
 mod common;
 pub(crate) mod docs_domain;
 mod overview;
+pub mod services;
 pub(crate) mod spec_domain;
 
-pub(crate) use code_domain::CodeDomainProvider;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
-pub(crate) use common::{
-    execute_state_command_with_budget, execute_state_command_with_config, resolve_gate_proof,
-};
-pub use common::{execute_state_query, InvocationSettings};
-pub(crate) use docs_domain::DocsDomainProvider;
+pub use common::InvocationSettings;
 pub(crate) use overview::overview;
-pub(crate) use spec_domain::SpecDomainProvider;
+pub use services::{active_node_context, build_domain_providers, WorkspaceServices};
 
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
-use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
 use acdd_core::subsystems::SubsystemId;
 use acdd_core::telemetry::WorktreeSpanContext;
 use acdd_state::types::NodeStatus;
-use acdd_state::usecases::StateEngineConfig;
 use std::path::Path;
-use std::sync::Arc;
-
-/// Build the composite [`CompositeDomainProvider`] for the workspace (`code`, `docs`, `spec`, and optional external providers)
-/// honoring an optional explicit `code_db` override.
-///
-/// Built-in `code`, `docs`, and `spec` follow `config.modules.is_enabled(...)` (default-on unless disabled);
-/// external providers follow `config.modules.is_domain_enabled(id)` (default-off unless `modules.domains.<id>: true`).
-pub fn build_domain_providers(
-    root: &Path,
-    config: &Adapter,
-    code_db: Option<&Path>,
-    extra_providers: Vec<Arc<dyn DomainProvider>>,
-) -> Result<Arc<CompositeDomainProvider>, AcddError> {
-    let code_db_owned = acdd_core::config::resolve_custom_db_path(root, code_db);
-    let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
-        Arc::new(CodeDomainProvider::with_code_db(
-            root.to_path_buf(),
-            config.clone(),
-            code_db_owned.clone(),
-        )),
-        Arc::new(DocsDomainProvider::with_code_db(
-            root.to_path_buf(),
-            config.clone(),
-            code_db_owned,
-        )),
-        Arc::new(SpecDomainProvider::new(root.to_path_buf(), config.clone())),
-    ];
-    providers.extend(extra_providers);
-    common::build_composite_providers(config, providers)
-}
 
 /// Inputs for resolving the target checkout directory and optional active run for `acdd exec`.
 #[derive(Debug, Clone)]
@@ -143,39 +107,6 @@ fn resolve_exec_state_db(
     common::resolve_effective_state_db_with_fallback(root, None, adapter)
 }
 
-fn resolve_worktree_active_run(
-    state_db: &Path,
-    worktree: &Path,
-) -> std::result::Result<
-    Option<(
-        acdd_state::store::sqlite::SqliteStateReader,
-        acdd_state::types::RunRecord,
-    )>,
-    AcddError,
-> {
-    if !std::fs::symlink_metadata(state_db).is_ok_and(|m| m.file_type().is_file()) {
-        return Ok(None);
-    }
-    let reader = acdd_state::store::sqlite::SqliteStateReader::new(state_db.to_path_buf());
-    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
-    let wt_canon_str = wt_canon.to_string_lossy();
-    let wt_raw_str = worktree.to_string_lossy();
-    let run = match acdd_state::store::traits::StateReader::resolve_active_run_by_worktree(
-        &reader,
-        &wt_canon_str,
-    )? {
-        Some(r) => Some(r),
-        None if wt_raw_str != wt_canon_str => {
-            acdd_state::store::traits::StateReader::resolve_active_run_by_worktree(
-                &reader,
-                &wt_raw_str,
-            )?
-        }
-        None => None,
-    };
-    Ok(run.map(|r| (reader, r)))
-}
-
 fn resolve_exec_checkout_target(
     checkout: std::path::PathBuf,
     primary: std::path::PathBuf,
@@ -192,7 +123,10 @@ fn resolve_exec_checkout_target(
     let adapter = load_exec_adapter(adapter_root, explicit_config)?;
     let run_id = if adapter.modules.is_subsystem_enabled(SubsystemId::State) {
         let state_db = resolve_exec_state_db(&primary, &checkout, explicit_state_db, &adapter)?;
-        resolve_worktree_active_run(&state_db, &checkout)?.map(|(_, run)| run.run_id)
+        acdd_state::usecases::queries::resolve_active_run_for_worktree_readonly(
+            &state_db, &checkout,
+        )?
+        .map(|run| run.run_id)
     } else {
         None
     };
@@ -215,12 +149,13 @@ fn resolve_exec_run_target(
 }
 
 fn resolve_exec_worker_target(
-    reader: &acdd_state::store::sqlite::SqliteStateReader,
+    state_db: &Path,
     primary: &Path,
     raw_worker: &str,
 ) -> Result<ExecTarget, AcddError> {
     let worker_id = acdd_core::ids::WorkerId::new(raw_worker)?;
-    let claims = acdd_state::store::traits::StateReader::active_worker_claims(reader, &worker_id)?;
+    let claims =
+        acdd_state::usecases::queries::active_worker_claims_readonly(state_db, &worker_id)?;
     match claims.len() {
         0 => Err(AcddError::new(
             ErrorCode::RunSelectorAmbiguous,
@@ -324,27 +259,21 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
     }
     let state_db = resolve_exec_state_db(&primary, &anchor, input.explicit_state_db, &adapter)?;
     let engine_cfg =
-        build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
-    let reader = acdd_state::store::sqlite::SqliteStateReader::new(state_db);
+        services::build_state_engine_config(primary.clone(), &primary, &state_db, None, &adapter);
 
     if let Some(raw_worker) = input.worker {
-        return resolve_exec_worker_target(&reader, &primary, raw_worker);
+        return resolve_exec_worker_target(&state_db, &primary, raw_worker);
     }
 
     if let Some(run_sel) = input.run_selector {
-        let run = acdd_state::usecases::lifecycle::resolve_active_run(
+        let run = acdd_state::usecases::queries::resolve_active_run_readonly(
             &engine_cfg,
-            &reader,
-            Some(run_sel),
-            None,
+            run_sel,
         )?;
         return resolve_exec_run_target(&run, &primary);
     }
 
-    let active_runs = acdd_state::usecases::lifecycle::list_all_runs(
-        &reader,
-        Some(acdd_state::types::RunStatus::Active),
-    )?;
+    let active_runs = acdd_state::usecases::queries::list_active_runs_readonly(&state_db)?;
     match active_runs.len() {
         0 => Err(AcddError::new(
             ErrorCode::RunSelectorAmbiguous,
@@ -382,92 +311,6 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
     }
 }
 
-fn resolve_worktree_active_run_node(
-    state_db: &Path,
-    worktree: &Path,
-    predicate: &dyn Fn(&acdd_state::types::GateNodeRecord) -> bool,
-) -> std::result::Result<
-    Option<(
-        acdd_state::types::RunRecord,
-        acdd_state::types::RunGraphSnapshot,
-        acdd_state::types::GateNodeRecord,
-    )>,
-    AcddError,
-> {
-    let Some((reader, run)) = resolve_worktree_active_run(state_db, worktree)? else {
-        return Ok(None);
-    };
-    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
-    let wt_canon_str = wt_canon.to_string_lossy();
-    let wt_raw_str = worktree.to_string_lossy();
-    let Some(graph) = acdd_state::store::traits::StateReader::load_run_graph(&reader, &run.run_id)?
-    else {
-        return Ok(None);
-    };
-    let matches_wt = |candidate: Option<&str>| {
-        candidate.is_some_and(|w| {
-            w == wt_canon_str.as_ref()
-                || w == wt_raw_str.as_ref()
-                || acdd_core::fs::canonicalize_macos_var(Path::new(w)) == wt_canon
-        })
-    };
-    let active_node = graph
-        .nodes
-        .iter()
-        .find(|n| predicate(n) && matches_wt(n.worktree.as_deref()))
-        .or_else(|| {
-            if matches_wt(run.worktree.as_deref()) {
-                let mut candidates = graph.nodes.iter().filter(|n| predicate(n));
-                let first = candidates.next();
-                if candidates.next().is_none() {
-                    first
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        })
-        .cloned();
-    Ok(active_node.map(|node| (run, graph, node)))
-}
-
-fn build_state_engine_config(
-    primary: std::path::PathBuf,
-    root: &Path,
-    state_db: &Path,
-    code_db: Option<&Path>,
-    adapter: &Adapter,
-) -> StateEngineConfig {
-    let default_state_db = primary.join(".acdd/state.sqlite");
-    let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
-    let code_db_path = (adapter.modules.is_enabled("code") || adapter.modules.is_enabled("docs"))
-        .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
-    StateEngineConfig {
-        workspace_root: primary,
-        worktree: root.to_path_buf(),
-        state_db_override,
-        code_db_path,
-        spec_collections: adapter.specs.clone(),
-        workflows_dirs: adapter.workflows_dirs.clone(),
-        linked_workspaces: adapter
-            .linked_workspaces
-            .iter()
-            .map(|lw| (lw.name.clone(), lw.path.clone()))
-            .collect(),
-        modules: adapter.modules.clone(),
-        response_policy: adapter.response.clone(),
-        retain_traces: adapter.retain_traces,
-        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
-        allowed_binary_extensions: adapter
-            .limits
-            .normalized_allowed_binary_extensions()
-            .ok()
-            .flatten(),
-        claim_envelope_budget: None,
-    }
-}
-
 /// Resolve the canonical [`acdd_core::path_policy::WorkspacePathPolicy`] for `root`
 /// in read-only mode (never creating `state.sqlite` when absent; failing closed on unreadable
 /// or corrupt existing state databases).
@@ -480,11 +323,10 @@ fn resolve_workspace_path_policy(
     let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
     let resolved_state_db =
         acdd_core::config::resolve_effective_state_db_path(&primary, state_db, adapter);
-    let engine_cfg = build_state_engine_config(primary, root, &resolved_state_db, code_db, adapter);
-    let reader = acdd_state::store::sqlite::SqliteStateReader::new(resolved_state_db);
-    acdd_state::usecases::lifecycle::build_path_policy(
+    let engine_cfg =
+        services::build_state_engine_config(primary, root, &resolved_state_db, code_db, adapter);
+    acdd_state::usecases::queries::build_path_policy_readonly(
         &engine_cfg,
-        &reader,
         &[],
         None,
         Some(&engine_cfg.worktree),
@@ -512,14 +354,14 @@ pub(crate) struct AnalyzeDispatchInput<'a> {
 
 /// Canonical shared owner dispatching `code_map_analyze` and CLI `acdd query analyze`.
 pub(crate) fn dispatch_analyze(
-    conn: &rusqlite::Connection,
+    reader: &acdd_index::db::CodeMapReader,
     root: &Path,
     adapter: &Adapter,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
     input: &AnalyzeDispatchInput<'_>,
 ) -> anyhow::Result<serde_json::Value> {
-    use acdd_index::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
+    use acdd_index::db::analyze::{AnalyzeMode, AnalyzeRequest};
     let mode = input
         .mode
         .map(str::parse::<AnalyzeMode>)
@@ -539,7 +381,9 @@ pub(crate) fn dispatch_analyze(
             input.to.is_none() && input.base.is_none(),
             "lint=true cannot be combined with 'to' or 'base'"
         );
-        return acdd_index::db::lint::syntax_paged(conn, input.target, input.page);
+        return reader
+            .syntax_paged(input.target, input.page)
+            .map_err(anyhow::Error::from);
     }
     anyhow::ensure!(
         input.include_cycles != Some(true) || mode == AnalyzeMode::Summary,
@@ -560,9 +404,8 @@ pub(crate) fn dispatch_analyze(
     } else {
         None
     };
-    analyze_with_mode(
-        conn,
-        &AnalyzeRequest {
+    reader
+        .analyze_with_mode(&AnalyzeRequest {
             mode,
             target: input.target,
             to: input.to,
@@ -571,77 +414,8 @@ pub(crate) fn dispatch_analyze(
             root: Some(root),
             base: input.base,
             policy: policy.as_ref(),
-        },
-    )
-}
-
-/// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
-pub fn active_node_context(
-    root: &Path,
-    adapter: &Adapter,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
-    if !adapter.modules.is_enabled("state") {
-        return Ok(None);
-    }
-    let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    let state_db = acdd_core::config::resolve_effective_state_db_path(&primary, state_db, adapter);
-    let Some((run, graph, node)) = resolve_worktree_active_run_node(&state_db, root, &|n| {
-        n.status == NodeStatus::InProgress
-            && matches!(
-                n.kind,
-                acdd_state::types::NodeKind::RootGate | acdd_state::types::NodeKind::TaskGate
-            )
-    })?
-    else {
-        return Ok(None);
-    };
-    let node_cursor = acdd_core::ids::NodeCursor::from_node_id(&node.node_id)?.to_string();
-    let admitted_scope = acdd_state::machine::container_scope(&graph, &node);
-    let profile =
-        serde_json::from_str::<acdd_state::workflow::ResolvedWorkflow>(&run.profile_json).ok();
-    let protected_paths = profile
-        .as_ref()
-        .map(|p| p.protected_paths.clone())
-        .unwrap_or_default();
-    let has_command = profile
-        .as_ref()
-        .and_then(|profile| {
-            let gate_def = acdd_state::usecases::queries::find_profile_gate_def_for_node_ref(
-                &graph, profile, &node,
-            )?;
-            Some(
-                gate_def
-                    .command
-                    .as_ref()
-                    .is_some_and(|cmd| profile.commands.contains_key(cmd)),
-            )
         })
-        .unwrap_or(false);
-
-    let engine_cfg = build_state_engine_config(primary, root, &state_db, code_db, adapter);
-    let reader = acdd_state::store::sqlite::SqliteStateReader::new(state_db);
-    let path_policy = acdd_state::usecases::lifecycle::build_path_policy(
-        &engine_cfg,
-        &reader,
-        &[],
-        Some(&run),
-        Some(&engine_cfg.worktree),
-    )?;
-
-    Ok(Some(acdd_index::reader::ActiveNodeContext {
-        run_id: run.run_id,
-        node_cursor,
-        is_root_gate: node.kind == acdd_state::types::NodeKind::RootGate,
-        is_in_place: node.isolation == acdd_state::types::IsolationMode::InPlace,
-        baseline_commit: node.baseline_commit.as_ref().map(|c| c.as_str().to_owned()),
-        claim_tree: node.claim_tree.as_ref().map(|t| t.as_str().to_owned()),
-        admitted_scope,
-        protected_paths,
-        path_policy,
-        has_command,
-    }))
+        .map_err(anyhow::Error::from)
 }
 
 /// Resolve the active W3C span context (`trace_id`, `span_id`) for `worktree` in read-only mode,
@@ -660,9 +434,10 @@ pub fn resolve_worktree_span_context(
     }
     let resolved_state_db =
         common::resolve_effective_state_db_with_fallback(root, state_db, config)?;
-    let resolved = resolve_worktree_active_run_node(&resolved_state_db, worktree, &|n| {
-        n.status == NodeStatus::InProgress && n.active_span_id.is_some()
-    })?;
+    let resolved =
+        services::resolve_worktree_active_run_node(&resolved_state_db, worktree, &|n| {
+            n.status == NodeStatus::InProgress && n.active_span_id.is_some()
+        })?;
     Ok(resolved.and_then(|(run, _, node)| {
         node.active_span_id
             .as_ref()
@@ -1012,5 +787,120 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(root_allowed["in_write_scope"], "ALLOWED", "{root_allowed}");
+    }
+
+    #[test]
+    fn workspace_services_active_node_context_uses_target_root_for_linked_worktree() {
+        let dir = ScopedTempDir::create("acdd-ut-ws-target-root").unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let run_git = |cwd: &std::path::Path, args: &[&str]| {
+            let out = acdd_core::git::git_command(cwd, args).unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run_git(&root, &["init"]);
+        run_git(&root, &["config", "user.email", "test@example.com"]);
+        run_git(&root, &["config", "user.name", "Test"]);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+        fs::write(
+            root.join(".acdd/workflows/default.yaml"),
+            "version: 2\nagents:\n  architect:\n    mode: subagent\ngates:\n  - id: verify\n    agent: architect\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-m", "init"]);
+        let linked_wt = root.join(".worktrees/linked-wt");
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "run/linked-wt",
+                linked_wt.to_str().unwrap(),
+            ],
+        );
+        let linked_wt = linked_wt.canonicalize().unwrap();
+
+        let adapter = Adapter::default();
+        let engine = StateEngine::open(
+            StateEngineConfig {
+                workspace_root: root.clone(),
+                worktree: linked_wt.clone(),
+                state_db_override: None,
+                code_db_path: None,
+                spec_collections: adapter.specs.clone(),
+                workflows_dirs: adapter.workflows_dirs.clone(),
+                linked_workspaces: std::collections::BTreeMap::new(),
+                modules: adapter.modules.clone(),
+                response_policy: adapter.response.clone(),
+                retain_traces: adapter.retain_traces,
+                max_snapshot_file_bytes: None,
+                allowed_binary_extensions: None,
+                claim_envelope_budget: None,
+            },
+            Arc::new(
+                CompositeDomainProvider::with_module_flags(
+                    vec![],
+                    std::collections::BTreeMap::new(),
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+        let started = engine
+            .execute(StateCommand::Start(StartReq {
+                spec_path: None,
+                spec_paths: Vec::new(),
+                goal: Some("linked worktree active node".into()),
+                run_name: None,
+                workflow: None,
+                scope: vec!["src/lib.rs".into()],
+                target_base: None,
+                worktree: true,
+                in_place: false,
+                worktree_path: Some(linked_wt.clone()),
+                inputs: None,
+                event: None,
+            }))
+            .unwrap();
+        let run_id = match started {
+            StateCommandOutput::Start(resp) => resp.run.run_id.to_string(),
+            other => panic!("unexpected start output: {other:?}"),
+        };
+        engine
+            .execute(StateCommand::Claim(ClaimReq {
+                run: Some(run_id.clone()),
+                node: Some("verify".into()),
+                worker_id: WorkerId::new("w1").unwrap(),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: Some(linked_wt.clone()),
+                detail: acdd_core::response::Detail::Compact,
+            }))
+            .unwrap();
+
+        let services = super::WorkspaceServices::new(
+            root.clone(),
+            root.clone(),
+            None,
+            None,
+            Arc::new(adapter),
+        )
+        .unwrap();
+        assert!(services.active_node_context().unwrap().is_none());
+        let linked_ctx = services
+            .with_target_root(linked_wt)
+            .active_node_context()
+            .unwrap()
+            .expect("linked worktree target_root resolves active node");
+        assert_eq!(linked_ctx.run_id.to_string(), run_id);
+        assert_eq!(linked_ctx.node_cursor, "verify");
     }
 }

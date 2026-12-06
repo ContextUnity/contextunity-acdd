@@ -6,8 +6,6 @@ mod lint;
 mod seam;
 mod signature_scope;
 
-pub(crate) use super::common::open_strict_readonly_code_snapshot;
-
 pub use common::CodeDomainProvider;
 pub(crate) use lint::ensure_fresh_worktree_index;
 

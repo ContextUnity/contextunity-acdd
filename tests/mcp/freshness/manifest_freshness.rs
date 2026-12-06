@@ -114,11 +114,35 @@ fn same_server_refreshes_non_source_manifests_outside_source_roots() {
         ),
     ]);
     let server = in_process_server(&ws);
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(10),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
     let evidence = || {
-        server.read(|conn| Ok(json!({
-        "evidence": conn.query_row("SELECT (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'", [], |row| row.get::<_, String>(0))?,
-        "manifest_digest": conn.query_row("SELECT value FROM metadata WHERE key='manifest_digest'", [], |row| row.get::<_, String>(0))?,
-    }))).unwrap()
+        server
+            .read(|reader| {
+                let ev = reader.query_with_path_options(
+                    "sql",
+                    Some("SELECT (SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) AS ev FROM resolution_coverage WHERE (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='novel_library'"),
+                    None,
+                    &opts,
+                )?;
+                Ok(json!({
+                    "evidence": ev["rows"]["items"][0]["ev"],
+                    "manifest_digest": reader.manifest_digest()?,
+                }))
+            })
+            .unwrap()
     };
     let before = evidence();
     assert!(!before["evidence"].as_str().unwrap().contains("manifest"));
@@ -328,9 +352,9 @@ fn manifest_changes_trigger_deterministic_rebuild_in_both_admit_and_delta() {
     ws.write("requirements.txt", "requests>=2.1\n");
     let server = in_process_server(&ws);
     let after_admit = server
-        .read(|c| {
+        .read(|reader| {
             Ok(json!({
-                "manifest_digest": c.query_row("SELECT value FROM metadata WHERE key='manifest_digest'", [], |row| row.get::<_, String>(0))?
+                "manifest_digest": reader.manifest_digest()?
             }))
         })
         .unwrap();

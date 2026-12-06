@@ -8,11 +8,30 @@ use contextunity_acdd::mcp::server::Server;
 use serde_json::{json, Value};
 use std::{fs, sync::mpsc, time::Duration};
 fn snapshot(server: &Server) -> anyhow::Result<Value> {
-    server.read(|conn| {
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(100),
+        0,
+        None,
+        None,
+    )?;
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
+    server.read(|reader| {
+        let nodes = reader.query_with_path_options(
+            "sql",
+            Some("SELECT n.name,(SELECT path FROM path_dictionary WHERE path_id=n.path_id) AS path,n.line,n.end_line FROM nodes n WHERE n.kind='function' ORDER BY path,n.name"),
+            None,
+            &opts,
+        )?;
         Ok(json!({
-            "nodes": db::reader::rows(conn, "SELECT n.name,(SELECT path FROM path_dictionary WHERE path_id=n.path_id) AS path,n.line,n.end_line FROM nodes n WHERE n.kind='function' ORDER BY path,n.name", &[], 100)?,
-            "corpus_hash": conn.query_row("SELECT value FROM metadata WHERE key='corpus_hash'", [], |row| row.get::<_, String>(0))?,
-            "output_root": conn.query_row("SELECT value FROM metadata WHERE key='output_root'", [], |row| row.get::<_, String>(0))?,
+            "nodes": nodes["rows"]["items"],
+            "corpus_hash": reader.metadata_value("corpus_hash")?,
+            "output_root": reader.metadata_value("output_root")?,
         }))
     })
 }

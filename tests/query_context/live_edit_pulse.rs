@@ -6,8 +6,8 @@ use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_index::db::cache::exclusive_lock;
 use acdd_index::db::lint::edit_pulse::types::EditPulseFinding;
 use acdd_index::db::lint::{evaluate_edit_pulse, EditPulseRequest};
+use acdd_index::db::LockedCodeMapSession;
 use acdd_index::typed_facts::{decode_statement_skeleton_tuples, decode_statement_skeletons};
-use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::Connection;
 #[cfg(unix)]
 use std::ffi::CString;
@@ -15,8 +15,7 @@ use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 fn encode_v1_skeletons_from_v2(v2_blob: &[u8]) -> Vec<u8> {
@@ -77,23 +76,6 @@ fn create_fifo(path: &Path) {
     let c_path = CString::new(path.to_str().expect("utf8 fifo path")).unwrap();
     let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
     assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
-}
-
-fn attach_local_facts_counter(conn: &Connection, deny: bool) -> Arc<AtomicUsize> {
-    let counter = Arc::new(AtomicUsize::new(0));
-    let cloned = Arc::clone(&counter);
-    conn.authorizer(Some(move |ctx: AuthContext<'_>| {
-        if let AuthAction::Read { table_name, .. } = ctx.action {
-            if table_name == "local_facts" {
-                cloned.fetch_add(1, Ordering::SeqCst);
-                if deny {
-                    return Authorization::Deny;
-                }
-            }
-        }
-        Authorization::Allow
-    }));
-    counter
 }
 
 fn rule(
@@ -213,6 +195,10 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         .expect("empty-callable v2 skeleton persisted");
     assert_eq!(empty_blob.len(), 25);
     assert_eq!(decode_statement_skeleton_tuples(&empty_blob), Some(vec![]));
+    drop(conn);
+    let codemap_session =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None)
+            .expect("strict codemap snapshot admission succeeds");
 
     // Live edit all 3 files (m02.rs, empty_only.rs, guide.md) so 1, 2, and 3 dirty-file runs
     // all execute real baseline, rule, doc, and v2 clone work with local_facts denied.
@@ -246,7 +232,9 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
     ast_rule.ast_pattern = Some("$X.unwrap()".into());
     arch.rules.push(ast_rule);
 
-    let denied_reads = attach_local_facts_counter(&conn, true);
+    let denied_reads = codemap_session
+        .reader()
+        .attach_table_read_counter(&["local_facts"], true);
     let policy = WorkspacePathPolicy::default();
     let all_dirty = [
         String::from("src/m02.rs"),
@@ -262,7 +250,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
             let report = evaluate_edit_pulse(&EditPulseRequest {
                 workspace_root: ws.root(),
                 paths: probe_paths,
-                conn: Some(&conn),
+                reader: Some(codemap_session.reader()),
                 architecture: Some(&arch),
                 policy: &policy,
                 git_baseline: Some("HEAD"),
@@ -305,7 +293,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         "expected literal-differing similar clone from v2 skeletons: {:?}",
         report.findings
     );
-    drop(conn);
+    drop(codemap_session);
 
     // Explicit v1 skeleton + local_facts fallback control: rewriting m01's skeleton row to legacy
     // v1 format forces local_facts decode while preserving literal-differing `similar` clones.
@@ -319,12 +307,15 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         )
         .unwrap();
     }
-    let v1_conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
-    let v1_reads = attach_local_facts_counter(&v1_conn, false);
+    let v1_conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let v1_reads = v1_conn
+        .reader()
+        .attach_table_read_counter(&["local_facts"], false);
     let v1_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &[String::from("src/m02.rs")],
-        conn: Some(&v1_conn),
+        reader: Some(v1_conn.reader()),
         architecture: None,
         policy: &policy,
         git_baseline: None,
@@ -361,12 +352,15 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         "src/m02.rs",
         &format!("pub fn probe_fn(x: i32) -> i32 {{\n{clone_body}}}\n"),
     );
-    let cold_conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
-    let allowed_reads = attach_local_facts_counter(&cold_conn, false);
+    let cold_conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let allowed_reads = cold_conn
+        .reader()
+        .attach_table_read_counter(&["local_facts"], false);
     let cold_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &[String::from("src/m02.rs")],
-        conn: Some(&cold_conn),
+        reader: Some(cold_conn.reader()),
         architecture: None,
         policy: &policy,
         git_baseline: None,
@@ -549,7 +543,7 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
             let fallback = evaluate_edit_pulse(&EditPulseRequest {
                 workspace_root: wal_ws.root(),
                 paths: &[String::from("src/lib.rs")],
-                conn: None,
+                reader: None,
                 architecture: None,
                 policy: &policy,
                 git_baseline: None,
@@ -831,7 +825,8 @@ mod tests {
     test_pat.ast_pattern = Some("eprintln!($P)".into());
     arch.rules.extend([err_pat, warn_pat, test_pat]);
 
-    let conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let policy = WorkspacePathPolicy::default();
     let mut paths = vec![
         "src/clean.rs".into(),
@@ -853,7 +848,7 @@ mod tests {
     let report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &paths,
-        conn: Some(&conn),
+        reader: Some(conn.reader()),
         architecture: Some(&arch),
         policy: &policy,
         git_baseline: Some("HEAD"),
@@ -963,7 +958,8 @@ mod tests {
             .any(|e| e.path == "src/excluded/broken.rs"),
         "canonical scanner must prune src/excluded/broken.rs despite nested !whitelist"
     );
-    let f3_conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let f3_conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let f3_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &[
@@ -975,7 +971,7 @@ mod tests {
             String::from("other/ignored_broken.rs"),
             String::from("custom_plans/broken.rs"),
         ],
-        conn: Some(&f3_conn),
+        reader: Some(f3_conn.reader()),
         architecture: None,
         policy: &policy,
         git_baseline: None,
@@ -1031,7 +1027,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     let unborn_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: unborn.root(),
         paths: &[String::from("src/lib.rs")],
-        conn: None,
+        reader: None,
         architecture: None,
         policy: &policy,
         git_baseline: Some("HEAD"),
@@ -1156,11 +1152,12 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     ];
 
     // DB snapshot mode: all 4 arch rules + signature_changed with external_callers & covering_tests.
-    let conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let db_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &check_paths,
-        conn: Some(&conn),
+        reader: Some(conn.reader()),
         architecture: Some(&arch),
         policy: &policy,
         git_baseline: Some("HEAD"),
@@ -1208,7 +1205,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     let ram_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &check_paths,
-        conn: None,
+        reader: None,
         architecture: Some(&arch),
         policy: &policy,
         git_baseline: Some("HEAD"),
@@ -1252,7 +1249,8 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     alias_arch.rules.push(forbid_calls);
 
     let alias_conn =
-        reader::open_strict_readonly_snapshot(&alias_ws.db(), alias_ws.root(), None).unwrap();
+        LockedCodeMapSession::open_strict_readonly_snapshot(&alias_ws.db(), alias_ws.root(), None)
+            .unwrap();
     for (label, body) in [
         (
             "qualified",
@@ -1264,11 +1262,11 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         ),
     ] {
         alias_ws.write("src/caller.rs", body);
-        for (mode, conn_opt) in [("db", Some(&*alias_conn)), ("ram", None)] {
+        for (mode, conn_opt) in [("db", Some(alias_conn.reader())), ("ram", None)] {
             let rep = evaluate_edit_pulse(&EditPulseRequest {
                 workspace_root: alias_ws.root(),
                 paths: &[String::from("src/caller.rs")],
-                conn: conn_opt,
+                reader: conn_opt,
                 architecture: Some(&alias_arch),
                 policy: &policy,
                 git_baseline: None,
@@ -1391,8 +1389,12 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     explicit_exact_call.confidences = vec![acdd_core::lint::LintEdgeConfidence::Exact];
     parity_arch.rules.push(explicit_exact_call);
 
-    let parity_conn =
-        reader::open_strict_readonly_snapshot(&parity_ws.db(), parity_ws.root(), None).unwrap();
+    let parity_conn = LockedCodeMapSession::open_strict_readonly_snapshot(
+        &parity_ws.db(),
+        parity_ws.root(),
+        None,
+    )
+    .unwrap();
     let page = acdd_core::response::QueryOptions::resolve(
         &acdd_core::response::ResponsePolicy::default(),
         Some(100),
@@ -1401,9 +1403,9 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         None,
     )
     .unwrap();
-    let persisted = acdd_index::db::lint::run_lint(
-        &parity_conn,
-        &acdd_index::db::lint::LintRequest {
+    let persisted = parity_conn
+        .reader()
+        .run_lint(&acdd_index::db::lint::LintRequest {
             target: None,
             paths: None,
             categories: Some(&[acdd_core::lint::LintCategory::Arch]),
@@ -1495,11 +1497,11 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         1,
         "explicit confidences=[exact] must admit exact call control in persisted lint"
     );
-    for (mode, conn_opt) in [("db", Some(&*parity_conn)), ("ram", None)] {
+    for (mode, conn_opt) in [("db", Some(parity_conn.reader())), ("ram", None)] {
         let rep = evaluate_edit_pulse(&EditPulseRequest {
             workspace_root: parity_ws.root(),
             paths: &[String::from("src/ext_sel.rs"), String::from("app.py")],
-            conn: conn_opt,
+            reader: conn_opt,
             architecture: Some(&parity_arch),
             policy: &policy,
             git_baseline: None,
@@ -1602,11 +1604,12 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         "src/api.rs",
         "#[cfg(test)]\nmod shifted_tests {\n    #[test]\n    fn dummy() { assert_eq!(1, 1); }\n}\npub fn compute(x: i32, _shifted: bool) -> i32 { x + 1 }\n",
     );
-    let f2_conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let f2_conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let f2_report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
         paths: &[String::from("src/api.rs")],
-        conn: Some(&f2_conn),
+        reader: Some(f2_conn.reader()),
         architecture: None,
         policy: &policy,
         git_baseline: Some("HEAD"),
@@ -1668,7 +1671,8 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
         "pub fn governed_api_renamed() -> i32 { 7 }\n",
     );
 
-    let conn = reader::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
+    let conn =
+        LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let policy = WorkspacePathPolicy::default();
     let report = evaluate_edit_pulse(&EditPulseRequest {
         workspace_root: ws.root(),
@@ -1676,7 +1680,7 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
             String::from("docs/guide.md"),
             String::from("src/governed.rs"),
         ],
-        conn: Some(&conn),
+        reader: Some(conn.reader()),
         architecture: None,
         policy: &policy,
         git_baseline: None,

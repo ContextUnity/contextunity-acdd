@@ -14,8 +14,32 @@ fn response_only_default_config_is_outside_source_inventory() {
     workspace.write("nested/acdd.yaml", "service: nested\n");
     let database = workspace.path(".acdd/index.sqlite");
     let server = Server::new(workspace.root().to_path_buf(), database.clone());
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(20),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
     let read = || {
-        server.read(|conn| Ok(json!({"files": reader::rows(conn, "SELECT path FROM files ORDER BY path", &[], 20)?}))).unwrap()
+        server
+            .read(|reader| {
+                let res = reader.query_with_path_options(
+                    "sql",
+                    Some("SELECT path FROM files ORDER BY path"),
+                    None,
+                    &opts,
+                )?;
+                Ok(json!({"files": res["rows"]["items"]}))
+            })
+            .unwrap()
     };
     let before = read();
     let before_bytes = fs::read(&database).unwrap();

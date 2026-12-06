@@ -242,6 +242,26 @@ pub fn prune_old_run_trace_dirs(
     Ok(())
 }
 
+/// Remove closed `.acdd/run/<run_id>/` directories using a read-only `SqliteStateReader` on `state_db`.
+///
+/// Fails closed (deletes nothing) if `state_db` cannot be queried.
+pub fn prune_old_run_trace_dirs_for_state_db(
+    primary_worktree: &Path,
+    state_db: PathBuf,
+    retain_traces: usize,
+    max_total_bytes: Option<u64>,
+    exempt_run_id: Option<&str>,
+) -> Result<(), AcddError> {
+    let reader = crate::store::sqlite::SqliteStateReader::new(state_db);
+    prune_old_run_trace_dirs(
+        primary_worktree,
+        &reader,
+        retain_traces,
+        max_total_bytes,
+        exempt_run_id,
+    )
+}
+
 /// Append a single JSONL trace event to `<primary_worktree>/.acdd/run/<run_id>/traces.jsonl`
 /// under `<git_common_dir>/acdd/traces.lock` (leaf lock, never inside `StateTx`).
 pub fn append_trace_event(
