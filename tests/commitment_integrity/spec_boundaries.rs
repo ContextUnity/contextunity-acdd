@@ -88,6 +88,40 @@ fn inv_spec_crate_boundary_and_workspace_deps_ssot() {
         );
     }
 
+    // 1b. Root `Cargo.toml` `[dependencies]` must stay free of `rusqlite`, `tree-sitter`, and
+    //     `pulldown-cmark` (confined to `crates/acdd-index/Cargo.toml`), and `[dev-dependencies]`
+    //     must not depend on `pulldown-cmark`.
+    let root_deps = root_cargo
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .expect("root Cargo.toml [dependencies]");
+    for banned in ["rusqlite", "tree-sitter", "pulldown-cmark"] {
+        assert!(
+            !root_deps.contains_key(banned),
+            "root Cargo.toml [dependencies] must not depend on '{banned}' (confine to acdd-index)"
+        );
+    }
+    if let Some(root_dev_deps) = root_cargo
+        .get("dev-dependencies")
+        .and_then(toml::Value::as_table)
+    {
+        assert!(
+            !root_dev_deps.contains_key("pulldown-cmark"),
+            "root Cargo.toml [dev-dependencies] must not depend on 'pulldown-cmark'"
+        );
+    }
+    let index_cargo = parsed_toml(&manifest_dir.join("crates/acdd-index/Cargo.toml"));
+    let index_deps = index_cargo
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .expect("crates/acdd-index/Cargo.toml [dependencies]");
+    for confined in ["rusqlite", "tree-sitter", "pulldown-cmark"] {
+        assert!(
+            index_deps.contains_key(confined),
+            "crates/acdd-index/Cargo.toml [dependencies] must own '{confined}'"
+        );
+    }
+
     // 2. `crates/acdd-core` never depends on `acdd-spec`; `crates/acdd-spec` only depends on
     //    `acdd-core` + `{serde, serde_json, serde_yaml, schemars}`.
     let core_cargo = parsed_toml(&manifest_dir.join("crates/acdd-core/Cargo.toml"));

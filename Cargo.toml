@@ -99,9 +99,6 @@ acdd-state = { workspace = true }
 indexmap = { workspace = true }
 rmcp = { workspace = true }
 clap = { workspace = true }
-rusqlite = { workspace = true }
-tree-sitter = { workspace = true }
-pulldown-cmark = { workspace = true }
 rayon = { workspace = true }
 tokio = { workspace = true }
 ignore = { workspace = true }
@@ -120,6 +117,8 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 acdd-state = { path = "crates/acdd-state", features = ["test-support"] }
+rusqlite = { workspace = true }
+tree-sitter = { workspace = true }
 
 [profile.release]
 opt-level = 3
