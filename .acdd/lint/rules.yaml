@@ -337,6 +337,26 @@ rules:
       external_symbols: ["rusqlite", "tree_sitter", "rmcp", "clap"]
     message: "src/telemetry.rs must stay decoupled from index, db, state_bridge, and transport layers"
 
+  - id: ARCH-HOST-SQLITE-CONFINED
+    severity: error
+    kind: forbid_dependency
+    from:
+      zones: [host_engine, host_state_bridge, host_format, host_cli, host_mcp, host_telemetry]
+      paths: ["src/**"]
+    to:
+      zones: [state_sqlite]
+      external_symbols: ["rusqlite", "SqliteStateReader"]
+    message: "Host src/** modules must stay free of rusqlite and SqliteStateReader; route through acdd-index and acdd-state facades"
+
+  - id: ARCH-HOST-PARSER-FREE
+    severity: error
+    kind: forbid_dependency
+    from:
+      paths: ["src/**"]
+    to:
+      external_symbols: ["tree_sitter", "pulldown_cmark"]
+    message: "Host src/** modules must stay free of tree_sitter and pulldown_cmark; parser crates are confined to acdd-index"
+
   - id: ARCH-ZONE-DAG-ACYCLIC
     severity: error
     kind: forbid_cycles
@@ -472,7 +492,7 @@ rules:
     message: "Library crates must resolve spec collections from config instead of hardcoding \"retrospectives\""
 
   # INV-READ-SURFACES-RESPONSE-ONLY (ADR 0006): read, query, and navigation surfaces never write files.
-  # Index build (src/engine/pipeline, crates/acdd-index/src/db/writer, db/cache.rs), init
+  # Index build (crates/acdd-index/src/pipeline, crates/acdd-index/src/db/writer, db/cache.rs), init
   # (src/engine/init.rs), and state commands stay outside this owner set; CLI read/query dispatch,
   # the shared CLI/MCP overview and analyze owners (src/state_bridge/overview.rs, dispatch_analyze
   # in src/state_bridge/mod.rs), and guide navigation (whose `init` topic delegates to
