@@ -295,6 +295,9 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
             status: BlackboardStatus::Open,
             payload: format!("note-{i}:{}", "z".repeat(600)),
             created_at: "2026-11-17T10:00:00.000Z".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: i,
         })
         .collect();
 
@@ -375,6 +378,9 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         status: BlackboardStatus::Open,
         payload: "y".repeat(120),
         created_at: "2026-11-17T10:00:00.000Z".to_owned(),
+        mentions: Vec::new(),
+        thread_id: None,
+        seq: 99,
     }];
     let with_slice = build_claim_context(
         &ClaimContextRequest {
@@ -470,6 +476,9 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
             status: BlackboardStatus::Open,
             payload: payload.to_owned(),
             created_at: "2026-11-20T10:00:00.000Z".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: id,
         };
     bb_req.blackboard_items = vec![
         make_bb(

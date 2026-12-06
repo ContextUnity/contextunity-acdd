@@ -18,7 +18,7 @@ use rmcp::{
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Execute a canonical active-run state lifecycle command (`start`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`) or read-only active-run query (`status`, `list`, `show`, `next`, `context`, `observability`). Use CLI `acdd roadmap` or `acdd draft` for spec planning/authoring. Read-only actions operate over `SQLITE_OPEN_READ_ONLY` with zero database creation."
+        description = "Execute a canonical active-run state lifecycle command (`start`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`) or read-only active-run query (`status`, `list`, `show`, `next`, `context`, `observability`, `swarm_pulse`, `swarm_wait`). Use CLI `acdd roadmap` or `acdd draft` for spec planning/authoring. Read-only actions operate over `SQLITE_OPEN_READ_ONLY` with zero database creation."
     )]
     async fn acdd_state(&self, Parameters(p): Parameters<StateInput>) -> CallToolResult {
         state_tools::acdd_state(self, p).await
@@ -46,7 +46,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read (`StateQuery::BlackboardRead` over `SQLITE_OPEN_READ_ONLY`) or post (`StateCommand::BlackboardPost`) run-, node-, or recipient-scoped blackboard entries."
+        description = "Read (`StateQuery::BlackboardRead`), post (`StateCommand::BlackboardPost`), or wait (`StateQuery::BlackboardWait`, default `mentions_only: true`) on run-, thread-, or `@mention`-scoped blackboard entries."
     )]
     async fn acdd_blackboard(&self, Parameters(p): Parameters<BlackboardInput>) -> CallToolResult {
         state_tools::acdd_blackboard(self, p).await

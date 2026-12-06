@@ -20,7 +20,8 @@ pub mod sys;
 pub mod telemetry;
 
 pub use swarm::{
-    AgentReuseMode, AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource,
+    AgentReuseMode, AgentReusePolicy, BlackboardRecipient, BlackboardWaitReq, GateMode, SwarmDef,
+    SwarmPulseResp, SwarmSupervisorDef, WithSource,
 };
 
 pub use fs::is_doc_path;

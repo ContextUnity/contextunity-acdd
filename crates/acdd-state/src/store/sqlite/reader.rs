@@ -829,6 +829,20 @@ fn list_blackboard_inner(
         clauses.push("status = ?");
         bind_values.push(SqlValue::Text(status.as_str().to_owned()));
     }
+    if let Some(thread_id) = &req.thread_id {
+        clauses.push("thread_id = ?");
+        bind_values.push(SqlValue::Text(thread_id.clone()));
+    }
+    if let Some(since_seq) = req.since_seq {
+        clauses.push("seq > ?");
+        bind_values.push(SqlValue::Integer(since_seq));
+    }
+    if let Some(recipient) = &req.recipient {
+        clauses.push("EXISTS (SELECT 1 FROM json_each(mentions_json) WHERE value IN (?, '@all'))");
+        bind_values.push(SqlValue::Text(recipient.clone()));
+    } else if req.mentions_only {
+        clauses.push("mentions_json != '[]'");
+    }
     let where_sql = clauses.join(" AND ");
 
     let count_sql = format!("SELECT COUNT(*) FROM blackboard WHERE {where_sql}");
@@ -844,10 +858,10 @@ fn list_blackboard_inner(
     page_params.push(SqlValue::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
 
     let page_sql = format!(
-        "SELECT id, run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status, payload, created_at
+        "SELECT id, run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status, payload, created_at, mentions_json, thread_id, seq
          FROM blackboard
          WHERE {where_sql}
-         ORDER BY id ASC
+         ORDER BY seq ASC, id ASC
          LIMIT ? OFFSET ?"
     );
     let mut stmt = conn

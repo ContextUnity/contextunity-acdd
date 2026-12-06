@@ -486,6 +486,9 @@ pub(crate) fn handle_reopen_dyn(
                     status: BlackboardStatus::Open,
                     payload: format!("Reopened {cursor}: {}", reason.trim()),
                     created_at: obs.now_utc.clone(),
+                    mentions: Vec::new(),
+                    thread_id: None,
+                    seq: 0,
                 });
             }
         }
@@ -621,6 +624,15 @@ pub(crate) fn handle_blackboard_post_dyn(
             })
             .transpose()?;
 
+        let profile = crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)?;
+        let (mentions, thread_id) = crate::usecases::swarm_ops::extract_blackboard_mentions(
+            &snapshot,
+            &profile,
+            node_id.as_deref().or(recipient_node_id.as_deref()),
+            recipient_node_id.as_deref(),
+            &req.payload,
+        );
+
         let item = BlackboardRecord {
             id: None,
             run_id: snapshot.run.run_id,
@@ -633,6 +645,9 @@ pub(crate) fn handle_blackboard_post_dyn(
             status: BlackboardStatus::Open,
             payload: req.payload,
             created_at: acdd_core::telemetry::now_utc_iso_ms(),
+            mentions,
+            thread_id,
+            seq: 0,
         };
 
         let stored = exec_tx_with(backend, |tx| tx.insert_blackboard(&item))?;

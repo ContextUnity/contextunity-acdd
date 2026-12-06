@@ -87,6 +87,15 @@ pub fn render_state_query_markdown(
             });
             super::coordination::render_blackboard_markdown(&val, title)
         }
+        StateQueryOutput::BlackboardWait(resp) => {
+            let val = serde_json::json!({
+                "run_id": resp.run_id,
+                "messages": resp.items,
+                "last_seq": resp.last_seq,
+                "timed_out": resp.timed_out,
+            });
+            super::coordination::render_blackboard_markdown(&val, title)
+        }
         StateQueryOutput::Observability(resp) => match resp.prometheus_text {
             Some(ref prom) => format!("# Observability\n\n```text\n{prom}\n```\n"),
             None => super::core::render_serializable(&resp.snapshot, "Observability"),

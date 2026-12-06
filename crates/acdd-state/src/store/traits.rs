@@ -103,6 +103,14 @@ pub trait StateReader: Send + Sync {
     ) -> Result<SwarmRuntimeState, AcddError> {
         Ok(SwarmRuntimeState::default())
     }
+
+    /// Wait for a commit/change notification up to `timeout` without busy-polling.
+    fn wait_for_change(&self, timeout: std::time::Duration) -> bool {
+        if !timeout.is_zero() {
+            std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)));
+        }
+        false
+    }
 }
 
 /// Atomic transactional write interface executed inside `StateBackend::exec_tx`.

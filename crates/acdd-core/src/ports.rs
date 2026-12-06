@@ -425,6 +425,11 @@ pub trait DomainProvider: Send + Sync {
     /// Materialize a `context: [<domain>.<lens>]` section for `ClaimResp` / `ShowResp`.
     fn provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>;
 
+    /// Optional read-only domain health projection for `acdd swarm pulse`.
+    fn swarm_health(&self, _run_id: &str, _container: Option<&str>) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
     /// Invoke an optional plugin tool registered under `<domain>_<name>`.
     fn call_tool(
         &self,
@@ -885,6 +890,20 @@ impl CompositeDomainProvider {
             .input_schema
             .validate_value(args, &format!("tool.{full_name}.args"))?;
         entry.provider.call_tool(&tool.def.name, args, req)
+    }
+
+    /// Collect optional read-only `DomainProvider::swarm_health` projections across enabled domains.
+    pub fn swarm_health(&self, run_id: &str, container: Option<&str>) -> Result<Option<Value>> {
+        let mut health_map = serde_json::Map::new();
+        for (domain_id, entry) in &self.providers {
+            if !entry.enabled {
+                continue;
+            }
+            if let Some(val) = entry.provider.swarm_health(run_id, container)? {
+                health_map.insert(domain_id.clone(), val);
+            }
+        }
+        Ok((!health_map.is_empty()).then_some(Value::Object(health_map)))
     }
 
     fn active_provider(&self, domain: &str) -> std::result::Result<&RegisteredProvider, AcddError> {

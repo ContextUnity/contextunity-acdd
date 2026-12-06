@@ -690,6 +690,9 @@ pub(super) fn attach_container_blackboard_cleanup(
                         status: BlackboardStatus::CarriedOver,
                         payload: src.payload.clone(),
                         created_at: acdd_core::telemetry::now_utc_iso_ms(),
+                        mentions: src.mentions.clone(),
+                        thread_id: src.thread_id.clone(),
+                        seq: 0,
                     });
                 }
             }
@@ -747,6 +750,9 @@ mod tests {
                     status: BlackboardStatus::Open,
                     payload: format!("draft-{idx}"),
                     created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    mentions: Vec::new(),
+                    thread_id: None,
+                    seq: 0,
                 })?;
             }
             tx.insert_blackboard(&BlackboardRecord {
@@ -761,6 +767,9 @@ mod tests {
                 status: BlackboardStatus::Open,
                 payload: "defer-once".to_owned(),
                 created_at: "2026-01-01T00:00:01Z".to_owned(),
+                mentions: Vec::new(),
+                thread_id: None,
+                seq: 0,
             })?;
             tx.insert_blackboard(&BlackboardRecord {
                 id: None,
@@ -774,6 +783,9 @@ mod tests {
                 status: BlackboardStatus::CarriedOver,
                 payload: "defer-once".to_owned(),
                 created_at: "2026-01-01T00:00:02Z".to_owned(),
+                mentions: Vec::new(),
+                thread_id: None,
+                seq: 0,
             })?;
             Ok(())
         })

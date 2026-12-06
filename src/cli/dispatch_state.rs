@@ -1,4 +1,4 @@
-use super::args::Command;
+use super::args::{Command, SwarmCommand};
 use super::paths;
 use crate::{
     format::{self, OutputFormat},
@@ -14,10 +14,11 @@ use acdd_state::types::{
     BlackboardStatus, BlackboardTopic, RejectionFindings, ReviewEvidence, RunStatus, SubmitAction,
 };
 use acdd_state::usecases::{
-    ArtifactSelector, BlackboardPostReq, BlackboardReadReq, CallPluginToolReq, CallPluginToolResp,
-    ClaimReq, ClearReq, ContextReq, DraftReq, ExtendScopeReq, ListReq, NextReq, ReopenReq,
-    RoadmapReq, RunReq, ShowReq, SnapshotAction, SnapshotReq, StartReq, StateCommand,
-    StateCommandOutput, StateQuery, StatusReq, SubmitReq, SubtaskReq, SyncReq, VerifyReq,
+    ArtifactSelector, BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq,
+    CallPluginToolReq, CallPluginToolResp, ClaimReq, ClearReq, ContextReq, DraftReq,
+    ExtendScopeReq, ListReq, NextReq, ReopenReq, RoadmapReq, RunReq, ShowReq, SnapshotAction,
+    SnapshotReq, StartReq, StateCommand, StateCommandOutput, StateQuery, StatusReq, SubmitReq,
+    SubtaskReq, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq, SyncReq, VerifyReq,
 };
 use acdd_state::workflow::{ProofDef, ProofKind};
 use anyhow::Result;
@@ -80,6 +81,7 @@ impl CliStateCtx<'_> {
     fn command(&self, mut cmd: StateCommand) -> Result<(Value, Option<String>)> {
         if let Some((slot, has_wt)) = match &mut cmd {
             StateCommand::Claim(r) => Some((&mut r.run, r.worktree.is_some())),
+            StateCommand::SwarmClaim(r) => Some((&mut r.claim.run, r.claim.worktree.is_some())),
             StateCommand::Verify(r) => Some((&mut r.run, r.worktree.is_some())),
             StateCommand::Submit(r) => Some((&mut r.run, r.worktree.is_some())),
             StateCommand::CallPluginTool(r) => Some((&mut r.run, r.worktree.is_some())),
@@ -99,6 +101,7 @@ impl CliStateCtx<'_> {
         let worktree = match &cmd {
             StateCommand::Start(_) | StateCommand::Sync(_) => Some(self.checkout_root),
             StateCommand::Claim(req) => req.worktree.as_deref(),
+            StateCommand::SwarmClaim(req) => req.claim.worktree.as_deref(),
             StateCommand::Verify(req) => req.worktree.as_deref(),
             StateCommand::Submit(req) => req.worktree.as_deref(),
             StateCommand::CallPluginTool(req) => req.worktree.as_deref(),
@@ -129,6 +132,9 @@ impl CliStateCtx<'_> {
             StateQuery::Context(r) => Some(&mut r.run),
             StateQuery::Next(r) => Some(&mut r.run),
             StateQuery::BlackboardRead(r) => Some(&mut r.run),
+            StateQuery::BlackboardWait(r) => Some(&mut r.run),
+            StateQuery::SwarmPulse(r) => Some(&mut r.run),
+            StateQuery::SwarmWait(r) => Some(&mut r.run),
             StateQuery::List(_)
             | StateQuery::Observability(_)
             | StateQuery::Roadmap(_)
@@ -711,6 +717,11 @@ pub(super) fn dispatch(
             limit,
             offset,
             generation,
+            thread_id,
+            since_seq,
+            recipient,
+            mentions_only,
+            timeout,
         } => match action.as_str() {
             "read" => {
                 let topic = topic
@@ -744,6 +755,10 @@ pub(super) fn dispatch(
                         limit,
                         offset,
                         generation,
+                        thread_id,
+                        since_seq,
+                        recipient,
+                        mentions_only: mentions_only.unwrap_or(false),
                     }),
                 )
             }
@@ -776,9 +791,83 @@ pub(super) fn dispatch(
                     payload: payload_val,
                 }))
             }
+            "wait" => {
+                let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
+                    state_err_invalid(
+                        "blackboard --action wait requires a positive --timeout <seconds> (> 0)",
+                    )
+                })?;
+                let parsed_recipient = recipient
+                    .as_deref()
+                    .map(acdd_core::BlackboardRecipient::from_str)
+                    .transpose()?;
+                state_ctx.query(
+                    root,
+                    StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+                        run,
+                        wait: acdd_core::BlackboardWaitReq {
+                            since_seq: since_seq.unwrap_or(0),
+                            mentions_only: mentions_only.unwrap_or(true),
+                            thread_id,
+                            recipient: parsed_recipient,
+                            timeout_seconds,
+                        },
+                    }),
+                )
+            }
             other => Err(state_err_invalid(format!(
-                "blackboard --action must be 'read' or 'post', got '{other}'\nhint: use --action read [--topic ...] [--status ...] or --action post --topic <topic> --payload \"<text>\""
+                "blackboard --action must be 'read', 'post', or 'wait', got '{other}'\nhint: use --action read [--topic ...] [--status ...] or --action post --topic <topic> --payload \"<text>\" or --action wait --timeout <seconds>"
             ))),
+        },
+        Command::Swarm { command } => match command {
+            SwarmCommand::Claim {
+                worker,
+                run,
+                node,
+                container,
+                session_fingerprint,
+                force,
+                worktree,
+                detail,
+            } => {
+                let worker_id = WorkerId::new(&worker)?;
+                let parsed_detail =
+                    super::dispatch_code::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
+                state_ctx.command(StateCommand::SwarmClaim(SwarmClaimReq {
+                    claim: ClaimReq {
+                        run,
+                        node,
+                        worker_id,
+                        session_fingerprint,
+                        force,
+                        steal_remote: false,
+                        worktree,
+                        detail: parsed_detail,
+                    },
+                    container,
+                }))
+            }
+            SwarmCommand::Pulse { run, container } => state_ctx.query(
+                root,
+                StateQuery::SwarmPulse(SwarmPulseReq { run, container }),
+            ),
+            SwarmCommand::Wait {
+                run,
+                container,
+                timeout,
+            } => {
+                let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
+                    state_err_invalid("swarm wait requires a positive --timeout <seconds> (> 0)")
+                })?;
+                state_ctx.query(
+                    root,
+                    StateQuery::SwarmWait(SwarmWaitReq {
+                        run,
+                        container,
+                        timeout_seconds,
+                    }),
+                )
+            }
         },
         Command::Snapshot {
             mut action,

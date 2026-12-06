@@ -383,9 +383,9 @@ pub enum Command {
         #[arg(long, env = "ACDD_RUN")]
         run: Option<String>,
     },
-    /// Read from or post to the run blackboard (`read | post`).
+    /// Read from, post to, or wait on the run blackboard (`read | post | wait`).
     Blackboard {
-        /// Blackboard action (`read` or `post`).
+        /// Blackboard action (`read`, `post`, or `wait`).
         #[arg(long, default_value = "read")]
         action: String,
         /// Optional run ID or name selector.
@@ -424,6 +424,27 @@ pub enum Command {
         /// Optional `runs.generation` pin for `read`.
         #[arg(long)]
         generation: Option<u64>,
+        /// Optional container thread cursor (`thread_id`) for `read` or `wait`.
+        #[arg(long)]
+        thread_id: Option<String>,
+        /// Return entries strictly newer than this monotonic sequence number (`seq > since_seq`).
+        #[arg(long)]
+        since_seq: Option<i64>,
+        /// Optional `@mention` recipient filter (`@worker-a`, `@coordinator`, `@agent:<name>`, `@all`).
+        #[arg(long)]
+        recipient: Option<String>,
+        /// Filter exclusively to matching `@mention` entries (defaults to `true` on `wait`, `false` on `read`).
+        #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+        mentions_only: Option<bool>,
+        /// Mandatory bounded wait timeout in seconds for `--action wait` (`> 0`).
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
+    /// Operational swarm control (`claim | pulse | wait`).
+    Swarm {
+        /// Swarm subcommand.
+        #[command(subcommand)]
+        command: SwarmCommand,
     },
     /// Clear/cancel an active `Run` into `run_tombstones(terminal_status = 'cleared')`.
     Clear {
@@ -849,6 +870,59 @@ pub enum QueryCommand {
         #[arg(long)]
         /// Minimum line count for duplicates detection (defaults to engine default: 5).
         min_lines: Option<usize>,
+    },
+}
+
+/// Subcommands under `acdd swarm`.
+#[derive(Subcommand, Debug, Clone)]
+pub enum SwarmCommand {
+    /// Atomically claim the next ready shard/gate (optionally scoped to `--container`).
+    Claim {
+        /// Worker identifier claiming the shard.
+        #[arg(long)]
+        worker: String,
+        /// Optional run ID or name selector.
+        #[arg(long, env = "ACDD_RUN")]
+        run: Option<String>,
+        /// Optional explicit shard/gate cursor.
+        #[arg(long)]
+        node: Option<String>,
+        /// Optional container cursor to scope auto-selection.
+        #[arg(long)]
+        container: Option<String>,
+        /// Optional worker session fingerprint.
+        #[arg(long)]
+        session_fingerprint: Option<String>,
+        /// Force lease replacement.
+        #[arg(long)]
+        force: bool,
+        /// Explicit worktree path override.
+        #[arg(long)]
+        worktree: Option<PathBuf>,
+        /// Response detail budget (`compact` default or `full`).
+        #[arg(long)]
+        detail: Option<String>,
+    },
+    /// Read-only `< 5 ms` operational swarm status pulse (`SwarmPulseResp`).
+    Pulse {
+        /// Optional run ID or name selector.
+        #[arg(long, env = "ACDD_RUN")]
+        run: Option<String>,
+        /// Optional container cursor filter.
+        #[arg(long)]
+        container: Option<String>,
+    },
+    /// Bounded wait until the swarm/container settles or `--timeout` expires.
+    Wait {
+        /// Optional run ID or name selector.
+        #[arg(long, env = "ACDD_RUN")]
+        run: Option<String>,
+        /// Optional container cursor filter.
+        #[arg(long)]
+        container: Option<String>,
+        /// Mandatory bounded wait timeout in seconds (`> 0`).
+        #[arg(long)]
+        timeout: Option<u64>,
     },
 }
 

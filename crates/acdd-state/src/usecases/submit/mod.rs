@@ -834,7 +834,60 @@ fn eval_submit_with_swarm_or_mark_stale(
         &swarm_ctx,
     )?;
     match swarm_eval.evaluation {
-        SubmitEvaluation::Apply(plan) => {
+        SubmitEvaluation::Apply(mut plan) => {
+            for patch in &plan.node_patches {
+                if !matches!(
+                    patch.new_status,
+                    NodeStatus::Completed | NodeStatus::Escalated
+                ) {
+                    continue;
+                }
+                let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
+                    continue;
+                };
+                if node.kind != NodeKind::Container || node.node_id == "root:tasks#0" {
+                    continue;
+                }
+                let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
+                if let Ok(profile) =
+                    crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)
+                {
+                    let (coord_agent, coord_container, _) =
+                        crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
+                            snapshot,
+                            &profile,
+                            Some(&node.node_id),
+                        );
+                    if let Some(coord) = coord_agent {
+                        mentions.push(format!("@agent:{coord}"));
+                        if let Some(cid) = coord_container {
+                            mentions.push(
+                                crate::usecases::swarm_ops::scoped_coordinator_mention(&coord, &cid),
+                            );
+                        }
+                    }
+                }
+                plan.new_blackboard.push(crate::types::BlackboardRecord {
+                    id: None,
+                    run_id: snapshot.run.run_id.clone(),
+                    node_id: Some(node.node_id.clone()),
+                    recipient_node_id: None,
+                    subtask_ref: None,
+                    gate: Some(node.gate_id.clone()),
+                    author: "system".to_owned(),
+                    topic: crate::types::BlackboardTopic::Notes,
+                    status: crate::types::BlackboardStatus::Open,
+                    payload: format!(
+                        "container_settled: {} status={}",
+                        node.node_id,
+                        patch.new_status.as_str()
+                    ),
+                    created_at: obs.now_utc.clone(),
+                    mentions,
+                    thread_id: Some(node.node_id.clone()),
+                    seq: 0,
+                });
+            }
             swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
             Ok((plan, swarm_eval))
         }
