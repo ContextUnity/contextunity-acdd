@@ -10,6 +10,10 @@ guidance:
 owners:
   - crates/acdd-state/src/context/
   - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/workflow/schema/
+  - crates/acdd-state/src/workflow/validate/
+  - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/types/
   - crates/acdd-state/src/usecases/submit/
   - crates/acdd-state/tests/state_integration/
   - .acdd/workflows/default.yaml
@@ -21,10 +25,12 @@ owners:
 invariants:
   - 'INV-REVIEW-SIGNALS: tasks.review context reports, for the candidate under review, the per-round production net LOC delta, existing test assertions removed or loosened by the diff, and changed paths declared in another task scope, computed by the same owners that measure budgets and scopes.'
   - 'INV-BLUEPRINT-BEHAVIOR-CONTRACT: A blueprint task slice carries non-empty consumers, edge_cases, and reference_patterns, and blueprint_synthesis.review evidence carries a spec_audit verdict; submit fails closed when any is missing.'
+  - 'INV-DECLARATIVE-FAIL-ROUTING: Gate rejection routing uses a declarative fail map keyed by schema-defined rejection kinds (supporting per-route target and explicit reset_context, ordered by barrier priority in mode: parallel) rather than hardcoded fail_drift/RejectionKind magic, validated statically against the gate proof schema.'
 acceptance_criteria:
   - 'AC-01: GIVEN a task candidate that adds production code across two rejected rounds, deletes or weakens an assertion in an existing test file, and edits a path declared by another task, WHEN the reviewer claims tasks.review, THEN ClaimResp reports each round delta, each weakened assertion location, and each foreign-scope path within the claim Tier 1 budget.'
   - 'AC-02: GIVEN a blueprint slice without consumers, edge_cases, or reference_patterns, or a blueprint review without spec_audit, WHEN submitted, THEN submit fails closed naming the missing field; a complete blueprint passes.'
-  - 'AC-03: GIVEN the completed milestone, WHEN acdd validate, acdd docs check, ./website/build.sh --check, and workspace tests run, THEN they pass and guidance that restated these checks shrinks to pointers.'
+  - 'AC-03: GIVEN a workflow gate with a declarative fail map (e.g. architecture -> { to: rearchitect, reset_context: true }, bugfix -> build) aligned with its proof schema, WHEN acdd validate runs or parallel/leaf review gates reject with different kinds, THEN schema mismatches fail closed at validate time and runtime/barrier routing deterministically follows the declared priority and reset_context policy.'
+  - 'AC-04: GIVEN the completed milestone, WHEN acdd validate, acdd docs check, ./website/build.sh --check, and workspace tests run, THEN they pass and guidance that restated these checks shrinks to pointers.'
 required_skills:
   - acdd
   - contract-planning
@@ -88,7 +94,36 @@ subtasks:
   - subtask_ref: schema-required-fields
     title: "Make the slice fields and spec_audit required in the embedded code workflow proof schemas"
   - subtask_ref: guidance-shrink
-    title: "Replace guidance that restates the enforced fields with pointers; reconcile docs and website"
+    title: "Keep blueprint_synthesis focused on canonical owners, layer boundaries, DAG, scopes, and budgets; replace restatements with pointers and reconcile docs and website"
 ```
 
 - **Wave**: `0` (disjoint from `review-signals-lens` except `crates/acdd-state/tests/state_integration/`, split by matrix file) | **Budget**: `~80` net prod LOC.
+
+### task: declarative-fail-routing
+
+```yaml
+task_ref: declarative-fail-routing
+target: "Replace hardcoded fail_drift and two-variant RejectionKind magic with a declarative fail route map keyed by proof-schema rejection kinds (with explicit target gate, optional reset_context, and priority order for mode: parallel barriers)"
+contract_revision: 1
+depends_on:
+  - blueprint-behavior-contract
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/workflow/schema/
+  - crates/acdd-state/src/workflow/validate/
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/types/
+  - crates/acdd-state/tests/state_integration/
+  - .acdd/workflows/default.yaml
+  - docs/reference/workflows.md
+status: planned
+subtasks:
+  - subtask_ref: declarative-fail-map-schema-and-validation
+    title: "Support scalar fail: <gate> or ordered fail: { <kind>: <gate> | { to, reset_context? } } in GateDef and validate route keys against proof rejection schemas"
+  - subtask_ref: runtime-and-barrier-route-dispatch
+    title: "Route leaf and mode: parallel barrier rejections via the declared fail map and priority order, retiring hardcoded fail_drift/RejectionKind magic in code.yaml and .acdd/workflows/default.yaml"
+```
+
+- **Wave**: `1` | **Budget**: `~250` net prod LOC.

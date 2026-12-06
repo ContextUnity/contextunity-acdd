@@ -69,6 +69,16 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-neon-high
+  blueprint_reviewer:
+    mode: subagent
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 200000
+    models:
+      - gemini-4-neon-xhigh
+      - gemini-4-neon-high
+    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans."
   impl_reviewer:
     mode: subagent
     reuse:
@@ -125,6 +135,11 @@ guidance:
       - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration tests `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`, `docs/architecture/test-harness.md`)."
       - "No wall-clock asserts in seam tests (debug, macOS SSH): prove hot paths structurally; latency goes to `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups and verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
+  repo.blueprint_preflight:
+    description: "PRE-FLIGHT & THIN BLUEPRINT PROTOCOL"
+    criteria:
+      - "Start synthesize with one batched `code_map_impact` / `acdd search` sweep across migrating modules to verify `owners:` and directory `scope:` before authoring."
+      - "Keep the blueprint at architectural seam level (canonical owners, layer boundaries, task DAG, directory scopes, `max_net_loc`); leave line-level call-site mechanics to `tasks.build` + compiler/lint."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"
     criteria:
@@ -134,11 +149,14 @@ guidance:
 
 gates_patch:
   - id: blueprint_synthesis.synthesize
+    guidance: [milestone.synthesis, repo.blueprint_preflight, core.execution, code.principles, code.tools, hitl.pro]
     context:
       - paths.instructions
       - paths.adrs
       - docs.invariants
       - specs.memories
+  - id: blueprint_synthesis.review
+    agent: blueprint_reviewer
   - id: tasks
     coordinator: coordinator
     swarm:

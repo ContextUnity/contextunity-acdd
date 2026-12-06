@@ -58,6 +58,7 @@ contract-breaking mutation that the test rejects.
   homogeneous rule into sibling files.
 - **Target consolidation**: Keep tests inside the repository's canonical domain
   test suites rather than spawning new standalone test binaries.
+- **Recursive depth (`>= 2`), composition & parity**: Test recursive/nested schemas at depth `>= 2` (never only `depth = 1` leaf lists), cover pairwise feature combinations (either positively or via fail-closed rejection), assert 1:1 parity between preview/dry-run planners and actual execution/materialization, and keep at least one smoke test running against the project's canonical shipped/default configuration rather than only toy fixtures.
 
 ## 4. Lowest Honest Isolation & Speed
 
