@@ -16,7 +16,7 @@ use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::graph::is_post_task_root_node;
 use crate::machine::verify::detect_scope_violations;
 use crate::machine::{
-    container_scope, evaluate_submit, MachineProfileInput, SubmitEvaluation, SubmitInput,
+    container_scope, MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation,
 };
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
@@ -32,7 +32,7 @@ use crate::usecases::lifecycle::{
     resolve_bound_node_worktree, resolve_repo_layout_optional, with_repo_lock_and_maintenance,
     LoadedRunGraph,
 };
-use crate::usecases::queries::find_profile_gate_def;
+use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::usecases::verify::find_machine_gate;
 use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
 use crate::workflow::ResolvedWorkflow;
@@ -81,7 +81,7 @@ pub(crate) fn handle_submit_dyn(
                 let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node).ok()?;
                 let node_id = cursor.to_node_id().ok()?;
                 let node = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id)?;
-                let gate = find_machine_gate(&loaded.machine_profile, node).ok()?;
+                let gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?;
                 let is_none = gate.save == crate::workflow::SavePolicy::None;
                 let skip_tree = loaded
                     .machine_profile
@@ -182,6 +182,19 @@ pub(crate) fn handle_submit_dyn(
     })
 }
 
+fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bool {
+    gates.iter().any(|g| {
+        g.when
+            .as_deref()
+            .and_then(|w| crate::workflow::when::WhenExpr::parse(w).ok())
+            .is_some_and(|e| e.references_diff())
+            || workflow_uses_diff(&g.children)
+            || g.swarm
+                .as_ref()
+                .is_some_and(|sw| workflow_uses_diff(&sw.gates))
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_submit_observations<'m>(
     config: &StateEngineConfig,
@@ -219,7 +232,11 @@ fn prepare_submit_observations<'m>(
         return Ok((obs, None, std::borrow::Cow::Owned(relaxed)));
     }
 
-    let mut changed_paths = if lock_free {
+    let has_real_claim_tree = node
+        .claim_tree
+        .as_ref()
+        .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'));
+    let mut scope_changed_paths = if lock_free {
         Vec::new()
     } else {
         diff_scope_changed_paths(
@@ -231,12 +248,12 @@ fn prepare_submit_observations<'m>(
         )?
     };
     if let Some(rec) = recovered {
-        changed_paths.retain(|p| p != &rec.archive_rel);
+        scope_changed_paths.retain(|p| p != &rec.archive_rel);
     }
     let is_unscoped_root = node.kind == NodeKind::RootGate && admitted_scope.is_empty();
     let scope_obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
-        changed_paths: changed_paths.clone(),
+        changed_paths: scope_changed_paths.clone(),
         path_policy: Some(policy.clone()),
         now_utc: acdd_core::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
@@ -299,11 +316,43 @@ fn prepare_submit_observations<'m>(
         cursor,
         admitted_scope,
         current_tree,
-        &changed_paths,
+        &scope_changed_paths,
         policy,
         req,
         verified_hint,
     )?;
+
+    let changed_paths = if lock_free && workflow_uses_diff(&machine_profile.gates) {
+        if has_real_claim_tree {
+            diff_scope_changed_paths(
+                target_worktree,
+                node.isolation,
+                node.baseline_commit.as_ref(),
+                node.claim_tree.as_ref(),
+                policy,
+            )?
+        } else if let Some(ref base) = node.baseline_commit {
+            diff_scope_changed_paths(
+                target_worktree,
+                crate::types::IsolationMode::Worktree,
+                Some(base),
+                None,
+                policy,
+            )?
+        } else if let Ok(head_oid) = crate::git_ops::commit::current_head_commit(target_worktree) {
+            diff_scope_changed_paths(
+                target_worktree,
+                crate::types::IsolationMode::Worktree,
+                Some(&head_oid),
+                None,
+                policy,
+            )?
+        } else {
+            Vec::new()
+        }
+    } else {
+        scope_changed_paths
+    };
 
     let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate);
     let unintegrated_tasks = if closes_container && is_post_task_root_node(snapshot, node) {
@@ -414,13 +463,13 @@ fn submit_inner(
                 ),
             )
         })?;
-    let _gate_def = find_profile_gate_def(&resolved_profile, &cursor).ok_or_else(|| {
+    let _gate_def = find_profile_gate_def_for_node(&snapshot, &resolved_profile, node).ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no gate definition found for '{cursor}'"),
         )
     })?;
-    let machine_gate = find_machine_gate(&machine_profile, node)?;
+    let machine_gate = find_machine_gate(&snapshot, &machine_profile, node)?;
 
     let primary = primary_workspace_root(config);
     let target_worktree =
@@ -485,7 +534,8 @@ fn submit_inner(
         (rec.committed_oid, Some(rec.archive_rel), None)
     } else {
         // Pre-save pure evaluation before mutating Git state.
-        let _ = eval_submit_or_mark_stale(
+        let _ = eval_submit_with_swarm_or_mark_stale(
+            config,
             backend,
             &snapshot,
             effective_machine_profile.as_ref(),
@@ -550,7 +600,8 @@ fn submit_inner(
 
     // Single shared submit evaluation, container blackboard cleanup, and SQLite finalizer.
     submit_input.snapshot_commit = committed_oid.clone();
-    let mut plan = eval_submit_or_mark_stale(
+    let (mut plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
+        config,
         backend,
         &snapshot,
         effective_machine_profile.as_ref(),
@@ -586,7 +637,7 @@ fn submit_inner(
         RunStatus::Completed
     } else {
         exec_tx_with(backend, |tx| {
-            tx.apply_transition_plan(&snapshot.run.run_id, &plan)
+            apply_swarm_plan_tx(tx, &snapshot.run.run_id, &snapshot.run.spec_digest, &plan, &swarm_eval)
         })?;
         plan.new_run_status.unwrap_or(snapshot.run.status)
     };
@@ -599,7 +650,17 @@ fn submit_inner(
         }
     }
 
-    let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
+    let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
+    for added in &swarm_eval.added_nodes {
+        if added.kind == NodeKind::TaskGate && added.status == NodeStatus::Ready {
+            if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
+                let s = c.to_string();
+                if !unblocked_nodes.contains(&s) {
+                    unblocked_nodes.push(s);
+                }
+            }
+        }
+    }
 
     let _ = append_trace_event(
         trace_layout,
@@ -670,13 +731,17 @@ fn handle_reject(
         summary: req.summary,
     };
 
-    let plan = match evaluate_submit(snapshot, machine_profile, &obs, &input)? {
-        SubmitEvaluation::Apply(plan) => plan,
-        SubmitEvaluation::MarkStaleAndReject { error, .. } => return Err(error),
-    };
+    let (plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
+        config,
+        backend,
+        snapshot,
+        machine_profile,
+        &obs,
+        &input,
+    )?;
 
     exec_tx_with(backend, |tx| {
-        tx.apply_transition_plan(&snapshot.run.run_id, &plan)
+        apply_swarm_plan_tx(tx, &snapshot.run.run_id, &snapshot.run.spec_digest, &plan, &swarm_eval)
     })?;
 
     let new_node_status = plan
@@ -737,15 +802,42 @@ fn make_submit_pass_input(
     }
 }
 
-fn eval_submit_or_mark_stale(
+fn eval_submit_with_swarm_or_mark_stale(
+    config: &StateEngineConfig,
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
     machine_profile: &MachineProfileInput,
     obs: &ValidatedObservations,
     input: &SubmitInput,
-) -> Result<TransitionPlan, AcddError> {
-    match evaluate_submit(snapshot, machine_profile, obs, input)? {
-        SubmitEvaluation::Apply(plan) => Ok(plan),
+) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
+    let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
+    let spec_json = snapshot.run.spec_path.as_deref().and_then(|rel| {
+        let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
+        let cols = crate::usecases::lifecycle::effective_spec_collections(config);
+        let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
+        let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
+        Some(crate::machine::swarm::spec_to_json(&doc))
+    });
+    let diff_json = crate::machine::swarm::build_diff_json(&obs.changed_paths);
+    let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
+        spec_json: spec_json.as_ref(),
+        run_inputs: swarm_state.run_inputs.as_ref(),
+        run_event: swarm_state.run_event.as_ref(),
+        diff_json: Some(&diff_json),
+        supervisor_interventions: Some(&swarm_state.supervisor_interventions),
+    };
+    let mut swarm_eval = crate::machine::submit::evaluate_submit_with_swarm(
+        snapshot,
+        machine_profile,
+        obs,
+        input,
+        &swarm_ctx,
+    )?;
+    match swarm_eval.evaluation {
+        SubmitEvaluation::Apply(plan) => {
+            swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
+            Ok((plan, swarm_eval))
+        }
         SubmitEvaluation::MarkStaleAndReject {
             stale_node_ids,
             preconditions,
@@ -762,6 +854,38 @@ fn eval_submit_or_mark_stale(
             Err(error)
         }
     }
+}
+
+fn apply_swarm_plan_tx(
+    tx: &mut dyn crate::store::traits::StateTx,
+    run_id: &acdd_core::ids::RunId,
+    spec_digest: &str,
+    plan: &TransitionPlan,
+    swarm_eval: &SwarmSubmitEvaluation,
+) -> Result<(), AcddError> {
+    if !swarm_eval.added_nodes.is_empty()
+        || !swarm_eval.added_dependencies.is_empty()
+        || !swarm_eval.seq_order_updates.is_empty()
+    {
+        let sync_plan = crate::machine::SyncPlan {
+            transition: plan.clone(),
+            added_nodes: swarm_eval.added_nodes.clone(),
+            added_dependencies: swarm_eval.added_dependencies.clone(),
+            removed_dependencies: Vec::new(),
+            seq_order_updates: swarm_eval.seq_order_updates.clone(),
+            spec_digest: spec_digest.to_owned(),
+        };
+        tx.apply_sync_plan(run_id, &sync_plan, None)?;
+    } else {
+        tx.apply_transition_plan(run_id, plan)?;
+    }
+    for (nid, val) in &swarm_eval.shard_inputs {
+        tx.update_node_inputs(run_id, nid, Some(val))?;
+    }
+    for (cid, count) in &swarm_eval.supervisor_interventions {
+        tx.update_supervisor_interventions(run_id, cid, *count)?;
+    }
+    Ok(())
 }
 
 fn extract_receipt_from_plan(plan: &TransitionPlan) -> Option<Receipt> {

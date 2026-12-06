@@ -2,7 +2,7 @@
 //! universal `proof: command` exit-code validation, and mechanical `fail:` routing.
 
 use crate::machine::graph::{
-    active_claim_for_node, build_preconditions, container_scope, resolve_gate_def,
+    active_claim_for_node, build_preconditions, container_scope, resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{
     ActionExecutionOutcome, MachineGateDef, MachineProfileInput, MachineProofKind,
@@ -73,7 +73,7 @@ pub fn evaluate_verify(
     )?;
     let _node_id = node.node_id.as_str();
 
-    let gate = resolve_gate_def(profile, node)?;
+    let gate = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
     let admitted_scope = container_scope(snapshot, node);
     let checks_params = Value::Array(
         gate.checks

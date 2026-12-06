@@ -166,6 +166,13 @@ pub struct MachineProfileInput {
     pub gates: Vec<MachineGateDef>,
 }
 
+impl MachineGateDef {
+    /// Return `true` when this gate is a leaf `swarm:` container (`sw.gates.is_empty()`).
+    pub fn is_leaf_swarm(&self) -> bool {
+        self.swarm.as_ref().is_some_and(|sw| sw.gates.is_empty())
+    }
+}
+
 impl MachineProfileInput {
     /// Canonical owner determining whether passing `gate` at `node` closes its owning
     /// task/run container and emits a receipt (including `save: readonly` terminal root
@@ -176,6 +183,9 @@ impl MachineProfileInput {
         node: &GateNodeRecord,
         gate: &MachineGateDef,
     ) -> bool {
+        if node.kind == NodeKind::TaskGate && gate.is_leaf_swarm() {
+            return true;
+        }
         if gate.pass.is_some() {
             return false;
         }
@@ -470,6 +480,25 @@ pub enum SubmitEvaluation {
         /// Canonical `TASK_CANDIDATE_MISMATCH` error returned after marking stale.
         error: AcddError,
     },
+}
+
+/// Extended submit evaluation including atomic `swarm:` shard materialization and
+/// persistent `swarm.supervisor` intervention counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwarmSubmitEvaluation {
+    /// Core `SubmitEvaluation` (`Apply` or `MarkStaleAndReject`).
+    pub evaluation: SubmitEvaluation,
+    /// Newly materialized `swarm:` `Task` and `TaskGate` nodes.
+    pub added_nodes: Vec<GateNodeRecord>,
+    /// Newly materialized intra-swarm `depends_on` edges.
+    pub added_dependencies: Vec<TaskDependencyRecord>,
+    /// Per-shard `inputs` JSON payloads keyed by `node_id`.
+    pub shard_inputs: Vec<(String, Value)>,
+    /// Atomic `seq_order` updates for existing nodes shifted past newly materialized shards.
+    #[serde(default)]
+    pub seq_order_updates: Vec<(String, u32)>,
+    /// Updated `supervisor_interventions` counts keyed by container `node_id`.
+    pub supervisor_interventions: Vec<(String, u32)>,
 }
 
 /// Input parameters for `plan_extend_scope`.

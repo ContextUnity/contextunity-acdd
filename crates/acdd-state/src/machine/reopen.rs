@@ -55,7 +55,9 @@ fn reset_container_children<'a>(
 ) {
     let limit = find_node(snapshot, container_id)
         .ok()
-        .and_then(|parent| crate::machine::graph::resolve_gate_def(profile, parent).ok())
+        .and_then(|parent| {
+            crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent).ok()
+        })
         .map(|g| match g.mode {
             acdd_core::GateMode::Parallel => g.max_concurrency.unwrap_or(usize::MAX).max(1),
             acdd_core::GateMode::Linear => 1,
@@ -86,7 +88,7 @@ fn reset_container_children<'a>(
         transition
             .node_patches
             .push(make_reset_patch(child, child_status, ready));
-        if child.kind == NodeKind::Container {
+        if matches!(child.kind, NodeKind::Container | NodeKind::Task) {
             reset_container_children(
                 snapshot,
                 profile,
@@ -273,7 +275,7 @@ fn reset_root_gate_reopen<'a>(
             if sib.parent_id == target.parent_id
                 && sib.seq_order > target.seq_order
                 && matches!(sib.kind, NodeKind::RootGate | NodeKind::Container)
-                && !sib.node_id.starts_with("tasks#")
+                && !crate::machine::graph::is_swarm_container_node(snapshot, sib)
                 && is_pre_task_root_node(snapshot, target) == is_pre_task_root_node(snapshot, sib)
             {
                 watch_ids.insert(sib.node_id.as_str());
@@ -304,7 +306,7 @@ pub(crate) fn plan_reopen(
     let target = crate::machine::require_active_node(snapshot, &input.node_cursor, "reopen node")?;
     let target_id = target.node_id.as_str();
 
-    if target.kind == NodeKind::Container && target.node_id.starts_with("tasks#") {
+    if crate::machine::graph::is_swarm_container_node(snapshot, target) {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("cannot reopen structural tasks block '{target_id}' directly"),

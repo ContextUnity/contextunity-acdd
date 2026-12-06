@@ -10,6 +10,7 @@ mod review_cycles;
 pub mod schedule;
 pub mod scope;
 pub mod submit;
+pub mod swarm;
 pub mod sync;
 pub mod verify;
 
@@ -17,7 +18,10 @@ pub mod verify;
 mod tests;
 
 use claim::admit_claim;
-pub use graph::{build_initial_run_graph, container_scope, effective_task_tags, matches_when};
+#[cfg(any(test, feature = "test-support"))]
+pub use graph::build_initial_run_graph;
+pub use graph::{container_scope, effective_task_tags};
+pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
     MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineProfileInput, MachineProofKind,

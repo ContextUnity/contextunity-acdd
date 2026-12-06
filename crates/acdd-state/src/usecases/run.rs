@@ -28,7 +28,7 @@ use crate::usecases::lifecycle::{
     primary_workspace_root, read_confined_utf8, resolve_active_run,
     with_repo_lock_and_maintenance,
 };
-use crate::usecases::queries::find_profile_gate_def_ref;
+use crate::usecases::queries::find_profile_gate_def_for_node_ref;
 use crate::usecases::submit::handle_submit_dyn;
 use crate::usecases::verify::handle_verify_with_failure_return;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -347,7 +347,7 @@ pub(crate) fn execute_gate_node(
 ) -> Result<StepOutcome, AcddError> {
     let profile = parse_profile_from_run(&snapshot.run)?;
     let cursor = NodeCursor::from_node_id(&node.node_id)?;
-    let gate_def = find_profile_gate_def_ref(&profile, &cursor).ok_or_else(|| {
+    let gate_def = find_profile_gate_def_for_node_ref(snapshot, &profile, node).ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no profile gate definition found for cursor `{cursor}`"),

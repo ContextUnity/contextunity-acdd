@@ -21,7 +21,7 @@ use crate::usecases::lifecycle::{
     load_active_run_graph, parse_cursor_for_snapshot, primary_workspace_root,
     resolve_bound_node_worktree, resolve_repo_layout_optional,
 };
-use crate::usecases::queries::find_profile_gate_def;
+use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::workflow::{resolve_command_for_scope, GateDef, ResolvedWorkflow};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{GateId, TreeOid};
@@ -209,7 +209,9 @@ pub(crate) fn handle_verify_with_failure_return(
         load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
     let is_save_none = parse_cursor_for_snapshot(&initial_loaded.snapshot, &req.node)
         .ok()
-        .and_then(|c| find_profile_gate_def(&initial_loaded.profile, &c))
+        .and_then(|c| c.to_node_id().ok())
+        .and_then(|nid| initial_loaded.snapshot.nodes.iter().find(|n| n.node_id == nid))
+        .and_then(|node| find_profile_gate_def_for_node(&initial_loaded.snapshot, &initial_loaded.profile, node))
         .is_some_and(|g| g.save == crate::workflow::SavePolicy::None);
     let _pre_lock = if is_save_none {
         None
@@ -224,7 +226,8 @@ pub(crate) fn handle_verify_with_failure_return(
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
     let initial_node = verify_active_node_cas(&loaded.snapshot, &node_id, &req, None)?;
-    let initial_machine_gate = find_machine_gate(&loaded.machine_profile, initial_node)?;
+    let initial_machine_gate =
+        find_machine_gate(&loaded.snapshot, &loaded.machine_profile, initial_node)?;
     let initial_admitted_scope = container_scope(&loaded.snapshot, initial_node);
     let skip_git_tree = loaded.machine_profile.save_none_skips_git_tree(
         &loaded.snapshot,
@@ -301,14 +304,15 @@ pub(crate) fn handle_verify_with_failure_return(
         node_version: node.node_version,
         worktree: node.worktree.clone(),
     };
-    let gate_def = find_profile_gate_def(&loaded.profile, &cursor).ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let gate_def = find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no gate definition found for '{cursor}'"),
+            )
+        })?;
     let gate_id = GateId::new(&gate_def.id)?;
-    let machine_gate = find_machine_gate(&loaded.machine_profile, node)?;
+    let machine_gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node)?;
     let admitted_scope = container_scope(&loaded.snapshot, node);
     let resolved_commands = resolve_commands(
         &loaded.profile,
@@ -865,10 +869,11 @@ fn mark_trace_failed_if_contract_error(
 }
 
 pub(crate) fn find_machine_gate<'a>(
+    snapshot: &RunGraphSnapshot,
     profile: &'a MachineProfileInput,
     node: &GateNodeRecord,
 ) -> Result<&'a crate::machine::MachineGateDef, AcddError> {
-    crate::machine::graph::resolve_gate_def(profile, node)
+    crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)
 }
 
 fn default_log_relpath(node_id: &str, claim_rev: u32) -> String {

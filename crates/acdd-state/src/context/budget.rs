@@ -92,6 +92,7 @@ pub(super) fn preflight_mandatory(
         session_reason: reuse_decision.map(|d| d.reason),
         contract,
         guidance,
+        inputs: None,
         unresolved_findings: None,
         pre_task_slice: None,
         dependency_receipts: Vec::new(),
@@ -174,6 +175,25 @@ pub(super) fn add_live_subtask_evidence(
         }
     }
     used
+}
+
+pub(super) fn add_swarm_inputs_evidence(
+    resp: &mut ClaimResp,
+    inputs: Option<&Value>,
+    available: usize,
+    running_bytes: &mut usize,
+) {
+    let Some(inputs_val) = inputs.filter(|v| !v.is_null()) else {
+        return;
+    };
+    let field_bytes = ",\"inputs\":".len() + estimate_json_bytes(inputs_val);
+    if field_bytes <= available {
+        resp.inputs = Some(inputs_val.clone());
+        *running_bytes = estimate_json_bytes(resp);
+        return;
+    }
+    push_unique_omitted(resp, "inputs");
+    *running_bytes = estimate_json_bytes(resp);
 }
 
 fn push_unique_omitted(resp: &mut ClaimResp, section: &str) {
@@ -293,6 +313,10 @@ fn reclaim_one_optional_item(resp: &mut ClaimResp, relevant_blackboard_total: us
     }
     if resp.pre_task_slice.take().is_some() {
         push_unique_omitted(resp, "pre_task_slice");
+        return true;
+    }
+    if resp.inputs.take().is_some() {
+        push_unique_omitted(resp, "inputs");
         return true;
     }
     if resp.omitted_proof_pointers.pop().is_some() {

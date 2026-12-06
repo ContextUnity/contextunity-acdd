@@ -369,7 +369,24 @@ fn collect_gate_ids_recursive(gates: &[GateDef], out: &mut BTreeSet<String>) {
             out.insert(g.id.clone());
         }
         collect_gate_ids_recursive(&g.gates, out);
+        if let Some(ref sw) = g.swarm {
+            collect_gate_ids_recursive(&sw.gates, out);
+        }
     }
+}
+
+fn validate_swarm_over_expr(expr: &str, gate_id: &str, known_gates: &BTreeSet<String>) -> Result<(), AcddError> {
+    for (root, _path) in WithSource::parse_coalesce_branches(expr)? {
+        match root {
+            acdd_core::swarm::NamespaceRoot::Spec | acdd_core::swarm::NamespaceRoot::Input => {}
+            acdd_core::swarm::NamespaceRoot::Gate(ref id) if known_gates.contains(id) => {}
+            other => return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate '{gate_id}': swarm.over references unsupported namespace root '{other:?}'; only spec.*, input.*, and known <gate_id>.* are permitted"),
+            )),
+        }
+    }
+    Ok(())
 }
 
 fn validate_gate_container(
@@ -396,60 +413,44 @@ fn validate_gate_container(
         }
     }
 
+    let mut known_gates = BTreeSet::new();
+    collect_gate_ids_recursive(&profile.gates, &mut known_gates);
+    known_gates.extend(profile.proofs.keys().cloned());
+
     for gate in gates {
         if gate.save.post_action() == SaveAction::Snapshot
-            && (scope_kind != GateScopeKind::TaskGate
-                || gate.is_swarm()
-                || !gate.gates.is_empty())
+            && (scope_kind != GateScopeKind::TaskGate || gate.is_swarm() || !gate.gates.is_empty())
         {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "gate '{}': snapshot save is only allowed on leaf task gates",
-                    gate.id
-                ),
+                format!("gate '{}': snapshot save is only allowed on leaf task gates", gate.id),
             ));
         }
         if let Some(when_str) = &gate.when {
-            let expr = WhenExpr::parse(when_str)?;
-            expr.validate_tags(&profile.tags, &format!("gates.{}", gate.id))?;
+            WhenExpr::parse(when_str)?.validate_with_gates(&profile.tags, &known_gates, &format!("gates.{}", gate.id))?;
         }
 
         if let Some(sw) = &gate.swarm {
-            let err = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("gate '{}': {msg}", gate.id));
-            if !gate.gates.is_empty() {
-                return Err(err("cannot declare both 'swarm' and 'gates'".into()));
-            }
-            if gate.with.is_some() {
-                return Err(err("'with:' is forbidden on swarm containers".into()));
-            }
+            let err = |msg: &str| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("gate '{}': {msg}", gate.id));
+            if !gate.gates.is_empty() { return Err(err("cannot declare both 'swarm' and 'gates'")); }
+            if gate.with.is_some() { return Err(err("'with:' is forbidden on swarm containers")); }
             match &sw.over {
-                WithSource::Expr(expr) => { WithSource::parse_coalesce_branches(expr)?; }
-                WithSource::List(items) if items.is_empty() => {
-                    return Err(err("swarm.over list cannot be empty".into()));
-                }
-                WithSource::List(items) => {
-                    for expr in items { WithSource::parse_coalesce_branches(expr)?; }
-                }
+                WithSource::Expr(expr) => validate_swarm_over_expr(expr, &gate.id, &known_gates)?,
+                WithSource::List(items) if items.is_empty() => return Err(err("swarm.over list cannot be empty")),
+                WithSource::List(items) => for expr in items { validate_swarm_over_expr(expr, &gate.id, &known_gates)?; },
                 WithSource::Count { .. } | WithSource::Items { .. } => {}
             }
-            if sw.max_concurrency == Some(0) {
-                return Err(err("swarm.max_concurrency must be >= 1".into()));
-            }
+            if sw.max_concurrency == Some(0) { return Err(err("swarm.max_concurrency must be >= 1")); }
             if let Some(ref sup) = sw.supervisor {
-                if !profile.agents.contains_key(&sup.agent) {
-                    return Err(err(format!("swarm.supervisor references unknown agent '{}'", sup.agent)));
+                if !profile.agents.contains_key(&sup.agent) { return Err(err(&format!("swarm.supervisor references unknown agent '{}'", sup.agent))); }
+                if sup.wake_on.is_empty() { return Err(err("swarm.supervisor.wake_on cannot be empty")); }
+                if let Some(bad) = sup.wake_on.iter().find(|t| !matches!(t.as_str(), "stuck" | "escalated" | "reject" | "failed" | "stalled")) {
+                    return Err(err(&format!("swarm.supervisor.wake_on contains unsupported trigger '{bad}'; expected stuck|escalated|reject|failed|stalled")));
                 }
-                if sup.wake_on.is_empty() {
-                    return Err(err("swarm.supervisor.wake_on cannot be empty".into()));
-                }
+                if sup.max_interventions == Some(0) { return Err(err("swarm.supervisor.max_interventions must be >= 1")); }
             }
-            if gate.save.archive() || gate.save.prune() {
-                return Err(err("archive/prune are only allowed on leaf root_gate nodes".into()));
-            }
-            if !sw.gates.is_empty() {
-                validate_gate_container(profile, &sw.gates, GateScopeKind::TaskGate, task_gate_ids, opts)?;
-            }
+            if gate.save.archive() || gate.save.prune() { return Err(err("archive/prune are only allowed on leaf root_gate nodes")); }
+            if !sw.gates.is_empty() { validate_gate_container(profile, &sw.gates, GateScopeKind::TaskGate, task_gate_ids, opts)?; }
         }
 
         let is_container = !gate.gates.is_empty() || gate.swarm.as_ref().is_some_and(|s| !s.gates.is_empty());
@@ -458,10 +459,7 @@ fn validate_gate_container(
             if gate.save.archive() || gate.save.prune() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "container gate '{}': archive and prune are only allowed on leaf root_gate nodes",
-                        gate.id
-                    ),
+                    format!("container gate '{}': archive and prune are only allowed on leaf root_gate nodes", gate.id),
                 ));
             }
             let child_kind = match scope_kind {

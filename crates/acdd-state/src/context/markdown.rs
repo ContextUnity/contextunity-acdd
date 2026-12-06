@@ -937,6 +937,12 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
     }
     out.push_str("\n## Contract\n\n");
     render_contract_markdown(&mut out, &claim.contract);
+    if let Some(inputs) = claim.inputs.as_ref().filter(|v| !v.is_null()) {
+        out.push_str("\n## Inputs\n\n```json\n");
+        let serialized = serde_json::to_string_pretty(inputs).unwrap_or_else(|_| inputs.to_string());
+        out.push_str(&serialized);
+        out.push_str("\n```\n");
+    }
     out.push_str("\n## Guidance\n\n");
     out.push_str(&render_guidance_lines(&claim.guidance));
 

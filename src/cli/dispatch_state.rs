@@ -263,6 +263,8 @@ pub(super) fn dispatch(
                 worktree,
                 in_place,
                 worktree_path,
+                inputs: None,
+                event: None,
             }))
         }
         Command::Draft {

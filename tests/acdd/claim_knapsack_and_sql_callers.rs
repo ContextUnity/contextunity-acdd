@@ -342,7 +342,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
         "Implement pack_target_alpha and pack_target_beta",
         32_768,
     );
-    let bare = GateContextAssembler::assemble(&baseline_req, &real_provider).unwrap();
+    let bare = GateContextAssembler::assemble(&baseline_req, &real_provider, None).unwrap();
     let full_req = sample_claim_request(
         root.to_path_buf(),
         vec!["paths.instructions".to_owned(), "code.symbols".to_owned()],
@@ -350,7 +350,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
         "Implement pack_target_alpha and pack_target_beta",
         32_768,
     );
-    let full = GateContextAssembler::assemble(&full_req, &real_provider).unwrap();
+    let full = GateContextAssembler::assemble(&full_req, &real_provider, None).unwrap();
     let full_syms = full.context_lenses["code.symbols"]["items"]
         .as_array()
         .unwrap();
@@ -366,7 +366,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
         "Implement pack_target_alpha and pack_target_beta",
         tight_budget,
     );
-    let tight = GateContextAssembler::assemble(&tight_req, &real_provider).unwrap();
+    let tight = GateContextAssembler::assemble(&tight_req, &real_provider, None).unwrap();
     assert_eq!(tight.total_bytes, serde_json::to_vec(&tight).unwrap().len());
     assert!(tight.total_bytes <= tight_budget);
     assert!(tight.context_lenses.contains_key("paths.instructions"));
@@ -432,7 +432,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
         "Pack fallback",
         tier6_budget,
     );
-    let tier6 = GateContextAssembler::assemble(&tier6_req, &custom_provider).unwrap();
+    let tier6 = GateContextAssembler::assemble(&tier6_req, &custom_provider, None).unwrap();
     assert_eq!(tier6.total_bytes, serde_json::to_vec(&tier6).unwrap().len());
     assert!(tier6.total_bytes <= tier6_budget);
     assert_eq!(
@@ -458,7 +458,7 @@ pub fn pack_target_beta(y: usize) -> usize { y + 2 }
         "Missing lens",
         tier6_budget,
     );
-    let err = GateContextAssembler::assemble(&missing_req, &custom_provider).unwrap_err();
+    let err = GateContextAssembler::assemble(&missing_req, &custom_provider, None).unwrap_err();
     assert_eq!(err.code, ErrorCode::DomainCapabilityUnavailable);
 }
 
@@ -572,7 +572,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
         );
         req.run.target_base_commit = Some(head_commit.clone());
         req.node.baseline_commit = Some(head_commit.clone());
-        let resp = GateContextAssembler::assemble(&req, &provider).unwrap();
+        let resp = GateContextAssembler::assemble(&req, &provider, None).unwrap();
         resp.context_lenses
             .get("code.external_callers")
             .and_then(|v| v["items"].as_array())
@@ -809,7 +809,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         })
         .collect();
 
-    let assembled = GateContextAssembler::assemble(&direct_req, &provider).unwrap();
+    let assembled = GateContextAssembler::assemble(&direct_req, &provider, None).unwrap();
     let md = render_claim_prompt_markdown(&assembled, None);
 
     // paths.instructions omits headings TOC.
@@ -871,7 +871,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
             "cited_symbols": ["hot_api"],
             "canonical_owners": ["src/api.rs"],
         }));
-        let cold_assembled = GateContextAssembler::assemble(&cold_req, &provider).unwrap();
+        let cold_assembled = GateContextAssembler::assemble(&cold_req, &provider, None).unwrap();
         let cold_items = cold_assembled.context_lenses["code.symbols"]["items"]
             .as_array()
             .expect("cold-worktree code.symbols items");
@@ -901,7 +901,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         "Verify compact claim",
         32_768,
     );
-    let tests_assembled = GateContextAssembler::assemble(&tests_req, &provider).unwrap();
+    let tests_assembled = GateContextAssembler::assemble(&tests_req, &provider, None).unwrap();
     let test_items = tests_assembled.context_lenses["code.tests"]["items"]
         .as_array()
         .unwrap();
@@ -1049,7 +1049,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
             inline: "x".repeat(10_400),
         },
     ));
-    let degraded = GateContextAssembler::assemble(&soft_req, &provider).unwrap();
+    let degraded = GateContextAssembler::assemble(&soft_req, &provider, None).unwrap();
     assert!(degraded.total_bytes > COMPACT_CLAIM_MAX_BYTES && degraded.total_bytes <= 32_768);
     assert!(degraded
         .omitted_sections

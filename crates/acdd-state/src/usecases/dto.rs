@@ -57,6 +57,12 @@ pub struct StartReq {
     /// Explicit worktree path override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<PathBuf>,
+    /// Optional structured run inputs JSON (`input.*` in `when:` / `swarm.over` and `ClaimResp.inputs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<serde_json::Value>,
+    /// Optional triggering event payload JSON (`event.*` in `when:`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<serde_json::Value>,
 }
 
 /// Response payload returned by `StateCommand::Start`.

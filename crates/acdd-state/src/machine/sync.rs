@@ -2,6 +2,7 @@
 
 use crate::machine::graph::{
     active_claim_for_node, build_initial_run_graph, build_preconditions, is_pre_task_root_node,
+    is_swarm_container_node,
 };
 use crate::machine::inputs::{BuildGraphInput, MachineProfileInput, SyncInput, SyncPlan};
 use crate::machine::schedule::{is_dep_satisfied_against_statuses, pre_task_barrier_satisfied};
@@ -237,7 +238,7 @@ fn parallel_container_limit(
         .iter()
         .chain(added.iter())
         .find(|n| n.node_id == container_id && n.kind == NodeKind::Container)?;
-    let gate = crate::machine::graph::resolve_gate_def(profile, container).ok()?;
+    let gate = crate::machine::graph::resolve_gate_def_in_snapshot(snap, profile, container).ok()?;
     (gate.mode == acdd_core::GateMode::Parallel)
         .then(|| gate.max_concurrency.unwrap_or(usize::MAX).max(1))
 }
@@ -795,7 +796,7 @@ pub(crate) fn plan_sync(
     let target_first_tasks_seq = target
         .nodes
         .iter()
-        .find(|n| n.node_id.starts_with("tasks#"))
+        .find(|n| is_swarm_container_node(&target, n))
         .map(|n| n.seq_order);
 
     let mut pre_task_added_ids = BTreeSet::new();
@@ -804,7 +805,7 @@ pub(crate) fn plan_sync(
     if input.rebind_workflow {
         for node in &snapshot.nodes {
             if !matches!(node.kind, NodeKind::RootGate | NodeKind::Container)
-                || node.node_id.starts_with("tasks#")
+                || is_swarm_container_node(snapshot, node)
                 || matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled)
             {
                 continue;
@@ -848,7 +849,7 @@ pub(crate) fn plan_sync(
                 )
             {
                 if target_first_tasks_seq.is_some_and(|ts| t_node.seq_order < ts)
-                    && !t_node.node_id.starts_with("tasks#")
+                    && !is_swarm_container_node(&target, t_node)
                 {
                     pre_task_added_ids.insert(t_node.node_id.clone());
                 }
@@ -963,7 +964,7 @@ fn reconcile_root_readiness<'a>(
             .iter()
             .filter(|n| {
                 n.parent_id.is_none()
-                    && !n.node_id.starts_with("tasks#")
+                    && !is_swarm_container_node(target, n)
                     && target_first_tasks_seq.is_some_and(|ts| n.seq_order < ts) == want_pre
                     && (snapshot.nodes.iter().any(|e| e.node_id == n.node_id)
                         || added.iter().any(|a| a.node_id == n.node_id))
@@ -1003,7 +1004,7 @@ fn reconcile_root_readiness<'a>(
         .iter()
         .filter(|n| {
             n.kind == NodeKind::Container
-                && !n.node_id.starts_with("tasks#")
+                && !is_swarm_container_node(snapshot, n)
                 && matches!(acc.effective_status(n), NodeStatus::Ready | NodeStatus::InProgress)
         })
         .map(|n| n.node_id.clone())
@@ -1078,11 +1079,11 @@ fn compute_reconciled_seq_order(
     let first_tasks_idx = target
         .nodes
         .iter()
-        .position(|n| n.node_id.starts_with("tasks#"));
+        .position(|n| is_swarm_container_node(target, n));
     let first_post_idx = target.nodes.iter().enumerate().position(|(idx, n)| {
         first_tasks_idx.is_some_and(|t_idx| idx > t_idx)
             && n.parent_id.is_none()
-            && !n.node_id.starts_with("tasks#")
+            && !is_swarm_container_node(target, n)
     });
     let mut legacy_pre: Vec<&GateNodeRecord> = snapshot
         .nodes
@@ -1094,7 +1095,7 @@ fn compute_reconciled_seq_order(
         .nodes
         .iter()
         .filter(|n| {
-            ((n.kind == NodeKind::Container && n.node_id.starts_with("tasks#"))
+            ((n.kind == NodeKind::Container && is_swarm_container_node(snapshot, n))
                 || n.kind == NodeKind::Task
                 || n.kind == NodeKind::TaskGate)
                 && !target_ids.contains(n.node_id.as_str())

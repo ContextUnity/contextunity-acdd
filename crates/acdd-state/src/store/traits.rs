@@ -11,6 +11,19 @@ use crate::types::{
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::RunId;
 
+/// Persisted swarm runtime inputs, triggering event, per-shard inputs, and supervisor intervention counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SwarmRuntimeState {
+    /// Run-level `input.*` payload persisted on `runs.inputs_json`.
+    pub run_inputs: Option<serde_json::Value>,
+    /// Run-level `event.*` payload persisted on `runs.event_json`.
+    pub run_event: Option<serde_json::Value>,
+    /// Per-node `inputs` payloads (`gate_nodes.inputs_json`) keyed by `node_id`.
+    pub node_inputs: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Persistent `swarm.supervisor` intervention counts (`gate_nodes.supervisor_interventions`) keyed by container `node_id`.
+    pub supervisor_interventions: std::collections::BTreeMap<String, u32>,
+}
+
 /// Read-only query interface over persisted runs, nodes, claims, traces, artifacts, and tombstones.
 ///
 /// Implementations on disk MUST open read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
@@ -81,6 +94,15 @@ pub trait StateReader: Send + Sync {
 
     /// Compute an aggregate read-only observability snapshot across active and closed runs.
     fn observability_snapshot(&self) -> Result<ObservabilitySnapshot, AcddError>;
+
+    /// Load persisted `runs.inputs_json`, `runs.event_json`, `gate_nodes.inputs_json`, and
+    /// `gate_nodes.supervisor_interventions` for `run_id`.
+    fn load_swarm_runtime_state(
+        &self,
+        _run_id: &RunId,
+    ) -> Result<SwarmRuntimeState, AcddError> {
+        Ok(SwarmRuntimeState::default())
+    }
 }
 
 /// Atomic transactional write interface executed inside `StateBackend::exec_tx`.
@@ -167,6 +189,30 @@ pub trait StateTx {
 
     /// Delete a single cleared tombstone (`terminal_status = 'cleared'`) from `run_tombstones`.
     fn purge_cleared_tombstone(&mut self, run_id: &RunId) -> Result<(), AcddError>;
+
+    /// Persist `runs.inputs_json` and `runs.event_json` for `run_id`.
+    fn update_run_inputs_event(
+        &mut self,
+        run_id: &RunId,
+        inputs: Option<&serde_json::Value>,
+        event: Option<&serde_json::Value>,
+    ) -> Result<(), AcddError>;
+
+    /// Persist `gate_nodes.inputs_json` for `(run_id, node_id)`.
+    fn update_node_inputs(
+        &mut self,
+        run_id: &RunId,
+        node_id: &str,
+        inputs: Option<&serde_json::Value>,
+    ) -> Result<(), AcddError>;
+
+    /// Persist `gate_nodes.supervisor_interventions` for `(run_id, node_id)`.
+    fn update_supervisor_interventions(
+        &mut self,
+        run_id: &RunId,
+        node_id: &str,
+        count: u32,
+    ) -> Result<(), AcddError>;
 }
 
 /// Execute `f` inside an atomic database transaction via an object-safe `&dyn StateBackend`

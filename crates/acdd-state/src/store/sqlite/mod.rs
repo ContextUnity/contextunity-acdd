@@ -320,6 +320,18 @@ impl StateReader for SqliteStateReader {
         })
     }
 
+    fn load_swarm_runtime_state(
+        &self,
+        run_id: &RunId,
+    ) -> Result<crate::store::traits::SwarmRuntimeState, AcddError> {
+        self.with_versioned_conn_or_default(
+            crate::store::traits::SwarmRuntimeState::default(),
+            |conn, schema_version| {
+                reader::load_swarm_runtime_state_with_version(conn, run_id, schema_version)
+            },
+        )
+    }
+
     fn list_runs(&self, req: &ListRunsReq) -> Result<ListRunsPage, AcddError> {
         let limit = req.limit.clamp(1, 100);
         let default = ListRunsPage {

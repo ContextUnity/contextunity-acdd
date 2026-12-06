@@ -25,7 +25,7 @@ use crate::usecases::lifecycle::{
     parse_cursor_for_snapshot, primary_workspace_root, read_confined_utf8, resolve_node_worktree,
     with_repo_lock_and_maintenance, LoadedRunGraph,
 };
-use crate::usecases::queries::find_profile_gate_def;
+use crate::usecases::queries::find_profile_gate_def_for_node;
 use acdd_core::config::WORKTREES_DIR;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
@@ -66,7 +66,8 @@ pub(crate) fn handle_claim_dyn(
             .iter()
             .find(|n| n.node_id == node_id)
             .and_then(|node| {
-                let gate_def = find_profile_gate_def(&loaded.profile, &cursor)?;
+                let gate_def =
+                    find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node)?;
                 if gate_def.save != crate::workflow::SavePolicy::None {
                     return Some(false);
                 }
@@ -170,12 +171,13 @@ fn claim_with_loaded(
         unintegrated_tasks,
         ..sched_obs_base
     };
-    let gate_def = find_profile_gate_def(&loaded.profile, &cursor).ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let gate_def = find_profile_gate_def_for_node(&loaded.snapshot, &loaded.profile, node)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no gate definition found for '{cursor}'"),
+            )
+        })?;
     let session_fp = req
         .session_fingerprint
         .clone()
@@ -236,7 +238,11 @@ fn claim_with_loaded(
         ensure_claimed_spec_matches_run(&loaded.snapshot.run, &target_worktree)?;
         let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
         let skip_git_tree = lock_free
-            && crate::usecases::verify::find_machine_gate(&loaded.machine_profile, node)
+            && crate::usecases::verify::find_machine_gate(
+                &loaded.snapshot,
+                &loaded.machine_profile,
+                node,
+            )
                 .is_ok_and(|g| {
                     loaded
                         .machine_profile
@@ -295,7 +301,12 @@ fn claim_with_loaded(
                         primary,
                         detail: req.detail,
                     })?;
-                GateContextAssembler::assemble(&ctx_req, provider)
+                let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
+                let inputs = swarm_state
+                    .node_inputs
+                    .get(&node.node_id)
+                    .or(swarm_state.run_inputs.as_ref());
+                GateContextAssembler::assemble(&ctx_req, provider, inputs)
             }
             ClaimDecision::Admit { claim, transition } => {
                 // Assemble full gate context BEFORE committing irreversible claim state so
@@ -327,7 +338,12 @@ fn claim_with_loaded(
                         primary,
                         detail: req.detail,
                     })?;
-                let claim_resp = GateContextAssembler::assemble(&ctx_req, provider)?;
+                let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
+                let inputs = swarm_state
+                    .node_inputs
+                    .get(&candidate_node.node_id)
+                    .or(swarm_state.run_inputs.as_ref());
+                let claim_resp = GateContextAssembler::assemble(&ctx_req, provider, inputs)?;
 
                 let parent_patches: Vec<NodeStatusPatch> = transition
                     .node_patches

@@ -1165,7 +1165,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         schema: Box::new(bp_schema),
     };
     let with_schema =
-        GateContextAssembler::assemble(&req, &CompositeDomainProvider::default()).unwrap();
+        GateContextAssembler::assemble(&req, &CompositeDomainProvider::default(), None).unwrap();
     assert_eq!(
         with_schema.contract["proof_schema"]["required"],
         json!(["blackboard_decision_id", "tasks"])
@@ -1190,7 +1190,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         ptr_req.response_max_bytes = 2200;
         ptr_req.hard_max_bytes = Some(4096);
         let resp =
-            GateContextAssembler::assemble(&ptr_req, &CompositeDomainProvider::default()).unwrap();
+            GateContextAssembler::assemble(&ptr_req, &CompositeDomainProvider::default(), None).unwrap();
         assert!(resp.pre_task_slice.is_none());
         assert!(resp.omitted_sections.contains(&"pre_task_slice".to_owned()));
         assert_eq!(resp.omitted_proof_pointers, ptr_req.proof_pointers);
@@ -1217,7 +1217,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
             BTreeMap::new(),
         )
         .unwrap();
-        let lens_resp = GateContextAssembler::assemble(&lens_req, &lens_provider).unwrap();
+        let lens_resp = GateContextAssembler::assemble(&lens_req, &lens_provider, None).unwrap();
         let lens_md = render_claim_prompt_markdown(&lens_resp, None);
         if is_full {
             assert!(
@@ -1264,14 +1264,14 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         r.proof_pointers.clear();
         r.response_max_bytes = 8192;
         r.hard_max_bytes = Some(8192);
-        GateContextAssembler::assemble(&r, &CompositeDomainProvider::default())
+        GateContextAssembler::assemble(&r, &CompositeDomainProvider::default(), None)
             .unwrap()
             .total_bytes
     };
     tier_req.response_max_bytes = baseline_with_findings + 120;
     tier_req.hard_max_bytes = Some(baseline_with_findings + 120);
     let tier_resp =
-        GateContextAssembler::assemble(&tier_req, &CompositeDomainProvider::default()).unwrap();
+        GateContextAssembler::assemble(&tier_req, &CompositeDomainProvider::default(), None).unwrap();
     assert!(
         tier_resp.unresolved_findings.is_some(),
         "Tier 2 unresolved_findings must not be evicted by Tier 3 omitted_proof_pointers"

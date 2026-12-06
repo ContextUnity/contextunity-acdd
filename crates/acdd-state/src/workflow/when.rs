@@ -1,14 +1,34 @@
-//! Boolean `when:` expression parser, normalizer, and evaluator for task blocks and gates.
+//! Boolean `when:` expression parser, normalizer, and evaluator over tags and typed namespaces.
 
 use acdd_core::errors::{AcddError, ErrorCode};
-use std::collections::BTreeSet;
+use acdd_core::swarm::NamespaceRoot;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::str::FromStr;
 
-/// Parsed boolean predicate expression over task tags (`tag`, `!tag`, `&`/`+`, `|`, parentheses).
+/// Evaluation context for extended `when:` predicates (`tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, `diff.*`).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WhenEvalContext<'a> {
+    pub tags: &'a [String],
+    pub spec: Option<&'a Value>,
+    pub input: Option<&'a Value>,
+    pub item: Option<&'a Value>,
+    pub event: Option<&'a Value>,
+    pub diff: Option<&'a Value>,
+    pub gates: Option<&'a BTreeMap<String, Value>>,
+}
+
+/// Parsed boolean predicate expression over tags and namespaced paths (`!`, `&`/`+`, `|`, parentheses).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum WhenExpr {
-    /// Positive tag match (`tag`).
+    /// Bare tag match (`tag`).
     Tag(String),
+    /// Namespaced reference (`spec.tasks`, `input.channels`, `item.is_new`, `<gate_id>.items`).
+    Ref {
+        root: NamespaceRoot,
+        path: Vec<String>,
+    },
     /// Logical negation (`!expr`).
     Not(Box<WhenExpr>),
     /// Logical conjunction (`left & right` or `left + right`).
@@ -41,17 +61,78 @@ impl WhenExpr {
         Ok(expr)
     }
 
-    /// Evaluate this predicate against the task's effective tag set.
-    pub fn eval(&self, tags: &[String]) -> bool {
+    /// Evaluate this predicate against a full namespace evaluation context.
+    pub fn eval_with(&self, ctx: &WhenEvalContext<'_>) -> bool {
         match self {
-            Self::Tag(tag) => tags.iter().any(|item| item == tag),
-            Self::Not(inner) => !inner.eval(tags),
-            Self::And(left, right) => left.eval(tags) && right.eval(tags),
-            Self::Or(left, right) => left.eval(tags) || right.eval(tags),
+            Self::Tag(tag) => ctx.tags.iter().any(|item| item == tag),
+            Self::Ref { root, path } => match root {
+                NamespaceRoot::Tags => {
+                    path.len() == 1 && ctx.tags.iter().any(|item| item == &path[0])
+                }
+                NamespaceRoot::Spec => {
+                    resolve_json_path(ctx.spec, path).is_some_and(value_is_truthy)
+                }
+                NamespaceRoot::Input => {
+                    resolve_json_path(ctx.input, path).is_some_and(value_is_truthy)
+                }
+                NamespaceRoot::Item => {
+                    resolve_json_path(ctx.item, path).is_some_and(value_is_truthy)
+                }
+                NamespaceRoot::Event => {
+                    resolve_json_path(ctx.event, path).is_some_and(value_is_truthy)
+                }
+                NamespaceRoot::Diff => {
+                    resolve_json_path(ctx.diff, path).is_some_and(value_is_truthy)
+                }
+                NamespaceRoot::Gate(id) => resolve_json_path(ctx.gates.and_then(|g| g.get(id)), path)
+                    .is_some_and(value_is_truthy),
+            },
+            Self::Not(inner) => !inner.eval_with(ctx),
+            Self::And(left, right) => left.eval_with(ctx) && right.eval_with(ctx),
+            Self::Or(left, right) => left.eval_with(ctx) || right.eval_with(ctx),
         }
     }
 
-    /// Collect every tag identifier referenced in this expression.
+    fn references_root(&self, target: &NamespaceRoot) -> bool {
+        match self {
+            Self::Tag(_) => false,
+            Self::Ref { root, .. } => root == target,
+            Self::Not(inner) => inner.references_root(target),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.references_root(target) || right.references_root(target)
+            }
+        }
+    }
+
+    /// Return `true` when this predicate references any `item.*` field.
+    pub fn references_item(&self) -> bool {
+        self.references_root(&NamespaceRoot::Item)
+    }
+
+    /// Return `true` when this predicate references any `diff.*` field.
+    pub(crate) fn references_diff(&self) -> bool {
+        self.references_root(&NamespaceRoot::Diff)
+    }
+
+    /// Return `true` when this predicate references any runtime-only namespace (`diff.*`, `<gate>.*`, `input.*`, `event.*`).
+    pub(crate) fn references_runtime_namespace(&self) -> bool {
+        match self {
+            Self::Tag(_) => false,
+            Self::Ref { root, .. } => matches!(
+                root,
+                NamespaceRoot::Diff
+                    | NamespaceRoot::Gate(_)
+                    | NamespaceRoot::Input
+                    | NamespaceRoot::Event
+            ),
+            Self::Not(inner) => inner.references_runtime_namespace(),
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.references_runtime_namespace() || right.references_runtime_namespace()
+            }
+        }
+    }
+
+    /// Collect every bare tag identifier referenced in this expression.
     pub fn referenced_tags(&self) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         self.collect_tags(&mut out);
@@ -63,6 +144,13 @@ impl WhenExpr {
             Self::Tag(tag) => {
                 out.insert(tag.clone());
             }
+            Self::Ref {
+                root: NamespaceRoot::Tags,
+                path,
+            } if path.len() == 1 => {
+                out.insert(path[0].clone());
+            }
+            Self::Ref { .. } => {}
             Self::Not(inner) => inner.collect_tags(out),
             Self::And(left, right) | Self::Or(left, right) => {
                 left.collect_tags(out);
@@ -71,21 +159,82 @@ impl WhenExpr {
         }
     }
 
-    /// Validate that every referenced tag is `"default"` or declared in `allowed_tags`.
-    pub fn validate_tags(
+    /// Validate all tag and namespace references against `allowed_tags` and `known_gates`.
+    pub fn validate_with_gates(
         &self,
         allowed_tags: &BTreeSet<String>,
+        known_gates: &BTreeSet<String>,
         context: &str,
     ) -> Result<(), AcddError> {
-        for tag in self.referenced_tags() {
-            if tag != "default" && !allowed_tags.contains(&tag) {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{context}: unknown tag '{tag}' in when expression"),
-                ));
+        match self {
+            Self::Tag(tag) => {
+                if tag != "default" && !allowed_tags.contains(tag) {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{context}: unknown tag '{tag}' in when expression"),
+                    ));
+                }
+            }
+            Self::Ref { root, path } => match root {
+                NamespaceRoot::Tags => {
+                    if path.len() != 1 || (path[0] != "default" && !allowed_tags.contains(&path[0]))
+                    {
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!(
+                                "{context}: unknown tag reference 'tags.{}' in when expression",
+                                path.join(".")
+                            ),
+                        ));
+                    }
+                }
+                NamespaceRoot::Spec
+                | NamespaceRoot::Input
+                | NamespaceRoot::Item
+                | NamespaceRoot::Event
+                | NamespaceRoot::Diff => {}
+                NamespaceRoot::Gate(id) => {
+                    if !known_gates.contains(id) {
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!(
+                                "{context}: unknown namespace or gate '{id}' in when expression"
+                            ),
+                        ));
+                    }
+                }
+            },
+            Self::Not(inner) => inner.validate_with_gates(allowed_tags, known_gates, context)?,
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.validate_with_gates(allowed_tags, known_gates, context)?;
+                right.validate_with_gates(allowed_tags, known_gates, context)?;
             }
         }
         Ok(())
+    }
+}
+
+/// Traverse a nested JSON object/array path.
+pub(crate) fn resolve_json_path<'a>(root: Option<&'a Value>, path: &[String]) -> Option<&'a Value> {
+    let mut cur = root?;
+    for seg in path {
+        cur = match cur {
+            Value::Object(map) => map.get(seg)?,
+            Value::Array(arr) => arr.get(seg.parse::<usize>().ok()?)?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+fn value_is_truthy(val: &Value) -> bool {
+    match val {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
     }
 }
 
@@ -93,8 +242,9 @@ impl fmt::Display for WhenExpr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Tag(tag) => f.write_str(tag),
+            Self::Ref { root, path } => write!(f, "{}.{}", root.as_str(), path.join(".")),
             Self::Not(inner) => match inner.as_ref() {
-                Self::Tag(_) | Self::Not(_) => write!(f, "!{inner}"),
+                Self::Tag(_) | Self::Ref { .. } | Self::Not(_) => write!(f, "!{inner}"),
                 Self::And(_, _) | Self::Or(_, _) => write!(f, "!({inner})"),
             },
             Self::And(left, right) => {
@@ -137,7 +287,7 @@ fn is_ident_start(b: u8) -> bool {
 }
 
 fn is_ident_cont(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.'
 }
 
 fn tokenize(raw: &str) -> Result<Vec<Token>, AcddError> {
@@ -190,10 +340,16 @@ fn tokenize(raw: &str) -> Result<Vec<Token>, AcddError> {
                     i += 1;
                 }
                 let ident = &raw[start..i];
-                if ident.len() > 64 {
+                if ident.len() > 128 {
                     return Err(AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,
-                        format!("tag '{ident}' in when expression exceeds 64 characters"),
+                        format!("identifier '{ident}' in when expression exceeds 128 characters"),
+                    ));
+                }
+                if ident.ends_with('.') || ident.contains("..") {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("malformed dotted reference '{ident}' in when expression '{raw}'"),
                     ));
                 }
                 tokens.push(Token::Ident(ident.to_owned()));
@@ -261,7 +417,21 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Result<WhenExpr, AcddError> {
         match self.next() {
-            Some(Token::Ident(name)) => Ok(WhenExpr::Tag(name)),
+            Some(Token::Ident(name)) => {
+                if let Some((root_str, rest)) = name.split_once('.') {
+                    let root = NamespaceRoot::from_str(root_str)?;
+                    let path: Vec<String> = rest.split('.').map(str::to_owned).collect();
+                    if path.is_empty() || path.iter().any(String::is_empty) {
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!("malformed namespace reference '{name}' in when expression"),
+                        ));
+                    }
+                    Ok(WhenExpr::Ref { root, path })
+                } else {
+                    Ok(WhenExpr::Tag(name))
+                }
+            }
             Some(Token::LParen) => {
                 let expr = self.parse_or()?;
                 match self.next() {
@@ -287,6 +457,7 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn when_expression_parser_and_eval_matrix() {
@@ -321,11 +492,17 @@ mod tests {
             ("default || code", &["default"], true, "default | code"),
         ];
 
+        let empty_gates = BTreeSet::new();
         for &(raw, tags, expect_eval, expect_norm) in eval_cases {
             let expr = WhenExpr::parse(raw).expect("valid when");
-            expr.validate_tags(&allowed, "test").expect("known tags");
+            expr.validate_with_gates(&allowed, &empty_gates, "test")
+                .expect("known tags");
             let tag_vec: Vec<String> = tags.iter().map(|s| (*s).to_owned()).collect();
-            assert_eq!(expr.eval(&tag_vec), expect_eval, "eval {raw} on {tags:?}");
+            let ctx = WhenEvalContext {
+                tags: &tag_vec,
+                ..Default::default()
+            };
+            assert_eq!(expr.eval_with(&ctx), expect_eval, "eval {raw} on {tags:?}");
             assert_eq!(expr.to_string(), expect_norm, "norm {raw}");
         }
 
@@ -343,7 +520,7 @@ mod tests {
             if parses_ok {
                 let expr = parsed.expect("should parse");
                 let err = expr
-                    .validate_tags(&allowed, "test")
+                    .validate_with_gates(&allowed, &empty_gates, "test")
                     .expect_err("unknown tag");
                 assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
             } else {
@@ -351,5 +528,46 @@ mod tests {
                 assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
             }
         }
+
+        // Extended namespaces: tags.*, spec.*, input.*, <gate_id>.*, item.*, event.*, diff.*
+        let known_gates = BTreeSet::from(["poll".to_owned(), "blueprint".to_owned()]);
+        let spec_val = json!({ "tasks": [] });
+        let input_val = json!({ "channels": ["telegram"] });
+        let item_val = json!({ "is_new": true, "muted": false });
+        let event_val = json!({ "is_push": true });
+        let diff_val = json!({ "has_changes": false });
+        let gate_map = BTreeMap::from([("poll".to_owned(), json!({ "items": [1] }))]);
+        let tag_vec = vec!["code".to_owned()];
+        let ctx = WhenEvalContext {
+            tags: &tag_vec,
+            spec: Some(&spec_val),
+            input: Some(&input_val),
+            item: Some(&item_val),
+            event: Some(&event_val),
+            diff: Some(&diff_val),
+            gates: Some(&gate_map),
+        };
+        for &(raw, expected) in &[
+            ("tags.code & !spec.tasks", true),
+            ("input.channels & event.is_push", true),
+            ("item.is_new & !item.muted", true),
+            ("poll.items | diff.has_changes", true),
+            ("diff.has_changes", false),
+            ("(spec.tasks | blueprint.tasks) & !docs", false),
+        ] {
+            let expr = WhenExpr::parse(raw).expect("extended when parses");
+            expr.validate_with_gates(&allowed, &known_gates, "extended")
+                .expect("extended when validates");
+            assert_eq!(expr.eval_with(&ctx), expected, "eval_with {raw}");
+        }
+        for bad_ns in &[".foo", "spec.", "spec..tasks"] {
+            let err = WhenExpr::parse(bad_ns).expect_err("malformed dotted ref");
+            assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
+        }
+        let unknown_gate = WhenExpr::parse("unknown_ns.field").expect("parses as gate ref");
+        let err = unknown_gate
+            .validate_with_gates(&allowed, &known_gates, "extended")
+            .expect_err("unknown namespace must fail closed");
+        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
     }
 }

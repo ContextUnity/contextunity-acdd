@@ -7,8 +7,8 @@ use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
 };
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RejectionKind, RunGraphSnapshot,
-    SubmitAction, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RejectionKind,
+    RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -154,7 +154,10 @@ pub(super) fn evaluate_reject(
         &obs.now_utc,
     )?;
 
-    let target_fail_id = if findings.kind == RejectionKind::ArchitecturalDrift {
+    let is_leaf_swarm_gate = node.kind == NodeKind::TaskGate && gate.is_leaf_swarm();
+    let target_fail_id = if is_leaf_swarm_gate {
+        None
+    } else if findings.kind == RejectionKind::ArchitecturalDrift {
         gate.fail_drift
             .as_ref()
             .filter(|id| {
