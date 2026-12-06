@@ -225,6 +225,206 @@ impl ResolvedWorkflow {
         })?;
         Ok(canonical_json_string(&value))
     }
+
+    /// Deserialize a persisted `ResolvedWorkflow` snapshot (`runs.profile_json`),
+    /// normalizing pre-AC-005 legacy keys (`roles`, `gate.role`, `gate.receipt`, `gate.tasks`)
+    /// so existing runs in migrated SQLite databases remain readable.
+    pub fn from_persisted_json(raw: &str) -> Result<Self, serde_json::Error> {
+        match serde_json::from_str::<Self>(raw) {
+            Ok(profile) => Ok(profile),
+            Err(first_err) => {
+                let Ok(mut value) = serde_json::from_str::<serde_json::Value>(raw) else {
+                    return Err(first_err);
+                };
+                if !normalize_legacy_persisted_workflow(&mut value) {
+                    return Err(first_err);
+                }
+                serde_json::from_value::<Self>(value)
+            }
+        }
+    }
+}
+
+fn normalize_legacy_persisted_workflow(value: &mut serde_json::Value) -> bool {
+    let Some(obj) = value.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(mut roles) = obj.remove("roles") {
+        if let Some(roles_map) = roles.as_object_mut() {
+            for role in roles_map.values_mut() {
+                if let Some(role_obj) = role.as_object_mut() {
+                    if let Some(reuse_on_reject) = role_obj.remove("reuse_on_reject") {
+                        if !role_obj.contains_key("reuse") {
+                            let policy = if reuse_on_reject.as_bool() == Some(true) {
+                                "on_reject"
+                            } else {
+                                "never"
+                            };
+                            role_obj.insert(
+                                "reuse".to_owned(),
+                                serde_json::Value::String(policy.to_owned()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let agents_empty = obj
+            .get("agents")
+            .and_then(serde_json::Value::as_object)
+            .is_none_or(serde_json::Map::is_empty);
+        if agents_empty {
+            obj.insert("agents".to_owned(), roles);
+        }
+        changed = true;
+    }
+    if let Some(gates) = obj
+        .get_mut("gates")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for gate in gates {
+            changed |= normalize_legacy_gate_value(gate);
+        }
+    }
+    changed
+}
+
+fn normalize_legacy_save_policy(save: &mut serde_json::Value) -> bool {
+    let Some(obj) = save.as_object() else {
+        return false;
+    };
+    let is_legacy = obj.contains_key("post")
+        || obj.contains_key("archive")
+        || obj.contains_key("prune")
+        || obj.contains_key("immutable")
+        || obj.contains_key("report");
+    if !is_legacy {
+        return false;
+    }
+    let post = obj.get("post").and_then(serde_json::Value::as_str);
+    let immutable = obj
+        .get("immutable")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let archive = obj
+        .get("archive")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let prune = obj
+        .get("prune")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let report = obj.get("report").cloned().filter(|v| !v.is_null());
+
+    if archive || prune {
+        let mut handoff = serde_json::Map::new();
+        handoff.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
+        handoff.insert("archive".to_owned(), serde_json::Value::Bool(archive));
+        handoff.insert("prune".to_owned(), serde_json::Value::Bool(prune));
+        if let Some(r) = report {
+            handoff.insert("report".to_owned(), r);
+        }
+        let mut outer = serde_json::Map::new();
+        outer.insert("handoff".to_owned(), serde_json::Value::Object(handoff));
+        *save = serde_json::Value::Object(outer);
+    } else if post == Some("commit") {
+        let mut opts = serde_json::Map::new();
+        opts.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
+        if let Some(r) = report {
+            opts.insert("report".to_owned(), r);
+        }
+        let mut outer = serde_json::Map::new();
+        outer.insert("commit".to_owned(), serde_json::Value::Object(opts));
+        *save = serde_json::Value::Object(outer);
+    } else if immutable || report.is_some() {
+        let mut opts = serde_json::Map::new();
+        opts.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
+        if let Some(r) = report {
+            opts.insert("report".to_owned(), r);
+        }
+        let mut outer = serde_json::Map::new();
+        outer.insert("readonly".to_owned(), serde_json::Value::Object(opts));
+        *save = serde_json::Value::Object(outer);
+    } else {
+        *save = serde_json::Value::String("none".to_owned());
+    }
+    true
+}
+
+fn normalize_legacy_gate_value(gate: &mut serde_json::Value) -> bool {
+    let Some(obj) = gate.as_object_mut() else {
+        return false;
+    };
+    let mut changed = obj.remove("receipt").is_some();
+    if let Some(role) = obj.remove("role") {
+        if !obj.contains_key("agent") || obj.get("agent").is_some_and(serde_json::Value::is_null) {
+            obj.insert("agent".to_owned(), role);
+        }
+        changed = true;
+    }
+    if let Some(save) = obj.get_mut("save") {
+        changed |= normalize_legacy_save_policy(save);
+    }
+    if let Some(tasks) = obj.remove("tasks") {
+        if obj
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            obj.insert(
+                "id".to_owned(),
+                serde_json::Value::String("tasks".to_owned()),
+            );
+        }
+        if !obj.contains_key("swarm") || obj.get("swarm").is_some_and(serde_json::Value::is_null) {
+            if let Some(tasks_obj) = tasks.as_object() {
+                let mut swarm = serde_json::Map::new();
+                swarm.insert(
+                    "over".to_owned(),
+                    serde_json::Value::String("spec.tasks".to_owned()),
+                );
+                if let Some(gates) = tasks_obj.get("gates") {
+                    swarm.insert("gates".to_owned(), gates.clone());
+                }
+                if let Some(max_c) = tasks_obj.get("max_concurrency") {
+                    swarm.insert("max_concurrency".to_owned(), max_c.clone());
+                }
+                obj.insert("swarm".to_owned(), serde_json::Value::Object(swarm));
+                if let Some(when) = tasks_obj.get("when").filter(|v| !v.is_null()) {
+                    if !obj.contains_key("when") {
+                        obj.insert("when".to_owned(), when.clone());
+                    }
+                }
+            }
+        }
+        changed = true;
+    }
+    if let Some(children) = obj
+        .get_mut("gates")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for child in children {
+            changed |= normalize_legacy_gate_value(child);
+        }
+    }
+    if let Some(swarm) = obj
+        .get_mut("swarm")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        if let Some(children) = swarm
+            .get_mut("gates")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for child in children {
+                changed |= normalize_legacy_gate_value(child);
+            }
+        }
+        if let Some(supervisor) = swarm.get_mut("supervisor") {
+            changed |= normalize_legacy_gate_value(supervisor);
+        }
+    }
+    changed
 }
 
 /// Parse a YAML string strictly into a `WorkflowDef`.
@@ -265,4 +465,65 @@ pub fn parse_workflow(yaml: &str) -> Result<WorkflowDef, AcddError> {
         ));
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_persisted_json_reads_legacy_pre_ac005_profile_fields() {
+        let legacy = serde_json::json!({
+            "version": 2,
+            "workflow_id": "code",
+            "roles": {
+                "builder": { "mode": "subagent", "reuse_on_reject": true, "models": [] }
+            },
+            "gates": [
+                {
+                    "id": "",
+                    "tasks": {
+                        "when": "tag:default",
+                        "gates": [
+                            { "id": "build", "role": "builder", "receipt": true, "save": { "post": "commit", "immutable": true, "archive": false, "prune": false } }
+                        ]
+                    }
+                },
+                {
+                    "id": "handoff",
+                    "save": { "post": null, "immutable": false, "archive": true, "prune": true, "report": ".acdd/reports/{run_id}.md" }
+                }
+            ]
+        })
+        .to_string();
+
+        let parsed = ResolvedWorkflow::from_persisted_json(&legacy).expect("legacy profile parses");
+        assert_eq!(
+            serde_json::to_value(&parsed.agents["builder"].reuse).unwrap(),
+            serde_json::json!("on_reject")
+        );
+        assert_eq!(parsed.gates[0].id, "tasks");
+        let swarm = parsed.gates[0].swarm.as_ref().expect("tasks -> swarm");
+        assert_eq!(
+            serde_json::to_value(&swarm.over).unwrap(),
+            serde_json::json!("spec.tasks")
+        );
+        assert_eq!(swarm.gates[0].agent.as_deref(), Some("builder"));
+        assert!(matches!(
+            swarm.gates[0].save,
+            SavePolicy::Commit(SaveOptions {
+                immutable: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parsed.gates[1].save,
+            SavePolicy::Handoff(HandoffSaveConfig {
+                archive: true,
+                prune: true,
+                ..
+            })
+        ));
+        assert!(ResolvedWorkflow::from_persisted_json("{\"unknown_root\":1}").is_err());
+    }
 }

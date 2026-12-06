@@ -97,7 +97,7 @@ pub(crate) fn compute_archive_relpath(
 
 /// Parse a `ResolvedWorkflow` from `runs.profile_json`.
 pub fn parse_profile_from_run(run: &RunRecord) -> Result<ResolvedWorkflow, AcddError> {
-    serde_json::from_str(&run.profile_json).map_err(|err| {
+    ResolvedWorkflow::from_persisted_json(&run.profile_json).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("corrupt runs.profile_json for '{}': {err}", run.run_id),

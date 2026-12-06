@@ -19,7 +19,7 @@ pub mod swarm_ops;
 mod tests;
 pub mod verify;
 
-pub use config::StateEngineConfig;
+pub use config::{ClaimEnvelopeBudget, StateEngineConfig};
 pub use dto::*;
 
 use self::commands::{handle_start_dyn, handle_sync_dyn};

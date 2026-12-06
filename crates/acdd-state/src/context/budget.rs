@@ -340,21 +340,37 @@ fn reclaim_one_optional_item(resp: &mut ClaimResp, relevant_blackboard_total: us
     pop_contract_array_row(&mut resp.contract, "subtasks", "subtasks_omitted").is_some()
 }
 
-/// Settle `resp.total_bytes` and unconditionally enforce `response_hard_cap` by reclaiming optional items first.
+/// Settle `resp.total_bytes` and unconditionally enforce `response_hard_cap` (plus any serialized
+/// caller envelope budget) by reclaiming optional items first.
 pub(super) fn enforce_hard_cap_with_reclaim(
     resp: &mut ClaimResp,
     response_hard_cap: usize,
     relevant_blackboard_total: usize,
+    envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
 ) -> Result<(usize, bool), AcddError> {
     let mut reclaimed = false;
     let mut settled = settle_total_bytes(resp);
-    while settled > response_hard_cap {
+    let exceeds_envelope = |r: &ClaimResp| -> Option<(usize, usize)> {
+        envelope_budget.and_then(|eb| {
+            let measured = (eb.measure)(r);
+            (measured > eb.max_bytes).then_some((measured, eb.max_bytes))
+        })
+    };
+    while settled > response_hard_cap || exceeds_envelope(resp).is_some() {
         let bb_total = relevant_blackboard_total.max(resp.blackboard.len());
         if !reclaim_one_optional_item(resp, bb_total) {
             break;
         }
         reclaimed = true;
         settled = settle_total_bytes(resp);
+    }
+    if let Some((measured, max_bytes)) = exceeds_envelope(resp) {
+        return Err(AcddError::new(
+            ErrorCode::GuidanceBudgetExceeded,
+            format!(
+                "mandatory claim context + required omission notices ({measured} serialized bytes) exceeds envelope budget ({max_bytes} bytes)"
+            ),
+        ));
     }
     if settled > response_hard_cap {
         return Err(AcddError::new(
@@ -399,7 +415,7 @@ pub(super) fn record_omitted_section(
     if current_bytes > effective_target_cap {
         let bb_total = relevant_blackboard_total.unwrap_or(resp.blackboard.len());
         let (settled, extra_reclaimed) =
-            enforce_hard_cap_with_reclaim(resp, response_hard_cap, bb_total)?;
+            enforce_hard_cap_with_reclaim(resp, response_hard_cap, bb_total, None)?;
         reclaimed |= extra_reclaimed;
         current_bytes = settled;
     }

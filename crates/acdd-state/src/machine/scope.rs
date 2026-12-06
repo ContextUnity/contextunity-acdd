@@ -398,6 +398,7 @@ pub(crate) fn plan_extend_scope_with_obs(
         }
         check_task_scope_overlap(
             snapshot,
+            Some(profile),
             &task_node.node_id,
             None,
             std::slice::from_ref(&norm),

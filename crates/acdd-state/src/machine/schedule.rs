@@ -67,6 +67,7 @@ pub(crate) enum ScopeContention {
 /// Reject `candidate_scope` if it overlaps another task selected by `contention`.
 pub(crate) fn check_task_scope_overlap(
     snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
     excluding_task_id: &str,
     candidate_worktree: Option<&str>,
     candidate_scope: &[String],
@@ -80,7 +81,7 @@ pub(crate) fn check_task_scope_overlap(
         }
         let (contended, label, hint) = match contention {
             ScopeContention::ClaimedUnfinished => (
-                is_task_claimed_unfinished(snapshot, other)
+                is_task_mutating_claimed_unfinished(snapshot, profile, other)
                     && !my_task.is_some_and(|mine| {
                         crate::machine::scope::tasks_have_distinct_worktrees(
                             snapshot,
@@ -307,7 +308,7 @@ pub(crate) fn compute_schedule_with_profile(
         .filter(|n| n.kind == NodeKind::Task)
         .collect();
 
-    let claimed_scopes = claimed_unfinished_scopes(snapshot);
+    let claimed_scopes = claimed_unfinished_mutating_scopes(snapshot, profile);
 
     let mut ready_tasks = Vec::new();
     for task_node in &task_nodes {
@@ -338,14 +339,17 @@ pub(crate) fn compute_schedule_with_profile(
     })
 }
 
-/// Returns `(task_ref, effective_scope)` for every task that is currently claimed and unfinished.
-pub(crate) fn claimed_unfinished_scopes(
+/// Returns `(task_ref, effective_scope)` for every task that is currently claimed, unfinished, and mutating.
+pub(crate) fn claimed_unfinished_mutating_scopes(
     snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
 ) -> Vec<(TaskRef, Vec<String>)> {
     snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task && is_task_claimed_unfinished(snapshot, n))
+        .filter(|n| {
+            n.kind == NodeKind::Task && is_task_mutating_claimed_unfinished(snapshot, profile, n)
+        })
         .filter_map(|n| {
             n.task_ref
                 .clone()
@@ -384,7 +388,7 @@ pub(crate) fn is_task_schedule_eligible(
     if !deps_satisfied {
         return false;
     }
-    if task_all_gates_save_none(snapshot, profile, task_node) {
+    if !task_next_ready_gate_is_mutating(snapshot, profile, task_node) {
         return true;
     }
     let my_scope = container_scope(snapshot, task_node);
@@ -405,23 +409,55 @@ pub(crate) fn is_task_schedule_eligible(
     })
 }
 
-fn task_all_gates_save_none(
+pub(crate) fn is_task_mutating_claimed_unfinished(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    task_node: &GateNodeRecord,
+) -> bool {
+    if !is_task_claimed_unfinished(snapshot, task_node) {
+        return false;
+    }
+    let Some(profile) = profile else {
+        return true;
+    };
+    snapshot.nodes.iter().any(|n| {
+        n.kind == NodeKind::TaskGate
+            && n.parent_id.as_deref() == Some(task_node.node_id.as_str())
+            && (n.claim_revision >= 1
+                || matches!(n.status, NodeStatus::InProgress | NodeStatus::Completed))
+            && resolve_gate_def_in_snapshot(snapshot, profile, n)
+                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
+    })
+}
+
+fn task_next_ready_gate_is_mutating(
     snapshot: &RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
     task_node: &GateNodeRecord,
 ) -> bool {
     let Some(profile) = profile else {
-        return false;
+        return true;
     };
-    let mut gates = snapshot.nodes.iter().filter(|n| {
-        n.kind == NodeKind::TaskGate && n.parent_id.as_deref() == Some(task_node.node_id.as_str())
-    });
-    let Some(first) = gates.next() else {
-        return false;
-    };
-    std::iter::once(first).chain(gates).all(|gate_node| {
-        resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
-            .is_ok_and(|g| g.save == crate::workflow::SavePolicy::None)
+    let mut ready_gates = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.kind == NodeKind::TaskGate
+                && n.parent_id.as_deref() == Some(task_node.node_id.as_str())
+                && n.status == NodeStatus::Ready
+        })
+        .peekable();
+    if ready_gates.peek().is_some() {
+        return ready_gates.any(|gate_node| {
+            resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
+                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
+        });
+    }
+    snapshot.nodes.iter().any(|gate_node| {
+        gate_node.kind == NodeKind::TaskGate
+            && gate_node.parent_id.as_deref() == Some(task_node.node_id.as_str())
+            && resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
+                .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
     })
 }
 

@@ -181,6 +181,7 @@ pub(crate) fn state_engine_config(
         retain_traces: config.retain_traces,
         max_snapshot_file_bytes: config.limits.max_snapshot_file_bytes,
         allowed_binary_extensions,
+        claim_envelope_budget: None,
     })
 }
 
@@ -195,22 +196,6 @@ pub(crate) fn unsupported_domain_action(
     .into())
 }
 
-/// Execute a mutating [`StateCommand`] against the workspace state engine using caller-supplied
-/// [`CompositeDomainProvider`] and optional `--state-db` / `--db` overrides.
-pub fn execute_state_command(
-    root: &Path,
-    worktree: &Path,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-    config: &Adapter,
-    providers: Arc<CompositeDomainProvider>,
-    cmd: StateCommand,
-) -> Result<StateCommandOutput, AcddError> {
-    execute_state_command_with_config(
-        root, worktree, state_db, code_db, config, providers, cmd, false,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_state_command_with_config(
     root: &Path,
@@ -222,6 +207,31 @@ pub(crate) fn execute_state_command_with_config(
     cmd: StateCommand,
     explicit_config: bool,
 ) -> Result<StateCommandOutput, AcddError> {
+    execute_state_command_with_budget(
+        root,
+        worktree,
+        state_db,
+        code_db,
+        config,
+        providers,
+        cmd,
+        explicit_config,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_state_command_with_budget(
+    root: &Path,
+    worktree: &Path,
+    state_db: Option<&Path>,
+    code_db: Option<&Path>,
+    config: &Adapter,
+    providers: Arc<CompositeDomainProvider>,
+    cmd: StateCommand,
+    explicit_config: bool,
+    claim_envelope_budget: Option<acdd_state::usecases::ClaimEnvelopeBudget>,
+) -> Result<StateCommandOutput, AcddError> {
     if let StateCommand::Snapshot(req) = &cmd {
         acdd_core::fs::check_git_entry_no_symlinks(root)
             .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
@@ -229,7 +239,8 @@ pub(crate) fn execute_state_command_with_config(
         acdd_core::fs::check_git_entry_no_symlinks(wt)
             .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
     }
-    let engine_cfg = state_engine_config(root, worktree, state_db, code_db, config)?;
+    let mut engine_cfg = state_engine_config(root, worktree, state_db, code_db, config)?;
+    engine_cfg.claim_envelope_budget = claim_envelope_budget;
     if let StateCommand::Snapshot(req) = cmd {
         return acdd_state::usecases::execute_snapshot_readonly(&engine_cfg, req);
     }

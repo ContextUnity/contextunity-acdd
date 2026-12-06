@@ -9,8 +9,10 @@ pub(crate) mod spec_domain;
 pub(crate) use code_domain::CodeDomainProvider;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
-pub use common::{execute_state_command, execute_state_query, InvocationSettings};
-pub(crate) use common::{execute_state_command_with_config, resolve_gate_proof};
+pub(crate) use common::{
+    execute_state_command_with_budget, execute_state_command_with_config, resolve_gate_proof,
+};
+pub use common::{execute_state_query, InvocationSettings};
 pub(crate) use docs_domain::DocsDomainProvider;
 pub(crate) use overview::overview;
 pub(crate) use spec_domain::SpecDomainProvider;
@@ -462,6 +464,7 @@ fn build_state_engine_config(
             .normalized_allowed_binary_extensions()
             .ok()
             .flatten(),
+        claim_envelope_budget: None,
     }
 }
 
@@ -745,6 +748,7 @@ mod tests {
                 retain_traces: adapter.retain_traces,
                 max_snapshot_file_bytes: None,
                 allowed_binary_extensions: None,
+                claim_envelope_budget: None,
             },
             Arc::new(
                 CompositeDomainProvider::with_module_flags(

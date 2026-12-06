@@ -28,6 +28,8 @@ owners:
   - skills/acdd/
   - ROADMAP.md
   - CHANGELOG.md
+  - scripts/check-full-repo.sh
+  - scripts/test-macos-ssh.sh
   - docs/milestones/AC-005-unified-swarm-gates-and-peer-board-coordination.md
 invariants:
   - 'INV-UNIFIED-GATE-MODE: Every GateDef executes with zero special-cased TasksBlock (- tasks:): container gates use mode: linear (default) or mode: parallel, while dynamic sharded gates use first-class swarm: { over, gates, max_concurrency, supervisor? } alongside command: and agent:, addressed by uniform hierarchical cursors (poll[telegram], implement[core-cleanup].build).'
@@ -178,7 +180,7 @@ gates:
 
 ## Operational bounds & failure recovery
 
-- **SQLite migration continuity**: Live `crates/acdd-state/src/store/sqlite/migrations.rs` is at `v4` (`apply_v4`, `CURRENT_SCHEMA_VERSION = 4`); `AC-005` MUST add idempotent `apply_v5` (`v4 -> v5`, `CURRENT_SCHEMA_VERSION = 5`) without rewriting `v1`/`v2`/`v3`/`v4` steps.
+- **SQLite migration continuity**: Prior to `AC-005`, `crates/acdd-state/src/store/sqlite/migrations.rs` shipped the Wave 1 `v3 -> v4` baseline (`apply_v4`, `CURRENT_SCHEMA_VERSION = 4`); `AC-005` adds idempotent `apply_v5` (`v4 -> v5`, `CURRENT_SCHEMA_VERSION = 5`) as the live runtime and verification contract without rewriting `v1`/`v2`/`v3`/`v4` steps.
 - **Zero busy-polling & bounded `wait`**: Blocking `acdd swarm wait` / `acdd_blackboard(action: "wait")` wakes on SQLite commit/notify or bounded polling with mandatory `--timeout` ceiling; `acdd swarm pulse` is `< 5 ms` read-only; `save: none` shards never acquire `.git/acdd/repo.lock`.
 - **Fail-closed Git `repack` & `handoff`**: `repack` executes strictly inside isolated worktrees (refusing dirty/main primary checkouts without `--allow-main`) and preserves tree equivalence (`T_final`) or aborts cleanly without history corruption. When `save: handoff` archives a spec (`archive_spec_with_git`), it MUST atomically rewrite outgoing relative links inside the archived spec (`foo.md` → `../foo.md`, `../...` → `../../...`) and incoming milestone links in `ROADMAP.md` / active `docs/milestones/*.md` in the same handoff commit, and fail closed if post-archive `docs check` detects any broken links.
 
@@ -490,5 +492,5 @@ subtasks:
 ## Three-axis audit (Completeness, Correctness, Coherence)
 
 - **Completeness**: `AC-1`..`AC-6` map 1:1 across Waves 0–6 (`tests/acdd/swarm.rs`, `tests/commitment_integrity/state_boundaries.rs`, docs/examples, and operator sign-off), with every task `<= 480` net LOC.
-- **Correctness**: Every `AC-*` names trigger, expected behavior, fail-closed error (`ACDD_WORKFLOW_SCHEMA_INVALID`, `TASK_SCOPE_CONFLICT`, `BACKEND_CONFLICT`), and seam mutation proof; SQLite migration aligns to live `v3 -> v4` (`apply_v4`, `CURRENT_SCHEMA_VERSION = 4`).
+- **Correctness**: Every `AC-*` names trigger, expected behavior, fail-closed error (`ACDD_WORKFLOW_SCHEMA_INVALID`, `TASK_SCOPE_CONFLICT`, `BACKEND_CONFLICT`), and seam mutation proof; SQLite migration extends the historical `v3 -> v4` (`apply_v4`) step with idempotent `v4 -> v5` (`apply_v5`, `CURRENT_SCHEMA_VERSION = 5`).
 - **Coherence**: Reconciles [ADR 0001](../adr/0001-crate-dag-and-layer-boundaries.md), [ADR 0003](../adr/0003-unified-profile-graph-and-state-machine.md), [ADR 0004](../adr/0004-domain-provider-spi-and-plugin-tools.md), and [AC-006](archive/AC-006-universal-repository-memory-synthesis.md); incorporates all operator-approved Variant A decisions and keeps sequential waves free of concurrent scope collisions.

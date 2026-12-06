@@ -3,8 +3,8 @@
 use crate::context::slices::read_spec_readonly;
 use crate::machine::graph::container_scope;
 use crate::machine::schedule::{
-    claimed_unfinished_scopes, is_dep_satisfied_against_statuses, is_task_schedule_eligible,
-    task_dependencies_satisfied,
+    claimed_unfinished_mutating_scopes, is_dep_satisfied_against_statuses,
+    is_task_schedule_eligible, task_dependencies_satisfied,
 };
 use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::{StateBackend, StateReader};
@@ -423,8 +423,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             .filter(|n| n.status == NodeStatus::Completed)
             .filter_map(|n| n.task_ref.clone())
             .collect();
-        let claimed_scopes = claimed_unfinished_scopes(&graph);
         let machine_profile = crate::machine::schedule::decode_machine_profile_from_run(&graph.run);
+        let claimed_scopes = claimed_unfinished_mutating_scopes(&graph, machine_profile.as_ref());
         let mut projected_tasks = Vec::with_capacity(task_nodes.len());
         for node in &task_nodes {
             let Some(ref task_ref) = node.task_ref else {

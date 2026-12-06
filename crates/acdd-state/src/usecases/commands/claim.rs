@@ -354,7 +354,12 @@ fn claim_with_loaded(
                     .node_inputs
                     .get(&node.node_id)
                     .or(swarm_state.run_inputs.as_ref());
-                GateContextAssembler::assemble(&ctx_req, provider, inputs)
+                GateContextAssembler::assemble_with_envelope_budget(
+                    &ctx_req,
+                    provider,
+                    inputs,
+                    config.claim_envelope_budget.as_ref(),
+                )
             }
             ClaimDecision::Admit { claim, transition } => {
                 // Assemble full gate context BEFORE committing irreversible claim state so
@@ -391,7 +396,12 @@ fn claim_with_loaded(
                     .node_inputs
                     .get(&candidate_node.node_id)
                     .or(swarm_state.run_inputs.as_ref());
-                let claim_resp = GateContextAssembler::assemble(&ctx_req, provider, inputs)?;
+                let claim_resp = GateContextAssembler::assemble_with_envelope_budget(
+                    &ctx_req,
+                    provider,
+                    inputs,
+                    config.claim_envelope_budget.as_ref(),
+                )?;
 
                 let parent_patches: Vec<NodeStatusPatch> = transition
                     .node_patches

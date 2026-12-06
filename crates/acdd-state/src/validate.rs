@@ -681,6 +681,21 @@ fn validate_tasks_against_profile(
     collect_resolved_gate_ids(&profile.gates, &mut known_gates);
     known_gates.extend(profile.proofs.keys().cloned());
     let spec_json = crate::machine::swarm::spec_to_json(spec);
+    let empty_gates = std::collections::BTreeMap::new();
+    let mut spec_tasks_swarms = Vec::new();
+    for item in &profile.gates {
+        if let Some(ref sw) = item.swarm {
+            let resolved = crate::machine::swarm::resolve_swarm_over_with_origin(
+                &sw.over,
+                Some(&spec_json),
+                None,
+                &empty_gates,
+            )?;
+            if resolved.from_spec_tasks {
+                spec_tasks_swarms.push((item, sw, resolved.items));
+            }
+        }
+    }
 
     for task in &spec.tasks {
         let eff_tags = effective_task_tags(&task.tags, &profile.tags)?;
@@ -688,59 +703,47 @@ fn validate_tasks_against_profile(
             .get("tasks")
             .and_then(|t| t.get(task.task_ref.as_str()));
 
-        // Verify task matches exactly one swarm block and at least one task gate when profile defines swarm blocks.
+        // Verify task matches exactly one `spec.tasks`-backed swarm block when one resolves for it,
+        // while validating `when:` expressions and allowing `item.*` predicates to skip child gates.
         let mut matched_blocks = 0usize;
-        let mut matched_gates = 0usize;
         let mut any_runtime_block = false;
-        for item in &profile.gates {
-            if let Some(ref sw) = item.swarm {
-                let (block_matches, is_runtime) = static_when_matches(
-                    item.when.as_deref(),
-                    &eff_tags,
-                    Some(&spec_json),
-                    item_json,
-                    &profile.tags,
-                    &known_gates,
-                )?;
-                any_runtime_block |= is_runtime;
-                if block_matches {
-                    matched_blocks += 1;
-                    for g in &sw.gates {
-                        if static_when_matches(
-                            g.when.as_deref(),
-                            &eff_tags,
-                            Some(&spec_json),
-                            item_json,
-                            &profile.tags,
-                            &known_gates,
-                        )?
-                        .0
-                        {
-                            matched_gates += 1;
-                        }
-                    }
+        for &(item, sw, ref items) in &spec_tasks_swarms {
+            if !items.iter().any(|it| it.id == task.task_ref.as_str()) {
+                continue;
+            }
+            let (block_matches, is_runtime) = static_when_matches(
+                item.when.as_deref(),
+                &eff_tags,
+                Some(&spec_json),
+                item_json,
+                &profile.tags,
+                &known_gates,
+            )?;
+            any_runtime_block |= is_runtime;
+            if block_matches {
+                matched_blocks += 1;
+                for g in &sw.gates {
+                    let _ = static_when_matches(
+                        g.when.as_deref(),
+                        &eff_tags,
+                        Some(&spec_json),
+                        item_json,
+                        &profile.tags,
+                        &known_gates,
+                    )?;
                 }
             }
         }
-        if profile.gates.iter().any(|g| g.is_swarm()) {
-            if (matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "task '{}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
-                        task.task_ref, profile.workflow_id
-                    ),
-                ));
-            }
-            if matched_gates == 0 {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "task '{}' matched zero task gates in workflow '{}'",
-                        task.task_ref, profile.workflow_id
-                    ),
-                ));
-            }
+        if !spec_tasks_swarms.is_empty()
+            && ((matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block))
+        {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "task '{}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
+                    task.task_ref, profile.workflow_id
+                ),
+            ));
         }
 
         for pat in task

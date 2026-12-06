@@ -398,17 +398,14 @@ pub fn admit_claim(
             ));
         }
 
-        // Non-overlapping scope check against already-claimed unfinished tasks (skip all-`save: none` tasks).
-        let task_is_mutating = snapshot.nodes.iter().any(|n| {
-            n.kind == NodeKind::TaskGate
-                && n.parent_id.as_deref() == Some(parent_task.node_id.as_str())
-                && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, n)
-                    .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
-        });
-        if task_is_mutating {
+        // Non-overlapping scope check against already-claimed unfinished mutating tasks.
+        let gate_def =
+            crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
+        if gate_def.save != crate::workflow::SavePolicy::None {
             let my_scope = container_scope(snapshot, node);
             check_task_scope_overlap(
                 snapshot,
+                Some(profile),
                 &parent_task.node_id,
                 Some(input.worktree.as_str()),
                 &my_scope,
@@ -417,17 +414,23 @@ pub fn admit_claim(
             )?;
         }
 
-        if parent_task.status == NodeStatus::Ready {
+        let bind_mutating_worktree =
+            gate_def.save != crate::workflow::SavePolicy::None && parent_task.worktree.is_none();
+        if parent_task.status == NodeStatus::Ready || bind_mutating_worktree {
             let mut parent_patch =
                 NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::InProgress);
-            parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
-            parent_patch.worktree = Some(Some(input.worktree.clone()));
-            parent_patch.branch = Some(input.branch.clone());
-            if parent_task.baseline_commit.is_none() {
-                parent_patch.baseline_commit = Some(input.baseline_commit.clone());
+            if parent_task.status == NodeStatus::Ready {
+                parent_patch.claim_revision = Some(parent_task.claim_revision.max(1));
             }
-            if parent_task.claim_tree.is_none() {
-                parent_patch.claim_tree = Some(Some(input.claim_tree.clone()));
+            if bind_mutating_worktree {
+                parent_patch.worktree = Some(Some(input.worktree.clone()));
+                parent_patch.branch = Some(input.branch.clone());
+                if parent_task.baseline_commit.is_none() {
+                    parent_patch.baseline_commit = Some(input.baseline_commit.clone());
+                }
+                if parent_task.claim_tree.is_none() {
+                    parent_patch.claim_tree = Some(Some(input.claim_tree.clone()));
+                }
             }
             node_patches.push(parent_patch);
         }

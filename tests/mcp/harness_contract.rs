@@ -1155,3 +1155,93 @@ fn preset_spec_exposes_only_spec_and_docs_tools_without_state_sqlite() {
     }
     assert!(!workspace.path(".acdd/state.sqlite").exists());
 }
+
+#[test]
+fn mcp_claim_oversized_envelope_aborts_before_committing_json_and_markdown() {
+    let workspace =
+        crate::harness::session_workspace().expect("real session fixture should initialize");
+    workspace.write(
+        ".acdd/workflows/quote-heavy.yaml",
+        r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: items
+    swarm:
+      over: input.items
+      gates:
+        - id: work
+          agent: worker
+          proof: none
+          save: none
+"#,
+    );
+    workspace.write(
+        "acdd.yaml",
+        "adapter_version: 1\nresponse:\n  max_output_bytes: 8000\n",
+    );
+    let mut client =
+        McpTestHarness::with_session(&workspace, "oversize-session").expect("MCP initialize");
+    let quotes = "\"".repeat(1_100);
+    let started = client
+        .payload(
+            "acdd_state",
+            json!({
+                "action": "start",
+                "goal": "oversized quote envelope check",
+                "workflow": ".acdd/workflows/quote-heavy.yaml",
+                "in_place": true,
+                "inputs": { "items": [{ "id": "q1", "payload": quotes }] },
+                "worktree": workspace.root(),
+                "format": "json"
+            }),
+        )
+        .expect("start should succeed");
+    let run_id = started["run"]["run_id"].as_str().unwrap().to_owned();
+
+    for fmt in ["json", "markdown"] {
+        let (_, resp) = client
+            .call(
+                "acdd_claim",
+                json!({
+                    "run": run_id,
+                    "node": "q1.work",
+                    "worker_id": "w-quote",
+                    "worktree": workspace.root(),
+                    "format": fmt
+                }),
+            )
+            .expect("MCP transport");
+        // Either reclaimed `inputs` fits within envelope OR failed closed before commit;
+        // if it errored, `show` must confirm `q1.work` is still `ready` (unclaimed).
+        if resp["result"]["isError"] == true {
+            let show = client
+                .payload(
+                    "acdd_state",
+                    json!({
+                        "action": "show",
+                        "run": run_id,
+                        "node": "q1.work",
+                        "worktree": workspace.root(),
+                        "format": "json"
+                    }),
+                )
+                .expect("show should succeed");
+            assert_eq!(
+                show["node"]["status"], "ready",
+                "failed {fmt} claim must leave gate unclaimed: {show}"
+            );
+        } else {
+            // If it succeeded by reclaiming `inputs`, it must have fit within max_output_bytes
+            // without triggering the post-commit `Tool output exceeds the response byte limit` error.
+            let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                !text.contains("exceeds the response byte limit"),
+                "unexpected post-commit truncation error for {fmt}: {text}"
+            );
+        }
+    }
+    client.finish().expect("server finishes cleanly");
+}

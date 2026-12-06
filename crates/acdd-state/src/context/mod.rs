@@ -151,6 +151,16 @@ impl GateContextAssembler {
         provider: &CompositeDomainProvider,
         inputs: Option<&serde_json::Value>,
     ) -> Result<ClaimResp, AcddError> {
+        Self::assemble_with_envelope_budget(req, provider, inputs, None)
+    }
+
+    /// Assemble `ClaimResp` while also enforcing an optional serialized caller envelope budget.
+    pub fn assemble_with_envelope_budget(
+        req: &ClaimContextRequest,
+        provider: &CompositeDomainProvider,
+        inputs: Option<&serde_json::Value>,
+        envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
+    ) -> Result<ClaimResp, AcddError> {
         let (mut resp, node_cursor, mut running_bytes) = Self::preflight_mandatory(req)?;
         let response_hard_cap = req.effective_hard_max_bytes();
         let optional_target_cap = req.optional_target_cap();
@@ -225,10 +235,14 @@ impl GateContextAssembler {
 
         debug_assert_eq!(running_bytes, estimate_json_bytes(&resp));
 
-        // Exact serialized total_bytes fixpoint, unconditionally enforcing `response_hard_cap`.
+        // Exact serialized total_bytes fixpoint, unconditionally enforcing `response_hard_cap` and `envelope_budget`.
         let pointers_populated_in_tier3 = !resp.omitted_proof_pointers.is_empty();
-        let (mut settled, _) =
-            budget::enforce_hard_cap_with_reclaim(&mut resp, response_hard_cap, bb_relevant_total)?;
+        let (mut settled, _) = budget::enforce_hard_cap_with_reclaim(
+            &mut resp,
+            response_hard_cap,
+            bb_relevant_total,
+            envelope_budget,
+        )?;
         if !pointers_populated_in_tier3
             && resp.pre_task_slice.is_none()
             && resp.omitted_sections.iter().any(|s| s == "pre_task_slice")
@@ -240,6 +254,7 @@ impl GateContextAssembler {
                 &mut resp,
                 response_hard_cap,
                 bb_relevant_total,
+                envelope_budget,
             )?;
             settled = after_ptrs;
         }

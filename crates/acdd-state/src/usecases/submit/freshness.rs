@@ -2,6 +2,57 @@
 
 use crate::git_ops::commit::find_claim_commit_in_range;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
+
+pub(crate) fn save_none_verify_paths(
+    snapshot: &crate::types::RunGraphSnapshot,
+    node: &crate::types::GateNodeRecord,
+    gate: &crate::machine::MachineGateDef,
+    admitted_scope: &[String],
+    target_worktree: &std::path::Path,
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+) -> Result<(Vec<String>, Vec<String>), AcddError> {
+    let has_call = gate.call.is_some();
+    let has_lint = gate.checks.iter().any(|c| c.qualified_name == "code.lint");
+    let check_scope = node.kind == crate::types::NodeKind::TaskGate
+        && !admitted_scope.is_empty()
+        && gate.independent_from.is_empty()
+        && gate.need.is_empty()
+        && crate::machine::scope::effective_scope_mode(snapshot, node)
+            == crate::machine::scope::ScopeMode::Lazy;
+    let changed = if has_call || has_lint || check_scope {
+        save_none_changed_paths(target_worktree, node, policy)?
+    } else {
+        Vec::new()
+    };
+    let pre = if has_call || check_scope {
+        changed.clone()
+    } else {
+        Vec::new()
+    };
+    let lint = if has_lint { changed } else { Vec::new() };
+    Ok((pre, lint))
+}
+
+pub(crate) fn save_none_changed_paths(
+    target_worktree: &std::path::Path,
+    node: &crate::types::GateNodeRecord,
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+) -> Result<Vec<String>, AcddError> {
+    let base = node
+        .baseline_commit
+        .clone()
+        .or_else(|| crate::git_ops::commit::current_head_commit(target_worktree).ok());
+    match base {
+        Some(b) => diff_scope_changed_paths(
+            target_worktree,
+            crate::types::IsolationMode::Worktree,
+            Some(&b),
+            None,
+            policy,
+        ),
+        None => Ok(Vec::new()),
+    }
+}
 use crate::machine::verify::detect_scope_violations;
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_submit, ExecutionDigestInput,

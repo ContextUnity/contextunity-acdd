@@ -313,12 +313,15 @@ fn evaluate_pass(
                 stale_node_ids.push(pred.node_id.clone());
                 continue;
             }
+            let current_is_zero = current_tree.as_str().bytes().all(|b| b == b'0');
             match &pred.accepted_tree {
-                Some(pred_tree) if pred_tree == current_tree => {
-                    required_predecessor_trees.push(PredecessorTreeExpectation {
-                        node_id: pred.node_id.clone(),
-                        expected_accepted_tree: pred_tree.clone(),
-                    });
+                Some(pred_tree) if pred_tree == current_tree || current_is_zero => {
+                    if !current_is_zero {
+                        required_predecessor_trees.push(PredecessorTreeExpectation {
+                            node_id: pred.node_id.clone(),
+                            expected_accepted_tree: pred_tree.clone(),
+                        });
+                    }
                 }
                 _ => {
                     stale_node_ids.push(pred.node_id.clone());

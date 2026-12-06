@@ -40,6 +40,7 @@ fn open_real_engine(ws: &Workspace) -> StateEngine {
             .limits
             .normalized_allowed_binary_extensions()
             .unwrap(),
+        claim_envelope_budget: None,
     };
     StateEngine::open(cfg, providers).unwrap()
 }

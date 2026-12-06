@@ -266,7 +266,11 @@ pub(crate) fn state_result(
     }
 }
 
-fn success_text_bytes(text: &str) -> usize {
+pub(crate) fn effective_budget(policy: &ResponsePolicy) -> usize {
+    policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE
+}
+
+pub(crate) fn success_text_bytes(text: &str) -> usize {
     let result = CallToolResult::success(vec![ContentBlock::text(text)]);
     serialized_bytes(&result)
 }

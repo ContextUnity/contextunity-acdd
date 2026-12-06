@@ -26,13 +26,19 @@ pub(super) fn enforce_blueprint_max_net_loc(
     if snapshot.run.is_ephemeral {
         return Ok(());
     }
-    let (Some(ref baseline_commit), Some(ref task_ref)) = (&node.baseline_commit, &node.task_ref)
-    else {
+    let Some(ref task_ref) = node.task_ref else {
         return Ok(());
     };
     let Some(max_net_loc) =
         crate::context::slices::extract_pre_task_slice(snapshot, task_ref.as_str())
             .and_then(|slice| slice.get("max_net_loc").and_then(serde_json::Value::as_i64))
+    else {
+        return Ok(());
+    };
+    let Some(baseline_commit) = node
+        .baseline_commit
+        .clone()
+        .or_else(|| crate::git_ops::commit::current_head_commit(target_worktree).ok())
     else {
         return Ok(());
     };
@@ -49,11 +55,16 @@ pub(super) fn enforce_blueprint_max_net_loc(
             "submit observations are missing path_policy",
         )
     })?;
+    let effective_tree = if current_tree.as_str().bytes().all(|b| b == b'0') {
+        crate::git_ops::snapshot::current_scope_tree(target_worktree, None, policy)?
+    } else {
+        current_tree.clone()
+    };
     let admitted_scope = crate::machine::container_scope(snapshot, node);
     let net_loc = compute_scoped_prod_net_loc(
         target_worktree,
         baseline_commit.as_str(),
-        current_tree,
+        &effective_tree,
         &admitted_scope,
         policy,
     )?;
