@@ -249,7 +249,7 @@ closure:
 
 Unify architectural boundary enforcement, graph hygiene (`duplicates`, `dead_tails`, `cycles`, `syntax`), and documentation-to-code integrity (`docs`) into a single, language-agnostic verification engine over `.acdd/code-map.sqlite`, expose it uniformly as `acdd lint` (CLI), `code_map_lint` (MCP), and `code.lint` (`GateProfile` check), introduce the built-in `documentation` profile (`--profile documentation`) for authoring and refactoring living documentation without code-build overhead, and consolidate scattered `**/AGENTS.md` invariants into canonical indexed `docs/architecture/` and `docs/adr/` pages backed by live `acdd-rule` definitions.
 
-[`AR-002`](AR-002-modularize-db-reader-and-traversal.md) is the direct upstream prerequisite (decomposing `db/{reader,symbols,traversal}`, `src/{cli,mcp,state_bridge}`, and unifying `models::tags` and `NodeDetailKey`); [`AC-005`](../AC-005-unified-swarm-gates-and-peer-board-coordination.md) sequences after `AR-003` so `documentation.yaml` and `code.lint` land cleanly before `AC-005` migrates all embedded profiles onto unified `mode: swarm` and `agents:`.
+[`AR-002`](AR-002-modularize-db-reader-and-traversal.md) is the direct upstream prerequisite (decomposing `db/{reader,symbols,traversal}`, `src/{cli,mcp,state_bridge}`, and unifying `models::tags` and `NodeDetailKey`); [`AC-005`](AC-005-unified-swarm-gates-and-peer-board-coordination.md) sequences after `AR-003` so `documentation.yaml` and `code.lint` land cleanly before `AC-005` migrates all embedded profiles onto unified `mode: swarm` and `agents:`.
 
 ## Architectural Reconciliation and Verified Owners
 
