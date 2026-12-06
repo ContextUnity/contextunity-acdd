@@ -1,13 +1,13 @@
 version: 2
 inherit: none
 save: none
-roles:
+agents:
   builder: { runner: "./workflow-role-fixture workflow-runner '{prompt}'" }
 commands:
   check: { command: 'true' }
 gates:
   - id: build
-    role: builder
+    agent: builder
     command: check
     proof: command
     max_attempts: 1

@@ -13,7 +13,7 @@ use std::process::{Command, Output};
 const EXEC_TEST_WORKFLOW: &str = r#"version: 2
 inherit: none
 save: none
-roles:
+agents:
   builder:
     mode: subagent
 commands:
@@ -23,7 +23,7 @@ git:
   worktrees: manual
 gates:
   - id: build
-    role: builder
+    agent: builder
     command: ok_check
 "#;
 
@@ -331,7 +331,7 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     .unwrap();
     fs::write(
         primary.join(".acdd/workflows/task_wf.yaml"),
-        "version: 2\ngates:\n  - tasks:\n      gates:\n        - id: build\n          command: build_check\n          proof: command\ncommands:\n  build_check: \"echo ok\"\n",
+        "version: 2\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          command: build_check\n          proof: command\ncommands:\n  build_check: \"echo ok\"\n",
     )
     .unwrap();
     let _ = acdd_ok(
@@ -632,7 +632,7 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
     fs::write(
         root.join(".acdd/workflows/ev_wf.yaml"),
-        "version: 2\nroles:\n  architect: {}\n  reviewer: {}\ncontours:\n  arch:\n    description: Architecture\n    criteria: [Verify]\nproofs:\n  custom_rev_like:\n    schema:\n      type: object\n      required: [decision, summary, contours]\n      properties:\n        decision: { type: string }\n        summary: { type: string }\n        contours: { type: object }\ngates:\n  - id: bp\n    role: architect\n    proof: custom_rev_like\n    pass: rev\n  - id: rev\n    role: reviewer\n    proof: review\n    receipt: true\n    need: [bp]\n    contours: [arch]\n",
+        "version: 2\nagents:\n  architect: {}\n  reviewer: {}\ncontours:\n  arch:\n    description: Architecture\n    criteria: [Verify]\nproofs:\n  custom_rev_like:\n    schema:\n      type: object\n      required: [decision, summary, contours]\n      properties:\n        decision: { type: string }\n        summary: { type: string }\n        contours: { type: object }\ngates:\n  - id: bp\n    agent: architect\n    proof: custom_rev_like\n    pass: rev\n  - id: rev\n    agent: reviewer\n    proof: review\n    need: [bp]\n    contours: [arch]\n",
     )
     .unwrap();
     git_cmd(&root, &["add", ".acdd/workflows/ev_wf.yaml"]);

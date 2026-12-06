@@ -88,7 +88,7 @@ pub(crate) fn is_context_reset_required(
     }
     match stored.reset_gate_id.as_deref() {
         Some(target_gate_id) => target_gate_id == node.gate_id.as_str(),
-        None => node.parent_id.is_some() && gate.role.as_deref() == Some("builder"),
+        None => node.parent_id.is_some() && gate.agent.as_deref() == Some("builder"),
     }
 }
 

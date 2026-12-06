@@ -331,7 +331,7 @@ fn start_holding_repo_lock(
             Some(name) => name,
             None => RunName::new(run_id.as_str())?,
         };
-        let has_tasks_block = resolved.gates.iter().any(|gate| gate.tasks.is_some());
+        let has_tasks_block = resolved.gates.iter().any(|gate| gate.is_swarm());
         let effective_scope = if !has_tasks_block {
             for pattern in &requested_scope {
                 if !acdd_core::path_policy::is_valid_scope_glob(pattern) {
@@ -753,7 +753,7 @@ fn apply_initial_external_dep_satisfaction(
 
 fn assign_root_gate_scopes(gates: &mut [crate::workflow::GateDef], scope: &[String]) {
     for gate in gates {
-        if gate.tasks.is_none() && gate.scope.is_empty() {
+        if !gate.is_swarm() && gate.scope.is_empty() {
             gate.scope = scope.to_vec();
         }
         if !gate.gates.is_empty() {

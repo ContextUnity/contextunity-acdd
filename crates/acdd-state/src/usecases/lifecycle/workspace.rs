@@ -503,14 +503,22 @@ fn neutralize_in_place_save(profile: &mut ResolvedWorkflow) {
 }
 
 fn neutralize_gate_commit(gate: &mut GateDef) {
-    if gate.save.post == Some(SaveAction::Commit) {
-        gate.save.post = Some(SaveAction::None);
+    match &mut gate.save {
+        crate::workflow::SavePolicy::Commit(opts) => {
+            gate.save = crate::workflow::SavePolicy::Readonly(opts.clone());
+        }
+        crate::workflow::SavePolicy::Handoff(h) => {
+            h.commit_scope = false;
+        }
+        crate::workflow::SavePolicy::None
+        | crate::workflow::SavePolicy::Readonly(_)
+        | crate::workflow::SavePolicy::Snapshot(_) => {}
     }
     for child in &mut gate.gates {
         neutralize_gate_commit(child);
     }
-    if let Some(ref mut tb) = gate.tasks {
-        for task_gate in &mut tb.gates {
+    if let Some(ref mut sw) = gate.swarm {
+        for task_gate in &mut sw.gates {
             neutralize_gate_commit(task_gate);
         }
     }

@@ -15,8 +15,13 @@ pub mod ports;
 pub mod response;
 pub mod schema;
 pub mod subsystems;
+pub mod swarm;
 pub mod sys;
 pub mod telemetry;
+
+pub use swarm::{
+    AgentReuseMode, AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource,
+};
 
 pub use fs::is_doc_path;
 pub use response::{pack_knapsack_indices, KnapsackItem};

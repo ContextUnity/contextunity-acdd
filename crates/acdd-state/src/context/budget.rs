@@ -126,7 +126,7 @@ pub(super) fn is_pre_task_root_in_profile(
         .and_then(|rest| rest.split('.').next())
         .unwrap_or(&node.gate_id);
     for g in &profile.gates {
-        if g.tasks.is_some() {
+        if g.is_swarm() {
             return false;
         }
         if g.id == top_id {

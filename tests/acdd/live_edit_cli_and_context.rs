@@ -283,14 +283,16 @@ save: none
 commands:
   build_check:
     command: "true"
-roles:
+agents:
   builder:
     mode: subagent
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: command
           command: build_check
           context: [code.edit_pulse]

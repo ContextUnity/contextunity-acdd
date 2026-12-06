@@ -48,7 +48,9 @@ version: 2
 inherit: none
 git: { isolation: worktree, worktrees: manual }
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: checkpoint
           proof: none
@@ -57,11 +59,11 @@ gates:
         - id: deliver
           proof: none
           need: [checkpoint]
-          receipt: true
           save: none
   - id: handoff
     proof: none
-    save: { post: none, prune: true }
+    save:
+      handoff: { commit_scope: false, prune: true }
 "#,
     );
     let spec = "docs/milestones/AC-SNAPSHOT.md";
@@ -1086,12 +1088,15 @@ fn seam_readonly_queries_matrix_and_zero_db_creation() {
             assert_eq!(n.waves, vec![vec!["t1".to_owned()], vec!["t2".to_owned()]]);
             assert_eq!(n.ready_gates.len(), 1);
             assert_eq!(n.ready_gates[0].cursor, "t1.build");
-            assert_eq!(n.ready_gates[0].role.as_deref(), Some("builder"));
+            assert_eq!(n.ready_gates[0].agent.as_deref(), Some("builder"));
             assert_eq!(
                 n.ready_gates[0].mode,
                 Some(acdd_state::workflow::RoleExecutionMode::Subagent)
             );
-            assert_eq!(n.ready_gates[0].reuse_on_reject, Some(true));
+            assert_eq!(
+                n.ready_gates[0].reuse.as_ref().map(|r| r.policy),
+                Some(acdd_core::AgentReuseMode::OnReject)
+            );
             assert!(n.ready_gates[0].guidance.is_some());
         }
         other => panic!("unexpected Next output: {other:?}"),
@@ -1374,7 +1379,7 @@ fn seam_mock_domain_provider_plugin_tool_and_gate_tools_matrix() {
 
     let make_tool_prof = |tool: &str| {
         format!(
-        "version: 2\ninherit: base\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {{test}}\"\n  check:\n    command: \"true\"\n  lint:\n    command: \"true\"\ngates:\n  - id: probe_gate\n    proof: none\n    tools: [{tool}]\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n"
+        "version: 2\ninherit: base\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {{test}}\"\n  check:\n    command: \"true\"\n  lint:\n    command: \"true\"\ngates:\n  - id: probe_gate\n    proof: none\n    tools: [{tool}]\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n"
     )
     };
     let bad_p = write_profile(
@@ -1429,7 +1434,9 @@ gates:
     proof: call
     call: http.dispatch
     with: { target: prod }
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
           proof: none
@@ -1647,7 +1654,7 @@ fn seam_start_ephemeral_goal_and_cross_workspace_depends_on_matrix() {
     let bound_p = write_profile(
         root_tmp.path(),
         "bound.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    need: [tasks.build]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     assert_eq!(
         start_run(
@@ -1987,7 +1994,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
         ),
         (
             "workflows/shared.yaml",
-            "version: 2\ninherit: none\nsave: none\ngates:\n  - tasks:\n      gates:\n        - id: build\n  - id: handoff\n",
+            "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
         ),
         (
             "acdd.yaml",
@@ -2183,7 +2190,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
         if name == "rebind-worktree" {
             fs::write(
                 linked.join("workflows/shared.yaml"),
-                "version: 2\ninherit: none\nsave: none\ngit:\n  isolation: in_place\ngates:\n  - tasks:\n      gates:\n        - id: build\n  - id: handoff\n",
+                "version: 2\ninherit: none\nsave: none\ngit:\n  isolation: in_place\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
             )
             .unwrap();
         }
@@ -2316,7 +2323,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
                     assert!(task_wt.is_dir(), "{name}");
                     fs::write(
                         linked.join("workflows/shared.yaml"),
-                        "version: 2\ninherit: none\nsave: none\ngates:\n  - tasks:\n      gates:\n        - id: build\n  - id: handoff\n",
+                        "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
                     )
                     .unwrap();
                 } else if name == "alias-case" {
@@ -2839,7 +2846,7 @@ fn seam_mechanical_verify_failure_routing_matrix() {
         "mechanical-verify.yaml",
         r#"version: 2
 inherit: base
-roles:
+agents:
   builder: { mode: subagent }
 commands:
   check: { command: "test -f .acdd/verify-ready" }
@@ -2851,7 +2858,7 @@ gates:
     fail: polish
   - id: polish
     proof: none
-    role: builder
+    agent: builder
     pass: run_tests
   - id: handoff
     proof: none
@@ -3103,7 +3110,7 @@ fn seam_multi_path_draft_prefixless_and_whole_spec_deps() {
     let p = write_profile(
         root,
         "p.yaml",
-        "version: 2\ninherit: base\nroles:\n  builder:\n    mode: subagent\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          proof: none\n",
+        "version: 2\ninherit: base\nagents:\n  builder:\n    mode: subagent\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n",
     );
     let ac5_run = match engine
         .execute(StateCommand::Start(StartReq {

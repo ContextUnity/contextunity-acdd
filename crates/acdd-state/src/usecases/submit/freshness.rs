@@ -5,8 +5,7 @@ use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::machine::verify::detect_scope_violations;
 use crate::machine::{
     compute_execution_digest, container_scope, evaluate_submit, ExecutionDigestInput,
-    MachineGateDef, MachineGraphItem, MachineProfileInput, MachineProofKind, SubmitEvaluation,
-    SubmitInput,
+    MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
 };
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
@@ -83,9 +82,9 @@ pub(super) fn inspect_submit_preflight(
     let target_worktree =
         resolve_bound_node_worktree(config, &loaded.snapshot, &node, req.worktree.as_deref())?;
 
-    if machine_gate.save.archive
+    if machine_gate.save.archive()
         && !loaded.snapshot.run.is_ephemeral
-        && machine_gate.save.post == SaveAction::Commit
+        && machine_gate.save.post_action() == SaveAction::Commit
     {
         if let Some(ref spec_rel) = loaded.snapshot.run.spec_path {
             let archive_rel = compute_archive_relpath(
@@ -122,7 +121,7 @@ pub(super) fn inspect_submit_preflight(
 
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
     let current_tree = current_scope_tree(&target_worktree, None, &policy)?;
-    if machine_gate.save.immutable && node.claim_tree.as_ref() != Some(&current_tree) {
+    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
         return Ok(None);
     }
 
@@ -310,19 +309,15 @@ fn mark_drifted_need_predecessors_stale(
     req: &SubmitReq,
 ) -> Result<(), AcddError> {
     let mut probe_profile = machine_profile.clone();
-    for item in &mut probe_profile.gates {
-        match item {
-            MachineGraphItem::Gate(g) => {
-                if g.id.as_str() == node.gate_id && node.kind == NodeKind::RootGate {
-                    g.save.immutable = false;
-                }
-            }
-            MachineGraphItem::TasksBlock(tb) => {
-                if node.kind == NodeKind::TaskGate {
-                    for g in &mut tb.gates {
-                        if g.id.as_str() == node.gate_id {
-                            g.save.immutable = false;
-                        }
+    for gate in &mut probe_profile.gates {
+        if node.kind == NodeKind::RootGate && gate.id.as_str() == node.gate_id {
+            gate.save.clear_immutable();
+        }
+        if node.kind == NodeKind::TaskGate {
+            if let Some(ref mut sw) = gate.swarm {
+                for g in &mut sw.gates {
+                    if g.id.as_str() == node.gate_id {
+                        g.save.clear_immutable();
                     }
                 }
             }
@@ -380,7 +375,7 @@ pub(super) fn ensure_fresh_trace(
     req: &SubmitReq,
     verified_hint: Option<&(TreeOid, String)>,
 ) -> Result<Option<String>, AcddError> {
-    if machine_gate.save.immutable {
+    if machine_gate.save.immutable() {
         if let Some(ref claim_tree) = node.claim_tree {
             if claim_tree != current_tree {
                 mark_drifted_need_predecessors_stale(

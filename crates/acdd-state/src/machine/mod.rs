@@ -20,10 +20,10 @@ use claim::admit_claim;
 pub use graph::{build_initial_run_graph, container_scope, effective_task_tags, matches_when};
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
-    MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineGraphItem, MachineProfileInput,
-    MachineProofKind, MachineSavePolicy, MachineSpecInput, MachineSubtaskInput, MachineTaskDep,
-    MachineTaskSpec, MachineTasksBlockDef, ReopenInput, SubmitEvaluation, SubmitInput, SyncInput,
-    SyncPlan, TransitionInput, TransitionOutcome, VerifyExecutionObservation, VerifyInput,
+    MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineProfileInput, MachineProofKind,
+    MachineSpecInput, MachineSubtaskInput, MachineTaskDep, MachineTaskSpec, ReopenInput,
+    SubmitEvaluation, SubmitInput, SyncInput, SyncPlan, TransitionInput, TransitionOutcome,
+    VerifyExecutionObservation, VerifyInput,
 };
 pub(crate) use reopen::plan_reopen;
 pub(crate) use review_cycles::task_review_cycles;

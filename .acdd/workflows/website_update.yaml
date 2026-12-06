@@ -20,7 +20,7 @@ commands:
     description: "Sync docs into Zola, verify website build and internal links, and validate repo docs and workflows."
     timeout_seconds: 300
 
-roles:
+agents:
   docs_editor:
     mode: subagent
   independent_reviewer:
@@ -48,7 +48,7 @@ guidance:
 
 gates:
   - id: update
-    role: docs_editor
+    agent: docs_editor
     command: website_check
     scope:
       - "website/**"
@@ -69,7 +69,7 @@ gates:
     pass: review
 
   - id: review
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: review
     contours:
       - paths
@@ -87,23 +87,25 @@ gates:
       - paths.instructions
       - specs.memories
     save:
-      immutable: true
+      readonly:
+        immutable: true
     pass: publish
     fail: update
 
   - id: publish
-    role: independent_reviewer
+    agent: independent_reviewer
     independent_from:
       - update
     need:
       - update
       - review
-    receipt: true
     guidance:
       - website.publish
       - hitl.pro
     save:
-      immutable: true
-      post: commit
-      prune: true
+      handoff:
+        immutable: true
+        archive: false
+        prune: true
+        commit_scope: true
     fail: update

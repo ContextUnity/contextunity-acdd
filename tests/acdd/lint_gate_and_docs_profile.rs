@@ -134,18 +134,20 @@ contours:
   claims:
     description: "Verify claims"
     criteria: ["Verify claims"]
-roles:
+agents:
   builder: {}
   independent_reviewer:
-    reuse_on_reject: false
+    reuse: never
 commands:
   ok_cmd:
     command: "printf 'test result: ok. 1 passed; 0 failed\n'"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: command
           command: ok_cmd
           checks:
@@ -156,7 +158,7 @@ gates:
           save: snapshot
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           independent_from: [build]
           need: [build]
@@ -164,7 +166,7 @@ gates:
           pass: deliver
         - id: deliver
           need: [build, review]
-          receipt: true
+          save: commit
   - id: verify_all
     checks:
       - check: code.lint
@@ -173,7 +175,7 @@ gates:
     pass: handoff
   - id: handoff
     need: [tasks.deliver, verify_all]
-    receipt: true
+    save: commit
 "#,
         ),
         (

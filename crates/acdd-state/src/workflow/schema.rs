@@ -7,6 +7,9 @@ use acdd_core::format::{canonical_json_sha256, canonical_json_string};
 use acdd_core::ids::{GateId, GateSelector};
 use acdd_core::schema::SchemaDef;
 use acdd_core::subsystems::{SubsystemPreset, SubsystemRegistry};
+use acdd_core::{
+    AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource,
+};
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
@@ -125,19 +128,19 @@ impl fmt::Display for ModelSpec {
 pub struct GateDispatchInfo {
     /// Runtime node cursor (`NextResp`) or profile gate path (`StartResp`, e.g. `tasks.build`).
     pub cursor: String,
-    /// Assigned role name (`None` for mechanical command/call gates).
+    /// Assigned agent name (`None` for mechanical command/call gates).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-    /// Execution mode (`inline` or `subagent`) when `role` is configured.
+    pub agent: Option<String>,
+    /// Execution mode (`inline` or `subagent`) when `agent` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<RoleExecutionMode>,
-    /// Whether to reuse an existing session across rejections.
+    /// Session reuse policy when `agent` is configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reuse_on_reject: Option<bool>,
+    pub reuse: Option<AgentReusePolicy>,
     /// Ordered recommended models (`model` or `model:reasoning`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelSpec>,
-    /// Coordinator-facing role guidance (`roles.<name>.guidance`).
+    /// Coordinator-facing agent guidance (`agents.<name>.guidance`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
     /// Effective command slot name when the gate executes a command.
@@ -210,17 +213,17 @@ impl<'de> Deserialize<'de> for ModelSpec {
     }
 }
 
-/// Role definition controlling execution mode, rejection reuse, models, and external runner.
+/// Agent definition controlling execution mode, reuse policy, models, and external runner.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct RoleDef {
+pub struct AgentDef {
     /// Execution mode (`subagent` or `inline`).
     pub mode: RoleExecutionMode,
-    /// Explicit boolean controlling session reuse across rejections (defaults to `false`).
-    pub reuse_on_reject: bool,
+    /// Structured session reuse policy (`never | on_reject | always` or `{ policy, max_reuses?, max_context_tokens? }`).
+    pub reuse: AgentReusePolicy,
     /// Ordered model recommendations.
     pub models: Vec<ModelSpec>,
-    /// Advisory role guidance text.
+    /// Advisory agent guidance text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
     /// Optional external runner command template for `acdd run`.
@@ -231,14 +234,14 @@ pub struct RoleDef {
     pub prompt_template: Option<String>,
 }
 
-/// Field-wise patch for `RoleDef`.
+/// Field-wise patch for `AgentDef`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct RolePatch {
+pub struct AgentPatch {
     /// Override `mode`.
     pub mode: PatchField<RoleExecutionMode>,
-    /// Override `reuse_on_reject`.
-    pub reuse_on_reject: PatchField<bool>,
+    /// Override `reuse`.
+    pub reuse: PatchField<AgentReusePolicy>,
     /// Replace `models`.
     pub models: PatchField<Vec<ModelSpec>>,
     /// Override or clear `guidance`.
@@ -706,86 +709,158 @@ impl<'de> Deserialize<'de> for ContextEntry {
     }
 }
 
-/// Persistence, immutability, archive, prune, and report policy on a `GateDef`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Scope integration mode for `save: handoff`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffScopeMode {
+    /// Allow pre-handoff polish absorption without rejecting on `TASK_NOT_INTEGRATED`.
+    #[default]
+    Lazy,
+    /// Enforce strict candidate tree matching across all integrated tasks.
+    Strict,
+    /// Skip scope integration checks at handoff.
+    Off,
+}
+
+/// Worktree-only commit repacking mode for `save: handoff`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffRepackMode {
+    /// Preserve commits as integrated without repacking.
+    #[default]
+    None,
+    /// Linearize commits without squash.
+    Linear,
+    /// Squash commits grouped per task.
+    ByTask,
+    /// Keep only the final integrated commit.
+    Last,
+    /// Squash all run commits into one commit.
+    Squash,
+}
+
+/// Options shared by `readonly`, `snapshot`, and `commit` save variants.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
-pub struct SavePolicy {
-    /// Post-acceptance save action (`none` or `commit`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub post: Option<SaveAction>,
+pub struct SaveOptions {
     /// Require working tree at submit to match claim tree.
     pub immutable: bool,
+    /// Optional workspace-relative report output path rendered on acceptance (`{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub report: Option<String>,
+}
+
+/// Configuration for terminal `save: handoff`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HandoffSaveConfig {
     /// Trigger archive finalization (`root_gate` only).
     pub archive: bool,
     /// Trigger run pruning after archive (`root_gate` only).
     pub prune: bool,
-    /// Optional workspace-relative report output path rendered on acceptance (`{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<String>,
+    /// Create a scoped commit on handoff.
+    pub commit_scope: bool,
+    /// Require working tree at submit to match claim tree.
+    pub immutable: bool,
+    /// Scope integration mode (`lazy`, `strict`, `off`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub scope_mode: Option<HandoffScopeMode>,
+    /// Worktree-only history repack mode (`none`, `linear`, `by_task`, `last`, `squash`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub repack: Option<HandoffRepackMode>,
+    /// Optional workspace-relative report output path rendered on acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub report: Option<String>,
 }
 
-/// Field-wise patch representation for `GateDef.save` (supports scalar shorthand `save: commit`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SavePolicyPatch {
-    /// Override or clear `post`.
-    pub post: PatchField<SaveAction>,
-    /// Override `immutable`.
-    pub immutable: PatchField<bool>,
-    /// Override `archive`.
-    pub archive: PatchField<bool>,
-    /// Override `prune`.
-    pub prune: PatchField<bool>,
-    /// Override or clear `report`.
-    pub report: PatchField<String>,
+/// Mutually exclusive persistence variants on a `GateDef` (`none | readonly | snapshot | commit | handoff`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SavePolicy {
+    /// Lock-free non-mutating execution (zero `repo.lock`, zero Git tree snapshot).
+    #[default]
+    None,
+    /// Read-only verification gate (checks tree without creating commits).
+    Readonly(SaveOptions),
+    /// Parentless scoped Git checkpoint.
+    Snapshot(SaveOptions),
+    /// Scoped Git commit on the node's branch (produces durable task receipt).
+    Commit(SaveOptions),
+    /// Terminal run handoff (integration, archive, prune, commit_scope, repack).
+    Handoff(HandoffSaveConfig),
 }
 
-impl<'de> Deserialize<'de> for SavePolicyPatch {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(default, deny_unknown_fields)]
-        struct MapRepr {
-            post: PatchField<SaveAction>,
-            immutable: PatchField<bool>,
-            archive: PatchField<bool>,
-            prune: PatchField<bool>,
-            report: PatchField<String>,
+impl SavePolicy {
+    /// Return `true` when this save policy is `None` (lock-free non-mutating).
+    pub fn is_none(&self) -> bool { matches!(self, Self::None) }
+    /// Return the underlying `SaveAction` (`None`, `Snapshot`, or `Commit`).
+    pub fn post_action(&self) -> SaveAction {
+        match self {
+            Self::None | Self::Readonly(_) => SaveAction::None,
+            Self::Snapshot(_) => SaveAction::Snapshot,
+            Self::Commit(_) => SaveAction::Commit,
+            Self::Handoff(h) => if h.commit_scope { SaveAction::Commit } else { SaveAction::None },
         }
+    }
+    /// Return `true` when `immutable: true` is configured.
+    pub fn immutable(&self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Readonly(o) | Self::Snapshot(o) | Self::Commit(o) => o.immutable,
+            Self::Handoff(h) => h.immutable,
+        }
+    }
+    /// Return `true` when `archive: true` is configured (`handoff` only).
+    pub fn archive(&self) -> bool { matches!(self, Self::Handoff(h) if h.archive) }
+    /// Return `true` when `prune: true` is configured (`handoff` only).
+    pub fn prune(&self) -> bool { matches!(self, Self::Handoff(h) if h.prune) }
+    /// Return the optional report template path.
+    pub fn report(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Readonly(o) | Self::Snapshot(o) | Self::Commit(o) => o.report.as_deref(),
+            Self::Handoff(h) => h.report.as_deref(),
+        }
+    }
+    /// Return `true` when passing this gate produces a durable receipt (`Commit` or `Handoff`).
+    pub fn produces_receipt(&self) -> bool { matches!(self, Self::Commit(_) | Self::Handoff(_)) }
+    /// Clear `immutable` flag for preflight/staleness probe profiles.
+    pub(crate) fn clear_immutable(&mut self) {
+        match self { Self::None => {} Self::Readonly(o) | Self::Snapshot(o) | Self::Commit(o) => o.immutable = false, Self::Handoff(h) => h.immutable = false }
+    }
+}
 
-        impl Default for MapRepr {
-            fn default() -> Self {
-                Self {
-                    post: PatchField::Unset,
-                    immutable: PatchField::Unset,
-                    archive: PatchField::Unset,
-                    prune: PatchField::Unset,
-                    report: PatchField::Unset,
-                }
-            }
+impl serde::Serialize for SavePolicy {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        if matches!(self, Self::None) { return s.serialize_str("none"); }
+        let mut map = s.serialize_map(Some(1))?;
+        match self {
+            Self::None => unreachable!(),
+            Self::Readonly(o) => map.serialize_entry("readonly", o)?,
+            Self::Snapshot(o) => map.serialize_entry("snapshot", o)?,
+            Self::Commit(o) => map.serialize_entry("commit", o)?,
+            Self::Handoff(h) => map.serialize_entry("handoff", h)?,
         }
+        map.end()
+    }
+}
 
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Helper {
-            Scalar(SaveAction),
-            Map(MapRepr),
-        }
-
-        match Helper::deserialize(deserializer)? {
-            Helper::Scalar(action) => Ok(Self {
-                post: PatchField::Set(action),
-                ..Default::default()
-            }),
-            Helper::Map(m) => Ok(Self {
-                post: m.post,
-                immutable: m.immutable,
-                archive: m.archive,
-                prune: m.prune,
-                report: m.report,
-            }),
-        }
+impl<'de> Deserialize<'de> for SavePolicy {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)] #[serde(rename_all = "snake_case")]
+        enum ScalarKind { None, Readonly, Snapshot, Commit, Handoff }
+        #[derive(Deserialize)] #[serde(deny_unknown_fields, rename_all = "snake_case")]
+        enum MapVariant { Readonly(SaveOptions), Snapshot(SaveOptions), Commit(SaveOptions), Handoff(HandoffSaveConfig) }
+        #[derive(Deserialize)] #[serde(untagged)]
+        enum Helper { Scalar(ScalarKind), Map(MapVariant) }
+        Ok(match Helper::deserialize(d)? {
+            Helper::Scalar(ScalarKind::None) => Self::None,
+            Helper::Scalar(ScalarKind::Readonly) => Self::Readonly(SaveOptions::default()),
+            Helper::Scalar(ScalarKind::Snapshot) => Self::Snapshot(SaveOptions::default()),
+            Helper::Scalar(ScalarKind::Commit) => Self::Commit(SaveOptions::default()),
+            Helper::Scalar(ScalarKind::Handoff) => Self::Handoff(HandoffSaveConfig::default()),
+            Helper::Map(MapVariant::Readonly(o)) => Self::Readonly(o),
+            Helper::Map(MapVariant::Snapshot(o)) => Self::Snapshot(o),
+            Helper::Map(MapVariant::Commit(o)) => Self::Commit(o),
+            Helper::Map(MapVariant::Handoff(h)) => Self::Handoff(h),
+        })
     }
 }
 
@@ -821,150 +896,94 @@ pub struct GateTemplate {
     pub max_attempts: Option<u32>,
 }
 
-/// Task subgraph block inside a `- tasks:` node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TasksBlock {
-    /// Optional `when:` predicate selecting tasks for this track.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
-    /// Ordered gates instantiated for every matching non-cancelled task.
-    pub gates: Vec<GateDef>,
-}
-
 /// Resolved gate node definition inside a `ResolvedWorkflow`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GateDef {
-    /// Gate identifier (empty only for anonymous `- tasks:` blocks).
+    /// Gate identifier.
     pub id: String,
-    /// Optional role assigned to execute/review this gate.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
+    /// Optional agent assigned to execute/review this gate.
+    #[serde(skip_serializing_if = "Option::is_none")] pub agent: Option<String>,
+    /// Optional coordinator agent bound to `thread_id = <container_cursor>` on container/swarm nodes.
+    #[serde(skip_serializing_if = "Option::is_none")] pub coordinator: Option<String>,
+    /// Container execution mode (`linear` or `parallel`).
+    pub mode: GateMode,
+    /// Maximum concurrent child gates/shards admitted simultaneously (`mode: parallel` / `swarm:`).
+    #[serde(skip_serializing_if = "Option::is_none")] pub max_concurrency: Option<usize>,
     /// Optional named command slot from `profile.commands`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub command: Option<String>,
     /// Optional domain action `<domain>.<action>`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub call: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub call: Option<String>,
     /// Optional parameters passed to `call`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub with: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub with: Option<Value>,
     /// Domain check verifiers (`[<domain>.<check>]`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub checks: Vec<CheckRef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub checks: Vec<CheckRef>,
     /// Domain context lenses (`[<domain>.<lens>]` or `{ context, with }`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub context: Vec<ContextEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub context: Vec<ContextEntry>,
     /// Nested child gates (making this node a container).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub gates: Vec<GateDef>,
-    /// Nested per-task lifecycle block (`- tasks:`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tasks: Option<TasksBlock>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub gates: Vec<GateDef>,
+    /// First-class dynamic `swarm:` executor (`over`, `gates`, `max_concurrency`, `supervisor?`).
+    #[serde(skip_serializing_if = "Option::is_none")] pub swarm: Option<SwarmDef<GateDef>>,
     /// Template name expanded into this gate (retained for diagnostics).
-    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
-    pub use_template: Option<String>,
-    /// Conditional predicate (allowed on `- tasks:` and `task_gate`, forbidden on `root_gate`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub when: Option<String>,
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")] pub use_template: Option<String>,
+    /// Conditional predicate (`when:`).
+    #[serde(skip_serializing_if = "Option::is_none")] pub when: Option<String>,
     /// Declared proof contract (`none` when omitted).
     pub proof: ProofDef,
     /// Optional per-gate tool allowlist override (`None` inherits `profile.default_tools`; `Some([])` clears).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tools: Option<Vec<String>>,
     /// Tools referenced in `tools_remove` patches, retained strictly for fail-closed validation.
-    #[serde(skip)]
-    pub(crate) tools_removed_for_validation: Vec<String>,
+    #[serde(skip)] pub(crate) tools_removed_for_validation: Vec<String>,
     /// Guidance slot references and/or inline entries.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub guidance: Vec<GateGuidanceRef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub guidance: Vec<GateGuidanceRef>,
     /// Review contour names required on `proof: review`.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub contours: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub contours: Vec<String>,
     /// Explicit admitted write scope globs for this gate (e.g. `polish`).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub scope: Vec<String>,
-    /// Persistence, immutability, archive, prune, and commit note settings.
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub scope: Vec<String>,
+    /// Mutually exclusive persistence policy (`none | readonly | snapshot | commit | handoff`).
     pub save: SavePolicy,
     /// Maximum failure/rejection attempts before escalation (`>= 1`, default `3`).
     pub max_attempts: u32,
-    /// Whether passing this gate produces a durable receipt and closes the container.
-    pub receipt: bool,
     /// Gate selectors whose claiming worker must differ from this gate's worker.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub independent_from: Vec<GateSelector>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub independent_from: Vec<GateSelector>,
     /// Predecessor gates whose accepted candidate snapshots must match at submit.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub need: Vec<GateSelector>,
+    #[serde(skip_serializing_if = "Vec::is_empty")] pub need: Vec<GateSelector>,
     /// Target sibling gate activated on pass.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pass: Option<GateId>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub pass: Option<GateId>,
     /// Target sibling gate activated on reject/failure.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fail: Option<GateId>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub fail: Option<GateId>,
     /// Target sibling gate activated on `architectural_drift` rejection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fail_drift: Option<GateId>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub fail_drift: Option<GateId>,
 }
 
 impl PartialEq for GateDef {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && self.role == other.role
-            && self.command == other.command
-            && self.call == other.call
-            && self.with == other.with
-            && self.checks == other.checks
-            && self.context == other.context
-            && self.gates == other.gates
-            && self.tasks == other.tasks
-            && self.use_template == other.use_template
-            && self.when == other.when
-            && self.proof == other.proof
-            && self.tools == other.tools
-            && self.guidance == other.guidance
-            && self.contours == other.contours
-            && self.scope == other.scope
-            && self.save == other.save
+        self.id == other.id && self.agent == other.agent && self.coordinator == other.coordinator
+            && self.mode == other.mode && self.max_concurrency == other.max_concurrency
+            && self.command == other.command && self.call == other.call && self.with == other.with
+            && self.checks == other.checks && self.context == other.context
+            && self.gates == other.gates && self.swarm == other.swarm
+            && self.use_template == other.use_template && self.when == other.when
+            && self.proof == other.proof && self.tools == other.tools
+            && self.guidance == other.guidance && self.contours == other.contours
+            && self.scope == other.scope && self.save == other.save
             && self.max_attempts == other.max_attempts
-            && self.receipt == other.receipt
-            && self.independent_from == other.independent_from
-            && self.need == other.need
-            && self.pass == other.pass
-            && self.fail == other.fail
-            && self.fail_drift == other.fail_drift
+            && self.independent_from == other.independent_from && self.need == other.need
+            && self.pass == other.pass && self.fail == other.fail && self.fail_drift == other.fail_drift
     }
 }
 
 impl Default for GateDef {
     fn default() -> Self {
         Self {
-            id: String::new(),
-            role: None,
-            command: None,
-            call: None,
-            with: None,
-            checks: Vec::new(),
-            context: Vec::new(),
-            gates: Vec::new(),
-            tasks: None,
-            use_template: None,
-            when: None,
-            proof: ProofDef::default(),
-            tools: None,
-            tools_removed_for_validation: Vec::new(),
-            guidance: Vec::new(),
-            contours: Vec::new(),
-            scope: Vec::new(),
-            save: SavePolicy::default(),
-            max_attempts: DEFAULT_MAX_ATTEMPTS,
-            receipt: false,
-            independent_from: Vec::new(),
-            need: Vec::new(),
-            pass: None,
-            fail: None,
-            fail_drift: None,
+            id: String::new(), agent: None, coordinator: None, mode: GateMode::Linear,
+            max_concurrency: None, command: None, call: None, with: None,
+            checks: Vec::new(), context: Vec::new(), gates: Vec::new(), swarm: None,
+            use_template: None, when: None, proof: ProofDef::default(), tools: None,
+            tools_removed_for_validation: Vec::new(), guidance: Vec::new(),
+            contours: Vec::new(), scope: Vec::new(), save: SavePolicy::default(),
+            max_attempts: DEFAULT_MAX_ATTEMPTS, independent_from: Vec::new(),
+            need: Vec::new(), pass: None, fail: None, fail_drift: None,
         }
     }
 }
@@ -981,113 +1000,96 @@ impl GateDef {
         Ok(canonical_json_sha256(&value))
     }
 
-    /// Returns `true` if this entry represents a `- tasks:` block.
-    pub fn is_tasks_block(&self) -> bool {
-        self.tasks.is_some()
+    /// Returns `true` if this entry represents a dynamic `swarm:` executor.
+    pub fn is_swarm(&self) -> bool {
+        self.swarm.is_some()
     }
+}
+
+/// Raw `swarm:` executor block in YAML supporting patch overrides.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawSwarmDef {
+    /// Collection source expression (`spec.tasks | blueprint.tasks`, `input.channels`, `{ count }`, `{ items, args }`).
+    pub over: PatchField<WithSource>,
+    /// Child gates or patch items inside this swarm block.
+    pub gates: PatchField<Vec<RawGateItem>>,
+    /// Maximum concurrent shards admitted simultaneously.
+    pub max_concurrency: PatchField<usize>,
+    /// Lazy supervisor configuration.
+    pub supervisor: PatchField<SwarmSupervisorDef>,
 }
 
 /// Raw gate entry in a YAML profile supporting patch cursors, `after`/`before`, `tools_add`/`tools_remove`, and `null` clearing.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RawGateDef {
-    /// Gate ID or patch cursor (`"tasks.build"`, `"blueprint_synthesis.review"`).
+    /// Gate ID or patch cursor (`"implement.build"`, `"blueprint_synthesis.review"`).
     pub id: Option<String>,
     /// Patch insertion anchor: insert new gate immediately after `<gate_id>`.
     pub after: Option<String>,
     /// Patch insertion anchor: insert new gate immediately before `<gate_id>`.
     pub before: Option<String>,
-    /// Role assignment.
-    #[serde(skip_serializing)]
-    pub role: PatchField<String>,
+    /// Agent assignment.
+    #[serde(skip_serializing)] pub agent: PatchField<String>,
+    /// Coordinator agent assignment.
+    #[serde(skip_serializing)] pub coordinator: PatchField<String>,
+    /// Container execution mode (`linear` or `parallel`).
+    #[serde(skip_serializing)] pub mode: PatchField<GateMode>,
+    /// Maximum concurrency for `mode: parallel`.
+    #[serde(skip_serializing)] pub max_concurrency: PatchField<usize>,
     /// Command slot assignment.
-    #[serde(skip_serializing)]
-    pub command: PatchField<String>,
+    #[serde(skip_serializing)] pub command: PatchField<String>,
     /// Domain action `<domain>.<action>`.
-    #[serde(skip_serializing)]
-    pub call: PatchField<String>,
+    #[serde(skip_serializing)] pub call: PatchField<String>,
     /// Action input parameters.
-    #[serde(skip_serializing)]
-    pub with: PatchField<Value>,
+    #[serde(skip_serializing)] pub with: PatchField<Value>,
     /// Domain checks list.
-    #[serde(skip_serializing)]
-    pub checks: PatchField<Vec<CheckRef>>,
+    #[serde(skip_serializing)] pub checks: PatchField<Vec<CheckRef>>,
     /// Domain context lenses list.
-    #[serde(skip_serializing)]
-    pub context: PatchField<Vec<ContextEntry>>,
+    #[serde(skip_serializing)] pub context: PatchField<Vec<ContextEntry>>,
     /// Nested child gates / patches.
-    #[serde(skip_serializing)]
-    pub gates: PatchField<Vec<RawGateItem>>,
-    /// Nested `- tasks:` block.
-    #[serde(skip_serializing)]
-    pub tasks: Option<RawTasksBlock>,
+    #[serde(skip_serializing)] pub gates: PatchField<Vec<RawGateItem>>,
+    /// Dynamic `swarm:` executor block.
+    #[serde(skip_serializing)] pub swarm: Option<RawSwarmDef>,
     /// Template reference (`use:`).
-    #[serde(rename = "use", skip_serializing)]
-    pub use_template: PatchField<String>,
+    #[serde(rename = "use", skip_serializing)] pub use_template: PatchField<String>,
     /// Conditional `when:` expression.
-    #[serde(skip_serializing)]
-    pub when: PatchField<String>,
+    #[serde(skip_serializing)] pub when: PatchField<String>,
     /// Proof definition.
-    #[serde(skip_serializing)]
-    pub proof: PatchField<ProofDef>,
+    #[serde(skip_serializing)] pub proof: PatchField<ProofDef>,
     /// Full replacement for `tools`.
-    #[serde(skip_serializing)]
-    pub tools: PatchField<Vec<String>>,
+    #[serde(skip_serializing)] pub tools: PatchField<Vec<String>>,
     /// Incremental additions to inherited `tools` (or `default_tools`).
-    #[serde(skip_serializing)]
-    pub tools_add: Vec<String>,
+    #[serde(skip_serializing)] pub tools_add: Vec<String>,
     /// Incremental removals from inherited `tools` (or `default_tools`).
-    #[serde(skip_serializing)]
-    pub tools_remove: Vec<String>,
+    #[serde(skip_serializing)] pub tools_remove: Vec<String>,
     /// Guidance slots/inline entries.
-    #[serde(skip_serializing)]
-    pub guidance: PatchField<Vec<GateGuidanceRef>>,
+    #[serde(skip_serializing)] pub guidance: PatchField<Vec<GateGuidanceRef>>,
     /// Review contour names.
-    #[serde(skip_serializing)]
-    pub contours: PatchField<Vec<String>>,
+    #[serde(skip_serializing)] pub contours: PatchField<Vec<String>>,
     /// Explicit admitted scope globs.
-    #[serde(skip_serializing)]
-    pub scope: PatchField<Vec<String>>,
-    /// Field-wise save policy patch.
-    #[serde(skip_serializing)]
-    pub save: Option<SavePolicyPatch>,
+    #[serde(skip_serializing)] pub scope: PatchField<Vec<String>>,
+    /// Persistence variant override.
+    #[serde(skip_serializing)] pub save: PatchField<SavePolicy>,
     /// Retry limit override.
-    #[serde(skip_serializing)]
-    pub max_attempts: PatchField<u32>,
-    /// Receipt flag override.
-    #[serde(skip_serializing)]
-    pub receipt: PatchField<bool>,
+    #[serde(skip_serializing)] pub max_attempts: PatchField<u32>,
     /// Independence selector list.
-    #[serde(skip_serializing)]
-    pub independent_from: PatchField<Vec<GateSelector>>,
+    #[serde(skip_serializing)] pub independent_from: PatchField<Vec<GateSelector>>,
     /// Predecessor snapshot dependency list.
-    #[serde(skip_serializing)]
-    pub need: PatchField<Vec<GateSelector>>,
+    #[serde(skip_serializing)] pub need: PatchField<Vec<GateSelector>>,
     /// Pass transition target.
-    #[serde(skip_serializing)]
-    pub pass: PatchField<GateId>,
+    #[serde(skip_serializing)] pub pass: PatchField<GateId>,
     /// Fail transition target.
-    #[serde(skip_serializing)]
-    pub fail: PatchField<GateId>,
+    #[serde(skip_serializing)] pub fail: PatchField<GateId>,
     /// Architectural-drift fail transition target.
-    #[serde(skip_serializing)]
-    pub fail_drift: PatchField<GateId>,
-}
-
-/// Raw `- tasks:` block in YAML.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RawTasksBlock {
-    /// Optional `when:` predicate selecting tasks for this track.
-    pub when: PatchField<String>,
-    /// Child gates or patch items inside this tasks block.
-    pub gates: Vec<RawGateItem>,
+    #[serde(skip_serializing)] pub fail_drift: PatchField<GateId>,
 }
 
 /// Single element in a YAML `gates:` sequence: either a gate/patch object or `<id>: null` deletion.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RawGateItem {
-    /// Gate definition, container, `- tasks:` block, or patch object.
+    /// Gate definition, container, `swarm:` container, or patch object.
     Gate(Box<RawGateDef>),
     /// Explicit gate deletion (`- <id_or_cursor>: null`) permitted inside `gates_patch`.
     Delete(String),
@@ -1106,7 +1108,7 @@ impl<'de> Deserialize<'de> for RawGateItem {
             if let Some((serde_yaml::Value::String(key), serde_yaml::Value::Null)) =
                 map.iter().next()
             {
-                if key == "tasks" || key.is_empty() {
+                if key.is_empty() {
                     return Err(de::Error::custom(format!(
                         "invalid gate deletion target '{key}'"
                     )));
@@ -1154,9 +1156,9 @@ pub struct WorkflowDef {
     /// Default MCP tool allowlist inherited by gates omitting `tools:`.
     #[serde(default)]
     pub default_tools: PatchField<Vec<String>>,
-    /// Key-wise role definitions (`null` deletes an inherited role).
+    /// Key-wise agent definitions (`null` deletes an inherited agent).
     #[serde(default)]
-    pub roles: BTreeMap<String, Option<RolePatch>>,
+    pub agents: BTreeMap<String, Option<AgentPatch>>,
     /// Key-wise command slot definitions (`null` deletes an inherited command).
     #[serde(default)]
     pub commands: BTreeMap<String, Option<CommandDef>>,
@@ -1211,8 +1213,8 @@ pub struct ResolvedWorkflow {
     pub protected_paths: Vec<String>,
     /// Default tool allowlist inherited by gates that omit `tools:`.
     pub default_tools: Vec<String>,
-    /// Resolved role definitions.
-    pub roles: BTreeMap<String, RoleDef>,
+    /// Resolved agent definitions.
+    pub agents: BTreeMap<String, AgentDef>,
     /// Resolved command slots.
     pub commands: BTreeMap<String, CommandDef>,
     /// Workflow-level path-pattern scope arguments.
@@ -1246,7 +1248,7 @@ impl Default for ResolvedWorkflow {
             tags: BTreeSet::from(["default".to_owned()]),
             protected_paths: Vec::new(),
             default_tools: Vec::new(),
-            roles: BTreeMap::new(),
+            agents: BTreeMap::new(),
             commands: BTreeMap::new(),
             scope_args_by_pattern: BTreeMap::new(),
             proofs: BTreeMap::new(),
@@ -1274,15 +1276,15 @@ impl ResolvedWorkflow {
         gate: &GateDef,
         include_guidance: bool,
     ) -> GateDispatchInfo {
-        let role_def = gate.role.as_deref().and_then(|name| self.roles.get(name));
+        let agent_def = gate.agent.as_deref().and_then(|name| self.agents.get(name));
         GateDispatchInfo {
             cursor: cursor.into(),
-            role: gate.role.clone(),
-            mode: role_def.map(|r| r.mode),
-            reuse_on_reject: role_def.map(|r| r.reuse_on_reject),
-            models: role_def.map(|r| r.models.clone()).unwrap_or_default(),
+            agent: gate.agent.clone(),
+            mode: agent_def.map(|r| r.mode),
+            reuse: agent_def.map(|r| r.reuse.clone()),
+            models: agent_def.map(|r| r.models.clone()).unwrap_or_default(),
             guidance: if include_guidance {
-                role_def.and_then(|r| r.guidance.clone())
+                agent_def.and_then(|r| r.guidance.clone())
             } else {
                 None
             },
@@ -1305,21 +1307,18 @@ impl ResolvedWorkflow {
         out: &mut Vec<GateDispatchInfo>,
     ) {
         for gate in gates {
-            if let Some(ref tb) = gate.tasks {
-                let task_prefix = if gate.id.is_empty() {
-                    "tasks".to_owned()
-                } else if let Some(p) = prefix {
-                    format!("{p}.{}", gate.id)
-                } else {
-                    gate.id.clone()
-                };
-                self.collect_dispatch_plan(&tb.gates, Some(&task_prefix), out);
-                continue;
-            }
             let cursor = match prefix {
                 Some(p) => format!("{p}.{}", gate.id),
                 None => gate.id.clone(),
             };
+            if let Some(ref swarm) = gate.swarm {
+                if swarm.gates.is_empty() {
+                    out.push(self.gate_dispatch_info(cursor, gate, false));
+                } else {
+                    self.collect_dispatch_plan(&swarm.gates, Some(&cursor), out);
+                }
+                continue;
+            }
             if gate.gates.is_empty() {
                 out.push(self.gate_dispatch_info(cursor, gate, false));
             } else {

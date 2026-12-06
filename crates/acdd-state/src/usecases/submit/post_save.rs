@@ -79,6 +79,7 @@ pub(super) fn execute_post_save_git(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     machine_gate: &MachineGateDef,
+    closes_container: bool,
     cursor: &NodeCursor,
     admitted_scope: &[String],
     protected_paths: &[String],
@@ -88,16 +89,16 @@ pub(super) fn execute_post_save_git(
     req: &SubmitReq,
     policy: &WorkspacePathPolicy,
 ) -> Result<PersistPostSaveOutcome, AcddError> {
-    let should_commit = machine_gate.save.post == SaveAction::Commit;
-    let should_snapshot = machine_gate.save.post == SaveAction::Snapshot;
+    let should_commit = machine_gate.save.post_action() == SaveAction::Commit;
+    let should_snapshot = machine_gate.save.post_action() == SaveAction::Snapshot;
     let snapshot_task = node
         .task_ref
         .as_ref()
-        .filter(|_| should_snapshot || machine_gate.receipt);
+        .filter(|_| should_snapshot || closes_container);
     let target = snapshot_task
         .map(|_| snapshot_worktree_layout(config, locked, target_worktree))
         .transpose()?;
-    let repos = if snapshot_task.is_some() && machine_gate.receipt {
+    let repos = if snapshot_task.is_some() && closes_container {
         Some(lock_cleanup_repos(
             locked,
             config.linked_workspaces.values(),
@@ -115,8 +116,7 @@ pub(super) fn execute_post_save_git(
     };
     let report_rel = machine_gate
         .save
-        .report
-        .as_deref()
+        .report()
         .map(|tpl| expand_report_relpath(tpl, snapshot, node, protected_paths, policy))
         .transpose()?;
 
@@ -154,6 +154,7 @@ pub(super) fn execute_post_save_git(
             snapshot,
             node,
             machine_gate,
+            closes_container,
             cursor,
             current_tree,
             None,
@@ -162,7 +163,7 @@ pub(super) fn execute_post_save_git(
         )?;
     }
 
-    let (committed_oid, archive_path) = if machine_gate.save.archive && !snapshot.run.is_ephemeral {
+    let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral {
         let spec_rel = snapshot.run.spec_path.as_deref().ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -279,6 +280,7 @@ pub(super) fn execute_post_save_git(
                 snapshot,
                 node,
                 machine_gate,
+                closes_container,
                 cursor,
                 current_tree,
                 committed_oid.as_ref(),
@@ -294,7 +296,7 @@ pub(super) fn execute_post_save_git(
             let reference = format!("{prefix}r{}", node.claim_revision);
             save_task_snapshot(target_worktree, &reference, expected_scoped_tree, false)?;
         }
-        if machine_gate.receipt {
+        if closes_container {
             cleanup_locked_refs(
                 repos.as_ref().expect("receipt repositories locked"),
                 &snapshot.run.run_id,
@@ -371,6 +373,7 @@ fn materialize_report_file(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     machine_gate: &MachineGateDef,
+    closes_container: bool,
     cursor: &NodeCursor,
     current_tree: &TreeOid,
     committed_oid: Option<&CommitOid>,
@@ -390,6 +393,7 @@ fn materialize_report_file(
         snapshot,
         node,
         machine_gate,
+        closes_container,
         cursor,
         current_tree,
         committed_oid,
@@ -413,6 +417,7 @@ fn render_gate_report(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     machine_gate: &MachineGateDef,
+    closes_container: bool,
     cursor: &NodeCursor,
     current_tree: &TreeOid,
     committed_oid: Option<&CommitOid>,
@@ -428,7 +433,7 @@ fn render_gate_report(
         _ => None,
     };
     let predecessor_proofs = extract_predecessor_gate_proofs(snapshot, node);
-    let receipt = if machine_gate.receipt {
+    let receipt = if closes_container {
         Some(build_provisional_receipt(
             snapshot,
             node,
@@ -589,10 +594,12 @@ pub(super) fn attach_container_blackboard_cleanup(
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
+    closes_container: bool,
     plan: &mut TransitionPlan,
 ) -> Result<(), AcddError> {
-    if !machine_gate.receipt || !config.modules.is_subsystem_enabled(SubsystemId::Blackboard) {
+    if !closes_container
+        || !config.modules.is_subsystem_enabled(SubsystemId::Blackboard)
+    {
         return Ok(());
     }
     let Some(ref container_id) = node.parent_id else {
@@ -656,12 +663,11 @@ pub(super) fn attach_container_blackboard_cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::machine::MachineGateDef;
     use crate::store::memory::MemoryStateBackend;
     use crate::store::traits::exec_tx_with;
     use crate::types::StoragePreconditions;
     use crate::usecases::config::StateEngineConfig;
-    use acdd_core::ids::{GateId, SubtaskRef};
+    use acdd_core::ids::SubtaskRef;
     use acdd_core::response::ResponsePolicy;
     use acdd_core::subsystems::SubsystemRegistry;
     use std::collections::BTreeMap;
@@ -758,13 +764,9 @@ mod tests {
             significant_transition: false,
         };
         let deliver = &snapshot.nodes[1];
-        let mut gate = MachineGateDef::minimal(GateId::new("deliver").expect("gate_id"));
-        gate.receipt = true;
 
-        attach_container_blackboard_cleanup(
-            &config, &backend, &snapshot, deliver, &gate, &mut plan,
-        )
-        .expect("cleanup pagination");
+        attach_container_blackboard_cleanup(&config, &backend, &snapshot, deliver, true, &mut plan)
+            .expect("cleanup pagination");
 
         // All 105 drafts + 1 deferred container item are patched (> 100!).
         assert_eq!(plan.blackboard_patches.len(), 106);

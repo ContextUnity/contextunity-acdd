@@ -48,12 +48,20 @@ scope_args_by_pattern:
   "tests/query_context/**/*.rs": "--test query_context"
   "tests/receivers/**/*.rs": "--test linker"
 
-roles:
+agents:
   architect:
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 100000
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
   builder:
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 100000
     models:
       - gemini-4-neon-low
       - gemini-4-neon-medium
@@ -68,7 +76,7 @@ roles:
       - gpt-6.2-sol
   coordinator:
     mode: inline
-    reuse_on_reject: true
+    reuse: always
     guidance: "Execute inline as the main coordinator agent: write a strict `retrospectives` Spec (`.acdd/specs/retrospective.yaml`: `gate_stats`, `problems`, `tool_usage`, optional `blueprint_quality`/`code_quality`) to primary repo `<primary_root>/docs/memories/.retro/<workflow>/<spec_or_run>.md` (NOT temporary `.worktrees/<run>/`) before submitting handoff."
 
 guidance:
@@ -149,7 +157,7 @@ gates_patch:
             - dead_tails
             - cycles
   - id: integration_review
-    role: integration_reviewer
+    agent: integration_reviewer
     guidance: [milestone.review, core.review, code.principles, code.tools, repo.rust, repo.tests, hitl.pro]
     context:
       - paths.instructions
@@ -183,6 +191,6 @@ gates_patch:
       - docs.invariants
       - specs.memories
   - id: handoff
-    role: coordinator
+    agent: coordinator
     guidance: [milestone.handoff, repo.memory_synthesis, core.execution, hitl.pro]
 

@@ -20,8 +20,8 @@ fn graph_construction_node_ids_and_when_filtering() {
     );
     let (mut profile, _) = RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
     // Add `when: "code"` to `build` gate so `T3` (`docs`) skips `build`.
-    if let MachineGraphItem::TasksBlock(ref mut block) = profile.gates[1] {
-        block.gates[0].when = Some("code".to_owned());
+    if let Some(ref mut sw) = profile.gates[1].swarm {
+        sw.gates[0].when = Some("code".to_owned());
     }
     let run_id = RunId::new("run-when").unwrap();
     let input = BuildGraphInput {
@@ -669,11 +669,10 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
 
     // MutatingActionUncertainOutcome check
     let mut call_profile = profile.clone();
-    if let MachineGraphItem::Gate(ref mut vgate) = call_profile.gates[2] {
-        vgate.proof = MachineProofKind::Call;
-        vgate.call = Some("http.deploy".to_owned());
-        vgate.command = None;
-    }
+    let vgate = &mut call_profile.gates[2];
+    vgate.proof = MachineProofKind::Call;
+    vgate.call = Some("http.deploy".to_owned());
+    vgate.command = None;
     let mut call_snap = snap.clone();
     let v_node = call_snap
         .nodes

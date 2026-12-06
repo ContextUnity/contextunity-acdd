@@ -26,26 +26,28 @@ contours:
   claims:
     description: "Verify claims"
     criteria: ["Verify claims"]
-roles:
+agents:
   builder: {}
   independent_reviewer:
-    reuse_on_reject: false
+    reuse: never
 commands:
   test_build:
     command: "printf 'test result: ok. 1 passed; 0 failed\nRunning target/debug/deps/seam\ntest seam_ok ... ok\n'"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: command
           command: test_build
           save:
-            post: none
-            immutable: true
+            readonly:
+              immutable: true
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           independent_from: [build]
           contours: [claims]
@@ -54,15 +56,14 @@ gates:
           save: commit
         - id: deliver
           need: [build, review]
-          receipt: true
           save: none
   - id: handoff
     need: [tasks.deliver]
-    receipt: true
     save:
-      post: commit
-      archive: true
-      prune: true
+      handoff:
+        commit_scope: true
+        archive: true
+        prune: true
 "#;
 
 #[test]
@@ -643,21 +644,23 @@ gates:
   - id: blueprint_synthesis
     gates:
       - id: synthesize
-        role: architect
+        agent: architect
         proof: blueprint
         pass: review
       - id: review
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: none
         independent_from: [synthesize]
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: none
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: none
           independent_from: [build]
           need: [build]
@@ -665,15 +668,14 @@ gates:
           fail: build
           fail_drift: rearchitect
         - id: rearchitect
-          role: architect
+          agent: architect
           proof: none
           pass: build
         - id: deliver
           need: [build, review]
-          receipt: true
   - id: finish
     need: [tasks.deliver]
-    receipt: true
+    save: commit
 "#,
         );
         git_cmd(ws.root(), &["add", "."]);
@@ -1135,27 +1137,29 @@ gates:
             r#"version: 2
 inherit: none
 git: { isolation: in_place, worktrees: manual }
-roles:
+agents:
   builder:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     runner: "sh .acdd/runner-builder.sh"
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     runner: "sh .acdd/runner-review.sh"
   architect:
     mode: subagent
     runner: "sh .acdd/runner-arch.sh"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: none
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: none
           independent_from: [build]
           need: [build]
@@ -1163,15 +1167,14 @@ gates:
           fail: build
           fail_drift: rearchitect
         - id: rearchitect
-          role: architect
+          agent: architect
           proof: none
           pass: build
         - id: deliver
           need: [build, review]
-          receipt: true
   - id: finish
     need: [tasks.deliver]
-    receipt: true
+    save: commit
 "#,
         );
         git_cmd(ws.root(), &["add", "."]);

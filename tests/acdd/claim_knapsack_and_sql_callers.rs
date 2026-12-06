@@ -15,7 +15,7 @@ use acdd_state::types::{
 };
 use acdd_state::workflow::{
     schema::{GateGuidanceRef, GuidanceEntry},
-    GateDef, ResolvedWorkflow, RoleDef,
+    AgentDef, GateDef, ResolvedWorkflow,
 };
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
@@ -95,11 +95,11 @@ fn sample_claim_request(
         GuidanceEntry::Text("Follow rules".to_owned()),
     );
     profile
-        .roles
-        .insert("builder".to_owned(), RoleDef::default());
+        .agents
+        .insert("builder".to_owned(), AgentDef::default());
     let mut gate = GateDef::default();
     gate.id = "build".to_owned();
-    gate.role = Some("builder".to_owned());
+    gate.agent = Some("builder".to_owned());
     gate.guidance = vec![GateGuidanceRef::Slot("g1".to_owned())];
     gate.context = context.into_iter().map(Into::into).collect();
     let ws = workspace.to_string_lossy().into_owned();
@@ -962,7 +962,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
 
     std::fs::write(
         root.join(".acdd/workflows/compact_test.yaml"),
-        "version: 2\ninherit: code\ngit:\n  isolation: in_place\n  worktrees: manual\ncommands:\n  build_check:\n    command: \"true\"\n  verify_all:\n    command: \"true\"\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          command: build_check\n          proof: command\n          guidance: [task.code, core.execution, code.principles, code.tools, hitl.pro]\n          context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.tests, code.external_callers]\n          pass: review\n        - id: review\n          role: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          pass: deliver\n        - id: deliver\n          role: independent_reviewer\n          independent_from: [build]\n          need: [build, review]\n          receipt: true\n",
+        "version: 2\ninherit: code\ngit:\n  isolation: in_place\n  worktrees: manual\ncommands:\n  build_check:\n    command: \"true\"\n  verify_all:\n    command: \"true\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          command: build_check\n          proof: command\n          guidance: [task.code, core.execution, code.principles, code.tools, hitl.pro]\n          context: [paths.instructions, paths.adrs, docs.invariants, code.symbols, code.tests, code.external_callers]\n          pass: review\n        - id: review\n          agent: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          pass: deliver\n        - id: deliver\n          agent: independent_reviewer\n          independent_from: [build]\n          need: [build, review]\n          save: commit\n",
     )
     .unwrap();
     let mut cfg = crate::acdd::support::base_engine_config(root);

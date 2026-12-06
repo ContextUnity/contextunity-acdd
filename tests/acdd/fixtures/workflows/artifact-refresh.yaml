@@ -1,7 +1,7 @@
 version: 2
 inherit: none
 save: none
-roles:
+agents:
   author:
     runner: "./workflow-role-fixture artifact-runner '{prompt}'"
 commands:
@@ -9,7 +9,7 @@ commands:
     command: "./workflow-role-fixture artifact-check {plan_name} {plan_slug} {artifact_path} {prerequisite}"
 gates:
   - id: prerequisite
-    role: author
+    agent: author
     proof: &artifact_proof
       scheme:
         type: object
@@ -20,10 +20,10 @@ gates:
           artifact_path: {type: string}
           removed: {type: string}
   - id: synthesize
-    role: author
+    agent: author
     proof: *artifact_proof
   - id: review
-    role: author
+    agent: author
     proof:
       scheme:
         type: object
@@ -33,6 +33,6 @@ gates:
     fail: synthesize
     max_attempts: 2
   - id: preflight
-    role: author
+    agent: author
     command: check
     proof: none

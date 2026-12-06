@@ -11,4 +11,5 @@ mod runner_and_waves;
 mod spec_schemas;
 mod submit_blackboard_hints;
 mod support;
+mod swarm;
 mod verification_and_git;

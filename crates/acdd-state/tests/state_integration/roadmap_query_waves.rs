@@ -202,7 +202,7 @@ fn seam_roadmap_query_waves_missing_db_base_waves_overlay_detail() {
     let bound_p = write_profile(
     root,
     "roadmap-bound.yaml",
-    "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+    "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    need: [tasks.build]\n    save:\n      handoff: { archive: true, prune: true }\n",
 );
     let rw_engine = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
     let started = start_run(
@@ -570,7 +570,7 @@ fn seam_roadmap_query_waves_active_run_cycles_blockers() {
     let adv_bound = write_profile(
     adv_root,
     "adv-bound.yaml",
-    "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n          receipt: true\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+    "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
 );
     let adv_rw = StateEngine::open(adv_cfg.clone(), adv_provider.clone()).unwrap();
     let _ = init_git_repo(adv_root, "main");
@@ -1334,7 +1334,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let bp_profile = write_profile(
         bp_root,
         "bp-barrier.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: blueprint_synthesis\n    gates:\n      - id: synthesize\n        proof: none\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: blueprint_synthesis\n    gates:\n      - id: synthesize\n        proof: none\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    need: [tasks.build]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let bp_cfg = base_config(bp_root);
     let (_, bp_provider) = build_provider_with_mock(&bp_cfg.modules);
@@ -1420,7 +1420,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let ov_profile = write_profile(
         ov_root,
         "ov-worktree.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n          receipt: true\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let ov_cfg = base_config(ov_root);
     let (_, ov_provider) = build_provider_with_mock(&ov_cfg.modules);
@@ -1572,7 +1572,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     let sync_profile = write_profile(
         sync_root,
         "sync-p.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    need: [tasks.build]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let mut sync_cfg = base_config(sync_root);
     sync_cfg.spec_collections = acdd_core::config::default_specs();
@@ -1718,7 +1718,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     let ext_prof = write_profile(
         &lw_ext_pri,
         "ext-p.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n          receipt: true\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let _ = init_git_repo(&lw_ext_pri, "main");
     git_commit_all(&lw_ext_pri, "ext init");
@@ -1897,7 +1897,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
 
 const MULTI_RUN_SOURCE: &str = "---\nid: AC-MULTI\ntitle: Multi Run\nstatus: planned\n---\n### task: T-01\n```yaml\ntask_ref: T-01\ntarget: Edit M\ndepends_on: ['AC-ARC:T-01']\nscope: [crates/m/**]\nacceptance_criteria: [ok]\n```\n";
 const MULTI_ARC_SOURCE: &str = "---\nid: AC-ARC\ntitle: Archive producer\nstatus: planned\n---\n### task: T-01\n```yaml\ntask_ref: T-01\nscope: [src/**]\nacceptance_criteria: [ok]\n```\n";
-const MULTI_PROFILE_YAML: &str = "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    save: { archive: true, prune: true }\n";
+const MULTI_PROFILE_YAML: &str = "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n  - id: handoff\n    proof: none\n    need: [tasks.build]\n    save:\n      handoff: { archive: true, prune: true }\n";
 
 struct MultiRunFixture {
     _tmp: TempDir,

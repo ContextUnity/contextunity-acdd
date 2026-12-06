@@ -11,24 +11,26 @@ use std::fs;
 const TWO_GATE_PROFILE: &str = r#"version: 2
 inherit: none
 save: none
-roles:
+agents:
   architect: {}
 gates:
   - id: pre_gate
-    role: architect
+    agent: architect
     proof:
       scheme:
         type: object
         required: [tasks]
         properties:
           tasks: { type: object }
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: work
           pass: finish
         - id: finish
           need: [work]
-          receipt: true
+          save: none
   - id: post_gate
 "#;
 
@@ -215,7 +217,7 @@ fn cli_snapshot_round_trip() {
     let ws = Workspace::new();
     init_git_repo_on_branch(ws.root(), "dev");
     ws.write("acdd.yaml", "preset: full\nmodules: {state: true}\n");
-    ws.write(".acdd/workflows/default.yaml", "version: 2\ngit: {isolation: in_place, worktrees: manual}\nroles: {worker: {mode: subagent}}\ngates:\n  - tasks:\n      gates:\n        - {id: build, role: worker, proof: none}\n");
+    ws.write(".acdd/workflows/default.yaml", "version: 2\ngit: {isolation: in_place, worktrees: manual}\nagents: {worker: {mode: subagent}}\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - {id: build, agent: worker, proof: none}\n");
     ws.write("docs/milestones/010-snapshot.md", "---\nid: m-snapshot\ntitle: Snapshot\ndoc_type: milestone\nstatus: active\n---\n# Snapshot\n\n### task: snap-task\n```yaml\ntask_ref: snap-task\ntarget: Snapshot\nscope: [src/lib.rs]\n```\n");
     let r1 = "pub fn base() -> i32 { 1 }\n";
     let r2 = "pub fn base() -> i32 { 2 }\n";
@@ -895,7 +897,7 @@ fn in_memory_run_lifecycle_claims_subtasks_scope_reopen_sync_and_clear_matrix() 
         .unwrap();
     ws.write(
         ".acdd/workflows/spec_planning.yaml",
-        include_str!("../../skills/acdd/references/acdd-workflow-examples/spec_planning.yaml"),
+        "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\ntags: [default, docs, planning]\nagents:\n  architect: { mode: subagent, reuse: on_reject }\n  independent_reviewer: { mode: subagent, reuse: never }\ngates:\n  - id: synthesize\n    agent: architect\n    context: [docs.workspace_config, paths.instructions, paths.adrs, docs.invariants]\n    save: none\n    pass: review\n  - id: review\n    agent: independent_reviewer\n    need: [synthesize]\n    save: { commit: { immutable: true, report: \".acdd/reports/{run_name}.md\" } }\n",
     );
     ws.write(
         "acdd.yaml",

@@ -125,8 +125,8 @@ gates_patch:
     let tasks_block = resolved_child
         .gates
         .iter()
-        .find_map(|g| g.tasks.as_ref())
-        .expect("tasks block present");
+        .find_map(|g| g.swarm.as_ref())
+        .expect("tasks swarm block present");
     let build_gate = tasks_block
         .gates
         .iter()
@@ -225,7 +225,7 @@ gates_patch:
     );
     cli_ws.write(
         ".acdd/workflows/default.yaml",
-        "version: 2\ninherit: none\nsave: none\ngates:\n  - tasks:\n      gates:\n        - id: build\n  - id: handoff\n",
+        "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
     );
     cli_ws.write(
         "docs/milestones/AC-001-cutover.md",

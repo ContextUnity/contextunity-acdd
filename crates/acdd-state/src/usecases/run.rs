@@ -359,11 +359,11 @@ pub(crate) fn execute_gate_node(
 
     let container_id = node.parent_id.as_deref().unwrap_or(&node.node_id);
 
-    if let Some(ref role_name) = gate_def.role {
-        let role_def = profile.roles.get(role_name).ok_or_else(|| {
+    if let Some(ref role_name) = gate_def.agent {
+        let role_def = profile.agents.get(role_name).ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                format!("gate `{cursor}` references unknown role `{role_name}`"),
+                format!("gate `{cursor}` references unknown agent `{role_name}`"),
             )
         })?;
         if role_def.runner.is_none() {
@@ -405,7 +405,7 @@ pub(crate) fn execute_gate_node(
         let trace_parent = TraceParent::new(trace_id, SpanId::new()).to_string();
 
         let mut local_cache = BTreeMap::new();
-        let cache_key = if role_def.reuse_on_reject {
+        let cache_key = if role_def.reuse.policy != acdd_core::AgentReuseMode::Never {
             let key = (
                 snapshot.run.run_id.clone(),
                 container_id.to_owned(),

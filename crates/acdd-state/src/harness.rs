@@ -2,10 +2,12 @@
 
 use crate::machine::graph::build_initial_run_graph;
 use crate::machine::inputs::{
-    BuildGraphInput, MachineGateDef, MachineGitPolicy, MachineGraphItem, MachineProfileInput,
-    MachineProofKind, MachineSavePolicy, MachineSpecInput, MachineSubtaskInput, MachineTaskDep,
-    MachineTaskSpec, MachineTasksBlockDef,
+    BuildGraphInput, MachineGateDef, MachineGitPolicy, MachineProfileInput, MachineProofKind,
+    MachineSpecInput, MachineSubtaskInput, MachineTaskDep, MachineTaskSpec,
 };
+use crate::workflow::schema::{HandoffSaveConfig, SaveOptions};
+use crate::workflow::SavePolicy;
+use acdd_core::{SwarmDef, WithSource};
 use crate::store::memory::MemoryStateBackend;
 use crate::store::sqlite::migrations::SqliteMeta;
 use crate::store::sqlite::{SqliteBackendOptions, SqliteStateBackend};
@@ -356,13 +358,13 @@ impl RunHarness {
         bp_schema.required = vec!["tasks".to_owned()];
 
         let synthesize = MachineGateDef {
-            role: Some("architect".to_owned()),
+            agent: Some("architect".to_owned()),
             proof: MachineProofKind::CustomSchema("blueprint".to_owned()),
             pass: Some("review".to_owned()),
             ..MachineGateDef::minimal(gate_id("synthesize"))
         };
         let bp_review = MachineGateDef {
-            role: Some("independent_reviewer".to_owned()),
+            agent: Some("independent_reviewer".to_owned()),
             proof: MachineProofKind::Review,
             contours: vec![
                 "claims".to_owned(),
@@ -371,10 +373,10 @@ impl RunHarness {
             ],
             independent_from: vec![selector("synthesize")],
             fail: Some("synthesize".to_owned()),
-            save: MachineSavePolicy {
+            save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
-            },
+            }),
             ..MachineGateDef::minimal(gate_id("review"))
         };
         let blueprint_synthesis = MachineGateDef {
@@ -383,46 +385,41 @@ impl RunHarness {
         };
 
         let build = MachineGateDef {
-            role: Some("builder".to_owned()),
+            agent: Some("builder".to_owned()),
             proof: MachineProofKind::Command,
             command: Some("build_check".to_owned()),
             pass: Some("review".to_owned()),
-            save: MachineSavePolicy {
-                post: SaveAction::None,
-                ..Default::default()
-            },
+            save: SavePolicy::None,
             ..MachineGateDef::minimal(gate_id("build"))
         };
         let task_review = MachineGateDef {
-            role: Some("independent_reviewer".to_owned()),
+            agent: Some("independent_reviewer".to_owned()),
             proof: MachineProofKind::Review,
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("build")],
             need: vec![selector("build")],
             pass: Some("deliver".to_owned()),
             fail: Some("build".to_owned()),
-            save: MachineSavePolicy {
+            save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
-            },
+            }),
             ..MachineGateDef::minimal(gate_id("review"))
         };
-        let post_action = if isolation == IsolationMode::InPlace {
-            SaveAction::None
+        let deliver_save = if isolation == IsolationMode::InPlace {
+            SavePolicy::None
         } else {
-            SaveAction::Commit
+            SavePolicy::Commit(SaveOptions {
+                immutable: true,
+                ..Default::default()
+            })
         };
         let deliver = MachineGateDef {
-            role: Some("independent_reviewer".to_owned()),
+            agent: Some("independent_reviewer".to_owned()),
             independent_from: vec![selector("build")],
             need: vec![selector("build"), selector("review")],
-            receipt: true,
             fail: Some("build".to_owned()),
-            save: MachineSavePolicy {
-                immutable: true,
-                post: post_action,
-                ..Default::default()
-            },
+            save: deliver_save,
             ..MachineGateDef::minimal(gate_id("deliver"))
         };
 
@@ -435,7 +432,7 @@ impl RunHarness {
             ..MachineGateDef::minimal(gate_id("verify"))
         };
         let polish = MachineGateDef {
-            role: Some("builder".to_owned()),
+            agent: Some("builder".to_owned()),
             proof: MachineProofKind::Command,
             command: Some("verify_all".to_owned()),
             scope: vec!["docs/**".to_owned(), ".acdd/workflows/**".to_owned()],
@@ -444,32 +441,40 @@ impl RunHarness {
             ..MachineGateDef::minimal(gate_id("polish"))
         };
         let integration_review = MachineGateDef {
-            role: Some("independent_reviewer".to_owned()),
+            agent: Some("independent_reviewer".to_owned()),
             proof: MachineProofKind::Review,
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("polish"), selector("tasks.build")],
             need: vec![selector("verify")],
             pass: Some("handoff".to_owned()),
             fail: Some("polish".to_owned()),
-            save: MachineSavePolicy {
+            save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
-            },
+            }),
             ..MachineGateDef::minimal(gate_id("integration_review"))
         };
         let handoff = MachineGateDef {
-            role: Some("independent_reviewer".to_owned()),
+            agent: Some("independent_reviewer".to_owned()),
             need: vec![selector("verify"), selector("integration_review")],
-            receipt: true,
             fail: Some("polish".to_owned()),
-            save: MachineSavePolicy {
+            save: SavePolicy::Handoff(HandoffSaveConfig {
                 immutable: true,
                 archive: true,
                 prune: true,
-                post: post_action,
+                commit_scope: isolation != IsolationMode::InPlace,
                 ..Default::default()
-            },
+            }),
             ..MachineGateDef::minimal(gate_id("handoff"))
+        };
+        let tasks_container = MachineGateDef {
+            swarm: Some(SwarmDef {
+                over: WithSource::Expr("spec.tasks".to_owned()),
+                gates: vec![build, task_review, deliver],
+                max_concurrency: None,
+                supervisor: None,
+            }),
+            ..MachineGateDef::minimal(gate_id("tasks"))
         };
 
         MachineProfileInput {
@@ -485,15 +490,12 @@ impl RunHarness {
             proof_schemas: BTreeMap::from([("blueprint".to_owned(), bp_schema)]),
             max_review_cycles: 3,
             gates: vec![
-                MachineGraphItem::Gate(Box::new(blueprint_synthesis)),
-                MachineGraphItem::TasksBlock(MachineTasksBlockDef {
-                    when: None,
-                    gates: vec![build, task_review, deliver],
-                }),
-                MachineGraphItem::Gate(Box::new(verify_root)),
-                MachineGraphItem::Gate(Box::new(polish)),
-                MachineGraphItem::Gate(Box::new(integration_review)),
-                MachineGraphItem::Gate(Box::new(handoff)),
+                blueprint_synthesis,
+                tasks_container,
+                verify_root,
+                polish,
+                integration_review,
+                handoff,
             ],
         }
     }

@@ -1,7 +1,7 @@
 //! Pure graph construction, `NodeCursor`/`node_id` encoding, `when:` tag expression evaluation, and graph lookups.
 
 use crate::machine::inputs::{
-    BuildGraphInput, MachineGateDef, MachineGraphItem, MachineProfileInput, MachineTaskSpec,
+    BuildGraphInput, MachineGateDef, MachineProfileInput, MachineTaskSpec,
 };
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, NodeVersionExpectation, RunGraphSnapshot, RunRecord,
@@ -76,7 +76,7 @@ pub fn build_initial_run_graph(
     let first_tasks_idx = profile
         .gates
         .iter()
-        .position(|item| matches!(item, MachineGraphItem::TasksBlock(_)));
+        .position(|g| g.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
     let has_pre_task_root = first_tasks_idx.is_some_and(|idx| idx > 0);
     if first_tasks_idx.is_some() && !has_pre_task_root && input.spec.tasks.is_empty() {
         return Err(AcddError::new(
@@ -101,50 +101,34 @@ pub fn build_initial_run_graph(
     let mut tasks_block_idx = 0usize;
     let mut activated_first_pre_root = false;
 
-    for (top_idx, item) in profile.gates.iter().enumerate() {
-        match item {
-            MachineGraphItem::Gate(gate) => {
-                if gate.when.is_some() {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!("when: is forbidden on root gate '{}'", gate.id),
-                    ));
-                }
-                let is_pre_task = first_tasks_idx.is_some_and(|idx| top_idx < idx);
-                let activate_entry =
-                    !activated_first_pre_root && (is_pre_task || input.spec.tasks.is_empty());
-                if activate_entry {
-                    activated_first_pre_root = true;
-                }
-                builder.append_root_gate_nodes(gate, None, Vec::new(), activate_entry)?;
-            }
-            MachineGraphItem::TasksBlock(block) => {
-                let block_node_id = NodeCursor::tasks_block_node_id(tasks_block_idx);
-                let block_seq = builder.seq_counter;
-                builder.seq_counter += 1;
+    for (top_idx, gate) in profile.gates.iter().enumerate() {
+        if let Some(sw) = gate.swarm.as_ref().filter(|sw| !sw.gates.is_empty()) {
+            let block_node_id = NodeCursor::tasks_block_node_id(tasks_block_idx);
+            let block_seq = builder.seq_counter;
+            builder.seq_counter += 1;
 
-                let mut matched_tasks: Vec<&MachineTaskSpec> = Vec::new();
-                for task in &input.spec.tasks {
-                    let tags = effective_task_tags(&task.tags, &profile.tags)?;
-                    if matches_when(block.when.as_deref(), &tags, &profile.tags)? {
-                        if !assigned_tasks.insert(task.task_ref.clone()) {
-                            return Err(AcddError::new(
-                                ErrorCode::WorkflowSchemaInvalid,
-                                format!(
-                                    "task '{}' matches multiple '- tasks:' blocks in profile '{}'",
-                                    task.task_ref, profile.profile_id
-                                ),
-                            ));
-                        }
-                        matched_tasks.push(task);
+            let mut matched_tasks: Vec<&MachineTaskSpec> = Vec::new();
+            for task in &input.spec.tasks {
+                let tags = effective_task_tags(&task.tags, &profile.tags)?;
+                if matches_when(gate.when.as_deref(), &tags, &profile.tags)? {
+                    if !assigned_tasks.insert(task.task_ref.clone()) {
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!(
+                                "task '{}' matches multiple swarm task containers in profile '{}'",
+                                task.task_ref, profile.profile_id
+                            ),
+                        ));
                     }
+                    matched_tasks.push(task);
                 }
+            }
 
-                let block_status = if !has_pre_task_root && !matched_tasks.is_empty() {
-                    NodeStatus::Ready
-                } else {
-                    NodeStatus::Pending
-                };
+            let block_status = if !has_pre_task_root && !matched_tasks.is_empty() {
+                NodeStatus::Ready
+            } else {
+                NodeStatus::Pending
+            };
 
                 builder.nodes.push(GateNodeRecord {
                     run_id: input.run_id.clone(),
@@ -177,17 +161,24 @@ pub fn build_initial_run_graph(
                     active_span_id: None,
                 });
 
-                for task in matched_tasks {
-                    builder.append_task_nodes(
-                        task,
-                        &block_node_id,
-                        &block.gates,
-                        !has_pre_task_root,
-                    )?;
-                }
-
-                tasks_block_idx += 1;
+            for task in matched_tasks {
+                builder.append_task_nodes(
+                    task,
+                    &block_node_id,
+                    &sw.gates,
+                    !has_pre_task_root,
+                )?;
             }
+
+            tasks_block_idx += 1;
+        } else {
+            let is_pre_task = first_tasks_idx.is_some_and(|idx| top_idx < idx);
+            let activate_entry =
+                !activated_first_pre_root && (is_pre_task || input.spec.tasks.is_empty());
+            if activate_entry {
+                activated_first_pre_root = true;
+            }
+            builder.append_root_gate_nodes(gate, None, Vec::new(), activate_entry)?;
         }
     }
 
@@ -196,7 +187,7 @@ pub fn build_initial_run_graph(
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!(
-                    "task '{}' did not match any '- tasks:' block in profile '{}'",
+                    "task '{}' did not match any 'swarm:' container in profile '{}'",
                     task.task_ref, profile.profile_id
                 ),
             ));
@@ -265,12 +256,6 @@ impl RunGraphBuilder<'_> {
     ) -> Result<(), AcddError> {
         let profile = self.profile;
         let input = self.input;
-        if gate.when.is_some() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("when: is forbidden on root gate '{}'", gate.id),
-            ));
-        }
 
         let mut path_gates = prefix_gates;
         path_gates.push(gate.id.clone());
@@ -615,9 +600,9 @@ pub fn resolve_gate_def<'a>(
                     format!("task_gate '{}' has empty gate path", node.node_id),
                 )
             })?;
-            for item in &profile.gates {
-                if let MachineGraphItem::TasksBlock(block) = item {
-                    if let Some(found) = block.gates.iter().find(|g| g.id == target_gate_id) {
+            for gate in &profile.gates {
+                if let Some(ref sw) = gate.swarm {
+                    if let Some(found) = sw.gates.iter().find(|g| g.id == target_gate_id) {
                         return Ok(found);
                     }
                 }
@@ -641,15 +626,13 @@ pub fn resolve_gate_def<'a>(
 }
 
 fn find_root_gate_def<'a>(
-    items: &'a [MachineGraphItem],
+    items: &'a [MachineGateDef],
     path: &[acdd_core::ids::GateId],
 ) -> Option<&'a MachineGateDef> {
     let first = path.first()?;
-    for item in items {
-        if let MachineGraphItem::Gate(gate) = item {
-            if &gate.id == first {
-                return descend_gate_def(gate, &path[1..]);
-            }
+    for gate in items {
+        if &gate.id == first {
+            return descend_gate_def(gate, &path[1..]);
         }
     }
     None

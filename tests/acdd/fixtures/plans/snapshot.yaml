@@ -5,11 +5,12 @@ commands:
   record:
     command: "printf 'step\n' >> plan-execution.log"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: record
           command: record
         - id: finish
           need: [record]
-          receipt: true
           save: none

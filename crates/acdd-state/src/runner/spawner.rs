@@ -4,12 +4,13 @@ use super::process::{
     node_slug, open_run_log_file, run_isolated_process, shell_command, BoundedLogWriter,
 };
 use crate::types::ClaimOutcome;
-use crate::workflow::RoleDef;
+use crate::workflow::AgentDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::git::scrub_git_env;
 use acdd_core::ids::{NodeCursor, RunId, WorkerId};
 use acdd_core::telemetry::unix_epoch_ms;
+use acdd_core::AgentReuseMode;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,8 +31,8 @@ pub struct RoleSpawnBorrow<'a> {
     pub claim_revision: u32,
     /// Role name (`architect`, `builder`, `independent_reviewer`, etc.).
     pub role_name: &'a str,
-    /// Resolved role definition (`runner`, `reuse_on_reject`, `prompt_template`, etc.).
-    pub role_def: &'a RoleDef,
+    /// Resolved agent definition (`runner`, `reuse`, `prompt_template`, etc.).
+    pub role_def: &'a AgentDef,
     /// Assigned worker ID for this invocation.
     pub worker_id: &'a WorkerId,
     /// Node worktree path.
@@ -111,7 +112,7 @@ pub(super) fn spawn_role_runner_borrowed_inner(
         req.node_container_id.to_owned(),
         req.role_name.to_owned(),
     );
-    let agent_session_id = if req.role_def.reuse_on_reject {
+    let agent_session_id = if req.role_def.reuse.policy != AgentReuseMode::Never {
         if let Some(existing) = session_cache.get(&cache_key) {
             existing.clone()
         } else {

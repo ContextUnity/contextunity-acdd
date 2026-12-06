@@ -2,13 +2,13 @@
 
 use super::cleanup::{build_tombstone_cleanup_manifest, CleanupManifestInput};
 use crate::machine::{
-    compute_schedule, MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineGraphItem,
-    MachineProfileInput, MachineProofKind, MachineSavePolicy, MachineTasksBlockDef,
+    compute_schedule, MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineProfileInput,
+    MachineProofKind,
 };
 use crate::store::sqlite::backup::RestoredActiveRun;
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord,
-    SaveAction, TerminalStatus, ValidatedObservations,
+    TerminalStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow};
@@ -124,38 +124,14 @@ pub fn to_machine_profile(
         .map(|(k, v)| (k.clone(), v.schema.clone()))
         .collect();
 
-    let last_top_root_idx = profile
-        .gates
-        .iter()
-        .rposition(|g| !g.is_tasks_block() && g.gates.is_empty());
-
     let mut gates = Vec::with_capacity(profile.gates.len());
-    for (idx, item) in profile.gates.iter().enumerate() {
-        if let Some(ref tb) = item.tasks {
-            let mut task_gates = Vec::with_capacity(tb.gates.len());
-            for g in &tb.gates {
-                task_gates.push(convert_gate_def(
-                    profile,
-                    g,
-                    false,
-                    &effective_specs,
-                    &mut proof_schemas,
-                )?);
-            }
-            gates.push(MachineGraphItem::TasksBlock(MachineTasksBlockDef {
-                when: tb.when.clone(),
-                gates: task_gates,
-            }));
-        } else {
-            let is_terminal_root = last_top_root_idx == Some(idx) && item.pass.is_none();
-            gates.push(MachineGraphItem::Gate(Box::new(convert_gate_def(
-                profile,
-                item,
-                is_terminal_root,
-                &effective_specs,
-                &mut proof_schemas,
-            )?)));
-        }
+    for item in &profile.gates {
+        gates.push(convert_gate_def(
+            profile,
+            item,
+            &effective_specs,
+            &mut proof_schemas,
+        )?);
     }
 
     Ok(MachineProfileInput {
@@ -240,7 +216,6 @@ fn expand_gate_scope(
 fn convert_gate_def(
     profile: &ResolvedWorkflow,
     gate: &GateDef,
-    is_terminal_root: bool,
     spec_collections: &BTreeMap<String, SpecConfig>,
     proof_schemas: &mut BTreeMap<String, SchemaDef>,
 ) -> Result<MachineGateDef, AcddError> {
@@ -269,23 +244,39 @@ fn convert_gate_def(
         children.push(convert_gate_def(
             profile,
             child,
-            false,
             spec_collections,
             proof_schemas,
         )?);
     }
 
-    let effective_post = gate.save.post.unwrap_or(if is_terminal_root {
-        profile.save
+    let swarm = if let Some(ref sw) = gate.swarm {
+        let mut sw_gates = Vec::with_capacity(sw.gates.len());
+        for child in &sw.gates {
+            sw_gates.push(convert_gate_def(
+                profile,
+                child,
+                spec_collections,
+                proof_schemas,
+            )?);
+        }
+        Some(acdd_core::SwarmDef {
+            over: sw.over.clone(),
+            gates: sw_gates,
+            max_concurrency: sw.max_concurrency,
+            supervisor: sw.supervisor.clone(),
+        })
     } else {
-        SaveAction::None
-    });
+        None
+    };
 
     let expanded_scope = expand_gate_scope(&gate.scope, profile, spec_collections, &gate.id)?;
 
     Ok(MachineGateDef {
         id,
-        role: gate.role.clone(),
+        agent: gate.agent.clone(),
+        coordinator: gate.coordinator.clone(),
+        mode: gate.mode,
+        max_concurrency: gate.max_concurrency,
         proof,
         command: gate.command.clone(),
         call: gate.call.clone(),
@@ -308,17 +299,11 @@ fn convert_gate_def(
         fail: gate.fail.as_ref().map(|g| g.as_str().to_owned()),
         fail_drift: gate.fail_drift.as_ref().map(|g| g.as_str().to_owned()),
         max_attempts: gate.max_attempts.max(1),
-        receipt: gate.receipt,
-        save: MachineSavePolicy {
-            post: effective_post,
-            immutable: gate.save.immutable,
-            archive: gate.save.archive,
-            prune: gate.save.prune,
-            report: gate.save.report.clone(),
-        },
+        save: gate.save.clone(),
         scope: expanded_scope,
         when: gate.when.clone(),
         children,
+        swarm,
         definition_digest: gate.definition_digest()?,
     })
 }

@@ -725,7 +725,7 @@ mod tests {
         fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
         fs::write(
             root.join(".acdd/workflows/default.yaml"),
-            "version: 2\nprotected_paths:\n  - Cargo.toml\nroles:\n  builder:\n    mode: subagent\ncommands:\n  build_check: \"cargo check --lib\"\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          command: build_check\n",
+            "version: 2\nprotected_paths:\n  - Cargo.toml\nagents:\n  builder:\n    mode: subagent\ncommands:\n  build_check: \"cargo check --lib\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          command: build_check\n",
         )
         .unwrap();
         fs::write(
@@ -972,7 +972,7 @@ mod tests {
             .unwrap();
         fs::write(
             root.join(".acdd/workflows/default.yaml"),
-            "version: 2\nprotected_paths:\n  - Cargo.toml\nroles:\n  architect:\n    mode: subagent\n  builder:\n    mode: subagent\ngates:\n  - id: verify\n    role: architect\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n",
+            "version: 2\nprotected_paths:\n  - Cargo.toml\nagents:\n  architect:\n    mode: subagent\n  builder:\n    mode: subagent\ngates:\n  - id: verify\n    agent: architect\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n",
         )
         .unwrap();
         let root_start = engine

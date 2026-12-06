@@ -164,18 +164,18 @@ proofs:
                     specification:
                       type: string
 
-roles:
+agents:
   architect:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn an architect subagent in the run worktree with thin (run, cursor, worker, worktree) prompt; reuse the same worker on blueprint rejection. Amend the spec only in the run worktree and run `acdd sync` (commits it to the run branch; new task worktrees copy it), leave live task worktrees untouched and rebase each task branch onto the run branch before resuming its builder (claim rejects a spec digest mismatch). Re-plan a new AC, CLI/MCP surface, or tool-count change as its own task with its own budget, never as a scope extension of an in-progress task."
   builder:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn a builder subagent in the assigned worktree with thin prompt; reuse the same worker on review rejection. Approve budget overruns only as numeric `{\"approved_max_net_loc\": N, \"reason\": \"...\"}` decisions (the engine applies only the latest non-self numeric approval covering the measured net LOC; free text never lifts the budget), raise a task's ceiling at most once, and above 2x the blueprint `max_net_loc` stop: critically assess the growth (duplicates, speculative layers, scope drift, split or descope options), present the conclusion and recommendation to the operator, and wait for their decision. The engine counts rejected build/review cycles per task across reopen (`review_cycles`) and escalates at `limits.max_review_cycles`; hand an escalated task to the operator instead of reopening it."
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     guidance: "Spawn a fresh independent_reviewer (distinct worker_id from build/polish) with thin prompt to audit all contours independently."
 
 guidance:
@@ -278,7 +278,7 @@ gate_templates:
   memory_synthesis:
     gates:
       - id: synthesize
-        role: builder
+        agent: builder
         scope:
           - specs.memory
         checks:
@@ -286,14 +286,13 @@ gate_templates:
         guidance:
           - core.execution
           - hitl.pro
-        save:
-          post: commit
+        save: commit
 
 gates:
   - id: blueprint_synthesis
     gates:
       - id: synthesize
-        role: architect
+        agent: architect
         proof: blueprint
         guidance:
           - milestone.synthesis
@@ -308,7 +307,7 @@ gates:
           - code.symbols
         pass: review
       - id: review
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: review
         contours:
           - claims
@@ -329,13 +328,16 @@ gates:
           - docs.invariants
           - code.symbols
         save:
-          immutable: true
+          readonly:
+            immutable: true
         fail: synthesize
 
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks | blueprint.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           save: snapshot
           command: build_check
           proof: command
@@ -364,7 +366,7 @@ gates:
           pass: review
 
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           contours:
             - paths
@@ -391,28 +393,28 @@ gates:
             - code.tests
             - code.external_callers
           save:
-            immutable: true
+            readonly:
+              immutable: true
           pass: deliver
           fail: build
           fail_drift: rearchitect
 
         - id: deliver
-          role: independent_reviewer
+          agent: independent_reviewer
           independent_from:
             - build
           need:
             - build
             - review
-          receipt: true
           guidance:
             - hitl.pro
           save:
-            immutable: true
-            post: commit
+            commit:
+              immutable: true
           fail: build
 
         - id: rearchitect
-          role: architect
+          agent: architect
           guidance:
             - task.rearchitect
             - core.execution
@@ -442,7 +444,7 @@ gates:
     fail: polish
 
   - id: polish
-    role: builder
+    agent: builder
     scope:
       - ".acdd/workflows/**"
       - ".acdd/specs/**"
@@ -468,7 +470,7 @@ gates:
     pass: run_tests
 
   - id: integration_review
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: review
     contours:
       - paths
@@ -496,22 +498,23 @@ gates:
       - code.tests
       - code.external_callers
     save:
-      immutable: true
+      readonly:
+        immutable: true
     pass: handoff
     fail: polish
 
   - id: handoff
-    role: independent_reviewer
+    agent: independent_reviewer
     need:
       - run_tests
       - integration_review
-    receipt: true
     guidance:
       - milestone.handoff
       - hitl.pro
     save:
-      immutable: true
-      post: commit
-      archive: true
-      prune: true
+      handoff:
+        immutable: true
+        commit_scope: true
+        archive: true
+        prune: true
     fail: polish
