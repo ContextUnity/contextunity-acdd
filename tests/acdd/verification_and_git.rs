@@ -56,7 +56,7 @@ gates:
           save: commit
         - id: deliver
           need: [build, review]
-          save: none
+          save: readonly
   - id: handoff
     need: [tasks.deliver]
     save:
@@ -658,6 +658,7 @@ gates:
         - id: build
           agent: builder
           proof: none
+          save: readonly
           pass: review
         - id: review
           agent: independent_reviewer
@@ -1157,6 +1158,7 @@ gates:
         - id: build
           agent: builder
           proof: none
+          save: readonly
           pass: review
         - id: review
           agent: independent_reviewer

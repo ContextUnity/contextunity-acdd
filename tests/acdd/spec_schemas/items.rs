@@ -557,7 +557,7 @@ status: planned
     let tight_adapter = load_adapter(&root, None).unwrap();
     let tight_providers = build_domain_providers(&root, &tight_adapter, None, Vec::new()).unwrap();
     let mut tight_policy = tight_adapter.response.clone();
-    let tight_cap = claim.total_bytes.saturating_sub(500);
+    let tight_cap = claim.total_bytes.saturating_sub(700);
     tight_policy.max_output_bytes = tight_cap;
     let tight_engine = StateEngine::open(
         StateEngineConfig {

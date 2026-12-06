@@ -305,6 +305,8 @@ fn evaluate_pass(
     let mut required_predecessor_trees = Vec::new();
     let mut stale_node_ids = Vec::new();
     let mut stale_watch_ids = Vec::new();
+    let is_zero_tree = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
+    let current_is_zero = is_zero_tree(current_tree);
     for selector in &gate.need {
         let preds = resolve_need_targets(snapshot, node, selector)?;
         for pred in preds {
@@ -313,15 +315,27 @@ fn evaluate_pass(
                 stale_node_ids.push(pred.node_id.clone());
                 continue;
             }
-            let current_is_zero = current_tree.as_str().bytes().all(|b| b == b'0');
-            match &pred.accepted_tree {
-                Some(pred_tree) if pred_tree == current_tree || current_is_zero => {
-                    if !current_is_zero {
-                        required_predecessor_trees.push(PredecessorTreeExpectation {
-                            node_id: pred.node_id.clone(),
-                            expected_accepted_tree: pred_tree.clone(),
-                        });
-                    }
+            let pred_is_save_none = pred.accepted_tree.as_ref().is_some_and(&is_zero_tree);
+            if pred_is_save_none {
+                if let Some(ref pred_tree) = pred.accepted_tree {
+                    required_predecessor_trees.push(PredecessorTreeExpectation {
+                        node_id: pred.node_id.clone(),
+                        expected_accepted_tree: pred_tree.clone(),
+                    });
+                }
+                continue;
+            }
+            let live_tree = if current_is_zero {
+                obs.predecessor_live_tree.as_ref()
+            } else {
+                Some(current_tree)
+            };
+            match (&pred.accepted_tree, live_tree) {
+                (Some(pred_tree), Some(live)) if !is_zero_tree(pred_tree) && pred_tree == live => {
+                    required_predecessor_trees.push(PredecessorTreeExpectation {
+                        node_id: pred.node_id.clone(),
+                        expected_accepted_tree: pred_tree.clone(),
+                    });
                 }
                 _ => {
                     stale_node_ids.push(pred.node_id.clone());
@@ -1060,7 +1074,7 @@ pub fn plan_container_blackboard_cleanup(
     patches
 }
 
-fn resolve_need_targets<'a>(
+pub(crate) fn resolve_need_targets<'a>(
     snapshot: &'a RunGraphSnapshot,
     node: &GateNodeRecord,
     selector: &GateSelector,

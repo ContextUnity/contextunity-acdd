@@ -206,64 +206,14 @@ impl MachineProfileInput {
     }
 
     /// Return `true` when a `save: none` gate skips Git `TreeOid` snapshots (`claim`/`verify`/`submit`),
-    /// staying on the zero-TreeOid / state-only path (including `call:` and `save: none` `need:` edges),
-    /// unless a `save != none` gate depends on it via `need:` or it closes a task with mutating siblings.
+    /// staying uniformly on the zero-`TreeOid` / state-only path regardless of closing position or `need:` edges.
     pub fn save_none_skips_git_tree(
         &self,
-        snapshot: &RunGraphSnapshot,
-        node: &GateNodeRecord,
+        _snapshot: &RunGraphSnapshot,
+        _node: &GateNodeRecord,
         gate: &MachineGateDef,
     ) -> bool {
-        if gate.save != SavePolicy::None || gate.save.immutable() {
-            return false;
-        }
-        if node.kind == NodeKind::TaskGate && self.gate_closes_container(snapshot, node, gate) {
-            let has_mutating_sibling = snapshot.nodes.iter().any(|n| {
-                n.kind == NodeKind::TaskGate
-                    && n.parent_id == node.parent_id
-                    && n.node_id != node.node_id
-                    && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, self, n)
-                        .is_ok_and(|g| g.save != SavePolicy::None)
-            });
-            if has_mutating_sibling {
-                return false;
-            }
-        }
-        fn collect_all_gates<'a>(gates: &'a [MachineGateDef], out: &mut Vec<&'a MachineGateDef>) {
-            for g in gates {
-                out.push(g);
-                collect_all_gates(&g.children, out);
-                if let Some(ref sw) = g.swarm {
-                    collect_all_gates(&sw.gates, out);
-                }
-            }
-        }
-        let mut all_gates = Vec::new();
-        collect_all_gates(&self.gates, &mut all_gates);
-        let mut required: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        let mut stack: Vec<String> = all_gates
-            .iter()
-            .filter(|g| g.save != SavePolicy::None)
-            .flat_map(|g| {
-                g.need
-                    .iter()
-                    .filter_map(|n| n.to_string().rsplit('.').next().map(str::to_owned))
-            })
-            .collect();
-        while let Some(id) = stack.pop() {
-            if required.insert(id.clone()) {
-                for g in all_gates.iter().filter(|g| g.id.as_str() == id) {
-                    for n in &g.need {
-                        if let Some(dep) = n.to_string().rsplit('.').next() {
-                            if !required.contains(dep) {
-                                stack.push(dep.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        !required.contains(gate.id.as_str())
+        gate.save == SavePolicy::None && !gate.save.immutable()
     }
 }
 

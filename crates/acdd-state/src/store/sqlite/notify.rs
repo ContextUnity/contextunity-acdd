@@ -152,34 +152,62 @@ fn next_waiter_seq() -> u64 {
 }
 
 #[cfg(unix)]
-fn waiters_dir_for_db(db_key: &Path) -> Option<PathBuf> {
-    db_key
-        .parent()
-        .map(|p| p.join("waiters").join(short_db_hash(db_key)))
-}
-
-#[cfg(unix)]
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path)
         .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
 }
 
 #[cfg(unix)]
-fn ensure_confined_waiters_dir(db_key: &Path) -> Option<PathBuf> {
+fn confined_waiters_dir_if_valid(db_key: &Path) -> Option<PathBuf> {
     let waiters_root = db_key.parent()?.join("waiters");
-    if waiters_root.exists() && !is_real_dir(&waiters_root) {
-        return None;
-    }
-    std::fs::create_dir_all(&waiters_root).ok()?;
     if !is_real_dir(&waiters_root) {
         return None;
     }
     let db_dir = waiters_root.join(short_db_hash(db_key));
-    if db_dir.exists() && !is_real_dir(&db_dir) {
+    is_real_dir(&db_dir).then_some(db_dir)
+}
+
+#[cfg(unix)]
+fn ensure_confined_waiters_dir(db_key: &Path) -> Option<PathBuf> {
+    let waiters_root = db_key.parent()?.join("waiters");
+    if std::fs::symlink_metadata(&waiters_root).is_ok() && !is_real_dir(&waiters_root) {
+        return None;
+    }
+    std::fs::create_dir_all(&waiters_root).ok()?;
+    let db_dir = waiters_root.join(short_db_hash(db_key));
+    if std::fs::symlink_metadata(&db_dir).is_ok() && !is_real_dir(&db_dir) {
         return None;
     }
     std::fs::create_dir_all(&db_dir).ok()?;
-    is_real_dir(&db_dir).then_some(db_dir)
+    confined_waiters_dir_if_valid(db_key)
+}
+
+#[cfg(unix)]
+fn write_exclusive_registration(
+    dir: &Path,
+    tmp_name: &str,
+    final_name: &str,
+    bytes: &[u8],
+) -> Option<PathBuf> {
+    use std::io::Write;
+    let tmp_path = dir.join(tmp_name);
+    let final_path = dir.join(final_name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .ok()?;
+    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+    }
+    drop(file);
+    if std::fs::rename(&tmp_path, &final_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+    }
+    Some(final_path)
 }
 
 #[cfg(unix)]
@@ -216,15 +244,13 @@ pub(crate) fn subscribe_disk_waiter(
                         sock: sp.clone(),
                         target: target.clone(),
                     };
-                    let tmp_path = dir.join(format!(".tmp-{pid}-{seq}.json"));
-                    let final_path = dir.join(format!("{pid}-{seq}.json"));
                     let bytes = serde_json::to_vec(&reg).ok()?;
-                    std::fs::write(&tmp_path, bytes).ok()?;
-                    if std::fs::rename(&tmp_path, &final_path).is_err() {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        return None;
-                    }
-                    Some(final_path)
+                    write_exclusive_registration(
+                        &dir,
+                        &format!(".tmp-{pid}-{seq}.json"),
+                        &format!("{pid}-{seq}.json"),
+                        &bytes,
+                    )
                 });
                 (Some(sock), Some(sp), rp)
             }
@@ -261,10 +287,7 @@ pub(crate) fn notify_disk_waiters(db_path: &Path, summary: &CommitSummary) {
     db_notifier(&key).notify(summary);
 
     #[cfg(unix)]
-    if let Some(dir) = waiters_dir_for_db(&key) {
-        if !is_real_dir(&dir) {
-            return;
-        }
+    if let Some(dir) = confined_waiters_dir_if_valid(&key) {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
@@ -276,7 +299,7 @@ pub(crate) fn notify_disk_waiters(db_path: &Path, summary: &CommitSummary) {
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if !ft.is_file() {
+            if ft.is_symlink() || !ft.is_file() {
                 continue;
             }
             let path = entry.path();
@@ -405,14 +428,24 @@ impl Drop for SqliteWaitHandle {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             slots.retain(|s| !Arc::ptr_eq(s, &self.slot));
         }
-        let _ = &self.db_key;
         #[cfg(unix)]
         {
             if let Some(ref rp) = self.slot.reg_path {
-                let _ = std::fs::remove_file(rp);
+                if self
+                    .db_key
+                    .as_deref()
+                    .and_then(confined_waiters_dir_if_valid)
+                    .is_some()
+                    && std::fs::symlink_metadata(rp)
+                        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+                {
+                    let _ = std::fs::remove_file(rp);
+                }
             }
             if let Some(ref sp) = self.slot.sock_path {
-                let _ = std::fs::remove_file(sp);
+                if std::fs::symlink_metadata(sp).is_ok_and(|m| !m.file_type().is_symlink()) {
+                    let _ = std::fs::remove_file(sp);
+                }
             }
         }
     }
@@ -466,7 +499,53 @@ mod tests {
         std::os::unix::fs::symlink(&real_target, sym_dir.join("waiters")).unwrap();
         let db_sym = sym_dir.join("s.sqlite");
         std::fs::write(&db_sym, b"").unwrap();
-        assert!(ensure_confined_waiters_dir(&canonical_db_key(&db_sym)).is_none());
+        let sym_key = canonical_db_key(&db_sym);
+        assert!(ensure_confined_waiters_dir(&sym_key).is_none());
+
+        // Sender-side ancestor symlink rejection: a detached registration under a symlinked
+        // `waiters` ancestor must neither be signaled nor deleted by `notify_disk_waiters`.
+        let sym_hash = short_db_hash(&sym_key);
+        let detached_db_dir = real_target.join(&sym_hash);
+        std::fs::create_dir_all(&detached_db_dir).unwrap();
+        let sock_path = PathBuf::from(format!(
+            "/tmp/acdd-w-{sym_hash}-{}-symtest.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let recv_sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
+        recv_sock
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        let stale_reg = detached_db_dir.join("999999-1.json");
+        let reg_bytes = serde_json::to_vec(&WaiterRegistration {
+            pid: std::process::id().saturating_add(1),
+            db_hash: sym_hash,
+            sock: sock_path.clone(),
+            target: WaitTarget::AnyStateChange,
+        })
+        .unwrap();
+        std::fs::write(&stale_reg, &reg_bytes).unwrap();
+        notify_disk_waiters(&db_sym, &CommitSummary::default());
+        let mut buf = [0u8; 8];
+        assert!(
+            recv_sock.recv(&mut buf).is_err(),
+            "notify_disk_waiters must not follow symlinked waiters ancestor"
+        );
+        assert!(
+            stale_reg.exists(),
+            "notify_disk_waiters must not delete files under symlinked waiters ancestor"
+        );
+        drop(recv_sock);
+        let _ = std::fs::remove_file(&sock_path);
+
+        // Atomic exclusive registration: preexisting temp symlink is rejected by O_CREAT|O_EXCL.
+        let trap_target = tmp.path().join("trap.json");
+        std::os::unix::fs::symlink(&trap_target, dir_a.join(".tmp-excl.json")).unwrap();
+        assert!(
+            write_exclusive_registration(&dir_a, ".tmp-excl.json", "excl.json", b"{}").is_none(),
+            "write_exclusive_registration must refuse preexisting temp symlink"
+        );
+        assert!(!trap_target.exists());
         let _ = RunId::new("r1");
     }
 }

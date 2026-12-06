@@ -285,17 +285,16 @@ fn claim_with_loaded(
     let result = (|| -> Result<crate::context::ClaimResp, AcddError> {
         ensure_claimed_spec_matches_run(&loaded.snapshot.run, &target_worktree)?;
         let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-        let skip_git_tree = lock_free
-            && crate::usecases::verify::find_machine_gate(
-                &loaded.snapshot,
-                &loaded.machine_profile,
-                node,
-            )
-            .is_ok_and(|g| {
-                loaded
-                    .machine_profile
-                    .save_none_skips_git_tree(&loaded.snapshot, node, g)
-            });
+        let skip_git_tree = crate::usecases::verify::find_machine_gate(
+            &loaded.snapshot,
+            &loaded.machine_profile,
+            node,
+        )
+        .is_ok_and(|g| {
+            loaded
+                .machine_profile
+                .save_none_skips_git_tree(&loaded.snapshot, node, g)
+        });
         let claim_tree = if skip_git_tree {
             TreeOid::new("0".repeat(40))?
         } else {

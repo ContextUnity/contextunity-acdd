@@ -269,7 +269,11 @@ pub fn verify_tasks_integrated_with_mode(
         tasks.iter().map(|t| (&t.task_ref, t)).collect();
     let mut missing = Vec::new();
 
+    let is_zero = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
     for task in tasks {
+        if is_zero(&task.initial_claim_tree) || is_zero(&task.accepted_tree) {
+            continue;
+        }
         let diff_out = run_git_checked(
             run_worktree,
             &[

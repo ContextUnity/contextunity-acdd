@@ -58,8 +58,7 @@ pub(crate) fn spec_to_json(spec: &acdd_spec::SpecDocument) -> Value {
         .tasks
         .iter()
         .map(|t| {
-            (
-                t.task_ref.to_string(),
+            let projected = serde_json::to_value(t).unwrap_or_else(|_| {
                 json!({
                     "task_ref": t.task_ref.as_str(),
                     "target": t.target,
@@ -67,8 +66,10 @@ pub(crate) fn spec_to_json(spec: &acdd_spec::SpecDocument) -> Value {
                     "tags": t.tags,
                     "depends_on": t.depends_on.iter().map(|d| d.as_str()).collect::<Vec<_>>(),
                     "invariants": t.invariants,
-                }),
-            )
+                    "acceptance_criteria": t.acceptance_criteria,
+                })
+            });
+            (t.task_ref.to_string(), projected)
         })
         .collect();
     json!({

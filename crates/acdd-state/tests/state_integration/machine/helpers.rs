@@ -31,6 +31,7 @@ pub(super) fn commit(ch: char) -> CommitOid {
 pub(super) fn obs_with_tree(t_oid: TreeOid) -> ValidatedObservations {
     ValidatedObservations {
         current_tree: Some(t_oid.clone()),
+        predecessor_live_tree: None,
         container_tree: Some(t_oid),
         changed_paths: Vec::new(),
         out_of_scope_paths: Vec::new(),

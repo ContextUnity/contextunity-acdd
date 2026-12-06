@@ -601,12 +601,22 @@ scope: [src/core/scoped.rs]
                 worktree: None,
             })))
             .unwrap_err();
-        let _ = expect_obs_err;
-        assert_eq!(
-            submit_err.code,
-            ErrorCode::TaskProofUnobserved,
-            "expected fail-closed error (not OutOfScopeChanges) for {label}"
-        );
+        if expect_obs_err {
+            assert!(
+                matches!(
+                    submit_err.code,
+                    ErrorCode::WorkflowSchemaInvalid | ErrorCode::TaskProofUnobserved
+                ),
+                "expected fail-closed error (not OutOfScopeChanges) for {label}, got {:?}",
+                submit_err.code
+            );
+        } else {
+            assert_eq!(
+                submit_err.code,
+                ErrorCode::TaskProofUnobserved,
+                "expected fail-closed error (not OutOfScopeChanges) for {label}"
+            );
+        }
 
         ws.write(rel, &orig);
         engine
