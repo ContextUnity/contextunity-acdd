@@ -46,4 +46,6 @@ gates_patch:
       - authz
       - claims
     save:
-      report: ".acdd/reports/{run_name}-sast.json"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/{run_name}-sast.json"

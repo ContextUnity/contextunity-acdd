@@ -183,7 +183,7 @@ acdd submit <node> --action pass|reject [--run RUN] [--worker ID] [--claim-revis
 - `verify`: Executes the node's `command:`, `call:`, `checks:` (`DomainProvider`), and write-scope perimeter barrier without advancing state. `--test` passes the targeted test filter to `{test_filter}` and `code.seam` (for example on `build` gates).
 - **`submit`**: submits `--action pass` or `--action reject` for `claim_revision`:
   - Requires a fresh passing `verify` trace bound to the active `claim_revision` and working tree on gates with `command:`, `call:`, `checks:`, or `proof: command|call` (failing closed with `TASK_PROOF_UNOBSERVED` when absent or stale; `--test` checks trace digest parity without auto-running `verify`), `--evidence` on review/schema gates, and structured `--findings` (`kind`: `defect | architectural_drift`) on `reject`. Invalid `--action`, malformed inline JSON / confined `@path` payloads, unsupported `--evidence` on `proof: none` gates, or invalid review, custom-proof, or rejection evidence schemas emit actionable `hint:` diagnostics naming the expected flags, gate schema inspection (`acdd show <node> [--run <run>]` or `acdd --root '<worktree>' show <node>`), and JSON fields.
-  - Creates scoped plumbing commits on `receipt: true` + `save.post: commit` (blocking `main`/`master` unless `--allow-main`) and materializes `save.report` (`report_path`).
+  - Creates scoped plumbing commits on `save: commit | handoff` (blocking `main`/`master` unless `--allow-main`) and materializes `save.report` (`report_path`).
 
 ### Scope, reopening, sync, subtasks, and blackboard
 
@@ -196,14 +196,18 @@ acdd extend-scope <node> --path PATH [--path PATH ...] --reason TEXT [--run RUN]
 acdd reopen <node> [--run RUN] [--cascade] [--reason TEXT]
 acdd sync [--run RUN] [--rebind-workflow]
 acdd subtask <task_ref> <subtask_ref> --status pending|in_progress|completed|cancelled [--evidence TEXT] [--run RUN]
-acdd blackboard [--action read|post] [--run RUN] [--node CURSOR] [--recipient-node CURSOR] [--subtask-ref REF] [--gate GATE] [--author WORKER] [--topic draft|notes|findings|blockers|decisions|deferred] [--payload TEXT] [--status open|acknowledged|resolved|carried_over] [--limit N] [--offset N] [--generation GEN]
+acdd blackboard [--action read|post|wait] [--run RUN] [--node CURSOR] [--recipient-node CURSOR] [--subtask-ref REF] [--gate GATE] [--author WORKER] [--topic draft|notes|findings|blockers|decisions|deferred] [--payload TEXT] [--status open|acknowledged|resolved|carried_over] [--limit N] [--offset N] [--generation GEN] [--thread-id CURSOR] [--since-seq N] [--recipient MENTION] [--mentions-only true|false] [--timeout SEC]
+acdd swarm claim --worker ID [--run RUN] [--container CURSOR] [--node CURSOR] [--force] [--detail compact|full]
+acdd swarm pulse [--run RUN] [--container CURSOR]
+acdd swarm wait --timeout SEC [--run RUN] [--container CURSOR]
 ```
 
 - `extend-scope`: Expands `admitted_scope`. Paths under `.acdd/**` or `protected_paths`, and paths outside the spec `owners` roots when the spec declares them, fail with `OUT_OF_SCOPE_CHANGES`; paths overlapping the declared scope of any other non-terminal task fail with `TASK_SCOPE_CONFLICT`, regardless of worktree isolation.
 - `reopen`: Reopens a gate or task container; `--cascade` marks downstream `in_progress`/`completed` dependent tasks stale.
 - `sync`: Reconciles spec edits from the run worktree into an active run; in an ACDD-managed run worktree it commits an amended spec to the run branch after the sync plan commits, leaving live task worktrees untouched (`SyncReq`: `run?`, `rebind_workflow`); `--rebind-workflow` rebinds non-completed gates against the latest workflow, returning `SyncResp` (`run_id`, `spec_digest`, `rebound_workflow`, `added_nodes`, `updated_nodes`).
 - `subtask`: Transitions subtask state; terminal `completed` or `cancelled` requires non-empty `--evidence`.
-- `blackboard`: Reads or posts scoped collaboration messages (`open | acknowledged | resolved | carried_over`) across topics `draft | notes | findings | blockers | decisions | deferred`. Missing `--topic`/`--payload` on `--action post` or invalid `--action`/`--topic`/`--status` values emit actionable `hint:` diagnostics listing valid options.
+- `blackboard`: Reads, posts, or waits on scoped collaboration messages (`open | acknowledged | resolved | carried_over`) across topics `draft | notes | findings | blockers | decisions | deferred` with `@mention` routing (`@<worker_id>`, `@coordinator`, `@agent:<name>`, `@all`), `thread_id`, and monotonic `seq`. `--action wait` requires `--timeout > 0` and defaults `--mentions-only` to `true`. Missing `--topic`/`--payload` on `--action post` or invalid `--action`/`--topic`/`--status` values emit actionable `hint:` diagnostics listing valid options.
+- `swarm`: Operational swarm control (`claim` atomically claims the next ready shard/gate; `pulse` returns a `< 5 ms` read-only `SwarmPulseResp`; `wait` blocks up to `--timeout` seconds until the swarm/container settles).
 
 ### Run cleanup and integration
 

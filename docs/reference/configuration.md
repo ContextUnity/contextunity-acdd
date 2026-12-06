@@ -262,29 +262,33 @@ Workflow gates are configured via **`WorkflowDef` (`version: 2`)** YAML files (s
 - **Routing & guards**: `pass` / `fail` / `fail_drift` edges, `need` dependencies, `independent_from` worker separation, and `when` predicates.
 - **SHA-256 pinning**: `<path>:<sha256_prefix>` (`>= 7` hex chars) locks parent/custom workflows and fails closed (`ACDD_WORKFLOW_SCHEMA_INVALID`) on unauthorized edits. See [ACDD Workflows Reference](workflows.md) for full schema details.
 
-### Role and model configuration
+### Agent and model configuration
 
-Configure execution mode, model preferences, and optional CLI runners per role under `roles:`:
+Configure execution mode, model preferences, session reuse policy, and optional CLI runners per agent under `agents:` (built-in `coordinator: { mode: inline }` is included by default):
 
 - **`mode`**: `subagent` (default) or `inline`.
-- **`reuse_on_reject`**: boolean (`false` by default; `true` keeps the same builder session on review rework).
+- **`reuse`**: `never` (default), `on_reject`, `always`, or `{ policy: never|on_reject|always, max_reuses?, max_context_tokens? }` controlling automatic session reuse vs fresh-session reset.
 - **`models`**: ordered preference list (`'model:reasoning'`, `'model'`, or `{ model, reasoning? }`).
 - **`guidance`**: coordinator dispatch note surfaced in `acdd next` / `acdd_state(action: "next")`.
-- **`runner` / `prompt_template`**: optional shell command and prompt template used by headless `acdd run` (exports `ACDD_ROLE_MODE`, `ACDD_ROLE_MODELS`, `ACDD_MODEL`, and `ACDD_REASONING`).
+- **`runner` / `prompt_template`**: optional shell command and prompt template used by headless `acdd run` (exports `ACDD_AGENT_MODE`, `ACDD_AGENT_MODELS`, `ACDD_MODEL`, and `ACDD_REASONING`).
 
 ```yaml
 # .acdd/workflows/default.yaml
 version: 2
 inherit: code
 
-roles:
+agents:
   builder:
+    reuse:
+      policy: on_reject
+      max_reuses: 1
+      max_context_tokens: 100000
     models:
       - gemini-4-neon-low
       - gemini-4-neon-medium
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     models:
       - gemini-4-neon-xhigh
       - gemini-4-neon-high

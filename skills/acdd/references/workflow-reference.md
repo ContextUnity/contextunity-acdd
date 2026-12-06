@@ -57,13 +57,13 @@ acdd validate .acdd/workflows/hotfix.yaml                                       
 `max_metadata_bytes: 2048`, `max_trace_summary_bytes: 2048`,
 `max_command_timeout_seconds: 1800`, `max_review_cycles: 3`.
 
-## 3. Roles, Commands, Proofs & Reusable Catalogs
+## 3. Agents, Commands, Proofs & Reusable Catalogs
 
-- **`roles.<id>`**:
+- **`agents.<id>`** (built-in `coordinator: { mode: inline }` is included by default):
   - `mode`: `subagent` (default) | `inline`.
-  - `reuse_on_reject`: `bool` (default `false`; signals `acdd run` to resume agent session on reject).
+  - `reuse`: `never` (default) | `on_reject` | `always` | `{ policy: never|on_reject|always, max_reuses?, max_context_tokens? }` (controls automatic session reuse vs fresh-session reset).
   - `models`: `["model", "model:reasoning", { model, reasoning? }]` (advisory ordered preferences).
-  - `guidance`: inline role instruction string (`null` clears).
+  - `guidance`: inline agent instruction string (`null` clears).
   - `runner`: shell command template required for headless `acdd run` execution. Receives `ACDD_RUN_ID`, `ACDD_NODE_CURSOR`, `ACDD_CLAIM_REVISION`, `ACDD_WORKER_ID`, `ACDD_AGENT_SESSION_ID`, `ACDD_WORKTREE`, `ACDD_STATE_DB`, `ACDD_CODE_DB`, `TRACEPARENT`, and rendered `ClaimResp` over `stdin`.
   - `prompt_template`: optional stdin prompt template rendered before delivery to `runner`.
 
@@ -81,29 +81,31 @@ acdd validate .acdd/workflows/hotfix.yaml                                       
 ## 4. Gates (`gates:` vs. `gates_patch:`)
 
 `gates:` replaces inherited gates; `gates_patch:` patches inherited gates by
-matching `id`, cursor (`"tasks.build"`, `"blueprint_synthesis.review"`), or the
-`- tasks:` block (mutually exclusive with `gates:`, forbidden with `inherit: none`).
+matching `id` or cursor (`"tasks.build"`, `"blueprint_synthesis.review"`)
+(mutually exclusive with `gates:`, forbidden with `inherit: none`).
 
 Inside `gates_patch`:
 - `- <gate_id_or_cursor>: null` deletes an inherited gate.
 - `after: <sibling_id>` or `before: <sibling_id>` inserts a new gate relative to an existing sibling.
-- `PatchField` properties accept explicit `null` to clear an inherited value (`role: null`, `command: null`).
+- `PatchField` properties accept explicit `null` to clear an inherited value (`agent: null`, `command: null`).
 
-### Gate & `- tasks:` Fields
+### Gate, Container, & Swarm Fields
 
-- `id`: unique gate name (omitted on an anonymous `- tasks:` track).
+- `id`: unique gate name.
+- `mode`: `linear` (default sequential) | `parallel` (simultaneous heterogeneous `gates[]` up to `max_concurrency` joining at one consolidated rejection barrier).
 - `gates: [...]`: nested child gates (marks this gate a container).
-- `tasks: { when?, gates: [...] }`: instantiates per-task gates for non-cancelled matching tasks.
-- `when`: boolean expression over task tags (`tag`, `!tag`, `&`/`+`, `|`, parentheses; allowed on `- tasks:` and task gates, forbidden on root gates).
+- `swarm: { over, gates, max_concurrency?, supervisor? }`: dynamic sharding executor evaluating `swarm.over` (`spec.<field>`, `input.<field>`, `<gate_id>.<field>`, pipe fallback chains, YAML lists, `{ count: N }`, `{ items, args }`) into `ClaimResp.inputs`. Optional `supervisor: { agent, wake_on, interval_seconds?, max_interventions? }` stays at `0` tokens when shards progress cleanly and closes on `settled`.
+- `coordinator`: optional container coordinator agent bound to `thread_id = <container_cursor>` and `@coordinator`.
+- `when`: pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*` (allowed on root, container, and shard gates).
 - `use`: expand named template from `gate_templates`.
-- `role`, `command`, `call` (`"<domain>.<action>"`), `with` (JSON arguments for `call`).
+- `agent`, `command`, `call` (`"<domain>.<action>"`), `with` (JSON arguments strictly for `call:`/`check:`).
 - `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `code.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
 - `context`: list of domain context lenses as string shorthand (`"<ref>"`) or parameterized object (`{ context: "<ref>", with?: { ... } }`), e.g. `specs.memories`, `specs.memory` (base-agnostic), `paths.instructions`, `paths.adrs`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`.
-- `proof`: `none` (default) | `command` | `call` | `review` (requires `role` + non-empty `contours`) | `<catalog_id>` | `{ scheme: <JSON Schema> }`.
+- `proof`: `none` (default) | `command` | `call` | `review` (requires `agent` + non-empty `contours`) | `<catalog_id>` | `{ scheme: <JSON Schema> }`.
 - `tools` / `tools_add` / `tools_remove`: replace or adjust `default_tools` (validated fail-closed against static + registered `DomainProvider` plugin tools).
 - `guidance`, `contours`, `scope` (`[<glob>, ...]` explicit gate scope e.g. `polish`).
-- `save`: `{ post?: none | commit | snapshot, immutable?: bool, archive?: bool, prune?: bool, report?: ".acdd/reports/..." }` (scalar `none | commit | snapshot` shorthand supported on gates; workflow-root `save:` accepts only `none | commit`. `save.post: snapshot` is valid only on leaf task gates, writes `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without moving `HEAD`, and refs auto-clear on deliver, run `clear`, or `handoff`. `save.report` writes `.md` or `.json` strictly under `.acdd/reports/` using `{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`).
-- `max_attempts` (default `3`), `receipt: true` (closes container & materializes `ArtifactKind::Proof`), `independent_from: [<cursor>]`, `need: [<cursor>]` (enforces predecessor accepted tree match), `pass`, `fail` (`defect` routing), `fail_drift` (`architectural_drift` routing triggering builder context reset).
+- `save`: mutually exclusive variants `none` | `readonly` | `snapshot` | `commit` | `handoff` (`{ archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`), plus scalar `none | readonly | snapshot | commit` shorthand. `save: snapshot` is valid only on leaf task/shard gates. `save.report` writes `.md` or `.json` strictly under `.acdd/reports/` using `{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`.
+- `max_attempts` (default `3`), `independent_from: [<cursor>]`, `need: [<cursor>]` (enforces predecessor accepted tree match), `pass`, `fail` (`defect` routing), `fail_drift` (`architectural_drift` routing triggering builder context reset).
 - Passing a container predecessor gate with `proof` propagates structured outputs into downstream `ClaimResp.pre_task_slice` (`tasks[<task_ref>]` and `predecessor_proofs`).
 
 ```yaml

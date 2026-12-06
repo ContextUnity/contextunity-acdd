@@ -27,12 +27,12 @@ Every lifecycle execution instantiates one **`Run`** bound to a resolved
   `isolation` (`worktree` or `in_place`), optional `target_base` / `branch` /
   `worktree`, `trace_id`, and monotonic optimistic `generation` (`>= 1`).
 - **`GateNode` (`gate_nodes`)**: Materializes the workflow's `gates:` hierarchy
-  and `- tasks:` spec blocks into one tree of typed nodes addressed by dotted
-  `NodeCursor` identifiers:
-  - `container`: Structural group of root gates (e.g. `blueprint_synthesis`).
+  (including `mode: linear | parallel` containers and `swarm:` dynamic sharding)
+  into one tree of typed nodes addressed by dotted/hierarchical `NodeCursor` identifiers:
+  - `container`: Structural group of gates (`linear`, `parallel`, or `swarm`, e.g. `blueprint_synthesis`, `tasks`).
   - `root_gate`: Pre-task or post-task milestone/run gate (e.g. `run_tests`, `polish`, `integration_review`, `handoff`).
-  - `task`: Task container (`gate_id = "__task__"`, `task_ref = <ref>`) matching the active track's `- tasks:` `when:` expression.
-  - `task_gate`: Leaf gate inside a task (e.g. `<task_ref>.build`, `<task_ref>.review`, `<task_ref>.deliver`).
+  - `task`: Task or shard container (`gate_id = "__task__"`, `task_ref = <ref>`) matching `swarm.over` / `when:` expressions.
+  - `task_gate`: Leaf gate inside a task/shard (e.g. `<task_ref>.build`, `<container>[<item_id>].<gate>`).
 - **Node statuses**: `pending`, `ready`, `in_progress`, `completed`, `stale`,
   `escalated`, and `cancelled`.
 
@@ -75,7 +75,8 @@ State operations map symmetrically across the flat CLI and five state MCP tools 
 | Verify | `acdd_verify` | `acdd verify <node>` | Execute `command:`, `call:`, `checks:`, and scope barrier without advancing |
 | Submit | `acdd_submit` | `acdd submit <node> --action pass\|reject` | Advance on `pass` or rewind along `fail:` with `RejectionFindings` |
 | Snapshot | `acdd_state(action: "snapshot", snapshot_action: "save \| restore \| clear \| list")` | `acdd snapshot save\|restore\|list\|clear` | Save, restore, list, or delete task and standalone Git checkpoints |
-| Blackboard | `acdd_blackboard(action: "read \| post")` | `acdd blackboard --action read\|post` | Scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) |
+| Swarm Ops | `acdd_state(action: "swarm_claim \| swarm_pulse \| swarm_wait")` | `acdd swarm claim\|pulse\|wait` | Atomic shard claim, `< 5 ms` read-only pulse, and bounded settle wait |
+| Blackboard | `acdd_blackboard(action: "read \| post \| wait")` | `acdd blackboard --action read\|post\|wait` | Scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing and bounded wait |
 
 - **Optional `worktree` selector**: supported across all 18 built-in MCP tools and `<domain>_<name>` plugin tools (see [CLI reference](cli.md) and [MCP tools](mcp-tools.md)). Out-of-workflow `roadmap` and `draft` actions are excluded from MCP `acdd_state` and fail closed with redirect hints to CLI `acdd roadmap` and `acdd draft`.
 - **Enforced invariants (`[ENFORCED]`)**: in Tier 6 `ClaimResp.context_lenses`, `docs.invariants` marks invariants backed by `.acdd/lint/*.yaml` `rules` or `acdd-rule` blocks with `[ENFORCED]`.
@@ -99,16 +100,16 @@ required before `submit` whenever the gate declares `command:`, `call:`,
   2. Runs configured `command:` (expanding `{test_filter}` when `--test` is passed) or `call: <domain>.<action>`, streaming output to `.acdd/run/<run_id>/traces.jsonl`.
   3. Runs configured `checks: [<domain>.<check>]` (such as `code.seam` and `code.lint`, which forwards non-blocking Diff X-Ray diagnostics—untouched co-change/shared-callee siblings and ranked `reuse_hints`—via `DomainCheckOutcome::Passed.diagnostics` into `VerifyResp` on both CLI and MCP), then observes post-check freshness (`observe_freshness`) after all checks pass so post-mutation `index_generation` and `execution_digest_salt` values bind into `execution_digest`.
   4. Checks `ProofKind` (`command` requires exit status `0`).
-  5. On a mechanical gate (`role` omitted) with a `fail:` route, interactive
+  5. On a mechanical gate (`agent` omitted) with a `fail:` route, interactive
      `acdd verify` and `acdd_verify` record the failed trace and return the error
      with the same claim still active. Retry verification under that claim or
      use `acdd submit --action reject` to take the failure route. `acdd run`
      takes the failure route automatically.
 - **Submit (`submit`)**:
   - **Concurrency & independence**: verifies active claim ownership (`TASK_ALREADY_CLAIMED`), `claim_revision` (`STALE_CLAIM_REVISION`), and `independent_from` worker separation (`TASK_REVIEW_NOT_INDEPENDENT`).
-  - **Trace & tree/LOC guards**: requires a fresh passing `verify` trace and non-mutating `observe_freshness` parity without auto-running `verify` (`TASK_PROOF_UNOBSERVED` when missing or stale), plus `save.immutable` checks against `claim_tree` (`TASK_CANDIDATE_MISMATCH`), `need:` predecessor parity, and `max_net_loc` budgets on `tasks.build`.
-  - **Budget approvals**: when the scoped production net LOC exceeds the blueprint `max_net_loc`, only a numeric open `decisions` item on the task container lifts the budget: JSON `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line. The latest numeric approval governs, even when an older one approved more. It must cover the measured net LOC, and its author must not be the claiming worker or the gate role. Free-text `BUDGET_OVERRIDE` lines never lift the budget. Each failure returns `GATE_VERIFICATION_FAILED` with the measured net LOC and the required numeric form.
-  - **On `--action pass`**: validates proofs (`command`, `review_evidence`, or JSON Schema `custom_evidence`), confirms all task `subtasks` have terminal evidence when `receipt: true`, runs `save.post` (`none`, `commit`, or `snapshot`), writes `save.report`, and advances along `pass:`.
+  - **Trace & tree/LOC guards**: requires a fresh passing `verify` trace and non-mutating `observe_freshness` parity without auto-running `verify` (`TASK_PROOF_UNOBSERVED` when missing or stale), plus `immutable` checks against `claim_tree` (`TASK_CANDIDATE_MISMATCH`), `need:` predecessor parity, and `max_net_loc` budgets on `tasks.build`.
+  - **Budget approvals**: when the scoped production net LOC exceeds the blueprint `max_net_loc`, only a numeric open `decisions` item on the task container lifts the budget: JSON `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line. The latest numeric approval governs, even when an older one approved more. It must cover the measured net LOC, and its author must not be the claiming worker or the gate agent. Free-text `BUDGET_OVERRIDE` lines never lift the budget. Each failure returns `GATE_VERIFICATION_FAILED` with the measured net LOC and the required numeric form.
+  - **On `--action pass`**: validates proofs (`command`, `review_evidence`, or JSON Schema `custom_evidence`), confirms all task `subtasks` have terminal evidence on `save: commit | handoff`, runs `save` (`none`, `readonly`, `snapshot`, `commit`, or `handoff`), writes `save.report`, and advances along `pass:`.
   - **On `--action reject`**: requires structured `RejectionFindings` (`defect` routes to `fail:`; `architectural_drift` routes to `fail_drift:`), or marks the node `escalated` at `max_attempts`.
   - **Cumulative review loop**: each rejection persists a `findings` artifact. The task's count of these artifacts is its cumulative build/review cycle count. `reopen`, `sync`, and `rearchitect` never reset it. The rejection that brings the count to `limits.max_review_cycles` (default `3`) marks the rejecting gate `escalated`. After that, every operator `acdd reopen` allows one more claim, and the next rejection escalates again. `ClaimResp.review_cycles`, `acdd status` (`review_cycles` per task), and `acdd show` on task nodes report `{count, limit}`.
 
