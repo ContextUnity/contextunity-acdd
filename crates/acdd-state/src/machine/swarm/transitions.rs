@@ -2,15 +2,15 @@
 //! insertion, `when:` activation/skipping, and lazy `swarm.supervisor` evaluation.
 
 use super::ctx::{
-    collect_gate_outputs_with_plan, collect_known_gate_ids, matches_when_ctx,
+    collect_gate_outputs_with_plan, collect_known_gate_ids, coordinator_mentions, matches_when_ctx,
     resolve_top_or_root_gate, SwarmEvalContext,
 };
 use super::materialize::materialize_swarm_container;
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::types::{
     BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord, IsolationMode, NodeKind,
-    NodeStatus, NodeStatusPatch, NodeVersionExpectation, RunGraphSnapshot, RunStatus,
-    SubmitAction, TaskDependencyRecord, TransitionPlan, ValidatedObservations,
+    NodeStatus, NodeStatusPatch, NodeVersionExpectation, RunGraphSnapshot, RunStatus, SubmitAction,
+    TaskDependencyRecord, TransitionPlan, ValidatedObservations,
 };
 use crate::workflow::when::WhenEvalContext;
 use acdd_core::errors::AcddError;
@@ -106,9 +106,10 @@ pub(crate) fn evaluate_swarm_supervisor(
     let child_matches = |pred: &dyn Fn(&GateNodeRecord) -> bool| {
         children.iter().any(|n| {
             pred(n)
-                || snapshot.nodes.iter().any(|g| {
-                    g.parent_id.as_deref() == Some(n.node_id.as_str()) && pred(g)
-                })
+                || snapshot
+                    .nodes
+                    .iter()
+                    .any(|g| g.parent_id.as_deref() == Some(n.node_id.as_str()) && pred(g))
         })
     };
 
@@ -120,7 +121,10 @@ pub(crate) fn evaluate_swarm_supervisor(
     });
 
     if let Some(reason) = triggered_reason {
-        if sup.max_interventions.is_none_or(|max| prior_interventions < max) {
+        if sup
+            .max_interventions
+            .is_none_or(|max| prior_interventions < max)
+        {
             return SwarmSupervisorStatus::Wake {
                 agent: sup.agent.clone(),
                 reason: reason.clone(),
@@ -364,13 +368,11 @@ fn cascade_next_activation(
                         )
                 });
                 if !any_active_sibling {
-                    if let Ok(submitted_gate) =
-                        crate::machine::graph::resolve_gate_def_in_snapshot(
-                            snapshot,
-                            profile,
-                            submitted_node,
-                        )
-                    {
+                    if let Ok(submitted_gate) = crate::machine::graph::resolve_gate_def_in_snapshot(
+                        snapshot,
+                        profile,
+                        submitted_node,
+                    ) {
                         let claim_rev = crate::machine::graph::active_claim_for_node(
                             snapshot,
                             &submitted_node.node_id,
@@ -424,8 +426,10 @@ fn cascade_next_activation(
                                 if bp.new_status == NodeStatus::Ready {
                                     queue.push_back(bp.node_id.clone());
                                 }
-                                if let Some(existing) =
-                                    plan.node_patches.iter_mut().find(|p| p.node_id == bp.node_id)
+                                if let Some(existing) = plan
+                                    .node_patches
+                                    .iter_mut()
+                                    .find(|p| p.node_id == bp.node_id)
                                 {
                                     *existing = bp;
                                 } else {
@@ -575,13 +579,17 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 }
                 continue;
             }
-            let container_seq = live_seqs.get(&node.node_id).copied().unwrap_or(node.seq_order);
+            let container_seq = live_seqs
+                .get(&node.node_id)
+                .copied()
+                .unwrap_or(node.seq_order);
             let mut local_seq = container_seq + 1;
             let mat = materialize_swarm_container(
                 &snapshot.run.run_id,
                 &mut existing_task_refs,
                 profile,
                 node,
+                true,
                 gate_def,
                 sw,
                 swarm_ctx,
@@ -601,6 +609,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 additions.added_nodes.extend(mat.added_nodes);
                 additions.added_dependencies.extend(mat.added_dependencies);
                 additions.shard_inputs.extend(mat.shard_inputs);
+                plan.new_subtasks.extend(mat.added_subtasks);
             }
             if mat.empty_container {
                 cascade_next_activation(
@@ -682,7 +691,9 @@ pub(crate) fn apply_post_submit_swarm_transitions(
     for n in &snapshot.nodes {
         if let Some(&new_seq) = live_seqs.get(&n.node_id) {
             if new_seq != n.seq_order {
-                additions.seq_order_updates.push((n.node_id.clone(), new_seq));
+                additions
+                    .seq_order_updates
+                    .push((n.node_id.clone(), new_seq));
             }
         }
     }
@@ -717,8 +728,8 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                     effective_node_status(snapshot, &plan.node_patches, &container.node_id),
                     Some(NodeStatus::Completed | NodeStatus::Cancelled)
                 );
-                let rejected_id = (action == SubmitAction::Reject)
-                    .then_some(submitted_node.node_id.as_str());
+                let rejected_id =
+                    (action == SubmitAction::Reject).then_some(submitted_node.node_id.as_str());
                 if let SwarmSupervisorStatus::Wake {
                     agent,
                     reason,
@@ -746,7 +757,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                             "swarm.supervisor waking @agent:{agent}: reason={reason}, intervention={interventions}"
                         ),
                         created_at: obs.now_utc.clone(),
-                        mentions: vec![format!("@agent:{agent}")],
+                        mentions: coordinator_mentions(&agent, Some(&container.node_id)),
                         thread_id: Some(container.node_id.clone()),
                         seq: 0,
                     });

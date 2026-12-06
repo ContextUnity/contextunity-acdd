@@ -347,8 +347,9 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         acdd_state::machine::scope::ScopeMode::Strict
     );
 
-    // `in_place` single-active constraint rejects claiming T3 while T1 is InProgress.
-    let (ip_profile, mut ip_snap) =
+    // `in_place` permits concurrent `save: none` siblings in the same `swarm:` container,
+    // while rejecting unrelated active nodes outside any shared `parallel`/`swarm` container.
+    let (mut ip_profile, mut ip_snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::InPlace, false);
     let ip_claim_t1 = ClaimInput {
         worktree: "/repo".to_owned(),
@@ -362,8 +363,57 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         branch: None,
         ..claim_t3
     };
+    assert!(
+        admit_claim(&ip_snap, &ip_profile, &obs, &ip_claim_t3).is_ok(),
+        "concurrent save:none swarm sibling must be admitted in_place"
+    );
+    ip_profile
+        .gates
+        .insert(0, MachineGateDef::minimal(GateId::new("audit").unwrap()));
+    ip_snap.nodes.insert(
+        0,
+        GateNodeRecord {
+            run_id: ip_snap.run.run_id.clone(),
+            node_id: "root:audit".to_owned(),
+            parent_id: None,
+            kind: NodeKind::RootGate,
+            task_ref: None,
+            gate_id: "audit".to_owned(),
+            seq_order: 0,
+            status: NodeStatus::Ready,
+            node_version: 1,
+            isolation: IsolationMode::InPlace,
+            attempt: 0,
+            cycle_count: 0,
+            max_attempts: 1,
+            claim_revision: 0,
+            contract_revision: 1,
+            worker_id: None,
+            session_fingerprint: None,
+            branch: None,
+            worktree: None,
+            baseline_commit: None,
+            claim_tree: None,
+            accepted_tree: None,
+            accepted_definition_digest: None,
+            tags: Vec::new(),
+            invariants: Default::default(),
+            scope: Vec::new(),
+            extended_scope: Vec::new(),
+            active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
+        },
+    );
+    let ip_claim_audit = ClaimInput {
+        node_cursor: NodeCursor::root(vec![g("audit")]).unwrap(),
+        worktree: "/repo".to_owned(),
+        branch: None,
+        ..ip_claim_t1
+    };
     assert_eq!(
-        admit_claim(&ip_snap, &ip_profile, &obs, &ip_claim_t3)
+        admit_claim(&ip_snap, &ip_profile, &obs, &ip_claim_audit)
             .unwrap_err()
             .code,
         ErrorCode::TaskAlreadyClaimed

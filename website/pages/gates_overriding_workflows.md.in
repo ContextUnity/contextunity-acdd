@@ -4,13 +4,13 @@ You rarely need to write a `WorkflowDef` from scratch. Create `.acdd/workflows/d
 
 ## Inheritance & patching rules
 
-1. **Map merging**: `roles`, `commands`, `scope_args_by_pattern`, `proofs`, `guidance`, `contours`, and `gate_templates` merge by key. Setting `<key>: null` removes an inherited entry.
+1. **Map merging**: `agents`, `commands`, `scope_args_by_pattern`, `proofs`, `guidance`, `contours`, and `gate_templates` merge by key. Setting `<key>: null` removes an inherited entry.
 2. **Replacing vs. patching gates**:
    - `gates: [...]` replaces the inherited gate DAG completely.
-   - `gates_patch: [...]` surgically modifies inherited gates by `id`, dotted cursor (`"tasks.build"`, `"blueprint_synthesis.review"`), or `- tasks:`.
+   - `gates_patch: [...]` surgically modifies inherited gates by `id` or dotted cursor (`"tasks.build"`, `"blueprint_synthesis.review"`).
    - `- <id_or_cursor>: null` deletes an inherited gate.
    - `after: <sibling_id>` or `before: <sibling_id>` inserts a new gate next to an existing sibling.
-   - Setting a scalar property to `null` (e.g. `role: null`, `command: null`) clears the inherited value.
+   - Setting a scalar property to `null` (e.g. `agent: null`, `command: null`) clears the inherited value.
 3. **Content pinning**: `inherit: .acdd/workflows/default.yaml:9f3a1c2` pins the parent file by SHA-256 prefix (`7..=64` hex chars) and fails closed if the parent changes unexpectedly.
 
 ---
@@ -26,22 +26,23 @@ inherit: base
 commands:
   test_all: "npm test"
 
-roles:
+agents:
   worker:
     mode: subagent
     runner: "codex exec --full-auto -"
 
 gates:
   - id: implement
-    role: worker
+    agent: worker
     command: test_all
     proof: command
     pass: verify
   - id: verify
     command: test_all
     proof: command
-    receipt: true
-    save: { immutable: true, post: commit }
+    save:
+      commit:
+        immutable: true
 ```
 
 ---
@@ -68,10 +69,10 @@ scope_args_by_pattern:
   "src/billing/**": "tests/billing/"
   "tests/*.py": "{file_stem}.py"
 
-roles:
+agents:
   builder:
     models: [claude-sonnet-4, gemini-4-hydrogen-high]
-    reuse_on_reject: true
+    reuse: on_reject
   independent_reviewer:
     models: [claude-opus-4]
 
@@ -100,7 +101,7 @@ gates_patch:
 version: 2
 inherit: .acdd/workflows/audit.yaml
 
-roles:
+agents:
   auditor:
     runner: "claude -p --permission-mode plan"
 
@@ -118,9 +119,9 @@ gates_patch:
         with: { categories: [arch] }
   - id: triage
     save:
-      immutable: true
-      post: none
-      report: ".acdd/reports/security-{run_name}.md"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/security-{run_name}.md"
 ```
 
 ---
@@ -151,13 +152,13 @@ gates_patch:
 
 ## 5. Customizing `spec_planning` (template copy + custom reviewer)
 
-`spec_planning` ships in `skills/acdd/references/acdd-workflow-examples/spec_planning.yaml` and validates `acdd.yaml` `specs.*` entries and wave disjointness. Copy it to `.acdd/workflows/spec_planning.yaml` and inherit it to bind your preferred planning model or adjust `save.report`:
+`spec_planning` ships in `skills/acdd/references/acdd-workflow-examples/spec_planning.yaml` and validates `acdd.yaml` `specs.*` entries and wave disjointness. Copy it to `.acdd/workflows/spec_planning.yaml` and inherit it to bind your preferred planning model or adjust `save.readonly.report`:
 
 ```yaml
 version: 2
 inherit: .acdd/workflows/spec_planning.yaml
 
-roles:
+agents:
   architect:
     models: [gemini-4-neon-xhigh]
   independent_reviewer:
@@ -168,8 +169,9 @@ gates_patch:
     max_attempts: 4
   - id: review
     save:
-      immutable: true
-      report: ".acdd/reports/plan-review-{spec_id}.md"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/plan-review-{spec_id}.md"
 ```
 
 ---

@@ -23,7 +23,7 @@ title: CLI reference
 - **Unified worktree targeting (`-C <worktree>`)**: passing `-C <worktree>` works uniformly for both code/docs commands (`build`, `delta`, `read`, `query`, `ast`, `lint`, `docs`) and state commands (`status`, `show`, `next`, `context`, `blackboard`, `claim`, `verify`, `submit`) without redundant `--run` or `--worktree` flags (resolving the primary repository via `--git-common-dir` and the active run via the target worktree).
 - **Workflow precedence**: `--workflow` / `ACDD_WORKFLOW` → spec `workflow:` → `specs.<name>.workflow` → `workflows_dirs` → `.acdd/workflows/default.yaml` → built-in `code` (plus `base`, `documentation`). Removed CLI flags fail via Clap argument parsing.
 - **State DB resolution**: `--state-db` → `state_db` in `acdd.yaml` → `<primary_worktree>/.acdd/state.sqlite` (resolved via `--git-common-dir`).
-- **Runner vs. command environments**: spawned role runners receive `ACDD_RUN_ID`, `ACDD_NODE_CURSOR`, `ACDD_CLAIM_REVISION`, `ACDD_WORKER_ID`, `ACDD_AGENT_SESSION_ID`, `ACDD_WORKTREE`, `ACDD_STATE_DB`, `ACDD_CODE_DB`, `ACDD_ROLE_*`, `ACDD_MODEL`, `ACDD_REASONING`, and `TRACEPARENT`; project build/test commands run in a sanitized environment with `TRACEPARENT`, internal `ACDD_*` variables (`ACDD_CONFIG`, `ACDD_DB`, `ACDD_EXTRACTION_CACHE_DIR`, `ACDD_WORKFLOW`, `ACDD_STATE_DB`, `ACDD_CODE_DB`, `ACDD_WORKSPACE_ROOT`, `ACDD_AGENT_SESSION_ID`, `ACDD_ROLE_*`, `ACDD_MODEL`, `ACDD_REASONING`), and `GIT_*` variables scrubbed.
+- **Runner vs. command environments**: spawned agent runners receive `ACDD_RUN_ID`, `ACDD_NODE_CURSOR`, `ACDD_CLAIM_REVISION`, `ACDD_WORKER_ID`, `ACDD_AGENT_SESSION_ID`, `ACDD_WORKTREE`, `ACDD_STATE_DB`, `ACDD_CODE_DB`, `ACDD_AGENT_*`, `ACDD_MODEL`, `ACDD_REASONING`, and `TRACEPARENT`; project build/test commands run in a sanitized environment with `TRACEPARENT`, internal `ACDD_*` variables (`ACDD_CONFIG`, `ACDD_DB`, `ACDD_EXTRACTION_CACHE_DIR`, `ACDD_WORKFLOW`, `ACDD_STATE_DB`, `ACDD_CODE_DB`, `ACDD_WORKSPACE_ROOT`, `ACDD_AGENT_SESSION_ID`, `ACDD_AGENT_*`, `ACDD_MODEL`, `ACDD_REASONING`), and `GIT_*` variables scrubbed.
 - **`serve` & `delta` config retention**: `serve` keeps its resolved config/workflow across reloads; `delta` reuses the persisted index adapter unless `--config` is passed explicitly.
 
 ## Inventory and indexing
@@ -163,7 +163,7 @@ acdd next [--run RUN_ID_OR_NAME] [--limit N]
 acdd roadmap [spec_id] [--spec NAME] [--all] [--tag TAG] [--field KEY=VALUE] [--group-by AXIS] [--color auto|always|never] [--ready] [--active] [--tasks]
 ```
 
-- `start`: Starts a new `Run` from `0..N` spec files (`[<spec> ...]`, where the first is the primary spec and any additional specs are persisted in `runs.attached_specs_json`) or an ephemeral `--goal` (materializing `.acdd/run/<run_id>/spec.md`, attaching `--scope` globs as task scope or frontmatter `owners:` on taskless workflows like `audit`). Selects `worktree` (`--worktree`, `--worktree-path`, `--target-base`) or `--in-place` isolation (neutralizing `save.post: commit` to `none` while preserving `save.immutable: true`). Maps to `StartReq` (`spec_path?`, `spec_paths`, `goal?`, `run_name?`, `workflow?`, `scope`, `target_base?`, `worktree`, `in_place`, `worktree_path?`, `#[serde(deny_unknown_fields)]`).
+- `start`: Starts a new `Run` from `0..N` spec files (`[<spec> ...]`, where the first is the primary spec and any additional specs are persisted in `runs.attached_specs_json`) or an ephemeral `--goal` (materializing `.acdd/run/<run_id>/spec.md`, attaching `--scope` globs as task scope or frontmatter `owners:` on taskless workflows like `audit`), optionally passing `--inputs <JSON|@path>` and `--event <JSON|@path>`. Selects `worktree` (`--worktree`, `--worktree-path`, `--target-base`) or `--in-place` isolation (neutralizing `save: commit` to `none` while preserving `immutable: true`). Maps to `StartReq` (`spec_path?`, `spec_paths`, `goal?`, `run_name?`, `workflow?`, `scope`, `target_base?`, `worktree`, `in_place`, `worktree_path?`, `inputs?`, `event?`, `#[serde(deny_unknown_fields)]`).
 - **`status`**: renders active run summary, current gate status, and each task's cumulative review cycles (`review_cycles`: `{count, limit}` against `limits.max_review_cycles`).
 - **`list`**: lists runs (`--include-tombstones` includes cleared/completed/cancelled `run_tombstones` with `runs.generation` paging).
 - **`show`**: renders the full run tree or one dotted node cursor (`<gate>`, `<task_ref>`, `<task_ref>.<gate>`). Lists persisted `gate_artifacts` metadata (`proof`, `findings`, `receipt`) by default; pass `--artifact proof|findings|receipt|all` for full parsed JSON payloads and `--include-profile` to retain `run.profile_json` on node-level output. Task and task-gate nodes also report `review_cycles` (`{count, limit}`).
@@ -227,9 +227,9 @@ acdd run [--run RUN] [--jobs N] [--allow-main] [--dry-run]
 `acdd run` drives the active `Run` across topological DAG waves using the
 resolved `WorkflowDef`:
 - Executes mechanical `command:` / `call:` gates directly via `verify` + `submit`.
-- Spawns configured `roles.<role>.runner` processes for role-assigned gates (clamped to `--jobs 1` when `git.isolation: in_place`), streaming child output and collecting accepted submissions.
+- Spawns configured `agents.<agent>.runner` processes for agent-assigned gates (clamped to `--jobs 1` when `git.isolation: in_place`), streaming child output and collecting accepted submissions.
 - `--dry-run` computes schedulable waves without mutating storage or spawning runners.
-- Role-assigned gates without a configured `runner:` command fail closed with `WORKFLOW_RUNNER_REQUIRED` (manual/subagent orchestration uses `claim` -> `verify` -> `submit` directly).
+- Agent-assigned gates without a configured `runner:` command fail closed with `WORKFLOW_RUNNER_REQUIRED` (manual/subagent orchestration uses `claim` -> `verify` -> `submit` directly).
 
 ### Worktree command transit (`exec`)
 
@@ -263,7 +263,7 @@ acdd guide docs
 acdd tool <domain>_<name> [--args JSON] [--run RUN] [--node CURSOR] [--worktree PATH]
 ```
 
-- `serve` / `reload`: Starts the stdio MCP server (18 built-in tools + active `DomainProvider` `<domain>_<name>` plugin tools) or reloads running MCP server processes via `SIGHUP`.
+- `serve` / `reload`: Starts the stdio MCP server (17 built-in tools + active `DomainProvider` `<domain>_<name>` plugin tools) or reloads running MCP server processes via `SIGHUP`.
 - `guide`: Returns capability-filtered CLI-focused guidance across the 11 topics (`query`, `init`, `adapter`, `validate`, `code`, `ast`, `docs`, `lifecycle`, `acdd`, `gates`, `subtasks`), or pass `--mcp` for MCP-tool guidance matching `acdd_guide`.
 - `tool`: Invokes a `<domain>_<name>` plugin tool exposed by an active `DomainProvider` with JSON arguments validated against `DomainToolDef.input_schema`.
 

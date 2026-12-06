@@ -482,13 +482,24 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
     };
 
     atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
-        AcddError::new(ErrorCode::ExternalGitDrift, format!("failed writing archive '{norm_archive}': {e}"))
+        AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("failed writing archive '{norm_archive}': {e}"),
+        )
     })?;
     for doc in &rewritten.updated_docs {
-        let abs = checked_child(&req.worktree, Path::new(&doc.relpath))
-            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, format!("doc '{}' confinement: {e}", doc.relpath)))?;
-        atomic_write(&abs, doc.updated.as_bytes(), false)
-            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, format!("failed writing doc '{}': {e}", doc.relpath)))?;
+        let abs = checked_child(&req.worktree, Path::new(&doc.relpath)).map_err(|e| {
+            AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!("doc '{}' confinement: {e}", doc.relpath),
+            )
+        })?;
+        atomic_write(&abs, doc.updated.as_bytes(), false).map_err(|e| {
+            AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!("failed writing doc '{}': {e}", doc.relpath),
+            )
+        })?;
     }
     failpoint_hit("archive_after_write");
 
@@ -709,11 +720,24 @@ fn prepare_archive_link_rewrites(
         let new_path = if spec_dir == archive_dir {
             path_part.to_owned()
         } else if let Some(res) = resolve_rel_from_dir(spec_dir, path_part) {
-            relative_path_between(archive_dir, if res == norm_spec { norm_archive } else { &res })
+            relative_path_between(
+                archive_dir,
+                if res == norm_spec { norm_archive } else { &res },
+            )
         } else {
             path_part.to_owned()
         };
-        check_archive_link(worktree, norm_archive, line_no, archive_dir, &new_path, true, norm_spec, norm_archive, &mut errors);
+        check_archive_link(
+            worktree,
+            norm_archive,
+            line_no,
+            archive_dir,
+            &new_path,
+            true,
+            norm_spec,
+            norm_archive,
+            &mut errors,
+        );
         (new_path != path_part).then_some(new_path)
     });
 
@@ -721,14 +745,24 @@ fn prepare_archive_link_rewrites(
     if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
         candidate_docs.push("ROADMAP.md".to_owned());
     }
-    let spec_dir_abs = if spec_dir.is_empty() { worktree.to_path_buf() } else { worktree.join(spec_dir) };
+    let spec_dir_abs = if spec_dir.is_empty() {
+        worktree.to_path_buf()
+    } else {
+        worktree.join(spec_dir)
+    };
     if let Ok(entries) = fs::read_dir(&spec_dir_abs) {
         let mut siblings: Vec<String> = entries
             .filter_map(Result::ok)
             .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
             .filter_map(|e| e.file_name().into_string().ok())
             .filter(|n| n.ends_with(".md"))
-            .map(|n| if spec_dir.is_empty() { n } else { format!("{spec_dir}/{n}") })
+            .map(|n| {
+                if spec_dir.is_empty() {
+                    n
+                } else {
+                    format!("{spec_dir}/{n}")
+                }
+            })
             .filter(|rel| rel != norm_spec && rel != norm_archive)
             .collect();
         siblings.sort();
@@ -737,28 +771,50 @@ fn prepare_archive_link_rewrites(
 
     let mut updated_docs = Vec::new();
     for doc_rel in candidate_docs {
-        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else { continue };
+        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else {
+            continue;
+        };
         let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
         let updated = process_markdown_links(&original, |line_no, path_part| {
             let rewritten = resolve_rel_from_dir(doc_dir, path_part)
                 .filter(|r| r == norm_spec)
                 .map(|_| relative_path_between(doc_dir, norm_archive));
             let effective = rewritten.as_deref().unwrap_or(path_part);
-            check_archive_link(worktree, &doc_rel, line_no, doc_dir, effective, false, norm_spec, norm_archive, &mut errors);
+            check_archive_link(
+                worktree,
+                &doc_rel,
+                line_no,
+                doc_dir,
+                effective,
+                false,
+                norm_spec,
+                norm_archive,
+                &mut errors,
+            );
             rewritten
         });
         if updated != original {
-            updated_docs.push(RewrittenDoc { relpath: doc_rel, original, updated });
+            updated_docs.push(RewrittenDoc {
+                relpath: doc_rel,
+                original,
+                updated,
+            });
         }
     }
 
     if !errors.is_empty() {
         return Err(AcddError::new(
             ErrorCode::ExternalGitDrift,
-            format!("post-archive docs check failed with broken relative links: {}", errors.join("; ")),
+            format!(
+                "post-archive docs check failed with broken relative links: {}",
+                errors.join("; ")
+            ),
         ));
     }
-    Ok(PreparedArchiveRewrites { archive_markdown, updated_docs })
+    Ok(PreparedArchiveRewrites {
+        archive_markdown,
+        updated_docs,
+    })
 }
 
 fn resolve_rel_from_dir(base_dir: &str, rel_target: &str) -> Option<String> {
@@ -766,7 +822,9 @@ fn resolve_rel_from_dir(base_dir: &str, rel_target: &str) -> Option<String> {
     for seg in rel_target.split('/') {
         match seg {
             "" | "." => {}
-            ".." => { parts.pop()?; }
+            ".." => {
+                parts.pop()?;
+            }
             other => parts.push(other),
         }
     }
@@ -776,62 +834,127 @@ fn resolve_rel_from_dir(base_dir: &str, rel_target: &str) -> Option<String> {
 fn relative_path_between(from_dir: &str, to_path: &str) -> String {
     let from_parts: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
     let to_parts: Vec<&str> = to_path.split('/').filter(|s| !s.is_empty()).collect();
-    let common = from_parts.iter().zip(to_parts.iter()).take_while(|(a, b)| a == b).count();
+    let common = from_parts
+        .iter()
+        .zip(to_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
     let mut out = vec![".."; from_parts.len() - common];
     out.extend_from_slice(&to_parts[common..]);
-    if out.is_empty() { ".".to_owned() } else { out.join("/") }
+    if out.is_empty() {
+        ".".to_owned()
+    } else {
+        out.join("/")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn check_archive_link(
-    worktree: &Path, doc_relpath: &str, line_no: usize, doc_dir: &str, path_part: &str,
-    is_archive: bool, norm_spec: &str, norm_archive: &str, errors: &mut Vec<String>,
+    worktree: &Path,
+    doc_relpath: &str,
+    line_no: usize,
+    doc_dir: &str,
+    path_part: &str,
+    is_archive: bool,
+    norm_spec: &str,
+    norm_archive: &str,
+    errors: &mut Vec<String>,
 ) {
     match resolve_rel_from_dir(doc_dir, path_part) {
-        None => errors.push(format!("{doc_relpath}:{line_no}: link escapes workspace '{path_part}'")),
-        Some(r) if r == norm_spec => errors.push(format!("{doc_relpath}:{line_no}: dangling link '{path_part}'")),
-        Some(r) if r != norm_archive && (!is_archive || acdd_core::fs::is_doc_path(&r))
-            && !checked_child(worktree, Path::new(&r)).is_ok_and(|p| p.exists()) => {
-            errors.push(format!("{doc_relpath}:{line_no}: missing target '{path_part}'"));
+        None => errors.push(format!(
+            "{doc_relpath}:{line_no}: link escapes workspace '{path_part}'"
+        )),
+        Some(r) if r == norm_spec => errors.push(format!(
+            "{doc_relpath}:{line_no}: dangling link '{path_part}'"
+        )),
+        Some(r)
+            if r != norm_archive
+                && (!is_archive || acdd_core::fs::is_doc_path(&r))
+                && !checked_child(worktree, Path::new(&r)).is_ok_and(|p| p.exists()) =>
+        {
+            errors.push(format!(
+                "{doc_relpath}:{line_no}: missing target '{path_part}'"
+            ));
         }
         _ => {}
     }
 }
 
-fn process_markdown_links(text: &str, mut on_link: impl FnMut(usize, &str) -> Option<String>) -> String {
+fn process_markdown_links(
+    text: &str,
+    mut on_link: impl FnMut(usize, &str) -> Option<String>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut in_fence, mut fence_ch) = (false, b'`');
     for (idx, line) in text.split_inclusive('\n').enumerate() {
         let t = line.trim_start();
-        if let Some(fc) = t.starts_with("```").then_some(b'`').or_else(|| t.starts_with("~~~").then_some(b'~')) {
-            if !in_fence { in_fence = true; fence_ch = fc; } else if fc == fence_ch { in_fence = false; }
+        if let Some(fc) = t
+            .starts_with("```")
+            .then_some(b'`')
+            .or_else(|| t.starts_with("~~~").then_some(b'~'))
+        {
+            if !in_fence {
+                in_fence = true;
+                fence_ch = fc;
+            } else if fc == fence_ch {
+                in_fence = false;
+            }
             out.push_str(line);
             continue;
         }
-        if in_fence { out.push_str(line); continue; }
+        if in_fence {
+            out.push_str(line);
+            continue;
+        }
         let bytes = line.as_bytes();
         let (mut i, mut in_code) = (0usize, false);
         while i < bytes.len() {
-            if bytes[i] == b'`' { in_code = !in_code; out.push('`'); i += 1; continue; }
+            if bytes[i] == b'`' {
+                in_code = !in_code;
+                out.push('`');
+                i += 1;
+                continue;
+            }
             if !in_code && bytes[i] == b']' && bytes.get(i + 1) == Some(&b'(') {
                 if let Some(close) = bytes[i + 2..].iter().position(|&b| b == b')') {
                     let inner = &line[i + 2..i + 2 + close];
                     let trimmed = inner.trim();
-                    let (url_part, tail) = trimmed.find(char::is_whitespace).map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
-                    let (wrap, raw) = url_part.strip_prefix('<').and_then(|s| s.strip_suffix('>')).map_or((false, url_part), |u| (true, u));
+                    let (url_part, tail) = trimmed
+                        .find(char::is_whitespace)
+                        .map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
+                    let (wrap, raw) = url_part
+                        .strip_prefix('<')
+                        .and_then(|s| s.strip_suffix('>'))
+                        .map_or((false, url_part), |u| (true, u));
                     let (pq, frag) = raw.find('#').map_or((raw, ""), |p| (&raw[..p], &raw[p..]));
                     let (path, query) = pq.find('?').map_or((pq, ""), |p| (&pq[..p], &pq[p..]));
-                    let is_ext = trimmed.starts_with('#') || trimmed.starts_with('/')
-                        || trimmed.split_once(':').is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')));
+                    let is_ext = trimmed.starts_with('#')
+                        || trimmed.starts_with('/')
+                        || trimmed.split_once(':').is_some_and(|(s, _)| {
+                            !s.is_empty()
+                                && s.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
+                                })
+                        });
                     out.push_str("](");
                     if !path.is_empty() && !is_ext {
                         if let Some(rep) = on_link(idx + 1, path) {
-                            if wrap { out.push('<'); }
-                            out.push_str(&rep); out.push_str(query); out.push_str(frag);
-                            if wrap { out.push('>'); }
+                            if wrap {
+                                out.push('<');
+                            }
+                            out.push_str(&rep);
+                            out.push_str(query);
+                            out.push_str(frag);
+                            if wrap {
+                                out.push('>');
+                            }
                             out.push_str(tail);
-                        } else { out.push_str(inner); }
-                    } else { out.push_str(inner); }
+                        } else {
+                            out.push_str(inner);
+                        }
+                    } else {
+                        out.push_str(inner);
+                    }
                     out.push(')');
                     i += close + 3;
                     continue;

@@ -635,7 +635,10 @@ fn validate_parsed_spec(
     }
 }
 
-fn collect_resolved_gate_ids(gates: &[crate::workflow::schema::GateDef], out: &mut std::collections::BTreeSet<String>) {
+fn collect_resolved_gate_ids(
+    gates: &[crate::workflow::schema::GateDef],
+    out: &mut std::collections::BTreeSet<String>,
+) {
     for g in gates {
         out.insert(g.id.as_str().to_owned());
         collect_resolved_gate_ids(&g.gates, out);
@@ -649,6 +652,7 @@ fn static_when_matches(
     when: Option<&str>,
     eff_tags: &[String],
     spec_json: Option<&serde_json::Value>,
+    item_json: Option<&serde_json::Value>,
     allowed_tags: &std::collections::BTreeSet<String>,
     known_gates: &std::collections::BTreeSet<String>,
 ) -> Result<(bool, bool), AcddError> {
@@ -657,12 +661,13 @@ fn static_when_matches(
     };
     let expr = crate::workflow::when::WhenExpr::parse(raw)?;
     expr.validate_with_gates(allowed_tags, known_gates, "when")?;
-    if expr.references_runtime_namespace() {
+    if expr.references_runtime_namespace() && !(item_json.is_some() && expr.references_item()) {
         return Ok((true, true));
     }
     let ctx = crate::workflow::when::WhenEvalContext {
         tags: eff_tags,
         spec: spec_json,
+        item: item_json,
         ..Default::default()
     };
     Ok((expr.eval_with(&ctx), false))
@@ -675,16 +680,13 @@ fn validate_tasks_against_profile(
     let mut known_gates = std::collections::BTreeSet::new();
     collect_resolved_gate_ids(&profile.gates, &mut known_gates);
     known_gates.extend(profile.proofs.keys().cloned());
-    let spec_json = serde_json::json!({
-        "id": spec.id,
-        "tasks": spec.tasks.iter().map(|t| serde_json::json!({
-            "task_ref": t.task_ref,
-            "tags": t.tags,
-        })).collect::<Vec<_>>(),
-    });
+    let spec_json = crate::machine::swarm::spec_to_json(spec);
 
     for task in &spec.tasks {
         let eff_tags = effective_task_tags(&task.tags, &profile.tags)?;
+        let item_json = spec_json
+            .get("tasks")
+            .and_then(|t| t.get(task.task_ref.as_str()));
 
         // Verify task matches exactly one swarm block and at least one task gate when profile defines swarm blocks.
         let mut matched_blocks = 0usize;
@@ -696,6 +698,7 @@ fn validate_tasks_against_profile(
                     item.when.as_deref(),
                     &eff_tags,
                     Some(&spec_json),
+                    item_json,
                     &profile.tags,
                     &known_gates,
                 )?;
@@ -707,6 +710,7 @@ fn validate_tasks_against_profile(
                             g.when.as_deref(),
                             &eff_tags,
                             Some(&spec_json),
+                            item_json,
                             &profile.tags,
                             &known_gates,
                         )?

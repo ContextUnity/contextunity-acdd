@@ -255,7 +255,8 @@ pub fn admit_claim(
             if let Ok(parent_gate) =
                 crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
             {
-                if parent_gate.mode == acdd_core::GateMode::Parallel {
+                if parent_gate.mode == acdd_core::GateMode::Parallel || parent_gate.swarm.is_some()
+                {
                     ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
                 }
             }
@@ -266,7 +267,10 @@ pub fn admit_claim(
     let parent_is_parallel = !parallel_ancestors.is_empty();
 
     for &(branch_id, parent_node, parent_gate) in &parallel_ancestors {
-        if let Some(limit) = parent_gate.max_concurrency {
+        if let Some(limit) = parent_gate
+            .max_concurrency
+            .or_else(|| parent_gate.swarm.as_ref().and_then(|s| s.max_concurrency))
+        {
             let active_siblings = snapshot
                 .nodes
                 .iter()
@@ -394,16 +398,24 @@ pub fn admit_claim(
             ));
         }
 
-        // Non-overlapping scope check against already-claimed unfinished tasks.
-        let my_scope = container_scope(snapshot, node);
-        check_task_scope_overlap(
-            snapshot,
-            &parent_task.node_id,
-            Some(input.worktree.as_str()),
-            &my_scope,
-            &format!("task '{task_ref}' scope overlaps"),
-            ScopeContention::ClaimedUnfinished,
-        )?;
+        // Non-overlapping scope check against already-claimed unfinished tasks (skip all-`save: none` tasks).
+        let task_is_mutating = snapshot.nodes.iter().any(|n| {
+            n.kind == NodeKind::TaskGate
+                && n.parent_id.as_deref() == Some(parent_task.node_id.as_str())
+                && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, n)
+                    .is_ok_and(|g| g.save != crate::workflow::SavePolicy::None)
+        });
+        if task_is_mutating {
+            let my_scope = container_scope(snapshot, node);
+            check_task_scope_overlap(
+                snapshot,
+                &parent_task.node_id,
+                Some(input.worktree.as_str()),
+                &my_scope,
+                &format!("task '{task_ref}' scope overlaps"),
+                ScopeContention::ClaimedUnfinished,
+            )?;
+        }
 
         if parent_task.status == NodeStatus::Ready {
             let mut parent_patch =

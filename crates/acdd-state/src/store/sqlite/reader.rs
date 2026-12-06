@@ -332,8 +332,8 @@ pub(crate) fn load_swarm_runtime_state_with_version(
             })
             .map_err(|err| map_sql_err(err, "query load_swarm_runtime_state(swarm_inputs)"))?;
         for item in rows {
-            let (node_id, inputs_raw, event_raw, sup_count) =
-                item.map_err(|err| map_sql_err(err, "read load_swarm_runtime_state(swarm_inputs)"))?;
+            let (node_id, inputs_raw, event_raw, sup_count) = item
+                .map_err(|err| map_sql_err(err, "read load_swarm_runtime_state(swarm_inputs)"))?;
             if node_id.is_empty() {
                 out.run_inputs = inputs_raw
                     .as_deref()

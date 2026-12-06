@@ -273,7 +273,7 @@ Phase 3: Post-Task Closure
 `acdd run` (`--jobs N`, `--allow-main`, `--dry-run`) drives the active `Run`'s
 DAG waves using `crates/acdd-state/src/runner/`:
 - Mechanical `command:` / `call:` gates run directly via `verify` + `submit`.
-- Role-assigned gates require an explicit `runner:` template on `roles.<role>`
+- Agent-assigned gates require an explicit `runner:` template on `agents.<agent>`
   (otherwise failing closed with `WORKFLOW_RUNNER_REQUIRED`).
 - Each spawned runner receives a fresh session fingerprint, isolated process
   group, and rendered `ClaimResp` on stdin; exit status `0` without an accepted

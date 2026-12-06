@@ -72,7 +72,7 @@ These milestones make up the `v0.9` release line before cutting `v0.9.0` to `mai
 - Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `code.edit_pulse` in `acdd context`.
 
 ### Unified Swarm Mode & Agent Session Reuse (`AC-005`)
-- Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel | swarm` engine model.
+- Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel` + `swarm:` engine model.
 - Renames `roles:` to `agents:` with structured `agents.<name>.reuse` policies (`never | on_reject | always`, `max_reuses`, `max_context_tokens`).
 - Adds lock-free `save: none` SQLite CAS, grouped `save: handoff`, `@mention` + `thread_id` zero-token blackboard waits, and full post-build-delivery gate transition audits.
 

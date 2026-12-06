@@ -210,8 +210,16 @@ pub(crate) fn handle_verify_with_failure_return(
     let is_save_none = parse_cursor_for_snapshot(&initial_loaded.snapshot, &req.node)
         .ok()
         .and_then(|c| c.to_node_id().ok())
-        .and_then(|nid| initial_loaded.snapshot.nodes.iter().find(|n| n.node_id == nid))
-        .and_then(|node| find_profile_gate_def_for_node(&initial_loaded.snapshot, &initial_loaded.profile, node))
+        .and_then(|nid| {
+            initial_loaded
+                .snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id == nid)
+        })
+        .and_then(|node| {
+            find_profile_gate_def_for_node(&initial_loaded.snapshot, &initial_loaded.profile, node)
+        })
         .is_some_and(|g| g.save == crate::workflow::SavePolicy::None);
     let _pre_lock = if is_save_none {
         None
@@ -242,19 +250,47 @@ pub(crate) fn handle_verify_with_failure_return(
     )?;
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
     let started_at = acdd_core::telemetry::now_utc_iso_ms();
-    let (candidate_tree_before, pre_changed_paths) = if skip_git_tree {
-        (TreeOid::new("0".repeat(40))?, Vec::new())
+    let (candidate_tree_before, pre_changed_paths, lint_changed_paths) = if skip_git_tree {
+        let lint_changed = if initial_machine_gate
+            .checks
+            .iter()
+            .any(|c| c.qualified_name == "code.lint")
+        {
+            if let Some(ref base) = initial_node.baseline_commit {
+                diff_scope_changed_paths(
+                    &target_worktree,
+                    crate::types::IsolationMode::Worktree,
+                    Some(base),
+                    None,
+                    &policy,
+                )?
+            } else if let Ok(head_oid) =
+                crate::git_ops::commit::current_head_commit(&target_worktree)
+            {
+                diff_scope_changed_paths(
+                    &target_worktree,
+                    crate::types::IsolationMode::Worktree,
+                    Some(&head_oid),
+                    None,
+                    &policy,
+                )?
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        (TreeOid::new("0".repeat(40))?, Vec::new(), lint_changed)
     } else {
-        (
-            current_scope_tree(&target_worktree, None, &policy)?,
-            diff_scope_changed_paths(
-                &target_worktree,
-                initial_node.isolation,
-                initial_node.baseline_commit.as_ref(),
-                initial_node.claim_tree.as_ref(),
-                &policy,
-            )?,
-        )
+        let tree = current_scope_tree(&target_worktree, None, &policy)?;
+        let changed = diff_scope_changed_paths(
+            &target_worktree,
+            initial_node.isolation,
+            initial_node.baseline_commit.as_ref(),
+            initial_node.claim_tree.as_ref(),
+            &policy,
+        )?;
+        (tree, changed.clone(), changed)
     };
     let pre_obs = ValidatedObservations {
         current_tree: Some(candidate_tree_before.clone()),
@@ -385,7 +421,7 @@ pub(crate) fn handle_verify_with_failure_return(
         workspace_root: primary.clone(),
         worktree: target_worktree.clone(),
         admitted_scope: admitted_scope.clone(),
-        changed_paths: pre_changed_paths.clone(),
+        changed_paths: lint_changed_paths,
         test_target: req.test_target.clone(),
         path_policy: policy.clone(),
         baseline_ref: crate::context::baseline_ref_for_node(node),

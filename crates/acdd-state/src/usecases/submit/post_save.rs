@@ -93,10 +93,13 @@ pub(super) fn execute_post_save_git(
 ) -> Result<PersistPostSaveOutcome, AcddError> {
     let should_commit = machine_gate.save.post_action() == SaveAction::Commit;
     let should_snapshot = machine_gate.save.post_action() == SaveAction::Snapshot;
+    let cleanup_run_snapshots = locked.is_some()
+        && (matches!(machine_gate.save, SavePolicy::Handoff(_))
+            || (closes_container && node.task_ref.is_none()));
     let snapshot_task = node
         .task_ref
         .as_ref()
-        .filter(|_| should_snapshot || closes_container);
+        .filter(|_| should_snapshot || (locked.is_some() && closes_container));
     let target = if locked.is_some() || should_snapshot {
         snapshot_task
             .map(|_| snapshot_worktree_layout(config, locked, target_worktree))
@@ -104,27 +107,13 @@ pub(super) fn execute_post_save_git(
     } else {
         None
     };
-    let repos = if let Some(task) = snapshot_task.filter(|_| closes_container) {
-        if locked.is_some() {
-            Some(lock_cleanup_repos(
-                locked,
-                config.linked_workspaces.values(),
-            )?)
-        } else {
-            let prefix = snapshot_prefix(&snapshot.run.run_id, Some(task));
-            let has_refs =
-                acdd_core::git::git_command(primary, &["for-each-ref", "--count=1", &prefix])
-                    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty());
-            if has_refs {
-                let primary_buf = primary.to_path_buf();
-                Some(lock_cleanup_repos(
-                    None,
-                    std::iter::once(&primary_buf).chain(config.linked_workspaces.values()),
-                )?)
-            } else {
-                None
-            }
-        }
+    let repos = if locked.is_some()
+        && ((snapshot_task.is_some() && closes_container) || cleanup_run_snapshots)
+    {
+        Some(lock_cleanup_repos(
+            locked,
+            config.linked_workspaces.values(),
+        )?)
     } else {
         None
     };
@@ -199,7 +188,8 @@ pub(super) fn execute_post_save_git(
         }
     }
 
-    let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral {
+    let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral
+    {
         let spec_rel = snapshot.run.spec_path.as_deref().ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -343,6 +333,18 @@ pub(super) fn execute_post_save_git(
                     None,
                 )?;
             }
+        }
+    } else if cleanup_run_snapshots {
+        if let Some(ref locked_repos) = repos {
+            let prefix = snapshot_prefix(&snapshot.run.run_id, None);
+            cleanup_locked_refs(
+                locked_repos,
+                &snapshot.run.run_id,
+                Some(prefix),
+                None,
+                None,
+                None,
+            )?;
         }
     }
 
@@ -635,9 +637,7 @@ pub(super) fn attach_container_blackboard_cleanup(
     closes_container: bool,
     plan: &mut TransitionPlan,
 ) -> Result<(), AcddError> {
-    if !closes_container
-        || !config.modules.is_subsystem_enabled(SubsystemId::Blackboard)
-    {
+    if !closes_container || !config.modules.is_subsystem_enabled(SubsystemId::Blackboard) {
         return Ok(());
     }
     let Some(ref container_id) = node.parent_id else {

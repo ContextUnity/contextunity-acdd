@@ -80,15 +80,22 @@ pub(crate) fn handle_submit_dyn(
             .and_then(|loaded| {
                 let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node).ok()?;
                 let node_id = cursor.to_node_id().ok()?;
-                let node = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id)?;
-                let gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?;
+                let node = loaded
+                    .snapshot
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == node_id)?;
+                let gate =
+                    find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?;
                 let is_none = gate.save == crate::workflow::SavePolicy::None;
-                let skip_tree = loaded
-                    .machine_profile
-                    .save_none_skips_git_tree(&loaded.snapshot, node, gate);
-                let closes = loaded
-                    .machine_profile
-                    .gate_closes_container(&loaded.snapshot, node, gate);
+                let skip_tree =
+                    loaded
+                        .machine_profile
+                        .save_none_skips_git_tree(&loaded.snapshot, node, gate);
+                let closes =
+                    loaded
+                        .machine_profile
+                        .gate_closes_container(&loaded.snapshot, node, gate);
                 Some((is_none, skip_tree, closes))
             })
             .unwrap_or((false, false, false))
@@ -107,7 +114,7 @@ pub(crate) fn handle_submit_dyn(
         let trace_layout = resolve_repo_layout_optional(&primary)?;
         let mut first_loaded = Some(initial_loaded);
         let resp = retry_on_backend_conflict(|| {
-            let (loaded_opt, _, skip_git_tree, closes_container) = match first_loaded.take() {
+            let (loaded_opt, _, skip_git_tree, _closes_container) = match first_loaded.take() {
                 Some(l) => {
                     let (is_none, skip_tree, closes) = inspect_flags(l.as_ref());
                     (l, is_none, skip_tree, closes)
@@ -143,7 +150,7 @@ pub(crate) fn handle_submit_dyn(
                 req.clone(),
                 verified_hint.as_ref(),
                 skip_git_tree,
-                skip_git_tree && !closes_container,
+                skip_git_tree,
                 loaded_opt,
             )
         })?;
@@ -361,7 +368,12 @@ fn prepare_submit_observations<'m>(
             SavePolicy::Handoff(h) => h.scope_mode.unwrap_or_default(),
             _ => HandoffScopeMode::Lazy,
         };
-        verify_tasks_integrated_with_mode(&snapshot.run.run_id, target_worktree, &inputs, scope_mode)?
+        verify_tasks_integrated_with_mode(
+            &snapshot.run.run_id,
+            target_worktree,
+            &inputs,
+            scope_mode,
+        )?
     } else {
         Vec::new()
     };
@@ -430,7 +442,9 @@ fn submit_inner(
 ) -> Result<SubmitResp, AcddError> {
     let loaded = match preloaded {
         Some(l) => l,
-        None => load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?,
+        None => {
+            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?
+        }
     };
     let snapshot = loaded.snapshot;
     let resolved_profile = loaded.profile;
@@ -463,12 +477,13 @@ fn submit_inner(
                 ),
             )
         })?;
-    let _gate_def = find_profile_gate_def_for_node(&snapshot, &resolved_profile, node).ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let _gate_def =
+        find_profile_gate_def_for_node(&snapshot, &resolved_profile, node).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no gate definition found for '{cursor}'"),
+            )
+        })?;
     let machine_gate = find_machine_gate(&snapshot, &machine_profile, node)?;
 
     let primary = primary_workspace_root(config);
@@ -543,16 +558,13 @@ fn submit_inner(
             &submit_input,
         )?;
 
-        let is_drift_target = effective_machine_profile
-            .gates
-            .iter()
-            .any(|gate| {
-                gate.swarm.as_ref().is_some_and(|sw| {
-                    sw.gates
-                        .iter()
-                        .any(|g| g.fail_drift.as_deref() == Some(machine_gate.id.as_str()))
-                })
-            });
+        let is_drift_target = effective_machine_profile.gates.iter().any(|gate| {
+            gate.swarm.as_ref().is_some_and(|sw| {
+                sw.gates
+                    .iter()
+                    .any(|g| g.fail_drift.as_deref() == Some(machine_gate.id.as_str()))
+            })
+        });
         let closes_container =
             effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
         let is_task_impl_gate = node.kind == NodeKind::TaskGate
@@ -637,7 +649,13 @@ fn submit_inner(
         RunStatus::Completed
     } else {
         exec_tx_with(backend, |tx| {
-            apply_swarm_plan_tx(tx, &snapshot.run.run_id, &snapshot.run.spec_digest, &plan, &swarm_eval)
+            apply_swarm_plan_tx(
+                tx,
+                &snapshot.run.run_id,
+                &snapshot.run.spec_digest,
+                &plan,
+                &swarm_eval,
+            )
         })?;
         plan.new_run_status.unwrap_or(snapshot.run.status)
     };
@@ -741,7 +759,13 @@ fn handle_reject(
     )?;
 
     exec_tx_with(backend, |tx| {
-        apply_swarm_plan_tx(tx, &snapshot.run.run_id, &snapshot.run.spec_digest, &plan, &swarm_eval)
+        apply_swarm_plan_tx(
+            tx,
+            &snapshot.run.run_id,
+            &snapshot.run.spec_digest,
+            &plan,
+            &swarm_eval,
+        )
     })?;
 
     let new_node_status = plan
@@ -811,16 +835,28 @@ fn eval_submit_with_swarm_or_mark_stale(
     input: &SubmitInput,
 ) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
     let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
-    let spec_json = snapshot.run.spec_path.as_deref().and_then(|rel| {
+    let parsed_spec = snapshot.run.spec_path.as_deref().and_then(|rel| {
         let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
         let cols = crate::usecases::lifecycle::effective_spec_collections(config);
         let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
         let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
-        Some(crate::machine::swarm::spec_to_json(&doc))
+        let json = crate::machine::swarm::spec_to_json(&doc);
+        let machine_spec = crate::usecases::commands::common::build_machine_spec_input(
+            &doc,
+            &snapshot.run.workspace,
+            &snapshot.run.run_id,
+            config,
+        )
+        .ok();
+        Some((json, machine_spec))
     });
     let diff_json = crate::machine::swarm::build_diff_json(&obs.changed_paths);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
-        spec_json: spec_json.as_ref(),
+        spec_json: parsed_spec.as_ref().map(|(j, _)| j),
+        spec_tasks: parsed_spec
+            .as_ref()
+            .and_then(|(_, m)| m.as_ref().map(|s| s.tasks.as_slice())),
+        created_at: Some(&obs.now_utc),
         run_inputs: swarm_state.run_inputs.as_ref(),
         run_event: swarm_state.run_event.as_ref(),
         diff_json: Some(&diff_json),
@@ -859,12 +895,10 @@ fn eval_submit_with_swarm_or_mark_stale(
                             Some(&node.node_id),
                         );
                     if let Some(coord) = coord_agent {
-                        mentions.push(format!("@agent:{coord}"));
-                        if let Some(cid) = coord_container {
-                            mentions.push(
-                                crate::usecases::swarm_ops::scoped_coordinator_mention(&coord, &cid),
-                            );
-                        }
+                        mentions.extend(crate::machine::swarm::coordinator_mentions(
+                            &coord,
+                            coord_container.as_deref(),
+                        ));
                     }
                 }
                 plan.new_blackboard.push(crate::types::BlackboardRecord {

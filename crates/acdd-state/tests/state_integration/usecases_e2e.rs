@@ -88,7 +88,7 @@ fn seam_run_workflow_runner_required_and_dry_run_in_place() {
     let wt_tmp = make_temp_dir("run-wt-cwd");
     let wt_root = wt_tmp.path();
     let _ = init_git_repo(wt_root, "main");
-    let wt_p = write_profile(wt_root, "wt_runner.yaml", "version: 2\ninherit: code\ngit:\n  isolation: worktree\n  worktrees: managed\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\nagents:\n  builder:\n    mode: subagent\n    runner: \"pwd > .acdd_runner_cwd\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n");
+    let wt_p = write_profile(wt_root, "wt_runner.yaml", "version: 2\ninherit: code\ngit:\n  isolation: worktree\n  worktrees: managed\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\nagents:\n  builder:\n    mode: subagent\n    runner: \"pwd > .acdd_runner_cwd\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n          save: commit\n");
     let wt_cfg = base_config(wt_root);
     let (_, wt_prov) = build_provider_with_mock(&wt_cfg.modules);
     let wt_engine = StateEngine::open(wt_cfg, wt_prov).unwrap();
@@ -1016,7 +1016,7 @@ gates:
     fs::write(p7_root.join("src/b.rs"), "pub fn b() -> i32 { 2 }\n").unwrap();
     git_ok(p7_root, &["add", "."]);
     git_ok(p7_root, &["commit", "-m", "add src a and b"]);
-    let p7_p = write_profile(p7_root, "p7_base.yaml", "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: command\n          command: test\n          pass: review\n        - id: review\n          proof: none\n          need: [build]\n          save:\n            snapshot: { immutable: true }\n");
+    let p7_p = write_profile(p7_root, "p7_base.yaml", "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: command\n          command: test\n          save: snapshot\n          pass: review\n        - id: review\n          proof: none\n          need: [build]\n          save:\n            snapshot: { immutable: true }\n");
     let p7_managed_p = write_profile(p7_root, "p7_managed.yaml", "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n");
     fs::create_dir_all(p7_root.join("docs/milestones")).unwrap();
     fs::write(p7_root.join("docs/milestones/AC-700-seams.md"), "---\nid: AC-700\ntitle: P7 Seams\nstatus: active\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/a.rs]\n```\n### task: t2\n```yaml\ntask_ref: t2\nscope: [src/b.rs]\n```\n").unwrap();

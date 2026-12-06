@@ -1,10 +1,10 @@
-//! Canonical SQLite DDL for the 9 pure domain tables and SQLite-private `_sqlite_meta`.
+//! Canonical SQLite DDL for the 10 pure domain tables and SQLite-private `_sqlite_meta`.
 
 /// Current schema version seeded into `_sqlite_meta.schema_version`.
 pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 
-/// Authoritative list of the 9 pure domain tables defined in `v7` §4.1.
-pub const DOMAIN_TABLES: [&str; 9] = [
+/// Authoritative list of the 10 pure domain tables (9 base + `swarm_inputs` added in v5).
+pub const DOMAIN_TABLES: [&str; 10] = [
     "runs",
     "gate_nodes",
     "task_dependencies",
@@ -14,6 +14,7 @@ pub const DOMAIN_TABLES: [&str; 9] = [
     "gate_artifacts",
     "blackboard",
     "run_tombstones",
+    "swarm_inputs",
 ];
 
 /// Complete version-1 DDL batch creating the 9 domain tables, all CHECK/FK/UNIQUE constraints,

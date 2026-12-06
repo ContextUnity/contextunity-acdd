@@ -105,6 +105,7 @@ echo "Full repo verification caps: CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}, ACDD_FU
 before_tmp="$(count_local_tmp_leaks)"
 
 # Phase 1: fast sequential fail-closed gates before spinning up full suites / SSH.
+cargo fmt --all -- --check
 cargo test --test commitment_integrity
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo run -q -- docs check

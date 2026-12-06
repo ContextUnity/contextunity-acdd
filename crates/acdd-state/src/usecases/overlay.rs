@@ -424,6 +424,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             .filter_map(|n| n.task_ref.clone())
             .collect();
         let claimed_scopes = claimed_unfinished_scopes(&graph);
+        let machine_profile = crate::machine::schedule::decode_machine_profile_from_run(&graph.run);
         let mut projected_tasks = Vec::with_capacity(task_nodes.len());
         for node in &task_nodes {
             let Some(ref task_ref) = node.task_ref else {
@@ -492,7 +493,14 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                 NodeStatus::Completed => "completed",
                 NodeStatus::Cancelled => "cancelled",
                 NodeStatus::InProgress => "in_progress",
-                _ if is_task_schedule_eligible(&graph, node, &claimed_scopes, all_deps_ok) => {
+                _ if is_task_schedule_eligible(
+                    &graph,
+                    machine_profile.as_ref(),
+                    node,
+                    &claimed_scopes,
+                    all_deps_ok,
+                ) =>
+                {
                     "ready"
                 }
                 _ if disk_status == SpecStatus::Cancelled => "cancelled",

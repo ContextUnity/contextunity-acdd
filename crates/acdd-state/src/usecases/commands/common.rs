@@ -41,7 +41,7 @@ pub(super) fn ensure_no_managed_worktree_collision(
     Ok(())
 }
 
-pub(super) fn build_machine_spec_input(
+pub(crate) fn build_machine_spec_input(
     doc: &SpecDocument,
     primary_workspace: &str,
     run_id: &RunId,

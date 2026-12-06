@@ -1199,7 +1199,8 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         ptr_req.response_max_bytes = 2200;
         ptr_req.hard_max_bytes = Some(4096);
         let resp =
-            GateContextAssembler::assemble(&ptr_req, &CompositeDomainProvider::default(), None).unwrap();
+            GateContextAssembler::assemble(&ptr_req, &CompositeDomainProvider::default(), None)
+                .unwrap();
         assert!(resp.pre_task_slice.is_none());
         assert!(resp.omitted_sections.contains(&"pre_task_slice".to_owned()));
         assert_eq!(resp.omitted_proof_pointers, ptr_req.proof_pointers);
@@ -1280,7 +1281,8 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
     tier_req.response_max_bytes = baseline_with_findings + 120;
     tier_req.hard_max_bytes = Some(baseline_with_findings + 120);
     let tier_resp =
-        GateContextAssembler::assemble(&tier_req, &CompositeDomainProvider::default(), None).unwrap();
+        GateContextAssembler::assemble(&tier_req, &CompositeDomainProvider::default(), None)
+            .unwrap();
     assert!(
         tier_resp.unresolved_findings.is_some(),
         "Tier 2 unresolved_findings must not be evicted by Tier 3 omitted_proof_pointers"

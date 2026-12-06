@@ -1,6 +1,6 @@
 # Built-in Workflow: `code`
 
-The embedded **`code`** workflow (`crates/acdd-state/src/workflow/embedded/code.yaml`) is one of three workflows embedded directly in the `acdd` binary (`base`, `code`, `documentation`; reference templates for `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`). It inherits `base` (`git.isolation: worktree`, `save: commit`, `limits`) and defines `architect`, `builder`, and `independent_reviewer` roles alongside abstract `build_check` and `verify_all` command slots.
+The embedded **`code`** workflow (`crates/acdd-state/src/workflow/embedded/code.yaml`) is one of three workflows embedded directly in the `acdd` binary (`base`, `code`, `documentation`; reference templates for `audit`, `spec_planning`, `hotfix`, and `memory_optimize` live in `skills/acdd/references/acdd-workflow-examples/`). It inherits `base` (`git.isolation: worktree`, `save: commit`, `limits`) and defines `architect`, `builder`, and `independent_reviewer` agents alongside abstract `build_check` and `verify_all` command slots.
 
 ---
 
@@ -26,16 +26,16 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Outputs `proof: blueprint` with per-task slices.
 2. **`blueprint_synthesis.review`** (`independent_reviewer`, `independent_from: [synthesize]`):
    - Audits the blueprint across `claims`, `architecture`, `project_isolation`, and `administration`.
-   - Locks `save.immutable: true`.
-3. **`tasks.<id>.build`** (`builder`):
+   - Locks `immutable: true`.
+3. **`tasks[<id>].build`** (`builder`):
    - Receives `pre_task_slice`, `unresolved_findings` + `failed_trace_log_tail` (on rework), `dependency_receipts`, `docs.*` lenses, `code.symbols` (scoped + repo-wide `repo_rrf`), `code.tests`, and `code.external_callers`.
    - Must pass `build_check`, `code.seam`, and `code.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
-4. **`tasks.<id>.review`** (`independent_reviewer`, `independent_from: [build]`):
+4. **`tasks[<id>].review`** (`independent_reviewer`, `independent_from: [build]`):
    - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses.
    - Routes localized defects to `build` (`fail`) or systemic drift to `rearchitect` (`fail_drift`).
-5. **`tasks.<id>.deliver`** (`independent_reviewer`, `need: [build, review]`):
+5. **`tasks[<id>].deliver`** (`independent_reviewer`, `need: [build, review]`):
    - Verifies `candidate_tree` OID parity and creates the atomic `Acdd-Claim` commit plus durable receipt.
-6. **`tasks.<id>.rearchitect`** (`architect`, `max_attempts: 3`):
+6. **`tasks[<id>].rearchitect`** (`architect`, `max_attempts: 3`):
    - Triggered on `architectural_drift` (`context_reset_required: true`).
    - Receives `docs.*` and `code.symbols` to realign the design.
 7. **`run_tests` & `polish`**:

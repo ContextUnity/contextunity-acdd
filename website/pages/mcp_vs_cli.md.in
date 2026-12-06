@@ -49,7 +49,7 @@ ContextUnity ACDD exposes **dual-surface parity**: every code-graph query, linte
 | **Git checkpoints** | `acdd_state(action="snapshot")` | `acdd snapshot save\|restore\|list\|clear` | Save or restore scoped Git refs (`refs/acdd/snapshots/...`) |
 | **Scope, sync & reopen** | `acdd_state(action="extend_scope" \| "sync" \| "reopen" \| "subtask" \| "clear")` | `acdd extend-scope \| sync [--rebind-workflow] \| reopen \| subtask \| clear` | Expand task scope, sync spec edits (`SyncReq.rebind_workflow` → `SyncResp.rebound_workflow`), reopen gates, update subtasks, or clear run |
 | **Worktree command wrapper** | *(N/A)* | `acdd exec [--run <id\|name>] [--worker <id>] -- <cmd>` | Execute build/test/git commands directly inside the resolved worktree (`ACDD_WORKTREE`, `ACDD_RUN`) |
-| **Headless wave runner** | `acdd_state(action="run")` | `acdd run [--jobs N]` | Automatically execute command gates and `roles.<id>.runner` CLIs |
+| **Headless wave runner** | `acdd_state(action="run")` | `acdd run [--jobs N]` | Automatically execute command gates and `agents.<id>.runner` CLIs |
 | **Claim a gate** | `acdd_claim` | `acdd claim [node] [--detail full]` | Lock ready node (`claim_revision`) and receive 6-tier `ClaimResp` (`<= 10,000` B compact soft cap, `detail="full"` up to `32 KiB`, graceful `omitted_sections`) |
 | **Run gate checks** | `acdd_verify` | `acdd verify <node>` | Execute `command:`, `checks:` (`code.seam`, `code.lint`), and scope guard |
 | **Pass or reject gate** | `acdd_submit` | `acdd submit <node>` | Submit `--action pass\|reject` with proofs/findings and run `save:` policy |

@@ -7,7 +7,7 @@
 
 **Augmented Context & Dispatch Discipline (ACDD)** is a local-first, zero-daemon **meta-harness** for AI coding agents (Claude Code, Codex CLI, Antigravity, Cursor) and CI pipelines — packaged into a single pure-Rust binary.
 
-One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server** (18 built-in tools + plugin SPI) and as a **flat CLI**, giving agents an incremental Tree-sitter code & documentation graph, a machine-enforced architectural linter, and a deterministic gate state machine.
+One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server** (17 built-in tools + plugin SPI) and as a **flat CLI**, giving agents an incremental Tree-sitter code & documentation graph, a machine-enforced architectural linter, and a deterministic gate state machine.
 
 **[Website & Docs](https://acdd.contextunity.com)** · **[5-Minute Quickstart](https://acdd.contextunity.com/docs/getting-started/quickstart/)** · **[Install Guide](INSTALL.md)** · **[Architecture](docs/architecture/README.md)** · **[Roadmap](ROADMAP.md)**
 
@@ -28,7 +28,7 @@ Unguided coding agents waste tokens in blind `grep` loops, erode module boundari
 1. **AST Code & Living Docs Graph (`.acdd/code-map.sqlite`)**
    - Single-shot, SHA-256 verified symbol reads (`acdd_read(selector="...")`) instead of multi-step file scanning.
    - Multi-hop caller/callee blast radius (`code_map_impact`), covering-test and removal-safety queries (`code_map_query(operation="tests" | "prove_removal")`), read-only diagnostics (`code_map_analyze`), and Tree-sitter pattern search (`ast_grep_search`).
-   - Bidirectional linking between code symbols, BM25-searchable Markdown sections (`search_docs`), and `INV-*` architectural invariants — across single repos or federated `linked_workspaces`.
+   - Bidirectional linking between code symbols, BM25-searchable Markdown sections (`acdd_search(scope="docs")` / `get_doc`), and `INV-*` architectural invariants — across single repos or federated `linked_workspaces`.
 2. **Architectural & Graph Linter (`acdd lint` / `code_map_lint`)**
    - Enforces zone dependency rules (`acdd.yaml`), executable `acdd-rule` blocks embedded directly inside Markdown docs, Tree-sitter syntax health, doc-link/symbol integrity, duplicate clones, dead code, and import/call cycles.
 3. **Deterministic Gate State Machine (`.acdd/state.sqlite`)**
@@ -126,7 +126,7 @@ Every capability runs over the exact same Rust engine whether called by an AI ag
 | **Index & Refresh** | Auto `delta` / `build` on file changes | `scan`, `build`, `delta` |
 | **Symbol & Graph Navigation** | `code_map_overview`, `search`, `inspect`, `explain`, `impact` | `query overview \| search \| inspect \| explain \| impact` |
 | **Hygiene, Diagnostics & AST** | `code_map_query` (`tests`, `prove_removal`, `duplicates`, `dead_tails`, `untested`, `slice`, `sql`), `code_map_analyze` (`summary`, `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, `cochange`), `ast_grep_search` | `query tests \| remove`, `query run <op>`, `query sql`, `query analyze [--mode]`, `ast grep` |
-| **Lint & Living Docs** | `code_map_lint`, `search_docs`, `get_doc` | `lint`, `docs search \| get \| check` |
+| **Lint & Living Docs** | `code_map_lint`, `acdd_search`, `get_doc` | `lint`, `search --scope docs \| docs get \| check` |
 | **Layered File & Symbol Reader** | `acdd_read` (`snippet`, `lines`, `search`, `delta`, `outline`) | `read` |
 | **Run Queue, Roadmap & Snapshots** | `acdd_state` (active runs: `start`, `status`, `list`, `show`, `next`, `context`, `snapshot`, `run`, ...) | `init`, `draft`, `start`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `run` |
 | **Gate Execution & Blackboard** | `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `claim`, `verify`, `submit`, `blackboard` |
@@ -163,7 +163,7 @@ Strategic direction and active specifications are tracked in **[`ROADMAP.md`](RO
   - **Lazy Worktree Scope, Diff Clones & CLI Parity**: Auto-admitted non-protected worktree edits (`ScopeMode::Lazy`), asymmetric diff-clone promotion + `reuse_hints`, Diff X-Ray, and Rust framework packs (`rmcp`, `axum`, `actix`, `clap`).
 - **Planned for `v0.9.0`**:
   - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
-  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel | swarm` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
+  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel` + `swarm:` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
   - **Local Observability & Reactive Core (`AR-007`, `AC-007`, `AC-008`)**: Host SQLite isolation, Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
 - **Future**:
   - **Authenticated Ingress (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, and HMAC webhooks.

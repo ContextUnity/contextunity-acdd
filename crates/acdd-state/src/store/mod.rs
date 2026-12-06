@@ -14,6 +14,10 @@ macro_rules! impl_state_reader_delegate {
         let $self_ident = $self_val;
         $target.$method($($arg),*)
     }};
+    (@call $self_val:expr, $self_ident:ident, with_reader, $target:expr, subscribe_wait($wait_target:expr)) => {{
+        let $self_ident = $self_val;
+        $target.subscribe_wait($wait_target)
+    }};
     (@call $self_val:expr, $self_ident:ident, with_reader, $target:expr, wait_for_change($timeout:expr)) => {{
         let $self_ident = $self_val;
         $target.wait_for_change($timeout)
@@ -133,6 +137,13 @@ macro_rules! impl_state_reader_delegate {
                 &self,
             ) -> Result<$crate::types::ObservabilitySnapshot, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, observability_snapshot())
+            }
+
+            fn subscribe_wait(
+                &self,
+                target: $crate::store::traits::WaitTarget,
+            ) -> Box<dyn $crate::store::traits::WaitHandle + Send> {
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, subscribe_wait(target))
             }
 
             fn wait_for_change(&self, timeout: std::time::Duration) -> bool {

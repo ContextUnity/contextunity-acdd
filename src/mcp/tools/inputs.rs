@@ -865,6 +865,14 @@ pub struct StateInput {
     pub in_place: Option<bool>,
     /// Explicit worktree path override (`start`).
     pub worktree_path: Option<PathBuf>,
+    /// Optional structured run inputs JSON (`start`; `input.*` in `when:` / `swarm.over`).
+    #[serde(default)]
+    #[schemars(schema_with = "any_json_schema")]
+    pub inputs: Option<Value>,
+    /// Optional triggering event payload JSON (`start`; `event.*` in `when:`).
+    #[serde(default)]
+    #[schemars(schema_with = "any_json_schema")]
+    pub event: Option<Value>,
     /// Additional repository-relative paths or globs to admit (`extend_scope`).
     pub paths: Option<Vec<String>>,
     /// Justification/cancellation reason (`extend_scope`, `reopen`, `clear`).
@@ -993,6 +1001,7 @@ pub struct SubmitInput {
     /// Structured rejection findings required for `action: "reject"` (supports optional `kind`: `defect | architectural_drift`).
     pub rejection_findings: Option<RejectionFindings>,
     /// Custom schema JSON evidence (`proof: blueprint` or custom `proofs:` schema).
+    #[serde(default)]
     #[schemars(schema_with = "any_json_schema")]
     pub custom_evidence: Option<Value>,
     /// Verified invariant identifiers attested by this submission.
@@ -1069,4 +1078,30 @@ pub struct BlackboardInput {
     #[serde(default)]
     #[schemars(schema_with = "output_format_schema")]
     pub format: Option<OutputFormat>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StateInput, SubmitInput};
+    use serde_json::json;
+
+    #[test]
+    fn submit_custom_evidence_is_optional_and_state_accepts_inputs_event() {
+        let submit_schema = serde_json::to_value(schemars::schema_for!(SubmitInput)).unwrap();
+        let required = submit_schema["required"].as_array().unwrap();
+        assert!(
+            !required.iter().any(|v| v == "custom_evidence"),
+            "custom_evidence must not be required in SubmitInput schema: {submit_schema}"
+        );
+
+        let parsed: StateInput = serde_json::from_value(json!({
+            "action": "start",
+            "goal": "check inputs",
+            "inputs": {"shards": ["a", "b"]},
+            "event": {"kind": "push"}
+        }))
+        .unwrap();
+        assert_eq!(parsed.inputs, Some(json!({"shards": ["a", "b"]})));
+        assert_eq!(parsed.event, Some(json!({"kind": "push"})));
+    }
 }

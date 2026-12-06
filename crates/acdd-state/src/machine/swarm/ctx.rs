@@ -15,6 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct SwarmEvalContext<'a> {
     /// Serialized `SpecDocument` JSON for `spec.*` lookups.
     pub spec_json: Option<&'a Value>,
+    /// Parsed `MachineTaskSpec` records for preserving spec task metadata on `spec.tasks` shards.
+    pub spec_tasks: Option<&'a [crate::machine::inputs::MachineTaskSpec]>,
+    /// Timestamp used for materialized `SubtaskRecord` entries.
+    pub created_at: Option<&'a str>,
     /// Run-level `input.*` payload.
     pub run_inputs: Option<&'a Value>,
     /// Run-level `event.*` payload.
@@ -23,6 +27,20 @@ pub(crate) struct SwarmEvalContext<'a> {
     pub diff_json: Option<&'a Value>,
     /// Persisted `swarm.supervisor` intervention counts keyed by container `node_id`.
     pub supervisor_interventions: Option<&'a BTreeMap<String, u32>>,
+}
+
+/// Canonical scoped `@coordinator` mention token bound to `container_node_id`.
+pub(crate) fn scoped_coordinator_mention(agent: &str, container_node_id: &str) -> String {
+    format!("@agent:{agent}@{container_node_id}")
+}
+
+/// Canonical mention list for automatic coordinator notifications (`@agent:<name>` plus scoped token).
+pub(crate) fn coordinator_mentions(agent: &str, container_node_id: Option<&str>) -> Vec<String> {
+    let mut out = vec![format!("@agent:{agent}")];
+    if let Some(cid) = container_node_id {
+        out.push(scoped_coordinator_mention(agent, cid));
+    }
+    out
 }
 
 /// Build canonical `diff.*` JSON from observed changed paths.

@@ -2,7 +2,7 @@
 //! `Sync`, `Subtask`, `BlackboardPost`, `Clear`, `CallPluginTool`).
 
 mod claim;
-mod common;
+pub(crate) mod common;
 mod run_ops;
 mod start;
 pub(super) mod task_ops;

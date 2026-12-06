@@ -220,7 +220,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     let big_prompt = format!("# Gate Claim\n\n{}", "payload-line\n".repeat(12_000));
     assert!(big_prompt.len() > 130_000);
 
-    let builder_cmd = "wc -c; printf 'ENV:%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$ACDD_RUN_ID\" \"$ACDD_NODE_CURSOR\" \"$ACDD_CLAIM_REVISION\" \"$ACDD_WORKER_ID\" \"$ACDD_AGENT_SESSION_ID\" \"$ACDD_CODE_DB\" \"$TRACEPARENT\" \"$ACDD_ROLE_MODE\" \"$ACDD_ROLE_MODELS\" \"$ACDD_MODEL\" \"$ACDD_REASONING\"";
+    let builder_cmd = "wc -c; printf 'ENV:%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$ACDD_RUN_ID\" \"$ACDD_NODE_CURSOR\" \"$ACDD_CLAIM_REVISION\" \"$ACDD_WORKER_ID\" \"$ACDD_AGENT_SESSION_ID\" \"$ACDD_CODE_DB\" \"$TRACEPARENT\" \"$ACDD_AGENT_MODE\" \"$ACDD_AGENT_MODELS\" \"$ACDD_MODEL\" \"$ACDD_REASONING\"";
     let builder_role = AgentDef {
         mode: RoleExecutionMode::Subagent,
         reuse: acdd_core::AgentReusePolicy {

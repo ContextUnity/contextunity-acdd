@@ -55,8 +55,12 @@ pub(super) fn inspect_submit_preflight(
     let loaded = match preloaded {
         Some(l) => l,
         None => {
-            owned_loaded =
-                load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+            owned_loaded = load_active_run_graph(
+                config,
+                backend,
+                req.run.as_deref(),
+                req.worktree.as_deref(),
+            )?;
             &owned_loaded
         }
     };
@@ -86,8 +90,7 @@ pub(super) fn inspect_submit_preflight(
     {
         return Ok(None);
     }
-    let machine_gate =
-        find_machine_gate(&loaded.snapshot, &loaded.machine_profile, &node)?.clone();
+    let machine_gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, &node)?.clone();
     let target_worktree =
         resolve_bound_node_worktree(config, &loaded.snapshot, &node, req.worktree.as_deref())?;
 
@@ -229,17 +232,14 @@ pub(super) fn observe_existing_trace_freshness(
         policy,
         ..
     } = preflight;
-    let gate_def = crate::usecases::queries::find_profile_gate_def_for_node(
-        snapshot,
-        resolved_profile,
-        node,
-    )
-    .ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let gate_def =
+        crate::usecases::queries::find_profile_gate_def_for_node(snapshot, resolved_profile, node)
+            .ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("no gate definition found for '{cursor}'"),
+                )
+            })?;
     let checks_params = serde_json::Value::Array(
         machine_gate
             .checks
@@ -255,7 +255,10 @@ pub(super) fn observe_existing_trace_freshness(
         effective_test_target,
     )?;
     let live_changed_paths = if machine_gate.save == crate::workflow::SavePolicy::None
-        && node.claim_tree.as_ref().is_some_and(|t| t.as_str().chars().all(|c| c == '0'))
+        && node
+            .claim_tree
+            .as_ref()
+            .is_some_and(|t| t.as_str().chars().all(|c| c == '0'))
     {
         Vec::new()
     } else {
@@ -442,17 +445,14 @@ pub(super) fn ensure_fresh_trace(
         return Ok(None);
     }
 
-    let _gate_def = crate::usecases::queries::find_profile_gate_def_for_node(
-        snapshot,
-        resolved_profile,
-        node,
-    )
-    .ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let _gate_def =
+        crate::usecases::queries::find_profile_gate_def_for_node(snapshot, resolved_profile, node)
+            .ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("no gate definition found for '{cursor}'"),
+                )
+            })?;
 
     let existing_fresh =
         select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, current_tree);

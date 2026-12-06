@@ -90,10 +90,10 @@ prerequisites, failure exit behavior, timeout, and `{test_filter}` support when
 targeting scoped tests. Use `scope_args_by_pattern` only with arguments the real command
 accepts, and keep full repository verification distinct from focused task checks.
 
-Keep `version: 2`, `git:`, `roles`, `guidance`, `contours`, `proofs`, `commands`,
+Keep `version: 2`, `git:`, `agents`, `guidance`, `contours`, `proofs`, `commands`,
 and `gates` references consistent. Preserve independent review (`independent_from`)
-and candidate immutability (`save.immutable: true`) boundaries. Optional
-`roles.<name>.runner` commands must match tools actually available to the project.
+and candidate immutability (`immutable: true` on `save: commit | handoff`) boundaries. Optional
+`agents.<name>.runner` commands must match tools actually available to the project.
 
 Validate the workflow before claims. Follow the resulting `acdd_claim`
 `guidance`, expected proof contract, and active workflow for actual execution;

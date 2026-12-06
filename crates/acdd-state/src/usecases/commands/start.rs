@@ -522,6 +522,8 @@ fn start_holding_repo_lock(
     let spec_json = crate::machine::swarm::spec_to_json(&spec_doc);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
         spec_json: Some(&spec_json),
+        spec_tasks: Some(&machine_spec.tasks),
+        created_at: Some(&created_at),
         run_inputs: inputs.as_ref(),
         run_event: event.as_ref(),
         diff_json: None,
@@ -542,8 +544,8 @@ fn start_holding_repo_lock(
                 branch: planned_branch,
                 worktree: planned_worktree,
                 trace_id,
-                created_at,
-                spec: machine_spec,
+                created_at: created_at.clone(),
+                spec: machine_spec.clone(),
             },
             &swarm_ctx,
         )?;

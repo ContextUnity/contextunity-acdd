@@ -102,7 +102,9 @@ fn evaluate_agent_reuse(
     };
     if let Some(max_reuses) = policy.max_reuses {
         if reuse_count >= max_reuses {
-            return fresh(format!("reuse_count {reuse_count} >= max_reuses {max_reuses}"));
+            return fresh(format!(
+                "reuse_count {reuse_count} >= max_reuses {max_reuses}"
+            ));
         }
     }
     if let (Some(tokens), Some(max_tokens)) = (last_context_tokens, policy.max_context_tokens) {

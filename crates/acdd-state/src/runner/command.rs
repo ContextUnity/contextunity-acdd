@@ -73,8 +73,8 @@ pub(crate) fn sanitize_command_process(cmd: &mut Command) {
         "ACDD_CODE_DB",
         "ACDD_WORKSPACE_ROOT",
         "ACDD_AGENT_SESSION_ID",
-        "ACDD_ROLE_MODE",
-        "ACDD_ROLE_MODELS",
+        "ACDD_AGENT_MODE",
+        "ACDD_AGENT_MODELS",
         "ACDD_MODEL",
         "ACDD_REASONING",
         "GIT_DIR",
@@ -358,7 +358,7 @@ mod tests {
         let dir = acdd_core::fs::ScopedTempDir::create("acdd-sanitize-cmd").unwrap();
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(
-            "for k in TRACEPARENT ACDD_CONFIG ACDD_DB ACDD_EXTRACTION_CACHE_DIR ACDD_WORKFLOW ACDD_STATE_DB ACDD_CODE_DB ACDD_WORKSPACE_ROOT ACDD_AGENT_SESSION_ID ACDD_ROLE_MODE ACDD_ROLE_MODELS ACDD_MODEL ACDD_REASONING GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_AUTHOR_NAME; do eval v=\\$$k; if [ -n \"$v\" ]; then echo \"LEAK:$k=$v\"; fi; done; echo \"KEEP:$ACDD_KEEP_OK\""
+            "for k in TRACEPARENT ACDD_CONFIG ACDD_DB ACDD_EXTRACTION_CACHE_DIR ACDD_WORKFLOW ACDD_STATE_DB ACDD_CODE_DB ACDD_WORKSPACE_ROOT ACDD_AGENT_SESSION_ID ACDD_AGENT_MODE ACDD_AGENT_MODELS ACDD_MODEL ACDD_REASONING GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_AUTHOR_NAME; do eval v=\\$$k; if [ -n \"$v\" ]; then echo \"LEAK:$k=$v\"; fi; done; echo \"KEEP:$ACDD_KEEP_OK\""
         );
         cmd.current_dir(dir.path());
         cmd.env("TRACEPARENT", "00-1111-2222-01")
@@ -370,8 +370,8 @@ mod tests {
             .env("ACDD_CODE_DB", "/x/code-map.sqlite")
             .env("ACDD_WORKSPACE_ROOT", "/x")
             .env("ACDD_AGENT_SESSION_ID", "sess-1")
-            .env("ACDD_ROLE_MODE", "subagent")
-            .env("ACDD_ROLE_MODELS", "m1:high,m2")
+            .env("ACDD_AGENT_MODE", "subagent")
+            .env("ACDD_AGENT_MODELS", "m1:high,m2")
             .env("ACDD_MODEL", "m1")
             .env("ACDD_REASONING", "high")
             .env("GIT_DIR", "/x/.git")
