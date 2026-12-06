@@ -63,7 +63,7 @@ required_skills:
 **Non-goals.**
 - Adding a new MCP tool (`acdd_spec`) or trimming MCP tools/actions (`code_map_prove_removal`, `code_map_tests`, MCP `acdd_state(action: roadmap|draft)` removal, and `code_map_analyze` extensions are owned by [UX-004](UX-004-mcp-tool-surface-consolidation.md)).
 - Universal custom spec schemas, named `items:` collections, `spec_deltas`, roadmap CLI color/custom filters, `specs.<name>` / `paths.<name>` context lenses, multi-spec attachment, `SpecDomainProvider` split, or `memory` specs (all owned by [AC-006](AC-006-universal-repository-memory-synthesis.md)).
-- Confining host `src/` `rusqlite` / `tree-sitter` / `pipeline` internals or introducing `WorkspaceServices` (deferred to [AR-007](../AR-007-host-sqlite-engine-isolation-and-workspace-facade.md) after `AC-005` and before `AC-007`).
+- Confining host `src/` `rusqlite` / `tree-sitter` / `pipeline` internals or introducing `WorkspaceServices` (deferred to [AR-007](AR-007-host-sqlite-engine-isolation-and-workspace-facade.md) after `AC-005` and before `AC-007`).
 - New third-party `Cargo.toml` dependencies or SQLite schema version bumps.
 - Unified swarm gates (`AC-005`), observability HTTP server (`AC-007`), or reactive triggers (`AC-008`).
 
@@ -259,7 +259,7 @@ subtasks:
 - No new MCP tools (`acdd_spec` is explicitly excluded; `validate`/`roadmap`/`draft` remain flat CLI commands).
 - No MCP tool/action pruning or `code_map_analyze` extensions inside `AR-006` (owned by [UX-004](UX-004-mcp-tool-surface-consolidation.md)).
 - No new functional spec schema features (`SchemaDef` custom fields, named `items:`, `spec_deltas`, `memory` specs) or `SpecDomainProvider` split inside `AR-006` — keep `AR-006` strictly structural refactor + terminology cutover.
-- No host `src/engine/` or `src/state_bridge/` SQLite/pipeline migration inside `AR-006` (owned by [AR-007](../AR-007-host-sqlite-engine-isolation-and-workspace-facade.md)).
+- No host `src/engine/` or `src/state_bridge/` SQLite/pipeline migration inside `AR-006` (owned by [AR-007](AR-007-host-sqlite-engine-isolation-and-workspace-facade.md)).
 - No legacy compatibility shims or redirect scaffolding for removed `.acdd/profile.yaml`, `profiles_dirs:`, `profile:`, `--profile`, `--rebind-profile`, `--collection`, or `StateError` — removed surfaces fail closed cleanly.
 - No `acdd-state` imports inside `crates/acdd-spec` or `crates/acdd-index` (`INV-SPEC-CRATE-BOUNDARY`, `INV-STATE-NO-INDEX`), and no direct `SqliteStateReader` construction inside `crates/acdd-spec`.
 
@@ -267,4 +267,4 @@ subtasks:
 
 - **Completeness**: `AC-01`..`AC-05` map 1:1 across Waves 0–3 covering workspace dependency SSOT, full `crates/acdd-spec` extraction (`split_frontmatter`, pure types, `draft`, static `deps`, `SpecRuntimeOverlay`), canonical `AcddError` + `ACDD_SPEC_SCHEMA_INVALID`, `SubsystemId::Spec` (`preset: spec` CLI + MCP `docs`/`core` with zero new MCP tools), `workflow`/`spec` cutover across code/CLI/MCP/repo, `dead_tails` hygiene, and full docs/routers reconciliation.
 - **Correctness**: Every `AC-*` specifies exact fail-closed behavior and workspace verification seams (`commitment_integrity`, `acdd lint --categories arch,docs`, `code_map_query(operation="dead_tails")`, `acdd docs check`, `acdd validate`, `cargo test --workspace --all-targets`).
-- **Coherence**: Reconciles [ADR 0001](../../adr/0001-crate-dag-and-layer-boundaries.md), [ADR 0003](../../adr/0003-unified-profile-graph-and-state-machine.md), and [ADR 0014](../../adr/0014-declarative-spec-schemas-and-items.md); unblocks [AC-006](AC-006-universal-repository-memory-synthesis.md) cleanly on Wave 1 while keeping MCP surface consolidation and diagnostics in [UX-004](UX-004-mcp-tool-surface-consolidation.md) and host SQLite/pipeline confinement in [AR-007](../AR-007-host-sqlite-engine-isolation-and-workspace-facade.md).
+- **Coherence**: Reconciles [ADR 0001](../../adr/0001-crate-dag-and-layer-boundaries.md), [ADR 0003](../../adr/0003-unified-profile-graph-and-state-machine.md), and [ADR 0014](../../adr/0014-declarative-spec-schemas-and-items.md); unblocks [AC-006](AC-006-universal-repository-memory-synthesis.md) cleanly on Wave 1 while keeping MCP surface consolidation and diagnostics in [UX-004](UX-004-mcp-tool-surface-consolidation.md) and host SQLite/pipeline confinement in [AR-007](AR-007-host-sqlite-engine-isolation-and-workspace-facade.md).
