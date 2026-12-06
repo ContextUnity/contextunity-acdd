@@ -13,6 +13,7 @@ owners:
   - crates/acdd-index/Cargo.toml
   - crates/acdd-index/src/
   - crates/acdd-state/src/usecases/
+  - crates/acdd-state/tests/
   - src/engine/
   - src/state_bridge/
   - src/cli/
@@ -188,6 +189,7 @@ scope:
   - crates/acdd-index/src/db/
   - crates/acdd-index/src/reader/
   - crates/acdd-state/src/usecases/
+  - crates/acdd-state/tests/
   - src/state_bridge/
   - src/cli/
   - src/mcp/
