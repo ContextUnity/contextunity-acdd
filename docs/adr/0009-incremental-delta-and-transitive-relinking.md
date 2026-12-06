@@ -29,11 +29,11 @@ Unaffected files retain their cached nodes, edges, compressed `local_facts`, and
 
 ### 2. Parallel `ExtractionCache` Delta, Batch Hydration & `TEMP TABLE` Frontier (`PF-002`)
 
-Within [`delta_inner`](../../src/engine/pipeline/delta.rs), [`crates/acdd-index/src/db/writer/delta.rs`](../../crates/acdd-index/src/db/writer/delta.rs), and archived [PF-002](../milestones/archive/PF-002-indexing-delta-and-query-acceleration.md):
+Within [`delta_inner`](../../crates/acdd-index/src/pipeline/delta.rs), [`crates/acdd-index/src/db/writer/delta.rs`](../../crates/acdd-index/src/db/writer/delta.rs), and archived [PF-002](../milestones/archive/PF-002-indexing-delta-and-query-acceleration.md):
 
 - **Parallel extraction**: Modified files extract concurrently via Rayon using the shared [`ExtractionCache`](../../crates/acdd-index/src/db/writer/cache.rs) (`ACDD-EXTRACTION-FACTS\0\x04` under `O_NOFOLLOW`).
 - **Batch Zstd hydration**: Persisted `local_facts.facts_blob` rows for transitive frontier neighbors are batch-fetched from SQLite and decoded/hydrated in parallel rather than row-by-row.
-- **Connection-scoped `TEMP TABLE` frontier**: Read-side frontier lookups on the `admitted` snapshot connection in `delta_inner` populate in-memory `TEMP TABLE`s (`delta_modified_paths`, `delta_changed_resolution`, `delta_frontier_text`, `delta_frontier_text_2`, `delta_frontier_int`, toggling `PRAGMA query_only = OFF` strictly during temp-table writes via an RAII guard that unconditionally restores `PRAGMA query_only = ON` before `SELECT`s), while write-side delta persistence in `crates/acdd-index/src/db/delta.rs` uses `changed_edge_keys` and `replaced_nodes` `TEMP TABLE`s without staging full catalog tables or repeating `json_each(?1)` frontier scans.
+- **Connection-scoped `TEMP TABLE` frontier**: Read-side frontier lookups on the `admitted` snapshot connection in `delta_inner` populate in-memory `TEMP TABLE`s (`delta_modified_paths`, `delta_changed_resolution`, `delta_frontier_text`, `delta_frontier_text_2`, `delta_frontier_int`, toggling `PRAGMA query_only = OFF` strictly during temp-table writes via an RAII guard that unconditionally restores `PRAGMA query_only = ON` before `SELECT`s), while write-side delta persistence in `crates/acdd-index/src/db/writer/delta.rs` uses `changed_edge_keys` and `replaced_nodes` `TEMP TABLE`s without staging full catalog tables or repeating `json_each(?1)` frontier scans.
 
 ### 3. Linker Preparation and Hydration
 

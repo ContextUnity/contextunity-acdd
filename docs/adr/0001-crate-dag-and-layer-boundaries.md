@@ -23,14 +23,14 @@ The workspace is structured as **four library crates** plus **one root host bina
 
 ```text
   src/cli (clap) ─────────┐
-  src/mcp (18 static      ├──► src/state_bridge/ (CodeDomainProvider, DocsDomainProvider)
+  src/mcp (17 static      ├──► src/state_bridge/ (WorkspaceServices, CodeDomainProvider, DocsDomainProvider)
        + plugin tools)    │        │                          │
   src/format/ (Markdown)  │        ▼                          ▼
-                          └──► crates/acdd-state          crates/acdd-index
-                                ├── machine/ (100% Pure)   (rusqlite code-map,
-                                ├── usecases/               tree-sitter, linker, docs)
-                                ├── git_ops/, runner/         │
-                                └── store/sqlite/             │
+  src/engine/ (guide,init)└──► crates/acdd-state          crates/acdd-index
+                                ├── machine/ (100% Pure)   ├── db/ (rusqlite confined: CodeMapReader,
+                                ├── usecases/               │       LockedCodeMapSession, IndexError)
+                                ├── git_ops/, runner/       ├── pipeline/ (CodeMapStore), reader/
+                                └── store/sqlite/           └── ast/, docs*, linker/, languages/
                                        │                      │
                                        └────┬────────┬────────┘
                                             ▼        ▼
@@ -44,18 +44,21 @@ The workspace is structured as **four library crates** plus **one root host bina
 
 - **`crates/acdd-core`**: Strict leaf crate containing decoded identifier newtypes (`ids`), canonical `ErrorCode` / `AcddError` (`errors`), normalized `WorkspacePathPolicy` predicates (`path_policy`), self-contained `SchemaDef` (`schema`), `DomainProvider` SPI (`ports`), workspace `Adapter` configuration (`config`), subsystem toggles (`subsystems`), response budgets (`response`), confined filesystem/lock/Git wrappers (`fs`, `lock`, `git`), Linux cgroup memory calculation (`sys`), and telemetry wire DTOs (`telemetry`).
 - **`crates/acdd-spec`**: Depends strictly on `acdd-core` plus serialization/schema crates (`serde`, `serde_json`, `serde_yaml`, `schemars`). Owns canonical YAML frontmatter extraction (`frontmatter`), specification document parsing/rendering (`spec`), specification drafting (`draft`), confined workspace/archive discovery (`discovery`), static dependency resolution/validation (`deps`, `validate`), static roadmap DAG construction (`roadmap/`), and the [`SpecRuntimeOverlay`](../../crates/acdd-spec/src/overlay.rs) seam (`overlay`) decoupling pure spec behavior from SQLite runtime state.
-- **`crates/acdd-index`**: Depends on `acdd-core` and `acdd-spec::frontmatter` (`crates/acdd-spec/src/frontmatter.rs`). Owns Tree-sitter extraction (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction (`docs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), and `code-map.sqlite` storage (`db`).
-- **`crates/acdd-state`**: Depends on `acdd-core` and `acdd-spec`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
-- **`src/` (`contextunity-acdd`)**: Host crate wiring `acdd-core`, `acdd-spec`, `acdd-index`, and `acdd-state`. Owns `src/state_bridge/`, `src/engine/` (indexing pipeline and layered reader), `src/format/` (pure Markdown/JSON presentation), `src/cli/`, and `src/mcp/`.
+- **`crates/acdd-index`**: Depends on `acdd-core` and `acdd-spec::frontmatter` (`crates/acdd-spec/src/frontmatter.rs`). Owns Tree-sitter extraction and structural AST search (`ast`), language profiles and declarative framework manifests (`languages`), cross-file linking (`linker`), documentation section/invariant extraction and link checking (`docs.rs`, `docs_check.rs`), Merkle commitment sealing (`commitments`), compact graph/fact encoding (`models`, `typed_facts`, `interner`), cold/delta indexing pipeline (`pipeline` exposing `CodeMapStore`), layered file reader (`reader`), and `code-map.sqlite` storage (`db` confining all `rusqlite` usage behind `CodeMapReader`, `LockedCodeMapSession`, and `IndexError`).
+- **`crates/acdd-state`**: Depends on `acdd-core` and `acdd-spec`. Owns `WorkflowDef` (`version: 2`), the pure state-transition core (`machine/`), application use cases (`usecases/`, supplying SQLite `StateRuntimeOverlay`, worktree resolution, and trace retention), budgeted `ClaimResp` assembly (`context`), Git snapshot/commit/integration operations (`git_ops/`), wave/runner execution (`runner/`), `StateBackend` persistence (`store/`), and `RunHarness` (`harness`).
+- **`src/` (`contextunity-acdd`)**: Host crate wiring `acdd-core`, `acdd-spec`, `acdd-index`, and `acdd-state` without direct `rusqlite`, `tree-sitter`, or `pulldown-cmark` dependencies. Owns `src/state_bridge/` (`WorkspaceServices` facade, `CodeDomainProvider`, `DocsDomainProvider`, `SpecDomainProvider`), `src/engine/` (`guide`, `init`), `src/format/` (pure Markdown/JSON presentation), `src/telemetry.rs`, `src/cli/`, and `src/mcp/`.
 
 ### Core Leaf Isolation
 
 > [!IMPORTANT]
-> Invariant: `crates/acdd-core` is a strict leaf crate, `crates/acdd-spec` depends only on `crates/acdd-core` and pure serialization/schema crates, and `crates/acdd-state` remains isolated from `crates/acdd-index` and host `src/`.
+> Invariant: `crates/acdd-core` is a strict leaf crate, `crates/acdd-spec` depends only on `crates/acdd-core` and pure serialization/schema crates, `crates/acdd-state` remains isolated from `crates/acdd-index` and host `src/`, and host `src/` remains free of `rusqlite`, `tree-sitter`, and `pulldown-cmark`.
 > - INV-CORE-LEAF: `crates/acdd-core` never depends on `acdd-spec`, `acdd-index`, `acdd-state`, `rusqlite`, `tree-sitter`, `zstd`, `rayon`, `hashbrown`, `clap`, `rmcp`, or `tokio`. [`filter_subsystem_tools`](../../crates/acdd-core/src/subsystems.rs)
 > - INV-SPEC-CRATE-BOUNDARY: `crates/acdd-spec` depends strictly on `acdd-core` and `serde`/`serde_json`/`serde_yaml`/`schemars` without SQLite, index, state, regex, walkdir, or async runtimes; `crates/acdd-index` enters `crates/acdd-spec` exclusively through `crates/acdd-spec/src/frontmatter.rs`. [`SpecRuntimeOverlay`](../../crates/acdd-spec/src/overlay.rs)
 > - INV-STATE-NO-INDEX: `crates/acdd-state` depends only on `acdd-core` and `acdd-spec`, never on `acdd-index`, `src/`, `tree-sitter`, `clap`, `rmcp`, or `tokio`. [`execute_on_dyn`](../../crates/acdd-state/src/usecases/mod.rs)
-> - INV-STATE-BRIDGE-BOUNDARY: `src/state_bridge/` is imported by `src/cli/` and `src/mcp/`, and never by `src/engine/` or any workspace library crate (`crates/*`); proxy re-export modules (`src/core/*`, `src/db/*`) are banned. [`build_domain_providers`](../../src/state_bridge/mod.rs)
+> - INV-STATE-BRIDGE-BOUNDARY: `src/state_bridge/` is imported by `src/cli/` and `src/mcp/`, and never by `src/engine/` or any workspace library crate (`crates/*`); proxy re-export modules (`src/core/*`, `src/db/*`) are banned. [`build_domain_providers`](../../src/state_bridge/services.rs)
+> - INV-HOST-SQLITE-CONFINED: Production code in `src/` never imports `rusqlite` or opens `SqliteStateReader` directly; code-map access goes through [`CodeMapReader`](../../crates/acdd-index/src/db/codemap_handle.rs) / `CodeMapStore`, and state/trace access goes through `acdd-state::usecases`.
+> - INV-HOST-PARSER-FREE: Production code in `src/` never depends on `tree-sitter` or `pulldown-cmark`; AST matching and Markdown link verification live in `crates/acdd-index`. [`PreparedAstMatcher`](../../crates/acdd-index/src/ast/search.rs) [`collect_link_errors`](../../crates/acdd-index/src/docs_check.rs)
+> - INV-WORKSPACE-SERVICES-SINGLE-OWNER: [`WorkspaceServices`](../../src/state_bridge/services.rs) is the single host composition root for adapter loading, path confinement, `CodeMapReader` lifecycle, `DomainProvider` assembly, and `acdd-state` dispatch across CLI and MCP.
 
 ```acdd-rule
 id: INV-CORE-LEAF

@@ -21,7 +21,7 @@ owners:
   - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
   - crates/acdd-index/src/linker/semantic_context/
-  - src/engine/pipeline/
+  - crates/acdd-index/src/pipeline/
 invariants:
   - INV-PERF-CATALOG-FACT-STRIPPING
   - INV-PERF-BOUNDED-STAGING-AND-TRIM
@@ -126,7 +126,7 @@ See [ADR 0008: Merkle Commitments and Compressed Fact Storage](../adr/0008-merkl
 Milestone 031 (`m-cold-indexing-throughput-and-memory-optimization`) addressed cold-build latency, peak memory spikes, and CPU load on large codebases (demonstrated on the Commerce reference repository of 3,990 files and 130,079 resolved edges). The following architectural mechanisms were delivered:
 
 ### 1. Staged Producer-Consumer Pipeline and Byte-Budget Backpressure
-- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `crate::engine::pipeline::run_cold_pipeline` (`src/engine/pipeline/mod.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
+- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `acdd_index::pipeline::cold::run_cold_pipeline` (`crates/acdd-index/src/pipeline/cold.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
 - **Byte Accounting**: Ingestion queue bounds operate on dynamic estimated byte budgets derived from `ScannerLimits.memory_budget_mb` (`crates/acdd-core/src/config/`) or the `ACDD_MEMORY_BUDGET_MB` environment variable (`MemoryPermit` in `crates/acdd-index/src/db/writer/`). Each file's permit accounts for its scanned file size multiplied by the extraction expansion factor. A single oversized item is admitted only when no other item holds an active permit, preventing memory exhaustion on massive generated or bundled files while guaranteeing progress without deadlocks.
 
 ### 2. Lean SymbolCatalog Decomposition and Streaming Storage Payloads
@@ -151,7 +151,7 @@ These costs keep trimming at batch boundaries; a lower RSS alone does not prove
 better request latency.
 
 - **Glibc Arena Reclamation**: Multi-threaded Rayon workloads cause glibc thread arenas to retain fragmented memory long after transient ASTs and serialization buffers are freed.
-- **Explicit Trimming**: `trim_allocator` (`libc::malloc_trim(0)`) is invoked in `src/engine/pipeline/` and `crates/acdd-index/src/db/writer/` at the boundary between extraction/staging and persistence, and again after bulk row insertions. This directly drops Commerce peak RSS from `~1,503.5 MB` down to **`766–785 MB`**, consistently respecting the `< 800 MB` milestone ceiling (-48% peak memory reduction).
+- **Explicit Trimming**: `trim_allocator` (`libc::malloc_trim(0)`) is invoked in `crates/acdd-index/src/pipeline/` and `crates/acdd-index/src/db/writer/` at the boundary between extraction/staging and persistence, and again after bulk row insertions. This directly drops Commerce peak RSS from `~1,503.5 MB` down to **`766–785 MB`**, consistently respecting the `< 800 MB` milestone ceiling (-48% peak memory reduction).
 
 ### 4. SQLite Turbo-Ingestion Mode
 - **Isolated Staged PRAGMAs**: `prepare_pipeline_schema` (`crates/acdd-index/src/db/writer/`) configures candidate SQLite databases with:
@@ -234,9 +234,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Symbol Catalog Fact Stripping
 >
-> In `src/engine/pipeline/cold.rs` (`run_cold_pipeline`) and `crates/acdd-index/src/typed_facts/catalog.rs` (`SymbolCatalog::insert_typed`), encode full storage facts into compressed `PreparedCatalogStorage` within extraction workers. Call `insert_typed` (`retain_storage = false`) for cold catalog admission to remove storage-only details and omit duplicate storage payloads. Preserve native binding metadata and typed flows required for linking; retain no additional workspace-wide full-facts copy.
+> In `crates/acdd-index/src/pipeline/cold.rs` (`run_cold_pipeline`) and `crates/acdd-index/src/typed_facts/catalog.rs` (`SymbolCatalog::insert_typed`), encode full storage facts into compressed `PreparedCatalogStorage` within extraction workers. Call `insert_typed` (`retain_storage = false`) for cold catalog admission to remove storage-only details and omit duplicate storage payloads. Preserve native binding metadata and typed flows required for linking; retain no additional workspace-wide full-facts copy.
 
-- INV-PERF-CATALOG-FACT-STRIPPING: Remove storage-only details and duplicate storage payloads during cold catalog admission while retaining typed resolution facts. [`run_cold_pipeline`](../../src/engine/pipeline/cold.rs) [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs).
+- INV-PERF-CATALOG-FACT-STRIPPING: Remove storage-only details and duplicate storage payloads during cold catalog admission while retaining typed resolution facts. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold.rs) [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs).
 
 > [!IMPORTANT]
 > Invariant: Bounded Chunk Persistence and Allocator Trimming
@@ -292,7 +292,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `Cargo.toml` (`[profile.release]`), production builds must keep `codegen-units = 1` and `lto = "thin"` enabled so cross-module hot paths in `SinglePassExtractor`, `DependencyRegistry`, and `resolution::resolve` inline fully. Increasing `codegen-units` degrades cold-build indexing throughput and inflates CPU cycles across AST and linker loops.
 
-- INV-PERF-RELEASE-SINGLE-CGU: Keep `codegen-units = 1` and `lto = "thin"` in `[profile.release]` so cross-module AST extraction and linker resolution loops inline in release binaries. [`run_cold_pipeline`](../../src/engine/pipeline/cold.rs) [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs).
+- INV-PERF-RELEASE-SINGLE-CGU: Keep `codegen-units = 1` and `lto = "thin"` in `[profile.release]` so cross-module AST extraction and linker resolution loops inline in release binaries. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold.rs) [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: SQLite Ingestion PRAGMAs and WAL Restoration Order
@@ -367,9 +367,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Stage Payload Disk Spooling
 >
-> In `src/engine/pipeline/mod.rs` (`consume_pipeline_results`) and `crates/acdd-index/src/db/writer/mod.rs` (`populate_owned`), cold-build extraction payloads (`encoded_facts` and `storage_rows`) must be spooled directly to stage-private temporary disk storage (`payloads.bin` under `.acdd-stage-*`) during consumer ingestion rather than accumulated in heap memory as raw byte vectors (`StagedFilePayload`). `StagedFilePayload` retains only lightweight offset/length references (`StagedPayloadBlob`), releasing 50–60 MB of heap memory during the cross-file linker phase. The final persistence pass reads blobs sequentially in bounded 500-file chunks, preserving route composition invalidation, Merkle leaf commitments, and atomic stage cleanup.
+> In `crates/acdd-index/src/pipeline/staging.rs` (`consume_pipeline_results`) and `crates/acdd-index/src/db/writer/mod.rs` (`populate_owned`), cold-build extraction payloads (`encoded_facts` and `storage_rows`) must be spooled directly to stage-private temporary disk storage (`payloads.bin` under `.acdd-stage-*`) during consumer ingestion rather than accumulated in heap memory as raw byte vectors (`StagedFilePayload`). `StagedFilePayload` retains only lightweight offset/length references (`StagedPayloadBlob`), releasing 50–60 MB of heap memory during the cross-file linker phase. The final persistence pass reads blobs sequentially in bounded 500-file chunks, preserving route composition invalidation, Merkle leaf commitments, and atomic stage cleanup.
 
-- INV-PERF-STAGE-PAYLOAD-SPOOLING: Spool extraction payload blobs to stage-private disk storage during consumer ingestion and read by chunk during persistence to keep heap memory bounded during linking. [`consume_pipeline_results`](../../src/engine/pipeline/staging.rs) [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs).
+- INV-PERF-STAGE-PAYLOAD-SPOOLING: Spool extraction payload blobs to stage-private disk storage during consumer ingestion and read by chunk during persistence to keep heap memory bounded during linking. [`consume_pipeline_results`](../../crates/acdd-index/src/pipeline/staging.rs) [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Clone Ingestion for Batched Node Attributes
