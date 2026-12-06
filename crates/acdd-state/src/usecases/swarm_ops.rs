@@ -191,6 +191,38 @@ fn resolve_recipient_filter(
     }
 }
 
+fn resolve_blackboard_thread_id(
+    graph_opt: Option<&RunGraphSnapshot>,
+    raw: &str,
+    require_exists: bool,
+    run_id: &acdd_core::ids::RunId,
+) -> Result<String, AcddError> {
+    if let Some(g) = graph_opt {
+        if let Ok((cid, _)) = resolve_container_node_id(g, raw) {
+            return Ok(cid);
+        }
+        if let Ok(nid) = normalize_cursor_opt(Some(g), raw) {
+            if g.nodes.iter().any(|n| n.node_id == nid) {
+                return Ok(nid);
+            }
+        }
+        if !require_exists {
+            return Ok(normalize_cursor_opt(Some(g), raw).unwrap_or_else(|_| raw.to_owned()));
+        }
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("blackboard wait thread_id '{raw}' does not exist in run '{run_id}'"),
+        ));
+    }
+    if require_exists {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("blackboard wait thread_id '{raw}' does not exist in run '{run_id}'"),
+        ));
+    }
+    Ok(normalize_cursor_opt(None, raw).unwrap_or_else(|_| raw.to_owned()))
+}
+
 pub(crate) fn handle_blackboard_read(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
@@ -219,10 +251,8 @@ pub(crate) fn handle_blackboard_read(
     let thread_id = req
         .thread_id
         .as_deref()
-        .map(|raw| match normalize_cursor_opt(graph_opt.as_ref(), raw) {
-            Ok(nid) => nid,
-            Err(_) => raw.to_owned(),
-        });
+        .map(|raw| resolve_blackboard_thread_id(graph_opt.as_ref(), raw, false, &run.run_id))
+        .transpose()?;
     let recipient = req
         .recipient
         .as_deref()
@@ -282,27 +312,12 @@ pub(crate) fn handle_blackboard_wait(
         },
     )?;
     let graph_opt = reader.load_run_graph(&run.run_id)?;
-    let thread_id = if let Some(ref raw_tid) = req.wait.thread_id {
-        let resolved = match normalize_cursor_opt(graph_opt.as_ref(), raw_tid) {
-            Ok(nid) => nid,
-            Err(_) => raw_tid.clone(),
-        };
-        let exists_in_graph = graph_opt
-            .as_ref()
-            .is_some_and(|g| g.nodes.iter().any(|n| n.node_id == resolved));
-        if !exists_in_graph {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "blackboard wait thread_id '{raw_tid}' does not exist in run '{}'",
-                    run.run_id
-                ),
-            ));
-        }
-        Some(resolved)
-    } else {
-        None
-    };
+    let thread_id = req
+        .wait
+        .thread_id
+        .as_deref()
+        .map(|raw| resolve_blackboard_thread_id(graph_opt.as_ref(), raw, true, &run.run_id))
+        .transpose()?;
 
     let recipient = req
         .wait

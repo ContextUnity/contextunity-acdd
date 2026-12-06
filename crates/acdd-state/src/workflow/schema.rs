@@ -1186,7 +1186,7 @@ pub struct WorkflowDef {
     /// Field-wise resource limit overrides.
     #[serde(default)]
     pub limits: Option<ResourceLimitsPatch>,
-    /// Ordered root gates and `- tasks:` blocks replacing inherited gates.
+    /// Ordered root gates and `swarm:` containers replacing inherited gates.
     #[serde(default)]
     pub gates: Option<Vec<RawGateItem>>,
     /// Targeted patch entries modifying inherited gates by ID, cursor, `after:`/`before:`, or `<id>: null`.
