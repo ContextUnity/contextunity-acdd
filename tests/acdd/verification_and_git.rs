@@ -56,7 +56,7 @@ gates:
           save: commit
         - id: deliver
           need: [build, review]
-          save: readonly
+          save: none
   - id: handoff
     need: [tasks.deliver]
     save:

@@ -894,7 +894,33 @@ fn handle_task_receipt_completion<'a>(
     }
 
     let mut task_patch = NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::Completed);
-    task_patch.accepted_tree = Some(Some(current_tree.clone()));
+    // Preserve the latest non-zero accepted_tree from the parent task or a completed sibling gate
+    // when the closing gate itself uses `save: none` (zero TreeOid), so `TASK_NOT_INTEGRATED`
+    // and branch landing cannot be bypassed by a state-only `deliver` gate.
+    let is_non_zero = |t: &TreeOid| !t.as_str().bytes().all(|b| b == b'0');
+    let effective_accepted_tree = if is_non_zero(current_tree) {
+        current_tree.clone()
+    } else if let Some(prev) = parent_task
+        .accepted_tree
+        .as_ref()
+        .filter(|t| is_non_zero(t))
+    {
+        prev.clone()
+    } else {
+        snapshot
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::TaskGate
+                    && n.parent_id.as_deref() == Some(parent_task.node_id.as_str())
+                    && n.status == NodeStatus::Completed
+            })
+            .filter_map(|n| n.accepted_tree.as_ref().filter(|t| is_non_zero(t)))
+            .next_back()
+            .cloned()
+            .unwrap_or_else(|| current_tree.clone())
+    };
+    task_patch.accepted_tree = Some(Some(effective_accepted_tree));
     let mut inv = parent_task.invariants.clone();
     for v in &input.verified_invariants {
         if !inv.verified.contains(v) {

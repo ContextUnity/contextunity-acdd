@@ -683,7 +683,11 @@ fn land_completed_task_branches(
             if already_integrated.contains(tref) {
                 continue;
             }
-            let Some(ref accepted_tree) = task_node.accepted_tree else {
+            let Some(accepted_tree) = task_node
+                .accepted_tree
+                .as_ref()
+                .filter(|t| !t.as_str().bytes().all(|b| b == b'0'))
+            else {
                 continue;
             };
             let Some(ref source_branch) = task_node.branch else {
