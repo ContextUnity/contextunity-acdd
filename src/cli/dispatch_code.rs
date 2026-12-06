@@ -296,11 +296,9 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 },
         } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let session = ctx.services.open_or_rebuild_codemap(
-                ctx.db,
-                ctx.explicit_config,
-                ctx.cache_dir,
-            )?;
+            let session =
+                ctx.services
+                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
             let reader = session.reader();
             let languages = reader.resolve_ast_languages(
                 ctx.root,
@@ -370,20 +368,16 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         )?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let session = ctx.services.open_or_rebuild_codemap(
-                ctx.db,
-                ctx.explicit_config,
-                ctx.cache_dir,
-            )?;
+            let session =
+                ctx.services
+                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
             dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Docs)?;
-            let session = ctx.services.open_or_rebuild_codemap(
-                ctx.db,
-                ctx.explicit_config,
-                ctx.cache_dir,
-            )?;
+            let session =
+                ctx.services
+                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
             let reader = session.reader();
             match command {
                 DocsCommand::Check => unreachable!("handled prior to dispatch_code"),
@@ -488,18 +482,16 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 None,
             )?;
             let session = CodeMapReader::open_locked(ctx.db, ctx.root)?;
-            session.reader().run_lint(
-                &db_lint::LintRequest {
-                    target: target.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                    paths: None,
-                    categories: parsed_categories.as_deref(),
-                    rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
-                    minimum_severity,
-                    architecture: Some(&ctx.adapter.architecture),
-                    workspace_root: Some(ctx.root),
-                    page: &page,
-                },
-            )?
+            session.reader().run_lint(&db_lint::LintRequest {
+                target: target.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                paths: None,
+                categories: parsed_categories.as_deref(),
+                rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
+                minimum_severity,
+                architecture: Some(&ctx.adapter.architecture),
+                workspace_root: Some(ctx.root),
+                page: &page,
+            })?
         }
         _ => unreachable!("non-code command routed to dispatch_code"),
     };
@@ -794,9 +786,9 @@ fn dispatch_federated_search(
         _ => {}
     }
 
-    let session = ctx
-        .services
-        .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+    let session =
+        ctx.services
+            .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
     let reader = session.reader();
     let page = cli_page(limit)?;
     let parsed_classification = classification

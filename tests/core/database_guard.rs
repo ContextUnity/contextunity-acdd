@@ -1,7 +1,7 @@
 use crate::common::Workspace;
 use acdd_core::errors::ErrorCode;
-use acdd_state::store::sqlite::SqliteStateBackend;
 use acdd_index::pipeline::{build, validate_code_map_target};
+use acdd_state::store::sqlite::SqliteStateBackend;
 
 #[test]
 fn database_publication_recovery_matrix() {

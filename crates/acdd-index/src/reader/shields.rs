@@ -1,12 +1,12 @@
 //! Mode-aware `acdd_read` pre-edit shields (`<= 250 B` UTF-8-safe), search annotations, and `Delta` pulse.
 
+pub(super) use crate::db::read_facade::PreloadedReadData;
 use crate::db::read_facade::{
     batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, evaluate_edit_pulse_for_read,
     inspect_paged_for_read, snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
 };
-use crate::db::CodeMapReader;
-pub(super) use crate::db::read_facade::PreloadedReadData;
 use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
+use crate::db::CodeMapReader;
 use crate::scanner::Adapter;
 use acdd_core::model::ReadMode;
 use anyhow::Context as _;
@@ -342,7 +342,6 @@ impl<R: std::io::Read> std::io::Read for HashingReader<R> {
         Ok(n)
     }
 }
-
 
 pub(super) fn render_search_hits(
     hits: &[SearchHit],

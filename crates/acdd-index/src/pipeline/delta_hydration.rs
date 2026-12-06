@@ -58,7 +58,9 @@ pub(super) fn hydrate_and_link_delta(
     let hydrating = Instant::now();
 
     if !load_owners.is_empty() {
-        for (path, f) in load_frontier_local_facts(admitted, load_owners.iter().map(String::as_str))? {
+        for (path, f) in
+            load_frontier_local_facts(admitted, load_owners.iter().map(String::as_str))?
+        {
             facts.insert(path, f);
             loaded_fact_files += 1;
         }
@@ -73,7 +75,9 @@ pub(super) fn hydrate_and_link_delta(
         // provider facts still enter through the canonical convergence below.
         let route_catalog: Vec<Node> = delta_queries::load_route_catalog(admitted)?
             .into_iter()
-            .filter(|node| !modified.contains(&node.path) && inventory.contains_key(node.path.as_str()))
+            .filter(|node| {
+                !modified.contains(&node.path) && inventory.contains_key(node.path.as_str())
+            })
             .collect();
         let mut attempted = BTreeSet::new();
         let mut named_frontier: BTreeSet<String> = facts.keys().cloned().collect();

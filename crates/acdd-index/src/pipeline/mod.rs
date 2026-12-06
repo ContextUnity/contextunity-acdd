@@ -15,11 +15,11 @@ mod runtime;
 pub mod shared;
 mod staging;
 
+pub use crate::models::SourceSnapshotMismatch;
 pub use cold::{
     build, build_with_cache_dir, build_with_selection_and_guard, validate_code_map_target,
 };
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
-pub use crate::models::SourceSnapshotMismatch;
 
 /// Typed indexing store facade over the cold and incremental delta pipelines.
 pub struct CodeMapStore<'a> {

@@ -213,12 +213,9 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
             min_lines: 5,
         };
         let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
-        if let Ok(dups) = collect_symbol_duplicates_with_live(
-            conn,
-            &scan,
-            &live_overlays,
-            &suppressed_refs,
-        ) {
+        if let Ok(dups) =
+            collect_symbol_duplicates_with_live(conn, &scan, &live_overlays, &suppressed_refs)
+        {
             for group in dups.groups.iter().take(MAX_PULSE_LINES) {
                 let loc = group
                     .locations

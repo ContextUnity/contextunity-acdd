@@ -253,26 +253,25 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             };
             let mode = p.read.resolved_mode();
             let mut result = if mode == acdd_core::model::ReadMode::Delta {
-                let locked =
-                    acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
-                        &server.db,
-                        &server.root,
-                        None,
-                    )
-                    .ok()
-                    .or_else(|| {
-                        server
-                            .request_workspace_root()
-                            .filter(|primary| *primary != server.root.as_path())
-                            .and_then(|primary| {
-                                acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
-                                    &primary.join(".acdd").join("code-map.sqlite"),
-                                    primary,
-                                    None,
-                                )
-                                .ok()
-                            })
-                    });
+                let locked = acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
+                    &server.db,
+                    &server.root,
+                    None,
+                )
+                .ok()
+                .or_else(|| {
+                    server
+                        .request_workspace_root()
+                        .filter(|primary| *primary != server.root.as_path())
+                        .and_then(|primary| {
+                            acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
+                                &primary.join(".acdd").join("code-map.sqlite"),
+                                primary,
+                                None,
+                            )
+                            .ok()
+                        })
+                });
                 read(locked.as_ref().map(|s| s.reader()))?
             } else {
                 let structural = p.read.requires_index(adapter)?;

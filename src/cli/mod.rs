@@ -16,9 +16,9 @@ use crate::{
     format::{self, OperationKind, OutputFormat},
     state_bridge::InvocationSettings,
 };
-use acdd_index::pipeline as writer;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::SubsystemId;
+use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::io;

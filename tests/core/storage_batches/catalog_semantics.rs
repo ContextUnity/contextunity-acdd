@@ -1,10 +1,10 @@
 use crate::common::Workspace;
 use acdd_index::models::Facts;
+use acdd_index::pipeline;
 use acdd_index::{
     db::{commitments, reader},
     scanner,
 };
-use acdd_index::pipeline;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 

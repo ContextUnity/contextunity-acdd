@@ -80,7 +80,7 @@ fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
             .unwrap();
     assert_eq!(
         default_wf.agents["coordinator"].mode,
-        RoleExecutionMode::Inline
+        RoleExecutionMode::Subagent
     );
     assert_eq!(
         default_wf.agents["coordinator"].reuse.policy,
@@ -91,7 +91,7 @@ fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
         AgentReusePolicy {
             policy: AgentReuseMode::OnReject,
             max_reuses: Some(1),
-            max_context_tokens: Some(100_000),
+            max_context_tokens: Some(200_000),
         }
     );
 }

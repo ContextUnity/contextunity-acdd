@@ -21,10 +21,8 @@ pub fn load_unmodified_module_owners(
     session: &PipelineDbSession,
     modified: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
-    session.populate_temp_text_frontier(
-        "delta_modified_paths",
-        modified.iter().map(String::as_str),
-    )?;
+    session
+        .populate_temp_text_frontier("delta_modified_paths", modified.iter().map(String::as_str))?;
     let mut st = session.connection.prepare(
         "SELECT owner.path FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='module' AND owner.path NOT IN(SELECT key FROM temp.delta_modified_paths)",
     )?;
@@ -203,10 +201,8 @@ pub fn load_module_exports_names(
     session: &PipelineDbSession,
     providers: &BTreeSet<String>,
 ) -> Result<Vec<String>> {
-    session.populate_temp_text_frontier(
-        "delta_frontier_text",
-        providers.iter().map(String::as_str),
-    )?;
+    session
+        .populate_temp_text_frontier("delta_frontier_text", providers.iter().map(String::as_str))?;
     let mut st = session.connection.prepare(
         "SELECT json_extract(binding.value,'$.name'),json_extract(binding.value,'$.local') FROM path_dictionary p JOIN nodes n INDEXED BY idx_nodes_path ON n.path_id=p.path_id JOIN json_each(n.details,'$.exports') binding WHERE p.path IN(SELECT key FROM temp.delta_frontier_text) AND n.kind='module'",
     )?;
@@ -437,7 +433,9 @@ pub fn load_node_search_matches(
             .map(|term| format!("\"{term}\""))
             .collect::<Vec<_>>()
             .join(" OR ");
-        for row in st.query_map([query], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+        for row in st.query_map([query], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
             out.push(row?);
         }
     }
@@ -459,7 +457,8 @@ pub fn load_hydration_candidate_nodes(
     tokens: &BTreeSet<String>,
     suffix_ids: &BTreeSet<String>,
 ) -> Result<Vec<(Node, bool)>> {
-    session.populate_temp_text_frontier("delta_frontier_text", tokens.iter().map(String::as_str))?;
+    session
+        .populate_temp_text_frontier("delta_frontier_text", tokens.iter().map(String::as_str))?;
     session.populate_temp_text_frontier(
         "delta_frontier_text_2",
         suffix_ids.iter().map(String::as_str),

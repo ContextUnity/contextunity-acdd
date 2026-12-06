@@ -1414,9 +1414,8 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             architecture: Some(&parity_arch),
             workspace_root: Some(parity_ws.root()),
             page: &page,
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
     let persisted_violations = persisted["items"].as_array().unwrap();
     let persisted_ext: Vec<u64> = persisted_violations
         .iter()

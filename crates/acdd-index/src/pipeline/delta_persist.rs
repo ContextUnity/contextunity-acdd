@@ -2,11 +2,11 @@ use super::delta_frontiers::DeltaAdmission;
 use super::delta_hydration::DeltaHydrationAndLink;
 use super::hooks::PipelineTestHooks;
 use super::shared::BuildMode;
-use crate::models::SourceSnapshotMismatch;
 use crate::db::{
     cache,
     writer::{delta_persist, pipeline_session},
 };
+use crate::models::SourceSnapshotMismatch;
 use crate::scanner;
 use anyhow::Result;
 use serde_json::{json, Value};

@@ -110,24 +110,45 @@ impl CodeMapReader {
     }
 
     /// Check whether the persisted index at `db_path` needs a full rebuild for `current_adapter`.
-    pub fn check_rebuild_needed(db_path: &Path, root: &Path, current_adapter: &Adapter) -> Result<bool, IndexError> {
+    pub fn check_rebuild_needed(
+        db_path: &Path,
+        root: &Path,
+        current_adapter: &Adapter,
+    ) -> Result<bool, IndexError> {
         match std::fs::symlink_metadata(db_path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(error) => return Err(IndexError::from_anyhow(error.into())),
-            Ok(metadata) if !metadata.is_file() => return Err(IndexError::from_anyhow(anyhow::anyhow!("database must be a regular file"))),
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(IndexError::from_anyhow(anyhow::anyhow!(
+                    "database must be a regular file"
+                )))
+            }
             Ok(_) => {}
         }
-        let _generation_lock = super::cache::shared_lock(db_path).map_err(IndexError::from_anyhow)?;
+        let _generation_lock =
+            super::cache::shared_lock(db_path).map_err(IndexError::from_anyhow)?;
         let conn = reader::open_raw_confined_readonly(db_path).map_err(IndexError::from_anyhow)?;
-        conn.execute_batch("BEGIN DEFERRED").map_err(|err| IndexError::from_anyhow(err.into()))?;
+        conn.execute_batch("BEGIN DEFERRED")
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
         let meta_opt = |key: &str| -> Result<Option<String>, IndexError> {
-            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| r.get(0)).optional().map_err(|err| IndexError::from_anyhow(err.into()))
+            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|err| IndexError::from_anyhow(err.into()))
         };
         let meta_req = |key: &str| -> Result<String, IndexError> {
-            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| r.get(0)).map_err(|err| IndexError::from_anyhow(err.into()))
+            conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| {
+                r.get(0)
+            })
+            .map_err(|err| IndexError::from_anyhow(err.into()))
         };
         let has_metadata_table: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')", [], |row| row.get(0))
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
+                [],
+                |row| row.get(0),
+            )
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
         if !has_metadata_table {
             reader::validate_database_header(db_path).map_err(IndexError::from_anyhow)?;
@@ -135,14 +156,19 @@ impl CodeMapReader {
             return Ok(true);
         }
         if let Err(err) = reader::validate_workspace(&conn, root) {
-            if err.downcast_ref::<IndexRebuildRequired>().is_some() { return Ok(true); }
+            if err.downcast_ref::<IndexRebuildRequired>().is_some() {
+                return Ok(true);
+            }
             return Err(IndexError::from_anyhow(err));
         }
         if meta_req("indexer_engine")? != "contextunity-acdd-rust" {
-            return Err(IndexError::from_anyhow(anyhow::anyhow!("incompatible database engine")));
+            return Err(IndexError::from_anyhow(anyhow::anyhow!(
+                "incompatible database engine"
+            )));
         }
         if meta_req("schema_version")? != crate::scanner::ENGINE_SCHEMA_VERSION
-            || meta_opt("index_semantics_version")?.as_deref() != Some(crate::scanner::INDEX_SEMANTICS_VERSION)
+            || meta_opt("index_semantics_version")?.as_deref()
+                != Some(crate::scanner::INDEX_SEMANTICS_VERSION)
         {
             reader::validate_database_integrity(&conn).map_err(IndexError::from_anyhow)?;
             return Ok(true);
@@ -155,23 +181,41 @@ impl CodeMapReader {
         let persisted = reader::read_policy(root, &conn).map_err(IndexError::from_anyhow)?;
         if current_adapter.adapter_path != persisted.adapter_path
             || current_adapter.digest != meta_req("adapter_digest")?
-            || current_adapter.adapter_version.as_deref().unwrap_or("") != meta_req("adapter_version")?
+            || current_adapter.adapter_version.as_deref().unwrap_or("")
+                != meta_req("adapter_version")?
         {
             return admit_rebuild();
         }
-        let persisted_policy: Value = serde_json::from_str(&meta_req("adapter")?).map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let persisted_roots: Vec<String> = serde_json::from_value(persisted_policy["roots"].clone()).map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let canon_root = crate::scanner::canonical_root(root).map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let current_roots: Vec<_> = current_adapter.roots.iter()
-            .map(|p| p.strip_prefix(&canon_root).or_else(|_| p.strip_prefix(root)).unwrap_or(p).to_string_lossy().into_owned())
+        let persisted_policy: Value = serde_json::from_str(&meta_req("adapter")?)
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let persisted_roots: Vec<String> =
+            serde_json::from_value(persisted_policy["roots"].clone())
+                .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let canon_root = crate::scanner::canonical_root(root)
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
+        let current_roots: Vec<_> = current_adapter
+            .roots
+            .iter()
+            .map(|p| {
+                p.strip_prefix(&canon_root)
+                    .or_else(|_| p.strip_prefix(root))
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .into_owned()
+            })
             .collect();
-        if current_roots != persisted_roots { return admit_rebuild(); }
-        let current_linked_json = serde_json::to_string(&current_adapter.linked_workspaces).map_err(|err| IndexError::from_anyhow(err.into()))?;
+        if current_roots != persisted_roots {
+            return admit_rebuild();
+        }
+        let current_linked_json = serde_json::to_string(&current_adapter.linked_workspaces)
+            .map_err(|err| IndexError::from_anyhow(err.into()))?;
         let linked_mismatch = match meta_opt("adapter_linked_workspaces")? {
             Some(persisted) => persisted != current_linked_json,
             None => !current_adapter.linked_workspaces.is_empty(),
         };
-        if linked_mismatch { return admit_rebuild(); }
+        if linked_mismatch {
+            return admit_rebuild();
+        }
         Ok(false)
     }
 
@@ -463,7 +507,11 @@ impl CodeMapReader {
     }
 
     /// Query path-scoped overview metrics.
-    pub fn overview_for_path(&self, scoped: &str, page: &QueryOptions) -> Result<Value, IndexError> {
+    pub fn overview_for_path(
+        &self,
+        scoped: &str,
+        page: &QueryOptions,
+    ) -> Result<Value, IndexError> {
         reader::overview_for_path(self.conn(), scoped, page).map_err(IndexError::from_anyhow)
     }
     /// Query workspace overview metrics with aspect filtering.
@@ -487,74 +535,220 @@ impl CodeMapReader {
         run_lint(self.conn(), req).map_err(IndexError::from_anyhow)
     }
     /// Inspect a symbol or path with `InspectOptions`.
-    pub fn inspect_with_path_options(&self, root: &Path, selector: &str, path: Option<&str>, opts: &InspectOptions<'_>) -> Result<Value, IndexError> {
-        symbols::inspect_with_path_options(self.conn(), root, selector, path, opts).map_err(IndexError::from_anyhow)
+    pub fn inspect_with_path_options(
+        &self,
+        root: &Path,
+        selector: &str,
+        path: Option<&str>,
+        opts: &InspectOptions<'_>,
+    ) -> Result<Value, IndexError> {
+        symbols::inspect_with_path_options(self.conn(), root, selector, path, opts)
+            .map_err(IndexError::from_anyhow)
     }
     /// Attach document section contents onto an inspect result payload.
     pub fn attach_inspect_document_contents(&self, result: &mut Value) -> Result<(), IndexError> {
-        symbols::attach_inspect_document_contents(self.conn(), result).map_err(IndexError::from_anyhow)
+        symbols::attach_inspect_document_contents(self.conn(), result)
+            .map_err(IndexError::from_anyhow)
     }
     /// Search indexed documentation sections.
-    pub fn search_docs_with_options(&self, pattern: &str, opts: &DocSearchOptions<'_>) -> Result<Value, IndexError> {
-        reader::search_docs_with_options(self.conn(), pattern, opts).map_err(IndexError::from_anyhow)
+    pub fn search_docs_with_options(
+        &self,
+        pattern: &str,
+        opts: &DocSearchOptions<'_>,
+    ) -> Result<Value, IndexError> {
+        reader::search_docs_with_options(self.conn(), pattern, opts)
+            .map_err(IndexError::from_anyhow)
     }
     /// Federated symbol/rule/config search.
     #[allow(clippy::too_many_arguments)]
-    pub fn search_federated(&self, root: &Path, query: &str, scope: SearchScope, opts: &SearchOptions<'_>, include_preview: bool, include_pulse: bool) -> Result<Value, IndexError> {
-        symbols::search_federated(self.conn(), root, query, scope, opts, include_preview, include_pulse).map_err(IndexError::from_anyhow)
+    pub fn search_federated(
+        &self,
+        root: &Path,
+        query: &str,
+        scope: SearchScope,
+        opts: &SearchOptions<'_>,
+        include_preview: bool,
+        include_pulse: bool,
+    ) -> Result<Value, IndexError> {
+        symbols::search_federated(
+            self.conn(),
+            root,
+            query,
+            scope,
+            opts,
+            include_preview,
+            include_pulse,
+        )
+        .map_err(IndexError::from_anyhow)
     }
     /// Symbol search with navigation metadata.
-    pub fn search_results_with_navigation(&self, root: &Path, query: &str, opts: &SearchOptions<'_>, include_preview: bool, include_pulse: bool) -> Result<Value, IndexError> {
-        symbols::search_results_with_navigation(self.conn(), root, query, opts, include_preview, include_pulse).map_err(IndexError::from_anyhow)
+    pub fn search_results_with_navigation(
+        &self,
+        root: &Path,
+        query: &str,
+        opts: &SearchOptions<'_>,
+        include_preview: bool,
+        include_pulse: bool,
+    ) -> Result<Value, IndexError> {
+        symbols::search_results_with_navigation(
+            self.conn(),
+            root,
+            query,
+            opts,
+            include_preview,
+            include_pulse,
+        )
+        .map_err(IndexError::from_anyhow)
     }
     /// Query graph impact edges for `selector`.
-    pub fn impact_with_path_options(&self, root: &Path, selector: Option<&str>, changes: Option<&str>, path: Option<&str>, opts: &TraversalOptions<'_>) -> Result<Value, IndexError> {
-        traversal::impact_with_path_options(self.conn(), root, selector, changes, path, opts).map_err(IndexError::from_anyhow)
+    pub fn impact_with_path_options(
+        &self,
+        root: &Path,
+        selector: Option<&str>,
+        changes: Option<&str>,
+        path: Option<&str>,
+        opts: &TraversalOptions<'_>,
+    ) -> Result<Value, IndexError> {
+        traversal::impact_with_path_options(self.conn(), root, selector, changes, path, opts)
+            .map_err(IndexError::from_anyhow)
     }
     /// Explain inbound/outbound symbol relationships for `selector`.
-    pub fn explain_with_path_options(&self, root: &Path, selector: &str, path: Option<&str>, opts: &SymbolExplainOptions<'_>) -> Result<Value, IndexError> {
-        symbols::explain_with_path_options(self.conn(), root, selector, path, opts).map_err(IndexError::from_anyhow)
+    pub fn explain_with_path_options(
+        &self,
+        root: &Path,
+        selector: &str,
+        path: Option<&str>,
+        opts: &SymbolExplainOptions<'_>,
+    ) -> Result<Value, IndexError> {
+        symbols::explain_with_path_options(self.conn(), root, selector, path, opts)
+            .map_err(IndexError::from_anyhow)
     }
     /// Query removal safety / callers for `selector`.
-    pub fn removal_paged_with_path(&self, selector: &str, path: Option<&str>, page: &QueryOptions) -> Result<Value, IndexError> {
-        traversal::removal_paged_with_path(self.conn(), selector, path, page).map_err(IndexError::from_anyhow)
+    pub fn removal_paged_with_path(
+        &self,
+        selector: &str,
+        path: Option<&str>,
+        page: &QueryOptions,
+    ) -> Result<Value, IndexError> {
+        traversal::removal_paged_with_path(self.conn(), selector, path, page)
+            .map_err(IndexError::from_anyhow)
     }
     /// Query symbol/block duplicates paged by `options`.
-    pub fn duplicates_paged(&self, target: Option<&str>, path: Option<&str>, level: Option<&str>, min_lines: Option<usize>, options: &QueryOptions) -> Result<Value, IndexError> {
-        traversal::duplicates_paged(self.conn(), target, path, level, min_lines, options).map_err(IndexError::from_anyhow)
+    pub fn duplicates_paged(
+        &self,
+        target: Option<&str>,
+        path: Option<&str>,
+        level: Option<&str>,
+        min_lines: Option<usize>,
+        options: &QueryOptions,
+    ) -> Result<Value, IndexError> {
+        traversal::duplicates_paged(self.conn(), target, path, level, min_lines, options)
+            .map_err(IndexError::from_anyhow)
     }
     /// Execute a read-only SQL or graph query with `GraphQueryOptions`.
-    pub fn query_with_path_options(&self, sql: &str, selector: Option<&str>, path: Option<&str>, opts: &GraphQueryOptions<'_>) -> Result<Value, IndexError> {
-        traversal::query_with_path_options(self.conn(), sql, selector, path, opts).map_err(IndexError::from_anyhow)
+    pub fn query_with_path_options(
+        &self,
+        sql: &str,
+        selector: Option<&str>,
+        path: Option<&str>,
+        opts: &GraphQueryOptions<'_>,
+    ) -> Result<Value, IndexError> {
+        traversal::query_with_path_options(self.conn(), sql, selector, path, opts)
+            .map_err(IndexError::from_anyhow)
     }
     /// Fetch paged documentation sections for `path_or_id`.
-    pub fn get_doc_paged(&self, path_or_id: &str, section: Option<&str>, include_candidates: bool, page: &QueryOptions) -> Result<Value, IndexError> {
-        reader::get_doc_paged(self.conn(), path_or_id, section, include_candidates, page).map_err(IndexError::from_anyhow)
+    pub fn get_doc_paged(
+        &self,
+        path_or_id: &str,
+        section: Option<&str>,
+        include_candidates: bool,
+        page: &QueryOptions,
+    ) -> Result<Value, IndexError> {
+        reader::get_doc_paged(self.conn(), path_or_id, section, include_candidates, page)
+            .map_err(IndexError::from_anyhow)
     }
     /// Resolve target languages for an AST grep query.
-    pub fn resolve_ast_languages(&self, root: &Path, adapter: &Adapter, pattern: &str, language: Option<&str>, path: Option<&str>) -> Result<Vec<String>, IndexError> {
-        super::ast_search::resolve_ast_languages(self.conn(), root, adapter, pattern, language, path).map_err(IndexError::from_anyhow)
+    pub fn resolve_ast_languages(
+        &self,
+        root: &Path,
+        adapter: &Adapter,
+        pattern: &str,
+        language: Option<&str>,
+        path: Option<&str>,
+    ) -> Result<Vec<String>, IndexError> {
+        super::ast_search::resolve_ast_languages(
+            self.conn(),
+            root,
+            adapter,
+            pattern,
+            language,
+            path,
+        )
+        .map_err(IndexError::from_anyhow)
     }
     /// Execute paged AST grep across `languages`.
-    pub fn search_paged_languages_with_adapter(&self, root: &Path, adapter: &Adapter, pattern: &str, languages: &[&str], path: Option<&str>, page: &QueryOptions) -> Result<Value, IndexError> {
-        super::ast_search::search_paged_languages_with_adapter(self.conn(), root, adapter, pattern, languages, path, page).map_err(IndexError::from_anyhow)
+    pub fn search_paged_languages_with_adapter(
+        &self,
+        root: &Path,
+        adapter: &Adapter,
+        pattern: &str,
+        languages: &[&str],
+        path: Option<&str>,
+        page: &QueryOptions,
+    ) -> Result<Value, IndexError> {
+        super::ast_search::search_paged_languages_with_adapter(
+            self.conn(),
+            root,
+            adapter,
+            pattern,
+            languages,
+            path,
+            page,
+        )
+        .map_err(IndexError::from_anyhow)
     }
     /// Execute AST grep with an explicit item limit across `languages`.
-    pub fn search_languages_with_adapter(&self, root: &Path, adapter: &Adapter, pattern: &str, languages: &[&str], path: Option<&str>, limit: usize) -> Result<Value, IndexError> {
-        super::ast_search::search_languages_with_adapter(self.conn(), root, adapter, pattern, languages, path, limit).map_err(IndexError::from_anyhow)
+    pub fn search_languages_with_adapter(
+        &self,
+        root: &Path,
+        adapter: &Adapter,
+        pattern: &str,
+        languages: &[&str],
+        path: Option<&str>,
+        limit: usize,
+    ) -> Result<Value, IndexError> {
+        super::ast_search::search_languages_with_adapter(
+            self.conn(),
+            root,
+            adapter,
+            pattern,
+            languages,
+            path,
+            limit,
+        )
+        .map_err(IndexError::from_anyhow)
     }
 
     #[doc(hidden)]
-    pub fn attach_table_read_counter(&self, tables: &'static [&'static str], deny: bool) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    pub fn attach_table_read_counter(
+        &self,
+        tables: &'static [&'static str],
+        deny: bool,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
         let counter = Arc::new(AtomicUsize::new(0));
         let cloned = Arc::clone(&counter);
         self.conn().authorizer(Some(move |ctx: AuthContext<'_>| {
             if let AuthAction::Read { table_name, .. } = ctx.action {
                 if tables.is_empty() || tables.contains(&table_name) {
                     cloned.fetch_add(1, Ordering::SeqCst);
-                    if deny { return Authorization::Deny; }
+                    if deny {
+                        return Authorization::Deny;
+                    }
                 }
             }
             Authorization::Allow
@@ -564,23 +758,41 @@ impl CodeMapReader {
     #[doc(hidden)]
     pub fn count_executed_statements<T>(&self, f: impl FnOnce() -> T) -> (usize, T) {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        unsafe extern "C" fn trace_cb(_m: std::os::raw::c_uint, ctx: *mut std::os::raw::c_void, _p: *mut std::os::raw::c_void, _x: *mut std::os::raw::c_void) -> std::os::raw::c_int {
+        unsafe extern "C" fn trace_cb(
+            _m: std::os::raw::c_uint,
+            ctx: *mut std::os::raw::c_void,
+            _p: *mut std::os::raw::c_void,
+            _x: *mut std::os::raw::c_void,
+        ) -> std::os::raw::c_int {
             (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
             0
         }
         let count = AtomicUsize::new(0);
-        unsafe { rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), rusqlite::ffi::SQLITE_TRACE_STMT as u32, Some(trace_cb), (&count as *const AtomicUsize) as *mut std::os::raw::c_void); }
+        unsafe {
+            rusqlite::ffi::sqlite3_trace_v2(
+                self.conn().handle(),
+                rusqlite::ffi::SQLITE_TRACE_STMT as u32,
+                Some(trace_cb),
+                (&count as *const AtomicUsize) as *mut std::os::raw::c_void,
+            );
+        }
         let res = f();
-        unsafe { rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), 0, None, std::ptr::null_mut()); }
+        unsafe {
+            rusqlite::ffi::sqlite3_trace_v2(self.conn().handle(), 0, None, std::ptr::null_mut());
+        }
         (count.load(Ordering::SeqCst), res)
     }
     #[doc(hidden)]
     pub fn set_busy_timeout_ms(&self, millis: u64) -> Result<(), IndexError> {
-        self.conn().busy_timeout(std::time::Duration::from_millis(millis)).map_err(|e| IndexError::from_anyhow(e.into()))
+        self.conn()
+            .busy_timeout(std::time::Duration::from_millis(millis))
+            .map_err(|e| IndexError::from_anyhow(e.into()))
     }
     #[doc(hidden)]
     pub fn busy_timeout_ms(&self) -> Result<i64, IndexError> {
-        self.conn().query_row("PRAGMA busy_timeout", [], |r| r.get(0)).map_err(|e| IndexError::from_anyhow(e.into()))
+        self.conn()
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .map_err(|e| IndexError::from_anyhow(e.into()))
     }
 }
 
@@ -604,17 +816,15 @@ mod tests {
         assert!(mismatch.is_source_snapshot_mismatch());
         assert!(!mismatch.is_rebuild_required());
 
-        let interrupted = IndexError::from_anyhow(anyhow::Error::new(
-            rusqlite::Error::SqliteFailure(
+        let interrupted =
+            IndexError::from_anyhow(anyhow::Error::new(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
                 None,
-            ),
-        ));
+            )));
         assert!(matches!(interrupted, IndexError::OperationInterrupted(_)));
 
-        let too_big = IndexError::from_anyhow(anyhow::anyhow!(
-            "query result exceeds the 8 MiB row budget"
-        ));
+        let too_big =
+            IndexError::from_anyhow(anyhow::anyhow!("query result exceeds the 8 MiB row budget"));
         assert!(matches!(too_big, IndexError::RowBudgetExceeded(_)));
     }
 
@@ -635,14 +845,17 @@ mod tests {
         .unwrap();
 
         let reader = CodeMapReader::from_connection(conn);
+        assert_eq!(reader.manifest_digest().unwrap().as_deref(), Some("abc123"));
         assert_eq!(
-            reader.manifest_digest().unwrap().as_deref(),
-            Some("abc123")
+            reader.file_digest("src/lib.rs").as_deref(),
+            Some("deadbeef")
         );
-        assert_eq!(reader.file_digest("src/lib.rs").as_deref(), Some("deadbeef"));
         assert_eq!(reader.file_digest("src/missing.rs"), None);
         assert!(reader.seam_edges("src/lib.rs", None).unwrap().is_empty());
-        assert!(reader.external_caller_rows(&["src/lib.rs"]).unwrap().is_empty());
+        assert!(reader
+            .external_caller_rows(&["src/lib.rs"])
+            .unwrap()
+            .is_empty());
         assert!(reader.test_paths_for_symbol("foo").unwrap().is_empty());
         assert!(reader.fallback_invariant_sections(10).unwrap().is_empty());
         assert!(reader

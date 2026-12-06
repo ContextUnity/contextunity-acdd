@@ -367,8 +367,7 @@ impl Snippet {
             }
         }
         if let Some(path) = self.read.path.take() {
-            self.read.path =
-                Some(acdd_index::reader::strip_root_path(&path, root).unwrap_or(path));
+            self.read.path = Some(acdd_index::reader::strip_root_path(&path, root).unwrap_or(path));
         }
         if let Some(paths) = self.read.paths.take() {
             self.read.paths = Some(
