@@ -157,6 +157,9 @@ fn sample_claim_request(
         scope: scope.clone(),
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     };
     let spec = SpecDocument {
         id: "UX-003".to_owned(),

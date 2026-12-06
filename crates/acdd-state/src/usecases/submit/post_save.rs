@@ -97,14 +97,34 @@ pub(super) fn execute_post_save_git(
         .task_ref
         .as_ref()
         .filter(|_| should_snapshot || closes_container);
-    let target = snapshot_task
-        .map(|_| snapshot_worktree_layout(config, locked, target_worktree))
-        .transpose()?;
-    let repos = if snapshot_task.is_some() && closes_container {
-        Some(lock_cleanup_repos(
-            locked,
-            config.linked_workspaces.values(),
-        )?)
+    let target = if locked.is_some() || should_snapshot {
+        snapshot_task
+            .map(|_| snapshot_worktree_layout(config, locked, target_worktree))
+            .transpose()?
+    } else {
+        None
+    };
+    let repos = if let Some(task) = snapshot_task.filter(|_| closes_container) {
+        if locked.is_some() {
+            Some(lock_cleanup_repos(
+                locked,
+                config.linked_workspaces.values(),
+            )?)
+        } else {
+            let prefix = snapshot_prefix(&snapshot.run.run_id, Some(task));
+            let has_refs =
+                acdd_core::git::git_command(primary, &["for-each-ref", "--count=1", &prefix])
+                    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty());
+            if has_refs {
+                let primary_buf = primary.to_path_buf();
+                Some(lock_cleanup_repos(
+                    None,
+                    std::iter::once(&primary_buf).chain(config.linked_workspaces.values()),
+                )?)
+            } else {
+                None
+            }
+        }
     } else {
         None
     };
@@ -313,14 +333,16 @@ pub(super) fn execute_post_save_git(
             save_task_snapshot(target_worktree, &reference, expected_scoped_tree, false)?;
         }
         if closes_container {
-            cleanup_locked_refs(
-                repos.as_ref().expect("receipt repositories locked"),
-                &snapshot.run.run_id,
-                Some(prefix),
-                None,
-                None,
-                None,
-            )?;
+            if let Some(ref locked_repos) = repos {
+                cleanup_locked_refs(
+                    locked_repos,
+                    &snapshot.run.run_id,
+                    Some(prefix),
+                    None,
+                    None,
+                    None,
+                )?;
+            }
         }
     }
 

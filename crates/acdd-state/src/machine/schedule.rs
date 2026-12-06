@@ -211,6 +211,50 @@ pub fn check_post_task_integration_barrier(
     Ok(())
 }
 
+fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    let mut pid = node.parent_id.as_deref();
+    while let Some(id) = pid {
+        let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == id) else {
+            break;
+        };
+        if matches!(
+            parent.status,
+            NodeStatus::Cancelled | NodeStatus::Escalated | NodeStatus::Completed
+        ) {
+            return true;
+        }
+        pid = parent.parent_id.as_deref();
+    }
+    false
+}
+
+fn share_container_ancestor(
+    snapshot: &RunGraphSnapshot,
+    a: &GateNodeRecord,
+    b: &GateNodeRecord,
+) -> bool {
+    let mut a_pid = a.parent_id.as_deref();
+    while let Some(pid) = a_pid {
+        let mut b_pid = b.parent_id.as_deref();
+        while let Some(opid) = b_pid {
+            if opid == pid {
+                return true;
+            }
+            b_pid = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id == opid)
+                .and_then(|n| n.parent_id.as_deref());
+        }
+        a_pid = snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id == pid)
+            .and_then(|n| n.parent_id.as_deref());
+    }
+    false
+}
+
 /// Compute ready nodes, post-task barrier status, and topological execution waves.
 pub fn compute_schedule(
     snapshot: &RunGraphSnapshot,
@@ -240,8 +284,19 @@ pub fn compute_schedule(
         {
             continue;
         }
-        if node.status == NodeStatus::Ready && !any_active_in_place {
-            ready_root_nodes.push(node.node_id.clone());
+        if node.status == NodeStatus::Ready {
+            if has_settled_ancestor(snapshot, node) {
+                continue;
+            }
+            let blocked_by_in_place = any_active_in_place
+                && !snapshot.nodes.iter().any(|other| {
+                    other.node_id != node.node_id
+                        && other.status == NodeStatus::InProgress
+                        && share_container_ancestor(snapshot, node, other)
+                });
+            if !blocked_by_in_place {
+                ready_root_nodes.push(node.node_id.clone());
+            }
         }
     }
 

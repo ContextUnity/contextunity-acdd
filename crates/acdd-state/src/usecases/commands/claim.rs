@@ -21,8 +21,8 @@ use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::ClaimReq;
 use crate::usecases::lifecycle::{
     append_trace_event, auto_select_ready_cursor, compute_unintegrated_tasks,
-    current_session_fingerprint, is_local_pid_alive, load_active_run_graph,
-    parse_cursor_for_snapshot, read_confined_utf8, resolve_node_worktree,
+    current_session_fingerprint, ensure_state_enabled, is_local_pid_alive, load_active_run_graph,
+    parse_cursor_for_snapshot, primary_workspace_root, read_confined_utf8, resolve_node_worktree,
     with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def;
@@ -41,34 +41,110 @@ pub(crate) fn handle_claim_dyn(
     provider: &CompositeDomainProvider,
     req: ClaimReq,
 ) -> Result<crate::context::ClaimResp, AcddError> {
+    ensure_state_enabled(config)?;
+    let primary = primary_workspace_root(config);
+    let has_git = crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some();
+
+    let lock_free_resp = crate::usecases::submit::retry_on_backend_conflict(|| {
+        let loaded =
+            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+        let ext_deps = collect_external_satisfied_deps(config, &loaded.snapshot)?;
+        let sched_obs = ValidatedObservations {
+            external_satisfied_deps: ext_deps,
+            external_deps_authoritative: true,
+            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            ..ValidatedObservations::default()
+        };
+        let cursor = match req.node {
+            Some(ref raw) => parse_cursor_for_snapshot(&loaded.snapshot, raw)?,
+            None => auto_select_ready_cursor(&loaded.snapshot, &sched_obs)?,
+        };
+        let node_id = cursor.to_node_id()?;
+        let lock_free_save_none = loaded
+            .snapshot
+            .nodes
+            .iter()
+            .find(|n| n.node_id == node_id)
+            .and_then(|node| {
+                let gate_def = find_profile_gate_def(&loaded.profile, &cursor)?;
+                if gate_def.save != crate::workflow::SavePolicy::None {
+                    return Some(false);
+                }
+                let (_, _, create_wt_req) = plan_claim_worktree(
+                    config,
+                    &primary,
+                    has_git,
+                    &loaded,
+                    node,
+                    req.worktree.as_deref(),
+                )
+                .ok()?;
+                Some(create_wt_req.is_none())
+            })
+            .unwrap_or(false);
+
+        if !lock_free_save_none {
+            return Ok(None);
+        }
+        claim_with_loaded(
+            config,
+            backend,
+            provider,
+            None,
+            &primary,
+            req.clone(),
+            loaded,
+            has_git,
+            true,
+        )
+        .map(Some)
+    })?;
+
+    if let Some(resp) = lock_free_resp {
+        backend.after_commit_maintenance()?;
+        return Ok(resp);
+    }
+
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
-        claim_holding_repo_lock(config, backend, provider, layout, primary, req)
+        let loaded =
+            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+        claim_with_loaded(
+            config,
+            backend,
+            provider,
+            layout,
+            primary,
+            req.clone(),
+            loaded,
+            layout.is_some(),
+            false,
+        )
     })
 }
 
-fn claim_holding_repo_lock(
+#[allow(clippy::too_many_arguments)]
+fn claim_with_loaded(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
     layout: Option<&RepoWorktreeLayout>,
     primary: &Path,
     req: ClaimReq,
+    loaded: LoadedRunGraph,
+    has_git: bool,
+    lock_free: bool,
 ) -> Result<crate::context::ClaimResp, AcddError> {
-    let loaded =
-        load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
     let run_id = loaded.snapshot.run.run_id.clone();
     let ext_deps = collect_external_satisfied_deps(config, &loaded.snapshot)?;
-    let unintegrated_tasks = compute_unintegrated_tasks(config, &loaded.snapshot)?;
-    let sched_obs = ValidatedObservations {
-        external_satisfied_deps: ext_deps,
+    let sched_obs_base = ValidatedObservations {
+        external_satisfied_deps: ext_deps.clone(),
         external_deps_authoritative: true,
-        unintegrated_tasks,
         now_utc: acdd_core::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let cursor = match req.node {
         Some(ref raw) => parse_cursor_for_snapshot(&loaded.snapshot, raw)?,
-        None => auto_select_ready_cursor(&loaded.snapshot, &sched_obs)?,
+        None => auto_select_ready_cursor(&loaded.snapshot, &sched_obs_base)?,
     };
     let node_id = cursor.to_node_id()?;
     let node = loaded
@@ -82,6 +158,18 @@ fn claim_holding_repo_lock(
                 format!("node '{cursor}' does not exist in run '{run_id}'"),
             )
         })?;
+    let need_unintegrated = !lock_free
+        || (node.kind == NodeKind::RootGate
+            && crate::machine::graph::is_post_task_root_node(&loaded.snapshot, node));
+    let unintegrated_tasks = if need_unintegrated {
+        compute_unintegrated_tasks(config, &loaded.snapshot)?
+    } else {
+        Vec::new()
+    };
+    let sched_obs = ValidatedObservations {
+        unintegrated_tasks,
+        ..sched_obs_base
+    };
     let gate_def = find_profile_gate_def(&loaded.profile, &cursor).ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
@@ -101,7 +189,7 @@ fn claim_holding_repo_lock(
     let (planned_wt, planned_branch, create_wt_req) = plan_claim_worktree(
         config,
         primary,
-        layout.is_some(),
+        has_git,
         &loaded,
         node,
         req.worktree.as_deref(),
@@ -147,8 +235,19 @@ fn claim_holding_repo_lock(
     let result = (|| -> Result<crate::context::ClaimResp, AcddError> {
         ensure_claimed_spec_matches_run(&loaded.snapshot.run, &target_worktree)?;
         let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-        let claim_tree = current_scope_tree(&target_worktree, None, &policy)?;
-        let baseline_commit = if layout.is_some() {
+        let skip_git_tree = lock_free
+            && crate::usecases::verify::find_machine_gate(&loaded.machine_profile, node)
+                .is_ok_and(|g| {
+                    loaded
+                        .machine_profile
+                        .save_none_skips_git_tree(&loaded.snapshot, node, g)
+                });
+        let claim_tree = if skip_git_tree {
+            TreeOid::new("0".repeat(40))?
+        } else {
+            current_scope_tree(&target_worktree, None, &policy)?
+        };
+        let baseline_commit = if !skip_git_tree && has_git {
             current_head_commit(&target_worktree).ok()
         } else {
             None
@@ -311,6 +410,8 @@ fn claim_holding_repo_lock(
             "claim_revision": claim_resp.claim_revision,
             "worker_id": claim_resp.worker_id.as_str(),
             "worktree": claim_resp.worktree,
+            "session_action": claim_resp.session_action,
+            "session_reason": claim_resp.session_reason.as_deref(),
             "timestamp": now_utc,
         }),
     );

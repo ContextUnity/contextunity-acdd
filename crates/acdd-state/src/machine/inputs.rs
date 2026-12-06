@@ -182,16 +182,46 @@ impl MachineProfileInput {
         match node.kind {
             NodeKind::TaskGate => true,
             NodeKind::RootGate => {
-                gate.save.produces_receipt()
-                    || (node.parent_id.is_none()
-                        && !crate::machine::graph::is_pre_task_root_node(snapshot, node)
-                        && self.gates.last().is_some_and(|g| {
-                            g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
-                        })
-                        && !gate.need.is_empty())
+                node.parent_id.is_none()
+                    && (gate.save.produces_receipt()
+                        || (!crate::machine::graph::is_pre_task_root_node(snapshot, node)
+                            && self.gates.last().is_some_and(|g| {
+                                g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
+                            })
+                            && !gate.need.is_empty()))
             }
             _ => false,
         }
+    }
+
+    /// Return `true` when a `save: none` gate can safely skip read-only `TreeOid` snapshots
+    /// (not `immutable`, no `need:` incoming/outgoing edges, no `call:` action, and empty scope).
+    pub fn save_none_skips_git_tree(
+        &self,
+        snapshot: &RunGraphSnapshot,
+        node: &GateNodeRecord,
+        gate: &MachineGateDef,
+    ) -> bool {
+        if gate.save != SavePolicy::None
+            || gate.save.immutable()
+            || !gate.need.is_empty()
+            || gate.call.is_some()
+            || !crate::machine::container_scope(snapshot, node).is_empty()
+        {
+            return false;
+        }
+        fn has_need_for(gates: &[MachineGateDef], target_id: &str) -> bool {
+            gates.iter().any(|g| {
+                g.need
+                    .iter()
+                    .any(|n| n.to_string().rsplit('.').next() == Some(target_id))
+                    || has_need_for(&g.children, target_id)
+                    || g.swarm
+                        .as_ref()
+                        .is_some_and(|sw| has_need_for(&sw.gates, target_id))
+            })
+        }
+        !has_need_for(&self.gates, gate.id.as_str())
     }
 }
 

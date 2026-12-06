@@ -46,12 +46,22 @@ fn make_reset_patch(
 
 fn reset_container_children<'a>(
     snapshot: &'a RunGraphSnapshot,
+    profile: &crate::machine::inputs::MachineProfileInput,
     now_utc: &str,
     container_id: &str,
+    force_pending: bool,
     watch_ids: &mut BTreeSet<&'a str>,
-    claim_patches: &mut Vec<ClaimOutcomePatch>,
-    patches_by_id: &mut Vec<NodeStatusPatch>,
+    transition: &mut TransitionPlan,
 ) {
+    let limit = find_node(snapshot, container_id)
+        .ok()
+        .and_then(|parent| crate::machine::graph::resolve_gate_def(profile, parent).ok())
+        .map(|g| match g.mode {
+            acdd_core::GateMode::Parallel => g.max_concurrency.unwrap_or(usize::MAX).max(1),
+            acdd_core::GateMode::Linear => 1,
+        })
+        .unwrap_or(1);
+
     let mut children: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
@@ -61,13 +71,32 @@ fn reset_container_children<'a>(
 
     for (idx, child) in children.into_iter().enumerate() {
         watch_ids.insert(child.node_id.as_str());
-        close_active_claim_at(snapshot, now_utc, &child.node_id, claim_patches);
-        let child_status = if idx == 0 {
+        close_active_claim_at(
+            snapshot,
+            now_utc,
+            &child.node_id,
+            &mut transition.claim_patches,
+        );
+        let ready = !force_pending && idx < limit;
+        let child_status = if ready {
             NodeStatus::Ready
         } else {
             NodeStatus::Pending
         };
-        patches_by_id.push(make_reset_patch(child, child_status, idx == 0));
+        transition
+            .node_patches
+            .push(make_reset_patch(child, child_status, ready));
+        if child.kind == NodeKind::Container {
+            reset_container_children(
+                snapshot,
+                profile,
+                now_utc,
+                &child.node_id,
+                !ready,
+                watch_ids,
+                transition,
+            );
+        }
     }
 }
 
@@ -228,6 +257,7 @@ fn reset_task_gate_reopen<'a>(
 
 fn reset_root_gate_reopen<'a>(
     snapshot: &'a RunGraphSnapshot,
+    profile: &crate::machine::inputs::MachineProfileInput,
     now_utc: &str,
     target: &'a GateNodeRecord,
     watch_ids: &mut BTreeSet<&'a str>,
@@ -236,16 +266,20 @@ fn reset_root_gate_reopen<'a>(
 ) -> Result<(), AcddError> {
     close_active_claim_at(snapshot, now_utc, &target.node_id, claim_patches);
     patches_by_id.push(make_reset_patch(target, NodeStatus::Ready, true));
-    for sib in &snapshot.nodes {
-        if sib.parent_id == target.parent_id
-            && sib.seq_order > target.seq_order
-            && matches!(sib.kind, NodeKind::RootGate | NodeKind::Container)
-            && !sib.node_id.starts_with("tasks#")
-            && is_pre_task_root_node(snapshot, target) == is_pre_task_root_node(snapshot, sib)
-        {
-            watch_ids.insert(sib.node_id.as_str());
-            close_active_claim_at(snapshot, now_utc, &sib.node_id, claim_patches);
-            patches_by_id.push(make_reset_patch(sib, NodeStatus::Pending, false));
+    let parent_is_parallel =
+        crate::machine::submit::resolve_parallel_parent(snapshot, profile, target).is_some();
+    if !parent_is_parallel {
+        for sib in &snapshot.nodes {
+            if sib.parent_id == target.parent_id
+                && sib.seq_order > target.seq_order
+                && matches!(sib.kind, NodeKind::RootGate | NodeKind::Container)
+                && !sib.node_id.starts_with("tasks#")
+                && is_pre_task_root_node(snapshot, target) == is_pre_task_root_node(snapshot, sib)
+            {
+                watch_ids.insert(sib.node_id.as_str());
+                close_active_claim_at(snapshot, now_utc, &sib.node_id, claim_patches);
+                patches_by_id.push(make_reset_patch(sib, NodeStatus::Pending, false));
+            }
         }
     }
     if let Some(ref parent_id) = target.parent_id {
@@ -263,6 +297,7 @@ fn reset_root_gate_reopen<'a>(
 /// Plan a pure `reopen <NodeCursor>` transition.
 pub(crate) fn plan_reopen(
     snapshot: &RunGraphSnapshot,
+    profile: &crate::machine::inputs::MachineProfileInput,
     obs: &ValidatedObservations,
     input: &ReopenInput,
 ) -> Result<TransitionPlan, AcddError> {
@@ -308,11 +343,12 @@ pub(crate) fn plan_reopen(
                 .push(make_reset_patch(target, NodeStatus::Ready, true));
             reset_container_children(
                 snapshot,
+                profile,
                 &obs.now_utc,
                 &target.node_id,
+                false,
                 &mut watch_ids,
-                &mut transition.claim_patches,
-                &mut transition.node_patches,
+                &mut transition,
             );
         }
         NodeKind::TaskGate => reset_task_gate_reopen(
@@ -336,17 +372,19 @@ pub(crate) fn plan_reopen(
                 .push(make_reset_patch(target, NodeStatus::Ready, true));
             reset_container_children(
                 snapshot,
+                profile,
                 &obs.now_utc,
                 &target.node_id,
+                false,
                 &mut watch_ids,
-                &mut transition.claim_patches,
-                &mut transition.node_patches,
+                &mut transition,
             );
         }
         NodeKind::RootGate => {
             transition.new_root_cycle_count = Some(0);
             reset_root_gate_reopen(
                 snapshot,
+                profile,
                 &obs.now_utc,
                 target,
                 &mut watch_ids,

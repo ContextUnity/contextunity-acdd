@@ -3,7 +3,7 @@
 
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
-    is_pre_task_root_node, resolve_gate_def,
+    resolve_gate_def,
 };
 use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
@@ -15,36 +15,28 @@ use crate::machine::verify::detect_scope_violations;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
     ClaimOutcomePatch, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, IsolationMode,
-    NodeKind, NodeStatus, NodeStatusPatch, PredecessorTreeExpectation, RejectionFindings,
-    RunGraphSnapshot, RunStatus, SubmitAction, TraceStatus, TransitionPlan, ValidatedObservations,
+    NodeKind, NodeStatus, NodeStatusPatch, PredecessorTreeExpectation, RunGraphSnapshot,
+    RunStatus, SubmitAction, TraceStatus, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{GateSelector, TaskRef, TreeOid, WorkerId};
 use acdd_spec::SubtaskStatus;
-use serde::Deserialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod parallel;
 mod reject;
 mod review_evidence;
+pub(crate) use parallel::{
+    is_branch_in_progress, parse_findings_artifact, resolve_parallel_parent,
+    shares_parallel_ancestor,
+};
+use parallel::{
+    activate_node_and_parallel_children, finalize_parallel_barrier_failure,
+    handle_root_container_completion, has_barrier_pending_siblings, promote_parallel_window,
+};
 use reject::evaluate_reject;
 use review_evidence::validate_review_evidence;
-
-/// Internal storage view of a persisted [`ArtifactKind::Findings`] JSON payload.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct StoredFindingsArtifact {
-    #[serde(flatten)]
-    pub(crate) findings: RejectionFindings,
-    #[serde(default)]
-    pub(crate) reset_worker_context: bool,
-    #[serde(default)]
-    pub(crate) reset_gate_id: Option<String>,
-}
-
-/// Deserialize a persisted [`ArtifactKind::Findings`] JSON payload.
-pub(crate) fn parse_findings_artifact(payload_json: &str) -> Option<StoredFindingsArtifact> {
-    serde_json::from_str::<StoredFindingsArtifact>(payload_json).ok()
-}
 
 /// Evaluate a `submit` (`pass` or `reject`) purely against `snapshot`, `profile`, and `obs`.
 pub fn evaluate_submit(
@@ -77,12 +69,12 @@ pub fn evaluate_submit(
     match input.action {
         SubmitAction::Reject => evaluate_reject(
             snapshot,
+            profile,
             node,
             gate,
             active_claim.claim_revision,
             obs,
             input,
-            profile.max_review_cycles,
         ),
         SubmitAction::Pass => evaluate_pass(
             snapshot,
@@ -374,11 +366,54 @@ fn evaluate_pass(
                     ),
                 )
             })?;
-        watch_ids.push(next_node.node_id.as_str());
-        transition.node_patches.push(NodeStatusPatch::status_only(
-            &next_node.node_id,
-            NodeStatus::Ready,
-        ));
+        activate_node_and_parallel_children(
+            snapshot,
+            profile,
+            next_node,
+            &mut watch_ids,
+            &mut transition.node_patches,
+        );
+    }
+
+    // Parallel container barrier & sliding-window `max_concurrency` promotion.
+    if let Some((parent_node, parent_gate)) =
+        parallel::resolve_parallel_parent(snapshot, profile, node)
+    {
+        let parent_id = parent_node.node_id.as_str();
+        let any_in_progress = parallel::has_in_progress_sibling_branch(
+            snapshot,
+            parent_id,
+            &node.node_id,
+            &mut watch_ids,
+        );
+        let has_pending_barrier = has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
+        if !any_in_progress && has_pending_barrier {
+            return finalize_parallel_barrier_failure(
+                snapshot,
+                profile,
+                parent_node,
+                parent_gate,
+                node,
+                gate,
+                claim_revision,
+                ClaimOutcome::Passed,
+                None,
+                obs,
+                profile.max_review_cycles,
+                &[],
+            );
+        }
+        if !has_pending_barrier {
+            promote_parallel_window(
+                snapshot,
+                profile,
+                parent_id,
+                parent_gate,
+                &node.node_id,
+                &mut watch_ids,
+                &mut transition.node_patches,
+            );
+        }
     }
 
     // Handle container completion & readiness fan-out for terminal/receipt gates.
@@ -406,16 +441,20 @@ fn evaluate_pass(
         }
     }
 
-    // Handle pre-task root container completion (e.g., `blueprint_synthesis.review` with `pass: None`).
-    handle_pre_task_root_completion(
+    // Handle root container completion (e.g., `blueprint_synthesis.review` or `mode: parallel` container).
+    if let Some(early) = handle_root_container_completion(
         snapshot,
+        profile,
         obs,
         node,
         gate,
+        claim_revision,
         current_tree,
         &mut watch_ids,
-        &mut transition.node_patches,
-    );
+        &mut transition,
+    )? {
+        return Ok(early);
+    }
 
     transition.preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
     transition.preconditions.required_predecessor_trees = required_predecessor_trees;
@@ -489,15 +528,17 @@ fn verify_pass_trace(
         }
     }
 
-    let tree_after_ok = trace.candidate_tree_after.as_ref() == Some(current_tree);
-    if &trace.candidate_tree_before != current_tree || !tree_after_ok {
-        return Err(AcddError::new(
-            ErrorCode::TaskProofUnobserved,
-            format!(
-                "trace candidate trees ({} -> {:?}) do not match current_tree '{}'",
-                trace.candidate_tree_before, trace.candidate_tree_after, current_tree
-            ),
-        ));
+    if gate.save != crate::workflow::SavePolicy::None {
+        let tree_after_ok = trace.candidate_tree_after.as_ref() == Some(current_tree);
+        if &trace.candidate_tree_before != current_tree || !tree_after_ok {
+            return Err(AcddError::new(
+                ErrorCode::TaskProofUnobserved,
+                format!(
+                    "trace candidate trees ({} -> {:?}) do not match current_tree '{}'",
+                    trace.candidate_tree_before, trace.candidate_tree_after, current_tree
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -905,56 +946,11 @@ fn handle_root_receipt_completion(
         "root receipt",
     )?);
 
-    if gate.pass.is_none() {
+    if gate.pass.is_none() && node.parent_id.is_none() {
         transition.new_run_status = Some(RunStatus::Completed);
         transition.completed_at = Some(obs.now_utc.clone());
     }
     Ok(())
-}
-
-fn handle_pre_task_root_completion<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    obs: &ValidatedObservations,
-    node: &'a GateNodeRecord,
-    gate: &MachineGateDef,
-    current_tree: &TreeOid,
-    watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    if node.kind != NodeKind::RootGate
-        || gate.pass.is_some()
-        || !is_pre_task_root_node(snapshot, node)
-    {
-        return;
-    }
-
-    let completed_parent = if let Some(ref parent_id) = node.parent_id {
-        let sibling_incomplete = snapshot.nodes.iter().any(|n| {
-            n.parent_id.as_deref() == Some(parent_id.as_str())
-                && n.node_id != node.node_id
-                && !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
-        });
-        if sibling_incomplete {
-            return;
-        }
-        watch_ids.push(parent_id.as_str());
-        let mut parent_patch = NodeStatusPatch::status_only(parent_id, NodeStatus::Completed);
-        parent_patch.accepted_tree = Some(Some(current_tree.clone()));
-        node_patches.push(parent_patch);
-        Some(parent_id.as_str())
-    } else {
-        None
-    };
-
-    let other_pre_incomplete = snapshot.nodes.iter().any(|n| {
-        is_pre_task_root_node(snapshot, n)
-            && n.node_id != node.node_id
-            && Some(n.node_id.as_str()) != completed_parent
-            && !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
-    });
-    if !other_pre_incomplete {
-        activate_tasks_after_pre_barrier(snapshot, obs, watch_ids, node_patches);
-    }
 }
 
 /// Pure helper to compute blackboard status patches when closing a container at `receipt: true`.
@@ -1116,7 +1112,7 @@ fn unblock_newly_ready_tasks<'a>(
     unlock_eligible_pending_tasks(snapshot, &task_statuses, obs, watch_ids, node_patches);
 }
 
-fn activate_tasks_after_pre_barrier<'a>(
+pub(super) fn activate_tasks_after_pre_barrier<'a>(
     snapshot: &'a RunGraphSnapshot,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,

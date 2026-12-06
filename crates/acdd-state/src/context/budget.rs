@@ -69,6 +69,14 @@ pub(super) fn preflight_mandatory(
         response_hard_cap,
     )?;
 
+    let reuse_decision = crate::runner::waves::evaluate_node_agent_reuse(
+        &req.profile.agents,
+        req.gate.agent.as_deref(),
+        &req.node,
+        req.context_reset_required,
+        req.unresolved_findings.is_some(),
+    );
+
     let mut resp = ClaimResp {
         run_id: req.run.run_id.clone(),
         node_cursor: node_cursor.clone(),
@@ -80,6 +88,8 @@ pub(super) fn preflight_mandatory(
         inspect_cmd,
         context_reset_required: req.context_reset_required,
         review_cycles: req.review_cycles,
+        session_action: reuse_decision.as_ref().map(|d| d.action),
+        session_reason: reuse_decision.map(|d| d.reason),
         contract,
         guidance,
         unresolved_findings: None,

@@ -629,6 +629,9 @@ pub fn build_rich_graph(
         scope,
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     };
 
     let nodes = vec![

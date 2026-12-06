@@ -148,10 +148,35 @@ fn admit_reclaim_in_progress(
     })
 }
 
+fn collect_active_mutating_leaves<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    branch: &'a crate::types::GateNodeRecord,
+    out: &mut Vec<&'a crate::types::GateNodeRecord>,
+) -> Result<(), AcddError> {
+    if branch.kind == NodeKind::Container {
+        for child in &snapshot.nodes {
+            if child.parent_id.as_deref() == Some(branch.node_id.as_str())
+                && crate::machine::submit::is_branch_in_progress(snapshot, child)
+            {
+                collect_active_mutating_leaves(snapshot, profile, child, out)?;
+            }
+        }
+        return Ok(());
+    }
+    if branch.status == NodeStatus::InProgress
+        && crate::machine::graph::resolve_gate_def(profile, branch)?.save
+            != crate::workflow::SavePolicy::None
+    {
+        out.push(branch);
+    }
+    Ok(())
+}
+
 /// Evaluate a claim or re-claim request purely against `snapshot` and `obs`.
 pub fn admit_claim(
     snapshot: &RunGraphSnapshot,
-    _profile: &MachineProfileInput,
+    profile: &MachineProfileInput,
     obs: &ValidatedObservations,
     input: &ClaimInput,
 ) -> Result<ClaimDecision, AcddError> {
@@ -220,7 +245,49 @@ pub fn admit_claim(
         check_post_task_integration_barrier(snapshot, obs)?;
     }
 
-    // In-place single-active constraint: at most one task/gate may be in_progress.
+    let parallel_ancestors = {
+        let mut ancestors = Vec::new();
+        let mut cur = node;
+        while let Some(ref pid) = cur.parent_id {
+            let Ok(parent_node) = find_node(snapshot, pid) else {
+                break;
+            };
+            if let Ok(parent_gate) = crate::machine::graph::resolve_gate_def(profile, parent_node) {
+                if parent_gate.mode == acdd_core::GateMode::Parallel {
+                    ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
+                }
+            }
+            cur = parent_node;
+        }
+        ancestors
+    };
+    let parent_is_parallel = !parallel_ancestors.is_empty();
+
+    for &(branch_id, parent_node, parent_gate) in &parallel_ancestors {
+        if let Some(limit) = parent_gate.max_concurrency {
+            let active_siblings = snapshot
+                .nodes
+                .iter()
+                .filter(|n| {
+                    n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
+                        && n.node_id != branch_id
+                        && crate::machine::submit::is_branch_in_progress(snapshot, n)
+                })
+                .count();
+            if active_siblings >= limit.max(1) {
+                return Err(AcddError::new(
+                    ErrorCode::TaskAlreadyClaimed,
+                    format!(
+                        "parallel container '{}' reached max_concurrency ({limit})",
+                        parent_node.node_id
+                    ),
+                ));
+            }
+        }
+    }
+
+    // In-place single-active constraint: at most one task/gate may be in_progress
+    // unless siblings are admitted under the same `mode: parallel` container.
     if snapshot.run.isolation == IsolationMode::InPlace || node.isolation == IsolationMode::InPlace
     {
         if let Some(other) = snapshot.nodes.iter().find(|n| {
@@ -228,6 +295,7 @@ pub fn admit_claim(
                 && Some(n.node_id.as_str()) != node.parent_id.as_deref()
                 && n.kind != NodeKind::Container
                 && n.status == NodeStatus::InProgress
+                && !crate::machine::submit::shares_parallel_ancestor(snapshot, profile, node, n)
         }) {
             return Err(AcddError::new(
                 ErrorCode::TaskAlreadyClaimed,
@@ -236,6 +304,64 @@ pub fn admit_claim(
                     other.node_id
                 ),
             ));
+        }
+    }
+
+    if parent_is_parallel
+        && matches!(
+            node.kind,
+            NodeKind::RootGate | NodeKind::Container | NodeKind::TaskGate
+        )
+    {
+        let my_gate = crate::machine::graph::resolve_gate_def(profile, node)?;
+        if my_gate.save != crate::workflow::SavePolicy::None {
+            let my_scope = container_scope(snapshot, node);
+            let mut active_leaves = Vec::new();
+            for &(branch_id, parent_node, _) in &parallel_ancestors {
+                for other_branch in &snapshot.nodes {
+                    if other_branch.parent_id.as_deref() != Some(parent_node.node_id.as_str())
+                        || other_branch.node_id == branch_id
+                        || !crate::machine::submit::is_branch_in_progress(snapshot, other_branch)
+                    {
+                        continue;
+                    }
+                    collect_active_mutating_leaves(
+                        snapshot,
+                        profile,
+                        other_branch,
+                        &mut active_leaves,
+                    )?;
+                }
+            }
+            for other in active_leaves {
+                let distinct_wt = other
+                    .worktree
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some_and(|other_wt| {
+                        let my_wt = input.worktree.trim();
+                        !my_wt.is_empty() && my_wt != other_wt
+                    });
+                if distinct_wt {
+                    continue;
+                }
+                let other_scope = container_scope(snapshot, other);
+                let overlaps = if my_scope.is_empty() || other_scope.is_empty() {
+                    true
+                } else {
+                    acdd_core::path_policy::scopes_overlap(&my_scope, &other_scope)
+                };
+                if overlaps {
+                    return Err(AcddError::new(
+                        ErrorCode::TaskScopeConflict,
+                        format!(
+                            "parallel branch '{}' (save: {:?}) scope overlaps active branch '{}' without worktree isolation",
+                            node.node_id, my_gate.save, other.node_id
+                        ),
+                    ));
+                }
+            }
         }
     }
 

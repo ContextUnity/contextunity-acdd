@@ -1,24 +1,27 @@
 //! Rejection evaluation: structured findings, attempt and cumulative review-cycle escalation, and `fail`/`fail_drift` routing.
 
+use super::parallel::finalize_parallel_barrier_failure;
 use super::review_evidence::validate_review_evidence;
 use crate::machine::graph::build_preconditions;
-use crate::machine::inputs::{MachineGateDef, MachineProofKind, SubmitEvaluation, SubmitInput};
+use crate::machine::inputs::{
+    MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
+};
 use crate::types::{
-    ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateArtifactRecord, GateNodeRecord, NodeStatus,
-    RejectionKind, RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RejectionKind, RunGraphSnapshot,
+    SubmitAction, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use serde_json::json;
 
 pub(super) fn evaluate_reject(
     snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
     node: &GateNodeRecord,
     gate: &MachineGateDef,
     claim_revision: u32,
     obs: &ValidatedObservations,
     input: &SubmitInput,
-    max_review_cycles: u32,
 ) -> Result<SubmitEvaluation, AcddError> {
+    let max_review_cycles = profile.max_review_cycles;
     let findings = input.rejection_findings.as_ref().ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
@@ -75,33 +78,81 @@ pub(super) fn evaluate_reject(
         .max_by_key(|t| t.trace_row_id.unwrap_or(0))
         .and_then(|t| t.trace_row_id);
 
-    let reset_worker_context = findings.kind == RejectionKind::ArchitecturalDrift;
-    let reset_gate_id =
-        reset_worker_context.then(|| gate.fail.as_deref().unwrap_or(node.gate_id.as_str()));
-    let findings_payload = json!({
-        "kind": findings.kind,
-        "reset_worker_context": reset_worker_context,
-        "reset_gate_id": reset_gate_id,
-        "summary": findings.summary,
-        "blackboard_message_id": findings.blackboard_message_id,
-        "items": findings.items,
-        "trace_row_id": latest_trace_row_id,
-    });
+    let reset_gate_id = (findings.kind == RejectionKind::ArchitecturalDrift)
+        .then(|| gate.fail.as_deref().unwrap_or(node.gate_id.as_str()));
 
-    let artifact = GateArtifactRecord {
-        run_id: snapshot.run.run_id.clone(),
-        node_id: node.node_id.clone(),
+    if let Some((parent_node, parent_gate)) =
+        super::parallel::resolve_parallel_parent(snapshot, profile, node)
+    {
+        let mut watch_ids = vec![node.node_id.as_str(), parent_node.node_id.as_str()];
+        let has_in_flight = super::parallel::has_in_progress_sibling_branch(
+            snapshot,
+            parent_node.node_id.as_str(),
+            &node.node_id,
+            &mut watch_ids,
+        );
+        if has_in_flight {
+            let artifact = super::parallel::build_findings_artifact(
+                &snapshot.run.run_id,
+                &node.node_id,
+                claim_revision,
+                findings,
+                reset_gate_id,
+                Some(true),
+                latest_trace_row_id,
+                &obs.now_utc,
+            )?;
+            let mut park_patch =
+                crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
+            park_patch.attempt = Some(node.attempt + 1);
+            let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
+            return Ok(SubmitEvaluation::Apply(TransitionPlan {
+                preconditions,
+                bump_run_generation: true,
+                new_run_status: None,
+                new_root_cycle_count: None,
+                completed_at: None,
+                node_patches: vec![park_patch],
+                dependency_patches: Vec::new(),
+                claim_patches: vec![ClaimOutcomePatch {
+                    node_id: node.node_id.clone(),
+                    claim_revision,
+                    outcome: ClaimOutcome::Rejected,
+                    ended_at: obs.now_utc.clone(),
+                }],
+                new_artifacts: vec![artifact],
+                new_blackboard: Vec::new(),
+                blackboard_patches: Vec::new(),
+                new_subtasks: Vec::new(),
+                significant_transition: true,
+            }));
+        }
+        return finalize_parallel_barrier_failure(
+            snapshot,
+            profile,
+            parent_node,
+            parent_gate,
+            node,
+            gate,
+            claim_revision,
+            ClaimOutcome::Rejected,
+            Some(findings),
+            obs,
+            max_review_cycles,
+            &[],
+        );
+    }
+
+    let artifact = super::parallel::build_findings_artifact(
+        &snapshot.run.run_id,
+        &node.node_id,
         claim_revision,
-        kind: ArtifactKind::Findings,
-        payload_json: serde_json::to_string(&findings_payload).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to serialize findings artifact: {err}"),
-            )
-        })?,
-        snapshot_commit: None,
-        created_at: obs.now_utc.clone(),
-    };
+        findings,
+        reset_gate_id,
+        None,
+        latest_trace_row_id,
+        &obs.now_utc,
+    )?;
 
     let target_fail_id = if findings.kind == RejectionKind::ArchitecturalDrift {
         gate.fail_drift

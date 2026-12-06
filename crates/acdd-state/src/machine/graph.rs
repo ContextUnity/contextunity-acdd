@@ -159,6 +159,9 @@ pub fn build_initial_run_graph(
                     scope: Vec::new(),
                     extended_scope: Vec::new(),
                     active_span_id: None,
+                    last_session_id: None,
+                    reuse_count: 0,
+                    last_context_tokens: None,
                 });
 
             for task in matched_tasks {
@@ -305,14 +308,24 @@ impl RunGraphBuilder<'_> {
             scope: gate.scope.clone(),
             extended_scope: Vec::new(),
             active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
         });
 
+        let parallel_limit = match gate.mode {
+            acdd_core::GateMode::Parallel => gate
+                .max_concurrency
+                .unwrap_or(gate.children.len())
+                .max(1),
+            acdd_core::GateMode::Linear => 1,
+        };
         for (child_idx, child) in gate.children.iter().enumerate() {
             self.append_root_gate_nodes(
                 child,
                 Some(&node_id),
                 path_gates.clone(),
-                activate_entry && child_idx == 0,
+                activate_entry && child_idx < parallel_limit,
             )?;
         }
 
@@ -388,6 +401,9 @@ impl RunGraphBuilder<'_> {
             scope: task.scope.clone(),
             extended_scope: task.extended_scope.clone(),
             active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
         });
 
         for (g_idx, gate) in matched_gates.iter().enumerate() {
@@ -433,6 +449,9 @@ impl RunGraphBuilder<'_> {
                 scope: merge_task_and_gate_scope(&task.scope, &gate.scope),
                 extended_scope: task.extended_scope.clone(),
                 active_span_id: None,
+                last_session_id: None,
+                reuse_count: 0,
+                last_context_tokens: None,
             });
         }
 
