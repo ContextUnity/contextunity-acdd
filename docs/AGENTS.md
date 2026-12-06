@@ -42,7 +42,7 @@ to code symbols in the SQLite code map. Follow these structural standards:
    doc_type: architecture
    ---
    ```
-   ACDD uses `doc_type` for filtered documentation search (`search_docs`).
+   ACDD uses `doc_type` for filtered documentation search (`acdd_search(scope="docs")`).
 
 2. **Heading chunking**:
    Use clear second-level (`##`) and third-level (`###`) headings. ACDD splits

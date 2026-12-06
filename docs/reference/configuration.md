@@ -201,7 +201,7 @@ modules:
 
 | Preset (`preset:`) | Enabled Subsystems | Active CLI / MCP Surface |
 | --- | --- | --- |
-| `full` *(default)* | `code`, `docs`, `spec`, `state`, `blackboard` | All CLI commands and all 18 static MCP tools |
+| `full` *(default)* | `code`, `docs`, `spec`, `state`, `blackboard` | All CLI commands and all 17 static MCP tools |
 | `index` | `code`, `docs` | Code/docs CLI + 12 MCP tools (`code_map_*`, `ast_grep_search`, `acdd_search`, `get_doc`, `acdd_read`, `acdd_guide`) |
 | `spec` | `spec`, `docs` | Stateless CLI `acdd validate` / `roadmap` / `draft` + 4 MCP tools (`get_doc`, `acdd_search`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation |
 | `state` | `state`, `blackboard`, `spec` | State/spec CLI + 7 MCP tools (`acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard`, `acdd_read`, `acdd_guide`) |
