@@ -172,7 +172,7 @@ subtasks:
 ```
 
 - **Wave**: `1` | **Budget**: `~450` net prod LOC.
-- **Seam & mutation proof (`AC-02`)**: `tests/query_context/` and `tests/mcp/` prove internal bridge code-map, doc, and seam queries run through `CodeMapReader` with zero raw SQL in `src/state_bridge/` internal query modules and `acdd lint crates/acdd-index src --categories arch` passes.
+- **Seam & mutation proof (`AC-02`)**: `tests/query_context/` and `tests/mcp/` prove internal bridge code-map, doc, and seam queries run through `CodeMapReader` with zero raw SQL in `src/state_bridge/` internal query modules and `acdd lint crates/acdd-index --categories arch` + `acdd lint src --categories arch` pass.
 
 ### task: workspace-services-and-cli-mcp-unification
 
@@ -192,6 +192,7 @@ scope:
   - src/cli/
   - src/mcp/
   - src/telemetry.rs
+  - tests/query_context/
   - tests/mcp/
   - tests/acdd/
   - tests/core/
@@ -204,7 +205,7 @@ subtasks:
 ```
 
 - **Wave**: `2` | **Budget**: `~450` net prod LOC.
-- **Seam & mutation proof (`AC-03`)**: `tests/mcp/` (including `mode_aware_read.rs` and freshness/admission suites), `tests/acdd/`, and `tests/core/` prove CLI, MCP, and telemetry dispatch through canonical owners with zero raw `rusqlite` or `SqliteStateReader` in `src/` (`acdd lint crates/acdd-index src --categories arch`).
+- **Seam & mutation proof (`AC-03`)**: `tests/mcp/` (including `mode_aware_read.rs` and freshness/admission suites), `tests/acdd/`, and `tests/core/` prove CLI, MCP, and telemetry dispatch through canonical owners with zero raw `rusqlite` or `SqliteStateReader` in `src/` (`acdd lint crates/acdd-index --categories arch` + `acdd lint src --categories arch`).
 
 ### task: enforce-host-isolation-lint-and-deps
 
@@ -231,7 +232,7 @@ subtasks:
 ```
 
 - **Wave**: `3` | **Budget**: `~200` net prod LOC.
-- **Seam & mutation proof (`AC-04`)**: `acdd lint crates/acdd-index src --categories arch` and `cargo test --test commitment_integrity` pass and fail closed if any host `src/**` file adds a `rusqlite`, `tree_sitter`, or `pulldown_cmark` import.
+- **Seam & mutation proof (`AC-04`)**: `acdd lint crates/acdd-index --categories arch`, `acdd lint src --categories arch`, and `cargo test --test commitment_integrity` pass and fail closed if any host `src/**` file adds a `rusqlite`, `tree_sitter`, or `pulldown_cmark` import.
 
 ### task: docs-adr-and-roadmap-reconciliation
 
