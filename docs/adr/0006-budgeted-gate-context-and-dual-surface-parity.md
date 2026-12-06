@@ -32,7 +32,7 @@ AI coding assistants and human/CI terminal operators must observe identical sema
 
 > [!IMPORTANT]
 > Invariant: Read, query, and navigation surfaces deliver results only through the budgeted response envelope.
-> - INV-READ-SURFACES-RESPONSE-ONLY: `acdd_read`, `code_map_*`, `ast_grep_search`, `search_docs` / `get_doc`, `acdd_guide` (other than `topic: "init"`), and their CLI equivalents return results only through the response envelope under this budget and its continuations and never write files; file writes stay with state commands, index build, and init (`acdd init` / `acdd_guide(topic: "init")`). Opt-in debug telemetry is owned by `src/telemetry.rs`, is not a tool output surface, and its content redaction is governed by the planned AC-013 trust-boundary milestone. `ARCH-READ-SURFACE-NO-WRITE*` lint rules in `.acdd/lint/rules.yaml` enforce it. [`acdd_read_tool`](../../src/engine/reader.rs)
+> - INV-READ-SURFACES-RESPONSE-ONLY: `acdd_read`, `code_map_*`, `ast_grep_search`, `acdd_search` / `get_doc`, `acdd_guide` (other than `topic: "init"`), and their CLI equivalents return results only through the response envelope under this budget and its continuations and never write files; file writes stay with state commands, index build, and init (`acdd init` / `acdd_guide(topic: "init")`). Opt-in debug telemetry is owned by `src/telemetry.rs`, is not a tool output surface, and its content redaction is governed by the planned AC-013 trust-boundary milestone. `ARCH-READ-SURFACE-NO-WRITE*` lint rules in `.acdd/lint/rules.yaml` enforce it. [`acdd_read_tool`](../../src/engine/reader.rs)
 
 ### 3. Six-Tier `ClaimResp` Context Budget Reservation
 

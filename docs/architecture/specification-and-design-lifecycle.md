@@ -50,7 +50,7 @@ flowchart LR
   Verify --> C34["Live C3/C4 Graph & Traceability<br/>(acdd-index + governs/cites_doc)"]
 ```
 
-- **Small (`S`) -> Ephemeral / Root-Only Run**: Single-purpose runs (`acdd start --goal ...` with `--workflow` referencing custom or copied `audit` / `spec_planning` workflows in `.acdd/workflows/`) using `inherit: audit`, `inherit: base`, or `inherit: none` and `save: none` (and explicit `save.report` paths under `.acdd/reports/*.{md,json}` when emitting reports).
+- **Small (`S`) -> Ephemeral / Root-Only Run**: Single-purpose runs (`acdd start --goal ...` with `--workflow` referencing custom or copied `audit` / `spec_planning` workflows in `.acdd/workflows/`) using `inherit: audit`, `inherit: base`, or `inherit: none` and `save: none` (or `save: { readonly: { report: ".acdd/reports/*.{md,json}" } }` when emitting reports).
 - **Medium (`M`) -> In-Place Plan Run (`--in-place` or `git.isolation: in_place` workflow)**: Coherent multi-step changes on the active working tree (`docs/plans/*.md`) with clear `AC-*` targets, ordered tasks and subtasks, `save: none` (zero auto-commits), and independent review.
 - **Large (`L`) -> Worktree Milestone Run (`.acdd/workflows/default.yaml` / `code`)**: Architectural or concurrent multi-task changes (`docs/milestones/*.md`) requiring pre-task `blueprint_synthesis` (`synthesize` -> `review`, mapping `AC-*` criteria, `C2` boundary impact, `ADR` requirements, and `SAD` updates into per-task slices), isolated Git worktrees, scoped build verification (`code.lint` + `rust-check-and-test` in this repository's `.acdd/workflows/default.yaml`, or `code.seam` reachability in embedded `code` / opt-in overrides), and bound `handoff` archival.
 

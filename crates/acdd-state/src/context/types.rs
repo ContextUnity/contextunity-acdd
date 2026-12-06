@@ -78,7 +78,12 @@ impl ClaimContextRequest {
 
     /// Soft target ceiling for optional Tiers 2–6, never exceeding `effective_hard_max_bytes()`.
     pub(crate) fn optional_target_cap(&self) -> usize {
-        self.response_max_bytes.min(self.effective_hard_max_bytes())
+        let base = self.response_max_bytes.min(self.effective_hard_max_bytes());
+        if self.full_detail {
+            base.saturating_sub(4_096)
+        } else {
+            base
+        }
     }
 
     /// Byte ceiling for recording `omitted_sections`: uses `optional_target_cap()` when Tier 1 fits,

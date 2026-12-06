@@ -78,7 +78,7 @@ State operations map symmetrically across the flat CLI and five state MCP tools 
 | Swarm Ops | `acdd_state(action: "swarm_claim \| swarm_pulse \| swarm_wait")` | `acdd swarm claim\|pulse\|wait` | Atomic shard claim, `< 5 ms` read-only pulse, and bounded settle wait |
 | Blackboard | `acdd_blackboard(action: "read \| post \| wait")` | `acdd blackboard --action read\|post\|wait` | Scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing and bounded wait |
 
-- **Optional `worktree` selector**: supported across all 18 built-in MCP tools and `<domain>_<name>` plugin tools (see [CLI reference](cli.md) and [MCP tools](mcp-tools.md)). Out-of-workflow `roadmap` and `draft` actions are excluded from MCP `acdd_state` and fail closed with redirect hints to CLI `acdd roadmap` and `acdd draft`.
+- **Optional `worktree` selector**: supported across all 17 built-in MCP tools and `<domain>_<name>` plugin tools (see [CLI reference](cli.md) and [MCP tools](mcp-tools.md)). Out-of-workflow `roadmap` and `draft` actions are excluded from MCP `acdd_state` and fail closed with redirect hints to CLI `acdd roadmap` and `acdd draft`.
 - **Enforced invariants (`[ENFORCED]`)**: in Tier 6 `ClaimResp.context_lenses`, `docs.invariants` marks invariants backed by `.acdd/lint/*.yaml` `rules` or `acdd-rule` blocks with `[ENFORCED]`.
 - **Scoped vs. workspace lint checks**: `code.lint` runs scoped to the task's files on task gates and workspace-wide on root gates, binding `index_generation` and `live_files_digest` into `execution_digest`.
 
@@ -186,7 +186,7 @@ Manage Git checkpoints via `acdd snapshot <save|restore|list|clear> ...` or `acd
 - **`list`**: lists saved snapshot revisions for a task or standalone label.
 - **`clear`**: deletes one revision (`--rev`), refs older than `<N><s|m|h|d|w>` (`--older-than`), a named prefix, or `--all` (alias `--delete`).
 - **Task vs. standalone refs**: omitting `--run` resolves to task mode if the target matches an unambiguously resolved active run (cleaned up automatically on `deliver`, run `clear`, or `handoff`). When clearing with `--rev` or `--older-than` without `--run`, it targets standalone refs at `refs/acdd/snapshots/_adhoc/<label>/r<rev>`, which task lifecycle events never delete.
-- **Workflow hook**: `save.post: snapshot` is valid only on leaf task gates.
+- **Workflow hook**: `save: snapshot` is valid only on leaf task/shard gates.
 
 ---
 
@@ -258,30 +258,31 @@ primary repository root and common Git dir via
 
 - **State DB**: `<primary_worktree>/.acdd/state.sqlite` (overridable via `state_db` / `--state-db`)
 - **Run trace dir**: `<primary_worktree>/.acdd/run/<run_id>/traces.jsonl` (pruned via `retain_traces`, default `20`)
-- **Report artifacts (`save.report`)**: `<primary_worktree>/.acdd/reports/...` (when `save.report` targets `.acdd/`, gitignored by default) or `<target_worktree>/<relpath>` (participates in scoped commits when `save.post: commit`)
+- **Report artifacts (`save.{readonly,snapshot,commit,handoff}.report`)**: `<primary_worktree>/.acdd/reports/...` (confined strictly under `.acdd/reports/`, gitignored by default)
 - **Advisory locks & backup** (inside `<git_common_dir>/acdd/`):
   - `repo.lock`: Serializes Git branch/worktree/ref mutations and run initialization
   - `backup.lock`: Serializes snapshot backup creation and recovery promotion
   - `traces.lock`: Serializes run trace retention pruning
   - `state.bak.sqlite`: Verified SQLite online-backup snapshot maintained atomically alongside `_sqlite_meta.write_seq` / `last_backup_seq`
 
-### Schema (`v3`: 9 domain tables + `_sqlite_meta`)
+### Schema (`v5`: 10 domain tables + `_sqlite_meta`)
 
 [`crates/acdd-state/src/store/sqlite/schema.rs`](../../crates/acdd-state/src/store/sqlite/schema.rs)
-defines `_sqlite_meta` (`schema_version = 3`, `write_seq`, `last_backup_seq`) plus
-9 pure domain tables:
+defines `_sqlite_meta` (`schema_version = 5`, `write_seq`, `last_backup_seq`) plus
+10 pure domain tables:
 
 | Table | Purpose |
 | --- | --- |
-| `runs` | Run identity, `spec_id`, `attached_specs_json`, resolved `profile_json`, `spec_digest`, `isolation`, `target_base`, `status`, `generation` |
-| `gate_nodes` | Hierarchical nodes (`container`, `root_gate`, `task`, `task_gate`), status, `node_version`, `claim_revision`, `contract_revision`, trees, scopes |
+| `runs` | Run identity, `spec_id`, `inputs_json`, `event_json`, `attached_specs_json`, resolved `profile_json`, `spec_digest`, `isolation`, `target_base`, `status`, `generation` |
+| `gate_nodes` | Hierarchical nodes (`container`, `root_gate`, `task`, `task_gate`), status, `node_version`, `claim_revision`, `contract_revision`, trees, scopes, `last_session_id`, `reuse_count`, `last_context_tokens`, `supervisor_interventions` |
 | `task_dependencies` | Intra-run and cross-run task dependency DAG edges and satisfaction flags |
 | `subtasks` | Subtask status (`pending \| in_progress \| completed \| cancelled`) with mandatory terminal `evidence` CHECK constraint |
 | `gate_claims` | Active and historical claim revisions (`active \| passed \| rejected \| superseded \| reopened \| cancelled`) |
 | `gate_traces` | Observed command, action, and check verification runs (`running`, `passed`, `failed`, `timed_out`, `check_failed`, `scope_violation`, `aborted`) |
 | `gate_artifacts` | Structured `proof`, `findings`, `receipt`, and accepted candidate tree JSON + commit OIDs |
-| `blackboard` | Scoped coordination messages (`draft \| notes \| findings \| blockers \| decisions \| deferred`) with resolution status |
+| `blackboard` | Scoped coordination messages (`draft \| notes \| findings \| blockers \| decisions \| deferred`) with `thread_id`, `seq`, `mentions_json`, and resolution status |
 | `run_tombstones` | Compact closed-run summaries, `metrics_json`, and cleanup manifests retained across `archive` / `prune` / `clear` |
+| `swarm_inputs` | Versioned run `inputs`/`event` and gate-level `swarm` coalescing inputs |
 
 When `.acdd/state.sqlite` is missing or damaged, `SqliteStateBackend` restores from
 `<git_common_dir>/acdd/state.bak.sqlite` under `backup.lock`, reconciles
@@ -299,4 +300,4 @@ committed archive manifests and tombstones, and verifies SQLite `quick_check`.
 | **`3`** | State, Gate & Scope | `TASK_ALREADY_CLAIMED`, `STALE_CLAIM_REVISION`, `TASK_REVIEW_NOT_INDEPENDENT`, `OUT_OF_SCOPE_CHANGES`, `TASK_SCOPE_CONFLICT`, `TASK_PROOF_UNOBSERVED`, `TASK_CANDIDATE_MISMATCH`, `TASK_NOT_INTEGRATED`, `PRE_TASK_ARTIFACT_STALE`, `DEPENDENT_TASK_COMPLETED`, `DOMAIN_CAPABILITY_UNAVAILABLE`, `MAIN_BRANCH_PROTECTED` |
 | **`4`** | Execution, Git & Storage | `GATE_VERIFICATION_FAILED`, `RUNNER_NO_SUBMISSION`, `GIT_INTEGRATION_CONFLICT`, `EXTERNAL_GIT_DRIFT`, `MUTATING_ACTION_UNCERTAIN_OUTCOME`, `BACKEND_CONFLICT` |
 
-Additional validation diagnostics include `WORKFLOW_VALID` (pass diagnostic from `acdd validate` for resolved `WorkflowDef` documents), structured `AcddError.diag_code` spec diagnostics (`SPEC_FIELD_UNKNOWN`, `SPEC_ITEM_UNKNOWN`, `ITEM_DEPENDENCY_UNKNOWN` on `ACDD_SPEC_SCHEMA_INVALID`), `MEMORY_EVIDENCE_UNKNOWN` (when newly added/changed `evidence` entries vs `HEAD` in `memory` specs fail verification against active-run blackboard `#<id>` / `blackboard#<id>`, active/archived workspace Spec `<SPEC_ID>` / `<SPEC_ID>#<item_ref>`, or confined file paths in [`verify.rs`](../../crates/acdd-state/src/usecases/verify.rs)), and registry-local `FEATURE_REQUIRED_BY_PRESET` text inside `ACDD_WORKFLOW_SCHEMA_INVALID` `message` from `SubsystemRegistry::validate()` ([`subsystems.rs`](../../crates/acdd-core/src/subsystems.rs)), while cross-layer workspace-preset vs. workflow `modules.required` mismatches emit `DOMAIN_CAPABILITY_UNAVAILABLE` ([`validate.rs`](../../crates/acdd-state/src/workflow/validate.rs)). See [configuration](configuration.md#state-storage-and-module-toggles), [CLI reference](cli.md), and [MCP tools](mcp-tools.md) for the exact `StartReq` / `StateInput`, `SyncReq` / `SyncResp`, `DraftReq` / `DraftResp`, `ValidateReq`, and `RoadmapReq` / `RoadmapSpecEntry` field contracts.
+Additional validation diagnostics include `WORKFLOW_VALID` (pass diagnostic from `acdd validate` for resolved `WorkflowDef` documents), structured `AcddError.diag_code` spec diagnostics (`SPEC_FIELD_UNKNOWN`, `SPEC_ITEM_UNKNOWN`, `ITEM_DEPENDENCY_UNKNOWN` on `ACDD_SPEC_SCHEMA_INVALID`), `MEMORY_EVIDENCE_UNKNOWN` (when newly added/changed `evidence` entries vs `HEAD` in `memory` specs fail verification against active-run blackboard `#<id>` / `blackboard#<id>`, active/archived workspace Spec `<SPEC_ID>` / `<SPEC_ID>#<item_ref>`, or confined file paths in [`verify.rs`](../../crates/acdd-state/src/usecases/verify.rs)), and registry-local `FEATURE_REQUIRED_BY_PRESET` text inside `ACDD_WORKFLOW_SCHEMA_INVALID` `message` from `SubsystemRegistry::validate()` ([`subsystems.rs`](../../crates/acdd-core/src/subsystems.rs)), while cross-layer workspace-preset vs. workflow `modules.required` mismatches emit `DOMAIN_CAPABILITY_UNAVAILABLE` ([`validate/mod.rs`](../../crates/acdd-state/src/workflow/validate/mod.rs)). See [configuration](configuration.md#state-storage-and-module-toggles), [CLI reference](cli.md), and [MCP tools](mcp-tools.md) for the exact `StartReq` / `StateInput`, `SyncReq` / `SyncResp`, `DraftReq` / `DraftResp`, `ValidateReq`, and `RoadmapReq` / `RoadmapSpecEntry` field contracts.

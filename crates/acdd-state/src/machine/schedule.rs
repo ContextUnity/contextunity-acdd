@@ -1,7 +1,11 @@
 //! Pure DAG readiness, pre/post-task barriers, `in_place` single-active constraints,
 //! non-overlapping scope checks, and topological wave scheduling.
 
-use crate::machine::graph::{container_scope, is_post_task_root_node, is_pre_task_root_node};
+use crate::machine::graph::{
+    container_scope, is_post_task_root_node, is_pre_task_root_node, resolve_gate_def_in_snapshot,
+    shares_parallel_ancestor,
+};
+use crate::machine::inputs::{to_machine_profile, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, ValidatedObservations,
 };
@@ -228,36 +232,32 @@ fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> b
     false
 }
 
-fn share_container_ancestor(
-    snapshot: &RunGraphSnapshot,
-    a: &GateNodeRecord,
-    b: &GateNodeRecord,
-) -> bool {
-    let mut a_pid = a.parent_id.as_deref();
-    while let Some(pid) = a_pid {
-        let mut b_pid = b.parent_id.as_deref();
-        while let Some(opid) = b_pid {
-            if opid == pid {
-                return true;
-            }
-            b_pid = snapshot
-                .nodes
-                .iter()
-                .find(|n| n.node_id == opid)
-                .and_then(|n| n.parent_id.as_deref());
-        }
-        a_pid = snapshot
-            .nodes
-            .iter()
-            .find(|n| n.node_id == pid)
-            .and_then(|n| n.parent_id.as_deref());
+/// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.
+pub(crate) fn decode_machine_profile_from_run(
+    run: &crate::types::RunRecord,
+) -> Option<MachineProfileInput> {
+    if run.profile_json.is_empty() {
+        return None;
     }
-    false
+    let workflow =
+        serde_json::from_str::<crate::workflow::ResolvedWorkflow>(&run.profile_json).ok()?;
+    to_machine_profile(&workflow, None).ok()
 }
 
 /// Compute ready nodes, post-task barrier status, and topological execution waves.
 pub fn compute_schedule(
     snapshot: &RunGraphSnapshot,
+    obs: &ValidatedObservations,
+) -> Result<ScheduleReport, AcddError> {
+    let decoded = decode_machine_profile_from_run(&snapshot.run);
+    compute_schedule_with_profile(snapshot, decoded.as_ref(), obs)
+}
+
+/// Compute ready nodes, post-task barrier status, and topological execution waves
+/// using an already-decoded [`MachineProfileInput`] when available.
+pub(crate) fn compute_schedule_with_profile(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
     obs: &ValidatedObservations,
 ) -> Result<ScheduleReport, AcddError> {
     let pre_task_satisfied = pre_task_barrier_satisfied(snapshot);
@@ -292,7 +292,8 @@ pub fn compute_schedule(
                 && !snapshot.nodes.iter().any(|other| {
                     other.node_id != node.node_id
                         && other.status == NodeStatus::InProgress
-                        && share_container_ancestor(snapshot, node, other)
+                        && profile
+                            .is_some_and(|p| shares_parallel_ancestor(snapshot, p, node, other))
                 });
             if !blocked_by_in_place {
                 ready_root_nodes.push(node.node_id.clone());
@@ -314,7 +315,13 @@ pub fn compute_schedule(
             continue;
         };
         let deps_satisfied = task_dependencies_satisfied(snapshot, task_ref, obs);
-        if is_task_schedule_eligible(snapshot, task_node, &claimed_scopes, deps_satisfied) {
+        if is_task_schedule_eligible(
+            snapshot,
+            profile,
+            task_node,
+            &claimed_scopes,
+            deps_satisfied,
+        ) {
             ready_tasks.push(task_ref.clone());
         }
     }
@@ -350,6 +357,7 @@ pub(crate) fn claimed_unfinished_scopes(
 /// Canonical schedule-eligibility check for a task node in an active run graph.
 pub(crate) fn is_task_schedule_eligible(
     snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
     task_node: &GateNodeRecord,
     claimed_unfinished: &[(TaskRef, Vec<String>)],
     deps_satisfied: bool,
@@ -357,7 +365,14 @@ pub(crate) fn is_task_schedule_eligible(
     if !pre_task_barrier_satisfied(snapshot) {
         return false;
     }
-    if snapshot.run.isolation == IsolationMode::InPlace && has_any_in_progress_node(snapshot) {
+    if snapshot.run.isolation == IsolationMode::InPlace
+        && snapshot.nodes.iter().any(|other| {
+            other.node_id != task_node.node_id
+                && other.kind != NodeKind::Container
+                && other.status == NodeStatus::InProgress
+                && !profile.is_some_and(|p| shares_parallel_ancestor(snapshot, p, task_node, other))
+        })
+    {
         return false;
     }
     if !matches!(task_node.status, NodeStatus::Ready | NodeStatus::Pending) {
@@ -368,6 +383,9 @@ pub(crate) fn is_task_schedule_eligible(
     };
     if !deps_satisfied {
         return false;
+    }
+    if task_all_gates_save_none(snapshot, profile, task_node) {
+        return true;
     }
     let my_scope = container_scope(snapshot, task_node);
     !claimed_unfinished.iter().any(|(other_ref, other_scope)| {
@@ -384,6 +402,26 @@ pub(crate) fn is_task_schedule_eligible(
                 )
             });
         !distinct_worktree && scopes_overlap(&my_scope, other_scope)
+    })
+}
+
+fn task_all_gates_save_none(
+    snapshot: &RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    task_node: &GateNodeRecord,
+) -> bool {
+    let Some(profile) = profile else {
+        return false;
+    };
+    let mut gates = snapshot.nodes.iter().filter(|n| {
+        n.kind == NodeKind::TaskGate && n.parent_id.as_deref() == Some(task_node.node_id.as_str())
+    });
+    let Some(first) = gates.next() else {
+        return false;
+    };
+    std::iter::once(first).chain(gates).all(|gate_node| {
+        resolve_gate_def_in_snapshot(snapshot, profile, gate_node)
+            .is_ok_and(|g| g.save == crate::workflow::SavePolicy::None)
     })
 }
 

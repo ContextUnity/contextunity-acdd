@@ -244,6 +244,8 @@ pub(super) fn dispatch(
             worktree,
             in_place,
             worktree_path,
+            inputs,
+            event,
         } => {
             let run_name = name
                 .as_deref()
@@ -257,6 +259,14 @@ pub(super) fn dispatch(
                 )?),
                 path => path,
             };
+            let inputs = inputs
+                .as_deref()
+                .map(|raw| parse_json_or_at_file(root, raw, "--inputs"))
+                .transpose()?;
+            let event = event
+                .as_deref()
+                .map(|raw| parse_json_or_at_file(root, raw, "--event"))
+                .transpose()?;
             state_ctx.command(StateCommand::Start(StartReq {
                 spec_path: specs.first().cloned(),
                 spec_paths: specs,
@@ -269,8 +279,8 @@ pub(super) fn dispatch(
                 worktree,
                 in_place,
                 worktree_path,
-                inputs: None,
-                event: None,
+                inputs,
+                event,
             }))
         }
         Command::Draft {

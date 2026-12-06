@@ -125,7 +125,7 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
 Embedded workflows (`base`, `code`, `documentation`) or repository `.acdd/workflows/default.yaml`
 and `.acdd/workflows/<name>.yaml` overlays (`version: 2`, validated via `acdd validate`, plus ready-to-copy `audit`, `spec_planning`, and `hotfix` templates in `references/acdd-workflow-examples/` and spec schema templates in `references/acdd-spec-examples/`) govern gates,
 proof schemas, contours, isolation (`--in-place` overrides to `git.isolation: in_place`, `save: none`,
-preserving `save.immutable: true`), and `save.report` (written strictly under
+preserving `immutable: true` on non-committing gates), and `save.report` (written strictly under
 `.acdd/reports/*.{md,json}` on pass). Do not assume a hardcoded gate sequence:
 
 | Workflow (`--workflow` / `inherit`) | Purpose & Gate Flow | Typical Launch Command |

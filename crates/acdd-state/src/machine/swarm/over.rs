@@ -23,30 +23,44 @@ pub(crate) struct SwarmShardItem {
     pub tags: Vec<String>,
 }
 
+/// Resolved collection produced by `swarm.over` coalescing.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ResolvedSwarmCollection {
+    /// Resolved shard items from the first non-empty branch.
+    pub items: Vec<SwarmShardItem>,
+    /// True when the winning branch was `spec.tasks`.
+    pub from_spec_tasks: bool,
+}
+
 fn resolve_expr_list(
     exprs: &[&str],
     spec_json: Option<&Value>,
     input_json: Option<&Value>,
     gate_outputs: &BTreeMap<String, Value>,
-) -> Result<Vec<SwarmShardItem>, AcddError> {
+) -> Result<ResolvedSwarmCollection, AcddError> {
     for expr in exprs {
         for (root, path) in WithSource::parse_coalesce_branches(expr)? {
             let items = resolve_branch(&root, &path, spec_json, input_json, gate_outputs, None)?;
             if !items.is_empty() {
-                return Ok(items);
+                let from_spec_tasks =
+                    root == NamespaceRoot::Spec && path.len() == 1 && path[0] == "tasks";
+                return Ok(ResolvedSwarmCollection {
+                    items,
+                    from_spec_tasks,
+                });
             }
         }
     }
-    Ok(Vec::new())
+    Ok(ResolvedSwarmCollection::default())
 }
 
 /// Evaluate `swarm.over` left-to-right across `spec.*`, `input.*`, and `<gate_id>.*`.
-pub(crate) fn resolve_swarm_over(
+pub(crate) fn resolve_swarm_over_with_origin(
     over: &WithSource,
     spec_json: Option<&Value>,
     input_json: Option<&Value>,
     gate_outputs: &BTreeMap<String, Value>,
-) -> Result<Vec<SwarmShardItem>, AcddError> {
+) -> Result<ResolvedSwarmCollection, AcddError> {
     match over {
         WithSource::Expr(expr) => {
             resolve_expr_list(&[expr.as_str()], spec_json, input_json, gate_outputs)
@@ -55,24 +69,30 @@ pub(crate) fn resolve_swarm_over(
             let refs: Vec<&str> = list.iter().map(String::as_str).collect();
             resolve_expr_list(&refs, spec_json, input_json, gate_outputs)
         }
-        WithSource::Count { count } => Ok((0..*count)
-            .map(|idx| {
-                let id = idx.to_string();
-                SwarmShardItem {
-                    id: id.clone(),
-                    item: json!({ "index": idx, "id": id }),
-                    args: None,
-                    depends_on: Vec::new(),
-                    scope: Vec::new(),
-                    tags: Vec::new(),
-                }
-            })
-            .collect()),
-        WithSource::Items { items, args } => items
-            .iter()
-            .enumerate()
-            .map(|(idx, val)| value_to_shard_item(None, val, idx, args.clone()))
-            .collect(),
+        WithSource::Count { count } => Ok(ResolvedSwarmCollection {
+            items: (0..*count)
+                .map(|idx| {
+                    let id = idx.to_string();
+                    SwarmShardItem {
+                        id: id.clone(),
+                        item: json!({ "index": idx, "id": id }),
+                        args: None,
+                        depends_on: Vec::new(),
+                        scope: Vec::new(),
+                        tags: Vec::new(),
+                    }
+                })
+                .collect(),
+            from_spec_tasks: false,
+        }),
+        WithSource::Items { items, args } => Ok(ResolvedSwarmCollection {
+            items: items
+                .iter()
+                .enumerate()
+                .map(|(idx, val)| value_to_shard_item(None, val, idx, args.clone()))
+                .collect::<Result<Vec<_>, _>>()?,
+            from_spec_tasks: false,
+        }),
     }
 }
 
@@ -159,7 +179,9 @@ fn extract_string_list(val: Option<&Value>) -> Vec<String> {
 }
 
 /// Topologically sort shard items by `depends_on`, rejecting unknown refs and cycles.
-pub(crate) fn topo_sort_shards(shards: Vec<SwarmShardItem>) -> Result<Vec<SwarmShardItem>, AcddError> {
+pub(crate) fn topo_sort_shards(
+    shards: Vec<SwarmShardItem>,
+) -> Result<Vec<SwarmShardItem>, AcddError> {
     if shards.is_empty() {
         return Ok(shards);
     }

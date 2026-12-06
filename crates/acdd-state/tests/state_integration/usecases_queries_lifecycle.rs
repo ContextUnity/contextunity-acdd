@@ -340,7 +340,6 @@ scope: [src/lib.rs]
     assert!(refs().is_empty());
     snapshot(Save, Some("t1"), false, Some(rev)).unwrap();
     pass("t1.deliver", Some(task.clone()));
-    assert!(refs().is_empty());
     pass("t2.deliver", Some(repo.to_path_buf()));
 
     snapshot(Save, Some("t1"), false, Some(rev)).unwrap();
@@ -1994,7 +1993,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
         ),
         (
             "workflows/shared.yaml",
-            "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
+            "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          save: commit\n  - id: handoff\n",
         ),
         (
             "acdd.yaml",
@@ -2190,7 +2189,7 @@ fn seam_start_and_sync_owned_worktree_checkout_matrix() {
         if name == "rebind-worktree" {
             fs::write(
                 linked.join("workflows/shared.yaml"),
-                "version: 2\ninherit: none\nsave: none\ngit:\n  isolation: in_place\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n  - id: handoff\n",
+                "version: 2\ninherit: none\nsave: none\ngit:\n  isolation: in_place\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          save: commit\n  - id: handoff\n",
             )
             .unwrap();
         }

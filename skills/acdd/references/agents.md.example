@@ -41,9 +41,9 @@ Managed worktrees live at `.worktrees/<run_name>` for runs and `.worktrees/<run_
 ### Permitted Git operations inside active workflows
 
 - Task delivery:
-  - With `save.post: commit`, ACDD creates the atomic plumbing delivery commit with `Acdd-Claim` trailer and records the receipt; do not create duplicate commits.
-  - With `save.post: none`, create scoped commits manually when required after delivery.
-  - Candidate immutability: Never modify files during `deliver` or after `review` when `save.immutable: true`. Any edit triggers `TASK_CANDIDATE_MISMATCH`.
+  - With `save: commit`, ACDD creates the atomic plumbing delivery commit with `Acdd-Claim` trailer and records the receipt; do not create duplicate commits.
+  - With `save: none`, create scoped commits manually when required after delivery.
+  - Candidate immutability: Never modify files during `deliver` or after `review` when `immutable: true` (`save: { commit: { immutable: true } }` or `save: handoff`). Any edit triggers `TASK_CANDIDATE_MISMATCH`.
 - Integration and cleanup:
   - Preserve accepted task proofs while integrating branches (`rebase-ff`, `ff-only`, `no-ff`, `squash`, or cherry-pick preserve content parity via `TreeOid`).
   - Delivered task branches merge into the run branch (automatically during `acdd run`, or via Git in manual runs); temporary task worktrees are removed upon delivery integration.
@@ -58,7 +58,7 @@ Managed worktrees live at `.worktrees/<run_name>` for runs and `.worktrees/<run_
 ## Worker orchestration
 
 - **Worker self-claim (`mode: subagent`)**: Do not call `acdd_claim` / `acdd claim` on a subagent's behalf. Dispatch only `(run, node_cursor, worker_id)` (plus the owning `worktree` when locating state) and require the worker to: (1) call `acdd_claim` / `acdd claim` itself first to obtain `ClaimResp.worktree`, (2) index/sync `ClaimResp.worktree` via `acdd --root <ClaimResp.worktree> build` (or MCP `worktree`) before reading/querying code and follow the full returned `ClaimResp`, and (3) run all edits, verification, and `acdd_submit` strictly inside `ClaimResp.worktree`. Call `acdd_claim` from the coordinator only for `mode: inline` gates or dead-worker recovery (`steal_remote`/`force`).
-- **Continuity & independence**: Reuse the same worker session across `defect` rejections (`reuse_on_reject`), and claim independent reviews with a distinct `worker_id` (`independent_from`).
+- **Continuity & independence**: Reuse the same worker session across `defect` rejections (`reuse: on_reject`), and claim independent reviews with a distinct `worker_id` (`independent_from`).
 <!-- acdd:end -->
 ```
 

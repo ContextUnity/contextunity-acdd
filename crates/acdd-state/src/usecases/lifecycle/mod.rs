@@ -22,11 +22,11 @@ pub use runs::{
     collect_integration_inputs, compute_unintegrated_tasks, generate_run_id, list_all_tombstones,
     load_active_run_graph, resolve_active_run, resolve_run_optional, LoadedRunGraph,
 };
+pub(crate) use specs::auto_select_ready_cursor_in;
 pub use specs::{
     auto_select_context_cursor, auto_select_ready_cursor, effective_spec_collections,
     parse_cursor_for_snapshot, parse_profile_from_run, to_machine_profile,
 };
-pub(crate) use specs::auto_select_ready_cursor_in;
 pub(crate) use specs::{
     compute_archive_relpath, owning_collection_for, parse_spec_in_collections,
     reconcile_restored_runs_with_archives,

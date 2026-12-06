@@ -24,6 +24,42 @@ pub struct SwarmRuntimeState {
     pub supervisor_interventions: std::collections::BTreeMap<String, u32>,
 }
 
+/// Scope filter for recipient-aware commit/change notifications.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum WaitTarget {
+    /// Wake on any committed state change in the store.
+    #[default]
+    AnyStateChange,
+    /// Wake only when a committed blackboard entry matches this run/thread/recipient filter.
+    Blackboard {
+        /// Target run ID.
+        run_id: RunId,
+        /// Optional thread ID filter.
+        thread_id: Option<String>,
+        /// Optional canonical `@mention` recipient filter (matches exact or `@all`).
+        recipient: Option<String>,
+        /// When `recipient` is `None`, require non-empty `mentions`.
+        mentions_only: bool,
+    },
+}
+
+/// Active subscription handle returned by [`StateReader::subscribe_wait`].
+pub trait WaitHandle: Send {
+    /// Block until a matching commit notification arrives or `timeout` elapses.
+    fn wait(&self, timeout: std::time::Duration) -> bool;
+}
+
+struct FallbackWaitHandle;
+
+impl WaitHandle for FallbackWaitHandle {
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        if !timeout.is_zero() {
+            std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)));
+        }
+        false
+    }
+}
+
 /// Read-only query interface over persisted runs, nodes, claims, traces, artifacts, and tombstones.
 ///
 /// Implementations on disk MUST open read-only (`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`)
@@ -97,19 +133,19 @@ pub trait StateReader: Send + Sync {
 
     /// Load persisted `runs.inputs_json`, `runs.event_json`, `gate_nodes.inputs_json`, and
     /// `gate_nodes.supervisor_interventions` for `run_id`.
-    fn load_swarm_runtime_state(
-        &self,
-        _run_id: &RunId,
-    ) -> Result<SwarmRuntimeState, AcddError> {
+    fn load_swarm_runtime_state(&self, _run_id: &RunId) -> Result<SwarmRuntimeState, AcddError> {
         Ok(SwarmRuntimeState::default())
+    }
+
+    /// Subscribe to recipient-aware commit/change notifications before reading state.
+    fn subscribe_wait(&self, _target: WaitTarget) -> Box<dyn WaitHandle + Send> {
+        Box::new(FallbackWaitHandle)
     }
 
     /// Wait for a commit/change notification up to `timeout` without busy-polling.
     fn wait_for_change(&self, timeout: std::time::Duration) -> bool {
-        if !timeout.is_zero() {
-            std::thread::sleep(timeout.min(std::time::Duration::from_millis(50)));
-        }
-        false
+        self.subscribe_wait(WaitTarget::AnyStateChange)
+            .wait(timeout)
     }
 }
 

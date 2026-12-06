@@ -8,8 +8,8 @@ mod over;
 mod transitions;
 
 pub(crate) use ctx::{
-    build_diff_json, collect_known_gate_ids, effective_swarm_gates, matches_when_ctx,
-    spec_to_json, SwarmEvalContext,
+    build_diff_json, collect_known_gate_ids, coordinator_mentions, matches_when_ctx,
+    scoped_coordinator_mention, spec_to_json, SwarmEvalContext,
 };
 pub(crate) use materialize::materialize_swarm_container;
 pub(crate) use transitions::{apply_post_submit_swarm_transitions, effective_node_status};

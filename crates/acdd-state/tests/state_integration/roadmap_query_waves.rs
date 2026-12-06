@@ -1420,7 +1420,7 @@ fn seam_roadmap_query_waves_pre_task_barrier_and_worktree_scope_overlap() {
     let ov_profile = write_profile(
         ov_root,
         "ov-worktree.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n          save: commit\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let ov_cfg = base_config(ov_root);
     let (_, ov_provider) = build_provider_with_mock(&ov_cfg.modules);
@@ -1718,7 +1718,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
     let ext_prof = write_profile(
         &lw_ext_pri,
         "ext-p.yaml",
-        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
+        "version: 2\ninherit: base\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          pass: deliver\n        - id: deliver\n          proof: none\n          need: [build]\n          save: commit\n  - id: handoff\n    proof: none\n    need: [tasks.deliver]\n    save:\n      handoff: { archive: true, prune: true }\n",
     );
     let _ = init_git_repo(&lw_ext_pri, "main");
     git_commit_all(&lw_ext_pri, "ext init");

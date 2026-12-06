@@ -133,6 +133,12 @@ pub enum Command {
         /// Explicit worktree path override.
         #[arg(long)]
         worktree_path: Option<PathBuf>,
+        /// Optional structured run inputs JSON or `@path` (`input.*` in `when:` / `swarm.over` and `ClaimResp.inputs`).
+        #[arg(long)]
+        inputs: Option<String>,
+        /// Optional triggering event payload JSON or `@path` (`event.*` in `when:`).
+        #[arg(long)]
+        event: Option<String>,
     },
     /// Draft the next sequentially numbered spec document in a configured spec collection.
     Draft {

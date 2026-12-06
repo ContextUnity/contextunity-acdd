@@ -9,10 +9,10 @@ use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
     SwarmSubmitEvaluation,
 };
-use crate::machine::swarm::{apply_post_submit_swarm_transitions, SwarmEvalContext};
 use crate::machine::schedule::{
     all_non_cancelled_tasks_completed, check_post_task_integration_barrier,
 };
+use crate::machine::swarm::{apply_post_submit_swarm_transitions, SwarmEvalContext};
 use crate::machine::verify::detect_scope_violations;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
@@ -443,7 +443,8 @@ fn evaluate_pass(
                 &node.node_id,
                 &mut watch_ids,
             );
-        let has_pending_barrier = has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
+        let has_pending_barrier =
+            has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
         if !any_in_progress && has_pending_barrier {
             return finalize_parallel_barrier_failure(
                 snapshot,

@@ -96,9 +96,9 @@ Placement rules live in `tests/AGENTS.md`. This page states only durable boundar
     one tool or language surface) or hide test assertions in harness helpers just to
     hit an arbitrary 500/800-line ceiling.
 
-## External role processes
+## External agent processes
 
-External role fixtures substitute for an unavailable language model. They consume
+External agent fixtures substitute for an unavailable language model. They consume
 production `ClaimResp` stdin guidance and submit through ACDD; the engine still owns
 identity, state transitions, validation, and command observations. Mechanical
 gates run verification and submit without invented command results. Malformed
@@ -110,7 +110,7 @@ Role runner tests exercise [`support.rs`](../../tests/acdd/support.rs) and
 [`runner_and_waves.rs`](../../tests/acdd/runner_and_waves.rs) against the compiled
 `acdd` binary (`CARGO_BIN_EXE_acdd`) with real `acdd claim`, `acdd verify`,
 `acdd submit`, and `acdd validate` execution, verifying `ACDD_AGENT_SESSION_ID`,
-`reuse_on_reject`, process-group timeout termination, and fail-closed
+`reuse: on_reject`, process-group timeout termination, and fail-closed
 `RUNNER_NO_SUBMISSION` enforcement.
 
 ## Existing harnesses

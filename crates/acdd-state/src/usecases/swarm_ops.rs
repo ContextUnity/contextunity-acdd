@@ -66,9 +66,7 @@ pub(crate) fn resolve_nearest_coordinator_and_thread(
     (coord_agent, coord_container, thread_id)
 }
 
-pub(crate) fn scoped_coordinator_mention(agent: &str, container_node_id: &str) -> String {
-    format!("@agent:{agent}@{container_node_id}")
-}
+pub(crate) use crate::machine::swarm::scoped_coordinator_mention;
 
 pub(crate) fn extract_blackboard_mentions(
     snapshot: &RunGraphSnapshot,
@@ -329,13 +327,19 @@ pub(crate) fn handle_blackboard_wait(
     let list_req = BlackboardListReq {
         limit: 100,
         offset: 0,
-        thread_id,
+        thread_id: thread_id.clone(),
         since_seq: Some(req.wait.since_seq),
-        recipient,
+        recipient: recipient.clone(),
         mentions_only: req.wait.mentions_only,
         ..BlackboardListReq::default()
     };
 
+    let waiter = reader.subscribe_wait(crate::store::traits::WaitTarget::Blackboard {
+        run_id: run.run_id.clone(),
+        thread_id,
+        recipient,
+        mentions_only: req.wait.mentions_only,
+    });
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(req.wait.timeout_seconds);
     loop {
@@ -363,7 +367,7 @@ pub(crate) fn handle_blackboard_wait(
                 timed_out: true,
             });
         }
-        reader.wait_for_change(deadline - now);
+        waiter.wait(deadline - now);
     }
 }
 
@@ -458,7 +462,10 @@ pub(crate) fn handle_swarm_pulse(
         }
         if matches!(node.kind, NodeKind::Container | NodeKind::Task) {
             match node.status {
-                NodeStatus::Pending | NodeStatus::Ready | NodeStatus::InProgress | NodeStatus::Stale => {
+                NodeStatus::Pending
+                | NodeStatus::Ready
+                | NodeStatus::InProgress
+                | NodeStatus::Stale => {
                     unsettled_container = true;
                 }
                 NodeStatus::Escalated => failed += 1,
@@ -505,6 +512,7 @@ pub(crate) fn handle_swarm_wait(
             "swarm wait requires a positive --timeout / timeout_seconds (> 0)",
         ));
     }
+    let waiter = reader.subscribe_wait(crate::store::traits::WaitTarget::AnyStateChange);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(req.timeout_seconds);
     let pulse_req = SwarmPulseReq {
         run: req.run,
@@ -519,6 +527,6 @@ pub(crate) fn handle_swarm_wait(
         if now >= deadline {
             return Ok(pulse);
         }
-        reader.wait_for_change(deadline - now);
+        waiter.wait(deadline - now);
     }
 }

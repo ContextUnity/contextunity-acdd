@@ -11,8 +11,8 @@ use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_state::usecases::{
     BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, ClaimReq, ClearReq, ContextReq,
     ExtendScopeReq, ListReq, NextReq, ObservabilityReq, ReopenReq, RunReq, ShowReq, SnapshotReq,
-    StartReq, StateCommand, StateCommandOutput, StateQuery, StateQueryOutput, StatusReq,
-    SubmitReq, SubtaskReq, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq, SyncReq, VerifyReq,
+    StartReq, StateCommand, StateCommandOutput, StateQuery, StateQueryOutput, StatusReq, SubmitReq,
+    SubtaskReq, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq, SyncReq, VerifyReq,
 };
 use rmcp::model::CallToolResult;
 use serde_json::Value;
@@ -117,8 +117,8 @@ fn build_state_command_from_input(
                 worktree: create_wt,
                 in_place,
                 worktree_path,
-                inputs: None,
-                event: None,
+                inputs: p.inputs,
+                event: p.event,
             }))
         }
         McpStateAction::ExtendScope => {
@@ -185,7 +185,9 @@ fn build_state_command_from_input(
         | McpStateAction::Context
         | McpStateAction::SwarmClaim
         | McpStateAction::SwarmPulse
-        | McpStateAction::SwarmWait => unreachable!("routed prior to build_state_command_from_input"),
+        | McpStateAction::SwarmWait => {
+            unreachable!("routed prior to build_state_command_from_input")
+        }
     }
 }
 
@@ -289,13 +291,22 @@ async fn run_state_blocking(
                 );
             }
         };
+        let mut inner_adapter = (*adapter).clone();
+        // Reserve MCP JSON-RPC envelope + JSON-in-JSON quote-escaping headroom so `ClaimResp` fits inside `response::state_result`.
+        let outer_budget = inner_adapter
+            .response
+            .max_output_bytes
+            .clamp(1024, 56 * 1024)
+            .saturating_sub(response::ENVELOPE_RESERVE);
+        inner_adapter.response.max_output_bytes =
+            (outer_budget * 82 / 100).max(1024).min(outer_budget);
         let result = op(StateCallContext {
             server: &server,
             workspace_root: &workspace_root,
             target_root: &target_root,
             state_db: state_db.as_deref(),
             code_db,
-            adapter: &adapter,
+            adapter: &inner_adapter,
             providers,
         });
         response::state_result(result, &adapter.response, output_format, title)

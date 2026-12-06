@@ -1,28 +1,23 @@
 //! Spec collections, archive relpaths, profile-to-machine conversion, cursor resolution, and archive reconciliation.
 
 use super::cleanup::{build_tombstone_cleanup_manifest, CleanupManifestInput};
-use crate::machine::{
-    compute_schedule, MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineProfileInput,
-    MachineProofKind,
-};
+use crate::machine::compute_schedule;
 use crate::store::sqlite::backup::RestoredActiveRun;
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord,
     TerminalStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
-use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow};
+use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::SpecConfig;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, WorkerId};
-use acdd_core::schema::SchemaDef;
+use acdd_core::ids::{CommitOid, NodeCursor, RunId, RunName, WorkerId};
 use acdd_spec::{
     effective_spec_collections as spec_effective_collections, match_spec_collection,
     parse_spec_with_collections, SpecDocument, SpecStatus,
 };
-use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -110,203 +105,7 @@ pub fn parse_profile_from_run(run: &RunRecord) -> Result<ResolvedWorkflow, AcddE
     })
 }
 
-/// Convert a [`ResolvedWorkflow`] into the pure state machine's [`MachineProfileInput`],
-/// expanding explicit `specs.<name>` and `paths.<name>` entries in gate `scope:`.
-pub fn to_machine_profile(
-    profile: &ResolvedWorkflow,
-    spec_collections: Option<&BTreeMap<String, SpecConfig>>,
-) -> Result<MachineProfileInput, AcddError> {
-    let empty_specs = BTreeMap::new();
-    let effective_specs = spec_effective_collections(spec_collections.unwrap_or(&empty_specs));
-    let mut proof_schemas: BTreeMap<String, SchemaDef> = profile
-        .proofs
-        .iter()
-        .map(|(k, v)| (k.clone(), v.schema.clone()))
-        .collect();
-
-    let mut gates = Vec::with_capacity(profile.gates.len());
-    for item in &profile.gates {
-        gates.push(convert_gate_def(
-            profile,
-            item,
-            &effective_specs,
-            &mut proof_schemas,
-        )?);
-    }
-
-    Ok(MachineProfileInput {
-        profile_id: profile.workflow_id.clone(),
-        profile_json: profile.to_canonical_json()?,
-        git: MachineGitPolicy {
-            isolation: profile.git.isolation,
-            worktrees: profile.git.worktrees,
-        },
-        default_save: profile.save,
-        protected_paths: profile.protected_paths.clone(),
-        tags: profile.tags.clone(),
-        proof_schemas,
-        max_review_cycles: profile.limits.max_review_cycles,
-        gates,
-    })
-}
-
-fn expand_gate_scope(
-    raw_scope: &[String],
-    profile: &ResolvedWorkflow,
-    spec_collections: &BTreeMap<String, SpecConfig>,
-    gate_id: &str,
-) -> Result<Vec<String>, AcddError> {
-    if raw_scope.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    let mut push_unique = |pat: String| {
-        if seen.insert(pat.clone()) {
-            out.push(pat);
-        }
-    };
-    for entry in raw_scope {
-        if let Some(name) = entry.strip_prefix("specs.") {
-            let cols = acdd_spec::matching_spec_collections(spec_collections, name);
-            if cols.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': unknown spec reference '{entry}' in scope:"),
-                ));
-            }
-            let patterns: Vec<&str> = cols
-                .into_iter()
-                .flat_map(|(_, col)| col.patterns())
-                .collect();
-            if patterns.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "gate '{gate_id}': spec reference '{entry}' resolves to empty patterns"
-                    ),
-                ));
-            }
-            for pat in patterns {
-                push_unique(pat.to_owned());
-            }
-        } else if let Some(name) = entry.strip_prefix("paths.") {
-            let globs = profile.paths.get(name).ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': unknown path reference '{entry}' in scope:"),
-                )
-            })?;
-            if globs.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{gate_id}': path reference '{entry}' in scope: resolves to empty globs"),
-                ));
-            }
-            for glob in globs {
-                push_unique(glob.clone());
-            }
-        } else {
-            push_unique(entry.clone());
-        }
-    }
-    Ok(out)
-}
-
-fn convert_gate_def(
-    profile: &ResolvedWorkflow,
-    gate: &GateDef,
-    spec_collections: &BTreeMap<String, SpecConfig>,
-    proof_schemas: &mut BTreeMap<String, SchemaDef>,
-) -> Result<MachineGateDef, AcddError> {
-    let id = GateId::new(&gate.id)?;
-    let proof = match &gate.proof {
-        ProofDef::Kind(ProofKind::None) => MachineProofKind::None,
-        ProofDef::Kind(ProofKind::Command) => MachineProofKind::Command,
-        ProofDef::Kind(ProofKind::Call) => MachineProofKind::Call,
-        ProofDef::Kind(ProofKind::Review) => MachineProofKind::Review,
-        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
-            MachineProofKind::CustomSchema(name.clone())
-        }
-        ProofDef::Scheme { scheme } => {
-            let dig = acdd_core::format::canonical_json_sha256(
-                &serde_json::to_value(scheme.as_ref())
-                    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?,
-            );
-            let synthetic = format!("__inline_{}", &dig[..12]);
-            proof_schemas.insert(synthetic.clone(), *scheme.clone());
-            MachineProofKind::CustomSchema(synthetic)
-        }
-    };
-
-    let mut children = Vec::with_capacity(gate.gates.len());
-    for child in &gate.gates {
-        children.push(convert_gate_def(
-            profile,
-            child,
-            spec_collections,
-            proof_schemas,
-        )?);
-    }
-
-    let swarm = if let Some(ref sw) = gate.swarm {
-        let mut sw_gates = Vec::with_capacity(sw.gates.len());
-        for child in &sw.gates {
-            sw_gates.push(convert_gate_def(
-                profile,
-                child,
-                spec_collections,
-                proof_schemas,
-            )?);
-        }
-        Some(acdd_core::SwarmDef {
-            over: sw.over.clone(),
-            gates: sw_gates,
-            max_concurrency: sw.max_concurrency,
-            supervisor: sw.supervisor.clone(),
-        })
-    } else {
-        None
-    };
-
-    let expanded_scope = expand_gate_scope(&gate.scope, profile, spec_collections, &gate.id)?;
-
-    Ok(MachineGateDef {
-        id,
-        agent: gate.agent.clone(),
-        coordinator: gate.coordinator.clone(),
-        mode: gate.mode,
-        max_concurrency: gate.max_concurrency,
-        proof,
-        command: gate.command.clone(),
-        call: gate.call.clone(),
-        with_params: gate
-            .with
-            .clone()
-            .unwrap_or_else(|| Value::Object(Default::default())),
-        checks: gate
-            .checks
-            .iter()
-            .map(|c| MachineCheckDef {
-                qualified_name: c.check.clone(),
-                params: c.with.clone(),
-            })
-            .collect(),
-        contours: gate.contours.clone(),
-        independent_from: gate.independent_from.clone(),
-        need: gate.need.clone(),
-        pass: gate.pass.as_ref().map(|g| g.as_str().to_owned()),
-        fail: gate.fail.as_ref().map(|g| g.as_str().to_owned()),
-        fail_drift: gate.fail_drift.as_ref().map(|g| g.as_str().to_owned()),
-        max_attempts: gate.max_attempts.max(1),
-        save: gate.save.clone(),
-        scope: expanded_scope,
-        when: gate.when.clone(),
-        children,
-        swarm,
-        definition_digest: gate.definition_digest()?,
-    })
-}
+pub use crate::machine::inputs::to_machine_profile;
 
 /// Parse a user-supplied node cursor string against the tasks present in `snapshot`.
 pub fn parse_cursor_for_snapshot(
@@ -360,11 +159,7 @@ pub(crate) fn auto_select_ready_cursor_in(
     };
 
     let schedule = compute_schedule(snapshot, obs)?;
-    if let Some(root_node_id) = schedule
-        .ready_root_nodes
-        .iter()
-        .find(|nid| in_scope(nid))
-    {
+    if let Some(root_node_id) = schedule.ready_root_nodes.iter().find(|nid| in_scope(nid)) {
         return NodeCursor::from_node_id(root_node_id).map_err(AcddError::from);
     }
     for task_ref in &schedule.ready_tasks {

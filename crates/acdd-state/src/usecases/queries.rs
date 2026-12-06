@@ -192,12 +192,13 @@ pub(crate) fn resolve_gate_proof(
     let node_id = cursor.to_node_id()?;
     let target_node = crate::machine::graph::find_node(&graph, &node_id)?;
     let profile = parse_profile_from_run(&graph.run)?;
-    let gate_def = find_profile_gate_def_for_node(&graph, &profile, target_node).ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no gate definition found for '{cursor}'"),
-        )
-    })?;
+    let gate_def =
+        find_profile_gate_def_for_node(&graph, &profile, target_node).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no gate definition found for '{cursor}'"),
+            )
+        })?;
     Ok(gate_def.proof.clone())
 }
 
@@ -757,13 +758,12 @@ pub fn find_profile_gate_def_for_node_ref<'a>(
                     .and_then(|task| task.parent_id.as_deref())
                     .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid));
                 if let Some(c) = container_node {
-                    let container_def = if let Ok(NodeCursor::Root(path)) =
-                        NodeCursor::from_node_id(&c.node_id)
-                    {
-                        find_root_gate_def_ref(profile, &path, false)
-                    } else {
-                        find_swarm_container_in_workflow(&profile.gates, &c.gate_id)
-                    };
+                    let container_def =
+                        if let Ok(NodeCursor::Root(path)) = NodeCursor::from_node_id(&c.node_id) {
+                            find_root_gate_def_ref(profile, &path, false)
+                        } else {
+                            find_swarm_container_in_workflow(&profile.gates, &c.gate_id)
+                        };
                     if let Some(container_def) = container_def {
                         if let Some(ref sw) = container_def.swarm {
                             if let Some(found) =

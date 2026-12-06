@@ -65,16 +65,33 @@ fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
     Ok(())
 }
 
-fn table_has_column(conn: &Connection, table: &str, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
+fn table_has_column(
+    conn: &Connection,
+    table: &str,
+    col_name: &str,
+    step_label: &str,
+) -> Result<bool, AcddError> {
     let pragma = match table {
         "runs" => "PRAGMA table_info(runs)",
         "blackboard" => "PRAGMA table_info(blackboard)",
         "gate_nodes" => "PRAGMA table_info(gate_nodes)",
-        other => return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("unsupported table '{other}' in {step_label}"))),
+        other => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("unsupported table '{other}' in {step_label}"),
+            ))
+        }
     };
-    let map_err = |e: rusqlite::Error| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("inspect {table} ({step_label}): {e}"));
+    let map_err = |e: rusqlite::Error| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("inspect {table} ({step_label}): {e}"),
+        )
+    };
     let mut stmt = conn.prepare(pragma).map_err(map_err)?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(map_err)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(map_err)?;
     for col in rows {
         if col.map_err(map_err)? == col_name {
             return Ok(true);
@@ -127,7 +144,12 @@ fn apply_v4(conn: &Connection) -> Result<(), AcddError> {
     ];
     for (table, col, ddl) in V4_COLUMNS {
         if !table_has_column(conn, table, col, "v4")? {
-            conn.execute(ddl, []).map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v4 {table}.{col}: {e}")))?;
+            conn.execute(ddl, []).map_err(|e| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("v4 {table}.{col}: {e}"),
+                )
+            })?;
         }
     }
     conn.execute_batch(

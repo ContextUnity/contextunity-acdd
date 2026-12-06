@@ -7,13 +7,14 @@
 
 pub mod backup;
 pub mod migrations;
+mod notify;
 pub mod reader;
 mod row_decode;
 pub mod schema;
 pub mod tx;
 mod tx_ops;
 
-use crate::store::traits::{StateBackend, StateReader, StateTx};
+use crate::store::traits::{StateBackend, StateReader, StateTx, WaitHandle, WaitTarget};
 use crate::types::{
     ArtifactKind, BlackboardListReq, BlackboardPage, GateArtifactRecord, GateClaimRecord,
     GateNodeRecord, GateTraceRecord, ListRunsPage, ListRunsReq, ObservabilitySnapshot,
@@ -26,58 +27,15 @@ use acdd_core::fs::{
 };
 use acdd_core::ids::RunId;
 use rusqlite::{Connection, OpenFlags};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
-
-type CommitPair = Arc<(Mutex<u64>, Condvar)>;
-
-fn db_commit_registry() -> &'static Mutex<HashMap<PathBuf, CommitPair>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, CommitPair>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn db_commit_pair(db_path: &Path) -> CommitPair {
-    let key = db_path
-        .canonicalize()
-        .unwrap_or_else(|_| db_path.to_path_buf());
-    let mut guard = db_commit_registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard
-        .entry(key)
-        .or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new())))
-        .clone()
-}
-
-fn notify_commit_pair(pair: &CommitPair) {
-    let (lock, cvar) = &**pair;
-    let mut seq = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *seq = seq.wrapping_add(1);
-    cvar.notify_all();
-}
-
-fn wait_commit_pair(pair: &CommitPair, timeout: Duration) -> bool {
-    if timeout.is_zero() {
-        return false;
-    }
-    let (lock, cvar) = &**pair;
-    let guard = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let start_seq = *guard;
-    let bounded = timeout.min(Duration::from_millis(100));
-    let (after, _) = cvar
-        .wait_timeout_while(guard, bounded, |seq| *seq == start_seq)
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *after != start_seq
-}
 
 /// Configuration options for opening [`SqliteStateBackend`].
 #[derive(Debug, Clone)]
@@ -504,9 +462,13 @@ impl StateReader for SqliteStateReader {
         })
     }
 
+    fn subscribe_wait(&self, target: WaitTarget) -> Box<dyn WaitHandle + Send> {
+        notify::subscribe_disk_waiter(&self.db_path, target)
+    }
+
     fn wait_for_change(&self, timeout: Duration) -> bool {
-        let pair = db_commit_pair(&self.db_path);
-        wait_commit_pair(&pair, timeout)
+        self.subscribe_wait(WaitTarget::AnyStateChange)
+            .wait(timeout)
     }
 }
 
@@ -728,6 +690,7 @@ impl StateBackend for SqliteStateBackend {
         let mut wrapper = tx::SqliteTx::new(&sql_tx);
         f(&mut wrapper)?;
         let significant = wrapper.is_significant_dirty();
+        let summary = wrapper.take_commit_summary();
 
         sql_tx.commit().map_err(|err| {
             AcddError::new(
@@ -739,7 +702,7 @@ impl StateBackend for SqliteStateBackend {
         if significant {
             self.significant_dirty.store(true, Ordering::Release);
         }
-        notify_commit_pair(&db_commit_pair(&self.reader.db_path));
+        notify::notify_disk_waiters(&self.reader.db_path, &summary);
 
         Ok(())
     }
@@ -781,7 +744,7 @@ impl Drop for QueryOnlyGuard<'_> {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) struct InMemorySqliteStore {
     conn: Mutex<Connection>,
-    notifier: CommitPair,
+    notifier: Arc<notify::InProcessNotifier>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -803,12 +766,17 @@ impl InMemorySqliteStore {
         migrations::ensure_schema(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
-            notifier: Arc::new((Mutex::new(0), Condvar::new())),
+            notifier: Arc::new(notify::InProcessNotifier::default()),
         })
     }
 
+    pub(crate) fn subscribe_wait(&self, target: WaitTarget) -> Box<dyn WaitHandle + Send> {
+        self.notifier.subscribe(target)
+    }
+
     pub(crate) fn wait_for_change(&self, timeout: Duration) -> bool {
-        wait_commit_pair(&self.notifier, timeout)
+        self.subscribe_wait(WaitTarget::AnyStateChange)
+            .wait(timeout)
     }
 
     pub(crate) fn with_reader<T>(
@@ -853,13 +821,14 @@ impl InMemorySqliteStore {
             })?;
         let mut wrapper = tx::SqliteTx::new(&sql_tx);
         f(&mut wrapper)?;
+        let summary = wrapper.take_commit_summary();
         sql_tx.commit().map_err(|err| {
             AcddError::new(
                 ErrorCode::BackendConflict,
                 format!("failed to commit in-memory SQLite transaction: {err}"),
             )
         })?;
-        notify_commit_pair(&self.notifier);
+        self.notifier.notify(&summary);
         Ok(())
     }
 

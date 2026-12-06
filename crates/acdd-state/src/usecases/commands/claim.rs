@@ -291,11 +291,11 @@ fn claim_with_loaded(
                 &loaded.machine_profile,
                 node,
             )
-                .is_ok_and(|g| {
-                    loaded
-                        .machine_profile
-                        .save_none_skips_git_tree(&loaded.snapshot, node, g)
-                });
+            .is_ok_and(|g| {
+                loaded
+                    .machine_profile
+                    .save_none_skips_git_tree(&loaded.snapshot, node, g)
+            });
         let claim_tree = if skip_git_tree {
             TreeOid::new("0".repeat(40))?
         } else {
@@ -562,7 +562,10 @@ fn plan_claim_worktree(
                     let p = canonicalize_macos_var(Path::new(pwt));
                     return Ok((p, parent_task.branch.clone(), None));
                 }
+                let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
+                    .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
                 if has_git
+                    && is_mutating_gate
                     && snapshot.run.isolation == IsolationMode::Worktree
                     && profile.git.worktrees == WorktreeLifecycle::Managed
                 {

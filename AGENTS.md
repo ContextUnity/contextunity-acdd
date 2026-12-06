@@ -75,7 +75,7 @@ When authoring contracts or testing capabilities:
 <!-- acdd:contract-synthesis:start -->
 ## Architectural Blueprint Synthesis Gate (`blueprint_synthesis`)
 
-`blueprint_synthesis` (`synthesize` (role: `architect`) $\to$ `review` (role: `independent_reviewer`)) runs before tasks. Load [`contract-planning`](skills/contract-planning/SKILL.md) and:
+`blueprint_synthesis` (`synthesize` (agent: `architect`) $\to$ `review` (agent: `independent_reviewer`)) runs before tasks. Load [`contract-planning`](skills/contract-planning/SKILL.md) and:
 1. Keep blueprints strictly at the **architectural seam level** (canonical owners, layer boundaries, invariants, `incoming_seams`/`outgoing_seams`, `negative_boundaries`, `max_net_loc <= ~400-500` prod LOC, behavioral `verification_seam`s) — zero pseudocode, exact CLI flag recipes, or raw SQL in prose. Run `code_map_impact` for breaking changes before setting `scope:`, separate unrelated `AC-*`/subsystems across tasks, verify live file paths vs directory modules, keep milestone invariants aligned 1:1 with ADRs, and escalate/split unrelated upstream gaps rather than inflating task scope.
 2. Keep `protected_paths` (`Cargo.toml`, `crates/*/Cargo.toml`, `.acdd/workflows/**`) off-limits without explicit authorization.
 3. Post a concise architectural decision on `acdd_blackboard` (`topic: decisions`) and materialize per-task slices (`proof.tasks[<task_ref>]`) before submitting. Independent blueprint reviewers verify architecture, owners, scopes, and seams — never demand pseudocode or low-level code recipes during `blueprint_synthesis.review`.
@@ -113,8 +113,8 @@ Worktrees live at `.worktrees/<run_name>` for isolated runs and `.worktrees/<run
 ### Permitted Git operations inside active ACDD workflows
 
 - Task commits:
-  - With `save.post: commit`, ACDD creates the atomic plumbing delivery commit on `acdd submit` and stamps `Acdd-Claim`; do not create duplicate commits.
-  - Candidate immutability: Keep accepted candidate trees (`save.immutable: true`) immutable. Rebind candidate drift via `acdd reopen` or confined Git restore, renew required verification (`acdd verify`), and obtain independent review before a terminal receipt. Delivery fails closed (`TASK_CANDIDATE_MISMATCH`) on un-rebound drift; follow the [task reference](docs/reference/tasks.md) for recovery.
+  - With `save: commit`, ACDD creates the atomic plumbing delivery commit on `acdd submit` and stamps `Acdd-Claim`; do not create duplicate commits.
+  - Candidate immutability: Keep accepted candidate trees (`save: { commit: { immutable: true } }` / `save: handoff`) immutable. Rebind candidate drift via `acdd reopen` or confined Git restore, renew required verification (`acdd verify`), and obtain independent review before a terminal receipt. Delivery fails closed (`TASK_CANDIDATE_MISMATCH`) on un-rebound drift; follow the [task reference](docs/reference/tasks.md) for recovery.
 - History integration: Keep run branch history strictly linear (one `deliver` commit per task, optional `polish` commit, and one `handoff` commit). `acdd run` lands completed task branches via `rebase-ff` (`integrate_task_branch`); manual worktree runs MUST also integrate via linear `rebase-ff` (`git rebase <run-branch>` in the task worktree followed by `git merge --ff-only <task-branch>` in the run worktree) — never create non-FF `Merge branch 'task/...'` commits or ad-hoc manual commits on the run branch outside `deliver` / `polish` / `handoff`. Terminal verification confirms content equivalence by Git `TreeOid` (`verify_tasks_integrated` / `TASK_NOT_INTEGRATED`). Before handoff, obtain independent `integration_review` and repository verification bound to the final content; follow the task and CLI references.
 - Branch integration: Integrate delivered task branches into the run branch, delete temporary task branches, and remove task worktrees (`git worktree remove <worktree-path>`).
 
@@ -126,7 +126,7 @@ When every task in the run is completed or cancelled:
    Commit all working-tree polish in the run worktree and run `acdd verify run_tests` (which executes `.acdd/workflows/default.yaml`'s `check_full_repo` via `./scripts/check-full-repo.sh`: sequential `commitment_integrity`, workspace strict Clippy, `docs check`, and `validate`, followed by parallel `cargo test --workspace --all-targets` on Linux and `./scripts/test-macos-ssh.sh` on the configured macOS SSH host; `polish` runs fast `polish_check` without duplicating full Linux + macOS test suites). Verify `/tmp/contextunity-test-*` `BEFORE == AFTER` locally (remote macOS leak checks run inside `scripts/test-macos-ssh.sh`). Never assemble manual `ssh`/`rsync` commands for macOS verification; always invoke `acdd verify run_tests` or `./scripts/test-macos-ssh.sh`.
 
 2. **Submit `run_tests` and Independent `integration_review`**:
-   Submit `acdd submit run_tests --action pass`, claim and complete `integration_review` with an independent reviewer (`review_evidence` across declared contours), then submit `acdd submit handoff --action pass` (which runs `save.post: commit`, `archive: true`, `prune: true`, moving the completed spec to `archive/` and pruning the active run into `run_tombstones`).
+   Submit `acdd submit run_tests --action pass`, claim and complete `integration_review` with an independent reviewer (`review_evidence` across declared contours), then submit `acdd submit handoff --action pass` (which runs `save: handoff` with `archive: true`, `prune: true`, moving the completed spec to `archive/` and pruning the active run into `run_tombstones`).
 
 3. **Run Landing**:
    In the primary worktree (`main`), fast-forward the run branch, remove the run worktree, and delete the run branch:

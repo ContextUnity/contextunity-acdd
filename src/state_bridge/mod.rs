@@ -709,7 +709,7 @@ mod tests {
         fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
         fs::write(
             root.join(".acdd/workflows/default.yaml"),
-            "version: 2\nprotected_paths:\n  - Cargo.toml\nagents:\n  builder:\n    mode: subagent\ncommands:\n  build_check: \"cargo check --lib\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          command: build_check\n",
+            "version: 2\nprotected_paths:\n  - Cargo.toml\nagents:\n  builder:\n    mode: subagent\ncommands:\n  build_check: \"cargo check --lib\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          save: snapshot\n          command: build_check\n",
         )
         .unwrap();
         fs::write(

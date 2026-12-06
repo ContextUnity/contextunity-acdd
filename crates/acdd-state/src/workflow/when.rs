@@ -84,8 +84,10 @@ impl WhenExpr {
                 NamespaceRoot::Diff => {
                     resolve_json_path(ctx.diff, path).is_some_and(value_is_truthy)
                 }
-                NamespaceRoot::Gate(id) => resolve_json_path(ctx.gates.and_then(|g| g.get(id)), path)
-                    .is_some_and(value_is_truthy),
+                NamespaceRoot::Gate(id) => {
+                    resolve_json_path(ctx.gates.and_then(|g| g.get(id)), path)
+                        .is_some_and(value_is_truthy)
+                }
             },
             Self::Not(inner) => !inner.eval_with(ctx),
             Self::And(left, right) => left.eval_with(ctx) && right.eval_with(ctx),

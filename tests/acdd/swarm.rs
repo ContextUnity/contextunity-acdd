@@ -65,7 +65,10 @@ fn embedded_and_repo_workflows_parse_and_validate_under_v2_swarm_schema() {
         g.id == "handoff" && matches!(&g.save, SavePolicy::Handoff(h) if h.archive && h.prune)
     }));
 
-    for rel in [".acdd/workflows/default.yaml", ".acdd/workflows/hotfix.yaml"] {
+    for rel in [
+        ".acdd/workflows/default.yaml",
+        ".acdd/workflows/hotfix.yaml",
+    ] {
         let resolved = resolve_workflow_ref_with_dirs(rel, Some(repo_root), None, None)
             .unwrap_or_else(|e| panic!("repo workflow '{rel}' must resolve: {e}"));
         validate_workflow(&resolved, &opts)
@@ -208,7 +211,10 @@ fn core_swarm_and_blackboard_dtos_roundtrip_and_parse_matrix() {
 
     let scalar_reuse: AgentReusePolicy = serde_json::from_value(json!("on_reject")).unwrap();
     assert_eq!(scalar_reuse.policy, AgentReuseMode::OnReject);
-    assert_eq!(serde_json::to_value(&scalar_reuse).unwrap(), json!("on_reject"));
+    assert_eq!(
+        serde_json::to_value(&scalar_reuse).unwrap(),
+        json!("on_reject")
+    );
 
     let bounded_reuse: AgentReusePolicy = serde_json::from_value(json!({
         "policy": "always",
@@ -231,7 +237,9 @@ fn core_swarm_and_blackboard_dtos_roundtrip_and_parse_matrix() {
         ]
     );
     assert_eq!(
-        WithSource::parse_coalesce_branches("spec").unwrap_err().code,
+        WithSource::parse_coalesce_branches("spec")
+            .unwrap_err()
+            .code,
         ErrorCode::WorkflowSchemaInvalid
     );
 
@@ -487,7 +495,10 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
     )
     .unwrap();
     super::support::git_cmd(&run_wt.worktree, &["add", "src/t1.rs"]);
-    super::support::git_cmd(&run_wt.worktree, &["commit", "-m", "acdd(polish): refine t1"]);
+    super::support::git_cmd(
+        &run_wt.worktree,
+        &["commit", "-m", "acdd(polish): refine t1"],
+    );
 
     // scope_mode: lazy absorbs polish cleanly; strict rejects; off skips.
     assert!(verify_tasks_integrated_with_mode(
@@ -604,7 +615,10 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::ExternalGitDrift);
     assert_eq!(current_head_commit(&run_wt.worktree).unwrap(), head_before);
-    assert!(!run_wt.worktree.join("docs/milestones/archive/AC-005.md").exists());
+    assert!(!run_wt
+        .worktree
+        .join("docs/milestones/archive/AC-005.md")
+        .exists());
 
     // 2. Valid relative links rewrite atomically in archived spec, ROADMAP.md, and active milestones.
     let resp = archive_spec_with_git(&ArchiveCommitReq {
@@ -625,12 +639,16 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     assert!(resp.committed_oid.is_some());
     assert!(!run_wt.worktree.join("docs/milestones/AC-005.md").exists());
 
-    let archived = fs::read_to_string(run_wt.worktree.join("docs/milestones/archive/AC-005.md")).unwrap();
+    let archived =
+        fs::read_to_string(run_wt.worktree.join("docs/milestones/archive/AC-005.md")).unwrap();
     assert!(archived.contains("[foo](../foo.md)"), "{archived}");
     assert!(archived.contains("[bar](../../bar.md)"), "{archived}");
 
     let roadmap = fs::read_to_string(run_wt.worktree.join("ROADMAP.md")).unwrap();
-    assert!(roadmap.contains("(docs/milestones/archive/AC-005.md)"), "{roadmap}");
+    assert!(
+        roadmap.contains("(docs/milestones/archive/AC-005.md)"),
+        "{roadmap}"
+    );
 
     let sibling = fs::read_to_string(run_wt.worktree.join("docs/milestones/AC-006.md")).unwrap();
     assert!(sibling.contains("(archive/AC-005.md)"), "{sibling}");
@@ -741,8 +759,16 @@ gates:
     let root = tmp.path().to_path_buf();
     fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
     fs::write(root.join(".acdd/workflows/parallel.yaml"), wf_window).unwrap();
-    fs::write(root.join(".acdd/workflows/parallel_fail.yaml"), wf_fail_target).unwrap();
-    fs::write(root.join(".acdd/workflows/parallel_escalate.yaml"), wf_escalate).unwrap();
+    fs::write(
+        root.join(".acdd/workflows/parallel_fail.yaml"),
+        wf_fail_target,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".acdd/workflows/parallel_escalate.yaml"),
+        wf_escalate,
+    )
+    .unwrap();
 
     let h = RunHarness::in_memory().unwrap();
     let cfg = super::support::base_engine_config(&root);
@@ -783,7 +809,11 @@ gates:
         sched
             .ready_root_nodes
             .into_iter()
-            .map(|id| acdd_core::ids::NodeCursor::from_node_id(&id).unwrap().to_string())
+            .map(|id| {
+                acdd_core::ids::NodeCursor::from_node_id(&id)
+                    .unwrap()
+                    .to_string()
+            })
             .collect()
     };
 
@@ -975,8 +1005,12 @@ gates:
     // Round 2 after `build` passes: `checks.c` starts Pending (at `claim_revision == 2`),
     // Round-1 `barrier_pending` must not block `checks.c` promotion,
     // and completing `checks` must clear container `unresolved_findings` before `done` is claimed.
-    h2.execute(&cfg, &provider, submit_pass(&run2_str, "build", "w-build-2"))
-        .unwrap();
+    h2.execute(
+        &cfg,
+        &provider,
+        submit_pass(&run2_str, "build", "w-build-2"),
+    )
+    .unwrap();
     let snap_r2 = h2.reader().load_run_graph(&run2).unwrap().unwrap();
     assert_eq!(
         snap_r2
@@ -1251,6 +1285,110 @@ gates:
             .unwrap()
             .expect("concurrent save: none submit b must succeed under CAS retry");
     });
+    drop(_external_repo_lock);
+
+    // Mixed-task (`save: none` -> `save: commit`) and scoped `save: none` under `Worktree + Managed`:
+    // `claim`, `verify`, and `submit` on the `save: none` gate must all succeed under a held `repo.lock`
+    // without creating a worktree or computing `TreeOid` snapshots.
+    let mixed_wf = r#"version: 2
+inherit: none
+git: { isolation: worktree, worktrees: managed }
+agents:
+  worker:
+    mode: subagent
+commands:
+  ok_cmd:
+    command: "true"
+gates:
+  - id: tasks
+    swarm:
+      over: input.items
+      gates:
+        - id: check
+          agent: worker
+          command: ok_cmd
+          proof: command
+          save: none
+          scope: ["README.md"]
+        - id: commit_step
+          agent: worker
+          need: [check]
+          proof: none
+          save: commit
+          scope: ["README.md"]
+"#;
+    fs::write(
+        primary.join(".acdd/workflows/mixed_lockfree.yaml"),
+        mixed_wf,
+    )
+    .unwrap();
+    super::support::git_cmd(&primary, &["add", "."]);
+    super::support::git_cmd(&primary, &["commit", "-m", "mixed lockfree wf"]);
+
+    let mixed_run = match engine
+        .execute(StateCommand::Start(StartReq {
+            workflow: Some(".acdd/workflows/mixed_lockfree.yaml".to_owned()),
+            goal: Some("mixed lockfree".to_owned()),
+            inputs: Some(serde_json::json!({ "items": [{ "id": "m1" }] })),
+            ..Default::default()
+        }))
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id.to_string(),
+        other => panic!("unexpected start output: {other:?}"),
+    };
+
+    let _mixed_repo_lock = acquire_exclusive(&primary.join(".git/acdd/repo.lock")).unwrap();
+    let StateCommandOutput::Claim(mixed_claim) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(mixed_run.clone()),
+            node: Some("m1.check".to_owned()),
+            worker_id: WorkerId::new("w-mixed").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .expect("scoped/mixed save:none claim must succeed under held repo.lock")
+    else {
+        panic!("expected Claim");
+    };
+    assert!(
+        !primary
+            .join(".worktrees")
+            .join(format!("{mixed_run}-m1"))
+            .exists(),
+        "save:none claim in mixed task must not create managed task worktree: {:?}",
+        mixed_claim.worktree
+    );
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(mixed_run.clone()),
+            node: "m1.check".to_owned(),
+            worker_id: Some(WorkerId::new("w-mixed").unwrap()),
+            claim_revision: None,
+            test_target: None,
+            worktree: None,
+        }))
+        .expect("scoped/mixed save:none verify must succeed under held repo.lock");
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(mixed_run),
+            node: "m1.check".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w-mixed").unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: Some("mixed save:none passed".to_owned()),
+            allow_main: false,
+            worktree: None,
+        })))
+        .expect("scoped/mixed save:none submit must succeed under held repo.lock");
 }
 
 #[test]
@@ -1332,10 +1470,18 @@ gates:
         other => panic!("unexpected start output: {other:?}"),
     };
     h_overlap
-        .execute(&cfg_overlap, &provider, claim_req(&run_overlap, "edits.a", "w-a"))
+        .execute(
+            &cfg_overlap,
+            &provider,
+            claim_req(&run_overlap, "edits.a", "w-a"),
+        )
         .unwrap();
     let err = h_overlap
-        .execute(&cfg_overlap, &provider, claim_req(&run_overlap, "edits.b", "w-b"))
+        .execute(
+            &cfg_overlap,
+            &provider,
+            claim_req(&run_overlap, "edits.b", "w-b"),
+        )
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::TaskScopeConflict);
 
@@ -1359,7 +1505,11 @@ gates:
     };
     for (cursor, worker) in [("edits.a", "w-a"), ("edits.b", "w-b")] {
         h_disjoint
-            .execute(&cfg_disjoint, &provider, claim_req(&run_disjoint, cursor, worker))
+            .execute(
+                &cfg_disjoint,
+                &provider,
+                claim_req(&run_disjoint, cursor, worker),
+            )
             .expect("disjoint save: commit parallel claims should succeed");
     }
     let sub_a = match h_disjoint
@@ -1424,33 +1574,31 @@ gates:
         StateCommandOutput::Start(s) => s.run.run_id.to_string(),
         other => panic!("unexpected start output: {other:?}"),
     };
-    h_wt
-        .execute(&cfg_wt, &provider, claim_req(&run_wt, "edits.a", "w-a"))
+    h_wt.execute(&cfg_wt, &provider, claim_req(&run_wt, "edits.a", "w-a"))
         .unwrap();
-    h_wt
-        .execute(
-            &cfg_wt,
-            &provider,
-            StateCommand::Claim(ClaimReq {
-                run: Some(run_wt),
-                node: Some("edits.b".to_owned()),
-                worker_id: WorkerId::new("w-b").unwrap(),
-                session_fingerprint: None,
-                force: false,
-                steal_remote: false,
-                worktree: Some(wt_b),
-                detail: Detail::Compact,
-            }),
-        )
-        .expect("distinct worktree must bypass TASK_SCOPE_CONFLICT");
+    h_wt.execute(
+        &cfg_wt,
+        &provider,
+        StateCommand::Claim(ClaimReq {
+            run: Some(run_wt),
+            node: Some("edits.b".to_owned()),
+            worker_id: WorkerId::new("w-b").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: Some(wt_b),
+            detail: Detail::Compact,
+        }),
+    )
+    .expect("distinct worktree must bypass TASK_SCOPE_CONFLICT");
 }
 
 #[test]
 fn agent_reuse_policy_and_usage_input_tokens_matrix() {
+    use acdd_spec::InvariantsState;
     use acdd_state::runner::waves::{
         evaluate_node_agent_reuse, parse_usage_input_tokens, SessionAction,
     };
-    use acdd_spec::InvariantsState;
     use acdd_state::types::{GateNodeRecord, IsolationMode, NodeKind, NodeStatus};
     use acdd_state::workflow::AgentDef;
     use std::collections::BTreeMap;
@@ -1566,8 +1714,7 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
         ),
     ];
 
-    for (label, policy, prior, reuse_count, tokens, reset_req, has_prior_rej, expected) in matrix
-    {
+    for (label, policy, prior, reuse_count, tokens, reset_req, has_prior_rej, expected) in matrix {
         let mut agents = BTreeMap::new();
         agents.insert(
             "worker".to_owned(),
@@ -1609,14 +1756,9 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
             reuse_count,
             last_context_tokens: tokens,
         };
-        let decision = evaluate_node_agent_reuse(
-            &agents,
-            Some("worker"),
-            &node,
-            reset_req,
-            has_prior_rej,
-        )
-        .expect("worker agent must resolve");
+        let decision =
+            evaluate_node_agent_reuse(&agents, Some("worker"), &node, reset_req, has_prior_rej)
+                .expect("worker agent must resolve");
         assert_eq!(decision.action, expected, "{label}: {decision:?}");
         if expected == SessionAction::Fresh {
             assert!(decision.session_id.is_none(), "{label}");
@@ -1735,14 +1877,27 @@ gates:
             .map(str::to_owned)
             .collect();
         assert_eq!(sessions.len(), 3, "expected 3 build attempts: {sessions:?}");
-        assert_eq!(sessions[0], sessions[1], "attempt 2 (12000 <= 50000) must reuse session");
-        assert_ne!(sessions[1], sessions[2], "attempt 3 (65000 > 50000) must rotate to fresh");
+        assert_eq!(
+            sessions[0], sessions[1],
+            "attempt 2 (12000 <= 50000) must reuse session"
+        );
+        assert_ne!(
+            sessions[1], sessions[2],
+            "attempt 3 (65000 > 50000) must rotate to fresh"
+        );
 
         let backend = SqliteStateBackend::open(&state_db_path).unwrap();
         let snap = backend.load_run_graph(&run_id).unwrap().unwrap();
         assert_eq!(snap.run.status, RunStatus::Completed);
-        let build_node = snap.nodes.iter().find(|n| n.node_id == "root:build").unwrap();
-        assert_eq!(build_node.last_session_id.as_deref(), Some(sessions[2].as_str()));
+        let build_node = snap
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:build")
+            .unwrap();
+        assert_eq!(
+            build_node.last_session_id.as_deref(),
+            Some(sessions[2].as_str())
+        );
         assert_eq!(build_node.reuse_count, 0);
         assert_eq!(build_node.last_context_tokens, Some(5000));
     }
@@ -1858,7 +2013,11 @@ gates:
     }
 }
 
-fn swarm_claim_cmd(run: &str, cursor: Option<&str>, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+fn swarm_claim_cmd(
+    run: &str,
+    cursor: Option<&str>,
+    worker: &str,
+) -> acdd_state::usecases::dto::StateCommand {
     acdd_state::usecases::dto::StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
         run: Some(run.to_owned()),
         node: cursor.map(str::to_owned),
@@ -1871,7 +2030,11 @@ fn swarm_claim_cmd(run: &str, cursor: Option<&str>, worker: &str) -> acdd_state:
     })
 }
 
-fn swarm_pass_cmd(run: &str, cursor: &str, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+fn swarm_pass_cmd(
+    run: &str,
+    cursor: &str,
+    worker: &str,
+) -> acdd_state::usecases::dto::StateCommand {
     acdd_state::usecases::dto::StateCommand::Submit(Box::new(
         acdd_state::usecases::dto::SubmitReq {
             run: Some(run.to_owned()),
@@ -1891,7 +2054,11 @@ fn swarm_pass_cmd(run: &str, cursor: &str, worker: &str) -> acdd_state::usecases
     ))
 }
 
-fn swarm_reject_cmd(run: &str, cursor: &str, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+fn swarm_reject_cmd(
+    run: &str,
+    cursor: &str,
+    worker: &str,
+) -> acdd_state::usecases::dto::StateCommand {
     acdd_state::usecases::dto::StateCommand::Submit(Box::new(
         acdd_state::usecases::dto::SubmitReq {
             run: Some(run.to_owned()),
@@ -1932,14 +2099,12 @@ fn start_in_mem_run(
         .execute(
             cfg,
             provider,
-            acdd_state::usecases::dto::StateCommand::Start(
-                acdd_state::usecases::dto::StartReq {
-                    goal: Some(goal.to_owned()),
-                    workflow: Some(workflow.to_owned()),
-                    in_place: true,
-                    ..Default::default()
-                },
-            ),
+            acdd_state::usecases::dto::StateCommand::Start(acdd_state::usecases::dto::StartReq {
+                goal: Some(goal.to_owned()),
+                workflow: Some(workflow.to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
         )
         .unwrap()
     {
@@ -1957,10 +2122,26 @@ fn complete_sub_container(
 ) {
     let wx = format!("wx{suffix}");
     let wy = format!("wy{suffix}");
-    harness.execute(cfg, provider, swarm_claim_cmd(run_str, Some("checks.sub.x"), &wx)).unwrap();
-    harness.execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.x", &wx)).unwrap();
-    harness.execute(cfg, provider, swarm_claim_cmd(run_str, Some("checks.sub.y"), &wy)).unwrap();
-    harness.execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.y", &wy)).unwrap();
+    harness
+        .execute(
+            cfg,
+            provider,
+            swarm_claim_cmd(run_str, Some("checks.sub.x"), &wx),
+        )
+        .unwrap();
+    harness
+        .execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.x", &wx))
+        .unwrap();
+    harness
+        .execute(
+            cfg,
+            provider,
+            swarm_claim_cmd(run_str, Some("checks.sub.y"), &wy),
+        )
+        .unwrap();
+    harness
+        .execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.y", &wy))
+        .unwrap();
 }
 
 #[test]
@@ -2016,57 +2197,154 @@ gates:
     let cfg = super::support::base_engine_config(&root);
     let provider = CompositeDomainProvider::default();
 
-    let run_id = start_in_mem_run(&harness, &cfg, &provider, ".acdd/workflows/nested.yaml", "nested container barrier");
+    let run_id = start_in_mem_run(
+        &harness,
+        &cfg,
+        &provider,
+        ".acdd/workflows/nested.yaml",
+        "nested container barrier",
+    );
     let run_str = run_id.to_string();
 
     // Complete `checks.sub` (`x` then `y`) so `checks.sub` is Completed before `checks.a`/`checks.b` fail.
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.x", "wx")).unwrap();
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.y", "wy")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run_str, "checks.sub.x", "wx"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run_str, "checks.sub.y", "wy"),
+        )
+        .unwrap();
 
     // Fail `checks.a` and `checks.b` -> `checks` barrier fires (`target_fail_id: None`), resetting
     // `checks.sub` (`Ready`, single patch!) and recursively resetting `checks.sub.x` (`Ready`) and
     // `checks.sub.y` (`Pending`).
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa")).unwrap();
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb")).unwrap();
-    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa")).unwrap();
-    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.b", "wb")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.a"), "wa"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.b"), "wb"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run_str, "checks.a", "wa"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run_str, "checks.b", "wb"),
+        )
+        .unwrap();
 
     let snap = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     assert_eq!(
-        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap.nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        snap.nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.x")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub.y").unwrap().status,
+        snap.nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.y")
+            .unwrap()
+            .status,
         NodeStatus::Pending
     );
 
     // Round 2: pass `checks.a`, `checks.b`, `checks.sub.x`, then `checks.sub.y` (last leaf in nested
     // container, with `checks.sub.pass == None` and `checks.pass == Some("done")`) -> multi-level
     // completion must complete both `checks.sub` and `checks` and unblock `done`.
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa2")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.a", "wa2")).unwrap();
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb2")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.a"), "wa2"),
+        )
+        .unwrap();
+    harness
+        .execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.a", "wa2"))
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.b"), "wb2"),
+        )
+        .unwrap();
+    harness
+        .execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2"))
+        .unwrap();
     complete_sub_container(&harness, &cfg, &provider, &run_str, "2");
 
     let snap_done = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     assert_eq!(
-        snap_done.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap_done
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Completed
     );
     assert_eq!(
-        snap_done.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().status,
+        snap_done
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks")
+            .unwrap()
+            .status,
         NodeStatus::Completed
     );
     assert_eq!(
-        snap_done.nodes.iter().find(|n| n.node_id == "root:done").unwrap().status,
+        snap_done
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:done")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
 }
@@ -2075,8 +2353,8 @@ gates:
 fn save_none_task_gate_closes_container_respects_repo_lock_when_snapshot_refs_exist() {
     use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch};
     use crate::common::Workspace;
-    use acdd_core::lock::acquire_exclusive;
     use acdd_core::ids::WorkerId;
+    use acdd_core::lock::acquire_exclusive;
     use acdd_core::response::Detail;
     use acdd_state::types::SubmitAction;
     use acdd_state::usecases::dto::{
@@ -2178,19 +2456,17 @@ gates:
 
         let lock = acquire_exclusive(&ws.root().join(".git/acdd/repo.lock")).unwrap();
         let res = engine.execute(pass("t1.deliver", "w2"));
+        res.expect("closing save: none gate must stay lock-free even when snapshot refs exist");
+        drop(lock);
         if expect_lock_conflict {
-            let err = res.expect_err("snapshot ref cleanup must require repo.lock");
-            assert_eq!(err.code, ErrorCode::BackendConflict, "{err:?}");
-            drop(lock);
-            engine.execute(pass("t1.deliver", "w2")).unwrap();
-        } else {
-            res.expect("pure save: none task without snapshot refs must close lock-free");
-            drop(lock);
+            // Snapshot ref cleanup happens at the mutating (`save != none`) boundary.
+            engine.execute(claim("finish", "w3")).unwrap();
+            engine.execute(pass("finish", "w3")).unwrap();
         }
     };
 
     run_case("none", false);
-    run_case("snapshot", true);
+    run_case("snapshot", false);
 }
 
 #[test]
@@ -2249,12 +2525,24 @@ gates:
     let cfg = super::support::base_engine_config(&root);
     let provider = CompositeDomainProvider::default();
 
-    let run_id = start_in_mem_run(&harness, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested container edges");
+    let run_id = start_in_mem_run(
+        &harness,
+        &cfg,
+        &provider,
+        ".acdd/workflows/nested-edge.yaml",
+        "nested container edges",
+    );
     let run_str = run_id.to_string();
 
     // Round 1: `checks.sub.x` is InProgress while `checks.a` is Ready -> `compute_schedule` in
     // `InPlace` mode MUST still surface `checks.a`, and `ClaimReq { node: None }` must admit it.
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx"),
+        )
+        .unwrap();
     let snap_mid = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     let sched_mid = compute_schedule(&snap_mid, &ValidatedObservations::default()).unwrap();
     assert!(
@@ -2272,66 +2560,155 @@ gates:
     assert_eq!(auto_claimed.node_cursor.to_string(), "checks.a");
 
     // Rejecting `checks.a` while `checks.sub.x` is InProgress MUST park `checks.a` (`barrier_pending: true`).
-    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run_str, "checks.a", "wa"),
+        )
+        .unwrap();
 
     let snap_parked = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     assert_eq!(
-        snap_parked.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        snap_parked
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.x")
+            .unwrap()
+            .status,
         NodeStatus::InProgress
     );
     assert_eq!(
-        snap_parked.nodes.iter().find(|n| n.node_id == "root:checks.a").unwrap().status,
+        snap_parked
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.a")
+            .unwrap()
+            .status,
         NodeStatus::Pending
     );
 
     // Trailing nested `Container` (`checks.sub`) finishes after `checks.a` rejected -> fires
     // barrier reset on `checks`, resetting `checks.sub`, `checks.sub.x`, and `checks.a` to Ready.
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.x", "wx")).unwrap();
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.y", "wy")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run_str, "checks.sub.x", "wx"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run_str, "checks.sub.y", "wy"),
+        )
+        .unwrap();
 
     let snap_r2 = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     assert_eq!(
-        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().cycle_count,
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks")
+            .unwrap()
+            .cycle_count,
         1
     );
     assert_eq!(
-        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.x")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.a").unwrap().status,
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.a")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.b")
+            .unwrap()
+            .status,
         NodeStatus::Pending
     );
 
     // Round 2: `checks.a` is InProgress while `checks.sub` completes -> `promote_parallel_window`
     // must promote `checks.b` from Pending to Ready!
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa2")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.a"), "wa2"),
+        )
+        .unwrap();
     complete_sub_container(&harness, &cfg, &provider, &run_str, "2");
 
     let snap_promoted = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
     assert_eq!(
-        snap_promoted.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap_promoted
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Completed
     );
     assert_eq!(
-        snap_promoted.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        snap_promoted
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.b")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
 
     // Finish Round 2 with `checks.a` rejecting (cycle 2 == max_attempts -> Escalated) while
     // `checks.b` passes.
-    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb2")).unwrap();
-    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa2")).unwrap();
-    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2")).unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_str, Some("checks.b"), "wb2"),
+        )
+        .unwrap();
+    harness
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run_str, "checks.a", "wa2"),
+        )
+        .unwrap();
+    harness
+        .execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2"))
+        .unwrap();
 
     // Run 2: Verify escalation when `checks.sub` completes last after `checks.a` parked on its
     // exhausted attempt (`checks.sub` stays `Completed`, `checks.b` `Cancelled`, active claim on
@@ -2340,38 +2717,131 @@ gates:
     // is `InProgress`, then `checks.sub` finishes last -> `checks` escalates and keeps `checks.sub`
     // `Completed` while `checks.b` is `Cancelled`!).
     let harness2 = RunHarness::in_memory().unwrap();
-    let run2_id = start_in_mem_run(&harness2, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested container escalation");
+    let run2_id = start_in_mem_run(
+        &harness2,
+        &cfg,
+        &provider,
+        ".acdd/workflows/nested-edge.yaml",
+        "nested container escalation",
+    );
     let run2_str = run2_id.to_string();
 
     // Round 1 of run2: `checks.a` rejects (attempt 1), `checks.sub` completes -> resets to Round 2.
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.a"), "wa")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_reject_cmd(&run2_str, "checks.a", "wa")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.x", "wx")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.y", "wy")).unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.a"), "wa"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run2_str, "checks.a", "wa"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run2_str, "checks.sub.x", "wx"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run2_str, "checks.sub.y", "wy"),
+        )
+        .unwrap();
 
     // Round 2 of run2: `checks.a` rejects (`attempt 2 >= max_attempts: 2` -> parked for escalation)
     // while `checks.sub.x` is `InProgress`; then `checks.sub` finishes last -> `checks` escalates,
     // keeping `checks.sub` + `checks.sub.x` + `checks.sub.y` `Completed` and cancelling `checks.b`!
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx2")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.a"), "wa2")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_reject_cmd(&run2_str, "checks.a", "wa2")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.x", "wx2")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy2")).unwrap();
-    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.y", "wy2")).unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx2"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.a"), "wa2"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run2_str, "checks.a", "wa2"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run2_str, "checks.sub.x", "wx2"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy2"),
+        )
+        .unwrap();
+    harness2
+        .execute(
+            &cfg,
+            &provider,
+            swarm_pass_cmd(&run2_str, "checks.sub.y", "wy2"),
+        )
+        .unwrap();
 
     let snap_esc = harness2.reader().load_run_graph(&run2_id).unwrap().unwrap();
     assert_eq!(
-        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().status,
+        snap_esc
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks")
+            .unwrap()
+            .status,
         NodeStatus::Escalated
     );
     assert_eq!(
-        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap_esc
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Completed
     );
     assert_eq!(
-        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        snap_esc
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.b")
+            .unwrap()
+            .status,
         NodeStatus::Cancelled
     );
     let sched = compute_schedule(&snap_esc, &ValidatedObservations::default()).unwrap();
@@ -2384,10 +2854,28 @@ gates:
     // Run 3: Verify `escalated` parallel barrier settles nested `Container` grandchildren to
     // `Cancelled` AND closes active `InProgress` claims with `ClaimOutcome::Cancelled`.
     let harness3 = RunHarness::in_memory().unwrap();
-    let run3_id = start_in_mem_run(&harness3, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested escalation claim cancel");
+    let run3_id = start_in_mem_run(
+        &harness3,
+        &cfg,
+        &provider,
+        ".acdd/workflows/nested-edge.yaml",
+        "nested escalation claim cancel",
+    );
     let run3_str = run3_id.to_string();
-    harness3.execute(&cfg, &provider, swarm_claim_cmd(&run3_str, Some("checks.a"), "wa")).unwrap();
-    harness3.execute(&cfg, &provider, swarm_reject_cmd(&run3_str, "checks.a", "wa")).unwrap();
+    harness3
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run3_str, Some("checks.a"), "wa"),
+        )
+        .unwrap();
+    harness3
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run3_str, "checks.a", "wa"),
+        )
+        .unwrap();
     // `checks.a` rejected immediately (no other in-flight) -> cycle 1. Now Round 2: claim `checks.sub.x`
     // (InProgress) and `checks.a`, reject `checks.a` (parks with attempt 2 >= 2), then claim and pass
     // `checks.sub`? No, if `checks.a` rejects last when `checks.b` is InProgress and `checks.sub` is Ready:
@@ -2399,22 +2887,52 @@ gates:
     // which happens when `checks.a` is the LAST in-flight branch! Let's verify `ClaimOutcome::Cancelled` on
     // a sibling `InProgress`? If `checks.a` is the last in-flight branch, no sibling is `InProgress`,
     // whereas `checks.sub` (`Ready`, `checks.sub.x` `Ready`, `checks.sub.y` `Pending`) IS settled to `Cancelled`!
-    harness3.execute(&cfg, &provider, swarm_claim_cmd(&run3_str, Some("checks.a"), "wa2")).unwrap();
-    harness3.execute(&cfg, &provider, swarm_reject_cmd(&run3_str, "checks.a", "wa2")).unwrap();
+    harness3
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run3_str, Some("checks.a"), "wa2"),
+        )
+        .unwrap();
+    harness3
+        .execute(
+            &cfg,
+            &provider,
+            swarm_reject_cmd(&run3_str, "checks.a", "wa2"),
+        )
+        .unwrap();
     let snap3 = harness3.reader().load_run_graph(&run3_id).unwrap().unwrap();
     assert_eq!(
-        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        snap3
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub")
+            .unwrap()
+            .status,
         NodeStatus::Cancelled
     );
     assert_eq!(
-        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        snap3
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.x")
+            .unwrap()
+            .status,
         NodeStatus::Cancelled
     );
     assert_eq!(
-        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub.y").unwrap().status,
+        snap3
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.sub.y")
+            .unwrap()
+            .status,
         NodeStatus::Cancelled
     );
-    assert!(snap3.claims.iter().all(|c| c.outcome != ClaimOutcome::Active));
+    assert!(snap3
+        .claims
+        .iter()
+        .all(|c| c.outcome != ClaimOutcome::Active));
 }
 
 #[test]
@@ -2460,32 +2978,74 @@ gates:
     let provider = CompositeDomainProvider::default();
 
     // 1. `max_concurrency: 1` on outer `checks` blocks `checks.a` when `checks.sub.x` is InProgress.
-    let r1 = start_in_mem_run(&h1, &cfg, &provider, ".acdd/workflows/cap1.yaml", "cap1").to_string();
-    h1.execute(&cfg, &provider, swarm_claim_cmd(&r1, Some("checks.sub.x"), "wx")).unwrap();
+    let r1 =
+        start_in_mem_run(&h1, &cfg, &provider, ".acdd/workflows/cap1.yaml", "cap1").to_string();
+    h1.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&r1, Some("checks.sub.x"), "wx"),
+    )
+    .unwrap();
     let err_cap = h1
-        .execute(&cfg, &provider, swarm_claim_cmd(&r1, Some("checks.a"), "wa"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&r1, Some("checks.a"), "wa"),
+        )
         .expect_err("max_concurrency: 1 on enclosing checks must keep checks.a Pending");
-    assert_eq!(err_cap.code, ErrorCode::GateVerificationFailed, "{err_cap:?}");
+    assert_eq!(
+        err_cap.code,
+        ErrorCode::GateVerificationFailed,
+        "{err_cap:?}"
+    );
 
     // 2. `max_concurrency: 2`: `checks.sub` (save: none container) with active `checks.sub.x`
     // (save: commit, `src/**`) must trigger TASK_SCOPE_CONFLICT on overlapping `checks.a` (`src/api/**`).
     let h2 = RunHarness::in_memory().unwrap();
-    let r2 = start_in_mem_run(&h2, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-a").to_string();
-    h2.execute(&cfg, &provider, swarm_claim_cmd(&r2, Some("checks.sub.x"), "wx")).unwrap();
+    let r2 =
+        start_in_mem_run(&h2, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-a").to_string();
+    h2.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&r2, Some("checks.sub.x"), "wx"),
+    )
+    .unwrap();
     let err_scope_a = h2
-        .execute(&cfg, &provider, swarm_claim_cmd(&r2, Some("checks.a"), "wa"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&r2, Some("checks.a"), "wa"),
+        )
         .expect_err("active save: commit descendant must trigger TASK_SCOPE_CONFLICT on checks.a");
-    assert_eq!(err_scope_a.code, ErrorCode::TaskScopeConflict, "{err_scope_a:?}");
+    assert_eq!(
+        err_scope_a.code,
+        ErrorCode::TaskScopeConflict,
+        "{err_scope_a:?}"
+    );
 
     // 3. Reverse direction: active `checks.a` (save: commit, `src/api/**`) must trigger
     // TASK_SCOPE_CONFLICT when claiming `checks.sub.x` (save: commit, `src/**`) inside linear `sub`.
     let h3 = RunHarness::in_memory().unwrap();
-    let r3 = start_in_mem_run(&h3, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-b").to_string();
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&r3, Some("checks.a"), "wa")).unwrap();
+    let r3 =
+        start_in_mem_run(&h3, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-b").to_string();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&r3, Some("checks.a"), "wa"),
+    )
+    .unwrap();
     let err_scope_x = h3
-        .execute(&cfg, &provider, swarm_claim_cmd(&r3, Some("checks.sub.x"), "wx"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&r3, Some("checks.sub.x"), "wx"),
+        )
         .expect_err("active checks.a must trigger TASK_SCOPE_CONFLICT on checks.sub.x");
-    assert_eq!(err_scope_x.code, ErrorCode::TaskScopeConflict, "{err_scope_x:?}");
+    assert_eq!(
+        err_scope_x.code,
+        ErrorCode::TaskScopeConflict,
+        "{err_scope_x:?}"
+    );
 }
 
 #[test]
@@ -2568,8 +3128,12 @@ status: planned
         panic!("expected Start output");
     };
     let run_id = start_out.run.run_id.to_string();
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("blueprint"), "arch"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("blueprint"), "arch"),
+    )
+    .unwrap();
     let pass_bp = h
         .execute(
             &cfg,
@@ -2600,18 +3164,28 @@ status: planned
         panic!("expected Submit output");
     };
     assert!(
-        sub_resp.unblocked_nodes.iter().any(|c| c == "shard-a.build"),
+        sub_resp
+            .unblocked_nodes
+            .iter()
+            .any(|c| c == "shard-a.build"),
         "expected shard-a.build unblocked, got {:?}",
         sub_resp.unblocked_nodes
     );
     assert!(
-        !sub_resp.unblocked_nodes.iter().any(|c| c == "shard-b.build"),
+        !sub_resp
+            .unblocked_nodes
+            .iter()
+            .any(|c| c == "shard-b.build"),
         "shard-b.build depends_on shard-a so must stay Pending"
     );
 
     // Claim shard-a.build -> verify `ClaimResp.inputs` and `## Inputs` markdown.
     let StateCommandOutput::Claim(claim_a) = h
-        .execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("shard-a.build"), "b1"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_id, Some("shard-a.build"), "b1"),
+        )
         .unwrap()
     else {
         panic!("expected Claim output");
@@ -2621,14 +3195,25 @@ status: planned
         json!("first shard")
     );
     let md = render_claim_prompt_markdown(&claim_a, None);
-    assert!(md.contains("## Inputs"), "expected ## Inputs section:\n{md}");
+    assert!(
+        md.contains("## Inputs"),
+        "expected ## Inputs section:\n{md}"
+    );
     assert!(md.contains("first shard"));
 
     // Pass shard-a.build -> unblocks wave 2 (`shard-b.build`).
-    h.execute(&cfg, &provider, swarm_pass_cmd(&run_id, "shard-a.build", "b1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_pass_cmd(&run_id, "shard-a.build", "b1"),
+    )
+    .unwrap();
     let StateCommandOutput::Claim(claim_b) = h
-        .execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("shard-b.build"), "b2"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run_id, Some("shard-b.build"), "b2"),
+        )
         .unwrap()
     else {
         panic!("expected Claim output");
@@ -2742,6 +3327,130 @@ gates:
         "expected 'inputs' in omitted_sections, got {:?}",
         big_claim.omitted_sections
     );
+
+    // 4. `over: spec.tasks | input.tasks` on a 0-task spec falls back to `input.tasks`,
+    //    and declared `spec.tasks` support `when: item.*` (true & false) + `ClaimResp.inputs`.
+    let fallback_wf = r#"
+version: 2
+tags: [code]
+agents:
+  worker: { mode: inline }
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks | input.tasks
+      gates:
+        - id: check
+          agent: worker
+          when: 'item.task_ref | item.is_fallback'
+          save: none
+        - id: skipped_gate
+          agent: worker
+          when: 'item.missing_flag'
+          save: none
+"#;
+    fs::write(root.join(".acdd/workflows/spec_or_input.yaml"), fallback_wf).unwrap();
+    let h4 = RunHarness::in_memory().unwrap();
+    let StateCommandOutput::Start(fb_start) = h4
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Start(acdd_state::usecases::dto::StartReq {
+                spec_path: Some("docs/milestones/AC-991.md".to_owned()),
+                workflow: Some(".acdd/workflows/spec_or_input.yaml".to_owned()),
+                in_place: true,
+                inputs: Some(serde_json::json!({
+                    "tasks": [{ "id": "fallback-1", "is_fallback": true }]
+                })),
+                ..Default::default()
+            }),
+        )
+        .expect("empty spec.tasks with populated input.tasks must fall back cleanly")
+    else {
+        panic!("expected Start output");
+    };
+    let fb_claim = match h4
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(fb_start.run.run_id.as_str(), Some("fallback-1.check"), "w1"),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Claim(c) => c,
+        other => panic!("expected Claim: {other:?}"),
+    };
+    assert_eq!(
+        fb_claim.inputs.as_ref().unwrap()["item"]["id"],
+        serde_json::json!("fallback-1")
+    );
+
+    let declared_spec = r#"---
+id: AC-993
+title: Declared spec tasks with item when
+doc_type: contract
+status: planned
+---
+# Declared
+
+### task: alpha
+```yaml
+scope: [src/a.rs]
+tags: [code]
+```
+
+### task: beta
+```yaml
+scope: [src/b.rs]
+tags: [code]
+```
+"#;
+    fs::write(root.join("docs/milestones/AC-993.md"), declared_spec).unwrap();
+    let h5 = RunHarness::in_memory().unwrap();
+    let StateCommandOutput::Start(dec_start) = h5
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Start(acdd_state::usecases::dto::StartReq {
+                spec_path: Some("docs/milestones/AC-993.md".to_owned()),
+                workflow: Some(".acdd/workflows/spec_or_input.yaml".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .expect("declared spec.tasks with item.task_ref when: must succeed")
+    else {
+        panic!("expected Start output");
+    };
+    // alpha.skipped_gate was filtered out by `when: 'item.missing_flag'`, so claiming it fails.
+    assert!(
+        h5.execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(
+                dec_start.run.run_id.as_str(),
+                Some("alpha.skipped_gate"),
+                "w1"
+            ),
+        )
+        .is_err(),
+        "alpha.skipped_gate must be filtered out when item.missing_flag is false"
+    );
+    let StateCommandOutput::Claim(alpha_claim) = h5
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(dec_start.run.run_id.as_str(), Some("alpha.check"), "w1"),
+        )
+        .unwrap()
+    else {
+        panic!("expected Claim output");
+    };
+    assert_eq!(
+        alpha_claim.inputs.as_ref().unwrap()["item"]["task_ref"],
+        serde_json::json!("alpha"),
+        "declared spec.tasks shard must propagate item into ClaimResp.inputs"
+    );
 }
 
 #[test]
@@ -2813,15 +3522,9 @@ gates:
       supervisor: { agent: sup, wake_on: [reject], max_interventions: 0 }
 "#,
     ] {
-        let res = resolve_workflow_from_str_with_dirs(
-            invalid_yaml,
-            "bad_swarm",
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let res =
+            resolve_workflow_from_str_with_dirs(invalid_yaml, "bad_swarm", None, None, None, None)
+                .unwrap();
         let v_err = validate_workflow(&res, &WorkflowValidationOptions::default())
             .expect_err("invalid swarm schema must fail validation");
         assert_eq!(v_err.code, ErrorCode::WorkflowSchemaInvalid);
@@ -2915,12 +3618,20 @@ gates:
         panic!("expected Start output");
     };
     let run_id = sup_start.run.run_id.to_string();
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("plan"), "b1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("plan"), "b1"),
+    )
+    .unwrap();
     h.execute(&cfg, &provider, swarm_pass_cmd(&run_id, "plan", "b1"))
         .unwrap();
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("0.build"), "b1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("0.build"), "b1"),
+    )
+    .unwrap();
     h.execute(&cfg, &provider, swarm_pass_cmd(&run_id, "0.build", "b1"))
         .unwrap();
     // Healthy pass must produce 0 supervisor wakeups.
@@ -2931,11 +3642,18 @@ gates:
             &acdd_state::types::BlackboardListReq::default(),
         )
         .unwrap();
-    assert!(bb_before.items.is_empty(), "healthy swarm must emit 0 supervisor messages");
+    assert!(
+        bb_before.items.is_empty(),
+        "healthy swarm must emit 0 supervisor messages"
+    );
 
     // Rejecting `0.review` wakes lazy supervisor once.
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("0.review"), "r1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("0.review"), "r1"),
+    )
+    .unwrap();
     h.execute(&cfg, &provider, swarm_reject_cmd(&run_id, "0.review", "r1"))
         .unwrap();
     let bb_after_reject = h
@@ -2959,12 +3677,20 @@ gates:
     assert!(sup_wakes[0].payload.contains("@agent:sup"));
 
     // Second reject respects `max_interventions: 1` (no additional supervisor wakeup).
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("0.build"), "b1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("0.build"), "b1"),
+    )
+    .unwrap();
     h.execute(&cfg, &provider, swarm_pass_cmd(&run_id, "0.build", "b1"))
         .unwrap();
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run_id, Some("0.review"), "r1"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run_id, Some("0.review"), "r1"),
+    )
+    .unwrap();
     h.execute(&cfg, &provider, swarm_reject_cmd(&run_id, "0.review", "r1"))
         .unwrap();
     let bb_after_second = h
@@ -3093,13 +3819,10 @@ gates:
     let run1 = s1.run.run_id.to_string();
 
     // #2a: `over: { count: 1 }` must NOT greedily capture `spec.tasks` even when spec declares tasks.
-    let mut count_prof = RunHarness::canonical_machine_profile(acdd_state::types::IsolationMode::InPlace);
+    let mut count_prof =
+        RunHarness::canonical_machine_profile(acdd_state::types::IsolationMode::InPlace);
     count_prof.gates.retain(|g| g.swarm.is_some());
-    count_prof.gates[0]
-        .swarm
-        .as_mut()
-        .unwrap()
-        .over = WithSource::Count { count: 1 };
+    count_prof.gates[0].swarm.as_mut().unwrap().over = WithSource::Count { count: 1 };
     let snap_count = acdd_state::machine::build_initial_run_graph(
         &count_prof,
         &acdd_state::machine::BuildGraphInput {
@@ -3145,8 +3868,12 @@ gates:
         "over: {{ count: 1 }} must materialize shard 0"
     );
 
-    h.execute(&cfg, &provider, swarm_claim_cmd(&run1, Some("plan"), "arch"))
-        .unwrap();
+    h.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run1, Some("plan"), "arch"),
+    )
+    .unwrap();
     h.execute(
         &cfg,
         &provider,
@@ -3216,7 +3943,11 @@ gates:
         .any(|d| d.task_ref.as_str() == "s1" && d.depends_on_ref.as_str() == "s0" && d.satisfied));
     // #2b: Container-scoped `TaskGate` lookup resolves `workers.check` (save: none) rather than `extra.check` (save: handoff).
     let StateCommandOutput::Claim(s1_claim) = h
-        .execute(&cfg, &provider, swarm_claim_cmd(&run1, Some("s1.check"), "b1"))
+        .execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run1, Some("s1.check"), "b1"),
+        )
         .unwrap()
     else {
         panic!("expected Claim");
@@ -3368,17 +4099,29 @@ gates:
         panic!("expected Start");
     };
     let run3 = s3.run.run_id.to_string();
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&run3, Some("0.build"), "b1"))
-        .unwrap();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run3, Some("0.build"), "b1"),
+    )
+    .unwrap();
     h3.execute(&cfg, &provider, swarm_pass_cmd(&run3, "0.build", "b1"))
         .unwrap();
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&run3, Some("0.review"), "r1"))
-        .unwrap();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run3, Some("0.review"), "r1"),
+    )
+    .unwrap();
     h3.execute(&cfg, &provider, swarm_reject_cmd(&run3, "0.review", "r1"))
         .unwrap();
     // Now re-claim and Pass `0.build` — must NOT false-wake `reject`!
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&run3, Some("0.build"), "b1"))
-        .unwrap();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run3, Some("0.build"), "b1"),
+    )
+    .unwrap();
     h3.execute(&cfg, &provider, swarm_pass_cmd(&run3, "0.build", "b1"))
         .unwrap();
     let bb_mid = h3
@@ -3398,8 +4141,12 @@ gates:
         "Pass after prior Reject must not false-wake swarm.supervisor"
     );
     // Exhaust `0.review` max_attempts=2 -> Escalated wakes supervisor!
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&run3, Some("0.review"), "r1"))
-        .unwrap();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run3, Some("0.review"), "r1"),
+    )
+    .unwrap();
     h3.execute(&cfg, &provider, swarm_reject_cmd(&run3, "0.review", "r1"))
         .unwrap();
     let bb_esc = h3
@@ -3498,16 +4245,26 @@ gates:
     )
     .unwrap();
     let h1 = RunHarness::in_memory().unwrap();
-    let run1 = start_in_mem_run(&h1, &cfg, &provider, ".acdd/workflows/leaf_swarm.yaml", "leaf")
-        .as_str()
-        .to_owned();
+    let run1 = start_in_mem_run(
+        &h1,
+        &cfg,
+        &provider,
+        ".acdd/workflows/leaf_swarm.yaml",
+        "leaf",
+    )
+    .as_str()
+    .to_owned();
     h1.execute(&cfg, &provider, swarm_claim_cmd(&run1, Some("init"), "w1"))
         .unwrap();
     h1.execute(&cfg, &provider, swarm_pass_cmd(&run1, "init", "w1"))
         .unwrap();
     // Rejecting a leaf swarm shard must NOT search container fail:/fail_drift: inside task:<shard>.
-    h1.execute(&cfg, &provider, swarm_claim_cmd(&run1, Some("0.poll"), "w1"))
-        .unwrap();
+    h1.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run1, Some("0.poll"), "w1"),
+    )
+    .unwrap();
     h1.execute(&cfg, &provider, swarm_reject_cmd(&run1, "0.poll", "w1"))
         .unwrap();
     let g1_after_rej = h1
@@ -3546,8 +4303,12 @@ gates:
         NodeStatus::Ready,
         "container pass: triage must activate once all leaf swarm shards complete"
     );
-    h1.execute(&cfg, &provider, swarm_claim_cmd(&run1, Some("triage"), "w1"))
-        .unwrap();
+    h1.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run1, Some("triage"), "w1"),
+    )
+    .unwrap();
     h1.execute(&cfg, &provider, swarm_pass_cmd(&run1, "triage", "w1"))
         .unwrap();
     let g1_done = h1
@@ -3639,8 +4400,12 @@ gates:
         "swarm container must activate at Start when pre-task gate skips via when:"
     );
     for (cursor, worker) in [("T-01.build", "b1"), ("T-01.review", "r1")] {
-        h2.execute(&cfg, &provider, swarm_claim_cmd(&run2, Some(cursor), worker))
-            .unwrap();
+        h2.execute(
+            &cfg,
+            &provider,
+            swarm_claim_cmd(&run2, Some(cursor), worker),
+        )
+        .unwrap();
         h2.execute(&cfg, &provider, swarm_pass_cmd(&run2, cursor, worker))
             .unwrap();
     }
@@ -3716,8 +4481,12 @@ gates:
             "skipped Start container descendant {nid} must be Completed"
         );
     }
-    h3.execute(&cfg, &provider, swarm_claim_cmd(&run3, Some("outer.mid"), "a1"))
-        .unwrap();
+    h3.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run3, Some("outer.mid"), "a1"),
+    )
+    .unwrap();
     h3.execute(&cfg, &provider, swarm_pass_cmd(&run3, "outer.mid", "a1"))
         .unwrap();
     let g3_done = h3
@@ -3845,8 +4614,12 @@ gates:
         panic!("expected Claim");
     };
     assert_eq!(c4_inner.node_cursor.to_string(), "0.inner_swarm");
-    h4.execute(&cfg, &provider, swarm_pass_cmd(&run4, "0.inner_swarm", "agent_a"))
-        .unwrap();
+    h4.execute(
+        &cfg,
+        &provider,
+        swarm_pass_cmd(&run4, "0.inner_swarm", "agent_a"),
+    )
+    .unwrap();
     h4.execute(
         &cfg,
         &provider,
@@ -3899,10 +4672,18 @@ gates:
         swarm_pass_cmd(&run4, &second_cursor, "agent_b"),
     )
     .unwrap();
-    h4.execute(&cfg, &provider, swarm_claim_cmd(&run4, Some("post_gate"), "agent_a"))
-        .unwrap();
-    h4.execute(&cfg, &provider, swarm_pass_cmd(&run4, "post_gate", "agent_a"))
-        .unwrap();
+    h4.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run4, Some("post_gate"), "agent_a"),
+    )
+    .unwrap();
+    h4.execute(
+        &cfg,
+        &provider,
+        swarm_pass_cmd(&run4, "post_gate", "agent_a"),
+    )
+    .unwrap();
     let g4_done = h4
         .reader()
         .load_run_graph(&RunId::new(&run4).unwrap())
@@ -3961,8 +4742,12 @@ gates:
     .as_str()
     .to_owned();
     // Claim nested swarm TaskGate (`save: commit`, `scope: src/**`), then claim overlapping `sibling_mut`.
-    h5.execute(&cfg, &provider, swarm_claim_cmd(&run5, Some("0.work"), "a1"))
-        .unwrap();
+    h5.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run5, Some("0.work"), "a1"),
+    )
+    .unwrap();
     let overlap_err = h5
         .execute(
             &cfg,
@@ -4069,8 +4854,12 @@ gates:
     )
     .as_str()
     .to_owned();
-    h6.execute(&cfg, &provider, swarm_claim_cmd(&run6, Some("0.work"), "a1"))
-        .unwrap();
+    h6.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run6, Some("0.work"), "a1"),
+    )
+    .unwrap();
     h6.execute(
         &cfg,
         &provider,
@@ -4136,7 +4925,7 @@ agents:
 gates:
   - id: shards
     agent: w
-    save: none
+    save: commit
     swarm:
       over:
         items: ["s1", "s2"]
@@ -4161,7 +4950,11 @@ gates:
         panic!("expected Start");
     };
     let run_wt = s_wt.run.run_id.as_str().to_owned();
-    let g_wt_start = h_wt.reader().load_run_graph(&s_wt.run.run_id).unwrap().unwrap();
+    let g_wt_start = h_wt
+        .reader()
+        .load_run_graph(&s_wt.run.run_id)
+        .unwrap()
+        .unwrap();
     for nid in ["task:0", "task:0:shards", "task:1", "task:1:shards"] {
         assert!(
             g_wt_start
@@ -4175,13 +4968,21 @@ gates:
         );
     }
     let StateCommandOutput::Claim(c_wt0) = h_wt
-        .execute(&cfg_wt, &provider_wt, swarm_claim_cmd(&run_wt, Some("0.shards"), "w1"))
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_wt, Some("0.shards"), "w1"),
+        )
         .unwrap()
     else {
         panic!("expected Claim");
     };
     let StateCommandOutput::Claim(c_wt1) = h_wt
-        .execute(&cfg_wt, &provider_wt, swarm_claim_cmd(&run_wt, Some("1.shards"), "w2"))
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_wt, Some("1.shards"), "w2"),
+        )
         .unwrap()
     else {
         panic!("expected Claim");
@@ -4195,6 +4996,132 @@ gates:
         "expected per-shard worktree suffixes -0 and -1, got {} and {}",
         c_wt0.worktree,
         c_wt1.worktree
+    );
+
+    // #905 #1: `save: none` `swarm:` shards in `Worktree + Managed` do NOT allocate per-shard worktrees
+    // and `InPlace` `save: none` `swarm:` shards run concurrently even with overlapping/empty scopes.
+    std::fs::write(
+        root_wt.join(".acdd/workflows/wt_swarm_ro.yaml"),
+        r#"version: 2
+git:
+  isolation: worktree
+  worktrees: managed
+agents:
+  w: { mode: inline }
+gates:
+  - id: shards
+    agent: w
+    save: none
+    swarm:
+      over:
+        items: ["r1", "r2"]
+"#,
+    )
+    .unwrap();
+    super::support::git_cmd(&root_wt, &["add", "."]);
+    super::support::git_cmd(&root_wt, &["commit", "-m", "init wt_swarm_ro"]);
+    let StateCommandOutput::Start(s_ro_wt) = h_wt
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            StateCommand::Start(StartReq {
+                goal: Some("wt-ro-shards".to_owned()),
+                workflow: Some(".acdd/workflows/wt_swarm_ro.yaml".to_owned()),
+                in_place: false,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    let run_ro_wt = s_ro_wt.run.run_id.as_str().to_owned();
+    let StateCommandOutput::Claim(c_ro_wt0) = h_wt
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_ro_wt, Some("0.shards"), "w1"),
+        )
+        .unwrap()
+    else {
+        panic!("expected Claim");
+    };
+    let StateCommandOutput::Claim(c_ro_wt1) = h_wt
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_ro_wt, Some("1.shards"), "w2"),
+        )
+        .unwrap()
+    else {
+        panic!("expected Claim");
+    };
+    assert_eq!(
+        c_ro_wt0.worktree, c_ro_wt1.worktree,
+        "save: none shards in Worktree+Managed must share the run worktree without per-shard allocation"
+    );
+    assert!(
+        !c_ro_wt0.worktree.ends_with("-0") && !c_ro_wt1.worktree.ends_with("-1"),
+        "save: none shards must not allocate -0/-1 worktrees: {} / {}",
+        c_ro_wt0.worktree,
+        c_ro_wt1.worktree
+    );
+
+    let StateCommandOutput::Start(s_ro_ip) = h_wt
+        .execute(
+            &cfg_wt,
+            &provider_wt,
+            StateCommand::Start(StartReq {
+                goal: Some("ip-ro-shards".to_owned()),
+                workflow: Some(".acdd/workflows/wt_swarm_ro.yaml".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    let run_ro_ip = s_ro_ip.run.run_id.as_str().to_owned();
+    assert!(
+        h_wt.execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_ro_ip, Some("0.shards"), "w1"),
+        )
+        .is_ok(),
+        "first InPlace save:none shard must claim"
+    );
+    let acdd_state::usecases::dto::StateQueryOutput::Next(next_ro_ip) =
+        acdd_state::usecases::queries::execute_query(
+            &cfg_wt,
+            h_wt.reader(),
+            &provider_wt,
+            acdd_state::usecases::dto::StateQuery::Next(acdd_state::usecases::dto::NextReq {
+                run: Some(run_ro_ip.clone()),
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("expected Next");
+    };
+    assert!(
+        next_ro_ip
+            .ready_gates
+            .iter()
+            .any(|g| g.cursor.as_str() == "1.shards" || g.cursor.as_str() == "1"),
+        "second InPlace save:none shard must remain schedule-eligible while first is in_progress: {:?}",
+        next_ro_ip.ready_gates
+    );
+    assert!(
+        h_wt.execute(
+            &cfg_wt,
+            &provider_wt,
+            swarm_claim_cmd(&run_ro_ip, Some("1.shards"), "w2"),
+        )
+        .is_ok(),
+        "second InPlace save:none shard must claim concurrently with overlapping/empty scope"
     );
 
     // #883 #1b: `over: spec.tasks` with `max_concurrency: 1` preserves subtasks & enforces concurrency.
@@ -4256,15 +5183,25 @@ gates:
     };
     let g7 = h7.reader().load_run_graph(&s7.run.run_id).unwrap().unwrap();
     assert!(
-        g7.subtasks.iter().any(|s| s.subtask_ref.as_str() == "sub-1"),
+        g7.subtasks
+            .iter()
+            .any(|s| s.subtask_ref.as_str() == "sub-1"),
         "spec.tasks with max_concurrency must preserve task subtasks"
     );
     assert_eq!(
-        g7.nodes.iter().find(|n| n.node_id == "task:T-01:build").unwrap().status,
+        g7.nodes
+            .iter()
+            .find(|n| n.node_id == "task:T-01:build")
+            .unwrap()
+            .status,
         NodeStatus::Ready
     );
     assert_eq!(
-        g7.nodes.iter().find(|n| n.node_id == "task:T-02:build").unwrap().status,
+        g7.nodes
+            .iter()
+            .find(|n| n.node_id == "task:T-02:build")
+            .unwrap()
+            .status,
         NodeStatus::Pending,
         "max_concurrency=1 must keep T-02 Pending until T-01 completes"
     );
@@ -4398,8 +5335,12 @@ gates:
         panic!("expected Start");
     };
     let run9 = s9.run.run_id.as_str().to_owned();
-    h9.execute(&cfg, &provider, swarm_claim_cmd(&run9, Some("pre_gate"), "a1"))
-        .unwrap();
+    h9.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run9, Some("pre_gate"), "a1"),
+    )
+    .unwrap();
     h9.execute(&cfg, &provider, swarm_pass_cmd(&run9, "pre_gate", "a1"))
         .unwrap();
     let g9_mid = h9.reader().load_run_graph(&s9.run.run_id).unwrap().unwrap();
@@ -4463,8 +5404,12 @@ gates:
     )
     .as_str()
     .to_owned();
-    h10.execute(&cfg, &provider, swarm_claim_cmd(&run10, Some("outer.gate0"), "a1"))
-        .unwrap();
+    h10.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run10, Some("outer.gate0"), "a1"),
+    )
+    .unwrap();
     h10.execute(&cfg, &provider, swarm_pass_cmd(&run10, "outer.gate0", "a1"))
         .unwrap();
     let g10_mid = h10
@@ -4525,10 +5470,18 @@ gates:
     )
     .as_str()
     .to_owned();
-    h11.execute(&cfg, &provider, swarm_claim_cmd(&run11, Some("par.b1"), "a1"))
-        .unwrap();
-    h11.execute(&cfg, &provider, swarm_claim_cmd(&run11, Some("par.b2"), "a2"))
-        .unwrap();
+    h11.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run11, Some("par.b1"), "a1"),
+    )
+    .unwrap();
+    h11.execute(
+        &cfg,
+        &provider,
+        swarm_claim_cmd(&run11, Some("par.b2"), "a2"),
+    )
+    .unwrap();
     h11.execute(&cfg, &provider, swarm_reject_cmd(&run11, "par.b1", "a1"))
         .unwrap();
     // Now `par.b2` passes -> activates `par.b2_skip` -> `b2_skip` skips via `when:` -> barrier fires!
@@ -4605,44 +5558,99 @@ gates:
             panic!("expected Start");
         };
         let run_sql = s_sql.run.run_id.as_str().to_owned();
-        h_sql.execute(&cfg_sql, &prov_sql, swarm_claim_cmd(&run_sql, Some("par.b1"), "a1")).unwrap();
-        h_sql.execute(&cfg_sql, &prov_sql, swarm_claim_cmd(&run_sql, Some("par.b2"), "a2")).unwrap();
-        h_sql.execute(&cfg_sql, &prov_sql, swarm_reject_cmd(&run_sql, "par.b1", "a1")).unwrap();
-        h_sql.execute(&cfg_sql, &prov_sql, swarm_pass_cmd(&run_sql, "par.b2", "a2")).unwrap();
-        let g_sql = h_sql.reader().load_run_graph(&s_sql.run.run_id).unwrap().unwrap();
-        assert_eq!(g_sql.nodes.iter().find(|n| n.node_id == "root:par").unwrap().status, NodeStatus::Escalated);
-        assert_eq!(g_sql.nodes.iter().find(|n| n.node_id == "root:par.b3").unwrap().status, NodeStatus::Completed);
+        h_sql
+            .execute(
+                &cfg_sql,
+                &prov_sql,
+                swarm_claim_cmd(&run_sql, Some("par.b1"), "a1"),
+            )
+            .unwrap();
+        h_sql
+            .execute(
+                &cfg_sql,
+                &prov_sql,
+                swarm_claim_cmd(&run_sql, Some("par.b2"), "a2"),
+            )
+            .unwrap();
+        h_sql
+            .execute(
+                &cfg_sql,
+                &prov_sql,
+                swarm_reject_cmd(&run_sql, "par.b1", "a1"),
+            )
+            .unwrap();
+        h_sql
+            .execute(
+                &cfg_sql,
+                &prov_sql,
+                swarm_pass_cmd(&run_sql, "par.b2", "a2"),
+            )
+            .unwrap();
+        let g_sql = h_sql
+            .reader()
+            .load_run_graph(&s_sql.run.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            g_sql
+                .nodes
+                .iter()
+                .find(|n| n.node_id == "root:par")
+                .unwrap()
+                .status,
+            NodeStatus::Escalated
+        );
+        assert_eq!(
+            g_sql
+                .nodes
+                .iter()
+                .find(|n| n.node_id == "root:par.b3")
+                .unwrap()
+                .status,
+            NodeStatus::Completed
+        );
     }
 
     // #889 #2 + #892 #3: Deferred when: on static spec.tasks containers + input.*/event.*/spec.* validation
-    let start_and_pass_pre = |wf_rel: &str, flag_key: &str, flag_val: bool| -> (RunHarness, RunId) {
-        let h_run = RunHarness::in_memory().unwrap();
-        let StateCommandOutput::Start(s_run) = h_run
-            .execute(
-                &cfg,
-                &provider,
-                StateCommand::Start(StartReq {
-                    spec_path: Some("docs/milestones/AC-997.md".to_owned()),
-                    workflow: Some(wf_rel.to_owned()),
-                    in_place: true,
-                    ..Default::default()
-                }),
-            )
-            .unwrap()
-        else {
-            panic!("expected Start");
+    let start_and_pass_pre =
+        |wf_rel: &str, flag_key: &str, flag_val: bool| -> (RunHarness, RunId) {
+            let h_run = RunHarness::in_memory().unwrap();
+            let StateCommandOutput::Start(s_run) = h_run
+                .execute(
+                    &cfg,
+                    &provider,
+                    StateCommand::Start(StartReq {
+                        spec_path: Some("docs/milestones/AC-997.md".to_owned()),
+                        workflow: Some(wf_rel.to_owned()),
+                        in_place: true,
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+            else {
+                panic!("expected Start");
+            };
+            let run_str = s_run.run.run_id.as_str().to_owned();
+            h_run
+                .execute(
+                    &cfg,
+                    &provider,
+                    swarm_claim_cmd(&run_str, Some("pre"), "a1"),
+                )
+                .unwrap();
+            let mut pass_cmd = swarm_pass_cmd(&run_str, "pre", "a1");
+            if let StateCommand::Submit(ref mut req) = pass_cmd {
+                req.custom_evidence = Some(serde_json::json!({ flag_key: flag_val }));
+            }
+            h_run.execute(&cfg, &provider, pass_cmd).unwrap();
+            (h_run, s_run.run.run_id)
         };
-        let run_str = s_run.run.run_id.as_str().to_owned();
-        h_run.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("pre"), "a1")).unwrap();
-        let mut pass_cmd = swarm_pass_cmd(&run_str, "pre", "a1");
-        if let StateCommand::Submit(ref mut req) = pass_cmd {
-            req.custom_evidence = Some(serde_json::json!({ flag_key: flag_val }));
-        }
-        h_run.execute(&cfg, &provider, pass_cmd).unwrap();
-        (h_run, s_run.run.run_id)
-    };
     for run_tasks_flag in [false, true] {
-        let wf_name = if run_tasks_flag { "r8_defer_when_true" } else { "r8_defer_when_false" };
+        let wf_name = if run_tasks_flag {
+            "r8_defer_when_true"
+        } else {
+            "r8_defer_when_false"
+        };
         let wf_rel = format!(".acdd/workflows/{wf_name}.yaml");
         std::fs::write(
             root.join(&wf_rel),
@@ -4674,11 +5682,31 @@ gates:
         )
         .unwrap();
         let (h_defer, run_defer_id) = start_and_pass_pre(&wf_rel, "run_tasks", run_tasks_flag);
-        let g_defer = h_defer.reader().load_run_graph(&run_defer_id).unwrap().unwrap();
+        let g_defer = h_defer
+            .reader()
+            .load_run_graph(&run_defer_id)
+            .unwrap()
+            .unwrap();
         if run_tasks_flag {
-            assert_eq!(g_defer.nodes.iter().find(|n| n.node_id == "task:T-01:build").unwrap().status, NodeStatus::Ready);
+            assert_eq!(
+                g_defer
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == "task:T-01:build")
+                    .unwrap()
+                    .status,
+                NodeStatus::Ready
+            );
         } else {
-            assert_eq!(g_defer.nodes.iter().find(|n| n.node_id == "tasks#0").unwrap().status, NodeStatus::Completed);
+            assert_eq!(
+                g_defer
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == "tasks#0")
+                    .unwrap()
+                    .status,
+                NodeStatus::Completed
+            );
             assert_eq!(g_defer.run.status, acdd_state::types::RunStatus::Completed);
         }
     }
@@ -4724,9 +5752,29 @@ gates:
         .unwrap();
         let (h_mutex, run_mutex_id) =
             start_and_pass_pre(".acdd/workflows/r9_mutex_deferred.yaml", "use_alt", true);
-        let g_mutex = h_mutex.reader().load_run_graph(&run_mutex_id).unwrap().unwrap();
-        assert_eq!(g_mutex.nodes.iter().find(|n| n.node_id == "tasks#0").unwrap().status, NodeStatus::Completed);
-        assert_eq!(g_mutex.nodes.iter().find(|n| n.node_id == "task:T-01:alt_build").unwrap().status, NodeStatus::Ready);
+        let g_mutex = h_mutex
+            .reader()
+            .load_run_graph(&run_mutex_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            g_mutex
+                .nodes
+                .iter()
+                .find(|n| n.node_id == "tasks#0")
+                .unwrap()
+                .status,
+            NodeStatus::Completed
+        );
+        assert_eq!(
+            g_mutex
+                .nodes
+                .iter()
+                .find(|n| n.node_id == "task:T-01:alt_build")
+                .unwrap()
+                .status,
+            NodeStatus::Ready
+        );
     }
 
     // #889 #3: Dirty worktree + save: none gate in workflow using diff.files must not fail OutOfScopeChanges
@@ -4770,10 +5818,34 @@ gates:
             panic!("expected Start");
         };
         let run_dirty = s_dirty.run.run_id.as_str().to_owned();
-        h_dirty.execute(&cfg_dirty, &prov_dirty, swarm_claim_cmd(&run_dirty, Some("g1"), "a1")).unwrap();
-        h_dirty.execute(&cfg_dirty, &prov_dirty, swarm_pass_cmd(&run_dirty, "g1", "a1")).unwrap();
-        let g_dirty = h_dirty.reader().load_run_graph(&s_dirty.run.run_id).unwrap().unwrap();
-        assert_eq!(g_dirty.nodes.iter().find(|n| n.node_id == "root:g2").unwrap().status, NodeStatus::Ready);
+        h_dirty
+            .execute(
+                &cfg_dirty,
+                &prov_dirty,
+                swarm_claim_cmd(&run_dirty, Some("g1"), "a1"),
+            )
+            .unwrap();
+        h_dirty
+            .execute(
+                &cfg_dirty,
+                &prov_dirty,
+                swarm_pass_cmd(&run_dirty, "g1", "a1"),
+            )
+            .unwrap();
+        let g_dirty = h_dirty
+            .reader()
+            .load_run_graph(&s_dirty.run.run_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            g_dirty
+                .nodes
+                .iter()
+                .find(|n| n.node_id == "root:g2")
+                .unwrap()
+                .status,
+            NodeStatus::Ready
+        );
     }
 }
 
@@ -5056,10 +6128,18 @@ gates:
 
     // 5. Container completion sentinel emitted when outer.inner settles.
     harness
-        .execute(&cfg, &prov, swarm_claim_cmd(&run_str, Some("outer.inner.leaf"), "worker-1"))
+        .execute(
+            &cfg,
+            &prov,
+            swarm_claim_cmd(&run_str, Some("outer.inner.leaf"), "worker-1"),
+        )
         .unwrap();
     harness
-        .execute(&cfg, &prov, swarm_pass_cmd(&run_str, "outer.inner.leaf", "worker-1"))
+        .execute(
+            &cfg,
+            &prov,
+            swarm_pass_cmd(&run_str, "outer.inner.leaf", "worker-1"),
+        )
         .unwrap();
     let StateQueryOutput::BlackboardWait(settled_msg) =
         acdd_state::usecases::queries::execute_query(
@@ -5176,6 +6256,213 @@ gates:
     };
     assert_eq!(sw_wait.items.len(), 1);
     assert_eq!(sw_wait.items[0].seq, 1);
+
+    // #905 #2: `swarm.supervisor` wakeups emit container-scoped `@agent:<agent>@<container_node_id>`
+    // so `@coordinator` `blackboard(action="wait", recipient="@coordinator", ...)` wakes on supervisor interventions.
+    let sup_harness = RunHarness::in_memory().unwrap();
+    let (_sup_dir, sup_cfg, sup_prov) = setup_swarm_test_repo("sup-coord");
+    std::fs::write(
+        sup_cfg
+            .workspace_root
+            .join(".acdd/workflows/sup_coord.yaml"),
+        r#"version: 2
+agents:
+  coord: { mode: inline }
+  worker: { mode: inline }
+gates:
+  - id: tasks
+    coordinator: coord
+    swarm:
+      over:
+        items: ["s1", "s2"]
+      supervisor:
+        agent: coord
+        wake_on: [reject]
+        max_interventions: 2
+      gates:
+        - id: work
+          agent: worker
+          save: none
+"#,
+    )
+    .unwrap();
+    let sup_run = start_in_mem_run(
+        &sup_harness,
+        &sup_cfg,
+        &sup_prov,
+        ".acdd/workflows/sup_coord.yaml",
+        "sup-coord-wait",
+    );
+    let sup_run_str = sup_run.as_str().to_owned();
+    sup_harness
+        .execute(
+            &sup_cfg,
+            &sup_prov,
+            swarm_claim_cmd(&sup_run_str, Some("0.work"), "worker-1"),
+        )
+        .unwrap();
+    sup_harness
+        .execute(
+            &sup_cfg,
+            &sup_prov,
+            swarm_reject_cmd(&sup_run_str, "0.work", "worker-1"),
+        )
+        .unwrap();
+    let StateQueryOutput::BlackboardWait(sup_wait) = acdd_state::usecases::queries::execute_query(
+        &sup_cfg,
+        sup_harness.reader(),
+        &sup_prov,
+        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+            run: Some(sup_run_str),
+            wait: BlackboardWaitReq {
+                since_seq: 0,
+                mentions_only: true,
+                thread_id: Some("tasks".to_owned()),
+                recipient: Some(BlackboardRecipient::Coordinator),
+                timeout_seconds: 1,
+            },
+        }),
+    )
+    .unwrap() else {
+        panic!("expected BlackboardWait");
+    };
+    assert!(
+        sup_wait.items.iter().any(|e| {
+            e.author == "swarm-supervisor" && e.mentions.iter().any(|m| m == "@agent:coord@tasks#0")
+        }),
+        "supervisor wakeup must include container-scoped @agent:coord@tasks#0: {:?}",
+        sup_wait.items
+    );
+
+    // 6. Recipient-aware notification across separate StateEngine handles (CLI <-> MCP boundary):
+    //    - Unrelated post to `@worker-b` does NOT wake `@worker-a` waiter.
+    //    - Matching post from a second `StateEngine` instance wakes `@worker-a` promptly without polling.
+    use acdd_state::usecases::dto::StartReq;
+    use acdd_state::usecases::StateEngine;
+    let disk_tmp = ScopedTempDir::create("contextunity-test-bb-xproc").unwrap();
+    let disk_root = disk_tmp.path();
+    super::support::init_git_repo_on_branch(disk_root, "main");
+    fs::create_dir_all(disk_root.join(".acdd/workflows")).unwrap();
+    fs::write(
+        disk_root.join(".acdd/workflows/xproc.yaml"),
+        r#"version: 2
+inherit: none
+agents:
+  worker: { mode: inline }
+gates:
+  - id: work
+    agent: worker
+    proof: none
+    save: none
+"#,
+    )
+    .unwrap();
+    let disk_cfg = super::support::base_engine_config(disk_root);
+    let disk_prov = std::sync::Arc::new(CompositeDomainProvider::default());
+    let mcp_engine =
+        StateEngine::open(disk_cfg.clone(), std::sync::Arc::clone(&disk_prov)).unwrap();
+    let cli_engine =
+        StateEngine::open(disk_cfg.clone(), std::sync::Arc::clone(&disk_prov)).unwrap();
+    let StateCommandOutput::Start(xstart) = mcp_engine
+        .execute(StateCommand::Start(StartReq {
+            workflow: Some(".acdd/workflows/xproc.yaml".to_owned()),
+            goal: Some("xproc wait".to_owned()),
+            in_place: true,
+            ..StartReq::default()
+        }))
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    let xrun = xstart.run.run_id.to_string();
+    let mcp_reader =
+        acdd_state::store::sqlite::SqliteStateReader::new(disk_cfg.resolved_state_db_path().0);
+
+    // Unrelated post to @worker-b while waiting for @worker-a -> must time out without waking early.
+    let cli_bg = &cli_engine;
+    let xrun_ref = &xrun;
+    std::thread::scope(|s| {
+        let poster = s.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            cli_bg
+                .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+                    run: Some(xrun_ref.clone()),
+                    node: Some("work".to_owned()),
+                    recipient_node: None,
+                    subtask_ref: None,
+                    gate: Some("work".to_owned()),
+                    author: "coord".to_owned(),
+                    topic: BlackboardTopic::Notes,
+                    payload: "unrelated ping to @worker-b".to_owned(),
+                }))
+                .unwrap();
+        });
+        let StateQueryOutput::BlackboardWait(unrelated_res) =
+            acdd_state::usecases::queries::execute_query(
+                &disk_cfg,
+                &mcp_reader,
+                &disk_prov,
+                StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+                    run: Some(xrun.clone()),
+                    wait: BlackboardWaitReq {
+                        since_seq: 0,
+                        mentions_only: true,
+                        thread_id: None,
+                        recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
+                        timeout_seconds: 1,
+                    },
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("expected BlackboardWait");
+        };
+        poster.join().unwrap();
+        assert!(unrelated_res.timed_out);
+        assert!(unrelated_res.items.is_empty());
+    });
+
+    // Matching post from `cli_engine` wakes `mcp_reader` waiter immediately.
+    std::thread::scope(|s| {
+        let poster = s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            cli_engine
+                .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+                    run: Some(xrun.clone()),
+                    node: Some("work".to_owned()),
+                    recipient_node: None,
+                    subtask_ref: None,
+                    gate: Some("work".to_owned()),
+                    author: "coord".to_owned(),
+                    topic: BlackboardTopic::Notes,
+                    payload: "wake @worker-a now".to_owned(),
+                }))
+                .unwrap();
+        });
+        let StateQueryOutput::BlackboardWait(matched_res) =
+            acdd_state::usecases::queries::execute_query(
+                &disk_cfg,
+                &mcp_reader,
+                &disk_prov,
+                StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+                    run: Some(xrun.clone()),
+                    wait: BlackboardWaitReq {
+                        since_seq: 1,
+                        mentions_only: true,
+                        thread_id: None,
+                        recipient: Some(BlackboardRecipient::Worker("worker-a".to_owned())),
+                        timeout_seconds: 5,
+                    },
+                }),
+            )
+            .unwrap()
+        else {
+            panic!("expected BlackboardWait");
+        };
+        poster.join().unwrap();
+        assert!(!matched_res.timed_out);
+        assert_eq!(matched_res.items.len(), 1);
+    });
 }
 
 #[test]
@@ -5216,11 +6503,21 @@ fn operational_swarm_claim_pulse_wait_and_health_hook_matrix() {
         ) -> anyhow::Result<DomainCheckOutcome> {
             unreachable!()
         }
-        fn provide_context(&self, _lens: &str, _req: &DomainContextReq) -> anyhow::Result<serde_json::Value> {
+        fn provide_context(
+            &self,
+            _lens: &str,
+            _req: &DomainContextReq,
+        ) -> anyhow::Result<serde_json::Value> {
             Ok(serde_json::json!({}))
         }
-        fn swarm_health(&self, _run_id: &str, container: Option<&str>) -> anyhow::Result<Option<serde_json::Value>> {
-            Ok(Some(serde_json::json!({ "queue_depth": 2, "container": container })))
+        fn swarm_health(
+            &self,
+            _run_id: &str,
+            container: Option<&str>,
+        ) -> anyhow::Result<Option<serde_json::Value>> {
+            Ok(Some(
+                serde_json::json!({ "queue_depth": 2, "container": container }),
+            ))
         }
     }
 
@@ -5280,7 +6577,13 @@ gates:
     assert!(!tmp.path().join(".acdd/state.sqlite").exists());
 
     // 2. Start run and verify SwarmPulse + DomainProvider::swarm_health.
-    let run_id = start_in_mem_run(&harness, &cfg, &prov, ".acdd/workflows/ops.yaml", "ops swarm test");
+    let run_id = start_in_mem_run(
+        &harness,
+        &cfg,
+        &prov,
+        ".acdd/workflows/ops.yaml",
+        "ops swarm test",
+    );
     let run_str = run_id.to_string();
 
     let StateQueryOutput::SwarmPulse(pulse0) = acdd_state::usecases::queries::execute_query(
@@ -5292,8 +6595,7 @@ gates:
             container: Some("batch".to_owned()),
         }),
     )
-    .unwrap()
-    else {
+    .unwrap() else {
         panic!("expected SwarmPulse");
     };
     assert_eq!(pulse0.ready, 2);
@@ -5474,16 +6776,17 @@ gates:
         claimed_cursors.iter().any(|c| c.ends_with(".review")),
         "expected downstream TaskGate claim on InProgress shard tasks: {claimed_cursors:?}"
     );
-    let StateQueryOutput::SwarmPulse(shards_settled) = acdd_state::usecases::queries::execute_query(
-        &cfg,
-        harness.reader(),
-        &prov,
-        StateQuery::SwarmPulse(SwarmPulseReq {
-            run: Some(run_str.clone()),
-            container: Some("shards".to_owned()),
-        }),
-    )
-    .unwrap()
+    let StateQueryOutput::SwarmPulse(shards_settled) =
+        acdd_state::usecases::queries::execute_query(
+            &cfg,
+            harness.reader(),
+            &prov,
+            StateQuery::SwarmPulse(SwarmPulseReq {
+                run: Some(run_str.clone()),
+                container: Some("shards".to_owned()),
+            }),
+        )
+        .unwrap()
     else {
         panic!("expected SwarmPulse for shards");
     };
@@ -5516,7 +6819,14 @@ gates:
     assert!(cli_start.status.success());
     let cli_pulse = run_acdd_cli(
         cli_root,
-        &["-C", &cli_root.display().to_string(), "swarm", "pulse", "--format", "json"],
+        &[
+            "-C",
+            &cli_root.display().to_string(),
+            "swarm",
+            "pulse",
+            "--format",
+            "json",
+        ],
     );
     assert!(cli_pulse.status.success());
     let pulse_json: serde_json::Value = serde_json::from_slice(&cli_pulse.stdout).unwrap();

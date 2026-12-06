@@ -27,7 +27,7 @@
 ## Connecting agents & tools
 
 - **Over MCP (`acdd serve`)**: Connect Antigravity, Claude Code, Codex, or Cursor to the 17 built-in MCP tools (or configure `preset: full | index | spec | state | minimal` in `acdd.yaml` to scope subsystems). Coordinators spawn workers with thin prompts `(run, node_cursor, worker_id, worktree)` and each worker self-claims via `acdd_claim`.
-- **Headless CLI runners (`acdd run`)**: Configure `roles.<name>.runner` shell commands to automatically spawn any CLI agent across topological waves.
+- **Headless CLI runners (`acdd run`)**: Configure `agents.<name>.runner` shell commands to automatically spawn any CLI agent across topological waves.
 - **Compaction recovery (`acdd context`)**: Read-only command that reloads the current `ClaimResp` contract and blackboard without mutating claim state (`--detail full` for up to `32 KiB`).
 
 ## MCP Tools vs. CLI Comparison

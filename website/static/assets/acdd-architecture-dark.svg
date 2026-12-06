@@ -44,7 +44,7 @@
 
   <!-- Protocol Pill -->
   <rect x="265" y="92" width="670" height="30" rx="15" fill="#161a24" stroke="#eb9a52" stroke-opacity="0.55" stroke-width="1.2"/>
-  <text x="600" y="111" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#e1e6f0">stdio MCP (18 tools)  ·  5 Companion Skills  ·  Flat acdd CLI</text>
+  <text x="600" y="111" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#e1e6f0">stdio MCP (17 tools)  ·  5 Companion Skills  ·  Flat acdd CLI</text>
 
   <!-- TIER 2: Core Meta-Harness -->
   <rect x="40" y="132" width="1120" height="206" rx="16" fill="#212633" stroke="#384256" stroke-width="1.4"/>

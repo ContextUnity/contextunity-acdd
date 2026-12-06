@@ -775,14 +775,11 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
 
     // (g) Live repo `.acdd/workflows/default.yaml` resolves cleanly (memory_optimize.yaml migrated in Wave 5).
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (wf_path, gate_id, expected_lens) = (".acdd/workflows/default.yaml", "polish", "specs.memories");
-    let wf = acdd_state::workflow::resolve_workflow_ref_with_dirs(
-        wf_path,
-        Some(&repo_root),
-        None,
-        None,
-    )
-    .unwrap_or_else(|e| panic!("{wf_path} must resolve cleanly: {e}"));
+    let (wf_path, gate_id, expected_lens) =
+        (".acdd/workflows/default.yaml", "polish", "specs.memories");
+    let wf =
+        acdd_state::workflow::resolve_workflow_ref_with_dirs(wf_path, Some(&repo_root), None, None)
+            .unwrap_or_else(|e| panic!("{wf_path} must resolve cleanly: {e}"));
     assert!(
         wf.gates
             .iter()

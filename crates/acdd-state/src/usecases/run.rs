@@ -25,8 +25,7 @@ use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClaimReq, RunReq, RunResp, SubmitReq, VerifyReq};
 use crate::usecases::lifecycle::{
     collect_integration_inputs, ensure_state_enabled, parse_profile_from_run,
-    primary_workspace_root, read_confined_utf8, resolve_active_run,
-    with_repo_lock_and_maintenance,
+    primary_workspace_root, read_confined_utf8, resolve_active_run, with_repo_lock_and_maintenance,
 };
 use crate::usecases::queries::find_profile_gate_def_for_node_ref;
 use crate::usecases::submit::handle_submit_dyn;
@@ -347,12 +346,13 @@ pub(crate) fn execute_gate_node(
 ) -> Result<StepOutcome, AcddError> {
     let profile = parse_profile_from_run(&snapshot.run)?;
     let cursor = NodeCursor::from_node_id(&node.node_id)?;
-    let gate_def = find_profile_gate_def_for_node_ref(snapshot, &profile, node).ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("no profile gate definition found for cursor `{cursor}`"),
-        )
-    })?;
+    let gate_def =
+        find_profile_gate_def_for_node_ref(snapshot, &profile, node).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no profile gate definition found for cursor `{cursor}`"),
+            )
+        })?;
     debug_assert!(snapshot
         .nodes
         .iter()
@@ -371,7 +371,7 @@ pub(crate) fn execute_gate_node(
             return Err(AcddError::new(
                 ErrorCode::WorkflowRunnerRequired,
                 format!(
-                    "role `{role_name}` on gate `{cursor}` has no configured `runner:` command for `acdd run`"
+                    "agent `{role_name}` on gate `{cursor}` has no configured `runner:` command for `acdd run`"
                 ),
             ));
         }

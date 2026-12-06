@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct SqliteTx<'conn> {
     conn: &'conn Transaction<'conn>,
     significant_dirty: bool,
+    committed_blackboard: Vec<BlackboardRecord>,
 }
 
 impl<'conn> SqliteTx<'conn> {
@@ -30,11 +31,18 @@ impl<'conn> SqliteTx<'conn> {
         Self {
             conn,
             significant_dirty: false,
+            committed_blackboard: Vec::new(),
         }
     }
 
     pub(crate) fn is_significant_dirty(&self) -> bool {
         self.significant_dirty
+    }
+
+    pub(crate) fn take_commit_summary(&mut self) -> super::notify::CommitSummary {
+        super::notify::CommitSummary {
+            blackboard: std::mem::take(&mut self.committed_blackboard),
+        }
     }
 }
 
@@ -699,6 +707,7 @@ impl StateTx for SqliteTx<'_> {
 
         for bb in &plan.new_blackboard {
             insert_blackboard_row(self.conn, bb)?;
+            self.committed_blackboard.push(bb.clone());
         }
 
         for bbp in &plan.blackboard_patches {
@@ -879,6 +888,7 @@ impl StateTx for SqliteTx<'_> {
         item: &BlackboardRecord,
     ) -> Result<BlackboardRecord, AcddError> {
         let stored = insert_blackboard_row(self.conn, item)?;
+        self.committed_blackboard.push(stored.clone());
         bump_write_seq(self.conn)?;
         Ok(stored)
     }

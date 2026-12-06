@@ -13,8 +13,8 @@ use std::{
 };
 use tokio::io::AsyncWrite;
 
-// The tool result is JSON inside a text block, then escaped by JSON-RPC again.
-const ENVELOPE_RESERVE: usize = 256;
+// Reserve bytes for the outer JSON-RPC 2.0 response wrapper around `CallToolResult`.
+pub(crate) const ENVELOPE_RESERVE: usize = 128;
 
 /// Formats a test response value using the default output format (`Markdown`).
 #[cfg(test)]

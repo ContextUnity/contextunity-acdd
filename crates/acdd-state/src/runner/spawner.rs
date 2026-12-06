@@ -91,7 +91,7 @@ pub(super) fn spawn_role_runner_borrowed_inner(
         return Err(AcddError::new(
             ErrorCode::WorkflowRunnerRequired,
             format!(
-                "role '{}' has no configured runner command; configure roles.{}.runner before automated run",
+                "agent '{}' has no configured runner command; configure agents.{}.runner before automated run",
                 req.role_name, req.role_name
             ),
         ));
@@ -144,11 +144,11 @@ pub(super) fn spawn_role_runner_borrowed_inner(
         .env("ACDD_AGENT_SESSION_ID", &agent_session_id)
         .env("ACDD_WORKTREE", req.worktree)
         .env("ACDD_STATE_DB", req.state_db_path)
-        .env("ACDD_ROLE_MODE", req.role_def.mode.to_string())
+        .env("ACDD_AGENT_MODE", req.role_def.mode.to_string())
         .env("TRACEPARENT", req.trace_parent);
 
     if req.role_def.models.is_empty() {
-        cmd.env_remove("ACDD_ROLE_MODELS")
+        cmd.env_remove("ACDD_AGENT_MODELS")
             .env_remove("ACDD_MODEL")
             .env_remove("ACDD_REASONING");
     } else {
@@ -159,7 +159,7 @@ pub(super) fn spawn_role_runner_borrowed_inner(
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(",");
-        cmd.env("ACDD_ROLE_MODELS", joined)
+        cmd.env("ACDD_AGENT_MODELS", joined)
             .env("ACDD_MODEL", &req.role_def.models[0].model);
         match req.role_def.models[0].reasoning {
             Some(ref reasoning) => {

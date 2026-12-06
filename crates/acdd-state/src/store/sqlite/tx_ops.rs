@@ -499,12 +499,7 @@ pub(super) fn apply_node_patch(
     }
     if let Some(ref opt_worker) = patch.worker_id {
         sets.push("worker_id = ?");
-        values.push(
-            opt_worker
-                .as_ref()
-                .map(|w| w.as_str().to_owned())
-                .into(),
-        );
+        values.push(opt_worker.as_ref().map(|w| w.as_str().to_owned()).into());
     }
     if let Some(ref opt_fp) = patch.session_fingerprint {
         sets.push("session_fingerprint = ?");

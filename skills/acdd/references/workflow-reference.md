@@ -23,8 +23,8 @@ inherited entry; `base.yaml` defines default `paths` for `docs`, `adrs`, and
 belong in `acdd.yaml`) and legacy `docs.instructions` / `docs.adrs` context
 lenses (redirecting to `paths.instructions` / `paths.adrs`) with
 `ACDD_WORKFLOW_SCHEMA_INVALID`. Passing `--in-place` on `acdd start` overrides isolation to `in_place`,
-`worktrees: manual`, top-level `save: none`, and neutralizes `save.post: commit`
-to `none` while preserving `save.immutable: true`.
+`worktrees: manual`, top-level `save: none`, and neutralizes `save: commit`
+to `none` while preserving `immutable: true`.
 
 ### Invoking Embedded & Custom Workflows
 

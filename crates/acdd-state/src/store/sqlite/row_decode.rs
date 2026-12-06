@@ -1,9 +1,9 @@
 //! Strict SQLite row decoders and column-conversion helpers for [`super::reader`].
 
 use crate::types::{
-    BlackboardRecord, CheckResultRecord, GateArtifactRecord, GateClaimRecord, GateNodeRecord,
-    GateTraceRecord, RunRecord, RunTombstoneRecord, SubtaskRecord, TaskDependencyRecord,
-    ArchiveCleanupEntry,
+    ArchiveCleanupEntry, BlackboardRecord, CheckResultRecord, GateArtifactRecord, GateClaimRecord,
+    GateNodeRecord, GateTraceRecord, RunRecord, RunTombstoneRecord, SubtaskRecord,
+    TaskDependencyRecord,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};

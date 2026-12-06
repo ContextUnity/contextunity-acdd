@@ -24,10 +24,9 @@ pub use graph::{container_scope, effective_task_tags};
 pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
-    MachineCheckDef, MachineGateDef, MachineGitPolicy, MachineProfileInput, MachineProofKind,
-    MachineSpecInput, MachineSubtaskInput, MachineTaskDep, MachineTaskSpec, ReopenInput,
-    SubmitEvaluation, SubmitInput, SyncInput, SyncPlan, TransitionInput, TransitionOutcome,
-    VerifyExecutionObservation, VerifyInput,
+    MachineGateDef, MachineProfileInput, MachineProofKind, MachineSpecInput, MachineSubtaskInput,
+    MachineTaskDep, MachineTaskSpec, ReopenInput, SubmitEvaluation, SubmitInput, SyncInput,
+    SyncPlan, TransitionInput, TransitionOutcome, VerifyExecutionObservation, VerifyInput,
 };
 pub(crate) use reopen::plan_reopen;
 pub(crate) use review_cycles::task_review_cycles;

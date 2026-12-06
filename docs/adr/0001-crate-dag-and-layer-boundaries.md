@@ -135,7 +135,7 @@ to:
 [`SubsystemRegistry`](../../crates/acdd-core/src/subsystems.rs) governs runtime availability for `code`, `docs`, `spec`, `state`, `blackboard`, `memory`, and `domains.<id>` under top-level `preset:` (`full`, `index`, `spec`, `state`, `minimal`) or boolean overrides in `acdd.yaml`:
 
 - Disabling `state` (`modules.state: false`, or `preset: index` / `preset: spec`) physically disables `blackboard`, prevents `.acdd/state.sqlite` creation or directory initialization, and removes state tools from MCP `list_tools`.
-- `preset: spec` enables `spec` and `docs` (CLI `acdd validate`/`roadmap`/`draft` + MCP `get_doc`, `search_docs`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation and zero new MCP tools.
+- `preset: spec` enables `spec` and `docs` (CLI `acdd validate`/`roadmap`/`draft` + MCP `get_doc`, `acdd_search`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation and zero new MCP tools.
 - Disabling `code` or `docs` removes the corresponding MCP tools and fails closed on disabled tool/read-mode requests with `FEATURE_DISABLED`.
 - Core tools `acdd_read` and `acdd_guide` remain available even under `preset: minimal`.
 

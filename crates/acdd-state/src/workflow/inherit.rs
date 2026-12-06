@@ -1062,10 +1062,7 @@ fn apply_gates_patch(
                         } else {
                             &mut matched.children
                         };
-                        apply_gates_patch(
-                            child_gates,
-                            vec![RawGateItem::Gate(Box::new(nested))],
-                        )?;
+                        apply_gates_patch(child_gates, vec![RawGateItem::Gate(Box::new(nested))])?;
                     } else {
                         let matched = target
                             .iter_mut()

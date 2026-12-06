@@ -21,7 +21,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 | `default_tools` | list | Default MCP tool allowlist for gates that omit `tools:`. |
 | `modules` | object | Subsystem toggles and `DomainProvider` overrides (`domains.<id>`). |
 | `limits` | object | Eight numeric resource and context ceilings (Section 2). |
-| `roles` | map | Role execution modes, model hints, guidance, and `runner:` CLIs (Section 3). |
+| `agents` | map | Agent execution modes, reuse policies, model hints, guidance, and `runner:` CLIs (Section 3). |
 | `commands` | map | Named shell command templates in 4 YAML shapes (Section 4). |
 | `scope_args_by_pattern` | map | Maps task scope globs to `{scope_target}` command arguments. |
 | `proofs` | map | Reusable JSON Schema catalog referenced via `proof: <id>`. |
@@ -35,7 +35,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 
 - **`inherit` values**: `"base"`, `"code"`, `"documentation"`, `"default"` (workspace `.acdd/workflows/default.yaml`), `"none"`, or `"<relpath>[:<sha256_prefix>]"`.
 - **Content pin**: appending `:<7..64 hex chars>` fails closed if the parent file changes unexpectedly.
-- **`git.isolation`**: `"worktree"` (isolated branch under `.worktrees/<run>`) or `"in_place"` (`--in-place` overrides this and neutralizes `save.post: commit` to `none`).
+- **`git.isolation`**: `"worktree"` (isolated branch under `.worktrees/<run>`) or `"in_place"` (`--in-place` overrides this and neutralizes `save: commit` to `none`).
 - **`git.worktrees`**: `"manual"` (user/agent manages worktrees) or `"managed"` (engine creates and cleans worktrees automatically).
 
 ---
@@ -56,14 +56,14 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 
 ---
 
-## 3. `roles.<id>` & headless runner variables
+## 3. `agents.<id>` & headless runner variables
 
 | Field | Type | Summary |
 | --- | --- | --- |
-| `mode` | string | `"subagent"` (default delegation) or `"inline"` (runs in coordinator session). |
-| `reuse_on_reject` | bool | Hints `acdd run` to resume the same worker session when routing back on `fail` (`false` default). |
+| `mode` | string | `"subagent"` (default delegation) or `"inline"` (runs in coordinator session; built-in `coordinator` defaults to `"inline"`). |
+| `reuse` | string \| object | Session reuse policy (`"never"`, `"on_reject"`, `"always"`, or `{ mode, max_reuses?, max_context_tokens? }`; `"never"` default). |
 | `models` | list | Advisory ordered preference list (`"model"`, `"model:reasoning"`, `{ model, reasoning? }`). |
-| `guidance` | string \| `null` | Role-level coordinator instruction note (`null` clears inherited note). |
+| `guidance` | string \| `null` | Agent-level coordinator instruction note (`null` clears inherited note). |
 | `runner` | string \| `null` | Shell CLI invoked by `acdd run`; receives rendered `ClaimResp` Markdown on `stdin`. |
 | `prompt_template` | string \| `null` | Custom template rendered before writing to `runner`'s `stdin`. |
 
@@ -75,7 +75,7 @@ Every `WorkflowDef` YAML file uses strict `deny_unknown_fields` validation and i
 | `ACDD_NODE_CURSOR` | Claimed gate cursor (`T1.build`, `blueprint_synthesis.synthesize`, ...) |
 | `ACDD_CLAIM_REVISION` | Monotonic optimistic claim revision integer |
 | `ACDD_WORKER_ID` | Assigned worker identity |
-| `ACDD_AGENT_SESSION_ID` | Session ID for `reuse_on_reject` continuity |
+| `ACDD_AGENT_SESSION_ID` | Session ID for `agents.<id>.reuse` continuity |
 | `ACDD_WORKTREE` | Absolute path to assigned worktree directory |
 | `ACDD_STATE_DB` | Absolute path to `.acdd/state.sqlite` |
 | `ACDD_CODE_DB` | Absolute path to `.acdd/code-map.sqlite` |
@@ -126,16 +126,18 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 
 ---
 
-## 5. Gate & `- tasks:` fields
+## 5. Gate, container & `swarm:` fields
 
 ### 5.1 Structure & routing
 
 | Field | Applies to | Summary |
 | --- | --- | --- |
-| `id` | Gate | Unique gate ID inside its parent scope (omitted on anonymous `- tasks:` blocks). |
+| `id` | Gate | Unique gate ID inside its parent scope. |
 | `gates` | Container | Nested child gates inside this container. |
-| `tasks` | Track | `{ when?, gates: [...] }` — instantiates child gates per non-cancelled task. |
-| `when` | Task gate / track | Boolean tag filter: `tag`, `!tag`, `&`/`+` (AND), `\|` (OR), `( ... )` (forbidden on root gates). |
+| `mode` | Container | `"linear"` (default sequential) or `"parallel"` (simultaneous heterogeneous `gates[]` up to `max_concurrency` joining at one consolidated rejection barrier). |
+| `swarm` | Swarm gate | `{ over, gates, max_concurrency?, supervisor? }` — dynamic sharding executor evaluating `over` (`spec.*`, `input.*`, `<gate_id>.*`, pipe chains, `{ count: N }`, or `{ items, args }`) and binding payloads into `ClaimResp.inputs`. |
+| `coordinator` | Container | Agent ID bound to container `thread_id = <container_cursor>` and `@coordinator` mentions. |
+| `when` | Any gate | Boolean expression (`!`, `&`, `+`, `\|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*` (allowed on root, container, and shard gates). |
 | `use` | Gate | Expands a named template from `gate_templates`. |
 | `pass` | Gate | Next sibling gate ID on pass (defaults to next sibling in YAML order). |
 | `fail` | Review / command | Target sibling gate ID on `defect` rejection or command failure. |
@@ -145,7 +147,7 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 
 | Field | Applies to | Summary |
 | --- | --- | --- |
-| `role` | Role gate | Worker role ID from `roles:` (`architect`, `builder`, `independent_reviewer`, `auditor`). |
+| `agent` | Agent gate | Worker agent ID from `agents:` (`architect`, `builder`, `independent_reviewer`, `coordinator`, `auditor`). |
 | `command` | Command gate | Key from `commands:` executed during `acdd verify` / `acdd run`. |
 | `call` / `with` | Action gate | Runs `<domain>.<action>` on a `DomainProvider` with JSON `with: { ... }` payload. |
 | `checks` | Any verified gate | List of `"<domain>.<check>"` or `{ check, with }` (`code.seam`, `code.lint`, `docs.links`, `docs.specs`). |
@@ -166,10 +168,11 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 | `independent_from` | Review / deliver | Gate cursors (e.g. `[build]`, `[polish, "tasks.build"]`) whose `worker_id` cannot match this claimer. |
 | `max_attempts` | Any gate | Retry ceiling before escalation (default `3`); `reopen` resets it. |
 | `limits.max_review_cycles` | Workflow `limits:` | Cumulative rejected build/review cycles per task before escalation (default `3`); `reopen` never resets it. |
-| `receipt` | Terminal gate | `true` closes the task/run container and records `ArtifactKind::Proof`. |
-| `save` | Any gate | Persistence policy (`"none"`, `"commit"`, `"snapshot"`, or object). |
+| `save` | Any gate | Persistence variant (`"none"`, `"readonly"`, `"snapshot"`, `"commit"`, or `"handoff"`). |
 
-- **`proof:` values**: `"review"` requires `role` and non-empty `contours`; `{ scheme: <JSON Schema> }` validates custom JSON proof payloads inline.
-- **`save:` object keys**: `{ post?, immutable?, archive?, prune?, report? }`:
-  - `post: "snapshot"` creates refs under `refs/acdd/snapshots/<run_id>/<task_ref>/r<rev>` without moving `HEAD` (leaf task gates only).
+- **`proof:` values**: `"review"` requires `agent` and non-empty `contours`; `{ scheme: <JSON Schema> }` validates custom JSON proof payloads inline.
+- **`save:` variants**:
+  - `none` / `readonly` / `commit` accept `{ immutable?, report? }` (`none` executes lock-free under SQLite `BEGIN IMMEDIATE` CAS; `commit` creates an atomic `Acdd-Claim` commit and records a terminal receipt).
+  - `snapshot` creates refs under `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without moving `HEAD` (leaf task/shard gates only).
+  - `handoff` (`{ archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`) integrates mutating worktrees, absorbs `polish` under `scope_mode: lazy`, archives the spec, and prunes active rows into `run_tombstones`.
   - `report:` writes Markdown/JSON templates strictly under `.acdd/reports/`.

@@ -91,7 +91,7 @@ Federate sibling repositories into the same code and documentation graph:
 - **`name`**: unique non-empty logical workspace identifier (`acdd validate` rejects empty or duplicate names).
 - **`path`**: existing directory path (missing, non-directory, or symlink-escaped targets fail validation).
 - **`enabled`**: boolean toggle (`true` by default when omitted; `false` skips the workspace).
-- **`lint`**: boolean toggle (`false` by default when omitted; when `false`, linked files stay indexed for `get_doc`, `search_docs`, `code_map_*`, and `acdd-rule` discovery while `acdd lint` suppresses diagnostics originating inside that linked workspace; set `true` to lint linked files).
+- **`lint`**: boolean toggle (`false` by default when omitted; when `false`, linked files stay indexed for `get_doc`, `acdd_search(scope="docs")`, `code_map_*`, and `acdd-rule` discovery while `acdd lint` suppresses diagnostics originating inside that linked workspace; set `true` to lint linked files).
 - **`roots` / `docs` / `ignore`**: per-workspace scan scope; a linked entry does not inherit the target repo's own `acdd.yaml`.
 - **Refresh behavior**: MCP reads auto-refresh when linked files change; CLI queries refresh when you run `acdd build` or `acdd delta`.
 
@@ -202,16 +202,16 @@ modules:
 | Preset (`preset:`) | Enabled Subsystems | Active CLI / MCP Surface |
 | --- | --- | --- |
 | `full` *(default)* | `code`, `docs`, `spec`, `state`, `blackboard` | All CLI commands and all 18 static MCP tools |
-| `index` | `code`, `docs` | Code/docs CLI + 13 MCP tools (`code_map_*`, `ast_grep_search`, `get_doc`, `search_docs`, `acdd_read`, `acdd_guide`) |
-| `spec` | `spec`, `docs` | Stateless CLI `acdd validate` / `roadmap` / `draft` + 4 MCP tools (`get_doc`, `search_docs`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation |
+| `index` | `code`, `docs` | Code/docs CLI + 12 MCP tools (`code_map_*`, `ast_grep_search`, `acdd_search`, `get_doc`, `acdd_read`, `acdd_guide`) |
+| `spec` | `spec`, `docs` | Stateless CLI `acdd validate` / `roadmap` / `draft` + 4 MCP tools (`get_doc`, `acdd_search`, `acdd_read`, `acdd_guide`) with zero `.acdd/state.sqlite` creation |
 | `state` | `state`, `blackboard`, `spec` | State/spec CLI + 7 MCP tools (`acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard`, `acdd_read`, `acdd_guide`) |
 | `minimal` | *(none)* | Core `acdd_read` (index-free text modes) and `acdd_guide` only |
 
 - **`code: false`**: disables source indexing and rejects code-graph queries with `FEATURE_DISABLED`.
-- **`docs: false`**: skips Markdown indexing and strips `get_doc`, `search_docs`, and `docs.*` hooks from built-in workflows.
+- **`docs: false`**: skips Markdown indexing and strips `get_doc` and `docs.*` hooks from built-in workflows.
 - **`spec: false`**: disables `acdd validate`, `acdd roadmap`, and `acdd draft` (`FEATURE_DISABLED`).
 - **`state: false`**: disables run/gate commands and physically disables `blackboard`.
-- **Required-subsystem validation (`FEATURE_REQUIRED_BY_PRESET` vs. `DOMAIN_CAPABILITY_UNAVAILABLE`)**: `SubsystemRegistry::validate()` ([`subsystems.rs`](../../crates/acdd-core/src/subsystems.rs)) rejects contradictory enable/disable entries and embeds `FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '<name>' is required but disabled` in the `ACDD_WORKFLOW_SCHEMA_INVALID` diagnostic message whenever a single `modules:` registry's `required` list demands a subsystem disabled by that same `preset:` / `modules:` block (either in `acdd.yaml` or workflow-locally). Separately, when a workflow's `modules.required` demands a subsystem disabled by the **workspace** `acdd.yaml` `preset:` / `modules:`, [`validate_workflow`](../../crates/acdd-state/src/workflow/validate.rs) emits structured diagnostic code `DOMAIN_CAPABILITY_UNAVAILABLE` (resolved workflows that satisfy all checks emit `WORKFLOW_VALID`).
+- **Required-subsystem validation (`FEATURE_REQUIRED_BY_PRESET` vs. `DOMAIN_CAPABILITY_UNAVAILABLE`)**: `SubsystemRegistry::validate()` ([`subsystems.rs`](../../crates/acdd-core/src/subsystems.rs)) rejects contradictory enable/disable entries and embeds `FEATURE_REQUIRED_BY_PRESET: ACDD subsystem '<name>' is required but disabled` in the `ACDD_WORKFLOW_SCHEMA_INVALID` diagnostic message whenever a single `modules:` registry's `required` list demands a subsystem disabled by that same `preset:` / `modules:` block (either in `acdd.yaml` or workflow-locally). Separately, when a workflow's `modules.required` demands a subsystem disabled by the **workspace** `acdd.yaml` `preset:` / `modules:`, [`validate_workflow`](../../crates/acdd-state/src/workflow/validate/mod.rs) emits structured diagnostic code `DOMAIN_CAPABILITY_UNAVAILABLE` (resolved workflows that satisfy all checks emit `WORKFLOW_VALID`).
 - **Core tools**: `acdd_read` and `acdd_guide` remain active in every preset, including `minimal`.
 - **`domains.<id>`**: enables or disables registered `DomainProvider` plugins (`true | false`).
 - **Database collision guard**: code-map builds refuse to overwrite `state_db`, and state startup rejects code-map databases.

@@ -1,0 +1,540 @@
+//! Recursive gate container, swarm, transition, selector, and proof validation.
+
+use super::options::WorkflowValidationOptions;
+use super::refs::{
+    ensure_domain_enabled, validate_gate_context_entry, validate_gate_scope,
+    validate_report_path_template, validate_tool_name,
+};
+use crate::types::SaveAction;
+use crate::workflow::schema::{
+    CommandDef, GateDef, GateGuidanceRef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy,
+};
+use crate::workflow::when::WhenExpr;
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ids::{GateId, GateSelector};
+use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::{GateMode, WithSource};
+use serde_json::json;
+use std::collections::BTreeSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GateScopeKind {
+    Root,
+    RootContainerChild,
+    TaskGate,
+}
+
+pub(super) fn collect_all_task_gate_ids(gates: &[GateDef]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for g in gates {
+        if let Some(sw) = &g.swarm {
+            collect_gate_ids_recursive(&sw.gates, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_gate_ids_recursive(gates: &[GateDef], out: &mut BTreeSet<String>) {
+    for g in gates {
+        if !g.id.is_empty() {
+            out.insert(g.id.clone());
+        }
+        collect_gate_ids_recursive(&g.gates, out);
+        if let Some(ref sw) = g.swarm {
+            collect_gate_ids_recursive(&sw.gates, out);
+        }
+    }
+}
+
+fn validate_swarm_over_expr(
+    expr: &str,
+    gate_id: &str,
+    known_gates: &BTreeSet<String>,
+) -> Result<(), AcddError> {
+    for (root, _path) in WithSource::parse_coalesce_branches(expr)? {
+        match root {
+            acdd_core::swarm::NamespaceRoot::Spec | acdd_core::swarm::NamespaceRoot::Input => {}
+            acdd_core::swarm::NamespaceRoot::Gate(ref id) if known_gates.contains(id) => {}
+            other => return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate '{gate_id}': swarm.over references unsupported namespace root '{other:?}'; only spec.*, input.*, and known <gate_id>.* are permitted"),
+            )),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_gate_container(
+    profile: &ResolvedWorkflow,
+    gates: &[GateDef],
+    scope_kind: GateScopeKind,
+    task_gate_ids: &BTreeSet<String>,
+    opts: &WorkflowValidationOptions<'_>,
+) -> Result<(), AcddError> {
+    let mut sibling_ids = BTreeSet::new();
+    for gate in gates {
+        if gate.id.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "gate id cannot be empty",
+            ));
+        }
+        GateId::new(&gate.id)?;
+        if !sibling_ids.insert(gate.id.clone()) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("duplicate gate id '{}' in container", gate.id),
+            ));
+        }
+    }
+
+    let mut known_gates = BTreeSet::new();
+    collect_gate_ids_recursive(&profile.gates, &mut known_gates);
+    known_gates.extend(profile.proofs.keys().cloned());
+
+    for gate in gates {
+        if gate.save.post_action() == SaveAction::Snapshot
+            && (scope_kind != GateScopeKind::TaskGate || gate.is_swarm() || !gate.gates.is_empty())
+        {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "gate '{}': snapshot save is only allowed on leaf task gates",
+                    gate.id
+                ),
+            ));
+        }
+        if let Some(when_str) = &gate.when {
+            WhenExpr::parse(when_str)?.validate_with_gates(
+                &profile.tags,
+                &known_gates,
+                &format!("gates.{}", gate.id),
+            )?;
+        }
+
+        if let Some(sw) = &gate.swarm {
+            let err = |msg: &str| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("gate '{}': {msg}", gate.id),
+                )
+            };
+            if !gate.gates.is_empty() {
+                return Err(err("cannot declare both 'swarm' and 'gates'"));
+            }
+            if gate.with.is_some() {
+                return Err(err("'with:' is forbidden on swarm containers"));
+            }
+            match &sw.over {
+                WithSource::Expr(expr) => validate_swarm_over_expr(expr, &gate.id, &known_gates)?,
+                WithSource::List(items) if items.is_empty() => {
+                    return Err(err("swarm.over list cannot be empty"))
+                }
+                WithSource::List(items) => {
+                    for expr in items {
+                        validate_swarm_over_expr(expr, &gate.id, &known_gates)?;
+                    }
+                }
+                WithSource::Count { .. } | WithSource::Items { .. } => {}
+            }
+            if sw.max_concurrency == Some(0) {
+                return Err(err("swarm.max_concurrency must be >= 1"));
+            }
+            if let Some(ref sup) = sw.supervisor {
+                if !profile.agents.contains_key(&sup.agent) {
+                    return Err(err(&format!(
+                        "swarm.supervisor references unknown agent '{}'",
+                        sup.agent
+                    )));
+                }
+                if sup.wake_on.is_empty() {
+                    return Err(err("swarm.supervisor.wake_on cannot be empty"));
+                }
+                if let Some(bad) = sup.wake_on.iter().find(|t| {
+                    !matches!(
+                        t.as_str(),
+                        "stuck" | "escalated" | "reject" | "failed" | "stalled"
+                    )
+                }) {
+                    return Err(err(&format!("swarm.supervisor.wake_on contains unsupported trigger '{bad}'; expected stuck|escalated|reject|failed|stalled")));
+                }
+                if sup.max_interventions == Some(0) {
+                    return Err(err("swarm.supervisor.max_interventions must be >= 1"));
+                }
+            }
+            if gate.save.archive() || gate.save.prune() {
+                return Err(err(
+                    "archive/prune are only allowed on leaf root_gate nodes",
+                ));
+            }
+            if !sw.gates.is_empty() {
+                validate_gate_container(
+                    profile,
+                    &sw.gates,
+                    GateScopeKind::TaskGate,
+                    task_gate_ids,
+                    opts,
+                )?;
+            }
+        }
+
+        let is_container =
+            !gate.gates.is_empty() || gate.swarm.as_ref().is_some_and(|s| !s.gates.is_empty());
+
+        if !gate.gates.is_empty() {
+            if gate.save.archive() || gate.save.prune() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("container gate '{}': archive and prune are only allowed on leaf root_gate nodes", gate.id),
+                ));
+            }
+            let child_kind = match scope_kind {
+                GateScopeKind::Root | GateScopeKind::RootContainerChild => {
+                    GateScopeKind::RootContainerChild
+                }
+                GateScopeKind::TaskGate => GateScopeKind::TaskGate,
+            };
+            validate_gate_container(profile, &gate.gates, child_kind, task_gate_ids, opts)?;
+        }
+
+        validate_single_gate(
+            profile,
+            gate,
+            scope_kind,
+            is_container,
+            &sibling_ids,
+            task_gate_ids,
+            opts,
+        )?;
+    }
+
+    Ok(())
+}
+
+fn validate_gate_transitions(
+    gate: &GateDef,
+    ctx: &str,
+    sibling_ids: &BTreeSet<String>,
+) -> Result<(), AcddError> {
+    if let Some(pass_target) = &gate.pass {
+        if pass_target.as_str() == gate.id {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'pass:' cannot point to itself"),
+            ));
+        }
+        if !sibling_ids.contains(pass_target.as_str()) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'pass:' references unknown sibling gate '{pass_target}'"),
+            ));
+        }
+    }
+    for (label, target_opt) in [("fail", &gate.fail), ("fail_drift", &gate.fail_drift)] {
+        if let Some(fail_target) = target_opt {
+            if fail_target.as_str() == gate.id {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: '{label}:' cannot point to itself"),
+                ));
+            }
+            if !sibling_ids.contains(fail_target.as_str()) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: '{label}:' references unknown sibling gate '{fail_target}'"),
+                ));
+            }
+        }
+        if gate.pass.is_some() && gate.pass.as_ref() == target_opt.as_ref() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'pass:' and '{label}:' cannot target the same gate"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_single_gate(
+    profile: &ResolvedWorkflow,
+    gate: &GateDef,
+    scope_kind: GateScopeKind,
+    is_container: bool,
+    sibling_ids: &BTreeSet<String>,
+    task_gate_ids: &BTreeSet<String>,
+    opts: &WorkflowValidationOptions<'_>,
+) -> Result<(), AcddError> {
+    let empty_providers = CompositeDomainProvider::default();
+    let providers = opts.domain_providers.unwrap_or(&empty_providers);
+    let ctx = format!("gate '{}'", gate.id);
+
+    if gate.max_attempts < 1 {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: max_attempts must be >= 1"),
+        ));
+    }
+
+    if matches!(gate.save, SavePolicy::Handoff(_)) {
+        if scope_kind != GateScopeKind::Root || is_container {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: 'save: handoff' is only permitted on non-container root_gate"),
+            ));
+        }
+        if gate.pass.is_some() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: terminal root_gate with 'save: handoff' must not declare 'pass:'"),
+            ));
+        }
+    }
+    if let Some(tpl) = gate.save.report() {
+        validate_report_path_template(&ctx, tpl, &profile.protected_paths)?;
+    }
+
+    validate_gate_transitions(gate, &ctx, sibling_ids)?;
+
+    if gate.mode == GateMode::Parallel && !is_container {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: 'mode: parallel' requires child gates or swarm"),
+        ));
+    }
+    if gate.max_concurrency == Some(0) {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("{ctx}: max_concurrency must be >= 1"),
+        ));
+    }
+
+    for sel in &gate.need {
+        validate_gate_selector(
+            sel,
+            &gate.id,
+            scope_kind,
+            sibling_ids,
+            task_gate_ids,
+            "need",
+        )?;
+    }
+    for sel in &gate.independent_from {
+        validate_gate_selector(
+            sel,
+            &gate.id,
+            scope_kind,
+            sibling_ids,
+            task_gate_ids,
+            "independent_from",
+        )?;
+    }
+
+    if let Some(agent_name) = &gate.agent {
+        if !profile.agents.contains_key(agent_name) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: unknown agent '{agent_name}'"),
+            ));
+        }
+    }
+    if let Some(coord_name) = &gate.coordinator {
+        if !profile.agents.contains_key(coord_name) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: unknown coordinator '{coord_name}'"),
+            ));
+        }
+    }
+
+    if let Some(cmd_name) = &gate.command {
+        let cmd = profile.commands.get(cmd_name).ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: unknown command '{cmd_name}'"),
+            )
+        })?;
+        if opts.require_bound_commands && matches!(cmd, CommandDef::Unbound { .. }) {
+            return Err(AcddError::new(
+                ErrorCode::CommandUnbound,
+                format!("{ctx}: command slot '{cmd_name}' is unbound"),
+            )
+            .with_hint(format!(
+                "Override commands.{cmd_name} in .acdd/workflows/default.yaml before starting or running a workflow"
+            )));
+        }
+    }
+
+    if let Some(call_ref) = &gate.call {
+        let domain = call_ref.split('.').next().unwrap_or("");
+        ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, &ctx)?;
+        let default_params = json!({});
+        let params = gate.with.as_ref().unwrap_or(&default_params);
+        providers.validate_action_ref(call_ref, params)?;
+    }
+
+    for chk in &gate.checks {
+        let domain = chk.check.split('.').next().unwrap_or("");
+        ensure_domain_enabled(domain, &profile.modules, opts.acdd_modules, &ctx)?;
+        providers.validate_check_ref(&chk.check, &chk.with)?;
+    }
+
+    for entry in &gate.context {
+        validate_gate_context_entry(entry, profile, opts, &ctx)?;
+    }
+
+    validate_gate_scope(gate, profile, opts, &ctx)?;
+
+    for g_ref in &gate.guidance {
+        match g_ref {
+            GateGuidanceRef::Slot(slot) => {
+                if !profile.guidance.contains_key(slot) {
+                    return Err(AcddError::new(
+                        ErrorCode::UnknownGuidanceSlot,
+                        format!("{ctx}: unknown guidance slot '{slot}'"),
+                    ));
+                }
+            }
+            GateGuidanceRef::Inline(inline) => {
+                if inline.inline.trim().is_empty() {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{ctx}: inline guidance cannot be empty"),
+                    ));
+                }
+            }
+        }
+    }
+
+    for contour in &gate.contours {
+        if !profile.contours.contains_key(contour) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: unknown contour '{contour}'"),
+            ));
+        }
+    }
+
+    for tool in profile.effective_tools(gate) {
+        validate_tool_name(tool, &profile.modules, opts.acdd_modules, providers, &ctx)?;
+    }
+    for tool in &gate.tools_removed_for_validation {
+        validate_tool_name(tool, &profile.modules, opts.acdd_modules, providers, &ctx)?;
+    }
+
+    validate_gate_proof(profile, gate, &ctx)?;
+    Ok(())
+}
+
+fn validate_gate_selector(
+    sel: &GateSelector,
+    self_id: &str,
+    scope_kind: GateScopeKind,
+    sibling_ids: &BTreeSet<String>,
+    task_gate_ids: &BTreeSet<String>,
+    field: &str,
+) -> Result<(), AcddError> {
+    match sel {
+        GateSelector::Local(parts) => {
+            if parts.len() == 1 && parts[0].as_str() == self_id {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("gate '{self_id}': '{field}' cannot reference itself"),
+                ));
+            }
+            let target = parts[0].as_str();
+            if !sibling_ids.contains(target) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("gate '{self_id}': '{field}' references unknown gate '{sel}'"),
+                ));
+            }
+        }
+        GateSelector::AllTasksGate(parts) => {
+            if scope_kind != GateScopeKind::Root {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "gate '{self_id}': '{field}' selector '{sel}' is only valid on root gates"
+                    ),
+                ));
+            }
+            let leaf = parts.last().map(|g| g.as_str()).unwrap_or("");
+            if !task_gate_ids.contains(leaf) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "gate '{self_id}': '{field}' selector '{sel}' does not match any task gate"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_gate_proof(
+    profile: &ResolvedWorkflow,
+    gate: &GateDef,
+    ctx: &str,
+) -> Result<(), AcddError> {
+    match &gate.proof {
+        ProofDef::Kind(ProofKind::None) => {}
+        ProofDef::Kind(ProofKind::Command) => {
+            if gate.command.is_none() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: 'proof: command' requires 'command'"),
+                ));
+            }
+        }
+        ProofDef::Kind(ProofKind::Call) => {
+            if gate.call.is_none() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: 'proof: call' requires 'call'"),
+                ));
+            }
+        }
+        ProofDef::Kind(ProofKind::Review) => {
+            if gate.command.is_some() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: 'proof: review' cannot be combined with 'command'"),
+                ));
+            }
+            if gate.agent.is_none() || gate.contours.is_empty() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: 'proof: review' requires 'agent' and non-empty 'contours'"),
+                ));
+            }
+        }
+        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
+            let Some(catalog_entry) = profile.proofs.get(name) else {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: unknown proof catalog '{name}'"),
+                ));
+            };
+            catalog_entry
+                .schema
+                .validate_schema(&format!("{ctx}.proof.{name}"))?;
+            if gate.call.is_none() && gate.agent.is_none() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: catalog proof '{name}' requires 'call' or 'agent'"),
+                ));
+            }
+        }
+        ProofDef::Scheme { scheme } => {
+            scheme.validate_schema(&format!("{ctx}.proof.scheme"))?;
+            if gate.call.is_none() && gate.agent.is_none() {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}: inline scheme proof requires 'call' or 'agent'"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}

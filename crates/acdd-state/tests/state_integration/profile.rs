@@ -456,10 +456,7 @@ gates:
         triage_node,
         audit_mprof.gates.last().unwrap()
     ));
-    assert_eq!(
-        triage.save.report(),
-        Some(".acdd/reports/{run_name}.md")
-    );
+    assert_eq!(triage.save.report(), Some(".acdd/reports/{run_name}.md"));
 
     let code_deliver = code_tasks.gates.iter().find(|g| g.id == "deliver").unwrap();
     assert!(code_deliver.save.immutable());
@@ -625,10 +622,7 @@ gates:
         sp_review.save,
         acdd_state::workflow::SavePolicy::Readonly(ref o) if o.immutable
     ));
-    assert_eq!(
-        sp_review.save.report(),
-        Some(".acdd/reports/{run_name}.md")
-    );
+    assert_eq!(sp_review.save.report(), Some(".acdd/reports/{run_name}.md"));
 
     let sp_resolved =
         resolve_workflow_from_str_with_dirs(sp_raw, "spec_planning", None, None, None, None)

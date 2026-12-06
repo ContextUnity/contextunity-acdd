@@ -231,7 +231,9 @@ pub enum WithSource {
 
 impl WithSource {
     /// Parse a string `over:` expression into `NamespaceRoot` + field path segments.
-    pub fn parse_coalesce_branches(expr: &str) -> Result<Vec<(NamespaceRoot, Vec<String>)>, AcddError> {
+    pub fn parse_coalesce_branches(
+        expr: &str,
+    ) -> Result<Vec<(NamespaceRoot, Vec<String>)>, AcddError> {
         let mut branches = Vec::new();
         for part in expr.split('|') {
             let trimmed = part.trim();

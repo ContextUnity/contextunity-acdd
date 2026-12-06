@@ -48,7 +48,7 @@ Accepted.
 ### 3. Agnostic Declarative `retrospective` Spec & Lifecycle (Zero Crate Hardcoding)
 
 - Only `contract` and `memory` remain embedded engine bases (`crates/acdd-spec/src/embedded/`); `retrospective` is authored purely declaratively in `.acdd/specs/retrospective.yaml` (shipped alongside reusable examples in `skills/acdd/references/acdd-spec-examples/retrospective.yaml`) and bound via `acdd.yaml` `specs.retrospectives` (`ref: retrospective`).
-- A pre-`handoff` gate (while run state is live in SQLite) invokes one agent to write `docs/memories/.retro/<workflow>/<spec_or_run>.md` (works identically for spec-backed runs and ephemeral `--goal` runs; gitignored so `claim_tree` and `save.immutable: true` remain intact).
+- A pre-`handoff` gate (while run state is live in SQLite) invokes one agent to write `docs/memories/.retro/<workflow>/<spec_or_run>.md` (works identically for spec-backed runs and ephemeral `--goal` runs; gitignored so `claim_tree` and `immutable: true` remain intact).
 - `run_tombstones` stays unchanged (`rejections_total` / `claims_by_outcome` remain aggregate-only; zero schema bloat).
 - `.acdd/specs/retrospective.yaml` enforces closed minimal fields (`additionalProperties: false`):
   - Core frontmatter: `id`, `title`, `spec: retrospectives`, `status`, `workflow`, plus required extra fields `run_id`, `outcome` (`completed | cleared`), and optional `blueprint_quality` and `code_quality`.

@@ -31,7 +31,7 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 ### 2. Fail-Closed Capability Dispatch (`CompositeDomainProvider`)
 
 - [`CompositeDomainProvider`](../../crates/acdd-core/src/ports.rs) registers all providers at startup (honoring `modules.domains.<id>` flags via `with_module_flags`).
-- Registration fails closed (`WorkflowSchemaInvalid`) on invalid component names, duplicate `domain_id`, duplicate `<domain>_<name>` plugin tool names, invalid `SchemaDef` capability schemas, or any collision with the **18 built-in static MCP tools** (`BUILTIN_MCP_TOOLS`) or reserved retired names (`RETIRED_MCP_TOOLS`).
+- Registration fails closed (`WorkflowSchemaInvalid`) on invalid component names, duplicate `domain_id`, duplicate `<domain>_<name>` plugin tool names, invalid `SchemaDef` capability schemas, or any collision with the **17 built-in static MCP tools** (`BUILTIN_MCP_TOOLS`) or reserved retired names (`RETIRED_MCP_TOOLS`).
 - **`run_check` has zero `NotApplicable` fallback**: `DomainCheckOutcome` admits strictly `Passed { summary, execution_digest_salt }` or `Failed { summary, diagnostics }`. Optional `execution_digest_salt` (such as code-map generation + live file digests) binds check freshness into `execution_digest`.
 - Referencing an unregistered or disabled `call:`, `checks:`, `context:`, or `<domain>_<name>` tool fails closed with `ErrorCode::DomainCapabilityUnavailable`.
 
