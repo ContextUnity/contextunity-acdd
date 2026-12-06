@@ -37,6 +37,7 @@ owners:
   - docs/architecture/
   - docs/reference/cli.md
   - docs/reference/mcp-markdown-contracts.md
+  - docs/reference/mcp-tools.md
   - src/AGENTS.md
   - crates/acdd-index/AGENTS.md
   - ROADMAP.md
@@ -136,13 +137,13 @@ scope:
 status: planned
 subtasks:
   - subtask_ref: isolate-db-and-relocate-engine-modules
-    title: "Wire existing workspace deps (regex, schemars) in crates/acdd-index/Cargo.toml, push remaining rusqlite SQL from engine/{ast,reader,pipeline} into crates/acdd-index/src/db/, convert std::fs::read_to_string (including pipeline/cold.rs) to read_confined_utf8, and relocate ast, docs_check, reader/, and pipeline/ into crates/acdd-index/src/"
+    title: "Wire existing workspace deps (regex, schemars) in crates/acdd-index/Cargo.toml, push remaining rusqlite SQL from engine/{ast,reader,pipeline} into crates/acdd-index/src/db/, convert std::fs::read_to_string (including pipeline/cold.rs) to read_confined_utf8, replace raw details[...] in pipeline/invalidation.rs with typed NodeDetailKey accessors, and relocate ast, docs_check.rs, reader/, and pipeline/ into crates/acdd-index/src/ (keeping existing docs.rs intact)"
   - subtask_ref: rewire-host-and-test-imports-and-lint-paths
     title: "Update crate::engine::{ast,docs_check,reader,pipeline} imports across src/{cli,mcp,state_bridge}/ and tests/** (including tests/mcp.rs and tests/commitment_integrity/{disk_index,parallel_sealing,cold_sealing}.rs), update .acdd/lint/{rules,zones}.yaml paths, and slim src/engine/ to guide.rs + init.rs"
 ```
 
 - **Wave**: `0` | **Budget**: `~350` net prod LOC (file moves + `db/` SQL extraction + import updates).
-- **Seam & mutation proof (`AC-01`)**: `tests/core/`, `tests/query_context/`, `tests/languages/`, `tests/linker/`, and `tests/mcp/` pass with zero regressions and `acdd lint --categories arch` passes (`ARCH-INDEX-SQLITE-CONFINED`, `ARCH-PIPELINE-BOUNDARY-ENTRY`, `ARCH-WALKDIR-SINGLE-OWNER`).
+- **Seam & mutation proof (`AC-01`)**: `tests/core/`, `tests/query_context/`, `tests/languages/`, `tests/linker/`, and `tests/mcp/` pass with zero regressions and `acdd lint crates/acdd-index --categories arch` + `acdd lint src --categories arch` pass (`ARCH-INDEX-SQLITE-CONFINED`, `ARCH-L2-NO-RAW-NODE-DETAILS-INDEX`, `ARCH-PIPELINE-BOUNDARY-ENTRY`, `ARCH-WALKDIR-SINGLE-OWNER`).
 
 ### task: codemap-reader-facade-and-bridge-migration
 
@@ -167,17 +168,17 @@ subtasks:
   - subtask_ref: typed-codemap-reader-and-error-surface
     title: "Add typed CodeMapReader, LockedCodeMapSession, and IndexError SQLite interrupt/limit classifiers strictly inside crates/acdd-index/src/db/ (zero upward imports to reader/ or pipeline/), and host reader/store entrypoints on reader/ and pipeline/ above db/"
   - subtask_ref: migrate-state-bridge-to-codemap-reader
-    title: "Migrate src/state_bridge/{common,overview,mod}.rs, code_domain/*, and docs_domain/{invariants,ranking}.rs off raw SQL onto typed CodeMapReader calls"
+    title: "Migrate internal SQL queries in src/state_bridge/{common,overview}.rs, code_domain/*, and docs_domain/{invariants,ranking}.rs onto typed CodeMapReader calls while preserving CLI/MCP-facing &Connection signatures until Task 3"
 ```
 
 - **Wave**: `1` | **Budget**: `~450` net prod LOC.
-- **Seam & mutation proof (`AC-02`)**: `tests/query_context/` and `tests/mcp/` prove bridge code-map, doc, and seam queries run through `CodeMapReader` with zero `rusqlite` types exposed in `src/state_bridge/`.
+- **Seam & mutation proof (`AC-02`)**: `tests/query_context/` and `tests/mcp/` prove internal bridge code-map, doc, and seam queries run through `CodeMapReader` with zero raw SQL in `src/state_bridge/` internal query modules and `acdd lint crates/acdd-index src --categories arch` passes.
 
 ### task: workspace-services-and-cli-mcp-unification
 
 ```yaml
 task_ref: workspace-services-and-cli-mcp-unification
-target: "Add read-only state query and trace-retention usecases in crates/acdd-state/src/usecases/, implement canonical WorkspaceServices in src/state_bridge/, and migrate src/cli/, src/mcp/, and src/telemetry.rs onto WorkspaceServices + CodeMapReader with zero rusqlite or SqliteStateReader in src/"
+target: "Add read-only state query and trace-retention usecases in crates/acdd-state/src/usecases/, implement canonical WorkspaceServices in src/state_bridge/services.rs, and migrate src/cli/, src/mcp/, src/telemetry.rs, acdd_read_tool*, overview/dispatch_analyze, and EditPulseRequest onto WorkspaceServices + CodeMapReader with zero rusqlite or SqliteStateReader in src/"
 contract_revision: 1
 depends_on:
   - codemap-reader-facade-and-bridge-migration
@@ -185,6 +186,7 @@ tags:
   - default
 scope:
   - crates/acdd-index/src/db/
+  - crates/acdd-index/src/reader/
   - crates/acdd-state/src/usecases/
   - src/state_bridge/
   - src/cli/
@@ -198,11 +200,11 @@ subtasks:
   - subtask_ref: workspace-services-and-state-usecase-migration
     title: "Add read-only state query and trace-retention usecases in crates/acdd-state/src/usecases/ (eliminating SqliteStateReader::new in src/state_bridge/mod.rs, src/state_bridge/docs_domain/mod.rs, and src/telemetry.rs) and implement WorkspaceServices in src/state_bridge/services.rs"
   - subtask_ref: unify-cli-mcp-and-telemetry-contexts
-    title: "Rewire CliStateCtx, dispatch_code, dispatch_state, validate, MCP CachedConnection/admission/response/tools, and telemetry onto WorkspaceServices and CodeMapReader (IndexError) with zero rusqlite in src/"
+    title: "Migrate acdd_read_tool*, state_bridge::{overview,dispatch_analyze,open_strict_readonly_code_snapshot}, EditPulseRequest, CliStateCtx, dispatch_code, dispatch_state, validate, MCP CachedConnection/admission/response/tools, and telemetry onto WorkspaceServices and CodeMapReader (IndexError) with zero rusqlite in src/"
 ```
 
 - **Wave**: `2` | **Budget**: `~450` net prod LOC.
-- **Seam & mutation proof (`AC-03`)**: `tests/mcp/` (including freshness/admission suites), `tests/acdd/`, and `tests/core/` prove CLI, MCP, and telemetry dispatch through canonical owners with zero raw `rusqlite` or `SqliteStateReader` in `src/`.
+- **Seam & mutation proof (`AC-03`)**: `tests/mcp/` (including `mode_aware_read.rs` and freshness/admission suites), `tests/acdd/`, and `tests/core/` prove CLI, MCP, and telemetry dispatch through canonical owners with zero raw `rusqlite` or `SqliteStateReader` in `src/` (`acdd lint crates/acdd-index src --categories arch`).
 
 ### task: enforce-host-isolation-lint-and-deps
 
@@ -229,7 +231,7 @@ subtasks:
 ```
 
 - **Wave**: `3` | **Budget**: `~200` net prod LOC.
-- **Seam & mutation proof (`AC-04`)**: `acdd lint --categories arch` and `cargo test --test commitment_integrity` pass and fail closed if any host `src/**` file adds a `rusqlite`, `tree_sitter`, or `pulldown_cmark` import.
+- **Seam & mutation proof (`AC-04`)**: `acdd lint crates/acdd-index src --categories arch` and `cargo test --test commitment_integrity` pass and fail closed if any host `src/**` file adds a `rusqlite`, `tree_sitter`, or `pulldown_cmark` import.
 
 ### task: docs-adr-and-roadmap-reconciliation
 
@@ -249,6 +251,7 @@ scope:
   - docs/architecture/
   - docs/reference/cli.md
   - docs/reference/mcp-markdown-contracts.md
+  - docs/reference/mcp-tools.md
   - src/AGENTS.md
   - crates/acdd-index/AGENTS.md
   - ROADMAP.md
