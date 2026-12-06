@@ -294,7 +294,7 @@ closure:
 
 **Non-goals.**
 - Crate extraction (`crates/acdd-spec`) and `profile`→`workflow` / `collection`→`spec` cutover (already completed in [AR-006](AR-006-acdd-spec-crate-and-workflow-cutover.md)).
-- Generalized `mode: swarm` / `with: spec.<collection>` execution over arbitrary item collections or extended `when:` field predicates (owned by [AC-005](../AC-005-unified-swarm-gates-and-peer-board-coordination.md)).
+- Generalized `mode: swarm` / `with: spec.<collection>` execution over arbitrary item collections or extended `when:` field predicates (owned by [AC-005](AC-005-unified-swarm-gates-and-peer-board-coordination.md)).
 - Pause-and-call child runs (`parent_run_id` / `waiting_on_run_id`) across workflows (owned by [AC-008](../AC-008-always-on-reactive-triggers-and-deferred-approvals.md)).
 - Vector stores, embeddings, fuzzy retrieval, model clients, or new `Cargo.toml` dependencies.
 
