@@ -654,7 +654,12 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             .unwrap_or(file)
             .to_string_lossy()
             .replace('\\', "/");
-        for forbidden in ["rusqlite", "tree_sitter", "pulldown_cmark", "SqliteStateReader"] {
+        for forbidden in [
+            "rusqlite",
+            "tree_sitter",
+            "pulldown_cmark",
+            "SqliteStateReader",
+        ] {
             if prod_code.contains(forbidden) {
                 violations.push(format!(
                     "{rel}: forbidden host dependency token '{forbidden}' in src/**"
@@ -671,7 +676,10 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     // 2. Neither `acdd-index` nor `acdd-state` lib.rs may publicly re-export `rusqlite` or `Connection`.
-    for lib_rel in ["crates/acdd-index/src/lib.rs", "crates/acdd-state/src/lib.rs"] {
+    for lib_rel in [
+        "crates/acdd-index/src/lib.rs",
+        "crates/acdd-state/src/lib.rs",
+    ] {
         let raw = std::fs::read_to_string(manifest_dir.join(lib_rel))
             .unwrap_or_else(|e| panic!("read {lib_rel}: {e}"));
         let prod_code = strip_cfg_test_items(&strip_rust_comments(&raw));
@@ -707,9 +715,8 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         "src/cli/dispatch_state.rs",
         "src/mcp/tools/state_tools.rs",
     ] {
-        let code = strip_rust_comments(
-            &std::fs::read_to_string(manifest_dir.join(consumer)).unwrap(),
-        );
+        let code =
+            strip_rust_comments(&std::fs::read_to_string(manifest_dir.join(consumer)).unwrap());
         assert!(
             code.contains("WorkspaceServices"),
             "{consumer} must route host state/index access through WorkspaceServices"
@@ -767,10 +774,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         .from
         .as_ref()
         .expect("ARCH-HOST-PARSER-FREE.from");
-    let parser_to = parser_rule
-        .to
-        .as_ref()
-        .expect("ARCH-HOST-PARSER-FREE.to");
+    let parser_to = parser_rule.to.as_ref().expect("ARCH-HOST-PARSER-FREE.to");
     assert!(
         parser_from.paths.iter().any(|p| p == "src/**"),
         "ARCH-HOST-PARSER-FREE.from.paths must cover src/**"

@@ -765,8 +765,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     run_git(&["add", "."]);
     run_git(&["commit", "-m", "init"]);
 
-    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None)
-        .unwrap();
+    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
     let adapter = Adapter::default();
     let provider = build_domain_providers(root, &adapter, None, Vec::new()).unwrap();
 

@@ -9,13 +9,8 @@ fn clean_delta_preserves_node_fts_data_and_commitment() {
         .collect();
     workspace.write("source/lib.rs", &code);
     let path = workspace.path("pipeline.sqlite");
-    acdd_index::pipeline::build_with_cache_dir(
-        &source,
-        &path,
-        None,
-        &workspace.path("cache"),
-    )
-    .unwrap();
+    acdd_index::pipeline::build_with_cache_dir(&source, &path, None, &workspace.path("cache"))
+        .unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
     let fts_data = |conn: &rusqlite::Connection| -> Vec<(i64, Vec<u8>)> {
         conn.prepare("SELECT id,block FROM node_search_data ORDER BY id")

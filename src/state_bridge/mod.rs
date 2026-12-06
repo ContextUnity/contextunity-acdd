@@ -266,10 +266,7 @@ pub fn resolve_exec_target(input: &ExecResolveInput<'_>) -> Result<ExecTarget, A
     }
 
     if let Some(run_sel) = input.run_selector {
-        let run = acdd_state::usecases::queries::resolve_active_run_readonly(
-            &engine_cfg,
-            run_sel,
-        )?;
+        let run = acdd_state::usecases::queries::resolve_active_run_readonly(&engine_cfg, run_sel)?;
         return resolve_exec_run_target(&run, &primary);
     }
 
@@ -453,13 +450,13 @@ pub fn resolve_worktree_span_context(
 #[cfg(test)]
 mod tests {
     use super::active_node_context;
-    use acdd_index::reader::{acdd_read_tool, ReadRequest};
     use acdd_core::config::Adapter;
     use acdd_core::fs::ScopedTempDir;
     use acdd_core::ids::WorkerId;
     use acdd_core::model::ReadMode;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_core::response::{QueryOptions, SourceOptions};
+    use acdd_index::reader::{acdd_read_tool, ReadRequest};
     use acdd_state::usecases::{
         ClaimReq, ClearReq, StartReq, StateCommand, StateCommandOutput, StateEngine,
         StateEngineConfig,

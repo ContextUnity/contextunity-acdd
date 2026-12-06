@@ -475,9 +475,7 @@ fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
         let (boundary_tx, boundary_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let builder = std::thread::spawn(move || {
-            use acdd_index::pipeline::{
-                build_with_selection_and_guard, hooks::PipelineTestHooks,
-            };
+            use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
             let hooks = PipelineTestHooks::before_generation_lock(move |_| {
                 let _ = boundary_tx.send(());
             });

@@ -442,9 +442,7 @@ mod binary_identity_guard {
     #[cfg(target_os = "linux")]
     #[test]
     fn cold_staged_publication_aborts_under_generation_lock_on_binary_drift() {
-        use acdd_index::pipeline::{
-            build_with_selection_and_guard, hooks::PipelineTestHooks,
-        };
+        use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 

@@ -804,11 +804,15 @@ pub(crate) fn find_profile_gate_def_for_node(
     find_profile_gate_def_for_node_ref(snapshot, profile, node).cloned()
 }
 
-fn readonly_reader_if_file(state_db: &std::path::Path) -> Option<crate::store::sqlite::SqliteStateReader> {
+fn readonly_reader_if_file(
+    state_db: &std::path::Path,
+) -> Option<crate::store::sqlite::SqliteStateReader> {
     if !std::fs::symlink_metadata(state_db).is_ok_and(|m| m.file_type().is_file()) {
         return None;
     }
-    Some(crate::store::sqlite::SqliteStateReader::new(state_db.to_path_buf()))
+    Some(crate::store::sqlite::SqliteStateReader::new(
+        state_db.to_path_buf(),
+    ))
 }
 
 fn resolve_active_run_with_reader(
@@ -847,7 +851,9 @@ pub fn resolve_active_run_graph_for_worktree_readonly(
     let Some(run) = resolve_active_run_with_reader(&reader, worktree)? else {
         return Ok(None);
     };
-    Ok(reader.load_run_graph(&run.run_id)?.map(|graph| (run, graph)))
+    Ok(reader
+        .load_run_graph(&run.run_id)?
+        .map(|graph| (run, graph)))
 }
 
 /// Query active in-progress gate claims for `worker_id` in zero-create read-only mode.

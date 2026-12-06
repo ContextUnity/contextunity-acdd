@@ -93,9 +93,10 @@ pub(crate) fn result_for_presented(
             if let Some(acdd_index::db::reader::SelectorError::Ambiguous {
                 selector,
                 candidates,
-            }) = error.chain().find_map(|cause| {
-                cause.downcast_ref::<acdd_index::db::reader::SelectorError>()
-            }) {
+            }) = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<acdd_index::db::reader::SelectorError>())
+            {
                 let bounded =
                     |text: &str, maximum: usize| text.chars().take(maximum).collect::<String>();
                 let candidate_values = candidates

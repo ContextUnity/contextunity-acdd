@@ -1,8 +1,8 @@
 use crate::common::Workspace;
 use acdd_core::format::stable_hash64;
 use acdd_index::db::{commitments, reader, schema::SCHEMA_DDL};
-use anyhow::Result;
 use acdd_index::pipeline as writer;
+use anyhow::Result;
 use rusqlite::{params, Connection};
 
 #[test]

@@ -352,7 +352,7 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     let repo_plan = repo_p.dispatch_plan();
     let handoff = repo_plan.iter().find(|g| g.cursor == "handoff").unwrap();
     assert_eq!(handoff.agent.as_deref(), Some("coordinator"));
-    assert_eq!(handoff.mode, Some(RoleExecutionMode::Inline));
+    assert_eq!(handoff.mode, Some(RoleExecutionMode::Subagent));
     assert_eq!(handoff.models, repo_p.agents["coordinator"].models);
     let build = repo_plan
         .iter()

@@ -1,11 +1,11 @@
 #![cfg(feature = "lang-html")]
 
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy, SourceOptions};
+use acdd_index::pipeline as writer;
 use acdd_index::{
     ast,
     db::{commitments, reader, symbols},
 };
-use acdd_index::pipeline as writer;
 use std::{collections::BTreeMap, fs};
 
 use crate::languages::PersistedWorkspaceHarness;

@@ -416,9 +416,7 @@ fn seed_initial_affected_owners(
     let modified = &admission.modified;
     let mut affected = modified.clone();
     if !changed_resolution.is_empty() {
-        affected.extend(delta_queries::load_dependency_owners_for_changed_resolution(
-            admitted,
-        )?);
+        affected.extend(delta_queries::load_dependency_owners_for_changed_resolution(admitted)?);
     }
     #[cfg(feature = "lang-html")]
     {
@@ -463,7 +461,9 @@ fn seed_initial_affected_owners(
         }
     }
     if !names.is_empty() {
-        affected.extend(delta_queries::load_shared_owners_for_names(admitted, names)?);
+        affected.extend(delta_queries::load_shared_owners_for_names(
+            admitted, names,
+        )?);
     }
     let changed_rust_paths: BTreeSet<_> = changed_resolution
         .iter()
@@ -699,8 +699,7 @@ fn expand_html_include_dependents(
         for path in &frontier {
             targets.entry(stable_hash64(path)).or_default().push(path);
         }
-        let rows =
-            delta_queries::load_html_include_dependents(admitted, targets.keys().copied())?;
+        let rows = delta_queries::load_html_include_dependents(admitted, targets.keys().copied())?;
         let mut next = BTreeSet::new();
         for (hash, owner) in rows {
             let Some(owner_file) = inventory.get(owner.as_str()) else {
@@ -821,7 +820,8 @@ fn expand_template_and_named_frontiers(
             }
         }
         if !roots.is_empty() {
-            for provider in delta_queries::load_template_loader_providers_by_roots(admitted, &roots)?
+            for provider in
+                delta_queries::load_template_loader_providers_by_roots(admitted, &roots)?
             {
                 if inventory.contains_key(provider.as_str()) && !modified.contains(&provider) {
                     load_owners.insert(provider);

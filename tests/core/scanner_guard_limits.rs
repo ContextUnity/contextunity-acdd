@@ -1,6 +1,6 @@
 use crate::common::Workspace;
-use acdd_index::scanner;
 use acdd_index::pipeline as writer;
+use acdd_index::scanner;
 use rusqlite::Connection;
 use std::{
     fs, io,

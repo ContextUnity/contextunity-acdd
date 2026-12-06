@@ -2,13 +2,13 @@ use super::shared::{
     extract_typed_source_with_digest, hash_source_bytes, open_and_read_verified_source,
     sanitize_extracted_facts,
 };
-use acdd_core::config::Adapter;
 use crate::{
     db::writer::cache::{self as extraction_cache, ExtractionCache},
     languages::dependency_registry::DependencyRegistry,
     models::{FileEntry, SourceSnapshotMismatch, INDEX_SEMANTICS_VERSION},
     typed_facts::TypedFacts,
 };
+use acdd_core::config::Adapter;
 use anyhow::Result;
 use std::path::Path;
 

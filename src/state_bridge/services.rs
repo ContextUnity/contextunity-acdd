@@ -227,12 +227,8 @@ impl WorkspaceServices {
         code_db: Option<PathBuf>,
         adapter: Arc<Adapter>,
     ) -> Result<Self, AcddError> {
-        let providers = build_domain_providers(
-            &workspace_root,
-            &adapter,
-            code_db.as_deref(),
-            Vec::new(),
-        )?;
+        let providers =
+            build_domain_providers(&workspace_root, &adapter, code_db.as_deref(), Vec::new())?;
         Ok(Self {
             workspace_root,
             target_root,
@@ -365,9 +361,7 @@ impl WorkspaceServices {
         let root = &self.workspace_root;
         writer::validate_code_map_target(root, db)?;
         let rebuild = || match cache_dir {
-            Some(cache_dir) => {
-                writer::build_with_cache_dir(root, db, explicit_config, cache_dir)
-            }
+            Some(cache_dir) => writer::build_with_cache_dir(root, db, explicit_config, cache_dir),
             None => writer::build(root, db, explicit_config),
         };
         match CodeMapReader::open_locked(db, root) {
@@ -410,7 +404,9 @@ impl WorkspaceServices {
     }
 
     /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
-    pub fn active_node_context(&self) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
+    pub fn active_node_context(
+        &self,
+    ) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
         active_node_context(
             &self.target_root,
             &self.adapter,

@@ -517,9 +517,11 @@ fn find_enclosing_symbol(
     }
     let start = start_line as u64;
     let end = end_line.unwrap_or(start_line).max(start_line) as u64;
-    Ok(batch_enclosing_ranges_for_read(conn, path, &[(start, end)])?
-        .remove(&(start, end))
-        .map(|sym| (sym.kind, sym.selector)))
+    Ok(
+        batch_enclosing_ranges_for_read(conn, path, &[(start, end)])?
+            .remove(&(start, end))
+            .map(|sym| (sym.kind, sym.selector)),
+    )
 }
 
 fn read_snippet_value(
@@ -588,8 +590,8 @@ fn read_outline_content(
             digest,
         ));
     }
-    let profile = crate::languages::for_path(file)
-        .context("no compiled language profile for outline")?;
+    let profile =
+        crate::languages::for_path(file).context("no compiled language profile for outline")?;
     let facts = crate::ast::extract(path, profile.id(), &text)?;
     let content = facts
         .nodes
@@ -1120,8 +1122,8 @@ fn render_read_hints(
 
 #[cfg(test)]
 mod tests {
-    use acdd_core::config::Adapter;
     use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
+    use acdd_core::config::Adapter;
 
     #[test]
     fn sensitive_policy_honors_case_insensitive_volume_flag() {

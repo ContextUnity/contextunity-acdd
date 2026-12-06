@@ -10,16 +10,8 @@ use super::shared::{
     manage_publication_sidecars, open_and_read_verified_source, BuildMode, SidecarDisposition,
     EXTRACTION_MEMORY_MULTIPLIER, NONCE,
 };
-use crate::models::SourceSnapshotMismatch;
 use super::staging::consume_pipeline_results;
-use acdd_core::{
-    config::{
-        self, load_adapter, resolve_code_db_path, resolve_memory_budget_bytes,
-        resolve_state_db_path, Adapter,
-    },
-    errors::{AcddError, ErrorCode},
-    fs::canonical_root,
-};
+use crate::models::SourceSnapshotMismatch;
 use crate::{
     ast,
     db::{
@@ -35,6 +27,14 @@ use crate::{
     models::FileEntry,
     scanner::{self, BuildCandidate},
     typed_facts::{SymbolCatalog, TypedFacts},
+};
+use acdd_core::{
+    config::{
+        self, load_adapter, resolve_code_db_path, resolve_memory_budget_bytes,
+        resolve_state_db_path, Adapter,
+    },
+    errors::{AcddError, ErrorCode},
+    fs::canonical_root,
 };
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -390,8 +390,7 @@ pub(super) fn extraction_worker(context: ExtractionWorkerContext) {
                 let (encoded_facts, skeleton_blob) = match cached {
                     Some(encoded) => (encoded, cached_skeletons),
                     None => {
-                        let (encoded, length) =
-                            crate::typed_facts::encode_facts_with_len(&facts)?;
+                        let (encoded, length) = crate::typed_facts::encode_facts_with_len(&facts)?;
                         let skeletons =
                             crate::typed_facts::encode_statement_skeletons(&facts.facts);
                         extraction_cache.store_encoded_with_skeletons(
@@ -580,20 +579,23 @@ fn atomic_build(
         let facts = streamed.catalog.into_files();
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();
 
-        let mut report = pipeline_facade::populate_owned_session(&mut streamed.session, db_writer::PopulateOwnedParams {
-            root,
-            adapter,
-            entries: &streamed.entries,
-            facts,
-            graph: &graph,
-            build_inputs: db_writer::BuildInputs {
-                manifest_digest: dependencies.digest(),
-                memory_budget,
-                schema_ready: true,
+        let mut report = pipeline_facade::populate_owned_session(
+            &mut streamed.session,
+            db_writer::PopulateOwnedParams {
+                root,
+                adapter,
+                entries: &streamed.entries,
+                facts,
+                graph: &graph,
+                build_inputs: db_writer::BuildInputs {
+                    manifest_digest: dependencies.digest(),
+                    memory_budget,
+                    schema_ready: true,
+                },
+                staged_payloads: &mut streamed.staged_payloads,
+                payload_spool_path: Some(&payload_spool_path),
             },
-            staged_payloads: &mut streamed.staged_payloads,
-            payload_spool_path: Some(&payload_spool_path),
-        })?;
+        )?;
         report["link_ms"] = json!(link_ms);
         report["staged_disk_bytes"] = json!(staged_disk_bytes);
         report["linking_facts_mode"] = json!("symbol-catalog");

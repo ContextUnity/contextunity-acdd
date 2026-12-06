@@ -92,9 +92,7 @@ impl CliStateOpts<'_> {
             *slot = effective_run_selector(self, slot.take(), has_wt);
         }
         let worktree = match &cmd {
-            StateCommand::Start(_) | StateCommand::Sync(_) => {
-                Some(self.services.target_root())
-            }
+            StateCommand::Start(_) | StateCommand::Sync(_) => Some(self.services.target_root()),
             StateCommand::Claim(req) => req.worktree.as_deref(),
             StateCommand::SwarmClaim(req) => req.claim.worktree.as_deref(),
             StateCommand::Verify(req) => req.worktree.as_deref(),
@@ -108,9 +106,12 @@ impl CliStateOpts<'_> {
             worktree.unwrap_or_else(|| self.services.workspace_root().to_path_buf()),
         );
         let res = svc.execute_state_command(cmd, self.explicit_config, None)?;
-        render_cli_state_output(&res, self.output_format, self.services.adapter().debug, || {
-            format::render_state_command_markdown(&res, self.title)
-        })
+        render_cli_state_output(
+            &res,
+            self.output_format,
+            self.services.adapter().debug,
+            || format::render_state_command_markdown(&res, self.title),
+        )
     }
 
     fn query(&self, worktree: &Path, mut query: StateQuery) -> Result<(Value, Option<String>)> {
@@ -138,9 +139,12 @@ impl CliStateOpts<'_> {
             .services
             .with_target_root(worktree.to_path_buf())
             .execute_state_query(query)?;
-        render_cli_state_output(&res, self.output_format, self.services.adapter().debug, || {
-            format::render_state_query_markdown(&res, self.title, roadmap_detail)
-        })
+        render_cli_state_output(
+            &res,
+            self.output_format,
+            self.services.adapter().debug,
+            || format::render_state_query_markdown(&res, self.title, roadmap_detail),
+        )
     }
 
     fn render_roadmap(

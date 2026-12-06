@@ -362,8 +362,7 @@ fn extraction_rejects_a_file_entry_digest_mismatch() {
         .unwrap();
     let actual_digest = super::shared::hash_source_bytes(source);
     entry.digest = "deliberately-stale-digest".to_owned();
-    let dependencies =
-        crate::languages::dependency_registry::DependencyRegistry::collect(None);
+    let dependencies = crate::languages::dependency_registry::DependencyRegistry::collect(None);
     let error = super::shared::extract_typed_source_with_digest(
         &entry,
         source,

@@ -90,6 +90,8 @@ fn persisted_state(conn: &Connection) -> Value {
     })
 }
 
+#[path = "query_context/ast_search.rs"]
+mod ast_search;
 #[cfg(feature = "lang-python")]
 #[path = "query_context/diagnostics_and_source.rs"]
 mod diagnostics_and_source;
@@ -98,8 +100,6 @@ mod impact_context;
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[path = "query_context/linked_workspaces.rs"]
 mod linked_workspaces;
-#[path = "query_context/ast_search.rs"]
-mod ast_search;
 #[path = "query_context/live_edit_pulse.rs"]
 mod live_edit_pulse;
 #[cfg(feature = "lang-python")]

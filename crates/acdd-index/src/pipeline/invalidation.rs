@@ -246,8 +246,7 @@ pub(super) fn semantic_fact_owners(
         for (_, entry) in typed.facts.semantic.entries() {
             let crate::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state
             else {
-                if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state
-                {
+                if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state {
                     anyhow::bail!("{error}");
                 }
                 unreachable!();
@@ -355,17 +354,21 @@ pub(super) fn named_projection_candidates(
         }
     }
     let selectors_vec: Vec<_> = selectors.into_iter().collect();
-    delta_queries::query_named_domain_owners(session, &selectors_vec, |path, owner, domain, definition| {
-        if inventory.contains_key(path.as_str())
-            && if definition {
-                dependencies.named_scope_admits(&path, &owner, &domain)
-            } else {
-                dependencies.named_scope_admits(&owner, &path, &domain)
+    delta_queries::query_named_domain_owners(
+        session,
+        &selectors_vec,
+        |path, owner, domain, definition| {
+            if inventory.contains_key(path.as_str())
+                && if definition {
+                    dependencies.named_scope_admits(&path, &owner, &domain)
+                } else {
+                    dependencies.named_scope_admits(&owner, &path, &domain)
+                }
+            {
+                selected.insert(path);
             }
-        {
-            selected.insert(path);
-        }
-    })?;
+        },
+    )?;
     Ok(selected)
 }
 
@@ -509,8 +512,7 @@ pub(super) fn module_exposes_provider_contract(
         imported_names.insert(alias.to_owned());
         let is_typescript_namespace_import =
             reference.expression == "*" && alias != "*" && targets.module && !targets.non_module;
-        let is_python_module_import = module.language
-            == crate::models::tags::LanguageId::Python
+        let is_python_module_import = module.language == crate::models::tags::LanguageId::Python
             && targets.module
             && !targets.non_module;
         if is_typescript_namespace_import || is_python_module_import {

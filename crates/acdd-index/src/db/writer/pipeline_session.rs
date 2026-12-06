@@ -34,20 +34,18 @@ impl PipelineDbSession {
     pub fn query_metadata_opt(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .connection
-            .query_row(
-                "SELECT value FROM metadata WHERE key=?1",
-                [key],
-                |row| row.get::<_, String>(0),
-            )
+            .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                row.get::<_, String>(0)
+            })
             .optional()?)
     }
 
     pub fn query_metadata(&self, key: &str) -> Result<String> {
-        Ok(self.connection.query_row(
-            "SELECT value FROM metadata WHERE key=?1",
-            [key],
-            |row| row.get::<_, String>(0),
-        )?)
+        Ok(self
+            .connection
+            .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                row.get::<_, String>(0)
+            })?)
     }
 
     pub fn read_policy(&self, root: &Path) -> Result<Adapter> {
@@ -158,11 +156,7 @@ pub struct PipelineStagingSession<'a> {
 }
 
 impl<'a> PipelineStagingSession<'a> {
-    pub fn consume_and_commit<F>(
-        mut self,
-        entries: &mut Vec<FileEntry>,
-        mut drive: F,
-    ) -> Result<()>
+    pub fn consume_and_commit<F>(mut self, entries: &mut Vec<FileEntry>, mut drive: F) -> Result<()>
     where
         F: FnMut(
             &mut Vec<FileEntry>,

@@ -1,11 +1,11 @@
 //! Directory/glob scope resolution and line-scanning helpers for `acdd_read` search mode.
 
+use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
+use crate::scanner::{workspace_files, PathPatterns, WalkOptions};
 use acdd_core::{
     config::{resolve_file_path, Adapter},
     model::ReadBounds,
 };
-use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
-use crate::scanner::{workspace_files, PathPatterns, WalkOptions};
 use anyhow::{ensure, Context, Result};
 use std::{
     borrow::Cow,
