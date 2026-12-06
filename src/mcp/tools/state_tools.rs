@@ -5,7 +5,6 @@ use super::super::{
 use crate::format::{OperationKind, OutputFormat};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::response::ResponsePolicy;
-use acdd_index::scanner;
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_state::usecases::{
@@ -24,33 +23,20 @@ use super::inputs::{
     VerifyInput, WorktreeInput,
 };
 
-struct StateCallContext<'a> {
+struct McpStateScope<'a> {
     server: &'a Server,
-    workspace_root: &'a Path,
-    target_root: &'a Path,
-    state_db: Option<&'a Path>,
-    code_db: Option<&'a Path>,
-    adapter: &'a scanner::Adapter,
+    services: crate::state_bridge::WorkspaceServices,
     outer_response_policy: &'a ResponsePolicy,
     output_format: OutputFormat,
-    providers: std::sync::Arc<acdd_core::ports::CompositeDomainProvider>,
 }
 
-impl StateCallContext<'_> {
+impl McpStateScope<'_> {
     fn execute_query(&self, query: StateQuery) -> Result<StateQueryOutput, AcddError> {
-        crate::state_bridge::execute_state_query(
-            self.workspace_root,
-            self.target_root,
-            self.state_db,
-            self.code_db,
-            self.adapter,
-            std::sync::Arc::clone(&self.providers),
-            query,
-        )
+        self.services.execute_state_query(query)
     }
 
     fn execute_command(&self, cmd: StateCommand) -> Result<StateCommandOutput, AcddError> {
-        self.execute_command_with_budget(cmd, None)
+        self.services.execute_state_command(cmd, false, None)
     }
 
     fn claim_envelope_budget(
@@ -94,17 +80,8 @@ impl StateCallContext<'_> {
         cmd: StateCommand,
         claim_envelope_budget: Option<acdd_state::usecases::ClaimEnvelopeBudget>,
     ) -> Result<StateCommandOutput, AcddError> {
-        crate::state_bridge::execute_state_command_with_budget(
-            self.workspace_root,
-            self.target_root,
-            self.state_db,
-            self.code_db,
-            self.adapter,
-            std::sync::Arc::clone(&self.providers),
-            cmd,
-            false,
-            claim_envelope_budget,
-        )
+        self.services
+            .execute_state_command(cmd, false, claim_envelope_budget)
     }
 }
 
@@ -298,7 +275,7 @@ async fn run_state_blocking(
     server: &Server,
     output_format: OutputFormat,
     title: &'static str,
-    op: impl FnOnce(StateCallContext<'_>) -> anyhow::Result<(String, Value)> + Send + 'static,
+    op: impl FnOnce(McpStateScope<'_>) -> anyhow::Result<(String, Value)> + Send + 'static,
 ) -> CallToolResult {
     let server = server.clone();
     match tokio::task::spawn_blocking(move || {
@@ -348,16 +325,19 @@ async fn run_state_blocking(
             .saturating_sub(response::ENVELOPE_RESERVE);
         inner_adapter.response.max_output_bytes =
             (outer_budget * 82 / 100).max(1024).min(outer_budget);
-        let result = op(StateCallContext {
+        let services = crate::state_bridge::WorkspaceServices::with_providers(
+            workspace_root,
+            target_root,
+            state_db,
+            code_db.map(Path::to_path_buf),
+            std::sync::Arc::new(inner_adapter),
+            providers,
+        );
+        let result = op(McpStateScope {
             server: &server,
-            workspace_root: &workspace_root,
-            target_root: &target_root,
-            state_db: state_db.as_deref(),
-            code_db,
-            adapter: &inner_adapter,
+            services,
             outer_response_policy: &adapter.response,
             output_format,
-            providers,
         });
         response::state_result(result, &adapter.response, output_format, title)
     })
@@ -388,7 +368,7 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
             let val = out.into_untagged_json()?;
             Ok((md, val))
         } else {
-            let explicit = explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf());
+            let explicit = explicit_wt_nonempty.then(|| ctx.services.target_root().to_path_buf());
             let cmd = if p.action == McpStateAction::SwarmClaim {
                 let worker_id = require_present(p.worker_id, "worker_id", "swarm_claim")?;
                 StateCommand::SwarmClaim(SwarmClaimReq {
@@ -432,7 +412,7 @@ pub(super) async fn acdd_claim(server: &Server, p: ClaimInput) -> CallToolResult
             session_fingerprint: ctx.server.session_fingerprint.clone(),
             force: p.force,
             steal_remote: p.steal_remote,
-            worktree: explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf()),
+            worktree: explicit_wt_nonempty.then(|| ctx.services.target_root().to_path_buf()),
             detail: p.detail.unwrap_or_default(),
         };
         let out = ctx.execute_command_with_budget(
@@ -459,7 +439,7 @@ pub(super) async fn acdd_verify(server: &Server, p: VerifyInput) -> CallToolResu
             worker_id: p.worker_id,
             test_target: p.test_target,
             claim_revision: p.claim_revision,
-            worktree: explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf()),
+            worktree: explicit_wt_nonempty.then(|| ctx.services.target_root().to_path_buf()),
         };
         let out = ctx.execute_command(StateCommand::Verify(req))?;
         let StateCommandOutput::Verify(verify) = out else {
@@ -489,7 +469,7 @@ pub(super) async fn acdd_submit(server: &Server, p: SubmitInput) -> CallToolResu
             verified_invariants: p.verified_invariants,
             summary: p.summary,
             allow_main: p.allow_main,
-            worktree: explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf()),
+            worktree: explicit_wt_nonempty.then(|| ctx.services.target_root().to_path_buf()),
         };
         let out = ctx.execute_command(StateCommand::Submit(Box::new(req)))?;
         let StateCommandOutput::Submit(submit) = out else {

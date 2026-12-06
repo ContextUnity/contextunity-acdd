@@ -1,0 +1,421 @@
+//! Canonical host workspace service facade (`WorkspaceServices`) unifying
+//! adapter loading, domain provider assembly, `acdd-state` dispatch, and `CodeMapReader` admission.
+
+use super::{
+    code_domain::CodeDomainProvider,
+    common::{
+        build_composite_providers, execute_state_command_with_budget,
+        execute_state_query as run_state_query, open_strict_readonly_code_snapshot,
+        resolve_gate_proof as lookup_gate_proof,
+    },
+    docs_domain::DocsDomainProvider,
+    spec_domain::SpecDomainProvider,
+};
+use acdd_core::config::{load_adapter_report, Adapter};
+use acdd_core::errors::AcddError;
+use acdd_core::git::primary_worktree_root;
+use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
+use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
+use acdd_index::pipeline as writer;
+use acdd_state::types::NodeStatus;
+use acdd_state::usecases::{
+    ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngineConfig, StateQuery,
+    StateQueryOutput,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Build the composite [`CompositeDomainProvider`] for the workspace (`code`, `docs`, `spec`, and optional external providers)
+/// honoring an optional explicit `code_db` override.
+///
+/// Built-in `code`, `docs`, and `spec` follow `config.modules.is_enabled(...)` (default-on unless disabled);
+/// external providers follow `config.modules.is_domain_enabled(id)` (default-off unless `modules.domains.<id>: true`).
+pub fn build_domain_providers(
+    root: &Path,
+    config: &Adapter,
+    code_db: Option<&Path>,
+    extra_providers: Vec<Arc<dyn DomainProvider>>,
+) -> Result<Arc<CompositeDomainProvider>, AcddError> {
+    let code_db_owned = acdd_core::config::resolve_custom_db_path(root, code_db);
+    let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
+        Arc::new(CodeDomainProvider::with_code_db(
+            root.to_path_buf(),
+            config.clone(),
+            code_db_owned.clone(),
+        )),
+        Arc::new(DocsDomainProvider::with_code_db(
+            root.to_path_buf(),
+            config.clone(),
+            code_db_owned,
+        )),
+        Arc::new(SpecDomainProvider::new(root.to_path_buf(), config.clone())),
+    ];
+    providers.extend(extra_providers);
+    build_composite_providers(config, providers)
+}
+
+pub(super) fn build_state_engine_config(
+    primary: PathBuf,
+    root: &Path,
+    state_db: &Path,
+    code_db: Option<&Path>,
+    adapter: &Adapter,
+) -> StateEngineConfig {
+    let default_state_db = primary.join(".acdd/state.sqlite");
+    let state_db_override = (state_db != default_state_db).then(|| state_db.to_path_buf());
+    let code_db_path = (adapter.modules.is_enabled("code") || adapter.modules.is_enabled("docs"))
+        .then(|| acdd_core::config::resolve_code_db_path(&primary, code_db));
+    StateEngineConfig {
+        workspace_root: primary,
+        worktree: root.to_path_buf(),
+        state_db_override,
+        code_db_path,
+        spec_collections: adapter.specs.clone(),
+        workflows_dirs: adapter.workflows_dirs.clone(),
+        linked_workspaces: adapter
+            .linked_workspaces
+            .iter()
+            .map(|lw| (lw.name.clone(), lw.path.clone()))
+            .collect(),
+        modules: adapter.modules.clone(),
+        response_policy: adapter.response.clone(),
+        retain_traces: adapter.retain_traces,
+        max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
+        allowed_binary_extensions: adapter
+            .limits
+            .normalized_allowed_binary_extensions()
+            .ok()
+            .flatten(),
+        claim_envelope_budget: None,
+    }
+}
+
+pub(super) fn resolve_worktree_active_run_node(
+    state_db: &Path,
+    worktree: &Path,
+    predicate: &dyn Fn(&acdd_state::types::GateNodeRecord) -> bool,
+) -> std::result::Result<
+    Option<(
+        acdd_state::types::RunRecord,
+        acdd_state::types::RunGraphSnapshot,
+        acdd_state::types::GateNodeRecord,
+    )>,
+    AcddError,
+> {
+    let Some((run, graph)) =
+        acdd_state::usecases::queries::resolve_active_run_graph_for_worktree_readonly(
+            state_db, worktree,
+        )?
+    else {
+        return Ok(None);
+    };
+    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
+    let wt_canon_str = wt_canon.to_string_lossy();
+    let wt_raw_str = worktree.to_string_lossy();
+    let matches_wt = |candidate: Option<&str>| {
+        candidate.is_some_and(|w| {
+            w == wt_canon_str.as_ref()
+                || w == wt_raw_str.as_ref()
+                || acdd_core::fs::canonicalize_macos_var(Path::new(w)) == wt_canon
+        })
+    };
+    let active_node = graph
+        .nodes
+        .iter()
+        .find(|n| predicate(n) && matches_wt(n.worktree.as_deref()))
+        .or_else(|| {
+            if matches_wt(run.worktree.as_deref()) {
+                let mut candidates = graph.nodes.iter().filter(|n| predicate(n));
+                let first = candidates.next();
+                if candidates.next().is_none() {
+                    first
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .cloned();
+    Ok(active_node.map(|node| (run, graph, node)))
+}
+
+/// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
+pub fn active_node_context(
+    root: &Path,
+    adapter: &Adapter,
+    state_db: Option<&Path>,
+    code_db: Option<&Path>,
+) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
+    if !adapter.modules.is_enabled("state") {
+        return Ok(None);
+    }
+    let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
+    let state_db = acdd_core::config::resolve_effective_state_db_path(&primary, state_db, adapter);
+    let Some((run, graph, node)) = resolve_worktree_active_run_node(&state_db, root, &|n| {
+        n.status == NodeStatus::InProgress
+            && matches!(
+                n.kind,
+                acdd_state::types::NodeKind::RootGate | acdd_state::types::NodeKind::TaskGate
+            )
+    })?
+    else {
+        return Ok(None);
+    };
+    let node_cursor = acdd_core::ids::NodeCursor::from_node_id(&node.node_id)?.to_string();
+    let admitted_scope = acdd_state::machine::container_scope(&graph, &node);
+    let profile =
+        serde_json::from_str::<acdd_state::workflow::ResolvedWorkflow>(&run.profile_json).ok();
+    let protected_paths = profile
+        .as_ref()
+        .map(|p| p.protected_paths.clone())
+        .unwrap_or_default();
+    let has_command = profile
+        .as_ref()
+        .and_then(|profile| {
+            let gate_def = acdd_state::usecases::queries::find_profile_gate_def_for_node_ref(
+                &graph, profile, &node,
+            )?;
+            Some(
+                gate_def
+                    .command
+                    .as_ref()
+                    .is_some_and(|cmd| profile.commands.contains_key(cmd)),
+            )
+        })
+        .unwrap_or(false);
+
+    let engine_cfg = build_state_engine_config(primary, root, &state_db, code_db, adapter);
+    let path_policy = acdd_state::usecases::queries::build_path_policy_readonly(
+        &engine_cfg,
+        &[],
+        Some(&run),
+        Some(&engine_cfg.worktree),
+    )?;
+
+    Ok(Some(acdd_index::reader::ActiveNodeContext {
+        run_id: run.run_id,
+        node_cursor,
+        is_root_gate: node.kind == acdd_state::types::NodeKind::RootGate,
+        is_in_place: node.isolation == acdd_state::types::IsolationMode::InPlace,
+        baseline_commit: node.baseline_commit.as_ref().map(|c| c.as_str().to_owned()),
+        claim_tree: node.claim_tree.as_ref().map(|t| t.as_str().to_owned()),
+        admitted_scope,
+        protected_paths,
+        path_policy,
+        has_command,
+    }))
+}
+
+/// Canonical composition root for CLI and MCP workspace operations.
+#[derive(Clone)]
+pub struct WorkspaceServices {
+    workspace_root: PathBuf,
+    target_root: PathBuf,
+    state_db: Option<PathBuf>,
+    code_db: Option<PathBuf>,
+    adapter: Arc<Adapter>,
+    providers: Arc<CompositeDomainProvider>,
+}
+
+impl WorkspaceServices {
+    /// Construct a [`WorkspaceServices`] instance and assemble its domain providers.
+    pub fn new(
+        workspace_root: PathBuf,
+        target_root: PathBuf,
+        state_db: Option<PathBuf>,
+        code_db: Option<PathBuf>,
+        adapter: Arc<Adapter>,
+    ) -> Result<Self, AcddError> {
+        let providers = build_domain_providers(
+            &workspace_root,
+            &adapter,
+            code_db.as_deref(),
+            Vec::new(),
+        )?;
+        Ok(Self {
+            workspace_root,
+            target_root,
+            state_db,
+            code_db,
+            adapter,
+            providers,
+        })
+    }
+
+    /// Construct [`WorkspaceServices`] for validation, falling back to `Adapter::default()`
+    /// if `acdd.yaml` cannot be parsed so `acdd_state::validate` emits structured diagnostics.
+    pub fn for_validation(root: &Path, explicit_config: Option<&Path>) -> Result<Self, AcddError> {
+        let adapter = match load_adapter_report(root, explicit_config) {
+            Ok(report) => Arc::new(report.adapter),
+            Err(_) => Arc::new(Adapter::default()),
+        };
+        let root_buf = root.to_path_buf();
+        Self::new(root_buf.clone(), root_buf, None, None, adapter)
+    }
+
+    /// Construct [`WorkspaceServices`] with pre-assembled [`CompositeDomainProvider`].
+    pub fn with_providers(
+        workspace_root: PathBuf,
+        target_root: PathBuf,
+        state_db: Option<PathBuf>,
+        code_db: Option<PathBuf>,
+        adapter: Arc<Adapter>,
+        providers: Arc<CompositeDomainProvider>,
+    ) -> Self {
+        Self {
+            workspace_root,
+            target_root,
+            state_db,
+            code_db,
+            adapter,
+            providers,
+        }
+    }
+
+    /// Borrow the primary workspace root path.
+    pub fn workspace_root(&self) -> &Path {
+        &self.workspace_root
+    }
+
+    /// Borrow the target worktree root path.
+    pub fn target_root(&self) -> &Path {
+        &self.target_root
+    }
+
+    /// Borrow the loaded workspace `Adapter` configuration.
+    pub fn adapter(&self) -> &Adapter {
+        &self.adapter
+    }
+
+    /// Borrow the assembled [`CompositeDomainProvider`].
+    pub fn providers(&self) -> &CompositeDomainProvider {
+        &self.providers
+    }
+
+    /// Return a clone bound to a specific `target_root` worktree while reusing assembled providers.
+    pub fn with_target_root(&self, target_root: PathBuf) -> Self {
+        Self {
+            workspace_root: self.workspace_root.clone(),
+            target_root,
+            state_db: self.state_db.clone(),
+            code_db: self.code_db.clone(),
+            adapter: Arc::clone(&self.adapter),
+            providers: Arc::clone(&self.providers),
+        }
+    }
+
+    /// Execute a read-only [`StateQuery`] without opening write handles.
+    pub fn execute_state_query(&self, query: StateQuery) -> Result<StateQueryOutput, AcddError> {
+        run_state_query(
+            &self.workspace_root,
+            &self.target_root,
+            self.state_db.as_deref(),
+            self.code_db.as_deref(),
+            &self.adapter,
+            Arc::clone(&self.providers),
+            query,
+        )
+    }
+
+    /// Execute a mutating [`StateCommand`] with optional claim envelope budget.
+    pub fn execute_state_command(
+        &self,
+        cmd: StateCommand,
+        explicit_config: bool,
+        claim_envelope_budget: Option<ClaimEnvelopeBudget>,
+    ) -> Result<StateCommandOutput, AcddError> {
+        execute_state_command_with_budget(
+            &self.workspace_root,
+            &self.target_root,
+            self.state_db.as_deref(),
+            self.code_db.as_deref(),
+            &self.adapter,
+            Arc::clone(&self.providers),
+            cmd,
+            explicit_config,
+            claim_envelope_budget,
+        )
+    }
+
+    /// Resolve a gate node's configured [`acdd_state::workflow::ProofDef`] read-only.
+    pub fn resolve_gate_proof(
+        &self,
+        run: Option<&str>,
+        node: &str,
+    ) -> Result<acdd_state::workflow::ProofDef, AcddError> {
+        lookup_gate_proof(
+            &self.workspace_root,
+            &self.target_root,
+            self.state_db.as_deref(),
+            self.code_db.as_deref(),
+            &self.adapter,
+            run,
+            node,
+        )
+    }
+
+    /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
+    pub fn open_or_rebuild_codemap(
+        &self,
+        db: &Path,
+        explicit_config: Option<&Path>,
+        cache_dir: Option<&Path>,
+    ) -> anyhow::Result<LockedCodeMapSession> {
+        let root = &self.workspace_root;
+        writer::validate_code_map_target(root, db)?;
+        let rebuild = || match cache_dir {
+            Some(cache_dir) => {
+                writer::build_with_cache_dir(root, db, explicit_config, cache_dir)
+            }
+            None => writer::build(root, db, explicit_config),
+        };
+        match CodeMapReader::open_locked(db, root) {
+            Ok(session) => {
+                let selected = acdd_index::scanner::load_adapter(root, explicit_config)?;
+                let persisted = session.reader().read_policy(root)?;
+                if selected.digest != persisted.digest
+                    || selected.adapter_path != persisted.adapter_path
+                    || selected.linked_workspaces != persisted.linked_workspaces
+                {
+                    drop(session);
+                    rebuild()?;
+                    return Ok(CodeMapReader::open_locked(db, root)?);
+                }
+                Ok(session)
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                if err.is_rebuild_required() || !db.exists() {
+                    eprintln!(
+                        "ACDD index incompatible or missing ({msg}); auto-rebuilding for {}...",
+                        root.display()
+                    );
+                    rebuild()?;
+                    Ok(CodeMapReader::open_locked(db, root)?)
+                } else {
+                    Err(err.into())
+                }
+            }
+        }
+    }
+
+    /// Open a strictly non-mutating, non-blocking read-only snapshot with primary-worktree fallback.
+    pub fn open_strict_readonly_codemap(&self) -> Option<LockedCodeMapSession> {
+        open_strict_readonly_code_snapshot(
+            &self.workspace_root,
+            &self.target_root,
+            self.code_db.as_deref(),
+        )
+    }
+
+    /// Resolve read-only active `in_progress` node scope/policy context for `acdd_read`.
+    pub fn active_node_context(&self) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
+        active_node_context(
+            &self.target_root,
+            &self.adapter,
+            self.state_db.as_deref(),
+            self.code_db.as_deref(),
+        )
+    }
+}

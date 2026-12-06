@@ -1,13 +1,15 @@
 use acdd_core::response::QueryOptions;
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::{
-    db::reader::{self, OverviewAspect},
+    db::{
+        reader::{OverviewAspect, OverviewOptions},
+        CodeMapReader,
+    },
     scanner::{self, Adapter},
 };
 use acdd_state::types::RunStatus;
 use acdd_state::usecases::{ListReq, StateQuery, StateQueryOutput};
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -16,7 +18,7 @@ use std::path::Path;
 /// This is an adapter-level composition point: the database reader stays read-only
 /// and never invokes scanners or mutating state commands.
 pub(crate) fn overview(
-    conn: &Connection,
+    reader: &CodeMapReader,
     root: &Path,
     adapter: Option<&Adapter>,
     aspects: Option<&[String]>,
@@ -24,12 +26,11 @@ pub(crate) fn overview(
     page: &QueryOptions,
 ) -> Result<Value> {
     if let Some(scoped) = path {
-        let mut result = reader::overview_for_path(conn, scoped, page)?;
+        let mut result = reader.overview_for_path(scoped, page)?;
         result["workspace_root"] = json!(root.display().to_string());
         return Ok(result);
     }
-    let mut result =
-        reader::overview_with_options(conn, &reader::OverviewOptions { aspects, page })?;
+    let mut result = reader.overview_with_options(&OverviewOptions { aspects, page })?;
     if !includes_discovery(aspects) {
         return Ok(result);
     }
@@ -46,7 +47,7 @@ pub(crate) fn overview(
     discovery.insert("manifest_components".into(), manifests);
 
     let hubs = if adapter.is_some() {
-        reader::documentation_hubs(conn, page)?
+        reader.documentation_hubs(page)?
     } else {
         unavailable("documentation_hubs", "workspace adapter is unavailable")
     };

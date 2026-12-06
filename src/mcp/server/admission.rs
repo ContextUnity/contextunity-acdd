@@ -5,12 +5,11 @@ use super::types::{
 };
 use acdd_core::telemetry::unix_epoch_ms;
 use acdd_index::{
-    db::{cache, reader},
+    db::{cache, CodeMapReader},
     pipeline::SourceSnapshotMismatch,
     scanner,
 };
 use anyhow::Result;
-use rusqlite::OptionalExtension;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -69,128 +68,11 @@ impl Server {
     }
 
     fn check_rebuild_needed(&self, current_adapter: &scanner::Adapter) -> Result<bool> {
-        match std::fs::symlink_metadata(&self.db) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-            Err(error) => return Err(error.into()),
-            Ok(metadata) if !metadata.is_file() => anyhow::bail!("database must be a regular file"),
-            Ok(_) => {}
-        }
-        let _generation_lock = cache::shared_lock(&self.db)?;
-        let conn = reader::open_raw_confined_readonly(&self.db)?;
-        conn.execute_batch("BEGIN DEFERRED")?;
-        let has_metadata_table: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !has_metadata_table {
-            reader::validate_database_header(&self.db)?;
-            reader::validate_database_integrity(&conn)?;
-            return Ok(true);
-        }
-        if let Err(err) = reader::validate_workspace(&conn, &self.root) {
-            if err.downcast_ref::<reader::IndexRebuildRequired>().is_some() {
-                return Ok(true);
-            }
-            return Err(err);
-        }
-        let engine: String = conn.query_row(
-            "SELECT value FROM metadata WHERE key='indexer_engine'",
-            [],
-            |r| r.get(0),
-        )?;
-        if engine != "contextunity-acdd-rust" {
-            anyhow::bail!("incompatible database engine");
-        }
-        let schema_version: String = conn.query_row(
-            "SELECT value FROM metadata WHERE key='schema_version'",
-            [],
-            |r| r.get(0),
-        )?;
-        if schema_version != scanner::ENGINE_SCHEMA_VERSION {
-            reader::validate_database_integrity(&conn)?;
-            return Ok(true);
-        }
-        let semantics: Option<String> = conn
-            .query_row(
-                "SELECT value FROM metadata WHERE key='index_semantics_version'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if semantics.as_deref() != Some(scanner::INDEX_SEMANTICS_VERSION) {
-            reader::validate_database_integrity(&conn)?;
-            return Ok(true);
-        }
-        let admit_rebuild = || -> Result<bool> {
-            reader::validate_database_integrity(&conn)?;
-            reader::open(&self.db, &self.root)?;
-            Ok(true)
-        };
-        let persisted = reader::read_policy(&self.root, &conn)?;
-        if current_adapter.adapter_path != persisted.adapter_path {
-            return admit_rebuild();
-        }
-        let persisted_digest: String = conn.query_row(
-            "SELECT value FROM metadata WHERE key='adapter_digest'",
-            [],
-            |r| r.get(0),
-        )?;
-        if current_adapter.digest != persisted_digest {
-            return admit_rebuild();
-        }
-        let persisted_version: String = conn.query_row(
-            "SELECT value FROM metadata WHERE key='adapter_version'",
-            [],
-            |r| r.get(0),
-        )?;
-        if current_adapter.adapter_version.as_deref().unwrap_or("") != persisted_version {
-            return admit_rebuild();
-        }
-        let persisted_policy: String = conn.query_row(
-            "SELECT value FROM metadata WHERE key='adapter'",
-            [],
-            |row| row.get(0),
-        )?;
-        let persisted_policy: serde_json::Value = serde_json::from_str(&persisted_policy)?;
-        let persisted_roots: Vec<String> =
-            serde_json::from_value(persisted_policy["roots"].clone())?;
-        let root = scanner::canonical_root(&self.root)?;
-        let current_roots: Vec<_> = current_adapter
-            .roots
-            .iter()
-            .map(|path| {
-                path.strip_prefix(&root)
-                    .or_else(|_| path.strip_prefix(&self.root))
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        if current_roots != persisted_roots {
-            return admit_rebuild();
-        }
-        let current_linked_json = serde_json::to_string(&current_adapter.linked_workspaces)?;
-        let persisted_linked: Option<String> = conn
-            .query_row(
-                "SELECT value FROM metadata WHERE key='adapter_linked_workspaces'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match persisted_linked {
-            Some(persisted) => {
-                if persisted != current_linked_json {
-                    return admit_rebuild();
-                }
-            }
-            None => {
-                if !current_adapter.linked_workspaces.is_empty() {
-                    return admit_rebuild();
-                }
-            }
-        }
-        Ok(false)
+        Ok(CodeMapReader::check_rebuild_needed(
+            &self.db,
+            &self.root,
+            current_adapter,
+        )?)
     }
 
     fn admit(
@@ -249,10 +131,11 @@ impl Server {
                 // cleanup on the dropped connection does not invalidate our own baseline.
                 identity = cache::identity(&self.db)?;
                 let mut diagnostics = Vec::new();
-                let connection = reader::open_with_diagnostics(&self.db, &root, &mut |message| {
-                    eprintln!("{message}");
-                    diagnostics.push(message);
-                })?;
+                let connection =
+                    CodeMapReader::open_with_diagnostics(&self.db, &root, &mut |message| {
+                        eprintln!("{message}");
+                        diagnostics.push(message);
+                    })?;
                 *slot = Some(CachedConnection {
                     identity: identity.clone(),
                     connection: Some(connection),
@@ -268,9 +151,9 @@ impl Server {
                 });
             } else if let Some(cached) = slot.as_mut() {
                 if let Some(connection) = &cached.connection {
-                    connection.execute_batch("BEGIN DEFERRED")?;
+                    connection.begin_deferred()?;
                 } else {
-                    cached.connection = Some(reader::open_with_diagnostics(
+                    cached.connection = Some(CodeMapReader::open_with_diagnostics(
                         &self.db,
                         &root,
                         &mut |message| {
@@ -280,7 +163,7 @@ impl Server {
                     )?);
                 }
             }
-            let conn = &slot
+            let conn = slot
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("database unavailable"))?
                 .connection
@@ -299,14 +182,8 @@ impl Server {
                     return Ok(freshness);
                 }
             }
-            let metadata = |key: &str| -> Result<String> {
-                Ok(
-                    conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
-                        row.get(0)
-                    })?,
-                )
-            };
-            let previous = reader::inventory_snapshot(conn)?;
+            let metadata = |key: &str| -> Result<String> { Ok(conn.metadata_value(key)?) };
+            let previous = conn.inventory_snapshot()?;
             let started = Instant::now();
             let watched = previous.iter().map(|entry| entry.path.clone()).collect();
             let scan = scanner::scan_reusing_watching(&root, adapter, &previous, &watched)?;
@@ -316,13 +193,7 @@ impl Server {
                     Some(adapter),
                     &scan.dependency_manifests,
                 )?;
-            let previous_manifest_digest = conn
-                .query_row(
-                    "SELECT value FROM metadata WHERE key='manifest_digest'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
+            let previous_manifest_digest = conn.manifest_digest()?;
             if previous_manifest_digest.as_deref() != Some(manifests.digest()) {
                 *slot = None;
                 self.rebuild(&root, adapter.adapter_path.as_deref())?;
@@ -419,10 +290,10 @@ impl Server {
         )
     }
 
-    /// Admits the current workspace index and runs a read-only SQLite query closure against it.
+    /// Admits the current workspace index and runs a read-only query closure against it.
     pub fn read(
         &self,
-        f: impl FnOnce(&rusqlite::Connection) -> Result<serde_json::Value>,
+        f: impl FnOnce(&CodeMapReader) -> Result<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let adapter = self.load_adapter(&scanner::canonical_root(&self.root)?)?;
         self.read_with_adapter(&adapter, f)
@@ -432,7 +303,7 @@ impl Server {
     pub(crate) fn read_with_adapter(
         &self,
         adapter: &scanner::Adapter,
-        f: impl FnOnce(&rusqlite::Connection) -> Result<serde_json::Value>,
+        f: impl FnOnce(&CodeMapReader) -> Result<serde_json::Value>,
     ) -> Result<serde_json::Value> {
         let mut slot = self
             .connection
@@ -463,7 +334,7 @@ impl Server {
             .ok_or_else(|| anyhow::anyhow!("database connection unavailable"))?;
         let result = f(connection);
         let after = cache::identity(&self.db);
-        let ended = connection.execute_batch("ROLLBACK");
+        let ended = connection.rollback();
         if let Err(error) = ended {
             *slot = None;
             return match result {

@@ -9,9 +9,11 @@ mod workspace;
 
 pub use acdd_spec::{next_spec_id_for_prefix, read_confined_utf8};
 pub(crate) use io::combine_check_observations;
+#[cfg(any(test, feature = "test-support"))]
+pub use io::prune_old_run_trace_dirs;
 pub use io::{
     append_trace_event, current_session_fingerprint, is_local_pid_alive, list_all_runs,
-    prune_old_run_trace_dirs,
+    prune_old_run_trace_dirs_for_state_db,
 };
 pub(super) use runs::cleanup_tombstone;
 pub(crate) use runs::{

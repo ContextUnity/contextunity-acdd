@@ -594,24 +594,30 @@ impl Cli {
             }
         }
         let checkout_root = effective_root.map(std::path::absolute).transpose()?;
-        let state_ctx = dispatch_state::CliStateCtx {
-            root: &root,
-            checkout_root: checkout_root.as_deref().unwrap_or(&root),
+        let adapter_arc = std::sync::Arc::new(adapter);
+        let adapter = adapter_arc.as_ref();
+        let services = crate::state_bridge::WorkspaceServices::new(
+            root.clone(),
+            checkout_root.clone().unwrap_or_else(|| root.clone()),
+            state_db.clone(),
+            Some(db.clone()),
+            std::sync::Arc::clone(&adapter_arc),
+        )?;
+        let state_ctx = dispatch_state::CliStateOpts {
+            services: &services,
             root_from_cli,
             run_from_cli,
             explicit_config: self.config.is_some(),
             stdout_is_tty,
-            state_db: state_db.as_deref(),
-            code_db: Some(db.as_path()),
-            adapter: &adapter,
             output_format,
             title,
         };
         let code_ctx = dispatch_code::CliCodeCtx {
+            services: &services,
             root: &root,
             db: &db,
             state_db: state_db.as_deref(),
-            adapter: &adapter,
+            adapter,
             explicit_config: explicit_config.as_deref(),
             has_explicit_config: self.config.is_some(),
             cache_dir,
@@ -650,7 +656,7 @@ impl Cli {
                 }
                 Command::Reload => Ok((reload::run()?, None)),
                 Command::Guide { topic, force, mcp } => Ok((
-                    guide::run_with_adapter_mode(&root, &topic, force, !mcp, &adapter)?,
+                    guide::run_with_adapter_mode(&root, &topic, force, !mcp, adapter)?,
                     None,
                 )),
                 cmd @ (Command::Read { .. }
@@ -700,13 +706,13 @@ impl Cli {
                 || adapter.response.detail == acdd_core::response::Detail::Full)
         {
             if let Some(kind) = discovery {
-                format::attach_presentation_uris(&root, &adapter, &mut result, kind);
+                format::attach_presentation_uris(&root, adapter, &mut result, kind);
             }
             if matches!(title, "search_docs" | "get_doc") {
-                format::attach_document_presentation_uris(&root, &adapter, &mut result, title);
+                format::attach_document_presentation_uris(&root, adapter, &mut result, title);
             }
             if title == "code_map_lint" {
-                format::attach_lint_presentation_uris(&root, &adapter, &mut result);
+                format::attach_lint_presentation_uris(&root, adapter, &mut result);
             }
             if operation == OperationKind::Navigation
                 && discovery.is_none()
@@ -719,7 +725,7 @@ impl Cli {
                         | "code_map_query"
                 )
             {
-                format::attach_traversal_presentation_uris(&root, &adapter, &mut result);
+                format::attach_traversal_presentation_uris(&root, adapter, &mut result);
             }
         }
         let lint_errors = (title == "code_map_lint")

@@ -1,15 +1,39 @@
 #![cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 
 use crate::common::{mcp_client::invalidate_mcp_connection_cache, Workspace};
-use acdd_index::db::reader;
+use acdd_core::response::{CoverageOptions, QueryOptions, ResponsePolicy};
+use acdd_index::db::traversal::{GraphQueryOptions, ImpactDirection};
 use contextunity_acdd::mcp::server::Server;
 use serde_json::{json, Value};
 
 fn inventory(server: &Server) -> Value {
-    server.read(|conn| Ok(json!({
-        "files": reader::rows(conn, "SELECT path FROM files ORDER BY path", &[], 100)?,
-        "bundled_facts": conn.query_row("SELECT count(*) FROM local_facts WHERE path LIKE '%/vendor/%' OR path LIKE '%/static/library/%'", [], |r| r.get::<_,i64>(0))?,
-    }))).unwrap()
+    let page = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, None).unwrap();
+    let opts = GraphQueryOptions {
+        depth: 1,
+        direction: ImpactDirection::Inbound,
+        coverage: CoverageOptions::default(),
+        page: &page,
+    };
+    server
+        .read(|reader| {
+            let files = reader.query_with_path_options(
+                "sql",
+                Some("SELECT path FROM files ORDER BY path"),
+                None,
+                &opts,
+            )?;
+            let bundled = reader.query_with_path_options(
+                "sql",
+                Some("SELECT count(*) AS cnt FROM local_facts WHERE path LIKE '%/vendor/%' OR path LIKE '%/static/library/%'"),
+                None,
+                &opts,
+            )?;
+            Ok(json!({
+                "files": files["rows"]["items"],
+                "bundled_facts": bundled["rows"]["items"][0]["cnt"],
+            }))
+        })
+        .unwrap()
 }
 
 #[test]

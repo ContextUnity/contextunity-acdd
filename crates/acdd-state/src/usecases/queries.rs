@@ -803,3 +803,105 @@ pub(crate) fn find_profile_gate_def_for_node(
 ) -> Option<GateDef> {
     find_profile_gate_def_for_node_ref(snapshot, profile, node).cloned()
 }
+
+fn readonly_reader_if_file(state_db: &std::path::Path) -> Option<crate::store::sqlite::SqliteStateReader> {
+    if !std::fs::symlink_metadata(state_db).is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    Some(crate::store::sqlite::SqliteStateReader::new(state_db.to_path_buf()))
+}
+
+fn resolve_active_run_with_reader(
+    reader: &crate::store::sqlite::SqliteStateReader,
+    worktree: &std::path::Path,
+) -> Result<Option<crate::types::RunRecord>, AcddError> {
+    let wt_canon = acdd_core::fs::canonicalize_macos_var(worktree);
+    let wt_canon_str = wt_canon.to_string_lossy();
+    let wt_raw_str = worktree.to_string_lossy();
+    match reader.resolve_active_run_by_worktree(&wt_canon_str)? {
+        Some(r) => Ok(Some(r)),
+        None if wt_raw_str != wt_canon_str => reader.resolve_active_run_by_worktree(&wt_raw_str),
+        None => Ok(None),
+    }
+}
+
+/// Resolve the active run bound to `worktree` using a zero-create read-only `state.sqlite` reader.
+pub fn resolve_active_run_for_worktree_readonly(
+    state_db: &std::path::Path,
+    worktree: &std::path::Path,
+) -> Result<Option<crate::types::RunRecord>, AcddError> {
+    let Some(reader) = readonly_reader_if_file(state_db) else {
+        return Ok(None);
+    };
+    resolve_active_run_with_reader(&reader, worktree)
+}
+
+/// Resolve the active run and its graph snapshot bound to `worktree` in read-only mode.
+pub fn resolve_active_run_graph_for_worktree_readonly(
+    state_db: &std::path::Path,
+    worktree: &std::path::Path,
+) -> Result<Option<(crate::types::RunRecord, RunGraphSnapshot)>, AcddError> {
+    let Some(reader) = readonly_reader_if_file(state_db) else {
+        return Ok(None);
+    };
+    let Some(run) = resolve_active_run_with_reader(&reader, worktree)? else {
+        return Ok(None);
+    };
+    Ok(reader.load_run_graph(&run.run_id)?.map(|graph| (run, graph)))
+}
+
+/// Query active in-progress gate claims for `worker_id` in zero-create read-only mode.
+pub fn active_worker_claims_readonly(
+    state_db: &std::path::Path,
+    worker_id: &WorkerId,
+) -> Result<Vec<crate::types::ActiveWorkerClaim>, AcddError> {
+    let reader = crate::store::sqlite::SqliteStateReader::new(state_db.to_path_buf());
+    reader.active_worker_claims(worker_id)
+}
+
+/// Resolve an active run matching `run_selector` in zero-create read-only mode.
+pub fn resolve_active_run_readonly(
+    config: &StateEngineConfig,
+    run_selector: &str,
+) -> Result<crate::types::RunRecord, AcddError> {
+    let (state_db, _) = config.resolved_state_db_path();
+    let reader = crate::store::sqlite::SqliteStateReader::new(state_db);
+    resolve_active_run(config, &reader, Some(run_selector), None)
+}
+
+/// List all active runs from `state_db` in zero-create read-only mode.
+pub fn list_active_runs_readonly(
+    state_db: &std::path::Path,
+) -> Result<Vec<crate::types::RunRecord>, AcddError> {
+    let reader = crate::store::sqlite::SqliteStateReader::new(state_db.to_path_buf());
+    crate::usecases::lifecycle::list_all_runs(&reader, Some(RunStatus::Active))
+}
+
+/// Build the canonical [`acdd_core::path_policy::WorkspacePathPolicy`] in zero-create read-only mode.
+pub fn build_path_policy_readonly(
+    config: &StateEngineConfig,
+    extra_protected: &[String],
+    run: Option<&crate::types::RunRecord>,
+    worktree: Option<&std::path::Path>,
+) -> Result<acdd_core::path_policy::WorkspacePathPolicy, AcddError> {
+    let (state_db, _) = config.resolved_state_db_path();
+    let reader = crate::store::sqlite::SqliteStateReader::new(state_db);
+    build_path_policy(config, &reader, extra_protected, run, worktree)
+}
+
+/// Query maximum recorded spec numbers for `(collection, prefix)` pairs from `state_db` read-only.
+pub fn max_spec_numbers_readonly(
+    state_db: &std::path::Path,
+    keys: &[(String, String)],
+) -> std::collections::BTreeMap<(String, String), u32> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(reader) = readonly_reader_if_file(state_db) else {
+        return out;
+    };
+    for (collection, prefix) in keys {
+        if let Ok(Some(num)) = reader.max_spec_number(collection, prefix) {
+            out.insert((collection.clone(), prefix.clone()), num);
+        }
+    }
+    out
+}

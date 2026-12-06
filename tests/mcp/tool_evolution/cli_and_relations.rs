@@ -498,13 +498,30 @@ fn test_safe_selector_resolution_and_disambiguation() {
             serde_json::json!({"selector":"scanner"}),
         )
         .expect_err("ambiguous selector should be rejected");
+    let rejection_msg = rejection.tool_message().expect("MCP tool error");
     assert!(
-        rejection
-            .tool_message()
-            .expect("MCP tool error")
-            .contains("ambiguous selector scanner"),
+        rejection_msg.contains("ambiguous selector scanner"),
         "{rejection}"
     );
+    let rejection_json: serde_json::Value =
+        serde_json::from_str(rejection_msg).expect("ambiguous selector error must be JSON");
+    assert_eq!(rejection_json["outcome"], "ambiguous");
+    assert_eq!(rejection_json["selector"], "scanner");
+    assert!(
+        rejection_json["total"].as_u64().unwrap_or(0) >= 2,
+        "{rejection_json}"
+    );
+    let candidates = rejection_json["candidates"]
+        .as_array()
+        .expect("structured candidates array");
+    assert!(candidates.len() >= 2, "{rejection_json}");
+    for candidate in candidates {
+        assert!(candidate["id"].as_str().is_some(), "{candidate}");
+        assert!(candidate["path"].as_str().is_some(), "{candidate}");
+        assert!(candidate["line"].as_i64().is_some(), "{candidate}");
+        assert!(candidate["qualname"].as_str().is_some(), "{candidate}");
+        assert!(candidate["signature"].as_str().is_some(), "{candidate}");
+    }
 
     let conn = w.open();
     let ambiguous = crate::common::select_node(&conn, "scanner").unwrap_err();

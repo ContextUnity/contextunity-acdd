@@ -1,9 +1,6 @@
-//! Thin CLI adapter delegating workspace and document validation to `acdd_state::validate`.
+//! Thin CLI adapter delegating workspace and document validation to `WorkspaceServices`.
 
-use crate::state_bridge::build_domain_providers;
-use acdd_core::config::{load_adapter_report, Adapter};
-use acdd_state::usecases::dto::ValidateResp;
-use acdd_state::validate::{validate_document, validate_workspace};
+use crate::state_bridge::WorkspaceServices;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -15,16 +12,21 @@ pub fn run_with_options(
     explicit_config: Option<&Path>,
     explicit_workflow: Option<&str>,
 ) -> Result<Value> {
-    // Fall back to `Adapter::default()` only when loading `acdd.yaml` fails so
-    // `acdd_state::validate` can emit structured config diagnostics; propagate provider errors.
-    let adapter = match load_adapter_report(root, explicit_config) {
-        Ok(report) => report.adapter,
-        Err(_) => Adapter::default(),
-    };
-    let providers = build_domain_providers(root, &adapter, None, Vec::new())?;
-    let resp: ValidateResp = match relative {
-        Some(rel) => validate_document(root, rel, explicit_config, explicit_workflow, &providers)?,
-        None => validate_workspace(root, explicit_config, explicit_workflow, &providers)?,
+    let services = WorkspaceServices::for_validation(root, explicit_config)?;
+    let resp = match relative {
+        Some(rel) => acdd_state::validate::validate_document(
+            root,
+            rel,
+            explicit_config,
+            explicit_workflow,
+            services.providers(),
+        )?,
+        None => acdd_state::validate::validate_workspace(
+            root,
+            explicit_config,
+            explicit_workflow,
+            services.providers(),
+        )?,
     };
     Ok(serde_json::to_value(&resp)?)
 }

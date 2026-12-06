@@ -340,6 +340,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
 
     // Live reader footer for nested spanning range (lines 2..=5) suggests core_outer.
     let adapter = acdd_core::config::Adapter::default();
+    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let source_opts = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),
         None,
@@ -361,7 +362,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+        Some(&codemap),
         None,
     )
     .unwrap();
@@ -383,7 +384,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+        Some(&codemap),
         None,
     )
     .unwrap();
@@ -398,7 +399,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+        Some(&codemap),
         None,
     )
     .unwrap();
@@ -769,7 +770,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
 
     // F3: multi-path batch Search + include_hints through acdd_read_tool
     let adapter = acdd_index::scanner::Adapter::default();
-    let conn = reader::open(&ws.db(), ws.root()).unwrap();
+    let codemap = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
     let page = page_at(20, 0, None);
     let source = acdd_core::response::SourceOptions::resolve(
         &ResponsePolicy::default(),
@@ -786,14 +787,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (single_stmts, _) = count_executed_stmts(&conn, || {
+    let (single_stmts, _) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &single_req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()
@@ -810,14 +811,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (batch_stmts, batch) = count_executed_stmts(&conn, || {
+    let (batch_stmts, batch) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()
@@ -833,14 +834,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (glob_stmts, glob_batch) = count_executed_stmts(&conn, || {
+    let (glob_stmts, glob_batch) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &glob_batch_req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()
@@ -862,14 +863,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (snip_stmts, sym_snip) = count_executed_stmts(&conn, || {
+    let (snip_stmts, sym_snip) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &sym_snip_req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()
@@ -891,14 +892,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (miss_stmts, same_file_miss) = count_executed_stmts(&conn, || {
+    let (miss_stmts, same_file_miss) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &same_file_miss_req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()
@@ -924,14 +925,14 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         include_hints: true,
         ..Default::default()
     };
-    let (batch_snip_stmts, batch_snip) = count_executed_stmts(&conn, || {
+    let (batch_snip_stmts, batch_snip) = codemap.count_executed_statements(|| {
         acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &batch_snip_req,
             &page,
             &source,
-            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
+            Some(&codemap),
             None,
         )
         .unwrap()

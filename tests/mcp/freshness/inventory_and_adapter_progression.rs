@@ -87,11 +87,33 @@ fn all_mcp_tools_admit_large_inventory_snapshot_without_raising_query_limit() {
 
     let server = Server::new(ws.root().to_path_buf(), ws.db())
         .with_cache_dir(ws.path(".acdd/extraction-cache"));
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(10),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
     server
-        .read(|conn| {
-            assert_eq!(
-                conn.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH),
-                8 * 1024 * 1024
+        .read(|reader| {
+            let err = reader
+                .query_with_path_options(
+                    "sql",
+                    Some("SELECT zeroblob(8 * 1024 * 1024 + 1)"),
+                    None,
+                    &opts,
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, acdd_index::db::IndexError::RowBudgetExceeded(_)),
+                "expected 8 MiB limit error, got {err}"
             );
             Ok(Value::Null)
         })

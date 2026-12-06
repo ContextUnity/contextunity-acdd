@@ -93,8 +93,30 @@ fn shared_mcp_harness_supports_server_rpc_and_cli_seams() {
 
     let server =
         in_process_server(&workspace).with_cache_dir(workspace.path(".acdd/extraction-cache"));
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(10),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
     let stored_nodes = server
-        .read(|conn| Ok(json!(crate::sqlite_fixture::stored_node_count(conn)?)))
+        .read(|reader| {
+            let res = reader.query_with_path_options(
+                "sql",
+                Some("SELECT count(*) AS cnt FROM nodes"),
+                None,
+                &opts,
+            )?;
+            Ok(res["rows"]["items"][0]["cnt"].clone())
+        })
         .unwrap();
     assert!(stored_nodes.as_i64().unwrap() > 0);
 

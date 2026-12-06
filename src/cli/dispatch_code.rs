@@ -8,13 +8,14 @@ use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{ast_search as ast, lint as db_lint, reader, symbols, traversal};
+use acdd_index::db::{lint as db_lint, reader, symbols, traversal, CodeMapReader};
 use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub(super) struct CliCodeCtx<'a> {
+    pub services: &'a crate::state_bridge::WorkspaceServices,
     pub root: &'a Path,
     pub db: &'a Path,
     pub state_db: Option<&'a Path>,
@@ -99,50 +100,6 @@ fn cli_source(enabled: bool) -> Result<SourceOptions> {
     SourceOptions::resolve(&ResponsePolicy::default(), Some(enabled), None, None, 0)
 }
 
-fn open_or_rebuild(
-    db: &Path,
-    root: &Path,
-    explicit_config: Option<&Path>,
-    cache_dir: Option<&Path>,
-) -> Result<reader::LockedConnection> {
-    writer::validate_code_map_target(root, db)?;
-    let rebuild = || match cache_dir {
-        Some(cache_dir) => {
-            acdd_index::pipeline::build_with_cache_dir(root, db, explicit_config, cache_dir)
-        }
-        None => writer::build(root, db, explicit_config),
-    };
-    match reader::open_locked(db, root) {
-        Ok(conn) => {
-            let selected = acdd_index::scanner::load_adapter(root, explicit_config)?;
-            let persisted = reader::read_policy(root, &conn)?;
-            if selected.digest != persisted.digest
-                || selected.adapter_path != persisted.adapter_path
-                || selected.linked_workspaces != persisted.linked_workspaces
-            {
-                drop(conn);
-                rebuild()?;
-                return reader::open_locked(db, root);
-            }
-            Ok(conn)
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            let requires_rebuild = err.downcast_ref::<reader::IndexRebuildRequired>().is_some();
-            if requires_rebuild || !db.exists() {
-                eprintln!(
-                    "ACDD index incompatible or missing ({msg}); auto-rebuilding for {}...",
-                    root.display()
-                );
-                rebuild()?;
-                reader::open_locked(db, root)
-            } else {
-                Err(err)
-            }
-        }
-    }
-}
-
 fn require_subsystem(adapter: &Adapter, id: SubsystemId) -> Result<()> {
     if !adapter.modules.is_subsystem_enabled(id) {
         return Err(AcddError::new(
@@ -216,41 +173,35 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             let parsed_detail = parse_cli_detail(detail.as_deref())?;
             let page =
                 QueryOptions::resolve(&ctx.adapter.response, None, 0, parsed_detail, generation)?;
-            let node_ctx = crate::state_bridge::active_node_context(
-                ctx.root,
-                ctx.adapter,
-                ctx.state_db,
-                Some(ctx.db),
-            )
-            .ok()
-            .flatten();
-            let run_read = |conn: Option<&rusqlite::Connection>| {
+            let node_ctx = ctx.services.active_node_context().ok().flatten();
+            let run_read = |reader: Option<&CodeMapReader>| {
                 acdd_index::reader::acdd_read_tool(
                     ctx.root,
                     ctx.adapter,
                     &request,
                     &page,
                     &source,
-                    conn.map(acdd_index::db::DbReadRef::from_connection),
+                    reader,
                     node_ctx.as_ref(),
                 )
             };
             if request.mode == acdd_core::model::ReadMode::Delta {
-                let locked = crate::state_bridge::code_domain::open_strict_readonly_code_snapshot(
-                    ctx.root,
-                    ctx.root,
-                    Some(ctx.db),
-                );
-                run_read(locked.as_deref())?
+                let locked = ctx.services.open_strict_readonly_codemap();
+                run_read(locked.as_ref().map(|s| s.reader()))?
             } else if request.requires_index(ctx.adapter)? {
-                let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
-                run_read(Some(&conn))?
+                let session = ctx.services.open_or_rebuild_codemap(
+                    ctx.db,
+                    ctx.explicit_config,
+                    ctx.cache_dir,
+                )?;
+                run_read(Some(session.reader()))?
             } else if ctx.db.is_file()
                 && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
                     || ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
             {
-                reader::open_locked(ctx.db, ctx.root)
-                    .and_then(|conn| run_read(Some(&conn)))
+                CodeMapReader::open_locked(ctx.db, ctx.root)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|session| run_read(Some(session.reader())))
                     .or_else(|_| run_read(None))?
             } else {
                 run_read(None)?
@@ -345,9 +296,13 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 },
         } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
-            let languages = ast::resolve_ast_languages(
-                &conn,
+            let session = ctx.services.open_or_rebuild_codemap(
+                ctx.db,
+                ctx.explicit_config,
+                ctx.cache_dir,
+            )?;
+            let reader = session.reader();
+            let languages = reader.resolve_ast_languages(
                 ctx.root,
                 ctx.adapter,
                 &pattern,
@@ -356,8 +311,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             )?;
             let lang_refs: Vec<&str> = languages.iter().map(String::as_str).collect();
             let mut result = if (1..=MAX_PAGE_SIZE).contains(&limit) {
-                ast::search_paged_languages_with_adapter(
-                    &conn,
+                reader.search_paged_languages_with_adapter(
                     ctx.root,
                     ctx.adapter,
                     &pattern,
@@ -366,8 +320,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     &cli_page(limit)?,
                 )?
             } else {
-                ast::search_languages_with_adapter(
-                    &conn,
+                reader.search_languages_with_adapter(
                     ctx.root,
                     ctx.adapter,
                     &pattern,
@@ -417,12 +370,21 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         )?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
-            dispatch_query(ctx, &conn, command)?
+            let session = ctx.services.open_or_rebuild_codemap(
+                ctx.db,
+                ctx.explicit_config,
+                ctx.cache_dir,
+            )?;
+            dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Docs)?;
-            let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx.services.open_or_rebuild_codemap(
+                ctx.db,
+                ctx.explicit_config,
+                ctx.cache_dir,
+            )?;
+            let reader = session.reader();
             match command {
                 DocsCommand::Check => unreachable!("handled prior to dispatch_code"),
                 DocsCommand::Search {
@@ -430,8 +392,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     doc_type,
                     component,
                     limit,
-                } => reader::search_docs_with_options(
-                    &conn,
+                } => reader.search_docs_with_options(
                     &query,
                     &reader::DocSearchOptions {
                         doc_type: doc_type.as_deref(),
@@ -448,8 +409,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 } => {
                     let mut options = cli_page(100)?;
                     options.detail = parse_cli_detail(detail.as_deref())?.unwrap_or(Detail::Full);
-                    reader::get_doc_paged(
-                        &conn,
+                    reader.get_doc_paged(
                         &path_or_id,
                         section.as_deref(),
                         include_candidates,
@@ -474,15 +434,11 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     live_paths.insert(0, t.to_owned());
                 }
                 let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-                let snapshot = crate::state_bridge::code_domain::open_strict_readonly_code_snapshot(
-                    ctx.root,
-                    ctx.root,
-                    Some(ctx.db),
-                );
+                let snapshot = ctx.services.open_strict_readonly_codemap();
                 let report = db_lint::evaluate_edit_pulse(&db_lint::EditPulseRequest {
                     workspace_root: ctx.root,
                     paths: &live_paths,
-                    conn: snapshot.as_deref(),
+                    reader: snapshot.as_ref().map(|s| s.reader()),
                     architecture: Some(&ctx.adapter.architecture),
                     policy: &policy,
                     git_baseline: Some("HEAD"),
@@ -531,9 +487,8 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 ctx.cache_dir,
                 None,
             )?;
-            let conn = reader::open_locked(ctx.db, ctx.root)?;
-            db_lint::run_lint(
-                &conn,
+            let session = CodeMapReader::open_locked(ctx.db, ctx.root)?;
+            session.reader().run_lint(
                 &db_lint::LintRequest {
                     target: target.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                     paths: None,
@@ -553,7 +508,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
 
 fn dispatch_query(
     ctx: &CliCodeCtx<'_>,
-    conn: &reader::LockedConnection,
+    reader: &CodeMapReader,
     command: QueryCommand,
 ) -> Result<Value> {
     match command {
@@ -571,7 +526,7 @@ fn dispatch_query(
                 generation,
             )?;
             crate::state_bridge::overview(
-                conn,
+                reader,
                 ctx.root,
                 Some(ctx.adapter),
                 aspects.as_deref(),
@@ -600,8 +555,7 @@ fn dispatch_query(
             );
             let page =
                 QueryOptions::resolve(&ResponsePolicy::default(), Some(100), 0, None, generation)?;
-            let mut result = symbols::inspect_with_path_options(
-                conn,
+            let mut result = reader.inspect_with_path_options(
                 ctx.root,
                 &selector,
                 path.as_deref(),
@@ -637,8 +591,7 @@ fn dispatch_query(
                 .filter(|s| !s.is_empty())
                 .map(str::parse::<acdd_core::response::SymbolClassification>)
                 .transpose()?;
-            let mut result = symbols::search_results_with_navigation(
-                conn,
+            let mut result = reader.search_results_with_navigation(
                 ctx.root,
                 &pattern,
                 &symbols::SearchOptions {
@@ -670,13 +623,12 @@ fn dispatch_query(
             path,
             direction,
             limit,
-        } => symbols::tests_paged_with_path(
-            conn,
+        } => Ok(reader.tests_paged_with_path(
             &selector,
             path.as_deref(),
             &direction,
             &cli_page(limit)?,
-        ),
+        )?),
         QueryCommand::Impact {
             selector,
             changes,
@@ -685,8 +637,7 @@ fn dispatch_query(
             limit,
             offset,
             generation,
-        } => traversal::impact_with_path_options(
-            conn,
+        } => Ok(reader.impact_with_path_options(
             ctx.root,
             selector.as_deref(),
             changes.as_deref(),
@@ -704,9 +655,8 @@ fn dispatch_query(
                     generation,
                 )?,
             },
-        ),
-        QueryCommand::Explain { selector, path } => symbols::explain_with_path_options(
-            conn,
+        )?),
+        QueryCommand::Explain { selector, path } => Ok(reader.explain_with_path_options(
             ctx.root,
             &selector,
             path.as_deref(),
@@ -721,9 +671,9 @@ fn dispatch_query(
                     include_coverage: true,
                 },
             },
-        ),
+        )?),
         QueryCommand::Remove { selector, path } => {
-            traversal::removal_paged_with_path(conn, &selector, path.as_deref(), &cli_page(100)?)
+            Ok(reader.removal_paged_with_path(&selector, path.as_deref(), &cli_page(100)?)?)
         }
         QueryCommand::Analyze {
             target,
@@ -738,7 +688,7 @@ fn dispatch_query(
         } => {
             let page = cli_page_with_offset(limit, offset, generation)?;
             crate::state_bridge::dispatch_analyze(
-                conn,
+                reader,
                 ctx.root,
                 ctx.adapter,
                 ctx.state_db,
@@ -754,8 +704,7 @@ fn dispatch_query(
                 },
             )
         }
-        QueryCommand::Sql { sql, limit } => traversal::query_with_path_options(
-            conn,
+        QueryCommand::Sql { sql, limit } => Ok(reader.query_with_path_options(
             "sql",
             Some(sql.as_str()),
             None,
@@ -765,7 +714,7 @@ fn dispatch_query(
                 coverage: CoverageOptions::default(),
                 page: &cli_page(limit)?,
             },
-        ),
+        )?),
         QueryCommand::Run {
             operation,
             selector,
@@ -785,17 +734,15 @@ fn dispatch_query(
                 };
             let page = cli_page_with_offset(limit, offset, generation)?;
             if effective_op.trim() == "duplicates" {
-                traversal::duplicates_paged(
-                    conn,
+                Ok(reader.duplicates_paged(
                     effective_selector,
                     path.as_deref(),
                     level.as_deref(),
                     min_lines,
                     &page,
-                )
+                )?)
             } else {
-                traversal::query_with_path_options(
-                    conn,
+                Ok(reader.query_with_path_options(
                     effective_op,
                     effective_selector,
                     path.as_deref(),
@@ -805,7 +752,7 @@ fn dispatch_query(
                         coverage: CoverageOptions::default(),
                         page: &page,
                     },
-                )
+                )?)
             }
         }
     }
@@ -847,7 +794,10 @@ fn dispatch_federated_search(
         _ => {}
     }
 
-    let conn = open_or_rebuild(ctx.db, ctx.root, ctx.explicit_config, ctx.cache_dir)?;
+    let session = ctx
+        .services
+        .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+    let reader = session.reader();
     let page = cli_page(limit)?;
     let parsed_classification = classification
         .as_deref()
@@ -857,8 +807,7 @@ fn dispatch_federated_search(
         .transpose()?;
     let scoped_path = path.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let run_docs = || {
-        reader::search_docs_with_options(
-            &conn,
+        reader.search_docs_with_options(
             &pattern,
             &reader::DocSearchOptions {
                 doc_type: doc_type.as_deref(),
@@ -892,8 +841,7 @@ fn dispatch_federated_search(
         && code_ok
         && (!docs_ok || doc_type.is_some() || include_excerpt)
     {
-        let mut combined = symbols::search_federated(
-            &conn,
+        let mut combined = reader.search_federated(
             ctx.root,
             &pattern,
             symbols::SearchScope::Code,
@@ -902,8 +850,7 @@ fn dispatch_federated_search(
             true,
         )?;
         for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-            let sub = symbols::search_federated(
-                &conn,
+            let sub = reader.search_federated(
                 ctx.root,
                 &pattern,
                 extra,
@@ -925,8 +872,7 @@ fn dispatch_federated_search(
         combined["scope"] = json!("all");
         combined
     } else {
-        symbols::search_federated(
-            &conn,
+        reader.search_federated(
             ctx.root,
             &pattern,
             scope,

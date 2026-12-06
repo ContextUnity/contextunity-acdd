@@ -95,8 +95,8 @@ fn query_failure_preserves_error_when_rollback_also_fails() {
     let ws = Workspace::with_files(&[("main.rs", "pub fn before() {}\n")]);
     let server = in_process_server(&ws);
     let error = server
-        .read(|conn| {
-            conn.execute_batch("ROLLBACK")?;
+        .read(|reader| {
+            reader.rollback()?;
             anyhow::bail!("intentional query failure")
         })
         .unwrap_err();

@@ -9,9 +9,8 @@ use search::{
     search_directory_or_glob, split_linked_workspace, validated_search_bounds,
 };
 
-use crate::db::read_facade::{
-    batch_enclosing_ranges_for_read, doc_hint_for_path_or_id, DbReadRef,
-};
+use crate::db::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
+use crate::db::CodeMapReader;
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use acdd_core::{
     config::{resolve_file_path, Adapter},
@@ -277,7 +276,7 @@ pub fn acdd_read_tool(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
     let mut val = acdd_read_tool_with_digest(root, adapter, request, page, source, conn, node_ctx)?;
@@ -302,7 +301,7 @@ pub fn acdd_read_tool_with_digest(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
     if request.resolved_mode() == ReadMode::Lines {
@@ -508,7 +507,7 @@ fn rendered_content(value: &Value) -> Option<&str> {
 }
 
 fn find_enclosing_symbol(
-    conn: DbReadRef<'_>,
+    conn: &CodeMapReader,
     path: &str,
     start_line: i64,
     end_line: Option<i64>,
@@ -529,7 +528,7 @@ fn read_snippet_value(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     targets: Option<&shields::PreloadedTargets>,
 ) -> Result<Value> {
     let conn = conn.context("snippet requires the code index")?;
@@ -618,7 +617,7 @@ fn read_non_snippet_value(
     request: &ReadRequest,
     mode: ReadMode,
     markdown: bool,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     preloaded: Option<&shields::PreloadedReadData>,
     targets: Option<&shields::PreloadedTargets>,
     node_ctx: Option<&ActiveNodeContext>,
@@ -733,7 +732,7 @@ fn acdd_read_single(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     node_ctx: Option<&ActiveNodeContext>,
     preloaded: Option<&shields::PreloadedReadData>,
     targets: Option<&shields::PreloadedTargets>,
@@ -986,7 +985,7 @@ fn compute_file_delta(
 #[allow(clippy::too_many_arguments)]
 fn render_read_hints(
     root: &Path,
-    conn: Option<DbReadRef<'_>>,
+    conn: Option<&CodeMapReader>,
     adapter: &Adapter,
     path: &str,
     value: &Value,

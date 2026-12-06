@@ -396,9 +396,8 @@ impl DocsDomainProvider {
     }
 
     fn provide_workspace_config(&self, req: &DomainContextReq) -> Result<Value> {
-        use acdd_state::store::sqlite::SqliteStateReader;
-        use acdd_state::store::traits::StateReader;
         use acdd_state::usecases::lifecycle::next_spec_id_for_prefix;
+        use acdd_state::usecases::queries::max_spec_numbers_readonly;
 
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let state_db_path = super::common::resolve_effective_state_db_with_fallback(
@@ -408,15 +407,26 @@ impl DocsDomainProvider {
         )
         .ok()
         .filter(|p| p.is_file());
-        let reader = state_db_path.as_deref().map(SqliteStateReader::new);
+        let prefix_keys: Vec<(String, String)> = worktree_adapter
+            .specs
+            .iter()
+            .flat_map(|(col_name, col_cfg)| {
+                col_cfg
+                    .prefixes
+                    .iter()
+                    .map(move |prefix| (col_name.clone(), prefix.clone()))
+            })
+            .collect();
+        let db_max_map = state_db_path
+            .as_deref()
+            .map(|p| max_spec_numbers_readonly(p, &prefix_keys))
+            .unwrap_or_default();
 
         let mut specs_json = serde_json::Map::new();
         for (col_name, col_cfg) in &worktree_adapter.specs {
             let mut next_ids = serde_json::Map::new();
             for prefix in &col_cfg.prefixes {
-                let db_max = reader
-                    .as_ref()
-                    .and_then(|r| r.max_spec_number(col_name, prefix).ok().flatten());
+                let db_max = db_max_map.get(&(col_name.clone(), prefix.clone())).copied();
                 if let Ok(next_id) =
                     next_spec_id_for_prefix(&req.worktree, col_name, col_cfg, prefix, db_max)
                 {

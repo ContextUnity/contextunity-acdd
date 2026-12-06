@@ -33,14 +33,29 @@ fn mcp_cold_and_adapter_rebuilds_keep_extractions_in_the_session_cache() {
 #[test]
 fn shared_server_constructor_keeps_cold_admission_in_the_workspace_cache() {
     let workspace = CacheFixture::new();
+    let page = acdd_core::response::QueryOptions::resolve(
+        &acdd_core::response::ResponsePolicy::default(),
+        Some(10),
+        0,
+        None,
+        None,
+    )
+    .unwrap();
+    let opts = acdd_index::db::traversal::GraphQueryOptions {
+        depth: 1,
+        direction: acdd_index::db::traversal::ImpactDirection::Inbound,
+        coverage: acdd_core::response::CoverageOptions::default(),
+        page: &page,
+    };
     let symbols = crate::common::mcp_client::in_process_server(&workspace)
-        .read(|connection| {
-            let symbols: i64 = connection.query_row(
-                "SELECT count(*) FROM nodes WHERE name='isolated'",
-                [],
-                |row| row.get(0),
+        .read(|reader| {
+            let res = reader.query_with_path_options(
+                "sql",
+                Some("SELECT count(*) AS cnt FROM nodes WHERE name='isolated'"),
+                None,
+                &opts,
             )?;
-            Ok(serde_json::json!({"symbols":symbols}))
+            Ok(serde_json::json!({"symbols": res["rows"]["items"][0]["cnt"]}))
         })
         .expect("admit real shared server");
     assert_eq!(symbols["symbols"], 1);

@@ -33,10 +33,10 @@ pub(super) struct Freshness {
     pub(super) refresh: &'static str,
 }
 
-/// Cached read-only SQLite connection and workspace inventory freshness metadata.
+/// Cached read-only code-map reader and workspace inventory freshness metadata.
 pub(crate) struct CachedConnection {
     pub(super) identity: Identity,
-    pub(super) connection: Option<rusqlite::Connection>,
+    pub(super) connection: Option<acdd_index::db::CodeMapReader>,
     pub(super) adapter_digest: String,
     pub(super) adapter_path: Option<PathBuf>,
     pub(super) workspace_root: PathBuf,

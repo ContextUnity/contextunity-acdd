@@ -102,7 +102,8 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         None => HashMap::new(),
     };
 
-    let (arch_cfg, loaded_rules) = rules::resolve_live_rules(request.conn, request.architecture)?;
+    let conn = request.reader.map(|r| r.conn());
+    let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
     let known_zones = arch_cfg.zone_names();
 
     let mut live_code: Vec<LiveCodeFile> = Vec::new();
@@ -180,7 +181,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
     if !live_code.is_empty() {
         rules::evaluate_live_rules(
             &canonical_root,
-            request.conn,
+            conn,
             &arch_cfg,
             &loaded_rules,
             &live_code,
@@ -194,7 +195,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
             .filter_map(|(live, base)| base.as_ref().map(|b| (live, b)))
             .collect();
         if !sig_pairs.is_empty() {
-            signatures::evaluate_signature_changes(request.conn, &sig_pairs, &mut report.findings)?;
+            signatures::evaluate_signature_changes(conn, &sig_pairs, &mut report.findings)?;
         }
         let dirty_paths: Vec<String> = live_code.iter().map(|f| f.path.clone()).collect();
         let dirty_set: HashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
@@ -213,7 +214,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         };
         let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
         if let Ok(dups) = collect_symbol_duplicates_with_live(
-            request.conn,
+            conn,
             &scan,
             &live_overlays,
             &suppressed_refs,
@@ -256,10 +257,10 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         }
     }
 
-    if !live_docs.is_empty() || (!live_code.is_empty() && request.conn.is_some()) {
+    if !live_docs.is_empty() || (!live_code.is_empty() && conn.is_some()) {
         docs::evaluate_live_docs(
             &canonical_root,
-            request.conn,
+            conn,
             &live_docs,
             &live_code,
             &suppressed_paths,

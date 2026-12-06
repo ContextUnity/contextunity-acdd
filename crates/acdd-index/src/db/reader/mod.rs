@@ -40,7 +40,7 @@ pub use inspect::{
 pub use open::{
     inventory_snapshot, open, open_locked, open_raw_confined_readonly,
     open_strict_readonly_snapshot, open_with_diagnostics, read_policy, validate_database_header,
-    validate_database_integrity, validate_workspace, LockedConnection,
+    validate_database_integrity, validate_workspace,
 };
 pub use search::{documentation_hubs, overview_for_path, overview_with_options};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};

@@ -96,10 +96,6 @@ impl TaskClaimsFixture {
     }
 }
 
-pub fn stored_node_count(connection: &Connection) -> anyhow::Result<i64> {
-    Ok(connection.query_row("SELECT count(*) FROM nodes", [], |row| row.get(0))?)
-}
-
 pub fn claim_session_fingerprint(
     workspace: &Workspace,
     node_id: &str,
@@ -120,12 +116,6 @@ pub fn manifest_digest_at(database: &Path) -> rusqlite::Result<String> {
         [],
         |row| row.get(0),
     )
-}
-
-pub fn first_function_name(connection: &Connection) -> rusqlite::Result<String> {
-    connection.query_row("SELECT name FROM nodes WHERE kind='function'", [], |row| {
-        row.get(0)
-    })
 }
 
 pub fn output_root(connection: &Connection) -> rusqlite::Result<String> {
