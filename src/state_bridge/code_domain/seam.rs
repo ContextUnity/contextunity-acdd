@@ -10,13 +10,12 @@ use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{Detail, QueryOptions};
-use acdd_index::db::symbols;
+use acdd_index::db::CodeMapReader;
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
 use acdd_index::linker;
 use acdd_index::models::tags::{EdgeKind, NodeKind};
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
-use rusqlite::{params, Connection};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -40,7 +39,7 @@ const SEAM_EDGE_KINDS: &[EdgeKind] = &[
 ];
 
 pub(super) struct PreparedSeamState {
-    pub conn: Option<Connection>,
+    pub conn: Option<CodeMapReader>,
     pub index_gen: String,
     pub dependency_registry: DependencyRegistry,
     pub scoped_files: Vec<String>,
@@ -418,7 +417,7 @@ fn enqueue_seam_node(
 #[allow(clippy::too_many_arguments)]
 fn expand_db_seam_edges(
     req: &DomainCheckReq,
-    conn: Option<&Connection>,
+    conn: Option<&CodeMapReader>,
     cur_key: &BfsKey,
     depth: usize,
     trace: &[String],
@@ -444,7 +443,7 @@ fn expand_db_seam_edges(
     {
         return Ok(None);
     }
-    for db_edge in query_db_seam_edges(conn, &cur_key.path, Some(&cur_key.qualname))? {
+    for db_edge in conn.seam_edges(&cur_key.path, Some(&cur_key.qualname))? {
         if !checked_child(&req.worktree, Path::new(&db_edge.dst_path)).is_ok_and(|p| p.is_file()) {
             continue;
         }
@@ -512,7 +511,7 @@ fn expand_db_seam_edges(
 #[allow(clippy::too_many_arguments)]
 fn bfs_seam_reachability(
     req: &DomainCheckReq,
-    conn: Option<&Connection>,
+    conn: Option<&CodeMapReader>,
     live_graph: &acdd_index::models::Graph,
     live_nodes_by_id: &BTreeMap<String, &Node>,
     live_facts: &BTreeMap<String, Facts>,
@@ -637,62 +636,15 @@ fn bfs_seam_reachability(
     })
 }
 
-struct DbSeamEdge {
-    kind: String,
-    dst_id: String,
-    dst_path: String,
-    dst_kind: String,
-    dst_name: String,
-    dst_qualname: String,
-    dst_is_test: bool,
-}
-
-fn query_db_seam_edges(
-    conn: &Connection,
-    src_path: &str,
-    src_qualname: Option<&str>,
-) -> Result<Vec<DbSeamEdge>> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT e.kind, dst.id, dp.path, dst.kind, dst.name, dst.qualname, dst.is_test
-         FROM nodes src
-         JOIN path_dictionary sp ON sp.path_id = src.path_id
-         JOIN edges e ON e.src_hash = src.node_hash
-         JOIN nodes dst ON dst.node_hash = e.dst_hash
-         JOIN path_dictionary dp ON dp.path_id = dst.path_id
-         WHERE sp.path = ?1 AND (?2 IS NULL OR src.qualname = ?2)
-           AND e.kind IN ('calls', 'possible_calls', 'imports', 'implements', 'overrides', 'inherits', 'references', 'handles', 'mutates', 'decorates')
-         ORDER BY e.kind, dp.path, dst.qualname",
-    )?;
-    let rows = stmt.query_map(params![src_path, src_qualname], |row| {
-        Ok(DbSeamEdge {
-            kind: row.get(0)?,
-            dst_id: row.get(1)?,
-            dst_path: row.get(2)?,
-            dst_kind: row.get(3)?,
-            dst_name: row.get(4)?,
-            dst_qualname: row.get(5)?,
-            dst_is_test: row.get(6)?,
-        })
-    })?;
-    Ok(rows.flatten().collect())
-}
-
-fn db_file_digest(conn: &Connection, rel_path: &str) -> Option<String> {
-    conn.prepare_cached("SELECT digest FROM files WHERE path = ?1")
-        .ok()?
-        .query_row(params![rel_path], |row| row.get(0))
-        .ok()
-}
-
 fn path_matches_code_db(
     worktree: &Path,
-    conn: &Connection,
+    conn: &CodeMapReader,
     rel_path: &str,
     file_hashes: &BTreeMap<String, String>,
     cache: &mut BTreeMap<String, bool>,
 ) -> bool {
     *cache.entry(rel_path.to_owned()).or_insert_with(|| {
-        db_file_digest(conn, rel_path).is_some_and(|expected| {
+        conn.file_digest(rel_path).is_some_and(|expected| {
             file_hashes.get(rel_path).is_some_and(|h| h == &expected)
                 || (!file_hashes.contains_key(rel_path)
                     && checked_child(worktree, Path::new(rel_path))
@@ -705,20 +657,20 @@ fn path_matches_code_db(
 
 fn hydrate_modified_db_targets(
     worktree: &Path,
-    conn: &Connection,
+    conn: &CodeMapReader,
     policy: &WorkspacePathPolicy,
     live_facts: &mut BTreeMap<String, Facts>,
     file_hashes: &mut BTreeMap<String, String>,
 ) {
     let mut visited: BTreeSet<String> = live_facts
         .keys()
-        .filter(|rel| file_hashes.get(*rel) != db_file_digest(conn, rel).as_ref())
+        .filter(|rel| file_hashes.get(*rel) != conn.file_digest(rel).as_ref())
         .cloned()
         .collect();
     let mut queue: VecDeque<String> = visited.iter().cloned().collect();
     let mut hydrated = 0usize;
     while let Some(src) = queue.pop_front() {
-        for edge in query_db_seam_edges(conn, &src, None).unwrap_or_default() {
+        for edge in conn.seam_edges(&src, None).unwrap_or_default() {
             if hydrated >= MAX_DB_HYDRATE_FILES || live_facts.len() >= MAX_SEAM_CONTEXT_FILES {
                 return;
             }
@@ -867,7 +819,7 @@ fn hydrate_seam_context_files(
 fn resolve_test_start_nodes(
     worktree: &Path,
     raw_target: &str,
-    conn: Option<&Connection>,
+    conn: Option<&CodeMapReader>,
     live_facts: &mut BTreeMap<String, Facts>,
     file_hashes: &mut BTreeMap<String, String>,
 ) -> Result<Vec<Node>> {
@@ -928,16 +880,9 @@ fn resolve_test_start_nodes(
     }
 
     if let Some(conn) = conn {
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT p.path FROM nodes n
-             JOIN path_dictionary p ON p.path_id = n.path_id
-             WHERE n.is_test = 1 AND (n.name = ?1 OR n.qualname = ?1 OR n.qualname LIKE ?2)
-             ORDER BY p.path",
-        )?;
-        let dotted = format!("%{}", target_sym.replace("::", "."));
-        let paths: Vec<String> = stmt
-            .query_map(params![target_sym, dotted], |row| row.get::<_, String>(0))?
-            .flatten()
+        let paths: Vec<String> = conn
+            .test_paths_for_symbol(target_sym)?
+            .into_iter()
             .filter(|p| checked_child(worktree, Path::new(p)).is_ok_and(|abs| abs.is_file()))
             .collect();
         for p in paths {
@@ -960,14 +905,14 @@ fn resolve_test_start_nodes(
 
 fn append_db_test_starts_for_file(
     worktree: &Path,
-    conn: &Connection,
+    conn: &CodeMapReader,
     rel: &str,
     page: &QueryOptions,
     live_facts: &mut BTreeMap<String, Facts>,
     file_hashes: &mut BTreeMap<String, String>,
     starts: &mut Vec<Node>,
 ) {
-    let Ok(res) = symbols::tests_paged_with_path(conn, rel, None, "inbound", page) else {
+    let Ok(res) = conn.tests_paged_with_path(rel, None, "inbound", page) else {
         return;
     };
     let Some(arr) = res.pointer("/nodes/items").and_then(Value::as_array) else {
@@ -996,7 +941,7 @@ fn append_db_test_starts_for_file(
 fn discover_fallback_test_starts(
     worktree: &Path,
     scoped_files: &[String],
-    conn: Option<&Connection>,
+    conn: Option<&CodeMapReader>,
     live_facts: &mut BTreeMap<String, Facts>,
     file_hashes: &mut BTreeMap<String, String>,
 ) -> Vec<Node> {

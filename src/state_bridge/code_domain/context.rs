@@ -19,11 +19,11 @@ use acdd_core::ports::DomainContextReq;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::ast::extract_typed;
 use acdd_index::db::symbols::{self, SearchSignatureHit};
+use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 fn collect_graph_test_items(
     worktree: &Path,
-    conn: &Connection,
+    reader: &CodeMapReader,
     snapshot: &ScopedCodeSnapshot,
     seen_paths: &mut BTreeSet<String>,
     ranked_items: &mut Vec<(u8, usize, usize, Value)>,
@@ -50,7 +50,7 @@ fn collect_graph_test_items(
         .take(CODE_TESTS_LENS_SCOPED_FILE_LIMIT)
         .enumerate()
     {
-        let Ok(res) = symbols::tests_paged_with_path(conn, rel, None, "inbound", &page) else {
+        let Ok(res) = reader.tests_paged_with_path(rel, None, "inbound", &page) else {
             continue;
         };
         let Some(arr) = res.pointer("/nodes/items").and_then(Value::as_array) else {
@@ -282,7 +282,7 @@ impl CodeDomainProvider {
         let orientation_query = build_orientation_query(req);
         let mut rrf_items: Vec<(u64, Value)> = Vec::new();
         if !orientation_query.is_empty() {
-            if let Some(conn) =
+            if let Some(reader) =
                 open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
             {
                 let page = QueryOptions::resolve(
@@ -300,13 +300,13 @@ impl CodeDomainProvider {
                     exact: false,
                     page: &page,
                 };
-                let hits: Vec<SearchSignatureHit> = symbols::search_signature_hits(
-                    &conn,
-                    &orientation_query,
-                    &search_opts,
-                    CODE_SYMBOLS_MAX_SIG_CHARS,
-                )
-                .unwrap_or_default();
+                let hits: Vec<SearchSignatureHit> = reader
+                    .search_signature_hits(
+                        &orientation_query,
+                        &search_opts,
+                        CODE_SYMBOLS_MAX_SIG_CHARS,
+                    )
+                    .unwrap_or_default();
                 for (idx, hit) in hits.into_iter().enumerate() {
                     if !seen_qualnames.insert(hit.qualname.clone()) {
                         continue;

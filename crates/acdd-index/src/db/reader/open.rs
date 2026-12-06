@@ -82,6 +82,12 @@ pub struct LockedConnection {
     _lock: acdd_core::lock::FileLockGuard,
 }
 
+impl LockedConnection {
+    pub(crate) fn into_parts(self) -> (Connection, acdd_core::lock::FileLockGuard) {
+        (self.connection, self._lock)
+    }
+}
+
 impl Deref for LockedConnection {
     type Target = Connection;
 

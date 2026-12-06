@@ -9,11 +9,11 @@ use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_index::ast::extract_typed;
+use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -33,11 +33,11 @@ impl CodeDomainProvider {
     pub(super) fn observe_signature_scope_state(
         &self,
         req: &DomainCheckReq,
-    ) -> Result<(Option<Connection>, String, Vec<String>, String)> {
+    ) -> Result<(Option<CodeMapReader>, String, Vec<String>, String)> {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
-        let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
-        let index_gen = Self::index_generation(conn.as_ref());
+        let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
+        let index_gen = Self::index_generation(reader.as_ref());
         let mut scoped_set: BTreeSet<String> =
             collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, policy)
                 .into_iter()
@@ -61,7 +61,7 @@ impl CodeDomainProvider {
             file_hashes.insert(rel.clone(), hash);
         }
         let live_digest = combine_file_hashes(&file_hashes);
-        Ok((conn, index_gen, scoped_files, live_digest))
+        Ok((reader, index_gen, scoped_files, live_digest))
     }
 
     pub(super) fn run_signature_scope_check(
@@ -161,7 +161,7 @@ impl CodeDomainProvider {
 
 fn find_external_callers_in_index(
     worktree: &Path,
-    conn: &Connection,
+    reader: &CodeMapReader,
     symbols: &[&Node],
     admitted_scope: &[String],
     policy: &WorkspacePathPolicy,
@@ -177,49 +177,20 @@ fn find_external_callers_in_index(
         return Ok(indexed);
     }
 
-    for chunk in paths.chunks(256) {
-        let placeholders = (1..=chunk.len())
-            .map(|i| format!("?{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "SELECT DISTINCT tp.path, target.kind, target.name, target.qualname, cp.path
-             FROM nodes target
-             JOIN path_dictionary tp ON tp.path_id = target.path_id
-             LEFT JOIN edges e ON e.dst_hash = target.node_hash
-               AND (
-                   (target.kind = 'table' AND e.kind IN ('defines_table', 'queries_table', 'mutates_table', 'references_table'))
-                   OR (target.kind != 'table' AND e.kind IN ('calls', 'imports', 'possible_calls', 'implements', 'overrides'))
-               )
-             LEFT JOIN nodes caller ON caller.node_hash = e.src_hash AND caller.is_test = 0
-             LEFT JOIN path_dictionary cp ON cp.path_id = caller.path_id
-             WHERE tp.path IN ({placeholders})
-               AND target.kind IN ('function', 'method', 'table')
-             ORDER BY tp.path, target.qualname, cp.path"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let params: Vec<SqlValue> = chunk
-            .iter()
-            .map(|p| SqlValue::Text((*p).to_owned()))
-            .collect();
-        let rows = stmt.query_map(params_from_iter(params), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
+    for row in reader.external_caller_rows(&paths)? {
+        let entry = indexed
+            .entry((
+                row.target_path,
+                row.target_kind,
+                row.target_name,
+                row.target_qualname,
             ))
-        })?;
-        for row in rows.flatten() {
-            let (tpath, tkind, tname, tqualname, cpath) = row;
-            let entry = indexed.entry((tpath, tkind, tname, tqualname)).or_default();
-            if let Some(path) = cpath {
-                if checked_child(worktree, Path::new(&path)).is_ok_and(|abs| abs.is_file())
-                    && !policy.is_scope_admitted(&path, admitted_scope)
-                {
-                    entry.insert(path);
-                }
+            .or_default();
+        if let Some(path) = row.caller_path {
+            if checked_child(worktree, Path::new(&path)).is_ok_and(|abs| abs.is_file())
+                && !policy.is_scope_admitted(&path, admitted_scope)
+            {
+                entry.insert(path);
             }
         }
     }
@@ -279,7 +250,7 @@ fn facts_reference_symbol(facts: &Facts, symbol: &Node) -> bool {
 
 pub(super) fn find_external_callers(
     worktree: &Path,
-    conn: Option<&Connection>,
+    reader: Option<&CodeMapReader>,
     symbols: &[&Node],
     admitted_scope: &[String],
     policy: &WorkspacePathPolicy,
@@ -289,9 +260,9 @@ pub(super) fn find_external_callers(
     if symbols.is_empty() {
         return Ok(results);
     }
-    if let Some(conn) = conn {
+    if let Some(reader) = reader {
         let mut indexed =
-            find_external_callers_in_index(worktree, conn, symbols, admitted_scope, policy)?;
+            find_external_callers_in_index(worktree, reader, symbols, admitted_scope, policy)?;
         for sym in symbols {
             let key = external_caller_target_key(sym);
             if let Some(callers) = indexed.remove(&key) {

@@ -8,8 +8,8 @@ use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
 };
 use acdd_core::ports::DomainContextReq;
+use acdd_index::db::CodeMapReader;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -47,20 +47,16 @@ pub(super) fn rank_and_budget_candidates(
                 BTreeSet::new(),
                 BTreeSet::new(),
             )
-        } else if let Some(conn) = open_code_db_readonly(root, &req.worktree, code_db) {
+        } else if let Some(reader) = open_code_db_readonly(root, &req.worktree, code_db) {
             let (symbols, changed_hashes) = if !diff_paths.is_empty() {
-                acdd_index::db::traversal::collect_changed_symbol_seeds(
-                    &conn,
-                    &req.worktree,
-                    req.baseline_ref.as_deref(),
-                    &diff_paths,
-                )
-                .unwrap_or_default()
+                reader
+                    .changed_symbol_seeds(&req.worktree, req.baseline_ref.as_deref(), &diff_paths)
+                    .unwrap_or_default()
             } else {
                 (BTreeSet::new(), BTreeSet::new())
             };
             let (scope_linked, diff_linked, symbol_sections) = collect_code_map_doc_edge_paths(
-                &conn,
+                &reader,
                 &candidate_paths,
                 &req.admitted_scope,
                 &diff_paths,
@@ -303,7 +299,7 @@ type DocEdgeMatches = (
 );
 
 fn collect_code_map_doc_edge_paths(
-    conn: &Connection,
+    reader: &CodeMapReader,
     candidate_paths: &BTreeSet<String>,
     admitted_scope: &[String],
     diff_paths: &BTreeSet<String>,
@@ -316,32 +312,7 @@ fn collect_code_map_doc_edge_paths(
     if admitted_scope.is_empty() && diff_paths.is_empty() {
         return Ok((scope_linked, diff_linked, symbol_sections));
     }
-    let candidates_json = serde_json::to_string(candidate_paths)?;
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT p_src.path, n_src.kind, n_src.name, e.src_hash, p_dst.path, n_dst.kind, n_dst.name, e.dst_hash
-         FROM edges e
-         JOIN nodes n_src ON n_src.node_hash = e.src_hash
-         JOIN path_dictionary p_src ON p_src.path_id = n_src.path_id
-         JOIN nodes n_dst ON n_dst.node_hash = e.dst_hash
-         JOIN path_dictionary p_dst ON p_dst.path_id = n_dst.path_id
-         WHERE e.kind IN ('documents','references_doc','cites_doc','governed_by','governs')
-           AND (
-             p_src.path IN (SELECT value FROM json_each(?1))
-             OR p_dst.path IN (SELECT value FROM json_each(?1))
-           )",
-    )?;
-    let rows = stmt.query_map([candidates_json], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            row.get::<_, String>(6)?,
-            row.get::<_, i64>(7)?,
-        ))
-    })?;
+    let rows = reader.doc_edge_endpoints(candidate_paths)?;
     let mut record_endpoint =
         |doc_path: &str, doc_kind: &str, doc_name: &str, peer_path: &str, peer_hash: i64| {
             if !candidate_paths.contains(doc_path) {
@@ -360,11 +331,21 @@ fn collect_code_map_doc_edge_paths(
                 scope_linked.insert(doc_path.to_owned());
             }
         };
-    for (src_path, src_kind, src_name, src_hash, dst_path, dst_kind, dst_name, dst_hash) in
-        rows.flatten()
-    {
-        record_endpoint(&src_path, &src_kind, &src_name, &dst_path, dst_hash);
-        record_endpoint(&dst_path, &dst_kind, &dst_name, &src_path, src_hash);
+    for row in rows {
+        record_endpoint(
+            &row.src_path,
+            &row.src_kind,
+            &row.src_name,
+            &row.dst_path,
+            row.dst_hash,
+        );
+        record_endpoint(
+            &row.dst_path,
+            &row.dst_kind,
+            &row.dst_name,
+            &row.src_path,
+            row.src_hash,
+        );
     }
     Ok((scope_linked, diff_linked, symbol_sections))
 }
