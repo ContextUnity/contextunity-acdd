@@ -334,17 +334,15 @@ impl DocsDomainProvider {
         };
         let mut enforced_ids: BTreeSet<String> = BTreeSet::new();
 
-        if let Some(conn) =
+        if let Some(reader) =
             open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref())
         {
-            enforced_ids = acdd_index::db::lint::enforced_invariant_ids(
-                &conn,
-                &worktree_adapter.architecture.rules,
-            )
-            .unwrap_or_default();
+            enforced_ids = reader
+                .enforced_invariant_ids(&worktree_adapter.architecture.rules)
+                .unwrap_or_default();
             if !req.admitted_scope.is_empty() {
                 collect_scoped_db_invariants(
-                    &conn,
+                    &reader,
                     &req.admitted_scope,
                     docs_globs,
                     &effective_cols,
@@ -355,7 +353,7 @@ impl DocsDomainProvider {
             }
             if req.admitted_scope.is_empty() || items.is_empty() {
                 collect_fallback_db_invariants(
-                    &conn,
+                    &reader,
                     docs_globs,
                     &effective_cols,
                     &enforced_ids,

@@ -21,6 +21,52 @@ pub use cold::{
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
 pub use crate::models::SourceSnapshotMismatch;
 
+/// Typed indexing store facade over the cold and incremental delta pipelines.
+pub struct CodeMapStore<'a> {
+    worktree: &'a std::path::Path,
+    db: &'a std::path::Path,
+}
+
+impl<'a> CodeMapStore<'a> {
+    /// Bind a `CodeMapStore` to `worktree` and target `db` path.
+    pub fn new(worktree: &'a std::path::Path, db: &'a std::path::Path) -> Self {
+        Self { worktree, db }
+    }
+
+    /// Validate that `db` is safely confined inside `worktree`.
+    pub fn validate_target(&self) -> Result<(), crate::db::IndexError> {
+        validate_code_map_target(self.worktree, self.db).map_err(crate::db::IndexError::from_anyhow)
+    }
+
+    /// Run a full cold build into `db`, optionally using `adapter_path` and `cache_dir`.
+    pub fn build(
+        &self,
+        adapter_path: Option<&std::path::Path>,
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<(), crate::db::IndexError> {
+        match cache_dir {
+            Some(dir) => build_with_cache_dir(self.worktree, self.db, adapter_path, dir)
+                .map(|_| ())
+                .map_err(crate::db::IndexError::from_anyhow),
+            None => build(self.worktree, self.db, adapter_path)
+                .map(|_| ())
+                .map_err(crate::db::IndexError::from_anyhow),
+        }
+    }
+
+    /// Run an incremental delta update for `modified` paths, classifying `SourceSnapshotMismatch`.
+    pub fn delta(
+        &self,
+        modified: &[std::path::PathBuf],
+        adapter_path: Option<&std::path::Path>,
+        cache_dir: Option<&std::path::Path>,
+    ) -> Result<(), crate::db::IndexError> {
+        delta_with_selection(self.worktree, self.db, modified, adapter_path, cache_dir)
+            .map(|_| ())
+            .map_err(crate::db::IndexError::from_anyhow)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Incremental Delta Indexing
 // ---------------------------------------------------------------------------

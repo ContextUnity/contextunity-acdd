@@ -7,15 +7,14 @@ use super::ranking::{any_glob_matches, is_archived_doc_rel};
 use super::walk::collect_matching_worktree_files_where;
 use acdd_core::config::{Adapter, SpecConfig};
 use acdd_core::fs::is_doc_path;
-use acdd_index::db::reader;
+use acdd_index::db::CodeMapReader;
 use anyhow::Result;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(super) fn collect_scoped_db_invariants(
-    conn: &Connection,
+    reader: &CodeMapReader,
     admitted_scope: &[String],
     docs_globs: &[String],
     effective_cols: &BTreeMap<String, SpecConfig>,
@@ -23,7 +22,7 @@ pub(super) fn collect_scoped_db_invariants(
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
 ) {
-    let Ok(scoped) = reader::governing_invariants_for_scope(conn, admitted_scope) else {
+    let Ok(scoped) = reader.governing_invariants_for_scope(admitted_scope) else {
         return;
     };
     for bucket in ["direct", "omitted_sources"] {
@@ -60,34 +59,20 @@ pub(super) fn collect_scoped_db_invariants(
 }
 
 pub(super) fn collect_fallback_db_invariants(
-    conn: &Connection,
+    reader: &CodeMapReader,
     docs_globs: &[String],
     effective_cols: &BTreeMap<String, SpecConfig>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT path, section_title, invariants
-         FROM doc_sections
-         WHERE is_invariant = 1
-         ORDER BY CASE WHEN path LIKE 'docs/adr/%' OR path LIKE 'docs/architecture/%' THEN 0 ELSE 1 END,
-                  path,
-                  section_title
-         LIMIT 64",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-        ))
-    })?;
-    for row in rows.flatten() {
+    for section in reader.fallback_invariant_sections(64)? {
         if items.len() >= DOCS_INVARIANT_FALLBACK_ITEM_LIMIT {
             break;
         }
-        let (path, section_title, inv_raw) = row;
+        let path = section.path;
+        let section_title = section.section_title;
+        let inv_raw = section.invariants;
         if !is_docs_invariant_eligible(&path, docs_globs, effective_cols) {
             continue;
         }

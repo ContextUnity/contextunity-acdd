@@ -12,16 +12,14 @@ use acdd_core::ports::{
     CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::reader::{
-    open_raw_confined_readonly, open_strict_readonly_snapshot, LockedConnection,
-};
+use acdd_index::db::reader::{open_strict_readonly_snapshot, LockedConnection};
+use acdd_index::db::CodeMapReader;
 use acdd_spec::SpecStatus;
 use acdd_state::context::budget::pack_json_lens;
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
     StateQueryOutput,
 };
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -319,12 +317,12 @@ pub(super) fn open_code_db_readonly(
     root: &Path,
     worktree: &Path,
     code_db: Option<&Path>,
-) -> Option<Connection> {
+) -> Option<CodeMapReader> {
     let (wt_candidate, primary_candidate) = worktree_code_db_candidate(root, worktree, code_db);
     for candidate in [wt_candidate, primary_candidate] {
         if candidate.is_file() {
-            if let Ok(conn) = open_raw_confined_readonly(&candidate) {
-                return Some(conn);
+            if let Ok(reader) = CodeMapReader::open_raw_confined_readonly(&candidate) {
+                return Some(reader);
             }
         }
     }

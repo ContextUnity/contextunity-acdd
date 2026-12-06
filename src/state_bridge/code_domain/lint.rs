@@ -11,12 +11,11 @@ use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_index::db::{lint as db_lint, reader};
-use acdd_index::pipeline::SourceSnapshotMismatch;
+use acdd_index::db::{lint as db_lint, CodeMapReader};
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
+use acdd_index::pipeline::CodeMapStore;
 use acdd_index::scanner::{self, ScanReport};
 use anyhow::Result;
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,19 +134,11 @@ fn compute_lint_live_digest(
 }
 
 fn rebuild_index(
-    worktree: &Path,
-    db: &Path,
+    store: &CodeMapStore<'_>,
     adapter_path: Option<&Path>,
     cache_dir: Option<&Path>,
 ) -> Result<()> {
-    match cache_dir {
-        Some(dir) => {
-            acdd_index::pipeline::build_with_cache_dir(worktree, db, adapter_path, dir)?;
-        }
-        None => {
-            acdd_index::pipeline::build(worktree, db, adapter_path)?;
-        }
-    }
+    store.build(adapter_path, cache_dir)?;
     Ok(())
 }
 
@@ -160,27 +151,26 @@ pub(crate) fn ensure_fresh_worktree_index(
     cache_dir: Option<&Path>,
     pre_scan: Option<&ScanReport>,
 ) -> Result<()> {
-    acdd_index::pipeline::validate_code_map_target(worktree, db)?;
-    let conn = match reader::open_locked(db, worktree) {
-        Ok(conn) => conn,
-        Err(err)
-            if err.downcast_ref::<reader::IndexRebuildRequired>().is_some() || !db.exists() =>
-        {
-            return rebuild_index(worktree, db, adapter_path, cache_dir);
+    let store = CodeMapStore::new(worktree, db);
+    store.validate_target()?;
+    let session = match CodeMapReader::open_locked(db, worktree) {
+        Ok(session) => session,
+        Err(err) if err.is_rebuild_required() || !db.exists() => {
+            return rebuild_index(&store, adapter_path, cache_dir);
         }
-        Err(err) => return Err(err),
+        Err(err) => return Err(err.into()),
     };
 
-    let persisted = reader::read_policy(worktree, &conn)?;
+    let persisted = session.reader().read_policy(worktree)?;
     if persisted.digest != adapter.digest
         || persisted.adapter_path != adapter.adapter_path
         || persisted.linked_workspaces != adapter.linked_workspaces
     {
-        drop(conn);
-        return rebuild_index(worktree, db, adapter_path, cache_dir);
+        drop(session);
+        return rebuild_index(&store, adapter_path, cache_dir);
     }
 
-    let previous = reader::inventory_snapshot(&conn)?;
+    let previous = session.reader().inventory_snapshot()?;
     let owned_scan;
     let scan = match pre_scan {
         Some(s) => s,
@@ -196,16 +186,10 @@ pub(crate) fn ensure_fresh_worktree_index(
         Some(adapter),
         &scan.dependency_manifests,
     )?;
-    let previous_manifest_digest: Option<String> = conn
-        .query_row(
-            "SELECT value FROM metadata WHERE key='manifest_digest'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
+    let previous_manifest_digest = session.reader().manifest_digest()?;
     if previous_manifest_digest.as_deref() != Some(manifests.digest()) {
-        drop(conn);
-        return rebuild_index(worktree, db, adapter_path, cache_dir);
+        drop(session);
+        return rebuild_index(&store, adapter_path, cache_dir);
     }
 
     let prev_map: BTreeMap<&str, _> = previous.iter().map(|e| (e.path.as_str(), e)).collect();
@@ -221,7 +205,7 @@ pub(crate) fn ensure_fresh_worktree_index(
         })
         .copied()
         .collect();
-    drop(conn);
+    drop(session);
 
     if changed.is_empty() {
         return Ok(());
@@ -239,22 +223,16 @@ pub(crate) fn ensure_fresh_worktree_index(
             .filter(|p| !curr_map.contains_key(p) && !scan.matched_excluded.contains(*p)),
     )?;
     if has_excluded || !exact_unresolved.is_empty() {
-        return rebuild_index(worktree, db, adapter_path, cache_dir);
+        return rebuild_index(&store, adapter_path, cache_dir);
     }
 
     let modified: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();
-    match acdd_index::pipeline::delta_with_selection(
-        worktree,
-        db,
-        &modified,
-        adapter_path,
-        cache_dir,
-    ) {
-        Ok(_) => Ok(()),
-        Err(err) if err.is::<SourceSnapshotMismatch>() => {
-            rebuild_index(worktree, db, adapter_path, cache_dir)
+    match store.delta(&modified, adapter_path, cache_dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.is_source_snapshot_mismatch() => {
+            rebuild_index(&store, adapter_path, cache_dir)
         }
-        Err(err) => Err(err),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -270,8 +248,8 @@ impl CodeDomainProvider {
         let (wt_db, _) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = if wt_db.is_file() {
-            let conn = reader::open_raw_confined_readonly(&wt_db)?;
-            Self::index_generation(Some(&conn))
+            let reader = CodeMapReader::open_raw_confined_readonly(&wt_db)?;
+            Self::index_generation(Some(&reader))
         } else {
             "no-index".to_owned()
         };
@@ -324,8 +302,8 @@ impl CodeDomainProvider {
             pre_scan.as_ref(),
         )?;
 
-        let conn = reader::open_locked(&wt_db, &req.worktree)?;
-        let index_gen = Self::index_generation(Some(&conn));
+        let session = CodeMapReader::open_locked(&wt_db, &req.worktree)?;
+        let index_gen = Self::index_generation(Some(session.reader()));
         let page = QueryOptions::resolve(
             &ResponsePolicy::default(),
             Some(100),
@@ -353,7 +331,9 @@ impl CodeDomainProvider {
             diff_paths: req.changed_paths.as_slice(),
             baseline_ref: req.baseline_ref.as_deref(),
         });
-        let report = db_lint::run_lint_with_diff(&conn, &lint_req, diff_ctx.as_ref())?;
+        let report = session
+            .reader()
+            .run_lint_with_diff(&lint_req, diff_ctx.as_ref())?;
         let errors = report
             .pointer("/summary/errors")
             .and_then(Value::as_u64)
@@ -370,8 +350,7 @@ impl CodeDomainProvider {
         if errors == 0 {
             let mut xray_diagnostics: Vec<String> = Vec::new();
             if !req.changed_paths.is_empty() {
-                if let Ok(siblings) = acdd_index::db::analyze::collect_untouched_cochange_siblings(
-                    &conn,
+                if let Ok(siblings) = session.reader().untouched_cochange_siblings(
                     &req.worktree,
                     &req.changed_paths,
                     Some(&req.path_policy),

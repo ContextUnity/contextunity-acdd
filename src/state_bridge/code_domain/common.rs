@@ -7,12 +7,11 @@ use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
 use acdd_index::ast::extract_typed;
-use acdd_index::db::paging;
+use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
 use acdd_index::scanner::{workspace_files, WalkOptions};
-use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -54,8 +53,8 @@ impl CodeDomainProvider {
         }
     }
 
-    pub(super) fn index_generation(conn: Option<&Connection>) -> String {
-        let Some(conn) = conn else {
+    pub(super) fn index_generation(reader: Option<&CodeMapReader>) -> String {
+        let Some(reader) = reader else {
             return "no-index".to_owned();
         };
         let opts = QueryOptions {
@@ -64,7 +63,9 @@ impl CodeDomainProvider {
             detail: Detail::Compact,
             generation: None,
         };
-        paging::generation(conn, &opts).unwrap_or_else(|_| "unknown".to_owned())
+        reader
+            .generation(&opts)
+            .unwrap_or_else(|_| "unknown".to_owned())
     }
 }
 
