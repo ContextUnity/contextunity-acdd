@@ -13,7 +13,7 @@ tags:
   - default
   - docs
 
-roles:
+agents:
   consolidator:
     mode: subagent
   independent_reviewer:
@@ -40,7 +40,7 @@ guidance:
 
 gates:
   - id: consolidate
-    role: consolidator
+    agent: consolidator
     scope:
       - "docs/memories/**"
       - "AGENTS.md"
@@ -59,7 +59,7 @@ gates:
     pass: review
 
   - id: review
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: review
     contours:
       - paths
@@ -78,23 +78,25 @@ gates:
       - specs.retrospectives
       - specs.memories
     save:
-      immutable: true
+      readonly:
+        immutable: true
     pass: finalize
     fail: consolidate
 
   - id: finalize
-    role: independent_reviewer
+    agent: independent_reviewer
     independent_from:
       - consolidate
     need:
       - consolidate
       - review
-    receipt: true
     guidance:
       - memory.finalize
       - hitl.pro
     save:
-      immutable: true
-      post: commit
-      prune: true
+      handoff:
+        immutable: true
+        archive: false
+        prune: true
+        commit_scope: true
     fail: consolidate

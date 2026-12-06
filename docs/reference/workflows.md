@@ -88,14 +88,14 @@ inherit: code                  # Optional: base | code | documentation | none | 
 git:
   isolation: worktree          # worktree | in_place
   worktrees: manual            # manual | managed
-save: commit                   # Default post save action (none | commit)
+save: commit                   # Default save policy (none | readonly | snapshot | commit | handoff)
 tags: [default, docs]
 paths: {}                      # Named non-spec path globs (e.g. instructions, adrs, docs) exposed as paths.<name>
 protected_paths: []
 default_tools: [acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
 modules: {}                    # Optional SubsystemRegistryPatch
 limits: {}                     # Optional ResourceLimitsPatch
-roles: {}                      # RoleDef / RolePatch map
+agents: {}                     # AgentDef / AgentPatch map (includes built-in coordinator)
 commands: {}                   # CommandDef map (String | Script | Detailed | ByPattern | Unbound)
 scope_args_by_pattern: {}      # Optional path-pattern to {scope_target} CLI arguments map
 proofs: {}                     # Reusable ProofCatalogDef JSON Schema registry
@@ -111,9 +111,9 @@ gates_patch: []                # Patch inherited gates by id/cursor/after/before
 ## Inheritance (`inherit:`) and `gates:` vs `gates_patch:`
 
 - `inherit: none` (or omitted): Compiles a standalone workflow from scratch with no
-  inherited roles, commands, proofs, guidance, contours, or gates.
+  inherited agents, commands, proofs, guidance, contours, or gates.
 - `inherit: base | code | documentation | <path>[:<sha256_prefix>]`:
-  - `paths`, `roles`, `commands`, `scope_args_by_pattern`, `proofs`, `guidance`,
+  - `paths`, `agents`, `commands`, `scope_args_by_pattern`, `proofs`, `guidance`,
     `contours`, `gate_templates`, `limits`, and `modules` merge field-wise / by key
     (supporting `PatchField` null-clearing on nullable fields; `base.yaml`
     provides default `paths` entries for `docs`, `adrs`, and `instructions`).
@@ -126,8 +126,7 @@ gates_patch: []                # Patch inherited gates by id/cursor/after/before
     inherited parent (`inherit:` cannot be omitted or `none`). Patches individual
     inherited gates without rewriting the graph:
     - Update a gate by `id` (e.g. `id: polish`) or dotted cursor
-      (`id: tasks.build`, `id: blueprint_synthesis.synthesize`), or match a
-      `- tasks:` block by normalized `when:` expression.
+      (`id: tasks.build`, `id: blueprint_synthesis.synthesize`).
     - Delete an inherited gate with `- <gate_id>: null`.
     - Insert a new gate at an explicit position with `after: <selector>` or
       `before: <selector>`.
@@ -141,20 +140,16 @@ gates_patch: []                # Patch inherited gates by id/cursor/after/before
     (active worktree, single-writer). Passing `--in-place` (or setting
     `git.isolation: in_place` in a workflow) runs directly in the active checkout;
     passing `--in-place` sets `isolation: in_place`, `worktrees: manual`,
-    `save: none`, and neutralizes gate `save.post: commit` to `none` while
-    keeping `save.immutable: true`. Passing `--worktree` overrides workflow
+    `save: none`, and neutralizes `save: commit` to `none` while
+    preserving `immutable: true` checks. Passing `--worktree` overrides workflow
     `in_place` defaults to `isolation: worktree` and `worktrees: managed`.
   - `worktrees`: `manual` or `managed` (engine creates/removes `.worktrees/*` automatically).
-- **`save:`**: Controls working-tree commits, report materialization, and SQLite
-  persistence per gate (also settable at workflow root as default or shorthand
-  scalar `save: none` / `commit`):
-  - `post`: `none`, `commit` (creates an atomic Git plumbing commit with `Acdd-Claim` on submit),
-    or `snapshot` (writes `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without
-    moving `HEAD`; workflow validation allows `snapshot` only on leaf task gates; checkpoint refs
-    auto-clear on deliver, run `clear`, or `handoff`).
-  - `immutable`: Require working tree at `submit` to match the claim tree (`TASK_CANDIDATE_MISMATCH` on drift).
-  - `archive` / `prune`: Allowed on `root_gate` only (typically `handoff`); archives
-    the completed spec or prunes terminal SQLite rows into `run_tombstones`.
+- **`save:`**: Mutually exclusive persistence variants controlling working-tree commits, report materialization, and SQLite persistence per gate (also settable at workflow root as scalar `save: none | readonly | snapshot | commit`):
+  - `none`: Lock-free execution under SQLite `BEGIN IMMEDIATE` CAS (`claim_revision` + `node_version`) with zero `repo.lock` or Git tree snapshot; supports optional `{ report? }`.
+  - `readonly`: Immutable tree check at submit (`TASK_CANDIDATE_MISMATCH` on drift) with no commit; supports optional `{ report? }`.
+  - `snapshot`: Writes `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without moving `HEAD` (allowed only on leaf task/shard gates; checkpoint refs auto-clear on deliver, run `clear`, or `handoff`).
+  - `commit`: Creates an atomic Git plumbing commit with `Acdd-Claim` on submit (supports `{ immutable?, report? }`) and records a terminal receipt for its container.
+  - `handoff`: Terminal root-gate variant (`handoff: { archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`) that integrates mutating worktrees, stamps `Acdd-Integrated` trailers, absorbs pre-handoff `polish` under `scope_mode: lazy`, supports fail-closed worktree-only Git repacking, archives the completed spec, and prunes active SQLite rows into `run_tombstones`.
   - `report`: Optional normalized workspace-relative template path strictly confined under `.acdd/reports/*.{md,json}` and materialized
     atomically (`checked_child` + `atomic_write`) on `--action pass`, returning
     the expanded path in `SubmitResp.report_path`:
@@ -196,14 +191,16 @@ Each entry in `commands:` is one of:
 
 ## Gates, Conditional `when:`, `pass:` / `fail:` Routing, and `DomainProvider`
 
-### Gate Fields & Routing (`pass`, `fail`, `fail_drift`, `need`, `independent_from`)
+### Gate Fields, Execution Modes, & Routing (`mode`, `swarm`, `when`, `pass`, `fail`, `fail_drift`, `need`, `independent_from`)
+- `agent`: Agent ID from `agents:` (`architect`, `builder`, `independent_reviewer`, `coordinator`, etc.).
+- `mode`: Container execution mode (`linear` default sequential, or `parallel` opening admitted `gates[]` simultaneously up to `max_concurrency` and joining at one consolidated rejection barrier).
+- `swarm`: Dynamic sharding executor (`swarm: { over, gates, max_concurrency?, supervisor? }`). `swarm.over` evaluates left-to-right across `spec.<field>`, `input.<field>`, `<gate_id>.<field>`, pipe fallback chains (`spec.tasks | blueprint.tasks`), YAML lists, `{ count: N }`, or `{ items, args }` to the first non-empty collection and binds typed payloads into `ClaimResp.inputs`. Optional lazy `swarm.supervisor: { agent, wake_on, interval_seconds?, max_interventions? }` stays at `0` tokens while shards progress cleanly and closes automatically on `settled`.
+- `coordinator`: Optional agent bound to the container (`thread_id = <container_cursor>`) and `@coordinator` mentions.
+- `with`: Parameters passed strictly to `call:`/`check:` domain providers.
 - `pass`: Explicit sibling gate ID on success (defaults to next sibling gate if omitted).
 - `fail`: Target sibling gate ID on `defect` reject/failure.
-- `fail_drift`: Optional target sibling gate ID (e.g. `rearchitect`) on `architectural_drift` rejections, clearing cached builder context and rotating runner `ACDD_AGENT_SESSION_ID`.
-- `when`: Boolean tag expression (`tag`, `!tag`, `a & b`, `a + b`, `a | b`, `( ... )`)
-  parsed and evaluated solely by `acdd_state::workflow::when::WhenExpr`,
-  allowed on `- tasks:` blocks and `task_gate` nodes (forbidden on `root_gate`).
-  All referenced tags must appear in workflow `tags:` (or `"default"`).
+- `fail_drift`: Optional target sibling gate ID (e.g. `rearchitect`) on `architectural_drift` rejections, clearing cached builder context and rotating runner `ACDD_AGENT_SESSION_ID` / resetting `last_session_id`.
+- `when`: Pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*`, parsed and evaluated solely by `acdd_state::workflow::when::WhenExpr` and allowed on root, container, and shard gates. All referenced tags must appear in workflow `tags:` (or `"default"`).
 - `max_attempts`: Failure/rejection budget before escalation (default `3`, `>= 1`).
   `acdd reopen` resets this per-gate counter; the task-wide cumulative limit is
   `limits.max_review_cycles`.
@@ -214,7 +211,6 @@ Each entry in `commands:` is one of:
   `acdd reopen` releases one more claim, and the next rejection escalates again.
 - `independent_from`: Requires a `worker_id` distinct from the accepted worker of named predecessor gates (`TASK_REVIEW_NOT_INDEPENDENT`).
 - `need`: Predecessor gate selectors whose accepted candidate `TreeOid` must match at submit.
-- `receipt: true`: Marks a terminal gate that records a durable receipt and closes its container.
 
 ### Predecessor Gate Proof Propagation (`predecessor_proofs`)
 When sequential gates in the same container (e.g., `recon -> analyze -> triage` in

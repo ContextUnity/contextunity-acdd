@@ -41,4 +41,6 @@ gates_patch:
       - tests
       - security
     save:
-      report: ".acdd/reports/{run_name}-review.md"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/{run_name}-review.md"

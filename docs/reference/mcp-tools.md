@@ -131,11 +131,11 @@ Every static capability runs over identical index and state engines on both surf
 | `ast_grep_search` | `acdd ast grep` | Match structural Tree-sitter patterns (`$NAME`, `$$$SEQ`) narrowed by indexed file candidates. |
 | `get_doc` | `acdd docs get` | Read a document outline, specific heading section, citations, verified symbol references, and opt-in ambiguous candidates (`include_candidates: true`). |
 | `acdd_guide` | `acdd guide` | Return capability-filtered usage guidance across 11 built-in topics (`query`, `code`, `ast`, `docs`, `acdd`, ...). |
-| `acdd_state` | `acdd start\|status\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
+| `acdd_state` | `acdd start\|status\|swarm\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
 | `acdd_claim` | `acdd claim` | Atomically claim a ready or active gate node and assemble its 6-tier `ClaimResp` envelope (`<= 10,000` bytes compact soft cap with `omitted_sections`, `32 KiB` with `detail="full"`). |
 | `acdd_verify` | `acdd verify` | Run gate shell `commands:`, `call:`, `checks:` (`code.seam`, `code.lint`, `docs.specs`, `spec.deltas_applied`), and write-scope barrier without advancing state. |
 | `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`review_evidence`, structured `findings`, commits, reports, archive/prune). |
-| `acdd_blackboard` | `acdd blackboard` | Read or post scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`). |
+| `acdd_blackboard` | `acdd blackboard` | Read, post, or wait on scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing, `thread_id`, and monotonic `seq`. |
 
 In addition to the 17 built-in static tools above (with retired `code_map_tests`, `code_map_prove_removal`, `code_map_search`, and `search_docs` permanently reserved and redirecting callers to `code_map_query` / `acdd_search`), active `DomainProvider` plugins
 can register domain-scoped tools as `<domain>_<name>` (dispatched dynamically by
@@ -153,6 +153,7 @@ Both `start` and `sync` payloads enforce `#[serde(deny_unknown_fields)]` (unknow
 - **`action="sync"` (`SyncReq` → `SyncResp`)**: `SyncReq` accepts `run?` and `rebind_workflow` (`bool`, rebinding non-completed gates against the latest resolved workflow); `SyncResp` returns `run_id`, `spec_digest`, `rebound_workflow` (`bool`), `added_nodes`, and `updated_nodes`.
 - **`action="show"` (`StateInput` → `ShowReq`)**: accepts `run?`, `node?`, `artifact?` (`proof | findings | receipt | all` to include parsed artifact JSON payloads alongside default artifact metadata), and `include_profile?` (`bool`, defaulting to `false` to omit `run.profile_json` on node-level output).
 - **`action="context"` (`StateInput` → `ContextReq`)**: accepts `run?`, `node?`, `worker_id?`, and `detail?` (`compact` default `<= 10,000` bytes, or `full` up to `32 KiB`).
+- **`action="swarm_claim" | "swarm_pulse" | "swarm_wait"` (`StateInput`)**: operational swarm actions accepting `run?`, `container?`, `node?` / `worker_id?` (`swarm_claim`), and mandatory `timeout_seconds` (`> 0` for `swarm_wait`). `swarm_pulse` runs `< 5 ms` read-only (`SwarmPulseResp`); `acdd_blackboard(action="wait")` accepts `thread_id?`, `since_seq?`, `recipient?`, `mentions_only?` (default `true`), and mandatory `timeout_seconds`.
 - **CLI-only spec DTOs**: `DraftReq` / `DraftResp`, `ValidateReq`, and `RoadmapReq` / `RoadmapSpecEntry` belong to the stateless `crates/acdd-spec` CLI commands (`acdd draft`, `acdd validate`, `acdd roadmap`); see [CLI reference](cli.md) for their exact JSON field contracts.
 
 ## Built-in guide

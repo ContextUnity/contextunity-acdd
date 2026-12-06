@@ -67,8 +67,8 @@ acdd status && acdd next
 acdd claim <node_cursor> --worker <worker_id> [--detail full]
 acdd context [<node_cursor>] [--worker <worker_id>] [--detail compact|full]
 acdd extend-scope <node_cursor> --path "src/extra/**" --reason "justification"
-acdd blackboard --action read [--topic findings|decisions]
-acdd blackboard --action post --topic findings --author <id> --node <cur> [--recipient-node <cur>] --payload "<msg>"
+acdd blackboard --action read|post|wait [--topic findings|decisions] [--author <id>] [--recipient @<id>] [--thread-id <cur>] [--since-seq N] [--timeout SEC]
+acdd swarm claim|pulse|wait [--container <cur>] [--worker <id>] [--timeout SEC]
 acdd verify <node_cursor> [--test <filter>]
 acdd submit <node_cursor> --action pass|reject --worker <id> [--evidence @.acdd/tmp/proof.json] [--findings @.acdd/tmp/findings.json]
 acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]
@@ -203,12 +203,13 @@ Workflows that opt into `code.edit_pulse` in gate `context:` also surface uncomm
 
 ## Blackboard
 
-Topics are `draft`, `notes`, `findings`, `blockers`, `decisions`, and `deferred`
-(`action: "read" | "post"`). Use `notes` only for non-obvious technical context—do
-not duplicate routine passing checks or gate status. Record accepted architectural
-decisions (`decisions`), blocking constraints (`blockers`), and non-blocking
-follow-ups (`deferred` with an owner) before delivery; blackboard supplements
-authority and never replaces proof.
+- **Semantic `acdd blackboard` (`read | post | wait`)**: Topics are `draft`, `notes`, `findings`, `blockers`, `decisions`, and `deferred`
+  (`action: "read" | "post" | "wait"`). Use `notes` only for non-obvious technical context—do
+  not duplicate routine passing checks or gate status. Record accepted architectural
+  decisions (`decisions`), blocking constraints (`blockers`), and non-blocking
+  follow-ups (`deferred` with an owner) before delivery; blackboard supplements
+  authority and never replaces proof. Use `--recipient @<worker_id>|@coordinator|@agent:<name>|@all`, `--thread-id`, `--since-seq`, and `--action wait --timeout <sec>` (`mentions_only: true` by default) for zero-token peer coordination.
+- **Operational `acdd swarm` (`claim | pulse | wait`)**: Use `acdd swarm claim` (`acdd_state(action="swarm_claim")`) to atomically claim the next ready shard, `acdd swarm pulse` (`swarm_pulse`) for a `< 5 ms` read-only status snapshot, and `acdd swarm wait --timeout <sec>` (`swarm_wait`) to block until a swarm or container settles.
 
 Before rejecting a review, post structured `findings` naming the affected code,
 defect, and concrete remediation, then reference that returned message ID in

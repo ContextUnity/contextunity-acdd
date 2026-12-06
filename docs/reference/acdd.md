@@ -100,11 +100,11 @@ by `WorkflowDef` `git:` and `save:` policies:
 Everything in a `v2` `WorkflowDef` is a **gate** declared under `gates:`. Every
 gate uses one primary proof/execution contract:
 
-- **Role / review / delivery gate** (`role: <role_id>`): Claimed via `acdd claim`
+- **Agent / review / delivery gate** (`agent: <agent_id>`): Claimed via `acdd claim`
   / `acdd_claim` and completed via `acdd submit` / `acdd_submit`. Review gates
   declare `proof: review` and non-empty `contours:`; delivery/handoff gates
-  declare `receipt: true` and `save.post: commit` (or `none` in `in_place`).
-- **Command gate** (`command: <command_id>`, optionally paired with a `role:`):
+  declare `save: commit` or `save: handoff` (or `none` in `in_place`).
+- **Command gate** (`command: <command_id>`, optionally paired with an `agent:`):
   Executed via `acdd verify` / `acdd_verify` (or headless `acdd run`) against the
   registered command slot and `test_filter`. Passing `command` proofs require
   exit code `0` (plus any attached `checks:` such as `code.seam`).
@@ -116,18 +116,20 @@ gate uses one primary proof/execution contract:
   `SpecDomainProvider` (`src/state_bridge/spec_domain.rs`)).
   (`docs.invariants` stamps `"enforced": true` / `[ENFORCED]` on invariants backed
   by `acdd-rule`, `.acdd/lint/*.yaml` `rules`, or `.acdd/lint/*.yaml` `complexity.invariant`.)
-- **Container gate** (`gates: [...]`): Groups sequential child gates under dotted
-  hierarchical cursors (e.g., `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review`).
-- **Task container** (`- tasks: { when?, gates: [...] }`): Expands its child gate
-  sequence for each matching admitted task, scheduled in topological DAG waves
+- **Container gate** (`mode: linear | parallel`, `gates: [...]`): Groups sequential
+  or parallel child gates under dotted hierarchical cursors (e.g.,
+  `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review`).
+- **Swarm container** (`swarm: { over, gates, max_concurrency?, supervisor? }`):
+  Expands its child gate sequence across each item resolved by `swarm.over`
+  (e.g. `spec.tasks | blueprint.tasks`), scheduled in topological DAG waves
   from `depends_on` / `task_dependencies`.
 
 ### Hierarchical gate cursors and `code.seam` checks
 
 Workflow containers expand into `gate_nodes` rows (`container`, `root_gate`,
-`task`, `task_gate`) addressed by dotted `NodeCursor` identifiers
-(`blueprint_synthesis.synthesize`, `<task_ref>.build`, `verify`, `handoff`).
-Pre-task root gates run before `- tasks:` blocks unlock; when a pre-task gate
+`task`, `task_gate`) addressed by dotted/hierarchical `NodeCursor` identifiers
+(`blueprint_synthesis.synthesize`, `tasks[<task_ref>].build`, `verify`, `handoff`).
+Pre-task root gates run before `swarm:` task containers unlock; when a pre-task gate
 like `blueprint_synthesis.synthesize` submits `proof: blueprint` containing
 `tasks.<task_ref>`, `acdd-state` injects strictly that task's slice as Tier 3
 (`pre_task_slice`) when claiming that task.
@@ -165,21 +167,21 @@ groups that only repeat an already-reported whole-symbol **`exact`** or
 - **Forward & Rejection Routing (`pass`, `fail`, `fail_drift`)**: Passing advances sequentially
   or to `pass:`. Rejecting (`--action reject`) or failing routes along `fail:` (on `defect`)
   or `fail_drift:` (on `architectural_drift`, e.g., `rearchitect` -> `build` triggering builder
-  context reset) with mandatory structured `RejectionFindings`. Roles with `reuse_on_reject: true`
+  context reset) with mandatory structured `RejectionFindings`. Agents with `reuse: on_reject`
   instruct the runner/coordinator to return findings to the prior worker on `defect` rejections.
-- **Conditional Task Tracks (`when`) & Retry Budgets (`max_attempts`)**: `- tasks:`
-  and `task_gate` nodes support boolean `when:` tag expressions evaluated
-  against each task's effective `tags` (`tags:` in workflow + task YAML). Explicit
+- **Conditional `when:` & Retry Budgets (`max_attempts`)**: Root, container,
+  and shard gates support boolean `when:` expressions (`tags`, `spec.*`, `input.*`,
+  `<gate_id>.*`, `item.*`, `event.*`, `diff.*`). Explicit
   `max_attempts` (default `3`, `>= 1`) caps failures per gate before escalation;
   `limits.max_review_cycles` (default `3`) caps cumulative rejected build/review
   cycles per task, and `reopen` never resets that count.
 - **Save & Candidate Immutability (`save`)**: Claim admission records `claim_tree`
-  from the scoped candidate tree (`TreeOid`); `save.immutable: true` rejects
-  candidate drift at submit (`TASK_CANDIDATE_MISMATCH`); `save.post: commit`
+  from the scoped candidate tree (`TreeOid`); `readonly` / `immutable: true` rejects
+  candidate drift at submit (`TASK_CANDIDATE_MISMATCH`); `save: commit`
   creates a scoped Git plumbing commit (`Acdd-Claim`) without
-  polluting untracked engine paths excluded by `WorkspacePathPolicy`; `save.post: snapshot`
-  on leaf task gates writes confined checkpoint refs under `refs/acdd/snapshots/...`
-  (see [task snapshots](tasks.md#task-snapshots)).
+  polluting untracked engine paths excluded by `WorkspacePathPolicy`; `save: snapshot`
+  on leaf task/shard gates writes confined checkpoint refs under `refs/acdd/snapshots/...`
+  (see [task snapshots](tasks.md#task-snapshots)); `save: handoff` integrates mutating worktrees, archives the spec, and prunes active rows.
 
 ---
 
@@ -228,28 +230,28 @@ compiler-free lifecycle (`blueprint_synthesis` -> tasks `build`/`review`/`delive
 
 ```text
 Phase 1: Pre-Task Root Container (`blueprint_synthesis`)
-  └─ synthesize (role: architect, proof: blueprint) ──► review (role: independent_reviewer, fail -> synthesize)
+  └─ synthesize (agent: architect, proof: blueprint) ──► review (agent: independent_reviewer, fail -> synthesize)
           │
-          ▼  (fans out per-task blueprint slices; unlocks `- tasks:` wave)
-Phase 2: Per-Task DAG Container (`- tasks:`, executed in topological waves)
-  └─ build (role: builder, command: build_check, proof: command, save.post: snapshot)
-        └─► review (role: independent_reviewer, proof: review, 6 contours, immutable, fail -> build, fail_drift -> rearchitect)
-              └─► deliver (role: independent_reviewer, need [build, review], receipt: true, save.post: commit)
-        (rearchitect: role: architect, pass -> build with builder context reset)
+          ▼  (fans out per-task blueprint slices; unlocks `tasks` swarm wave)
+Phase 2: Per-Task Swarm Container (`swarm: { over: spec.tasks }`, executed in topological waves)
+  └─ build (agent: builder, command: build_check, proof: command, save: snapshot)
+        └─► review (agent: independent_reviewer, proof: review, 6 contours, save: readonly, fail -> build, fail_drift -> rearchitect)
+              └─► deliver (agent: independent_reviewer, need [build, review], save: commit)
+        (rearchitect: agent: architect, pass -> build with builder context reset)
           │
           ▼  (all non-cancelled tasks completed)
 Phase 3: Post-Task Closure
   └─ run_tests (command: verify_all, proof: command, max_attempts: 3)
-       ├─ fail ──► polish (role: builder, command: verify_all, explicit polish scope, pass -> run_tests)
-       └─ pass ──► integration_review (role: independent_reviewer, independent_from [polish, tasks.build], need [run_tests], immutable, fail -> polish)
-                     └─ pass ──► handoff (role: independent_reviewer, need [run_tests, integration_review], receipt: true, save { immutable, commit, archive, prune })
+       ├─ fail ──► polish (agent: builder, command: verify_all, explicit polish scope, pass -> run_tests)
+       └─ pass ──► integration_review (agent: independent_reviewer, independent_from [polish, tasks.build], need [run_tests], save: readonly, fail -> polish)
+                     └─ pass ──► handoff (agent: independent_reviewer, need [run_tests, integration_review], save: { handoff: { immutable: true, archive: true, prune: true } })
 ```
 
-### Roles, Contours, and Guidance Slots in `base.yaml` & `code.yaml`
+### Agents, Contours, and Guidance Slots in `base.yaml` & `code.yaml`
 
-- **Roles** (`code.yaml`): `architect` (`subagent`, `reuse_on_reject: true`),
-  `builder` (`subagent`, `reuse_on_reject: true`), and `independent_reviewer`
-  (`subagent`, `reuse_on_reject: false`).
+- **Agents** (`code.yaml`): `architect` (`subagent`, `reuse: on_reject`),
+  `builder` (`subagent`, `reuse: on_reject`), `independent_reviewer`
+  (`subagent`, `reuse: never`), and `coordinator` (`inline`).
 - **Contours**: `paths`, `claims`, and `administration` (in `base.yaml`);
   `architecture` (single-owner reuse, minimal complexity, strict layer
   boundaries, and zero shadow subsystems), `concurrency`, and `project_isolation`

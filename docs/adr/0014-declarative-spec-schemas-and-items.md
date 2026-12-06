@@ -115,7 +115,7 @@ Specs do not form arbitrary multi-level inheritance trees: `base:` permits only 
 
 ### 4. Named items (`### <item>: <ref>`) and `spec.<collection>`
 
-Each key under `items:` declares a collection exposed as `spec.<collection>` (e.g., `spec.tasks`, `spec.rules`, `spec.probes`). Its optional `item:` sets the singular Markdown heading token (`### <item>: <ref>`, defaulting to the collection key). Built-in `contract` declares `tasks: { item: task, fields: ... }`, preserving every existing `### task:` block, `task_ref`, and `- tasks:` gate execution unchanged. Generalized execution of other collections (`with: spec.<collection>`) belongs to [AC-005](../milestones/AC-005-unified-swarm-gates-and-peer-board-coordination.md).
+Each key under `items:` declares a collection exposed as `spec.<collection>` (e.g., `spec.tasks`, `spec.rules`, `spec.probes`). Its optional `item:` sets the singular Markdown heading token (`### <item>: <ref>`, defaulting to the collection key). Built-in `contract` declares `tasks: { item: task, fields: ... }`, preserving every existing `### task:` block and `task_ref`, while `swarm: { over: spec.<collection>, ... }` executes both `spec.tasks` and custom collections uniformly per [AC-005](../milestones/AC-005-unified-swarm-gates-and-peer-board-coordination.md).
 
 ### 5. `0..N` attached input specs & `0..M` validated output specs per run
 
