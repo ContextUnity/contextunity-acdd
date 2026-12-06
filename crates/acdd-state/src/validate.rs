@@ -723,7 +723,7 @@ fn validate_tasks_against_profile(
                 return Err(AcddError::new(
                     ErrorCode::SpecSchemaInvalid,
                     format!(
-                        "task '{}' matched {matched_blocks} '- tasks:' blocks in workflow '{}' (expected 1)",
+                        "task '{}' matched {matched_blocks} 'swarm:' containers in workflow '{}' (expected 1)",
                         task.task_ref, profile.workflow_id
                     ),
                 ));

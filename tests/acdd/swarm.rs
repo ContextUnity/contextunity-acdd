@@ -5086,6 +5086,96 @@ gates:
         .items
         .iter()
         .any(|m| m.payload.contains("container_settled: root:outer.inner")));
+
+    // 5. `swarm:` Container (`tasks#0`) resolves `@coordinator` and `--thread-id tasks` on wait.
+    let swarm_coord_wf = r#"version: 2
+inherit: none
+agents:
+  coord:
+    mode: subagent
+  worker:
+    mode: subagent
+gates:
+  - id: tasks
+    coordinator: coord
+    swarm:
+      over: input.items
+      gates:
+        - id: work
+          agent: worker
+          proof: none
+          save: none
+"#;
+    fs::write(
+        tmp.path().join(".acdd/workflows/swarm_coord.yaml"),
+        swarm_coord_wf,
+    )
+    .unwrap();
+    let StateCommandOutput::Start(sw_start) = harness
+        .execute(
+            &cfg,
+            &prov,
+            StateCommand::Start(acdd_state::usecases::dto::StartReq {
+                spec_path: None,
+                spec_paths: Vec::new(),
+                goal: Some("swarm container coord".to_owned()),
+                run_name: Some(acdd_core::ids::RunName::new("swarm-coord-bb").unwrap()),
+                workflow: Some(".acdd/workflows/swarm_coord.yaml".to_owned()),
+                scope: vec!["src/".to_owned()],
+                target_base: None,
+                worktree: false,
+                in_place: true,
+                worktree_path: None,
+                inputs: Some(serde_json::json!({ "items": [{ "id": "s1" }] })),
+                event: None,
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("expected Start");
+    };
+    let sw_run = sw_start.run.run_id.to_string();
+    let StateCommandOutput::BlackboardPost(sw_post) = harness
+        .execute(
+            &cfg,
+            &prov,
+            StateCommand::BlackboardPost(BlackboardPostReq {
+                run: Some(sw_run.clone()),
+                node: Some("s1.work".to_owned()),
+                recipient_node: None,
+                subtask_ref: None,
+                gate: Some("work".to_owned()),
+                author: "worker-1".to_owned(),
+                topic: BlackboardTopic::Notes,
+                payload: "need @coordinator signoff".to_owned(),
+            }),
+        )
+        .unwrap()
+    else {
+        panic!("expected BlackboardPost");
+    };
+    assert_eq!(sw_post.entry.thread_id.as_deref(), Some("tasks#0"));
+    assert_eq!(sw_post.entry.mentions, vec!["@agent:coord@tasks#0"]);
+    let StateQueryOutput::BlackboardWait(sw_wait) = acdd_state::usecases::queries::execute_query(
+        &cfg,
+        harness.reader(),
+        &prov,
+        StateQuery::BlackboardWait(BlackboardWaitQueryReq {
+            run: Some(sw_run),
+            wait: BlackboardWaitReq {
+                since_seq: 0,
+                mentions_only: true,
+                thread_id: Some("tasks".to_owned()),
+                recipient: Some(BlackboardRecipient::Coordinator),
+                timeout_seconds: 1,
+            },
+        }),
+    )
+    .unwrap() else {
+        panic!("expected BlackboardWait");
+    };
+    assert_eq!(sw_wait.items.len(), 1);
+    assert_eq!(sw_wait.items[0].seq, 1);
 }
 
 #[test]

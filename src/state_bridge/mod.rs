@@ -430,23 +430,6 @@ fn resolve_worktree_active_run_node(
     Ok(active_node.map(|node| (run, graph, node)))
 }
 
-fn find_gate_in_profile<'a>(
-    profile: &'a acdd_state::workflow::ResolvedWorkflow,
-    cursor: &acdd_core::ids::NodeCursor,
-) -> Option<&'a acdd_state::workflow::GateDef> {
-    match cursor {
-        acdd_core::ids::NodeCursor::Root(gates) => {
-            acdd_state::usecases::queries::find_root_gate_def_ref(profile, gates, false)
-        }
-        acdd_core::ids::NodeCursor::Task { gates, .. } => {
-            acdd_state::usecases::queries::find_task_block_gate_def_ref(
-                profile,
-                gates.first()?.as_str(),
-            )
-        }
-    }
-}
-
 fn build_state_engine_config(
     primary: std::path::PathBuf,
     root: &Path,
@@ -622,8 +605,9 @@ pub fn active_node_context(
     let has_command = profile
         .as_ref()
         .and_then(|profile| {
-            let cursor = acdd_core::ids::NodeCursor::from_node_id(&node.node_id).ok()?;
-            let gate_def = find_gate_in_profile(profile, &cursor)?;
+            let gate_def = acdd_state::usecases::queries::find_profile_gate_def_for_node_ref(
+                &graph, profile, &node,
+            )?;
             Some(
                 gate_def
                     .command

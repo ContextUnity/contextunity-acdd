@@ -146,7 +146,6 @@ impl GateContextAssembler {
     }
 
     /// Assemble `ClaimResp` under the strict 6-tier budget reservation order (`GuidanceBudgetExceeded` on Tier 1 or response hard-cap overflow).
-    /// Assemble `ClaimResp` under the strict 6-tier budget reservation order (`GuidanceBudgetExceeded` on Tier 1 or response hard-cap overflow).
     pub fn assemble(
         req: &ClaimContextRequest,
         provider: &CompositeDomainProvider,

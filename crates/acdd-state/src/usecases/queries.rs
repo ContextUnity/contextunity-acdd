@@ -674,7 +674,7 @@ fn read_spec_status_readonly(
 }
 
 /// Borrow the root [`GateDef`] inside `profile` along `gates`.
-pub fn find_root_gate_def_ref<'a>(
+fn find_root_gate_def_ref<'a>(
     profile: &'a ResolvedWorkflow,
     gates: &[acdd_core::ids::GateId],
     skip_tasks_blocks: bool,
@@ -691,7 +691,7 @@ pub fn find_root_gate_def_ref<'a>(
 }
 
 /// Borrow the task-block [`GateDef`] inside `profile` matching `gate_id`.
-pub fn find_task_block_gate_def_ref<'a>(
+fn find_task_block_gate_def_ref<'a>(
     profile: &'a ResolvedWorkflow,
     gate_id: &str,
 ) -> Option<&'a GateDef> {
@@ -742,7 +742,7 @@ fn find_swarm_container_in_workflow<'a>(
 
 /// Borrow the [`GateDef`] inside `profile` corresponding to `node`, disambiguating
 /// `TaskGate`s by their owning `swarm:` container in `snapshot`.
-pub(crate) fn find_profile_gate_def_for_node_ref<'a>(
+pub fn find_profile_gate_def_for_node_ref<'a>(
     snapshot: &crate::types::RunGraphSnapshot,
     profile: &'a ResolvedWorkflow,
     node: &crate::types::GateNodeRecord,
@@ -779,6 +779,12 @@ pub(crate) fn find_profile_gate_def_for_node_ref<'a>(
                 }
             }
         }
+    }
+    if node.kind == crate::types::NodeKind::Container {
+        if let Ok(NodeCursor::Root(path)) = NodeCursor::from_node_id(&node.node_id) {
+            return find_root_gate_def_ref(profile, &path, false);
+        }
+        return find_swarm_container_in_workflow(&profile.gates, &node.gate_id);
     }
     let cursor = NodeCursor::from_node_id(&node.node_id).ok()?;
     match cursor {

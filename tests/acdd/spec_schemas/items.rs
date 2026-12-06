@@ -405,7 +405,7 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
         Some(vec!["AUD-001".to_owned(), "AC-006".to_owned()])
     );
 
-    // 2. SQLite v2 -> v3 migration preserves prior rows and adds runs.attached_specs_json.
+    // 2. SQLite v2 -> current schema migration preserves prior rows and adds runs.attached_specs_json.
     let mig_dir = ScopedTempDir::create("acdd_sqlite_v3_mig").unwrap();
     let db_path = mig_dir.path().join("state.sqlite");
     {
@@ -420,7 +420,7 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
         ensure_schema(&mut conn).unwrap();
         let meta = read_meta(&conn).unwrap();
         assert_eq!(meta.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 3);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
     }
 
     // 3. In-memory RunHarness roundtrip with attached_specs.
@@ -635,9 +635,15 @@ method: sync-check
 ",
     )
     .unwrap();
+    fs::write(
+        root.join(".acdd/workflows/research_wf.yaml"),
+        "version: 2\nagents:\n  builder:\n    mode: subagent\ngates:\n  - id: probe\n    agent: builder\n    save: none\n",
+    )
+    .unwrap();
     let StateCommandOutput::Start(res_run) = reopened
         .execute(StateCommand::Start(StartReq {
             spec_path: Some("docs/research/RES-003.md".to_owned()),
+            workflow: Some(".acdd/workflows/research_wf.yaml".to_owned()),
             in_place: true,
             ..StartReq::default()
         }))

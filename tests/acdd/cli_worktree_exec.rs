@@ -25,6 +25,10 @@ gates:
   - id: build
     agent: builder
     command: ok_check
+    pass: finish
+  - id: finish
+    agent: builder
+    command: ok_check
 "#;
 
 fn acdd_cmd(cwd: &Path, envs: &[(&str, &str)], args: &[&str]) -> Output {
