@@ -630,3 +630,1855 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     let sibling = fs::read_to_string(run_wt.worktree.join("docs/milestones/AC-006.md")).unwrap();
     assert!(sibling.contains("(archive/AC-005.md)"), "{sibling}");
 }
+
+#[test]
+fn parallel_mode_admission_next_concurrency_and_consolidated_barrier_rejection() {
+    use acdd_core::ids::WorkerId;
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_core::response::Detail;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::machine::compute_schedule;
+    use acdd_state::types::{
+        ArtifactKind, FindingItem, FindingSeverity, NodeStatus, RejectionFindings, RejectionKind,
+        SubmitAction, ValidatedObservations,
+    };
+    use acdd_state::usecases::dto::{
+        ClaimReq, StartReq, StateCommand, StateCommandOutput, SubmitReq,
+    };
+
+    let wf_window = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    gates:
+      - id: a
+        agent: worker
+        proof: none
+        save: none
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+      - id: c
+        agent: worker
+        proof: none
+        save: none
+    pass: done
+  - id: done
+    proof: none
+    save: none
+"#;
+    let wf_fail_target = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: build
+    agent: worker
+    proof: none
+    save: none
+    pass: checks
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    fail: build
+    gates:
+      - id: a
+        agent: worker
+        proof: none
+        save: none
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+      - id: c
+        agent: worker
+        proof: none
+        save: none
+    pass: done
+  - id: done
+    proof: none
+    save: none
+"#;
+    let wf_escalate = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    max_attempts: 2
+    gates:
+      - id: a
+        agent: worker
+        proof: none
+        save: none
+        max_attempts: 1
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+      - id: c
+        agent: worker
+        proof: none
+        save: none
+"#;
+
+    let tmp = ScopedTempDir::create("acdd-swarm-parallel-inmem").expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::write(root.join(".acdd/workflows/parallel.yaml"), wf_window).unwrap();
+    fs::write(root.join(".acdd/workflows/parallel_fail.yaml"), wf_fail_target).unwrap();
+    fs::write(root.join(".acdd/workflows/parallel_escalate.yaml"), wf_escalate).unwrap();
+
+    let h = RunHarness::in_memory().unwrap();
+    let cfg = super::support::base_engine_config(&root);
+    let provider = CompositeDomainProvider::default();
+
+    let claim_req = |run_id: &str, node: &str, worker: &str| {
+        StateCommand::Claim(ClaimReq {
+            run: Some(run_id.to_owned()),
+            node: Some(node.to_owned()),
+            worker_id: WorkerId::new(worker).unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        })
+    };
+    let submit_pass = |run_id: &str, node: &str, worker: &str| {
+        StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run_id.to_owned()),
+            node: node.to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: Some("passed".to_owned()),
+            allow_main: false,
+            worktree: None,
+        }))
+    };
+    let ready_cursors = |run_id: &acdd_core::ids::RunId| -> Vec<String> {
+        let snap = h.reader().load_run_graph(run_id).unwrap().unwrap();
+        let sched = compute_schedule(&snap, &ValidatedObservations::default()).unwrap();
+        sched
+            .ready_root_nodes
+            .into_iter()
+            .map(|id| acdd_core::ids::NodeCursor::from_node_id(&id).unwrap().to_string())
+            .collect()
+    };
+
+    // 1. Sliding window `max_concurrency: 2` admission and promotion.
+    let run1 = match h
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/parallel.yaml".to_owned()),
+                goal: Some("parallel window".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id,
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    let run1_str = run1.to_string();
+    assert_eq!(ready_cursors(&run1), vec!["checks.a", "checks.b"]);
+
+    for (cursor, worker) in [("checks.a", "w-a"), ("checks.b", "w-b")] {
+        h.execute(&cfg, &provider, claim_req(&run1_str, cursor, worker))
+            .unwrap();
+    }
+    h.execute(&cfg, &provider, submit_pass(&run1_str, "checks.a", "w-a"))
+        .unwrap();
+    assert_eq!(ready_cursors(&run1), vec!["checks.c"]);
+
+    // 2. Consolidated barrier rejection -> fail target `ClaimResp.unresolved_findings` + `context_reset_required`.
+    let h2 = RunHarness::in_memory().unwrap();
+    let run2 = match h2
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/parallel_fail.yaml".to_owned()),
+                goal: Some("parallel consolidated reject".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id,
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    let run2_str = run2.to_string();
+    h2.execute(&cfg, &provider, claim_req(&run2_str, "build", "w-build"))
+        .unwrap();
+    h2.execute(&cfg, &provider, submit_pass(&run2_str, "build", "w-build"))
+        .unwrap();
+
+    for (cursor, worker) in [("checks.a", "w-a"), ("checks.b", "w-b")] {
+        h2.execute(&cfg, &provider, claim_req(&run2_str, cursor, worker))
+            .unwrap();
+    }
+
+    // `a` passes -> `c` is promoted from `Pending` to `Ready` and claimed.
+    h2.execute(&cfg, &provider, submit_pass(&run2_str, "checks.a", "w-a"))
+        .unwrap();
+    h2.execute(&cfg, &provider, claim_req(&run2_str, "checks.c", "w-c"))
+        .unwrap();
+
+    // `c` rejects while `b` is still in-flight -> parked with `barrier_pending: true` (at `claim_revision == 1`).
+    h2.execute(
+        &cfg,
+        &provider,
+        StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run2_str.clone()),
+            node: "checks.c".to_owned(),
+            action: SubmitAction::Reject,
+            worker_id: WorkerId::new("w-c").unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: Some(RejectionFindings {
+                kind: RejectionKind::Defect,
+                summary: "branch c defect".to_owned(),
+                blackboard_message_id: None,
+                items: vec![FindingItem {
+                    severity: FindingSeverity::High,
+                    path: Some("src/c.rs".to_owned()),
+                    message: "issue c".to_owned(),
+                    remediation: "fix c".to_owned(),
+                }],
+            }),
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        })),
+    )
+    .unwrap();
+
+    // `b` rejects as last in-flight sibling -> consolidated barrier fail fires.
+    let b_resp = match h2
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Submit(Box::new(SubmitReq {
+                run: Some(run2_str.clone()),
+                node: "checks.b".to_owned(),
+                action: SubmitAction::Reject,
+                worker_id: WorkerId::new("w-b").unwrap(),
+                claim_revision: None,
+                test_target: None,
+                review_evidence: None,
+                rejection_findings: Some(RejectionFindings {
+                    kind: RejectionKind::ArchitecturalDrift,
+                    summary: "branch b drift".to_owned(),
+                    blackboard_message_id: None,
+                    items: vec![FindingItem {
+                        severity: FindingSeverity::High,
+                        path: Some("src/b.rs".to_owned()),
+                        message: "issue b".to_owned(),
+                        remediation: "fix b".to_owned(),
+                    }],
+                }),
+                custom_evidence: None,
+                verified_invariants: Vec::new(),
+                summary: None,
+                allow_main: false,
+                worktree: None,
+            })),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Submit(s) => s,
+        other => panic!("unexpected submit output: {other:?}"),
+    };
+    assert_eq!(b_resp.new_node_status, NodeStatus::Pending);
+
+    let snap = h2.reader().load_run_graph(&run2).unwrap().unwrap();
+    assert_eq!(
+        snap.nodes
+            .iter()
+            .find(|n| n.node_id == "root:build")
+            .unwrap()
+            .status,
+        NodeStatus::Ready
+    );
+    let c_round2 = snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "root:checks.c")
+        .unwrap();
+    assert_eq!(c_round2.status, NodeStatus::Pending);
+    assert_eq!(
+        c_round2.claim_revision, 2,
+        "reset must advance checks.c claim_revision past its Round-1 barrier_pending artifact"
+    );
+    let consolidated = snap
+        .artifacts
+        .iter()
+        .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+        .expect("consolidated findings artifact on root:checks");
+    let val: serde_json::Value = serde_json::from_str(&consolidated.payload_json).unwrap();
+    assert_eq!(val["kind"], "architectural_drift");
+    assert_eq!(val["reset_gate_id"], "build");
+    let summary = val["summary"].as_str().unwrap();
+    assert!(summary.contains("branch c defect"), "{summary}");
+    assert!(summary.contains("branch b drift"), "{summary}");
+    assert_eq!(val["items"].as_array().unwrap().len(), 2);
+
+    // Re-claiming `build` surfaces consolidated `unresolved_findings`, `context_reset_required`, and `session_action`.
+    let build_reclaim = match h2
+        .execute(&cfg, &provider, claim_req(&run2_str, "build", "w-build-2"))
+        .unwrap()
+    {
+        StateCommandOutput::Claim(c) => c,
+        other => panic!("unexpected claim output: {other:?}"),
+    };
+    assert!(build_reclaim.context_reset_required);
+    assert_eq!(
+        build_reclaim.session_action,
+        Some(acdd_state::runner::waves::SessionAction::Fresh)
+    );
+    let uf = build_reclaim
+        .unresolved_findings
+        .expect("build reclaim must receive consolidated unresolved_findings");
+    let uf_summary = uf["findings"]["summary"].as_str().unwrap();
+    assert!(uf_summary.contains("branch c defect"), "{uf_summary}");
+    assert!(uf_summary.contains("branch b drift"), "{uf_summary}");
+
+    // Round 2 after `build` passes: `checks.c` starts Pending (at `claim_revision == 2`),
+    // Round-1 `barrier_pending` must not block `checks.c` promotion,
+    // and completing `checks` must clear container `unresolved_findings` before `done` is claimed.
+    h2.execute(&cfg, &provider, submit_pass(&run2_str, "build", "w-build-2"))
+        .unwrap();
+    let snap_r2 = h2.reader().load_run_graph(&run2).unwrap().unwrap();
+    assert_eq!(
+        snap_r2
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.c")
+            .unwrap()
+            .status,
+        NodeStatus::Pending
+    );
+    for (cursor, worker) in [("checks.a", "w-a2"), ("checks.b", "w-b2")] {
+        h2.execute(&cfg, &provider, claim_req(&run2_str, cursor, worker))
+            .unwrap();
+        h2.execute(&cfg, &provider, submit_pass(&run2_str, cursor, worker))
+            .unwrap();
+    }
+    h2.execute(&cfg, &provider, claim_req(&run2_str, "checks.c", "w-c2"))
+        .unwrap();
+    h2.execute(&cfg, &provider, submit_pass(&run2_str, "checks.c", "w-c2"))
+        .unwrap();
+    let done_claim = match h2
+        .execute(&cfg, &provider, claim_req(&run2_str, "done", "w-done"))
+        .unwrap()
+    {
+        StateCommandOutput::Claim(c) => c,
+        other => panic!("unexpected claim output: {other:?}"),
+    };
+    assert!(
+        done_claim.unresolved_findings.is_none(),
+        "completed container findings must not leak to downstream done: {:?}",
+        done_claim.unresolved_findings
+    );
+
+    // 3. Barrier `max_attempts` escalation when a parked sibling exhausted attempts and the final sibling passes.
+    let h3 = RunHarness::in_memory().unwrap();
+    let run3 = match h3
+        .execute(
+            &cfg,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/parallel_escalate.yaml".to_owned()),
+                goal: Some("parallel escalation".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id,
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    let run3_str = run3.to_string();
+    for (cursor, worker) in [("checks.a", "w-a"), ("checks.b", "w-b")] {
+        h3.execute(&cfg, &provider, claim_req(&run3_str, cursor, worker))
+            .unwrap();
+    }
+    h3.execute(
+        &cfg,
+        &provider,
+        StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run3_str.clone()),
+            node: "checks.a".to_owned(),
+            action: SubmitAction::Reject,
+            worker_id: WorkerId::new("w-a").unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: Some(RejectionFindings {
+                kind: RejectionKind::Defect,
+                summary: "exhausted branch a".to_owned(),
+                blackboard_message_id: None,
+                items: vec![FindingItem {
+                    severity: FindingSeverity::High,
+                    path: Some("src/a.rs".to_owned()),
+                    message: "fatal a".to_owned(),
+                    remediation: "fix a".to_owned(),
+                }],
+            }),
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        })),
+    )
+    .unwrap();
+    h3.execute(&cfg, &provider, submit_pass(&run3_str, "checks.b", "w-b"))
+        .unwrap();
+
+    let snap3 = h3.reader().load_run_graph(&run3).unwrap().unwrap();
+    let status_of = |id: &str| {
+        snap3
+            .nodes
+            .iter()
+            .find(|n| n.node_id == id)
+            .map(|n| n.status)
+            .unwrap()
+    };
+    assert_eq!(status_of("root:checks"), NodeStatus::Escalated);
+    assert_eq!(status_of("root:checks.a"), NodeStatus::Escalated);
+    assert_eq!(status_of("root:checks.b"), NodeStatus::Completed);
+    assert_eq!(status_of("root:checks.c"), NodeStatus::Cancelled);
+}
+
+#[test]
+fn lockfree_save_none_claims_and_cas_race_under_held_repo_lock() {
+    use acdd_core::ids::WorkerId;
+    use acdd_core::lock::acquire_exclusive;
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_core::response::Detail;
+    use acdd_state::types::SubmitAction;
+    use acdd_state::usecases::dto::{
+        ClaimReq, StartReq, StateCommand, StateCommandOutput, SubmitReq, VerifyReq,
+    };
+    use acdd_state::usecases::StateEngine;
+    use std::sync::Arc;
+
+    let tmp = ScopedTempDir::create("acdd-swarm-lockfree-cas").expect("tempdir");
+    let primary = tmp.path().join("primary");
+    fs::create_dir_all(&primary).unwrap();
+    super::support::init_git_repo_on_branch(&primary, "main");
+    fs::write(primary.join("README.md"), "# Lockfree test\n").unwrap();
+    super::support::git_cmd(&primary, &["add", "."]);
+    super::support::git_cmd(&primary, &["commit", "-m", "seed"]);
+
+    let wf_yaml = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+commands:
+  ok_cmd:
+    command: "true"
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    gates:
+      - id: a
+        agent: worker
+        command: ok_cmd
+        proof: command
+        save: none
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+"#;
+    fs::create_dir_all(primary.join(".acdd/workflows")).unwrap();
+    fs::write(primary.join(".acdd/workflows/lockfree.yaml"), wf_yaml).unwrap();
+
+    let config = super::support::base_engine_config(&primary);
+    let engine = StateEngine::open(config, Arc::new(CompositeDomainProvider::default())).unwrap();
+
+    let run_id = match engine
+        .execute(StateCommand::Start(StartReq {
+            workflow: Some(".acdd/workflows/lockfree.yaml".to_owned()),
+            goal: Some("lockfree cas".to_owned()),
+            in_place: true,
+            ..Default::default()
+        }))
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id.to_string(),
+        other => panic!("unexpected start output: {other:?}"),
+    };
+
+    // Hold `.git/acdd/repo.lock` externally across all `save: none` claims, verifies, and submits.
+    let _external_repo_lock = acquire_exclusive(&primary.join(".git/acdd/repo.lock")).unwrap();
+
+    // Multi-threaded `node: None` self-claim race under SQLite CAS retry: both threads succeed on distinct shards.
+    let claimed_cursors = std::thread::scope(|s| {
+        let h1 = s.spawn(|| {
+            engine.execute(StateCommand::Claim(ClaimReq {
+                run: Some(run_id.clone()),
+                node: None,
+                worker_id: WorkerId::new("w-race-1").unwrap(),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: None,
+                detail: Detail::Compact,
+            }))
+        });
+        let h2 = s.spawn(|| {
+            engine.execute(StateCommand::Claim(ClaimReq {
+                run: Some(run_id.clone()),
+                node: None,
+                worker_id: WorkerId::new("w-race-2").unwrap(),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: None,
+                detail: Detail::Compact,
+            }))
+        });
+        let r1 = h1.join().unwrap().expect("thread 1 lock-free claim");
+        let r2 = h2.join().unwrap().expect("thread 2 lock-free claim");
+        let c1 = match r1 {
+            StateCommandOutput::Claim(c) => (c.node_cursor.to_string(), c.worker_id.to_string()),
+            other => panic!("unexpected output: {other:?}"),
+        };
+        let c2 = match r2 {
+            StateCommandOutput::Claim(c) => (c.node_cursor.to_string(), c.worker_id.to_string()),
+            other => panic!("unexpected output: {other:?}"),
+        };
+        [c1, c2]
+    });
+    assert_ne!(claimed_cursors[0].0, claimed_cursors[1].0);
+
+    // Racing a third worker onto already-claimed `checks.a` fails closed without partial state.
+    let loser = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run_id.clone()),
+            node: Some("checks.a".to_owned()),
+            worker_id: WorkerId::new("w-loser").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap_err();
+    assert_eq!(loser.code, ErrorCode::TaskAlreadyClaimed);
+
+    // Non-pure `save: none` gate (`checks.a` with `command:` + `proof: command`) verifies and submits lock-free.
+    let worker_a = claimed_cursors
+        .iter()
+        .find(|(c, _)| c == "checks.a")
+        .map(|(_, w)| w.clone())
+        .unwrap();
+    let worker_b = claimed_cursors
+        .iter()
+        .find(|(c, _)| c == "checks.b")
+        .map(|(_, w)| w.clone())
+        .unwrap();
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(run_id.clone()),
+            node: "checks.a".to_owned(),
+            worker_id: Some(WorkerId::new(&worker_a).unwrap()),
+            test_target: None,
+            claim_revision: None,
+            worktree: None,
+        }))
+        .expect("non-pure save: none verify must succeed while repo.lock is held");
+
+    let submit_branch = |cursor: &'static str, worker: String| {
+        engine.execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run_id.clone()),
+            node: cursor.to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: Some("passed lock-free".to_owned()),
+            allow_main: false,
+            worktree: None,
+        })))
+    };
+    std::thread::scope(|s| {
+        let sa = s.spawn(|| submit_branch("checks.a", worker_a));
+        let sb = s.spawn(|| submit_branch("checks.b", worker_b));
+        sa.join()
+            .unwrap()
+            .expect("concurrent save: none submit a must succeed under CAS retry");
+        sb.join()
+            .unwrap()
+            .expect("concurrent save: none submit b must succeed under CAS retry");
+    });
+}
+
+#[test]
+fn parallel_save_non_none_overlapping_scope_conflicts_while_disjoint_succeeds() {
+    use acdd_core::ids::WorkerId;
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_core::response::Detail;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::usecases::dto::{ClaimReq, StartReq, StateCommand, StateCommandOutput};
+
+    let make_wf = |scope_a: &str, scope_b: &str| {
+        format!(
+            r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: edits
+    mode: parallel
+    max_concurrency: 2
+    gates:
+      - id: a
+        agent: worker
+        proof: none
+        save: commit
+        scope: ["{scope_a}"]
+      - id: b
+        agent: worker
+        proof: none
+        save: commit
+        scope: ["{scope_b}"]
+"#
+        )
+    };
+
+    let setup_git_harness = |wf_content: &str| {
+        let h = RunHarness::on_disk(vec![]).unwrap();
+        let root = h.workspace_root().unwrap().to_path_buf();
+        super::support::init_git_repo_on_branch(&root, "main");
+        fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+        fs::write(root.join(".acdd/workflows/scope.yaml"), wf_content).unwrap();
+        super::support::git_cmd(&root, &["add", "."]);
+        super::support::git_cmd(&root, &["commit", "-m", "seed"]);
+        let cfg = super::support::base_engine_config(&root);
+        (h, cfg)
+    };
+    let provider = CompositeDomainProvider::default();
+
+    let claim_req = |run_id: &str, node: &str, worker: &str| {
+        StateCommand::Claim(ClaimReq {
+            run: Some(run_id.to_owned()),
+            node: Some(node.to_owned()),
+            worker_id: WorkerId::new(worker).unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        })
+    };
+
+    // 1. Overlapping scopes without worktree isolation -> TASK_SCOPE_CONFLICT.
+    let (h_overlap, cfg_overlap) = setup_git_harness(&make_wf("src/**", "src/api/**"));
+    let run_overlap = match h_overlap
+        .execute(
+            &cfg_overlap,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/scope.yaml".to_owned()),
+                goal: Some("overlap".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id.to_string(),
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    h_overlap
+        .execute(&cfg_overlap, &provider, claim_req(&run_overlap, "edits.a", "w-a"))
+        .unwrap();
+    let err = h_overlap
+        .execute(&cfg_overlap, &provider, claim_req(&run_overlap, "edits.b", "w-b"))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::TaskScopeConflict);
+
+    // 2. Disjoint scopes -> both parallel claims succeed.
+    let (h_disjoint, cfg_disjoint) = setup_git_harness(&make_wf("src/a/**", "src/b/**"));
+    let run_disjoint = match h_disjoint
+        .execute(
+            &cfg_disjoint,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/scope.yaml".to_owned()),
+                goal: Some("disjoint".to_owned()),
+                in_place: true,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id.to_string(),
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    for (cursor, worker) in [("edits.a", "w-a"), ("edits.b", "w-b")] {
+        h_disjoint
+            .execute(&cfg_disjoint, &provider, claim_req(&run_disjoint, cursor, worker))
+            .expect("disjoint save: commit parallel claims should succeed");
+    }
+    let sub_a = match h_disjoint
+        .execute(
+            &cfg_disjoint,
+            &provider,
+            swarm_pass_cmd(&run_disjoint, "edits.a", "w-a"),
+        )
+        .expect("edits.a save: commit submit must succeed")
+    {
+        StateCommandOutput::Submit(s) => s,
+        other => panic!("unexpected submit: {other:?}"),
+    };
+    assert_eq!(
+        sub_a.run_status,
+        acdd_state::types::RunStatus::Active,
+        "child save: commit branch must not complete run while edits.b is in-flight"
+    );
+    let sub_b = match h_disjoint
+        .execute(
+            &cfg_disjoint,
+            &provider,
+            swarm_pass_cmd(&run_disjoint, "edits.b", "w-b"),
+        )
+        .expect("edits.b save: commit submit must succeed")
+    {
+        StateCommandOutput::Submit(s) => s,
+        other => panic!("unexpected submit: {other:?}"),
+    };
+    assert_eq!(
+        sub_b.run_status,
+        acdd_state::types::RunStatus::Completed,
+        "completing final branch of terminal container must complete run"
+    );
+
+    // 3. Overlapping scopes in distinct worktrees bypass TASK_SCOPE_CONFLICT.
+    let (h_wt, cfg_wt) = setup_git_harness(&make_wf("src/**", "src/api/**"));
+    let wt_b = h_wt.workspace_root().unwrap().join(".worktrees/wt-b");
+    super::support::git_cmd(
+        h_wt.workspace_root().unwrap(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "parallel/wt-b",
+            wt_b.to_str().unwrap(),
+        ],
+    );
+    let run_wt = match h_wt
+        .execute(
+            &cfg_wt,
+            &provider,
+            StateCommand::Start(StartReq {
+                workflow: Some(".acdd/workflows/scope.yaml".to_owned()),
+                goal: Some("distinct worktrees".to_owned()),
+                in_place: false,
+                ..Default::default()
+            }),
+        )
+        .unwrap()
+    {
+        StateCommandOutput::Start(s) => s.run.run_id.to_string(),
+        other => panic!("unexpected start output: {other:?}"),
+    };
+    h_wt
+        .execute(&cfg_wt, &provider, claim_req(&run_wt, "edits.a", "w-a"))
+        .unwrap();
+    h_wt
+        .execute(
+            &cfg_wt,
+            &provider,
+            StateCommand::Claim(ClaimReq {
+                run: Some(run_wt),
+                node: Some("edits.b".to_owned()),
+                worker_id: WorkerId::new("w-b").unwrap(),
+                session_fingerprint: None,
+                force: false,
+                steal_remote: false,
+                worktree: Some(wt_b),
+                detail: Detail::Compact,
+            }),
+        )
+        .expect("distinct worktree must bypass TASK_SCOPE_CONFLICT");
+}
+
+#[test]
+fn agent_reuse_policy_and_usage_input_tokens_matrix() {
+    use acdd_state::runner::waves::{
+        evaluate_node_agent_reuse, parse_usage_input_tokens, SessionAction,
+    };
+    use acdd_spec::InvariantsState;
+    use acdd_state::types::{GateNodeRecord, IsolationMode, NodeKind, NodeStatus};
+    use acdd_state::workflow::AgentDef;
+    use std::collections::BTreeMap;
+
+    assert_eq!(
+        parse_usage_input_tokens(r#"{"usage":{"input_tokens":42000}}"#),
+        Some(42_000)
+    );
+    assert_eq!(
+        parse_usage_input_tokens("log line\n{\"usage\":{\"input_tokens\":125000}}\n"),
+        Some(125_000)
+    );
+    assert_eq!(parse_usage_input_tokens("plain text output"), None);
+
+    let matrix = [
+        (
+            "never policy forces fresh",
+            AgentReusePolicy {
+                policy: AgentReuseMode::Never,
+                max_reuses: Some(5),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            0,
+            Some(1_000),
+            false,
+            true,
+            SessionAction::Fresh,
+        ),
+        (
+            "on_reject without prior rejection forces fresh",
+            AgentReusePolicy {
+                policy: AgentReuseMode::OnReject,
+                max_reuses: Some(5),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            0,
+            Some(1_000),
+            false,
+            false,
+            SessionAction::Fresh,
+        ),
+        (
+            "on_reject with prior rejection reuses session",
+            AgentReusePolicy {
+                policy: AgentReuseMode::OnReject,
+                max_reuses: Some(5),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            0,
+            Some(1_000),
+            false,
+            true,
+            SessionAction::Reuse,
+        ),
+        (
+            "architectural_drift reset forces fresh",
+            AgentReusePolicy {
+                policy: AgentReuseMode::Always,
+                max_reuses: Some(5),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            0,
+            Some(1_000),
+            true,
+            false,
+            SessionAction::Fresh,
+        ),
+        (
+            "reuse_count >= max_reuses forces fresh",
+            AgentReusePolicy {
+                policy: AgentReuseMode::OnReject,
+                max_reuses: Some(2),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            2,
+            Some(1_000),
+            false,
+            true,
+            SessionAction::Fresh,
+        ),
+        (
+            "last_context_tokens > max_context_tokens forces fresh",
+            AgentReusePolicy {
+                policy: AgentReuseMode::Always,
+                max_reuses: Some(5),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            1,
+            Some(125_000),
+            false,
+            false,
+            SessionAction::Fresh,
+        ),
+        (
+            "absent token telemetry falls back to max_reuses and reuses within bound",
+            AgentReusePolicy {
+                policy: AgentReuseMode::Always,
+                max_reuses: Some(3),
+                max_context_tokens: Some(100_000),
+            },
+            Some("sess-1"),
+            1,
+            None,
+            false,
+            false,
+            SessionAction::Reuse,
+        ),
+    ];
+
+    for (label, policy, prior, reuse_count, tokens, reset_req, has_prior_rej, expected) in matrix
+    {
+        let mut agents = BTreeMap::new();
+        agents.insert(
+            "worker".to_owned(),
+            AgentDef {
+                reuse: policy,
+                ..AgentDef::default()
+            },
+        );
+        let node = GateNodeRecord {
+            run_id: RunId::new("run-1").unwrap(),
+            node_id: "root:work".to_owned(),
+            parent_id: None,
+            kind: NodeKind::RootGate,
+            task_ref: None,
+            gate_id: "work".to_owned(),
+            seq_order: 0,
+            status: NodeStatus::Ready,
+            node_version: 1,
+            isolation: IsolationMode::InPlace,
+            attempt: 0,
+            cycle_count: 0,
+            max_attempts: 3,
+            claim_revision: 1,
+            contract_revision: 1,
+            worker_id: None,
+            session_fingerprint: None,
+            branch: None,
+            worktree: None,
+            baseline_commit: None,
+            claim_tree: None,
+            accepted_tree: None,
+            accepted_definition_digest: None,
+            tags: Vec::new(),
+            invariants: InvariantsState::default(),
+            scope: Vec::new(),
+            extended_scope: Vec::new(),
+            active_span_id: None,
+            last_session_id: prior.map(str::to_owned),
+            reuse_count,
+            last_context_tokens: tokens,
+        };
+        let decision = evaluate_node_agent_reuse(
+            &agents,
+            Some("worker"),
+            &node,
+            reset_req,
+            has_prior_rej,
+        )
+        .expect("worker agent must resolve");
+        assert_eq!(decision.action, expected, "{label}: {decision:?}");
+        if expected == SessionAction::Fresh {
+            assert!(decision.session_id.is_none(), "{label}");
+            assert_eq!(decision.next_reuse_count, 0, "{label}");
+        } else {
+            assert_eq!(decision.session_id.as_deref(), prior, "{label}");
+            assert_eq!(decision.next_reuse_count, reuse_count + 1, "{label}");
+        }
+    }
+}
+
+#[test]
+fn run_command_persists_token_telemetry_and_rotates_sessions_with_claim_resp() {
+    use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch};
+    use crate::common::Workspace;
+    use acdd_state::runner::waves::SessionAction;
+    use acdd_state::store::traits::StateReader;
+    use acdd_state::types::RunStatus;
+    use acdd_state::usecases::dto::{ClaimReq, RunReq, StartReq, StateCommand, StateCommandOutput};
+    use acdd_state::usecases::StateEngine;
+
+    let acdd_bin = env!("CARGO_BIN_EXE_acdd");
+
+    // Part A: Full `StateCommand::Run` loop exercises `usage.input_tokens` parsing -> `gate_nodes`
+    // persistence -> reuse within `max_context_tokens` -> rotation to Fresh when exceeded.
+    {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "dev");
+        ws.write(".gitignore", ".acdd/\n");
+        ws.write(
+            ".acdd/runner-builder.sh",
+            &format!(
+                "#!/bin/sh\nset -eu\ncat >/dev/null\nprintf '%s\\n' \"$ACDD_AGENT_SESSION_ID\" >> .acdd/sessions.log\nif [ ! -f .acdd/b1 ]; then\n  : > .acdd/b1\n  TOKENS=12000\nelif [ ! -f .acdd/b2 ]; then\n  : > .acdd/b2\n  TOKENS=65000\nelse\n  TOKENS=5000\nfi\n'{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" >/dev/null\nprintf '{{\"usage\":{{\"input_tokens\":%s}}}}\\n' \"$TOKENS\"\n"
+            ),
+        );
+        ws.write(
+            ".acdd/runner-review.sh",
+            &format!(
+                "#!/bin/sh\nset -eu\ncat >/dev/null\nif [ ! -f .acdd/r1 ]; then\n  : > .acdd/r1\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"r1\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"m1\",\"remediation\":\"f1\"}}]}}'\nfi\nif [ ! -f .acdd/r2 ]; then\n  : > .acdd/r2\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"r2\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"m2\",\"remediation\":\"f2\"}}]}}'\nfi\nexec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\"\n"
+            ),
+        );
+        ws.write(
+            ".acdd/workflows/telemetry-run.yaml",
+            r#"version: 2
+inherit: none
+git: { isolation: in_place, worktrees: manual }
+agents:
+  builder:
+    mode: subagent
+    reuse:
+      policy: always
+      max_reuses: 2
+      max_context_tokens: 50000
+    runner: "sh .acdd/runner-builder.sh"
+  reviewer:
+    mode: subagent
+    reuse: never
+    runner: "sh .acdd/runner-review.sh"
+gates:
+  - id: build
+    agent: builder
+    proof: none
+    save: none
+    max_attempts: 6
+    pass: review
+  - id: review
+    agent: reviewer
+    proof: none
+    save: none
+    independent_from: [build]
+    need: [build]
+    max_attempts: 6
+    pass: finish
+    fail: build
+  - id: finish
+    need: [review]
+    proof: none
+    save: none
+"#,
+        );
+        git_cmd(ws.root(), &["add", "."]);
+        git_cmd(ws.root(), &["commit", "-m", "seed telemetry run"]);
+
+        let adapter = load_adapter(ws.root(), None).unwrap();
+        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let mut cfg = base_engine_config(ws.root());
+        let state_db_path = ws.root().join(".acdd/state.db");
+        cfg.state_db_override = Some(state_db_path.clone());
+        let engine = StateEngine::open(cfg, providers).unwrap();
+        let StateCommandOutput::Start(start) = engine
+            .execute(StateCommand::Start(StartReq {
+                goal: Some("telemetry rotation".to_owned()),
+                workflow: Some(".acdd/workflows/telemetry-run.yaml".to_owned()),
+                in_place: true,
+                ..StartReq::default()
+            }))
+            .unwrap()
+        else {
+            panic!("expected StartResp");
+        };
+        let run_id = start.run.run_id;
+        let StateCommandOutput::Run(run_resp) = engine
+            .execute(StateCommand::Run(RunReq {
+                run: Some(run_id.to_string()),
+                ..RunReq::default()
+            }))
+            .unwrap()
+        else {
+            panic!("expected RunResp");
+        };
+        let _ = run_resp;
+
+        let sessions: Vec<String> = fs::read_to_string(ws.root().join(".acdd/sessions.log"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(sessions.len(), 3, "expected 3 build attempts: {sessions:?}");
+        assert_eq!(sessions[0], sessions[1], "attempt 2 (12000 <= 50000) must reuse session");
+        assert_ne!(sessions[1], sessions[2], "attempt 3 (65000 > 50000) must rotate to fresh");
+
+        let backend = SqliteStateBackend::open(&state_db_path).unwrap();
+        let snap = backend.load_run_graph(&run_id).unwrap().unwrap();
+        assert_eq!(snap.run.status, RunStatus::Completed);
+        let build_node = snap.nodes.iter().find(|n| n.node_id == "root:build").unwrap();
+        assert_eq!(build_node.last_session_id.as_deref(), Some(sessions[2].as_str()));
+        assert_eq!(build_node.reuse_count, 0);
+        assert_eq!(build_node.last_context_tokens, Some(5000));
+    }
+
+    // Part B: After `StateCommand::Run` persists `gate_nodes` telemetry, `StateCommand::Claim`
+    // surfaces `ClaimResp.session_action == Some(SessionAction::Reuse)` and `session_reason`.
+    {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "dev");
+        ws.write(".gitignore", ".acdd/\n");
+        ws.write(
+            ".acdd/runner-builder.sh",
+            &format!(
+                "#!/bin/sh\nset -eu\ncat >/dev/null\n'{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" >/dev/null\nprintf '{{\"usage\":{{\"input_tokens\":12000}}}}\\n'\n"
+            ),
+        );
+        ws.write(
+            ".acdd/runner-review.sh",
+            &format!(
+                "#!/bin/sh\nset -eu\ncat >/dev/null\n'{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"minor\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"m\",\"remediation\":\"f\"}}]}}' >/dev/null\nexit 1\n"
+            ),
+        );
+        ws.write(
+            ".acdd/workflows/claim-telemetry.yaml",
+            r#"version: 2
+inherit: none
+git: { isolation: in_place, worktrees: manual }
+agents:
+  builder:
+    mode: subagent
+    reuse:
+      policy: always
+      max_reuses: 2
+      max_context_tokens: 50000
+    runner: "sh .acdd/runner-builder.sh"
+  reviewer:
+    mode: subagent
+    reuse: never
+    runner: "sh .acdd/runner-review.sh"
+gates:
+  - id: build
+    agent: builder
+    proof: none
+    save: none
+    max_attempts: 4
+    pass: review
+  - id: review
+    agent: reviewer
+    proof: none
+    save: none
+    independent_from: [build]
+    need: [build]
+    max_attempts: 4
+    pass: finish
+    fail: build
+  - id: finish
+    need: [review]
+    proof: none
+    save: none
+"#,
+        );
+        git_cmd(ws.root(), &["add", "."]);
+        git_cmd(ws.root(), &["commit", "-m", "seed claim telemetry"]);
+
+        let adapter = load_adapter(ws.root(), None).unwrap();
+        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let mut cfg = base_engine_config(ws.root());
+        cfg.state_db_override = Some(ws.root().join(".acdd/state.db"));
+        let engine = StateEngine::open(cfg, providers).unwrap();
+        let StateCommandOutput::Start(start) = engine
+            .execute(StateCommand::Start(StartReq {
+                goal: Some("claim session_action".to_owned()),
+                workflow: Some(".acdd/workflows/claim-telemetry.yaml".to_owned()),
+                in_place: true,
+                ..StartReq::default()
+            }))
+            .unwrap()
+        else {
+            panic!("expected StartResp");
+        };
+        let run_id_str = start.run.run_id.to_string();
+        // `Run` executes `build` (persisting token telemetry) then `review` rejects `build` back to
+        // `Ready` and exits non-zero to pause before `build` attempt 2.
+        let _ = engine.execute(StateCommand::Run(RunReq {
+            run: Some(run_id_str.clone()),
+            ..RunReq::default()
+        }));
+
+        let StateCommandOutput::Claim(reclaim) = engine
+            .execute(StateCommand::Claim(ClaimReq {
+                run: Some(run_id_str),
+                node: Some("build".to_owned()),
+                worker_id: acdd_core::ids::WorkerId::new("b-2").unwrap(),
+                force: false,
+                worktree: None,
+                session_fingerprint: None,
+                detail: acdd_core::response::Detail::Compact,
+                steal_remote: false,
+            }))
+            .unwrap()
+        else {
+            panic!("expected ClaimResp");
+        };
+        assert_eq!(reclaim.session_action, Some(SessionAction::Reuse));
+        assert!(
+            reclaim
+                .session_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("reuse")),
+            "expected reuse reason, got: {:?}",
+            reclaim.session_reason
+        );
+    }
+}
+
+fn swarm_claim_cmd(run: &str, cursor: Option<&str>, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+    acdd_state::usecases::dto::StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
+        run: Some(run.to_owned()),
+        node: cursor.map(str::to_owned),
+        worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+        force: false,
+        worktree: None,
+        session_fingerprint: None,
+        detail: acdd_core::response::Detail::Compact,
+        steal_remote: false,
+    })
+}
+
+fn swarm_pass_cmd(run: &str, cursor: &str, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+    acdd_state::usecases::dto::StateCommand::Submit(Box::new(
+        acdd_state::usecases::dto::SubmitReq {
+            run: Some(run.to_owned()),
+            node: cursor.to_owned(),
+            action: acdd_state::types::SubmitAction::Pass,
+            worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        },
+    ))
+}
+
+fn swarm_reject_cmd(run: &str, cursor: &str, worker: &str) -> acdd_state::usecases::dto::StateCommand {
+    acdd_state::usecases::dto::StateCommand::Submit(Box::new(
+        acdd_state::usecases::dto::SubmitReq {
+            run: Some(run.to_owned()),
+            node: cursor.to_owned(),
+            action: acdd_state::types::SubmitAction::Reject,
+            worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: Some(acdd_state::types::RejectionFindings {
+                kind: acdd_state::types::RejectionKind::Defect,
+                summary: format!("reject {cursor}"),
+                blackboard_message_id: None,
+                items: vec![acdd_state::types::FindingItem {
+                    severity: acdd_state::types::FindingSeverity::High,
+                    path: Some("src/lib.rs".to_owned()),
+                    message: "m".to_owned(),
+                    remediation: "f".to_owned(),
+                }],
+            }),
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        },
+    ))
+}
+
+fn start_in_mem_run(
+    harness: &acdd_state::harness::RunHarness,
+    cfg: &acdd_state::usecases::StateEngineConfig,
+    provider: &acdd_core::ports::CompositeDomainProvider,
+    workflow: &str,
+    goal: &str,
+) -> RunId {
+    match harness
+        .execute(
+            cfg,
+            provider,
+            acdd_state::usecases::dto::StateCommand::Start(
+                acdd_state::usecases::dto::StartReq {
+                    goal: Some(goal.to_owned()),
+                    workflow: Some(workflow.to_owned()),
+                    in_place: true,
+                    ..Default::default()
+                },
+            ),
+        )
+        .unwrap()
+    {
+        acdd_state::usecases::dto::StateCommandOutput::Start(s) => s.run.run_id,
+        other => panic!("unexpected start: {other:?}"),
+    }
+}
+
+fn complete_sub_container(
+    harness: &acdd_state::harness::RunHarness,
+    cfg: &acdd_state::usecases::StateEngineConfig,
+    provider: &acdd_core::ports::CompositeDomainProvider,
+    run_str: &str,
+    suffix: &str,
+) {
+    let wx = format!("wx{suffix}");
+    let wy = format!("wy{suffix}");
+    harness.execute(cfg, provider, swarm_claim_cmd(run_str, Some("checks.sub.x"), &wx)).unwrap();
+    harness.execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.x", &wx)).unwrap();
+    harness.execute(cfg, provider, swarm_claim_cmd(run_str, Some("checks.sub.y"), &wy)).unwrap();
+    harness.execute(cfg, provider, swarm_pass_cmd(run_str, "checks.sub.y", &wy)).unwrap();
+}
+
+#[test]
+fn nested_container_barrier_reset_and_multilevel_completion() {
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::types::NodeStatus;
+
+    let wf = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 3
+    max_attempts: 4
+    pass: done
+    gates:
+      - id: sub
+        mode: parallel
+        max_concurrency: 1
+        gates:
+          - id: x
+            agent: worker
+            proof: none
+            save: none
+          - id: y
+            agent: worker
+            proof: none
+            save: none
+      - id: a
+        agent: worker
+        proof: none
+        save: none
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+  - id: done
+    need: [checks]
+    proof: none
+    save: none
+"#;
+
+    let tmp = ScopedTempDir::create("acdd-swarm-nested-inmem").expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::write(root.join(".acdd/workflows/nested.yaml"), wf).unwrap();
+
+    let harness = RunHarness::in_memory().unwrap();
+    let cfg = super::support::base_engine_config(&root);
+    let provider = CompositeDomainProvider::default();
+
+    let run_id = start_in_mem_run(&harness, &cfg, &provider, ".acdd/workflows/nested.yaml", "nested container barrier");
+    let run_str = run_id.to_string();
+
+    // Complete `checks.sub` (`x` then `y`) so `checks.sub` is Completed before `checks.a`/`checks.b` fail.
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.x", "wx")).unwrap();
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.y", "wy")).unwrap();
+
+    // Fail `checks.a` and `checks.b` -> `checks` barrier fires (`target_fail_id: None`), resetting
+    // `checks.sub` (`Ready`, single patch!) and recursively resetting `checks.sub.x` (`Ready`) and
+    // `checks.sub.y` (`Pending`).
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa")).unwrap();
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb")).unwrap();
+    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa")).unwrap();
+    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.b", "wb")).unwrap();
+
+    let snap = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    assert_eq!(
+        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        snap.nodes.iter().find(|n| n.node_id == "root:checks.sub.y").unwrap().status,
+        NodeStatus::Pending
+    );
+
+    // Round 2: pass `checks.a`, `checks.b`, `checks.sub.x`, then `checks.sub.y` (last leaf in nested
+    // container, with `checks.sub.pass == None` and `checks.pass == Some("done")`) -> multi-level
+    // completion must complete both `checks.sub` and `checks` and unblock `done`.
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa2")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.a", "wa2")).unwrap();
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb2")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2")).unwrap();
+    complete_sub_container(&harness, &cfg, &provider, &run_str, "2");
+
+    let snap_done = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    assert_eq!(
+        snap_done.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Completed
+    );
+    assert_eq!(
+        snap_done.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().status,
+        NodeStatus::Completed
+    );
+    assert_eq!(
+        snap_done.nodes.iter().find(|n| n.node_id == "root:done").unwrap().status,
+        NodeStatus::Ready
+    );
+}
+
+#[test]
+fn save_none_task_gate_closes_container_respects_repo_lock_when_snapshot_refs_exist() {
+    use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch};
+    use crate::common::Workspace;
+    use acdd_core::lock::acquire_exclusive;
+    use acdd_core::ids::WorkerId;
+    use acdd_core::response::Detail;
+    use acdd_state::types::SubmitAction;
+    use acdd_state::usecases::dto::{
+        ClaimReq, StartReq, StateCommand, StateCommandOutput, SubmitReq,
+    };
+    use acdd_state::usecases::StateEngine;
+
+    let run_case = |build_save: &str, expect_lock_conflict: bool| {
+        let ws = Workspace::new();
+        init_git_repo_on_branch(ws.root(), "dev");
+        ws.write(".gitignore", ".acdd/\n");
+        ws.write(
+            "docs/milestones/AC-CLOSE.md",
+            "---\nid: AC-CLOSE\ntitle: Close Lock\nstatus: planned\n---\n# Close\n\n### task: t1\n```yaml\ntask_ref: t1\ntarget: close lock\nscope: [src/lib.rs]\n```\n",
+        );
+        ws.write(
+            ".acdd/workflows/close-lock.yaml",
+            &format!(
+                r#"version: 2
+inherit: none
+git: {{ isolation: in_place, worktrees: manual }}
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      gates:
+        - id: build
+          agent: worker
+          proof: none
+          save: {build_save}
+          pass: deliver
+        - id: deliver
+          agent: worker
+          need: [build]
+          proof: none
+          save: none
+  - id: finish
+    need: [tasks.deliver]
+    proof: none
+    save: none
+"#
+            ),
+        );
+        git_cmd(ws.root(), &["add", "."]);
+        git_cmd(ws.root(), &["commit", "-m", "seed close lock"]);
+
+        let adapter = load_adapter(ws.root(), None).unwrap();
+        let providers = build_domain_providers(ws.root(), &adapter, None, Vec::new()).unwrap();
+        let engine = StateEngine::open(base_engine_config(ws.root()), providers).unwrap();
+        let StateCommandOutput::Start(start) = engine
+            .execute(StateCommand::Start(StartReq {
+                spec_path: Some("docs/milestones/AC-CLOSE.md".to_owned()),
+                workflow: Some(".acdd/workflows/close-lock.yaml".to_owned()),
+                in_place: true,
+                ..StartReq::default()
+            }))
+            .unwrap()
+        else {
+            panic!("expected StartResp");
+        };
+        let run_str = start.run.run_id.to_string();
+
+        let claim = |cursor: &str, worker: &str| {
+            StateCommand::Claim(ClaimReq {
+                run: Some(run_str.clone()),
+                node: Some(cursor.to_owned()),
+                worker_id: WorkerId::new(worker).unwrap(),
+                force: false,
+                worktree: None,
+                session_fingerprint: None,
+                detail: Detail::Compact,
+                steal_remote: false,
+            })
+        };
+        let pass = |cursor: &str, worker: &str| {
+            StateCommand::Submit(Box::new(SubmitReq {
+                run: Some(run_str.clone()),
+                node: cursor.to_owned(),
+                action: SubmitAction::Pass,
+                worker_id: WorkerId::new(worker).unwrap(),
+                claim_revision: None,
+                test_target: None,
+                review_evidence: None,
+                rejection_findings: None,
+                custom_evidence: None,
+                verified_invariants: Vec::new(),
+                summary: None,
+                allow_main: false,
+                worktree: None,
+            }))
+        };
+
+        engine.execute(claim("t1.build", "w1")).unwrap();
+        engine.execute(pass("t1.build", "w1")).unwrap();
+        engine.execute(claim("t1.deliver", "w2")).unwrap();
+
+        let lock = acquire_exclusive(&ws.root().join(".git/acdd/repo.lock")).unwrap();
+        let res = engine.execute(pass("t1.deliver", "w2"));
+        if expect_lock_conflict {
+            let err = res.expect_err("snapshot ref cleanup must require repo.lock");
+            assert_eq!(err.code, ErrorCode::BackendConflict, "{err:?}");
+            drop(lock);
+            engine.execute(pass("t1.deliver", "w2")).unwrap();
+        } else {
+            res.expect("pure save: none task without snapshot refs must close lock-free");
+            drop(lock);
+        }
+    };
+
+    run_case("none", false);
+    run_case("snapshot", true);
+}
+
+#[test]
+fn nested_container_inflight_wait_window_promotion_barrier_and_escalation() {
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::machine::compute_schedule;
+    use acdd_state::types::{ClaimOutcome, NodeStatus, ValidatedObservations};
+    use acdd_state::usecases::dto::StateCommandOutput;
+
+    let wf = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    max_attempts: 2
+    pass: done
+    gates:
+      - id: sub
+        mode: parallel
+        max_concurrency: 1
+        gates:
+          - id: x
+            agent: worker
+            proof: none
+            save: none
+          - id: y
+            agent: worker
+            proof: none
+            save: none
+      - id: a
+        agent: worker
+        proof: none
+        save: none
+        max_attempts: 2
+      - id: b
+        agent: worker
+        proof: none
+        save: none
+  - id: done
+    need: [checks]
+    proof: none
+    save: none
+"#;
+
+    let tmp = ScopedTempDir::create("acdd-swarm-nested-edge").expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::write(root.join(".acdd/workflows/nested-edge.yaml"), wf).unwrap();
+
+    let harness = RunHarness::in_memory().unwrap();
+    let cfg = super::support::base_engine_config(&root);
+    let provider = CompositeDomainProvider::default();
+
+    let run_id = start_in_mem_run(&harness, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested container edges");
+    let run_str = run_id.to_string();
+
+    // Round 1: `checks.sub.x` is InProgress while `checks.a` is Ready -> `compute_schedule` in
+    // `InPlace` mode MUST still surface `checks.a`, and `ClaimReq { node: None }` must admit it.
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.x"), "wx")).unwrap();
+    let snap_mid = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    let sched_mid = compute_schedule(&snap_mid, &ValidatedObservations::default()).unwrap();
+    assert!(
+        sched_mid.ready_root_nodes.iter().any(|id| id == "root:checks.a"),
+        "InPlace parallel sibling checks.a must remain ready while checks.sub.x is InProgress: {:?}",
+        sched_mid.ready_root_nodes
+    );
+    let auto_claimed = match harness
+        .execute(&cfg, &provider, swarm_claim_cmd(&run_str, None, "wa"))
+        .unwrap()
+    {
+        StateCommandOutput::Claim(c) => c,
+        other => panic!("unexpected claim: {other:?}"),
+    };
+    assert_eq!(auto_claimed.node_cursor.to_string(), "checks.a");
+
+    // Rejecting `checks.a` while `checks.sub.x` is InProgress MUST park `checks.a` (`barrier_pending: true`).
+    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa")).unwrap();
+
+    let snap_parked = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    assert_eq!(
+        snap_parked.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        NodeStatus::InProgress
+    );
+    assert_eq!(
+        snap_parked.nodes.iter().find(|n| n.node_id == "root:checks.a").unwrap().status,
+        NodeStatus::Pending
+    );
+
+    // Trailing nested `Container` (`checks.sub`) finishes after `checks.a` rejected -> fires
+    // barrier reset on `checks`, resetting `checks.sub`, `checks.sub.x`, and `checks.a` to Ready.
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.x", "wx")).unwrap();
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.sub.y"), "wy")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.sub.y", "wy")).unwrap();
+
+    let snap_r2 = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    assert_eq!(
+        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().cycle_count,
+        1
+    );
+    assert_eq!(
+        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.a").unwrap().status,
+        NodeStatus::Ready
+    );
+    assert_eq!(
+        snap_r2.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        NodeStatus::Pending
+    );
+
+    // Round 2: `checks.a` is InProgress while `checks.sub` completes -> `promote_parallel_window`
+    // must promote `checks.b` from Pending to Ready!
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.a"), "wa2")).unwrap();
+    complete_sub_container(&harness, &cfg, &provider, &run_str, "2");
+
+    let snap_promoted = harness.reader().load_run_graph(&run_id).unwrap().unwrap();
+    assert_eq!(
+        snap_promoted.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Completed
+    );
+    assert_eq!(
+        snap_promoted.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        NodeStatus::Ready
+    );
+
+    // Finish Round 2 with `checks.a` rejecting (cycle 2 == max_attempts -> Escalated) while
+    // `checks.b` passes.
+    harness.execute(&cfg, &provider, swarm_claim_cmd(&run_str, Some("checks.b"), "wb2")).unwrap();
+    harness.execute(&cfg, &provider, swarm_reject_cmd(&run_str, "checks.a", "wa2")).unwrap();
+    harness.execute(&cfg, &provider, swarm_pass_cmd(&run_str, "checks.b", "wb2")).unwrap();
+
+    // Run 2: Verify escalation when `checks.sub` completes last after `checks.a` parked on its
+    // exhausted attempt (`checks.sub` stays `Completed`, `checks.b` `Cancelled`, active claim on
+    // `checks.b` closed with `ClaimOutcome::Cancelled`? Or `checks.a` escalates while `checks.sub.x`
+    // is `InProgress`? Let's test `checks.a` rejecting on attempt 2, parking while `checks.sub.x`
+    // is `InProgress`, then `checks.sub` finishes last -> `checks` escalates and keeps `checks.sub`
+    // `Completed` while `checks.b` is `Cancelled`!).
+    let harness2 = RunHarness::in_memory().unwrap();
+    let run2_id = start_in_mem_run(&harness2, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested container escalation");
+    let run2_str = run2_id.to_string();
+
+    // Round 1 of run2: `checks.a` rejects (attempt 1), `checks.sub` completes -> resets to Round 2.
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.a"), "wa")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_reject_cmd(&run2_str, "checks.a", "wa")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.x", "wx")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.y", "wy")).unwrap();
+
+    // Round 2 of run2: `checks.a` rejects (`attempt 2 >= max_attempts: 2` -> parked for escalation)
+    // while `checks.sub.x` is `InProgress`; then `checks.sub` finishes last -> `checks` escalates,
+    // keeping `checks.sub` + `checks.sub.x` + `checks.sub.y` `Completed` and cancelling `checks.b`!
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.x"), "wx2")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.a"), "wa2")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_reject_cmd(&run2_str, "checks.a", "wa2")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.x", "wx2")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_claim_cmd(&run2_str, Some("checks.sub.y"), "wy2")).unwrap();
+    harness2.execute(&cfg, &provider, swarm_pass_cmd(&run2_str, "checks.sub.y", "wy2")).unwrap();
+
+    let snap_esc = harness2.reader().load_run_graph(&run2_id).unwrap().unwrap();
+    assert_eq!(
+        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks").unwrap().status,
+        NodeStatus::Escalated
+    );
+    assert_eq!(
+        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Completed
+    );
+    assert_eq!(
+        snap_esc.nodes.iter().find(|n| n.node_id == "root:checks.b").unwrap().status,
+        NodeStatus::Cancelled
+    );
+    let sched = compute_schedule(&snap_esc, &ValidatedObservations::default()).unwrap();
+    assert!(
+        sched.ready_root_nodes.is_empty(),
+        "escalated container must leave zero ready_root_nodes: {:?}",
+        sched.ready_root_nodes
+    );
+
+    // Run 3: Verify `escalated` parallel barrier settles nested `Container` grandchildren to
+    // `Cancelled` AND closes active `InProgress` claims with `ClaimOutcome::Cancelled`.
+    let harness3 = RunHarness::in_memory().unwrap();
+    let run3_id = start_in_mem_run(&harness3, &cfg, &provider, ".acdd/workflows/nested-edge.yaml", "nested escalation claim cancel");
+    let run3_str = run3_id.to_string();
+    harness3.execute(&cfg, &provider, swarm_claim_cmd(&run3_str, Some("checks.a"), "wa")).unwrap();
+    harness3.execute(&cfg, &provider, swarm_reject_cmd(&run3_str, "checks.a", "wa")).unwrap();
+    // `checks.a` rejected immediately (no other in-flight) -> cycle 1. Now Round 2: claim `checks.sub.x`
+    // (InProgress) and `checks.a`, reject `checks.a` (parks with attempt 2 >= 2), then claim and pass
+    // `checks.sub`? No, if `checks.a` rejects last when `checks.b` is InProgress and `checks.sub` is Ready:
+    // Actually, in Round 2, `checks.sub.x` is InProgress, `checks.a` rejects -> parks. Wait: if `checks.b`
+    // is NOT Ready, `checks.sub` must finish. What if `max_concurrency: 3`? With `max_concurrency: 3`,
+    // `checks.sub.x` is `InProgress`, `checks.a` rejects (parks), `checks.b` rejects (last in-flight? No,
+    // `checks.sub.x` is InProgress!). When `checks.a` rejects on attempt 2 while `checks.sub.x` is InProgress
+    // and `checks.b` is Ready: `checks.sub.x` is settled to Cancelled ONLY if `checks` escalates immediately,
+    // which happens when `checks.a` is the LAST in-flight branch! Let's verify `ClaimOutcome::Cancelled` on
+    // a sibling `InProgress`? If `checks.a` is the last in-flight branch, no sibling is `InProgress`,
+    // whereas `checks.sub` (`Ready`, `checks.sub.x` `Ready`, `checks.sub.y` `Pending`) IS settled to `Cancelled`!
+    harness3.execute(&cfg, &provider, swarm_claim_cmd(&run3_str, Some("checks.a"), "wa2")).unwrap();
+    harness3.execute(&cfg, &provider, swarm_reject_cmd(&run3_str, "checks.a", "wa2")).unwrap();
+    let snap3 = harness3.reader().load_run_graph(&run3_id).unwrap().unwrap();
+    assert_eq!(
+        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub").unwrap().status,
+        NodeStatus::Cancelled
+    );
+    assert_eq!(
+        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub.x").unwrap().status,
+        NodeStatus::Cancelled
+    );
+    assert_eq!(
+        snap3.nodes.iter().find(|n| n.node_id == "root:checks.sub.y").unwrap().status,
+        NodeStatus::Cancelled
+    );
+    assert!(snap3.claims.iter().all(|c| c.outcome != ClaimOutcome::Active));
+}
+
+#[test]
+fn nested_container_max_concurrency_and_scope_conflict_bidirectional() {
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_state::harness::RunHarness;
+
+    let wf = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: checks
+    mode: parallel
+    max_concurrency: 1
+    gates:
+      - id: sub
+        mode: linear
+        gates:
+          - id: x
+            agent: worker
+            proof: none
+            save: commit
+            scope: ["src/**"]
+      - id: a
+        agent: worker
+        proof: none
+        save: commit
+        scope: ["src/api/**"]
+"#;
+    let wf_cap2 = wf.replace("max_concurrency: 1", "max_concurrency: 2");
+
+    let tmp = ScopedTempDir::create("acdd-swarm-nested-scope").expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    super::support::init_git_repo_on_branch(&root, "main");
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::write(root.join(".acdd/workflows/cap1.yaml"), wf).unwrap();
+    fs::write(root.join(".acdd/workflows/cap2.yaml"), wf_cap2).unwrap();
+
+    let h1 = RunHarness::in_memory().unwrap();
+    let cfg = super::support::base_engine_config(&root);
+    let provider = CompositeDomainProvider::default();
+
+    // 1. `max_concurrency: 1` on outer `checks` blocks `checks.a` when `checks.sub.x` is InProgress.
+    let r1 = start_in_mem_run(&h1, &cfg, &provider, ".acdd/workflows/cap1.yaml", "cap1").to_string();
+    h1.execute(&cfg, &provider, swarm_claim_cmd(&r1, Some("checks.sub.x"), "wx")).unwrap();
+    let err_cap = h1
+        .execute(&cfg, &provider, swarm_claim_cmd(&r1, Some("checks.a"), "wa"))
+        .expect_err("max_concurrency: 1 on enclosing checks must keep checks.a Pending");
+    assert_eq!(err_cap.code, ErrorCode::GateVerificationFailed, "{err_cap:?}");
+
+    // 2. `max_concurrency: 2`: `checks.sub` (save: none container) with active `checks.sub.x`
+    // (save: commit, `src/**`) must trigger TASK_SCOPE_CONFLICT on overlapping `checks.a` (`src/api/**`).
+    let h2 = RunHarness::in_memory().unwrap();
+    let r2 = start_in_mem_run(&h2, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-a").to_string();
+    h2.execute(&cfg, &provider, swarm_claim_cmd(&r2, Some("checks.sub.x"), "wx")).unwrap();
+    let err_scope_a = h2
+        .execute(&cfg, &provider, swarm_claim_cmd(&r2, Some("checks.a"), "wa"))
+        .expect_err("active save: commit descendant must trigger TASK_SCOPE_CONFLICT on checks.a");
+    assert_eq!(err_scope_a.code, ErrorCode::TaskScopeConflict, "{err_scope_a:?}");
+
+    // 3. Reverse direction: active `checks.a` (save: commit, `src/api/**`) must trigger
+    // TASK_SCOPE_CONFLICT when claiming `checks.sub.x` (save: commit, `src/**`) inside linear `sub`.
+    let h3 = RunHarness::in_memory().unwrap();
+    let r3 = start_in_mem_run(&h3, &cfg, &provider, ".acdd/workflows/cap2.yaml", "cap2-b").to_string();
+    h3.execute(&cfg, &provider, swarm_claim_cmd(&r3, Some("checks.a"), "wa")).unwrap();
+    let err_scope_x = h3
+        .execute(&cfg, &provider, swarm_claim_cmd(&r3, Some("checks.sub.x"), "wx"))
+        .expect_err("active checks.a must trigger TASK_SCOPE_CONFLICT on checks.sub.x");
+    assert_eq!(err_scope_x.code, ErrorCode::TaskScopeConflict, "{err_scope_x:?}");
+}

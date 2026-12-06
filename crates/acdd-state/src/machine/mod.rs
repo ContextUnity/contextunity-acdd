@@ -156,7 +156,7 @@ pub fn evaluate_transition(
             scope::plan_extend_scope_with_obs(snapshot, profile, obs, req)?,
         ))),
         TransitionInput::Reopen(req) => Ok(TransitionOutcome::Plan(Box::new(plan_reopen(
-            snapshot, obs, req,
+            snapshot, profile, obs, req,
         )?))),
         TransitionInput::Sync(req) => Ok(TransitionOutcome::Sync(Box::new(plan_sync(
             snapshot, profile, obs, req,

@@ -25,7 +25,8 @@ use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClaimReq, RunReq, RunResp, SubmitReq, VerifyReq};
 use crate::usecases::lifecycle::{
     collect_integration_inputs, ensure_state_enabled, parse_profile_from_run,
-    primary_workspace_root, resolve_active_run, with_repo_lock_and_maintenance,
+    primary_workspace_root, read_confined_utf8, resolve_active_run,
+    with_repo_lock_and_maintenance,
 };
 use crate::usecases::queries::find_profile_gate_def_ref;
 use crate::usecases::submit::handle_submit_dyn;
@@ -404,6 +405,22 @@ pub(crate) fn execute_gate_node(
             .unwrap_or_else(|_| TraceId::new());
         let trace_parent = TraceParent::new(trace_id, SpanId::new()).to_string();
 
+        let context_reset = claim_resp.context_reset_required
+            || is_context_reset_required(snapshot, node, gate_def);
+        let reuse_decision = crate::runner::waves::evaluate_node_agent_reuse(
+            &profile.agents,
+            Some(role_name.as_str()),
+            node,
+            context_reset,
+            claim_resp.unresolved_findings.is_some(),
+        )
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("gate `{cursor}` references unknown agent `{role_name}`"),
+            )
+        })?;
+
         let mut local_cache = BTreeMap::new();
         let cache_key = if role_def.reuse.policy != acdd_core::AgentReuseMode::Never {
             let key = (
@@ -414,12 +431,10 @@ pub(crate) fn execute_gate_node(
             let mut guard = session_cache.lock().map_err(|_| {
                 AcddError::new(ErrorCode::BackendConflict, "session cache lock poisoned")
             })?;
-            if claim_resp.context_reset_required
-                || is_context_reset_required(snapshot, node, gate_def)
-            {
+            if reuse_decision.action == crate::runner::waves::SessionAction::Fresh {
                 guard.remove(&key);
-            } else if let Some(existing) = guard.get(&key) {
-                local_cache.insert(key.clone(), existing.clone());
+            } else if let Some(ref sid) = reuse_decision.session_id {
+                local_cache.insert(key.clone(), sid.clone());
             }
             Some(key)
         } else {
@@ -452,6 +467,18 @@ pub(crate) fn execute_gate_node(
             guard.insert(key, outcome.agent_session_id.clone());
         }
 
+        let parsed_tokens = read_confined_utf8(
+            &primary,
+            &format!(
+                ".acdd/run/{}/{}",
+                snapshot.run.run_id.as_str(),
+                outcome.log_relpath
+            ),
+        )
+        .ok()
+        .as_deref()
+        .and_then(crate::runner::waves::parse_usage_input_tokens);
+
         let completed_now = check_post_runner_completion(
             backend,
             &snapshot.run.run_id,
@@ -459,6 +486,39 @@ pub(crate) fn execute_gate_node(
             claim_resp.claim_revision,
             &outcome,
         )?;
+
+        crate::usecases::submit::retry_on_backend_conflict(|| {
+            let Some(after_graph) = backend.load_run_graph(&snapshot.run.run_id)? else {
+                return Ok(());
+            };
+            let Some(current_node) = after_graph.nodes.iter().find(|n| n.node_id == node.node_id)
+            else {
+                return Ok(());
+            };
+            let mut patch =
+                NodeStatusPatch::status_only(current_node.node_id.clone(), current_node.status);
+            patch.last_session_id = Some(Some(outcome.agent_session_id.clone()));
+            patch.reuse_count = Some(reuse_decision.next_reuse_count);
+            patch.last_context_tokens = Some(parsed_tokens);
+            let plan = TransitionPlan {
+                preconditions: build_preconditions(&after_graph, &[&current_node.node_id], None),
+                bump_run_generation: false,
+                new_run_status: None,
+                new_root_cycle_count: None,
+                completed_at: None,
+                node_patches: vec![patch],
+                dependency_patches: Vec::new(),
+                claim_patches: Vec::new(),
+                new_artifacts: Vec::new(),
+                new_blackboard: Vec::new(),
+                blackboard_patches: Vec::new(),
+                new_subtasks: Vec::new(),
+                significant_transition: false,
+            };
+            exec_tx_with(backend, |tx| {
+                tx.apply_transition_plan(&snapshot.run.run_id, &plan)
+            })
+        })?;
 
         return Ok(StepOutcome {
             gates_completed: u32::from(completed_now),

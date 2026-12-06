@@ -31,8 +31,13 @@ fn latest_container_findings<'a>(
         .nodes
         .iter()
         .filter(|n| {
-            n.parent_id == node.parent_id
-                && matches!(n.kind, NodeKind::RootGate | NodeKind::TaskGate)
+            (n.parent_id == node.parent_id
+                && matches!(
+                    n.kind,
+                    NodeKind::RootGate | NodeKind::TaskGate | NodeKind::Container
+                ))
+                || (node.parent_id.as_deref() == Some(n.node_id.as_str())
+                    && n.kind == NodeKind::Container)
         })
         .map(|n| n.node_id.as_str())
         .collect();
@@ -106,7 +111,12 @@ pub(super) fn resolve_rework_diagnostics(
                 && c.outcome == ClaimOutcome::Passed
                 && c.claim_revision >= art.claim_revision
         });
-        if art_node_resolved {
+        let container_completed = snapshot.nodes.iter().any(|n| {
+            n.node_id == art.node_id
+                && n.kind == NodeKind::Container
+                && n.status == NodeStatus::Completed
+        });
+        if art_node_resolved || container_completed {
             return None;
         }
         let show_findings = if art.node_id == node.node_id {

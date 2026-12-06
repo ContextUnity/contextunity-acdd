@@ -226,6 +226,59 @@ fn demote_ready_ordered_nodes<'a>(
     }
 }
 
+fn parallel_container_limit(
+    container_id: &str,
+    snap: &RunGraphSnapshot,
+    added: &[GateNodeRecord],
+    profile: &MachineProfileInput,
+) -> Option<usize> {
+    let container = snap
+        .nodes
+        .iter()
+        .chain(added.iter())
+        .find(|n| n.node_id == container_id && n.kind == NodeKind::Container)?;
+    let gate = crate::machine::graph::resolve_gate_def(profile, container).ok()?;
+    (gate.mode == acdd_core::GateMode::Parallel)
+        .then(|| gate.max_concurrency.unwrap_or(usize::MAX).max(1))
+}
+
+fn reconcile_parallel_children<'a>(
+    ordered_ids: &[String],
+    limit: usize,
+    snap: &'a RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    added: &mut [GateNodeRecord],
+    acc: &mut PatchAccumulator<'a>,
+    profile: &MachineProfileInput,
+) {
+    let active_count = ordered_ids
+        .iter()
+        .filter(|id| acc.status(snap, added, id).is_some_and(is_active_status))
+        .count();
+    let to_ready: Vec<String> = ordered_ids
+        .iter()
+        .filter(|id| acc.status(snap, added, id) == Some(NodeStatus::Pending))
+        .take(limit.saturating_sub(active_count))
+        .cloned()
+        .collect();
+    for id in to_ready {
+        acc.set_status(snap, added, &id, NodeStatus::Ready);
+        if snap
+            .nodes
+            .iter()
+            .chain(added.iter())
+            .any(|n| n.node_id == id && n.kind == NodeKind::Container)
+        {
+            let child_ids = ordered_children_ids(&id, snap, target, added);
+            if let Some(child_limit) = parallel_container_limit(&id, snap, added, profile) {
+                reconcile_parallel_children(&child_ids, child_limit, snap, target, added, acc, profile);
+            } else {
+                reconcile_ordered_sequence(&child_ids, false, snap, target, added, acc, Some(profile));
+            }
+        }
+    }
+}
+
 /// Shared sequential readiness reconciler for root sequences, root containers, and task gates.
 fn reconcile_ordered_sequence<'a>(
     ordered_ids: &[String],
@@ -234,6 +287,7 @@ fn reconcile_ordered_sequence<'a>(
     target: &RunGraphSnapshot,
     added: &mut [GateNodeRecord],
     acc: &mut PatchAccumulator<'a>,
+    profile: Option<&MachineProfileInput>,
 ) {
     if demote {
         demote_ready_ordered_nodes(ordered_ids, snap, added, acc);
@@ -258,7 +312,14 @@ fn reconcile_ordered_sequence<'a>(
             .any(|n| &n.node_id == first_pending && n.kind == NodeKind::Container)
         {
             let child_ids = ordered_children_ids(first_pending, snap, target, added);
-            reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc);
+            if let Some(limit) =
+                profile.and_then(|p| parallel_container_limit(first_pending, snap, added, p))
+            {
+                let prof = profile.expect("checked Some");
+                reconcile_parallel_children(&child_ids, limit, snap, target, added, acc, prof);
+            } else {
+                reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc, profile);
+            }
         }
     }
 }
@@ -583,6 +644,7 @@ impl<'a> SyncPlanBuilder<'a> {
                 target,
                 &mut task_added_gates,
                 &mut self.acc,
+                None,
             );
         }
         self.added_nodes.extend(task_added_gates);
@@ -844,6 +906,7 @@ pub(crate) fn plan_sync(
     if input.rebind_workflow {
         reconcile_root_readiness(
             snapshot,
+            input.new_profile.as_ref().unwrap_or(current_profile),
             &target,
             target_first_tasks_seq,
             &mut sync.acc,
@@ -887,6 +950,7 @@ pub(crate) fn plan_sync(
 
 fn reconcile_root_readiness<'a>(
     snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
     target: &RunGraphSnapshot,
     target_first_tasks_seq: Option<u32>,
     acc: &mut PatchAccumulator<'a>,
@@ -921,26 +985,18 @@ fn reconcile_root_readiness<'a>(
 
     if !pre_ok {
         let pre_top_ids = top_ids_for(added_nodes, true);
-        reconcile_ordered_sequence(&pre_top_ids, true, snapshot, target, added_nodes, acc);
+        reconcile_ordered_sequence(&pre_top_ids, true, snapshot, target, added_nodes, acc, Some(profile));
     }
     let all_tasks_done = pre_ok
-        && snapshot
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Task)
-            .all(|n| {
-                matches!(
-                    acc.effective_status(n),
-                    NodeStatus::Completed | NodeStatus::Cancelled
-                )
-            })
-        && added_nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Task)
-            .all(|n| matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
+        && snapshot.nodes.iter().filter(|n| n.kind == NodeKind::Task).all(|n| {
+            matches!(acc.effective_status(n), NodeStatus::Completed | NodeStatus::Cancelled)
+        })
+        && added_nodes.iter().filter(|n| n.kind == NodeKind::Task).all(|n| {
+            matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
+        });
     if all_tasks_done {
         let post_top_ids = top_ids_for(added_nodes, false);
-        reconcile_ordered_sequence(&post_top_ids, true, snapshot, target, added_nodes, acc);
+        reconcile_ordered_sequence(&post_top_ids, true, snapshot, target, added_nodes, acc, Some(profile));
     }
     let container_ids: Vec<String> = snapshot
         .nodes
@@ -948,16 +1004,17 @@ fn reconcile_root_readiness<'a>(
         .filter(|n| {
             n.kind == NodeKind::Container
                 && !n.node_id.starts_with("tasks#")
-                && matches!(
-                    acc.effective_status(n),
-                    NodeStatus::Ready | NodeStatus::InProgress
-                )
+                && matches!(acc.effective_status(n), NodeStatus::Ready | NodeStatus::InProgress)
         })
         .map(|n| n.node_id.clone())
         .collect();
     for cid in container_ids {
         let child_ids = ordered_children_ids(&cid, snapshot, target, added_nodes);
-        reconcile_ordered_sequence(&child_ids, true, snapshot, target, added_nodes, acc);
+        if let Some(limit) = parallel_container_limit(&cid, snapshot, added_nodes, profile) {
+            reconcile_parallel_children(&child_ids, limit, snapshot, target, added_nodes, acc, profile);
+        } else {
+            reconcile_ordered_sequence(&child_ids, true, snapshot, target, added_nodes, acc, Some(profile));
+        }
     }
 }
 

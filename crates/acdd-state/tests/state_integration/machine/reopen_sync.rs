@@ -652,6 +652,9 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         scope: vec!["crates/c/**".to_owned()],
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     });
     chain_snap.nodes.push(GateNodeRecord {
         run_id: chain_snap.run.run_id.clone(),
@@ -682,6 +685,9 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         scope: vec!["crates/c/**".to_owned()],
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     });
     for tid in ["task:T1", "task:T2", "task:T3"] {
         chain_snap

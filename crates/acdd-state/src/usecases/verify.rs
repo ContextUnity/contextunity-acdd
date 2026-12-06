@@ -205,12 +205,32 @@ pub(crate) fn handle_verify_with_failure_return(
             })
         };
 
-    let _pre_lock = acquire_repo_lock(layout.as_ref())?;
-    let mut loaded =
+    let initial_loaded =
         load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+    let is_save_none = parse_cursor_for_snapshot(&initial_loaded.snapshot, &req.node)
+        .ok()
+        .and_then(|c| find_profile_gate_def(&initial_loaded.profile, &c))
+        .is_some_and(|g| g.save == crate::workflow::SavePolicy::None);
+    let _pre_lock = if is_save_none {
+        None
+    } else {
+        Some(acquire_repo_lock(layout.as_ref())?)
+    };
+    let mut loaded = if is_save_none {
+        initial_loaded
+    } else {
+        load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?
+    };
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
     let initial_node = verify_active_node_cas(&loaded.snapshot, &node_id, &req, None)?;
+    let initial_machine_gate = find_machine_gate(&loaded.machine_profile, initial_node)?;
+    let initial_admitted_scope = container_scope(&loaded.snapshot, initial_node);
+    let skip_git_tree = loaded.machine_profile.save_none_skips_git_tree(
+        &loaded.snapshot,
+        initial_node,
+        initial_machine_gate,
+    );
     let target_worktree = resolve_bound_node_worktree(
         config,
         &loaded.snapshot,
@@ -219,14 +239,20 @@ pub(crate) fn handle_verify_with_failure_return(
     )?;
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
     let started_at = acdd_core::telemetry::now_utc_iso_ms();
-    let candidate_tree_before = current_scope_tree(&target_worktree, None, &policy)?;
-    let pre_changed_paths = diff_scope_changed_paths(
-        &target_worktree,
-        initial_node.isolation,
-        initial_node.baseline_commit.as_ref(),
-        initial_node.claim_tree.as_ref(),
-        &policy,
-    )?;
+    let (candidate_tree_before, pre_changed_paths) = if skip_git_tree {
+        (TreeOid::new("0".repeat(40))?, Vec::new())
+    } else {
+        (
+            current_scope_tree(&target_worktree, None, &policy)?,
+            diff_scope_changed_paths(
+                &target_worktree,
+                initial_node.isolation,
+                initial_node.baseline_commit.as_ref(),
+                initial_node.claim_tree.as_ref(),
+                &policy,
+            )?,
+        )
+    };
     let pre_obs = ValidatedObservations {
         current_tree: Some(candidate_tree_before.clone()),
         changed_paths: pre_changed_paths.clone(),
@@ -234,7 +260,6 @@ pub(crate) fn handle_verify_with_failure_return(
         now_utc: started_at.clone(),
         ..ValidatedObservations::default()
     };
-    let initial_admitted_scope = container_scope(&loaded.snapshot, initial_node);
     let initial_is_unscoped_root =
         initial_node.kind == NodeKind::RootGate && initial_admitted_scope.is_empty();
     let initial_scope_mode =
@@ -398,7 +423,11 @@ pub(crate) fn handle_verify_with_failure_return(
                 run_id, node_id, captured.claim_revision, execution_digest
             );
 
-            let call_lock = acquire_repo_lock(layout.as_ref())?;
+            let call_lock = if is_save_none {
+                None
+            } else {
+                Some(acquire_repo_lock(layout.as_ref())?)
+            };
             let call_snap = backend.load_run_graph(run_id)?.ok_or_else(|| {
                 AcddError::new(ErrorCode::BackendConflict, "run disappeared before call")
             })?;
@@ -543,21 +572,31 @@ pub(crate) fn handle_verify_with_failure_return(
         None
     };
 
-    // Phase 3 (re-acquire `repo.lock`): CAS-check node state, re-capture post-execution tree, persist trace.
-    let post_lock = acquire_repo_lock(layout.as_ref())?;
+    // Phase 3 (re-acquire `repo.lock` unless `save: none`): CAS-check node state, re-capture post-execution tree, persist trace.
+    let post_lock = if is_save_none {
+        None
+    } else {
+        Some(acquire_repo_lock(layout.as_ref())?)
+    };
     let latest_snapshot = backend.load_run_graph(run_id)?.ok_or_else(|| {
         AcddError::new(ErrorCode::BackendConflict, "run disappeared during verify")
     })?;
     let latest_node = verify_active_node_cas(&latest_snapshot, &node_id, &req, Some(&captured))?;
 
-    let candidate_tree_after = current_scope_tree(&target_worktree, None, &policy)?;
-    let post_changed_paths = diff_scope_changed_paths(
-        &target_worktree,
-        latest_node.isolation,
-        latest_node.baseline_commit.as_ref(),
-        latest_node.claim_tree.as_ref(),
-        &policy,
-    )?;
+    let (candidate_tree_after, post_changed_paths) = if skip_git_tree {
+        (candidate_tree_before.clone(), Vec::new())
+    } else {
+        (
+            current_scope_tree(&target_worktree, None, &policy)?,
+            diff_scope_changed_paths(
+                &target_worktree,
+                latest_node.isolation,
+                latest_node.baseline_commit.as_ref(),
+                latest_node.claim_tree.as_ref(),
+                &policy,
+            )?,
+        )
+    };
     let post_obs = ValidatedObservations {
         current_tree: Some(candidate_tree_after.clone()),
         changed_paths: post_changed_paths,

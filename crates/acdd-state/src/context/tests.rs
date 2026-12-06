@@ -163,6 +163,9 @@ fn base_request() -> ClaimContextRequest {
         scope: vec!["src/**".to_owned()],
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     };
 
     let spec = SpecDocument {

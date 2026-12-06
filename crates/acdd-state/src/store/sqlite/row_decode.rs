@@ -1,0 +1,379 @@
+//! Strict SQLite row decoders and column-conversion helpers for [`super::reader`].
+
+use crate::types::{
+    BlackboardRecord, CheckResultRecord, GateArtifactRecord, GateClaimRecord, GateNodeRecord,
+    GateTraceRecord, RunRecord, RunTombstoneRecord, SubtaskRecord, TaskDependencyRecord,
+    ArchiveCleanupEntry,
+};
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
+use rusqlite::Row;
+use serde::de::DeserializeOwned;
+use std::str::FromStr;
+
+pub(super) fn map_sql_err(err: rusqlite::Error, context: &str) -> AcddError {
+    if let rusqlite::Error::SqliteFailure(sqlite_err, _) = &err {
+        if matches!(
+            sqlite_err.code,
+            rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+        ) {
+            return AcddError::new(
+                ErrorCode::BackendConflict,
+                format!("{context}: SQLite busy/locked: {err}"),
+            );
+        }
+    }
+    AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!("{context}: {err}"),
+    )
+}
+
+pub(super) fn parse_enum<T: FromStr<Err = AcddError>>(
+    raw: &str,
+    field: &str,
+) -> Result<T, AcddError> {
+    raw.parse::<T>().map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid {field} '{raw}': {}", err.message),
+        )
+    })
+}
+
+pub(super) fn parse_id<T>(
+    raw: String,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    field: &str,
+) -> Result<T, AcddError> {
+    ctor(raw).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid {field} in storage: {err}"),
+        )
+    })
+}
+
+fn parse_opt_id<T>(
+    raw: Option<String>,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    field: &str,
+) -> Result<Option<T>, AcddError> {
+    raw.map(|v| parse_id(v, ctor, field)).transpose()
+}
+
+fn parse_json_col<T: DeserializeOwned>(raw: &str, field: &str) -> Result<T, AcddError> {
+    serde_json::from_str(raw).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid JSON in {field}: {err}"),
+        )
+    })
+}
+
+fn to_u32(val: i64, field: &str) -> Result<u32, AcddError> {
+    u32::try_from(val).map_err(|_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("integer overflow/negative value for {field}: {val}"),
+        )
+    })
+}
+
+pub(super) fn to_u64(val: i64, field: &str) -> Result<u64, AcddError> {
+    u64::try_from(val).map_err(|_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("integer overflow/negative value for {field}: {val}"),
+        )
+    })
+}
+
+pub(super) fn to_usize(val: i64, field: &str) -> Result<usize, AcddError> {
+    usize::try_from(val).map_err(|_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("integer overflow/negative value for {field}: {val}"),
+        )
+    })
+}
+
+fn to_bool_flag(val: i64, field: &str) -> Result<bool, AcddError> {
+    match val {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid boolean integer for {field}: {other}"),
+        )),
+    }
+}
+
+pub(super) fn col<T: rusqlite::types::FromSql>(
+    row: &Row<'_>,
+    idx: usize,
+    field: &str,
+) -> Result<T, AcddError> {
+    row.get(idx).map_err(|err| map_sql_err(err, field))
+}
+
+pub(super) fn col_enum<T: FromStr<Err = AcddError>>(
+    row: &Row<'_>,
+    idx: usize,
+    field: &str,
+) -> Result<T, AcddError> {
+    parse_enum(&col::<String>(row, idx, field)?, field)
+}
+
+pub(super) fn col_id<T>(
+    row: &Row<'_>,
+    idx: usize,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    field: &str,
+) -> Result<T, AcddError> {
+    parse_id(col(row, idx, field)?, ctor, field)
+}
+
+fn col_opt_id<T>(
+    row: &Row<'_>,
+    idx: usize,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    field: &str,
+) -> Result<Option<T>, AcddError> {
+    parse_opt_id(col(row, idx, field)?, ctor, field)
+}
+
+fn col_u32(row: &Row<'_>, idx: usize, field: &str) -> Result<u32, AcddError> {
+    to_u32(col(row, idx, field)?, field)
+}
+
+pub(super) fn col_u64(row: &Row<'_>, idx: usize, field: &str) -> Result<u64, AcddError> {
+    to_u64(col(row, idx, field)?, field)
+}
+
+fn col_bool(row: &Row<'_>, idx: usize, field: &str) -> Result<bool, AcddError> {
+    to_bool_flag(col(row, idx, field)?, field)
+}
+
+fn col_json<T: DeserializeOwned>(row: &Row<'_>, idx: usize, field: &str) -> Result<T, AcddError> {
+    parse_json_col(&col::<String>(row, idx, field)?, field)
+}
+
+pub(super) fn decode_run_row(row: &Row<'_>) -> Result<RunRecord, AcddError> {
+    Ok(RunRecord {
+        run_id: col_id(row, 0, RunId::new, "runs.run_id")?,
+        run_name: col_id(row, 1, RunName::new, "runs.run_name")?,
+        collection: col(row, 2, "runs.collection")?,
+        workspace: col(row, 3, "runs.workspace")?,
+        profile_id: col(row, 4, "runs.profile_id")?,
+        profile_json: col(row, 5, "runs.profile_json")?,
+        spec_path: col(row, 6, "runs.spec_path")?,
+        spec_id: col(row, 7, "runs.spec_id")?,
+        spec_digest: col(row, 8, "runs.spec_digest")?,
+        attached_specs: col_json(row, 22, "runs.attached_specs_json")?,
+        is_ephemeral: col_bool(row, 9, "runs.is_ephemeral")?,
+        isolation: col_enum(row, 10, "runs.isolation")?,
+        target_base: col(row, 11, "runs.target_base")?,
+        target_base_commit: col_opt_id(row, 12, CommitOid::new, "runs.target_base_commit")?,
+        branch: col(row, 13, "runs.branch")?,
+        worktree: col(row, 14, "runs.worktree")?,
+        trace_id: col(row, 15, "runs.trace_id")?,
+        status: col_enum(row, 16, "runs.status")?,
+        cancellation_reason: col(row, 17, "runs.cancellation_reason")?,
+        root_cycle_count: col_u32(row, 18, "runs.root_cycle_count")?,
+        generation: col_u64(row, 19, "runs.generation")?,
+        created_at: col(row, 20, "runs.created_at")?,
+        completed_at: col(row, 21, "runs.completed_at")?,
+    })
+}
+
+pub(super) fn decode_node_row(row: &Row<'_>) -> Result<GateNodeRecord, AcddError> {
+    Ok(GateNodeRecord {
+        run_id: col_id(row, 0, RunId::new, "gate_nodes.run_id")?,
+        node_id: col(row, 1, "gate_nodes.node_id")?,
+        parent_id: col(row, 2, "gate_nodes.parent_id")?,
+        kind: col_enum(row, 3, "gate_nodes.kind")?,
+        task_ref: col_opt_id(row, 4, TaskRef::new, "gate_nodes.task_ref")?,
+        gate_id: col(row, 5, "gate_nodes.gate_id")?,
+        seq_order: col_u32(row, 6, "gate_nodes.seq_order")?,
+        status: col_enum(row, 7, "gate_nodes.status")?,
+        node_version: col_u64(row, 8, "gate_nodes.node_version")?,
+        isolation: col_enum(row, 9, "gate_nodes.isolation")?,
+        attempt: col_u32(row, 10, "gate_nodes.attempt")?,
+        cycle_count: col_u32(row, 11, "gate_nodes.cycle_count")?,
+        max_attempts: col_u32(row, 12, "gate_nodes.max_attempts")?,
+        claim_revision: col_u32(row, 13, "gate_nodes.claim_revision")?,
+        contract_revision: col_u32(row, 14, "gate_nodes.contract_revision")?,
+        worker_id: col_opt_id(row, 15, WorkerId::new, "gate_nodes.worker_id")?,
+        session_fingerprint: col(row, 16, "gate_nodes.session_fingerprint")?,
+        branch: col(row, 17, "gate_nodes.branch")?,
+        worktree: col(row, 18, "gate_nodes.worktree")?,
+        baseline_commit: col_opt_id(row, 19, CommitOid::new, "gate_nodes.baseline_commit")?,
+        claim_tree: col_opt_id(row, 20, TreeOid::new, "gate_nodes.claim_tree")?,
+        accepted_tree: col_opt_id(row, 21, TreeOid::new, "gate_nodes.accepted_tree")?,
+        accepted_definition_digest: col(row, 22, "gate_nodes.accepted_definition_digest")?,
+        tags: col_json(row, 23, "gate_nodes.tags_json")?,
+        invariants: col_json(row, 24, "gate_nodes.invariants_json")?,
+        scope: col_json(row, 25, "gate_nodes.scope_json")?,
+        extended_scope: col_json(row, 26, "gate_nodes.extended_scope_json")?,
+        active_span_id: col(row, 27, "gate_nodes.active_span_id")?,
+        last_session_id: col(row, 28, "gate_nodes.last_session_id")?,
+        reuse_count: col_u32(row, 29, "gate_nodes.reuse_count")?,
+        last_context_tokens: col::<Option<i64>>(row, 30, "gate_nodes.last_context_tokens")?
+            .map(|v| {
+                u64::try_from(v).map_err(|_| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("negative gate_nodes.last_context_tokens: {v}"),
+                    )
+                })
+            })
+            .transpose()?,
+    })
+}
+
+pub(super) fn decode_dependency_row(row: &Row<'_>) -> Result<TaskDependencyRecord, AcddError> {
+    let depends_on_ref_raw: String = col(row, 4, "task_dependencies.depends_on_ref")?;
+    Ok(TaskDependencyRecord {
+        run_id: col_id(row, 0, RunId::new, "task_dependencies.run_id")?,
+        task_ref: col_id(row, 1, TaskRef::new, "task_dependencies.task_ref")?,
+        depends_on_workspace: col(row, 2, "task_dependencies.depends_on_workspace")?,
+        depends_on_run_id: col_id(row, 3, RunId::new, "task_dependencies.depends_on_run_id")?,
+        depends_on_ref: if depends_on_ref_raw == TaskRef::WHOLE_SPEC {
+            TaskRef::whole_spec()
+        } else {
+            parse_id(
+                depends_on_ref_raw,
+                TaskRef::new,
+                "task_dependencies.depends_on_ref",
+            )?
+        },
+        satisfied: col_bool(row, 5, "task_dependencies.satisfied")?,
+    })
+}
+
+pub(super) fn decode_subtask_row(row: &Row<'_>) -> Result<SubtaskRecord, AcddError> {
+    Ok(SubtaskRecord {
+        run_id: col_id(row, 0, RunId::new, "subtasks.run_id")?,
+        node_id: col(row, 1, "subtasks.node_id")?,
+        subtask_ref: col_id(row, 2, SubtaskRef::new, "subtasks.subtask_ref")?,
+        seq_order: col_u32(row, 3, "subtasks.seq_order")?,
+        title: col(row, 4, "subtasks.title")?,
+        status: col_enum(row, 5, "subtasks.status")?,
+        evidence: col(row, 6, "subtasks.evidence")?,
+        updated_at: col(row, 7, "subtasks.updated_at")?,
+    })
+}
+
+pub(super) fn decode_claim_row(row: &Row<'_>) -> Result<GateClaimRecord, AcddError> {
+    Ok(GateClaimRecord {
+        claim_id: Some(col(row, 0, "gate_claims.claim_id")?),
+        run_id: col_id(row, 1, RunId::new, "gate_claims.run_id")?,
+        node_id: col(row, 2, "gate_claims.node_id")?,
+        claim_revision: col_u32(row, 3, "gate_claims.claim_revision")?,
+        worker_id: col_id(row, 4, WorkerId::new, "gate_claims.worker_id")?,
+        session_fingerprint: col(row, 5, "gate_claims.session_fingerprint")?,
+        worktree: col(row, 6, "gate_claims.worktree")?,
+        span_id: col(row, 7, "gate_claims.span_id")?,
+        claim_tree: col_id(row, 8, TreeOid::new, "gate_claims.claim_tree")?,
+        claimed_at: col(row, 9, "gate_claims.claimed_at")?,
+        ended_at: col(row, 10, "gate_claims.ended_at")?,
+        outcome: col_enum(row, 11, "gate_claims.outcome")?,
+    })
+}
+
+pub(super) fn decode_trace_row(row: &Row<'_>) -> Result<GateTraceRecord, AcddError> {
+    Ok(GateTraceRecord {
+        trace_row_id: Some(col(row, 0, "gate_traces.trace_row_id")?),
+        run_id: col_id(row, 1, RunId::new, "gate_traces.run_id")?,
+        node_id: col(row, 2, "gate_traces.node_id")?,
+        claim_revision: col_u32(row, 3, "gate_traces.claim_revision")?,
+        contract_revision: col_u32(row, 4, "gate_traces.contract_revision")?,
+        execution_digest: col(row, 5, "gate_traces.execution_digest")?,
+        idempotency_key: col(row, 6, "gate_traces.idempotency_key")?,
+        command_id: col(row, 7, "gate_traces.command_id")?,
+        command_line: col(row, 8, "gate_traces.command_line")?,
+        action_id: col(row, 9, "gate_traces.action_id")?,
+        test_target: col(row, 10, "gate_traces.test_target")?,
+        status: col_enum(row, 11, "gate_traces.status")?,
+        exit_code: col(row, 12, "gate_traces.exit_code")?,
+        passed_tests: col_json(row, 13, "gate_traces.passed_tests_json")?,
+        failed_tests: col_json(row, 14, "gate_traces.failed_tests_json")?,
+        check_results: col_json::<Vec<CheckResultRecord>>(
+            row,
+            15,
+            "gate_traces.check_results_json",
+        )?,
+        candidate_tree_before: col_id(row, 16, TreeOid::new, "gate_traces.candidate_tree_before")?,
+        candidate_tree_after: col_opt_id(
+            row,
+            17,
+            TreeOid::new,
+            "gate_traces.candidate_tree_after",
+        )?,
+        log_relpath: col(row, 18, "gate_traces.log_relpath")?,
+        started_at: col(row, 19, "gate_traces.started_at")?,
+        finished_at: col(row, 20, "gate_traces.finished_at")?,
+    })
+}
+
+pub(super) fn decode_artifact_row(row: &Row<'_>) -> Result<GateArtifactRecord, AcddError> {
+    Ok(GateArtifactRecord {
+        run_id: col_id(row, 0, RunId::new, "gate_artifacts.run_id")?,
+        node_id: col(row, 1, "gate_artifacts.node_id")?,
+        claim_revision: col_u32(row, 2, "gate_artifacts.claim_revision")?,
+        kind: col_enum(row, 3, "gate_artifacts.kind")?,
+        payload_json: col(row, 4, "gate_artifacts.payload_json")?,
+        snapshot_commit: col_opt_id(row, 5, CommitOid::new, "gate_artifacts.snapshot_commit")?,
+        created_at: col(row, 6, "gate_artifacts.created_at")?,
+    })
+}
+
+pub(super) fn decode_blackboard_row(row: &Row<'_>) -> Result<BlackboardRecord, AcddError> {
+    Ok(BlackboardRecord {
+        id: Some(col(row, 0, "blackboard.id")?),
+        run_id: col_id(row, 1, RunId::new, "blackboard.run_id")?,
+        node_id: col(row, 2, "blackboard.node_id")?,
+        recipient_node_id: col(row, 3, "blackboard.recipient_node_id")?,
+        subtask_ref: col_opt_id(row, 4, SubtaskRef::new, "blackboard.subtask_ref")?,
+        gate: col(row, 5, "blackboard.gate")?,
+        author: col(row, 6, "blackboard.author")?,
+        topic: col_enum(row, 7, "blackboard.topic")?,
+        status: col_enum(row, 8, "blackboard.status")?,
+        payload: col(row, 9, "blackboard.payload")?,
+        created_at: col(row, 10, "blackboard.created_at")?,
+    })
+}
+
+pub(super) fn decode_tombstone_row(row: &Row<'_>) -> Result<RunTombstoneRecord, AcddError> {
+    Ok(RunTombstoneRecord {
+        run_id: col_id(row, 0, RunId::new, "run_tombstones.run_id")?,
+        run_name: col_id(row, 1, RunName::new, "run_tombstones.run_name")?,
+        collection: col(row, 2, "run_tombstones.collection")?,
+        workspace: col(row, 3, "run_tombstones.workspace")?,
+        spec_id: col(row, 4, "run_tombstones.spec_id")?,
+        title: col(row, 5, "run_tombstones.title")?,
+        profile_id: col(row, 6, "run_tombstones.profile_id")?,
+        is_ephemeral: col_bool(row, 7, "run_tombstones.is_ephemeral")?,
+        generation: col_u64(row, 8, "run_tombstones.generation")?,
+        terminal_status: col_enum(row, 9, "run_tombstones.terminal_status")?,
+        target_base: col(row, 10, "run_tombstones.target_base")?,
+        target_base_commit: col_opt_id(
+            row,
+            11,
+            CommitOid::new,
+            "run_tombstones.target_base_commit",
+        )?,
+        archive_path: col(row, 12, "run_tombstones.archive_path")?,
+        closed_commit: col_opt_id(row, 13, CommitOid::new, "run_tombstones.closed_commit")?,
+        cleanup_pending: col_bool(row, 14, "run_tombstones.cleanup_pending")?,
+        cleanup_manifest: col_json::<Vec<ArchiveCleanupEntry>>(
+            row,
+            15,
+            "run_tombstones.cleanup_manifest_json",
+        )?,
+        summary_json: col(row, 16, "run_tombstones.summary_json")?,
+        metrics_json: col(row, 17, "run_tombstones.metrics_json")?,
+        closed_at: col(row, 18, "run_tombstones.closed_at")?,
+    })
+}

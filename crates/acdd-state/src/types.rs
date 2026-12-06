@@ -504,6 +504,15 @@ pub struct GateNodeRecord {
     pub extended_scope: Vec<ExtendedScopeEntry>,
     /// Active W3C 16-hex span ID for the current claim.
     pub active_span_id: Option<String>,
+    /// Last agent session ID recorded for reuse policy evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_session_id: Option<String>,
+    /// Number of times the current agent session has been reused.
+    #[serde(default)]
+    pub reuse_count: u32,
+    /// Input token count from the previous agent runner invocation (if available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_context_tokens: Option<u64>,
 }
 
 /// Row representation for the `task_dependencies` table.
@@ -833,6 +842,12 @@ pub struct NodeStatusPatch {
     pub extended_scope: Option<Vec<ExtendedScopeEntry>>,
     /// Updated `active_span_id` (`Some(None)` clears it).
     pub active_span_id: Option<Option<String>>,
+    /// Updated `last_session_id` (`Some(None)` clears it).
+    pub last_session_id: Option<Option<String>>,
+    /// Updated `reuse_count` if changed.
+    pub reuse_count: Option<u32>,
+    /// Updated `last_context_tokens` (`Some(None)` clears it).
+    pub last_context_tokens: Option<Option<u64>>,
 }
 
 impl NodeStatusPatch {
@@ -858,6 +873,9 @@ impl NodeStatusPatch {
             scope: None,
             extended_scope: None,
             active_span_id: None,
+            last_session_id: None,
+            reuse_count: None,
+            last_context_tokens: None,
         }
     }
 }

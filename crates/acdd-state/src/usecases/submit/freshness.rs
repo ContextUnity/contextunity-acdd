@@ -49,9 +49,18 @@ pub(super) fn inspect_submit_preflight(
     backend: &dyn StateBackend,
     primary: &Path,
     req: &SubmitReq,
+    preloaded: Option<&crate::usecases::lifecycle::LoadedRunGraph>,
+    lock_free: bool,
 ) -> Result<Option<SubmitPreflight>, AcddError> {
-    let loaded =
-        load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+    let owned_loaded;
+    let loaded = match preloaded {
+        Some(l) => l,
+        None => {
+            owned_loaded =
+                load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+            &owned_loaded
+        }
+    };
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
     let Some(node) = loaded
@@ -120,20 +129,28 @@ pub(super) fn inspect_submit_preflight(
     }
 
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-    let current_tree = current_scope_tree(&target_worktree, None, &policy)?;
+    let current_tree = if lock_free {
+        TreeOid::new("0".repeat(40))?
+    } else {
+        current_scope_tree(&target_worktree, None, &policy)?
+    };
     if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
         return Ok(None);
     }
 
     let admitted_scope = container_scope(&loaded.snapshot, &node);
     let is_unscoped_root = node.kind == NodeKind::RootGate && admitted_scope.is_empty();
-    let changed_paths = diff_scope_changed_paths(
-        &target_worktree,
-        node.isolation,
-        node.baseline_commit.as_ref(),
-        node.claim_tree.as_ref(),
-        &policy,
-    )?;
+    let changed_paths = if lock_free {
+        Vec::new()
+    } else {
+        diff_scope_changed_paths(
+            &target_worktree,
+            node.isolation,
+            node.baseline_commit.as_ref(),
+            node.claim_tree.as_ref(),
+            &policy,
+        )?
+    };
     let pre_obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
         changed_paths,
@@ -161,8 +178,8 @@ pub(super) fn inspect_submit_preflight(
     Ok(Some(SubmitPreflight {
         primary: primary.to_path_buf(),
         target_worktree,
-        snapshot: loaded.snapshot,
-        resolved_profile: loaded.profile,
+        snapshot: loaded.snapshot.clone(),
+        resolved_profile: loaded.profile.clone(),
         node,
         machine_gate,
         cursor,
@@ -232,13 +249,19 @@ pub(super) fn observe_existing_trace_freshness(
         admitted_scope,
         effective_test_target,
     )?;
-    let live_changed_paths = diff_scope_changed_paths(
-        target_worktree,
-        node.isolation,
-        node.baseline_commit.as_ref(),
-        node.claim_tree.as_ref(),
-        policy,
-    )?;
+    let live_changed_paths = if machine_gate.save == crate::workflow::SavePolicy::None
+        && node.claim_tree.as_ref().is_some_and(|t| t.as_str().chars().all(|c| c == '0'))
+    {
+        Vec::new()
+    } else {
+        diff_scope_changed_paths(
+            target_worktree,
+            node.isolation,
+            node.baseline_commit.as_ref(),
+            node.claim_tree.as_ref(),
+            policy,
+        )?
+    };
     let check_req = DomainCheckReq {
         run_id: snapshot.run.run_id.clone(),
         node_cursor: cursor.clone(),

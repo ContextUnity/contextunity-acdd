@@ -234,6 +234,9 @@ impl RunHarness {
             scope: Vec::new(),
             extended_scope: Vec::new(),
             active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
         }];
 
         let mut seq = 1u32;
@@ -269,6 +272,9 @@ impl RunHarness {
                 scope: vec![format!("src/{tref}.rs")],
                 extended_scope: Vec::new(),
                 active_span_id: None,
+                last_session_id: None,
+                reuse_count: 0,
+                last_context_tokens: None,
             });
             seq += 1;
 
@@ -301,6 +307,9 @@ impl RunHarness {
                 scope: vec![format!("src/{tref}.rs")],
                 extended_scope: Vec::new(),
                 active_span_id: None,
+                last_session_id: None,
+                reuse_count: 0,
+                last_context_tokens: None,
             });
             seq += 1;
         }

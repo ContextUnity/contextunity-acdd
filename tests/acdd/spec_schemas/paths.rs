@@ -618,6 +618,9 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         scope: vec!["src/owned/**".to_owned()],
         extended_scope: Vec::new(),
         active_span_id: None,
+        last_session_id: None,
+        reuse_count: 0,
+        last_context_tokens: None,
     };
 
     let req = ClaimContextRequest {

@@ -8,8 +8,10 @@
 pub mod backup;
 pub mod migrations;
 pub mod reader;
+mod row_decode;
 pub mod schema;
 pub mod tx;
+mod tx_ops;
 
 use crate::store::traits::{StateBackend, StateReader, StateTx};
 use crate::types::{

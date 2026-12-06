@@ -30,6 +30,7 @@ use crate::usecases::lifecycle::{
     acquire_repo_lock, append_trace_event, collect_integration_inputs, ensure_state_enabled,
     load_active_run_graph, parse_cursor_for_snapshot, primary_workspace_root,
     resolve_bound_node_worktree, resolve_repo_layout_optional, with_repo_lock_and_maintenance,
+    LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def;
 use crate::usecases::verify::find_machine_gate;
@@ -49,6 +50,23 @@ use budget::enforce_blueprint_max_net_loc;
 use freshness::{ensure_fresh_trace, inspect_submit_preflight, observe_existing_trace_freshness};
 use post_save::{attach_container_blackboard_cleanup, execute_post_save_git};
 
+/// Bounded retry for lock-free `save: none` SQLite CAS collisions (`ErrorCode::BackendConflict`).
+pub(crate) fn retry_on_backend_conflict<T>(
+    mut op: impl FnMut() -> Result<T, AcddError>,
+) -> Result<T, AcddError> {
+    const MAX_CAS_RETRIES: usize = 32;
+    let mut attempt = 0usize;
+    loop {
+        match op() {
+            Ok(val) => return Ok(val),
+            Err(err) if err.code == ErrorCode::BackendConflict && attempt + 1 < MAX_CAS_RETRIES => {
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 pub(crate) fn handle_submit_dyn(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
@@ -56,6 +74,83 @@ pub(crate) fn handle_submit_dyn(
     req: SubmitReq,
 ) -> Result<SubmitResp, AcddError> {
     ensure_state_enabled(config)?;
+    let primary = primary_workspace_root(config);
+    let inspect_flags = |loaded_opt: Option<&LoadedRunGraph>| -> (bool, bool, bool) {
+        loaded_opt
+            .and_then(|loaded| {
+                let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node).ok()?;
+                let node_id = cursor.to_node_id().ok()?;
+                let node = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id)?;
+                let gate = find_machine_gate(&loaded.machine_profile, node).ok()?;
+                let is_none = gate.save == crate::workflow::SavePolicy::None;
+                let skip_tree = loaded
+                    .machine_profile
+                    .save_none_skips_git_tree(&loaded.snapshot, node, gate);
+                let closes = loaded
+                    .machine_profile
+                    .gate_closes_container(&loaded.snapshot, node, gate);
+                Some((is_none, skip_tree, closes))
+            })
+            .unwrap_or((false, false, false))
+    };
+    let resolve_save_none = || {
+        let loaded_opt =
+            load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())
+                .ok();
+        let (is_save_none, skip_git_tree, closes_container) = inspect_flags(loaded_opt.as_ref());
+        (loaded_opt, is_save_none, skip_git_tree, closes_container)
+    };
+
+    let (initial_loaded, is_save_none, _, _) = resolve_save_none();
+
+    if is_save_none {
+        let trace_layout = resolve_repo_layout_optional(&primary)?;
+        let mut first_loaded = Some(initial_loaded);
+        let resp = retry_on_backend_conflict(|| {
+            let (loaded_opt, _, skip_git_tree, closes_container) = match first_loaded.take() {
+                Some(l) => {
+                    let (is_none, skip_tree, closes) = inspect_flags(l.as_ref());
+                    (l, is_none, skip_tree, closes)
+                }
+                None => resolve_save_none(),
+            };
+            let verified_hint = if req.action == SubmitAction::Pass {
+                let preflight = inspect_submit_preflight(
+                    config,
+                    backend,
+                    &primary,
+                    &req,
+                    loaded_opt.as_ref(),
+                    skip_git_tree,
+                )?;
+                if let Some(pf) = preflight {
+                    let fresh_digest = match pf.existing_fresh {
+                        Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
+                        None => None,
+                    };
+                    fresh_digest.map(|digest| (pf.current_tree, digest))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            submit_inner(
+                config,
+                backend,
+                None,
+                trace_layout.as_ref(),
+                req.clone(),
+                verified_hint.as_ref(),
+                skip_git_tree,
+                skip_git_tree && !closes_container,
+                loaded_opt,
+            )
+        })?;
+        backend.after_commit_maintenance()?;
+        return Ok(resp);
+    }
+
     if req.action == SubmitAction::Reject {
         return with_repo_lock_and_maintenance(config, backend, |_primary, layout| {
             submit_holding_repo_lock(config, backend, layout, req, None)
@@ -67,7 +162,7 @@ pub(crate) fn handle_submit_dyn(
 
     // Phase 1 (short `repo.lock`): preflight claim, immutable/scope state, and existing trace candidate.
     let pre_lock = acquire_repo_lock(layout.as_ref())?;
-    let preflight = inspect_submit_preflight(config, backend, &primary, &req)?;
+    let preflight = inspect_submit_preflight(config, backend, &primary, &req, None, false)?;
     drop(pre_lock);
 
     // Phase 2 (no `repo.lock`): check domain freshness without running verification.
@@ -104,6 +199,7 @@ fn prepare_submit_observations<'m>(
     recovered: Option<&RecoveredArchiveGitState>,
     req: &SubmitReq,
     verified_hint: Option<&(TreeOid, String)>,
+    lock_free: bool,
 ) -> Result<
     (
         ValidatedObservations,
@@ -123,13 +219,17 @@ fn prepare_submit_observations<'m>(
         return Ok((obs, None, std::borrow::Cow::Owned(relaxed)));
     }
 
-    let mut changed_paths = diff_scope_changed_paths(
-        target_worktree,
-        node.isolation,
-        node.baseline_commit.as_ref(),
-        node.claim_tree.as_ref(),
-        policy,
-    )?;
+    let mut changed_paths = if lock_free {
+        Vec::new()
+    } else {
+        diff_scope_changed_paths(
+            target_worktree,
+            node.isolation,
+            node.baseline_commit.as_ref(),
+            node.claim_tree.as_ref(),
+            policy,
+        )?
+    };
     if let Some(rec) = recovered {
         changed_paths.retain(|p| p != &rec.archive_rel);
     }
@@ -217,16 +317,17 @@ fn prepare_submit_observations<'m>(
         Vec::new()
     };
     let external_satisfied_deps = collect_external_satisfied_deps(config, snapshot)?;
-    let container_tree =
-        if admitted_scope.is_empty() && machine_gate.save.post_action() != SaveAction::Snapshot {
-            None
-        } else {
-            Some(current_scope_tree(
-                target_worktree,
-                Some(admitted_scope),
-                policy,
-            )?)
-        };
+    let container_tree = if lock_free
+        || (admitted_scope.is_empty() && machine_gate.save.post_action() != SaveAction::Snapshot)
+    {
+        None
+    } else {
+        Some(current_scope_tree(
+            target_worktree,
+            Some(admitted_scope),
+            policy,
+        )?)
+    };
     let obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
         container_tree,
@@ -253,8 +354,35 @@ pub(crate) fn submit_holding_repo_lock(
     req: SubmitReq,
     verified_hint: Option<&(TreeOid, String)>,
 ) -> Result<SubmitResp, AcddError> {
-    let loaded =
-        load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+    submit_inner(
+        config,
+        backend,
+        layout,
+        layout,
+        req,
+        verified_hint,
+        false,
+        false,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn submit_inner(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    locked_layout: Option<&RepoWorktreeLayout>,
+    trace_layout: Option<&RepoWorktreeLayout>,
+    req: SubmitReq,
+    verified_hint: Option<&(TreeOid, String)>,
+    skip_git_tree: bool,
+    skip_post_save_git: bool,
+    preloaded: Option<LoadedRunGraph>,
+) -> Result<SubmitResp, AcddError> {
+    let loaded = match preloaded {
+        Some(l) => l,
+        None => load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?,
+    };
     let snapshot = loaded.snapshot;
     let resolved_profile = loaded.profile;
     let machine_profile = loaded.machine_profile;
@@ -264,7 +392,7 @@ pub(crate) fn submit_holding_repo_lock(
     if req.action == SubmitAction::Reject {
         return handle_reject(
             backend,
-            layout,
+            trace_layout,
             config,
             &snapshot,
             &machine_profile,
@@ -306,21 +434,29 @@ pub(crate) fn submit_holding_repo_lock(
     )?;
 
     // Check stateless archive retry probe before trace/need checks when archive already landed before crash.
-    let recovered = probe_interrupted_archive(
-        config,
-        backend,
-        &snapshot,
-        node,
-        machine_gate,
-        &target_worktree,
-        &req,
-        &policy,
-    )?;
+    let recovered = if skip_post_save_git {
+        None
+    } else {
+        probe_interrupted_archive(
+            config,
+            backend,
+            &snapshot,
+            node,
+            machine_gate,
+            &target_worktree,
+            &req,
+            &policy,
+        )?
+    };
 
     let admitted_scope = container_scope(&snapshot, node);
-    let current_tree = match recovered.as_ref() {
-        Some(rec) => rec.current_tree.clone(),
-        None => current_scope_tree(&target_worktree, None, &policy)?,
+    let current_tree = if skip_git_tree {
+        TreeOid::new("0".repeat(40))?
+    } else {
+        match recovered.as_ref() {
+            Some(rec) => rec.current_tree.clone(),
+            None => current_scope_tree(&target_worktree, None, &policy)?,
+        }
     };
 
     let (obs, expected_digest, effective_machine_profile) = prepare_submit_observations(
@@ -339,6 +475,7 @@ pub(crate) fn submit_holding_repo_lock(
         recovered.as_ref(),
         &req,
         verified_hint,
+        skip_git_tree,
     )?;
 
     let expected_scoped_tree = obs.container_tree.as_ref().unwrap_or(&current_tree);
@@ -386,25 +523,29 @@ pub(crate) fn submit_holding_repo_lock(
             )?;
         }
 
-        execute_post_save_git(
-            config,
-            backend,
-            layout,
-            &primary,
-            &target_worktree,
-            &snapshot,
-            node,
-            machine_gate,
-            closes_container,
-            &cursor,
-            &admitted_scope,
-            &machine_profile.protected_paths,
-            &current_tree,
-            expected_scoped_tree,
-            &obs.now_utc,
-            &req,
-            &policy,
-        )?
+        if skip_post_save_git {
+            (None, None, None)
+        } else {
+            execute_post_save_git(
+                config,
+                backend,
+                locked_layout,
+                &primary,
+                &target_worktree,
+                &snapshot,
+                node,
+                machine_gate,
+                closes_container,
+                &cursor,
+                &admitted_scope,
+                &machine_profile.protected_paths,
+                &current_tree,
+                expected_scoped_tree,
+                &obs.now_utc,
+                &req,
+                &policy,
+            )?
+        }
     };
 
     // Single shared submit evaluation, container blackboard cleanup, and SQLite finalizer.
@@ -433,7 +574,7 @@ pub(crate) fn submit_holding_repo_lock(
         finalize_with_prune(
             config,
             backend,
-            layout,
+            locked_layout,
             &primary,
             &target_worktree,
             &snapshot,
@@ -461,7 +602,7 @@ pub(crate) fn submit_holding_repo_lock(
     let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
 
     let _ = append_trace_event(
-        layout,
+        trace_layout,
         &primary,
         &snapshot.run.run_id,
         &json!({
@@ -477,11 +618,18 @@ pub(crate) fn submit_holding_repo_lock(
         }),
     );
 
+    let new_node_status = plan
+        .node_patches
+        .iter()
+        .find(|p| p.node_id == node_id)
+        .map(|p| p.new_status)
+        .unwrap_or(NodeStatus::Completed);
+
     Ok(SubmitResp {
         run_id: snapshot.run.run_id,
         node_cursor: cursor,
         action: SubmitAction::Pass,
-        new_node_status: NodeStatus::Completed,
+        new_node_status,
         run_status: final_run_status,
         committed_oid,
         receipt: emitted_receipt,
@@ -493,7 +641,7 @@ pub(crate) fn submit_holding_repo_lock(
 
 fn handle_reject(
     backend: &dyn StateBackend,
-    layout: Option<&RepoWorktreeLayout>,
+    trace_layout: Option<&RepoWorktreeLayout>,
     config: &StateEngineConfig,
     snapshot: &RunGraphSnapshot,
     machine_profile: &MachineProfileInput,
@@ -541,7 +689,7 @@ fn handle_reject(
 
     let primary = primary_workspace_root(config);
     let _ = append_trace_event(
-        layout,
+        trace_layout,
         &primary,
         &snapshot.run.run_id,
         &json!({

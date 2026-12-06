@@ -119,6 +119,12 @@ pub struct ClaimResp {
     /// Cumulative rejected build/review cycles of the owning task against `limits.max_review_cycles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_cycles: Option<ReviewCycles>,
+    /// Agent session reuse decision (`fresh` or `reuse`) evaluated from `AgentReusePolicy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_action: Option<crate::runner::waves::SessionAction>,
+    /// Human-readable reason for `session_action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_reason: Option<String>,
     /// Tier 1: Mandatory contract/task specification excerpt.
     pub contract: Value,
     /// Tier 1: Mandatory resolved guidance entries (never truncated; fails with `GuidanceBudgetExceeded` on hard-cap overflow).
