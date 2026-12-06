@@ -5,6 +5,7 @@ use crate::git_ops::commit::{
     archive_spec_with_git, create_scoped_commit_with_expected, current_branch_name,
     current_head_commit, is_protected_main_branch, ArchiveCommitReq, ScopedCommitReq,
 };
+use crate::git_ops::integrate::{repack_run_worktree, RepackWorktreeReq};
 use crate::git_ops::snapshot::{save_task_snapshot, snapshot_prefix};
 use crate::git_ops::worktree::{
     cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo, RepoWorktreeLayout,
@@ -23,6 +24,7 @@ use crate::usecases::lifecycle::{
     compute_archive_relpath, effective_spec_collections, owning_collection_for, read_confined_utf8,
     snapshot_worktree_layout,
 };
+use crate::workflow::schema::{HandoffRepackMode, SavePolicy};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child, is_normalized_relative};
 use acdd_core::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
@@ -161,6 +163,20 @@ pub(super) fn execute_post_save_git(
             now_utc,
             req,
         )?;
+    }
+
+    if let SavePolicy::Handoff(h) = &machine_gate.save {
+        if let Some(repack_mode) = h.repack.filter(|m| *m != HandoffRepackMode::None) {
+            if let Some(base_commit) = snapshot.run.target_base_commit.clone() {
+                let _ = repack_run_worktree(&RepackWorktreeReq {
+                    worktree: target_worktree.to_path_buf(),
+                    base_commit,
+                    mode: repack_mode,
+                    allow_main: req.allow_main,
+                    squash_message: None,
+                })?;
+            }
+        }
     }
 
     let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral {

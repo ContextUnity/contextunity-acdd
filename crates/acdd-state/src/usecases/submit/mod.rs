@@ -8,7 +8,7 @@ mod freshness;
 mod post_save;
 
 use self::archive::RecoveredArchiveGitState;
-use crate::git_ops::integrate::verify_tasks_integrated;
+use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{
     current_scope_tree, diff_scope_changed_paths, remove_confined_file,
 };
@@ -33,6 +33,7 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def;
 use crate::usecases::verify::find_machine_gate;
+use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
@@ -207,7 +208,11 @@ fn prepare_submit_observations<'m>(
     let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate);
     let unintegrated_tasks = if closes_container && is_post_task_root_node(snapshot, node) {
         let inputs = collect_integration_inputs(snapshot);
-        verify_tasks_integrated(&snapshot.run.run_id, target_worktree, &inputs)?
+        let scope_mode = match &machine_gate.save {
+            SavePolicy::Handoff(h) => h.scope_mode.unwrap_or_default(),
+            _ => HandoffScopeMode::Lazy,
+        };
+        verify_tasks_integrated_with_mode(&snapshot.run.run_id, target_worktree, &inputs, scope_mode)?
     } else {
         Vec::new()
     };
