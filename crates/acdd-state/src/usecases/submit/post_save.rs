@@ -732,6 +732,7 @@ mod tests {
             retain_traces: 5,
             max_snapshot_file_bytes: None,
             allowed_binary_extensions: None,
+            claim_envelope_budget: None,
         };
         let s1 = SubtaskRef::new("S1").expect("subtask_ref");
         exec_tx_with(&backend, |tx| {

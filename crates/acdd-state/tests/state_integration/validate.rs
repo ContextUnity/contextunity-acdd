@@ -303,6 +303,7 @@ fn validate_workspace_config_profile_and_spec_matrix() {
         retain_traces: 5,
         max_snapshot_file_bytes: None,
         allowed_binary_extensions: None,
+        claim_envelope_budget: None,
     };
     let resolved_p =
         resolve_optional_workflow_ref_with_dirs(None, Some(root), Some(&cfg.modules), None)

@@ -370,6 +370,7 @@ pub fn base_config(root: &Path) -> StateEngineConfig {
         retain_traces: 5,
         max_snapshot_file_bytes: None,
         allowed_binary_extensions: None,
+        claim_envelope_budget: None,
     }
 }
 

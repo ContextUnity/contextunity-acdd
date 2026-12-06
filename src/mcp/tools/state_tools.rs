@@ -31,6 +31,8 @@ struct StateCallContext<'a> {
     state_db: Option<&'a Path>,
     code_db: Option<&'a Path>,
     adapter: &'a scanner::Adapter,
+    outer_response_policy: &'a ResponsePolicy,
+    output_format: OutputFormat,
     providers: std::sync::Arc<acdd_core::ports::CompositeDomainProvider>,
 }
 
@@ -48,7 +50,51 @@ impl StateCallContext<'_> {
     }
 
     fn execute_command(&self, cmd: StateCommand) -> Result<StateCommandOutput, AcddError> {
-        crate::state_bridge::execute_state_command(
+        self.execute_command_with_budget(cmd, None)
+    }
+
+    fn claim_envelope_budget(
+        &self,
+        via_state_tool: bool,
+    ) -> acdd_state::usecases::ClaimEnvelopeBudget {
+        let format = self.output_format;
+        acdd_state::usecases::ClaimEnvelopeBudget {
+            max_bytes: response::effective_budget(self.outer_response_policy),
+            measure: std::sync::Arc::new(move |claim: &acdd_state::context::ClaimResp| {
+                let text = match format {
+                    OutputFormat::Markdown => {
+                        if via_state_tool {
+                            crate::format::render_state_command_markdown(
+                                &StateCommandOutput::Claim(Box::new(claim.clone())),
+                                "acdd_state",
+                            )
+                        } else {
+                            crate::format::render_claim_markdown(claim)
+                        }
+                    }
+                    OutputFormat::Json => {
+                        if via_state_tool {
+                            StateCommandOutput::Claim(Box::new(claim.clone()))
+                                .into_untagged_json()
+                                .ok()
+                                .and_then(|val| serde_json::to_string(&val).ok())
+                                .unwrap_or_else(|| "null".to_owned())
+                        } else {
+                            serde_json::to_string(claim).unwrap_or_else(|_| "null".to_owned())
+                        }
+                    }
+                };
+                response::success_text_bytes(&text)
+            }),
+        }
+    }
+
+    fn execute_command_with_budget(
+        &self,
+        cmd: StateCommand,
+        claim_envelope_budget: Option<acdd_state::usecases::ClaimEnvelopeBudget>,
+    ) -> Result<StateCommandOutput, AcddError> {
+        crate::state_bridge::execute_state_command_with_budget(
             self.workspace_root,
             self.target_root,
             self.state_db,
@@ -56,6 +102,8 @@ impl StateCallContext<'_> {
             self.adapter,
             std::sync::Arc::clone(&self.providers),
             cmd,
+            false,
+            claim_envelope_budget,
         )
     }
 }
@@ -307,6 +355,8 @@ async fn run_state_blocking(
             state_db: state_db.as_deref(),
             code_db,
             adapter: &inner_adapter,
+            outer_response_policy: &adapter.response,
+            output_format,
             providers,
         });
         response::state_result(result, &adapter.response, output_format, title)
@@ -357,7 +407,12 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
             } else {
                 build_state_command_from_input(p, explicit)?
             };
-            let out = ctx.execute_command(cmd)?;
+            let is_swarm_claim = matches!(cmd, StateCommand::SwarmClaim(_));
+            let out = if is_swarm_claim {
+                ctx.execute_command_with_budget(cmd, Some(ctx.claim_envelope_budget(true)))?
+            } else {
+                ctx.execute_command(cmd)?
+            };
             let md = crate::format::render_state_command_markdown(&out, "acdd_state");
             let val = out.into_untagged_json()?;
             Ok((md, val))
@@ -380,7 +435,10 @@ pub(super) async fn acdd_claim(server: &Server, p: ClaimInput) -> CallToolResult
             worktree: explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf()),
             detail: p.detail.unwrap_or_default(),
         };
-        let out = ctx.execute_command(StateCommand::Claim(req))?;
+        let out = ctx.execute_command_with_budget(
+            StateCommand::Claim(req),
+            Some(ctx.claim_envelope_budget(false)),
+        )?;
         let StateCommandOutput::Claim(claim) = out else {
             unreachable!("Claim command always returns Claim output");
         };

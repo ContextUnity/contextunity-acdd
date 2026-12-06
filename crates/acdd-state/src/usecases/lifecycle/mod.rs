@@ -94,6 +94,7 @@ mod tests {
             retain_traces: 10,
             max_snapshot_file_bytes: None,
             allowed_binary_extensions: None,
+            claim_envelope_budget: None,
         };
 
         // 1. Manual worktrees profile never populates worktrees/branches into cleanup_manifest.

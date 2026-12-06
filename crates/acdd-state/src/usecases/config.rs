@@ -7,6 +7,23 @@ use acdd_core::subsystems::SubsystemRegistry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+/// Optional caller-supplied serialized envelope budget for [`crate::context::ClaimResp`].
+#[derive(Clone)]
+pub struct ClaimEnvelopeBudget {
+    /// Maximum serialized envelope size in bytes.
+    pub max_bytes: usize,
+    /// Computes the exact serialized envelope byte length for a candidate [`crate::context::ClaimResp`].
+    pub measure: std::sync::Arc<dyn Fn(&crate::context::ClaimResp) -> usize + Send + Sync>,
+}
+
+impl std::fmt::Debug for ClaimEnvelopeBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimEnvelopeBudget")
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Host configuration passed into [`super::StateEngine`] and [`super::StateQueryEngine`].
 #[derive(Debug, Clone)]
 pub struct StateEngineConfig {
@@ -34,6 +51,8 @@ pub struct StateEngineConfig {
     pub max_snapshot_file_bytes: Option<u64>,
     /// Optional normalized lowercase binary extensions exempt from NUL-byte rejection (`None` disables NUL check).
     pub allowed_binary_extensions: Option<BTreeSet<String>>,
+    /// Optional serialized envelope budget enforced before `claim` commits.
+    pub claim_envelope_budget: Option<ClaimEnvelopeBudget>,
 }
 
 impl StateEngineConfig {

@@ -6877,3 +6877,602 @@ gates:
     let bb_wait = bb_wait_json.get("BlackboardWait").unwrap_or(&bb_wait_json);
     assert_eq!(bb_wait["timed_out"], true, "{bb_wait_json}");
 }
+
+#[test]
+fn validate_tasks_when_item_true_false_and_first_nonempty_matrix() {
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_spec::types::ValidateReq;
+    use acdd_state::usecases::dto::{ClearReq, StartReq, StateCommand, StateCommandOutput};
+    use acdd_state::usecases::{StateEngine, StateQuery, StateQueryEngine, StateQueryOutput};
+    use std::sync::Arc;
+
+    let tmp = ScopedTempDir::create("acdd-swarm-validate-when").expect("tempdir");
+    let root = tmp.path();
+    super::support::init_git_repo_on_branch(root, "main");
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::create_dir_all(root.join("docs/plans")).unwrap();
+    fs::write(
+        root.join("acdd.yaml"),
+        "adapter_version: 1\nspecs:\n  plans:\n    path: docs/plans/*.md\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".acdd/workflows/item-when.yaml"),
+        r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks | input.tasks
+      gates:
+        - id: opt
+          agent: worker
+          proof: none
+          save: none
+          when: item.acceptance_criteria
+"#,
+    )
+    .unwrap();
+
+    // Case 1: declared task with empty `acceptance_criteria` (all child gates skipped by `when: item.acceptance_criteria`)
+    // passes both `validate` and `start`.
+    fs::write(
+        root.join("docs/plans/skip.md"),
+        r#"---
+id: PL-SKIP
+title: Skip all gates
+doc_type: plan
+status: active
+---
+### task: alpha
+```yaml
+task_ref: alpha
+target: "Empty acceptance_criteria skips child gate"
+scope:
+  - src/**
+```
+"#,
+    )
+    .unwrap();
+    // Case 2: declared task with non-empty `acceptance_criteria` admits `alpha.opt`.
+    fs::write(
+        root.join("docs/plans/admit.md"),
+        r#"---
+id: PL-ADMIT
+title: Admit optional gate
+doc_type: plan
+status: active
+---
+### task: alpha
+```yaml
+task_ref: alpha
+target: "Non-empty acceptance_criteria admits child gate"
+scope:
+  - src/**
+acceptance_criteria:
+  - ok
+```
+"#,
+    )
+    .unwrap();
+    // Case 3: empty declared tasks with `spec.tasks | input.tasks` fallback.
+    fs::write(
+        root.join("docs/plans/empty.md"),
+        r#"---
+id: PL-EMPTY
+title: Empty declared tasks
+doc_type: plan
+status: active
+---
+"#,
+    )
+    .unwrap();
+
+    let cfg = super::support::base_engine_config(root);
+    let providers = Arc::new(CompositeDomainProvider::default());
+    let q_engine = StateQueryEngine::open_read_only(cfg.clone(), Arc::clone(&providers)).unwrap();
+    let StateQueryOutput::Validate(val) = q_engine
+        .query(StateQuery::Validate(ValidateReq {
+            path: None,
+            explicit_config: None,
+            explicit_workflow: Some(".acdd/workflows/item-when.yaml".to_owned()),
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert!(val.valid, "validate failed: {:?}", val.diagnostics);
+
+    let engine = StateEngine::open(cfg, providers).unwrap();
+    for (spec_path, inputs) in [
+        ("docs/plans/skip.md", None),
+        ("docs/plans/admit.md", None),
+        (
+            "docs/plans/empty.md",
+            Some(
+                serde_json::json!({ "tasks": [{ "id": "fallback", "acceptance_criteria": ["ok"] }] }),
+            ),
+        ),
+    ] {
+        let StateCommandOutput::Start(started) = engine
+            .execute(StateCommand::Start(StartReq {
+                spec_path: Some(spec_path.to_owned()),
+                workflow: Some(".acdd/workflows/item-when.yaml".to_owned()),
+                in_place: true,
+                inputs,
+                ..Default::default()
+            }))
+            .unwrap_or_else(|e| panic!("start failed for {spec_path}: {e}"))
+        else {
+            unreachable!();
+        };
+        if started.run.status == acdd_state::types::RunStatus::Active {
+            engine
+                .execute(StateCommand::Clear(ClearReq {
+                    run: Some(started.run.run_id.to_string()),
+                    reason: Some("matrix cleanup".to_owned()),
+                    force: false,
+                    purge: false,
+                }))
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn mixed_save_none_and_mutating_shards_share_gate_level_contention_and_need_call_zero_tree() {
+    use acdd_core::errors::ErrorCode;
+    use acdd_core::ids::{TreeOid, WorkerId};
+    use acdd_core::ports::{
+        ActionCapability, CompositeDomainProvider, DomainActionReq, DomainActionResult,
+        DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
+    };
+    use acdd_core::response::Detail;
+    use acdd_core::schema::SchemaDef;
+    use acdd_state::types::SubmitAction;
+    use acdd_state::usecases::dto::{
+        ClaimReq, ClearReq, NextReq, ShowReq, StartReq, StateCommand, StateCommandOutput,
+        SubmitReq, VerifyReq,
+    };
+    use acdd_state::usecases::{StateEngine, StateQuery, StateQueryEngine, StateQueryOutput};
+    use std::sync::Arc;
+
+    struct DummyCallProvider;
+    impl DomainProvider for DummyCallProvider {
+        fn domain_id(&self) -> &str {
+            "dummy"
+        }
+        fn capabilities(&self) -> DomainCapabilities {
+            DomainCapabilities {
+                actions: vec![ActionCapability {
+                    name: "ping".to_owned(),
+                    input_schema: SchemaDef::object(),
+                    mutating: false,
+                    supports_result_lookup: false,
+                }],
+                ..Default::default()
+            }
+        }
+        fn run_check(
+            &self,
+            _check: &str,
+            _params: &serde_json::Value,
+            _req: &DomainCheckReq,
+        ) -> anyhow::Result<DomainCheckOutcome> {
+            unreachable!()
+        }
+        fn provide_context(
+            &self,
+            _lens: &str,
+            _req: &DomainContextReq,
+        ) -> anyhow::Result<serde_json::Value> {
+            unreachable!()
+        }
+        fn execute_action(
+            &self,
+            _action: &str,
+            _params: &serde_json::Value,
+            _idempotency_key: &str,
+            _req: &DomainActionReq,
+        ) -> anyhow::Result<DomainActionResult> {
+            Ok(DomainActionResult {
+                output: serde_json::json!({"ok": true}),
+                summary: "ok".to_owned(),
+            })
+        }
+    }
+
+    let tmp = ScopedTempDir::create("acdd-swarm-mixed-save").expect("tempdir");
+    let root = tmp.path();
+    super::support::init_git_repo_on_branch(root, "main");
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+    fs::create_dir_all(root.join("docs/plans")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    fs::write(
+        root.join("acdd.yaml"),
+        "adapter_version: 1\nspecs:\n  plans:\n    path: docs/plans/*.md\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/plans/mixed.md"),
+        r#"---
+id: PL-MIXED
+title: Mixed shards
+doc_type: plan
+status: active
+---
+### task: alpha
+```yaml
+task_ref: alpha
+target: "Alpha"
+scope:
+  - src/**
+```
+### task: bravo
+```yaml
+task_ref: bravo
+target: "Bravo"
+scope:
+  - src/**
+```
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join(".acdd/workflows/mixed.yaml"),
+        r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      max_concurrency: 2
+      gates:
+        - id: first
+          agent: worker
+          call: dummy.ping
+          proof: none
+          save: none
+          pass: check
+        - id: check
+          agent: worker
+          need: [first]
+          proof: none
+          save: none
+          pass: last
+        - id: last
+          agent: worker
+          proof: none
+          save: readonly
+"#,
+    )
+    .unwrap();
+    super::support::git_cmd(root, &["add", "."]);
+    super::support::git_cmd(root, &["commit", "-m", "seed"]);
+
+    let zero_tree = TreeOid::new("0".repeat(40)).unwrap();
+    let mut cfg = super::support::base_engine_config(root);
+    cfg.modules.domains.insert("dummy".to_owned(), true);
+    let providers = Arc::new(
+        CompositeDomainProvider::with_module_flags(
+            vec![Arc::new(DummyCallProvider)],
+            cfg.modules.domains.clone(),
+        )
+        .unwrap(),
+    );
+    let engine = StateEngine::open(cfg.clone(), Arc::clone(&providers)).unwrap();
+
+    // 1. InPlace: alpha claims `first` (save:none+call) and `last` (save:readonly+need).
+    //    `alpha.first` stays on TreeOid::zero() across claim/verify/submit.
+    //    While `alpha.last` is InProgress, `next` still surfaces `bravo.first`, and both
+    //    explicit and automatic `claim` admit `bravo.first` (save:none).
+    let StateCommandOutput::Start(started) = engine
+        .execute(StateCommand::Start(StartReq {
+            spec_path: Some("docs/plans/mixed.md".to_owned()),
+            workflow: Some(".acdd/workflows/mixed.yaml".to_owned()),
+            in_place: true,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    let run_id = started.run.run_id.to_string();
+
+    let StateCommandOutput::Claim(c_af) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run_id.clone()),
+            node: Some("alpha.first".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(c_af.candidate_tree, zero_tree);
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(run_id.clone()),
+            node: "alpha.first".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_af.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run_id.clone()),
+            node: "alpha.first".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_af.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+
+    // Also verify `alpha.check` (save: none, need: [first]) stays on zero_tree across claim/verify/submit.
+    let StateCommandOutput::Claim(c_ac) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run_id.clone()),
+            node: Some("alpha.check".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(c_ac.candidate_tree, zero_tree);
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(run_id.clone()),
+            node: "alpha.check".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_ac.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run_id.clone()),
+            node: "alpha.check".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_ac.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+
+    // Enter mutating `alpha.last` (save: readonly).
+    engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run_id.clone()),
+            node: Some("alpha.last".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap();
+
+    // `next` must still surface `bravo.first` (save:none) despite overlapping `src/**`.
+    let q_engine = StateQueryEngine::open_read_only(cfg.clone(), Arc::clone(&providers)).unwrap();
+    let StateQueryOutput::Next(next) = q_engine
+        .query(StateQuery::Next(NextReq {
+            run: Some(run_id.clone()),
+            limit: None,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert!(
+        next.ready_cursors.iter().any(|c| c == "bravo.first"),
+        "expected bravo.first in ready_cursors, got {:?}",
+        next.ready_cursors
+    );
+
+    // Automatic `claim` (node: None) admits `bravo.first`!
+    let StateCommandOutput::Claim(c_bf) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(run_id.clone()),
+            node: None,
+            worker_id: WorkerId::new("w2").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(c_bf.node_cursor.to_string(), "bravo.first");
+    assert_eq!(c_bf.candidate_tree, zero_tree);
+
+    engine
+        .execute(StateCommand::Clear(ClearReq {
+            run: Some(run_id),
+            reason: Some("inplace done".to_owned()),
+            force: false,
+            purge: false,
+        }))
+        .unwrap();
+
+    // 2. Worktree + Managed: `alpha.first` (save:none) stays on shared run checkout
+    //    (parent_task.worktree == None), while `alpha.last` (save:readonly) creates & binds
+    //    the managed shard worktree `.worktrees/<run>-alpha`.
+    let StateCommandOutput::Start(wt_started) = engine
+        .execute(StateCommand::Start(StartReq {
+            spec_path: Some("docs/plans/mixed.md".to_owned()),
+            workflow: Some(".acdd/workflows/mixed.yaml".to_owned()),
+            worktree: true,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    let wt_run = wt_started.run.run_id.to_string();
+    let StateCommandOutput::Claim(wt_af) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(wt_run.clone()),
+            node: Some("alpha.first".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(
+        wt_af.worktree,
+        wt_started.run.worktree.as_deref().unwrap(),
+        "save:none must use shared run checkout"
+    );
+    let StateQueryOutput::Show(show_alpha) = q_engine
+        .query(StateQuery::Show(ShowReq {
+            run: Some(wt_run.clone()),
+            node: Some("alpha".to_owned()),
+            artifact: None,
+            include_profile: false,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(
+        show_alpha.node.as_ref().and_then(|n| n.worktree.as_deref()),
+        None,
+        "save:none must leave parent task worktree provisional (None)"
+    );
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(wt_run.clone()),
+            node: "alpha.first".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(wt_af.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(wt_run.clone()),
+            node: "alpha.first".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(wt_af.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+    let StateCommandOutput::Claim(wt_ac) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(wt_run.clone()),
+            node: Some("alpha.check".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(wt_run.clone()),
+            node: "alpha.check".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(wt_ac.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(wt_run.clone()),
+            node: "alpha.check".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(wt_ac.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+    let StateCommandOutput::Claim(wt_al) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(wt_run.clone()),
+            node: Some("alpha.last".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert!(
+        wt_al.worktree.ends_with("-alpha"),
+        "mutating boundary must create managed shard worktree, got {}",
+        wt_al.worktree
+    );
+    let _ = ErrorCode::TaskScopeConflict;
+}

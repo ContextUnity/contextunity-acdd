@@ -148,6 +148,7 @@ fn open_engine_for_root(root: &Path) -> StateEngine {
         retain_traces: adapter.retain_traces,
         max_snapshot_file_bytes: adapter.limits.max_snapshot_file_bytes,
         allowed_binary_extensions: None,
+        claim_envelope_budget: None,
     };
     StateEngine::open(cfg, providers).unwrap()
 }
@@ -572,6 +573,7 @@ status: planned
             retain_traces: tight_adapter.retain_traces,
             max_snapshot_file_bytes: tight_adapter.limits.max_snapshot_file_bytes,
             allowed_binary_extensions: None,
+            claim_envelope_budget: None,
         },
         tight_providers,
     )

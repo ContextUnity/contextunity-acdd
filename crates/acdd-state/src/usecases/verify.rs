@@ -251,36 +251,15 @@ pub(crate) fn handle_verify_with_failure_return(
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
     let started_at = acdd_core::telemetry::now_utc_iso_ms();
     let (candidate_tree_before, pre_changed_paths, lint_changed_paths) = if skip_git_tree {
-        let lint_changed = if initial_machine_gate
-            .checks
-            .iter()
-            .any(|c| c.qualified_name == "code.lint")
-        {
-            if let Some(ref base) = initial_node.baseline_commit {
-                diff_scope_changed_paths(
-                    &target_worktree,
-                    crate::types::IsolationMode::Worktree,
-                    Some(base),
-                    None,
-                    &policy,
-                )?
-            } else if let Ok(head_oid) =
-                crate::git_ops::commit::current_head_commit(&target_worktree)
-            {
-                diff_scope_changed_paths(
-                    &target_worktree,
-                    crate::types::IsolationMode::Worktree,
-                    Some(&head_oid),
-                    None,
-                    &policy,
-                )?
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-        (TreeOid::new("0".repeat(40))?, Vec::new(), lint_changed)
+        let (pre, lint) = crate::usecases::submit::save_none_verify_paths(
+            &loaded.snapshot,
+            initial_node,
+            initial_machine_gate,
+            &initial_admitted_scope,
+            &target_worktree,
+            &policy,
+        )?;
+        (TreeOid::new("0".repeat(40))?, pre, lint)
     } else {
         let tree = current_scope_tree(&target_worktree, None, &policy)?;
         let changed = diff_scope_changed_paths(
@@ -624,7 +603,15 @@ pub(crate) fn handle_verify_with_failure_return(
     let latest_node = verify_active_node_cas(&latest_snapshot, &node_id, &req, Some(&captured))?;
 
     let (candidate_tree_after, post_changed_paths) = if skip_git_tree {
-        (candidate_tree_before.clone(), Vec::new())
+        let (post_changed, _) = crate::usecases::submit::save_none_verify_paths(
+            &latest_snapshot,
+            latest_node,
+            initial_machine_gate,
+            &admitted_scope,
+            &target_worktree,
+            &policy,
+        )?;
+        (candidate_tree_before.clone(), post_changed)
     } else {
         (
             current_scope_tree(&target_worktree, None, &policy)?,

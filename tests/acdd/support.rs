@@ -28,6 +28,7 @@ pub(crate) fn base_engine_config(workspace_root: &Path) -> StateEngineConfig {
         retain_traces: 20,
         max_snapshot_file_bytes: None,
         allowed_binary_extensions: None,
+        claim_envelope_budget: None,
     }
 }
 

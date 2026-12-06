@@ -5,6 +5,8 @@
 mod ctx;
 mod materialize;
 mod over;
+
+pub(crate) use over::resolve_swarm_over_with_origin;
 mod transitions;
 
 pub(crate) use ctx::{

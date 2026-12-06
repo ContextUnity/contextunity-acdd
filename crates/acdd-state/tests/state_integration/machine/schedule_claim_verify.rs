@@ -160,7 +160,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
 
 #[test]
 fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
-    let (profile, mut snap) =
+    let (mut profile, mut snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::Worktree, false);
     let obs = obs_with_tree(tree('a'));
 
@@ -285,7 +285,17 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
         }
     }
 
-    // Scope overlap against already-claimed unfinished task T1 fails with TASK_SCOPE_CONFLICT.
+    // Scope overlap against already-claimed unfinished mutating task T1 fails with TASK_SCOPE_CONFLICT.
+    for g in profile.gates.iter_mut().flat_map(|g| {
+        g.swarm
+            .as_mut()
+            .into_iter()
+            .flat_map(|sw| sw.gates.iter_mut())
+    }) {
+        if g.id.as_str() == "build" {
+            g.save = acdd_state::workflow::SavePolicy::Readonly(Default::default());
+        }
+    }
     snap.nodes
         .iter_mut()
         .find(|n| n.node_id == "task:T3")

@@ -5,6 +5,8 @@
 mod archive;
 mod budget;
 mod freshness;
+
+pub(crate) use freshness::save_none_verify_paths;
 mod post_save;
 
 use self::archive::RecoveredArchiveGitState;
