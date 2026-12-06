@@ -69,7 +69,7 @@ pub(super) fn enforce_blueprint_max_net_loc(
         None => fail(format!(
             "task '{task_ref}' production net LOC delta (+{net_loc}) exceeds blueprint budget max_net_loc={max_net_loc}; reuse existing canonical owners or simplify the implementation, or {required}"
         )),
-        Some((author, _)) if is_self_author(snapshot, node, machine_gate.role.as_deref(), &author) => {
+        Some((author, _)) if is_self_author(snapshot, node, machine_gate.agent.as_deref(), &author) => {
             fail(format!(
                 "budget approval for task '{task_ref}' (+{net_loc} net LOC) cannot be self-approved by implementer '{author}'; {required}"
             ))

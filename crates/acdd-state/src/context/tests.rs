@@ -7,7 +7,7 @@ use crate::types::{
 use crate::workflow::{
     resolve_workflow_ref_with_dirs,
     schema::{GateGuidanceRef, GuidanceEntry, InlineGuidance},
-    GateDef, ResolvedWorkflow, RoleDef,
+    AgentDef, GateDef, ResolvedWorkflow,
 };
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
@@ -97,12 +97,12 @@ fn base_request() -> ClaimContextRequest {
         GuidanceEntry::Text("Follow rules".to_owned()),
     );
     profile
-        .roles
-        .insert("builder".to_owned(), RoleDef::default());
+        .agents
+        .insert("builder".to_owned(), AgentDef::default());
 
     let gate = GateDef {
         id: "build".to_owned(),
-        role: Some("builder".to_owned()),
+        agent: Some("builder".to_owned()),
         guidance: vec![GateGuidanceRef::Slot("g1".to_owned())],
         context: vec!["code.symbols".into(), "code.tests".into()],
         ..Default::default()
@@ -1018,10 +1018,7 @@ fn profile_gates_claim_context_window_budget_matrix() {
         ("default", ".acdd/workflows/default.yaml"),
         ("hotfix", "hotfix"),
         ("documentation", "documentation"),
-        (
-            "spec_planning",
-            "skills/acdd/references/acdd-workflow-examples/spec_planning.yaml",
-        ),
+        ("code", "code"),
     ] {
         let profile = resolve_workflow_ref_with_dirs(
             workflow_ref,
@@ -1033,8 +1030,8 @@ fn profile_gates_claim_context_window_budget_matrix() {
 
         let mut leaf_gates: Vec<(String, GateDef, bool)> = Vec::new();
         for g in &profile.gates {
-            if let Some(tb) = &g.tasks {
-                for sub in &tb.gates {
+            if let Some(sw) = &g.swarm {
+                for sub in &sw.gates {
                     leaf_gates.push((format!("{}.{}", g.id, sub.id), sub.clone(), true));
                 }
             } else if g.gates.is_empty() {

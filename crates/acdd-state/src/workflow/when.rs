@@ -87,11 +87,6 @@ impl WhenExpr {
         }
         Ok(())
     }
-
-    /// Return a canonical normalized string representation for structural `- tasks:` matching.
-    pub fn normalized(&self) -> String {
-        self.to_string()
-    }
 }
 
 impl fmt::Display for WhenExpr {
@@ -119,11 +114,11 @@ fn write_and_operand(expr: &WhenExpr, f: &mut fmt::Formatter<'_>) -> fmt::Result
     }
 }
 
-/// Normalize an optional `when:` expression string for structural patch comparison.
-pub fn normalize_optional_when(raw: Option<&str>) -> Result<Option<String>, AcddError> {
+/// Normalize an optional `when:` expression string for canonical workflow comparison.
+pub(crate) fn normalize_optional_when(raw: Option<&str>) -> Result<Option<String>, AcddError> {
     match raw {
         None => Ok(None),
-        Some(text) => Ok(Some(WhenExpr::parse(text)?.normalized())),
+        Some(text) => Ok(Some(WhenExpr::parse(text)?.to_string())),
     }
 }
 
@@ -331,7 +326,7 @@ mod tests {
             expr.validate_tags(&allowed, "test").expect("known tags");
             let tag_vec: Vec<String> = tags.iter().map(|s| (*s).to_owned()).collect();
             assert_eq!(expr.eval(&tag_vec), expect_eval, "eval {raw} on {tags:?}");
-            assert_eq!(expr.normalized(), expect_norm, "norm {raw}");
+            assert_eq!(expr.to_string(), expect_norm, "norm {raw}");
         }
 
         let bad_cases: &[(&str, bool)] = &[

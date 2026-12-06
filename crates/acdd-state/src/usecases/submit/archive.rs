@@ -52,7 +52,7 @@ pub(super) fn probe_interrupted_archive(
     req: &SubmitReq,
     policy: &WorkspacePathPolicy,
 ) -> Result<Option<RecoveredArchiveGitState>, AcddError> {
-    if !machine_gate.save.archive || snapshot.run.is_ephemeral {
+    if !machine_gate.save.archive() || snapshot.run.is_ephemeral {
         return Ok(None);
     }
     let Some(ref spec_rel) = snapshot.run.spec_path else {
@@ -190,7 +190,7 @@ pub(super) fn probe_interrupted_archive(
     }
 
     let current_tree = current_scope_tree(target_worktree, None, policy)?;
-    if machine_gate.save.immutable && node.claim_tree.as_ref() != Some(&current_tree) {
+    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
         return Err(AcddError::new(
             ErrorCode::TaskCandidateMismatch,
             format!(
@@ -210,7 +210,7 @@ pub(super) fn probe_interrupted_archive(
         &trailer_needle,
     )?;
 
-    let should_commit = machine_gate.save.post == SaveAction::Commit;
+    let should_commit = machine_gate.save.post_action() == SaveAction::Commit;
     if should_commit {
         let Some(ref commit_oid) = has_claim_commit else {
             if checked_child(target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.is_file()) {
@@ -346,12 +346,10 @@ fn archive_tasks_match_expected(
 }
 
 pub(super) fn relax_need_for_node(profile: &mut MachineProfileInput, gate_id: &str) {
-    for item in &mut profile.gates {
-        if let crate::machine::MachineGraphItem::Gate(g) = item {
-            if g.id.as_str() == gate_id {
-                g.need.clear();
-                g.save.immutable = false;
-            }
+    for gate in &mut profile.gates {
+        if gate.id.as_str() == gate_id {
+            gate.need.clear();
+            gate.save.clear_immutable();
         }
     }
 }

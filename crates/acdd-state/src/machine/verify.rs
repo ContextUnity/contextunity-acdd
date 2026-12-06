@@ -134,7 +134,7 @@ pub fn evaluate_verify(
     let preconditions = build_preconditions(snapshot, &[node.node_id.as_str()], Some(node));
 
     let failure_transition = if let Err(ref err) = outcome {
-        if gate.role.is_none()
+        if gate.agent.is_none()
             && gate.fail.is_some()
             && err.code != ErrorCode::MutatingActionUncertainOutcome
         {
@@ -506,9 +506,8 @@ fn build_mechanical_failure_transition(
 mod tests {
     use super::evaluate_verify;
     use crate::machine::inputs::{
-        ActionExecutionOutcome, MachineGateDef, MachineGitPolicy, MachineGraphItem,
-        MachineProfileInput, MachineProofKind, MachineTasksBlockDef, VerifyExecutionObservation,
-        VerifyInput,
+        ActionExecutionOutcome, MachineGateDef, MachineGitPolicy, MachineProfileInput,
+        MachineProofKind, VerifyExecutionObservation, VerifyInput,
     };
     use crate::types::{
         ClaimOutcome, GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, NodeStatus,
@@ -731,10 +730,15 @@ mod tests {
                 tags: BTreeSet::from(["default".to_owned()]),
                 proof_schemas: BTreeMap::new(),
                 max_review_cycles: 3,
-                gates: vec![MachineGraphItem::TasksBlock(MachineTasksBlockDef {
-                    when: None,
-                    gates: vec![gate],
-                })],
+                gates: vec![MachineGateDef {
+                    swarm: Some(acdd_core::SwarmDef {
+                        over: acdd_core::WithSource::Expr("spec.tasks".to_owned()),
+                        gates: vec![gate],
+                        max_concurrency: None,
+                        supervisor: None,
+                    }),
+                    ..MachineGateDef::minimal(GateId::new("tasks").expect("gate_id"))
+                }],
             };
             let input = VerifyInput {
                 node_cursor: NodeCursor::task(t1.clone(), vec![build_gate.clone()]),

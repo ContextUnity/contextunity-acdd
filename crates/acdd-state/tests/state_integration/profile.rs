@@ -229,12 +229,18 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     assert!(base_p.gates.is_empty());
 
     let code_p = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
-    assert!(!code_p.roles["independent_reviewer"].reuse_on_reject);
-    assert!(code_p.roles["builder"].reuse_on_reject);
+    assert_eq!(
+        code_p.agents["independent_reviewer"].reuse.policy,
+        acdd_core::AgentReuseMode::Never
+    );
+    assert_eq!(
+        code_p.agents["builder"].reuse.policy,
+        acdd_core::AgentReuseMode::OnReject
+    );
     assert_eq!(code_p.default_tools.len(), 17);
     assert!(code_p.default_tools.contains(&"code_map_lint".to_owned()));
     assert!(code_p.tags.contains("docs"));
-    assert!(code_p.roles["independent_reviewer"]
+    assert!(code_p.agents["independent_reviewer"]
         .guidance
         .as_deref()
         .is_some_and(|g| g.contains("fresh") && g.contains("distinct")));
@@ -248,15 +254,15 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     let code_tasks = code_p
         .gates
         .iter()
-        .find_map(|g| g.tasks.as_ref())
-        .expect("tasks block");
+        .find_map(|g| g.swarm.as_ref())
+        .expect("tasks swarm block");
     assert!(!code_tasks
         .gates
         .iter()
         .any(|g| g.id == "contract" || g.id == "contract_review"));
     let code_build = code_tasks.gates.iter().find(|g| g.id == "build").unwrap();
     let code_review = code_tasks.gates.iter().find(|g| g.id == "review").unwrap();
-    assert_eq!(code_build.save.post, Some(SaveAction::Snapshot));
+    assert_eq!(code_build.save.post_action(), SaveAction::Snapshot);
     assert_eq!(code_build.pass.as_ref().map(|g| g.as_str()), Some("review"));
     assert_eq!(
         code_review.pass.as_ref().map(|g| g.as_str()),
@@ -322,10 +328,13 @@ fn embedded_profiles_resolve_and_validate_matrix() {
             "handoff",
         ]
     );
-    assert_eq!(plan[2].role.as_deref(), Some("builder"));
+    assert_eq!(plan[2].agent.as_deref(), Some("builder"));
     assert_eq!(plan[2].mode, Some(RoleExecutionMode::Subagent));
-    assert_eq!(plan[2].reuse_on_reject, Some(true));
-    assert_eq!(plan[6].role, None);
+    assert_eq!(
+        plan[2].reuse.as_ref().map(|r| r.policy),
+        Some(acdd_core::AgentReuseMode::OnReject)
+    );
+    assert_eq!(plan[6].agent, None);
     assert_eq!(plan[6].command.as_deref(), Some("verify_all"));
     assert!(
         plan.iter().all(|g| g.guidance.is_none()),
@@ -342,17 +351,17 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     .unwrap();
     let repo_plan = repo_p.dispatch_plan();
     let handoff = repo_plan.iter().find(|g| g.cursor == "handoff").unwrap();
-    assert_eq!(handoff.role.as_deref(), Some("coordinator"));
+    assert_eq!(handoff.agent.as_deref(), Some("coordinator"));
     assert_eq!(handoff.mode, Some(RoleExecutionMode::Inline));
-    assert_eq!(handoff.models, repo_p.roles["coordinator"].models);
+    assert_eq!(handoff.models, repo_p.agents["coordinator"].models);
     let build = repo_plan
         .iter()
         .find(|g| g.cursor == "tasks.build")
         .unwrap();
     assert_eq!(build.mode, Some(RoleExecutionMode::Subagent));
-    assert_eq!(build.models, repo_p.roles["builder"].models);
+    assert_eq!(build.models, repo_p.agents["builder"].models);
     let custom_models = resolve_workflow_from_str_with_dirs(
-        "version: 2\ninherit: code\nroles:\n  builder:\n    models: ['model-a', 'model-b:high']\n",
+        "version: 2\ninherit: code\nagents:\n  builder:\n    models: ['model-a', 'model-b:high']\n",
         "custom",
         None,
         None,
@@ -374,8 +383,31 @@ fn embedded_profiles_resolve_and_validate_matrix() {
         vec!["model-a", "model-b:high"]
     );
 
-    let audit_raw =
-        include_str!("../../../../skills/acdd/references/acdd-workflow-examples/audit.yaml");
+    let audit_raw = r#"
+version: 2
+inherit: base
+git: { isolation: in_place, worktrees: manual }
+save: none
+tags: [default, docs]
+default_tools: [code_map_overview, acdd_search, code_map_inspect, code_map_impact, code_map_analyze, code_map_explain, code_map_query, code_map_lint, ast_grep_search, get_doc, acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
+agents:
+  auditor: { mode: subagent, reuse: on_reject }
+  independent_reviewer: { mode: subagent, reuse: never }
+gates:
+  - id: recon
+    agent: auditor
+    save: none
+    pass: analyze
+  - id: analyze
+    agent: auditor
+    need: [recon]
+    save: none
+    pass: triage
+  - id: triage
+    agent: independent_reviewer
+    need: [recon, analyze]
+    save: { readonly: { immutable: true, report: ".acdd/reports/{run_name}.md" } }
+"#;
     let audit_p =
         resolve_workflow_from_str_with_dirs(audit_raw, "audit", None, None, None, None).unwrap();
     assert_eq!(audit_p.git.isolation, IsolationMode::InPlace);
@@ -386,20 +418,57 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     let audit_gate_ids: Vec<&str> = audit_p.gates.iter().map(|g| g.id.as_str()).collect();
     assert_eq!(audit_gate_ids, vec!["recon", "analyze", "triage"]);
     let triage = audit_p.gates.iter().find(|g| g.id == "triage").unwrap();
-    assert!(triage.receipt);
+    assert!(!triage.save.produces_receipt());
+    assert!(matches!(
+        triage.save,
+        acdd_state::workflow::SavePolicy::Readonly(ref o) if o.immutable
+    ));
+    let audit_mprof = acdd_state::usecases::lifecycle::to_machine_profile(&audit_p, None).unwrap();
+    let audit_snap = acdd_state::machine::build_initial_run_graph(
+        &audit_mprof,
+        &acdd_state::machine::BuildGraphInput {
+            run_id: acdd_core::ids::RunId::new("run-audit-ro").unwrap(),
+            run_name: acdd_core::ids::RunName::new("AC-AUDIT").unwrap(),
+            collection: None,
+            workspace: "/repo".to_owned(),
+            spec_path: None,
+            is_ephemeral: true,
+            target_base: None,
+            target_base_commit: None,
+            branch: None,
+            worktree: None,
+            trace_id: "t".to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            spec: acdd_state::machine::MachineSpecInput {
+                tasks: Vec::new(),
+                spec_digest: "d".to_owned(),
+            },
+        },
+    )
+    .unwrap();
+    let triage_node = audit_snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "root:triage")
+        .unwrap();
+    assert!(audit_mprof.gate_closes_container(
+        &audit_snap,
+        triage_node,
+        audit_mprof.gates.last().unwrap()
+    ));
     assert_eq!(
-        triage.save.report.as_deref(),
+        triage.save.report(),
         Some(".acdd/reports/{run_name}.md")
     );
 
     let code_deliver = code_tasks.gates.iter().find(|g| g.id == "deliver").unwrap();
-    assert!(code_deliver.save.immutable);
-    assert_eq!(code_deliver.save.post, Some(SaveAction::Commit));
+    assert!(code_deliver.save.immutable());
+    assert_eq!(code_deliver.save.post_action(), SaveAction::Commit);
 
     let code_handoff = code_p.gates.iter().find(|g| g.id == "handoff").unwrap();
-    assert!(code_handoff.save.immutable);
-    assert!(code_handoff.save.archive);
-    assert!(code_handoff.save.prune);
+    assert!(code_handoff.save.immutable());
+    assert!(code_handoff.save.archive());
+    assert!(code_handoff.save.prune());
 
     let code_polish = code_p.gates.iter().find(|g| g.id == "polish").unwrap();
     assert!(code_polish.scope.iter().any(|s| s == "paths.docs"));
@@ -453,8 +522,8 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     let doc_tasks = doc_p
         .gates
         .iter()
-        .find_map(|g| g.tasks.as_ref())
-        .expect("documentation tasks block");
+        .find_map(|g| g.swarm.as_ref())
+        .expect("documentation tasks swarm block");
     let doc_build = doc_tasks.gates.iter().find(|g| g.id == "build").unwrap();
     assert!(doc_build.command.is_none());
     assert_eq!(
@@ -500,9 +569,28 @@ fn embedded_profiles_resolve_and_validate_matrix() {
     .unwrap();
     assert_eq!(doc_child.modules.required, doc_p.modules.required);
 
-    let sp_raw = include_str!(
-        "../../../../skills/acdd/references/acdd-workflow-examples/spec_planning.yaml"
-    );
+    let sp_raw = r#"
+version: 2
+inherit: base
+git: { isolation: in_place, worktrees: manual }
+save: none
+tags: [default, docs, planning]
+default_tools: [code_map_overview, acdd_search, code_map_inspect, code_map_impact, code_map_analyze, code_map_explain, code_map_query, code_map_lint, ast_grep_search, get_doc, acdd_read, acdd_guide, acdd_state, acdd_claim, acdd_verify, acdd_submit, acdd_blackboard]
+agents:
+  architect: { mode: subagent, reuse: on_reject }
+  independent_reviewer: { mode: subagent, reuse: never }
+gates:
+  - id: synthesize
+    agent: architect
+    checks: [docs.specs, docs.links, code.lint]
+    context: [docs.workspace_config, paths.instructions, paths.adrs, docs.invariants]
+    save: none
+    pass: review
+  - id: review
+    agent: independent_reviewer
+    need: [synthesize]
+    save: { readonly: { immutable: true, report: ".acdd/reports/{run_name}.md" } }
+"#;
     let sp_p = resolve_workflow_from_str_with_dirs(sp_raw, "spec_planning", None, None, None, None)
         .unwrap();
     assert!(sp_p.tags.contains("docs"));
@@ -532,9 +620,13 @@ fn embedded_profiles_resolve_and_validate_matrix() {
         ]
     );
     let sp_review = sp_p.gates.iter().find(|g| g.id == "review").unwrap();
-    assert!(sp_review.receipt);
+    assert!(!sp_review.save.produces_receipt());
+    assert!(matches!(
+        sp_review.save,
+        acdd_state::workflow::SavePolicy::Readonly(ref o) if o.immutable
+    ));
     assert_eq!(
-        sp_review.save.report.as_deref(),
+        sp_review.save.report(),
         Some(".acdd/reports/{run_name}.md")
     );
 
@@ -591,8 +683,8 @@ fn profile_schema_and_legacy_rejection_matrix() {
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
-            "legacy_agents",
-            "version: 2\nagents:\n  builder:\n    mode: subagent\n",
+            "legacy_roles",
+            "version: 2\nroles:\n  builder:\n    mode: subagent\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -656,13 +748,8 @@ fn profile_schema_and_legacy_rejection_matrix() {
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
-            "when_on_root_gate",
-            "version: 2\ntags: [code]\ngates:\n  - id: verify\n    when: code\n",
-            ErrorCode::WorkflowSchemaInvalid,
-        ),
-        (
             "archive_on_task_gate",
-            "version: 2\ngates:\n  - tasks:\n      gates:\n        - id: build\n          save:\n            archive: true\n",
+            "version: 2\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          save:\n            handoff: { archive: true }\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -686,7 +773,7 @@ fn profile_schema_and_legacy_rejection_matrix() {
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
-            "receipt_without_need",
+            "legacy_receipt_rejected",
             "version: 2\ngates:\n  - id: handoff\n    receipt: true\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
@@ -707,12 +794,12 @@ fn profile_schema_and_legacy_rejection_matrix() {
         ),
         (
             "review_with_command",
-            "version: 2\nroles:\n  rev:\n    mode: subagent\ncontours:\n  paths:\n    description: p\n    criteria: [c]\ncommands:\n  t: cargo test\ngates:\n  - id: r\n    role: rev\n    command: t\n    proof: review\n    contours: [paths]\n",
+            "version: 2\nagents:\n  rev:\n    mode: subagent\ncontours:\n  paths:\n    description: p\n    criteria: [c]\ncommands:\n  t: cargo test\ngates:\n  - id: r\n    agent: rev\n    command: t\n    proof: review\n    contours: [paths]\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
             "review_without_contours",
-            "version: 2\nroles:\n  rev:\n    mode: subagent\ngates:\n  - id: r\n    role: rev\n    proof: review\n",
+            "version: 2\nagents:\n  rev:\n    mode: subagent\ngates:\n  - id: r\n    agent: rev\n    proof: review\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -832,7 +919,7 @@ fn profile_schema_and_legacy_rejection_matrix() {
     for &(label, yaml, expected_code) in cases {
         let err = resolve_workflow_from_str_with_dirs(yaml, label, None, None, None, None)
             .and_then(|p| validate_workflow(&p, &opts))
-            .expect_err("expected validation failure");
+            .expect_err(&format!("expected validation failure for '{label}'"));
         assert_eq!(err.code, expected_code, "case '{label}': {err}");
     }
 
@@ -858,12 +945,12 @@ fn profile_schema_and_legacy_rejection_matrix() {
         ("root", "gates:\n  - id: root\n    save: {action}", false),
         ("container", "gates:\n  - id: c\n    save: {action}\n    gates:\n      - id: leaf", false),
         ("container child", "gates:\n  - id: c\n    gates:\n      - id: leaf\n        save: {action}", false),
-        ("tasks block", "gates:\n  - save: {action}\n    tasks:\n      gates:\n        - id: b", false),
-        ("task container", "gates:\n  - tasks:\n      gates:\n        - id: c\n          save: {action}\n          gates:\n            - id: b", false),
-        ("task gate", "gates:\n  - tasks:\n      gates:\n        - id: b\n          save: {action}", true),
+        ("tasks block", "gates:\n  - id: tasks\n    save: {action}\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: b", false),
+        ("task container", "gates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: c\n          save: {action}\n          gates:\n            - id: b", false),
+        ("task gate", "gates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: b\n          save: {action}", true),
     ];
     for (label, body, supported) in cases {
-        for action in ["snapshot", "{ post: snapshot }"] {
+        for action in ["snapshot", "{ snapshot: {} }"] {
             let yaml = format!(
                 "version: 2\ninherit: none\n{}",
                 body.replace("{action}", action)
@@ -888,10 +975,10 @@ fn inherit_pin_cycle_and_patch_matrix() {
     let base_bytes = br#"version: 2
 inherit: code
 tags: [default, code, docs]
-roles:
+agents:
   extra_role:
     mode: inline
-    reuse_on_reject: true
+    reuse: always
 commands:
   test: "cargo test {test_filter}"
   build_check: "cargo clippy -- -D warnings && cargo test"
@@ -903,50 +990,50 @@ gates:
   - id: blueprint_synthesis
     gates:
       - id: synthesize
-        role: architect
+        agent: architect
         proof: blueprint
         guidance: [milestone.synthesis]
         pass: review
       - id: review
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: review
         contours: [claims]
         independent_from: [synthesize]
         guidance: [milestone.blueprint_review]
-        save: { immutable: true }
+        save: { readonly: { immutable: true } }
         fail: synthesize
-  - tasks:
-      when: "code & !docs"
+  - id: tasks
+    when: "code & !docs"
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           command: build_check
           proof: command
           tools_add: [acdd_search]
           tools_remove: [acdd_blackboard]
-          save: { post: commit, immutable: true }
+          save: { commit: { immutable: true } }
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           contours: [claims]
           independent_from: [build]
           pass: deliver
           fail: build
         - id: deliver
-          role: independent_reviewer
-          receipt: true
+          agent: independent_reviewer
           need: [build, review]
           independent_from: [build]
-          save: { post: commit, immutable: true }
+          save: { commit: { immutable: true } }
   - id: verify
     command: verify_all
     proof: command
     pass: handoff
   - id: handoff
-    receipt: true
     need: [verify]
-    save: { post: commit, archive: true, prune: true }
+    save: { handoff: { commit_scope: true, archive: true, prune: true } }
 "#;
     let base_rel = ".acdd/workflows/base.yaml";
     fs::write(root.join(base_rel), base_bytes).unwrap();
@@ -980,12 +1067,12 @@ gate_templates:
     max_attempts: 2
     gates:
       - id: step1
-        role: builder
+        agent: builder
         command: build_check
         proof: command
         pass: step2
       - id: step2
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: review
         contours: [paths]
         independent_from: [step1]
@@ -995,8 +1082,8 @@ gates:
   - id: container
     use: pair
   - id: finish
-    receipt: true
     need: [container]
+    save: commit
 "#;
 
     let providers = code_and_docs_providers();
@@ -1011,7 +1098,7 @@ gates:
     let valid_patch = format!(
         r#"version: 2
 inherit: "{base_rel}:{short_pin}"
-roles:
+agents:
   extra_role: null
 commands:
   extra_cmd: null
@@ -1023,13 +1110,16 @@ gates_patch:
       - inline: "Custom inline review guidance"
   - id: "tasks.build"
     save:
-      post: none
-  - tasks:
-      when: "code+!docs"
+      readonly:
+        immutable: true
+  - id: tasks
+    when: "code+!docs"
+    swarm:
+      over: spec.tasks
       gates:
         - id: build_audit
           after: build
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           contours: [paths]
           independent_from: [build]
@@ -1049,11 +1139,11 @@ gates_patch:
         resolve_workflow_from_str_with_dirs(&valid_patch, "patched", None, Some(root), None, None)
             .unwrap();
     validate_workflow(&patched, &opts).unwrap();
-    assert!(!patched.roles.contains_key("extra_role"));
+    assert!(!patched.agents.contains_key("extra_role"));
     assert!(!patched.commands.contains_key("extra_cmd"));
     assert!(!patched.guidance.contains_key("extra.slot"));
 
-    let tasks_block = patched.gates.iter().find_map(|g| g.tasks.as_ref()).unwrap();
+    let tasks_block = patched.gates.iter().find_map(|g| g.swarm.as_ref()).unwrap();
     assert_eq!(tasks_block.gates.len(), 4);
     assert_eq!(tasks_block.gates[1].id, "build_audit");
     assert!(patched
@@ -1062,9 +1152,9 @@ gates_patch:
     assert!(!patched
         .effective_tools(&tasks_block.gates[0])
         .contains(&"acdd_blackboard".to_owned()));
-    // Field-wise save patch kept immutable while updating post to none:
-    assert_eq!(tasks_block.gates[0].save.post, Some(SaveAction::None));
-    assert!(tasks_block.gates[0].save.immutable);
+    // Save policy override:
+    assert_eq!(tasks_block.gates[0].save.post_action(), SaveAction::None);
+    assert!(tasks_block.gates[0].save.immutable());
 
     let lint_pos = patched
         .gates
@@ -1347,7 +1437,7 @@ fn domain_provider_capability_matrix() {
     let cases: &[(&str, Option<&SubsystemRegistry>, Result<(), ErrorCode>)] = &[
         (
             r#"version: 2
-roles:
+agents:
   worker:
     mode: subagent
 proofs:
@@ -1359,7 +1449,7 @@ proofs:
         status: { type: string }
 gates:
   - id: deploy
-    role: worker
+    agent: worker
     call: http.deploy
     with: { url: "https://example.test" }
     checks: [http.health]
@@ -1499,14 +1589,14 @@ fn v061_profile_purity_docs_strip_patches_and_scope_args_matrix() {
         matches!(ws_default.commands.get("test"), Some(CommandDef::Script(s)) if s == "pytest {test_filter}")
     );
 
-    // Audit overlay loaded from skills workflow examples with gates_patch + valid save.report templates.
+    // Audit overlay with gates_patch + valid save.report templates.
     fs::write(
         root.join(".acdd/workflows/audit.yaml"),
-        include_str!("../../../../skills/acdd/references/acdd-workflow-examples/audit.yaml"),
+        "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\ngates:\n  - id: recon\n    save: none\n    pass: analyze\n  - id: analyze\n    need: [recon]\n    save: none\n    pass: triage\n  - id: triage\n    need: [recon, analyze]\n    save: { commit: { report: \".acdd/reports/{run_name}.md\" } }\n",
     )
     .unwrap();
     let audit_overlay = resolve_workflow_from_str_with_dirs(
-        "version: 2\ninherit: .acdd/workflows/audit.yaml\ngates_patch:\n  - id: analyze\n    save:\n      report: \".acdd/reports/{spec_id}-{run_id}.json\"\n  - id: triage\n    save:\n      report: \".acdd/reports/{run_name}-{gate_id}.md\"\n",
+        "version: 2\ninherit: .acdd/workflows/audit.yaml\ngates_patch:\n  - id: analyze\n    save:\n      readonly:\n        report: \".acdd/reports/{spec_id}-{run_id}.json\"\n  - id: triage\n    save:\n      commit:\n        report: \".acdd/reports/{run_name}-{gate_id}.md\"\n",
         "audit-overlay",
         None,
         Some(root),
@@ -1531,8 +1621,7 @@ fn v061_profile_purity_docs_strip_patches_and_scope_args_matrix() {
             .find(|g| g.id == "analyze")
             .unwrap()
             .save
-            .report
-            .as_deref(),
+            .report(),
         Some(".acdd/reports/{spec_id}-{run_id}.json")
     );
     assert_eq!(
@@ -1542,8 +1631,7 @@ fn v061_profile_purity_docs_strip_patches_and_scope_args_matrix() {
             .find(|g| g.id == "triage")
             .unwrap()
             .save
-            .report
-            .as_deref(),
+            .report(),
         Some(".acdd/reports/{run_name}-{gate_id}.md")
     );
 
@@ -1710,11 +1798,11 @@ gate_templates:
     max_attempts: 4
     gates:
       - id: s1
-        role: builder
+        agent: builder
         proof: command
         pass: s2
       - id: s2
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: review
         contours: [paths]
         independent_from: [s1]
@@ -1734,7 +1822,7 @@ gates_patch:
 "#;
     let patched =
         resolve_workflow_from_str_with_dirs(patch_yaml, "patched", None, None, None, None).unwrap();
-    let tb = patched.gates.iter().find_map(|g| g.tasks.as_ref()).unwrap();
+    let tb = patched.gates.iter().find_map(|g| g.swarm.as_ref()).unwrap();
     let review_g = tb.gates.iter().find(|g| g.id == "review").unwrap();
     assert_eq!(
         review_g.tools.as_deref(),

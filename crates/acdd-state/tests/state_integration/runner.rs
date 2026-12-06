@@ -4,7 +4,7 @@ use acdd_state::runner::*;
 use acdd_state::types::ClaimOutcome;
 use acdd_state::workflow::{
     schema::{DetailedCommandDef, PatternCommandEntry, TestFilterConfig},
-    CommandDef, ResourceLimits, RoleDef, RoleExecutionMode,
+    AgentDef, CommandDef, ResourceLimits, RoleExecutionMode,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -189,7 +189,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     // Case 1: Missing RoleDef.runner -> WorkflowRunnerRequired.
     let run_id = test_run_id();
     let cursor = test_cursor();
-    let default_role = RoleDef::default();
+    let default_role = AgentDef::default();
     let w1 = WorkerId::new("w1").unwrap();
     let state_db = worktree.join("state.sqlite");
     let code_db = worktree.join("code-map.sqlite");
@@ -221,9 +221,12 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     assert!(big_prompt.len() > 130_000);
 
     let builder_cmd = "wc -c; printf 'ENV:%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$ACDD_RUN_ID\" \"$ACDD_NODE_CURSOR\" \"$ACDD_CLAIM_REVISION\" \"$ACDD_WORKER_ID\" \"$ACDD_AGENT_SESSION_ID\" \"$ACDD_CODE_DB\" \"$TRACEPARENT\" \"$ACDD_ROLE_MODE\" \"$ACDD_ROLE_MODELS\" \"$ACDD_MODEL\" \"$ACDD_REASONING\"";
-    let builder_role = RoleDef {
+    let builder_role = AgentDef {
         mode: RoleExecutionMode::Subagent,
-        reuse_on_reject: true,
+        reuse: acdd_core::AgentReusePolicy {
+            policy: acdd_core::AgentReuseMode::OnReject,
+            ..Default::default()
+        },
         models: vec![
             acdd_state::workflow::schema::ModelSpec {
                 model: "m1".to_owned(),
@@ -235,7 +238,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
             },
         ],
         runner: Some(builder_cmd.to_owned()),
-        ..RoleDef::default()
+        ..AgentDef::default()
     };
     let w_build = WorkerId::new("w-build").unwrap();
     let mut builder_req = RoleSpawnBorrow {
@@ -271,7 +274,7 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     assert!(log1.contains("|subagent|m1:high,m2|m1|high\n"), "{log1}");
 
     // Inline role with empty models clears optional model/reasoning vars cleanly.
-    let mut empty_model_role = RoleDef {
+    let mut empty_model_role = AgentDef {
         mode: RoleExecutionMode::Inline,
         models: Vec::new(),
         ..builder_role.clone()
@@ -324,8 +327,8 @@ fn spawner_stdin_env_session_reuse_and_submission_verification_matrix() {
     assert_eq!(b2.agent_session_id, b1.agent_session_id);
 
     // Independent reviewer (`reuse_on_reject: false`) always gets a fresh session ID.
-    let reviewer_role = RoleDef {
-        reuse_on_reject: false,
+    let reviewer_role = AgentDef {
+        reuse: acdd_core::AgentReusePolicy::default(),
         ..builder_role.clone()
     };
     let reviewer_req = RoleSpawnBorrow {
@@ -571,11 +574,14 @@ fn command_and_spawner_timeout_kills_process_group_without_sleep() {
     let mut cache = BTreeMap::new();
     let spawn_run_id = test_run_id();
     let spawn_cursor = test_cursor();
-    let spawn_role_def = RoleDef {
+    let spawn_role_def = AgentDef {
         mode: RoleExecutionMode::Subagent,
-        reuse_on_reject: true,
+        reuse: acdd_core::AgentReusePolicy {
+            policy: acdd_core::AgentReuseMode::OnReject,
+            ..Default::default()
+        },
         runner: Some("while :; do :; done".to_owned()),
-        ..RoleDef::default()
+        ..AgentDef::default()
     };
     let spawn_worker = WorkerId::new("w1").unwrap();
     let spawn_state_db = dir.path().join("state.sqlite");

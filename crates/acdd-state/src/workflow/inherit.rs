@@ -1,9 +1,9 @@
 //! Workflow inheritance (`inherit`), `gates` (replace) vs `gates_patch` (patch) resolution, SHA-256 pin verification, and template expansion.
 
 use super::schema::{
-    parse_workflow, GateDef, GateTemplate, GitPolicy, GitPolicyPatch, PatchField, ProofDef,
-    RawGateDef, RawGateItem, ResolvedWorkflow, RoleDef, RolePatch, SavePolicy, SavePolicyPatch,
-    SubsystemRegistryPatch, TasksBlock, WorkflowDef, DEFAULT_MAX_ATTEMPTS,
+    parse_workflow, AgentDef, AgentPatch, GateDef, GateTemplate, GitPolicy, GitPolicyPatch,
+    PatchField, ProofDef, RawGateDef, RawGateItem, ResolvedWorkflow, SavePolicy,
+    SubsystemRegistryPatch, WorkflowDef, DEFAULT_MAX_ATTEMPTS,
 };
 use super::when::{normalize_optional_when, WhenExpr};
 use crate::types::SaveAction;
@@ -15,6 +15,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::ids::GateId;
 use acdd_core::subsystems::SubsystemRegistry;
+use acdd_core::{AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -48,13 +49,15 @@ struct WorkingGate {
     pending_tools_remove: Vec<String>,
     pending_template_gates_patch: Vec<RawGateItem>,
     children: Vec<WorkingGate>,
-    tasks_children: Option<WorkingTasksBlock>,
+    swarm_children: Option<WorkingSwarm>,
 }
 
 #[derive(Debug, Clone)]
-struct WorkingTasksBlock {
-    when: Option<String>,
+struct WorkingSwarm {
+    over: WithSource,
     gates: Vec<WorkingGate>,
+    max_concurrency: Option<usize>,
+    supervisor: Option<SwarmSupervisorDef>,
 }
 
 impl WorkingGate {
@@ -92,13 +95,15 @@ impl WorkingGate {
             .into_iter()
             .map(|c| c.finalize(default_tools))
             .collect();
-        self.gate.tasks = self.tasks_children.map(|tb| TasksBlock {
-            when: tb.when,
-            gates: tb
+        self.gate.swarm = self.swarm_children.map(|s| SwarmDef {
+            over: s.over,
+            gates: s
                 .gates
                 .into_iter()
                 .map(|c| c.finalize(default_tools))
                 .collect(),
+            max_concurrency: s.max_concurrency,
+            supervisor: s.supervisor,
         });
         self.gate
     }
@@ -480,13 +485,8 @@ fn collect_when_tags(gates: &[WorkingGate]) -> BTreeSet<String> {
             }
         }
         out.extend(collect_when_tags(&gate.children));
-        if let Some(ref tb) = gate.tasks_children {
-            if let Some(ref w) = tb.when {
-                if let Ok(expr) = WhenExpr::parse(w) {
-                    out.extend(expr.referenced_tags());
-                }
-            }
-            out.extend(collect_when_tags(&tb.gates));
+        if let Some(ref s) = gate.swarm_children {
+            out.extend(collect_when_tags(&s.gates));
         }
     }
     out
@@ -595,8 +595,8 @@ fn strip_disabled_domains_from_gates(
             gate.gate.call = None;
         }
         strip_disabled_domains_from_gates(&mut gate.children, disabled_domains);
-        if let Some(tb) = &mut gate.tasks_children {
-            strip_disabled_domains_from_gates(&mut tb.gates, disabled_domains);
+        if let Some(s) = &mut gate.swarm_children {
+            strip_disabled_domains_from_gates(&mut s.gates, disabled_domains);
         }
     }
 }
@@ -668,14 +668,14 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
         PatchField::Set(tools) => res.default_tools = tools,
     }
 
-    for (name, patch_opt) in parsed.roles {
+    for (name, patch_opt) in parsed.agents {
         match patch_opt {
             None => {
-                res.roles.remove(&name);
+                res.agents.remove(&name);
             }
             Some(patch) => {
-                let entry = res.roles.entry(name).or_default();
-                merge_role(entry, patch);
+                let entry = res.agents.entry(name).or_default();
+                merge_agent(entry, patch);
             }
         }
     }
@@ -784,16 +784,16 @@ fn merge_git_policy(target: &mut GitPolicy, patch: GitPolicyPatch) {
     }
 }
 
-fn merge_role(target: &mut RoleDef, patch: RolePatch) {
+fn merge_agent(target: &mut AgentDef, patch: AgentPatch) {
     if let PatchField::Set(v) = patch.mode {
         target.mode = v;
     } else if matches!(patch.mode, PatchField::Clear) {
         target.mode = Default::default();
     }
-    if let PatchField::Set(v) = patch.reuse_on_reject {
-        target.reuse_on_reject = v;
-    } else if matches!(patch.reuse_on_reject, PatchField::Clear) {
-        target.reuse_on_reject = false;
+    if let PatchField::Set(v) = patch.reuse {
+        target.reuse = v;
+    } else if matches!(patch.reuse, PatchField::Clear) {
+        target.reuse = AgentReusePolicy::default();
     }
     if let PatchField::Set(v) = patch.models {
         target.models = v;
@@ -875,6 +875,36 @@ fn build_gates_replace(items: Vec<RawGateItem>) -> Result<Vec<WorkingGate>, Acdd
     Ok(out)
 }
 
+fn build_working_swarm_from_raw(
+    gate_id: &str,
+    raw_sw: super::schema::RawSwarmDef,
+) -> Result<WorkingSwarm, AcddError> {
+    let PatchField::Set(over) = raw_sw.over else {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("gate '{gate_id}': swarm.over is required"),
+        ));
+    };
+    let gates = match raw_sw.gates {
+        PatchField::Set(items) => build_gates_replace(items)?,
+        PatchField::Unset | PatchField::Clear => Vec::new(),
+    };
+    let max_concurrency = match raw_sw.max_concurrency {
+        PatchField::Set(n) => Some(n),
+        PatchField::Unset | PatchField::Clear => None,
+    };
+    let supervisor = match raw_sw.supervisor {
+        PatchField::Set(s) => Some(s),
+        PatchField::Unset | PatchField::Clear => None,
+    };
+    Ok(WorkingSwarm {
+        over,
+        gates,
+        max_concurrency,
+        supervisor,
+    })
+}
+
 fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
     let mut gate = GateDef::default();
     if let Some(id) = raw.id {
@@ -888,8 +918,17 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
     let mut pending_tools_remove = Vec::new();
     let mut pending_template_gates_patch = Vec::new();
 
-    if let PatchField::Set(v) = raw.role {
-        gate.role = Some(v);
+    if let PatchField::Set(v) = raw.agent {
+        gate.agent = Some(v);
+    }
+    if let PatchField::Set(v) = raw.coordinator {
+        gate.coordinator = Some(v);
+    }
+    if let PatchField::Set(v) = raw.mode {
+        gate.mode = v;
+    }
+    if let PatchField::Set(v) = raw.max_concurrency {
+        gate.max_concurrency = Some(v);
     }
     if let PatchField::Set(v) = raw.command {
         gate.command = Some(v);
@@ -917,22 +956,15 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
         }
         PatchField::Unset | PatchField::Clear => Vec::new(),
     };
-    let tasks_children = match raw.tasks {
-        Some(tb) => {
-            let when = match tb.when {
-                PatchField::Set(w) => Some(w),
-                PatchField::Unset | PatchField::Clear => None,
-            };
-            let gates = build_gates_replace(tb.gates)?;
-            Some(WorkingTasksBlock { when, gates })
-        }
+    let swarm_children = match raw.swarm {
+        Some(sw) => Some(build_working_swarm_from_raw(&gate.id, sw)?),
         None => None,
     };
     if let PatchField::Set(v) = raw.use_template {
         gate.use_template = Some(v);
     }
     if let PatchField::Set(v) = raw.when {
-        gate.when = Some(v);
+        gate.when = normalize_optional_when(Some(&v))?;
     }
     if let PatchField::Set(v) = raw.proof {
         gate.proof = v;
@@ -951,14 +983,11 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
     if let PatchField::Set(v) = raw.scope {
         gate.scope = v;
     }
-    if let Some(save_patch) = raw.save {
-        merge_save_policy(&mut gate.save, save_patch);
+    if let PatchField::Set(save_policy) = raw.save {
+        gate.save = save_policy;
     }
     if let PatchField::Set(v) = raw.max_attempts {
         gate.max_attempts = v;
-    }
-    if let PatchField::Set(v) = raw.receipt {
-        gate.receipt = v;
     }
     if let PatchField::Set(v) = raw.independent_from {
         gate.independent_from = v;
@@ -976,10 +1005,10 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
         gate.fail_drift = Some(v);
     }
 
-    if gate.id.is_empty() && tasks_children.is_none() {
+    if gate.id.is_empty() {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
-            "every gate entry must declare either 'id' or 'tasks'",
+            "every gate entry must declare 'id'",
         ));
     }
 
@@ -991,7 +1020,7 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
         pending_tools_remove,
         pending_template_gates_patch,
         children,
-        tasks_children,
+        swarm_children,
     })
 }
 
@@ -1015,29 +1044,28 @@ fn apply_gates_patch(
                     insert_gate_relative(target, *raw, &anchor, true)?;
                 } else if let Some(anchor) = raw.before.clone() {
                     insert_gate_relative(target, *raw, &anchor, false)?;
-                } else if raw.tasks.is_some() {
-                    patch_tasks_block(target, *raw)?;
                 } else if let Some(id_or_cursor) = raw.id.clone() {
                     if let Some((head, rest)) = id_or_cursor.split_once('.') {
-                        if head == "tasks" {
-                            patch_via_tasks_cursor(target, rest, *raw)?;
+                        let matched = target
+                            .iter_mut()
+                            .find(|g| g.gate.id == head)
+                            .ok_or_else(|| {
+                                AcddError::new(
+                                    ErrorCode::WorkflowSchemaInvalid,
+                                    format!("patch target gate '{id_or_cursor}' not found (missing container '{head}')"),
+                                )
+                            })?;
+                        let mut nested = *raw;
+                        nested.id = Some(rest.to_owned());
+                        let child_gates = if let Some(ref mut sw) = matched.swarm_children {
+                            &mut sw.gates
                         } else {
-                            let matched = target
-                                .iter_mut()
-                                .find(|g| g.gate.id == head)
-                                .ok_or_else(|| {
-                                    AcddError::new(
-                                        ErrorCode::WorkflowSchemaInvalid,
-                                        format!("patch target gate '{id_or_cursor}' not found (missing container '{head}')"),
-                                    )
-                                })?;
-                            let mut nested = *raw;
-                            nested.id = Some(rest.to_owned());
-                            apply_gates_patch(
-                                &mut matched.children,
-                                vec![RawGateItem::Gate(Box::new(nested))],
-                            )?;
-                        }
+                            &mut matched.children
+                        };
+                        apply_gates_patch(
+                            child_gates,
+                            vec![RawGateItem::Gate(Box::new(nested))],
+                        )?;
                     } else {
                         let matched = target
                             .iter_mut()
@@ -1055,7 +1083,7 @@ fn apply_gates_patch(
                 } else {
                     return Err(AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,
-                        "gate patch entry must declare 'id' or 'tasks'",
+                        "gate patch entry must declare 'id'",
                     ));
                 }
             }
@@ -1066,23 +1094,6 @@ fn apply_gates_patch(
 
 fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Result<(), AcddError> {
     if let Some((head, rest)) = selector.split_once('.') {
-        if head == "tasks" {
-            let mut matching_blocks: Vec<&mut WorkingTasksBlock> = target
-                .iter_mut()
-                .filter_map(|g| g.tasks_children.as_mut())
-                .filter(|tb| contains_gate_path(&tb.gates, rest))
-                .collect();
-            if matching_blocks.len() != 1 {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "gate deletion target '{selector}' matched {} tasks blocks (expected exactly 1)",
-                        matching_blocks.len()
-                    ),
-                ));
-            }
-            return delete_gate_by_selector(&mut matching_blocks[0].gates, rest);
-        }
         let parent = target
             .iter_mut()
             .find(|g| g.gate.id == head)
@@ -1092,7 +1103,12 @@ fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Res
                     format!("gate deletion target '{selector}' not found"),
                 )
             })?;
-        return delete_gate_by_selector(&mut parent.children, rest);
+        let child_gates = if let Some(ref mut sw) = parent.swarm_children {
+            &mut sw.gates
+        } else {
+            &mut parent.children
+        };
+        return delete_gate_by_selector(child_gates, rest);
     }
 
     let before_len = target.len();
@@ -1106,16 +1122,6 @@ fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Res
     Ok(())
 }
 
-fn contains_gate_path(gates: &[WorkingGate], path: &str) -> bool {
-    match path.split_once('.') {
-        Some((head, rest)) => gates
-            .iter()
-            .find(|g| g.gate.id == head)
-            .is_some_and(|g| contains_gate_path(&g.children, rest)),
-        None => gates.iter().any(|g| g.gate.id == path),
-    }
-}
-
 fn insert_gate_relative(
     target: &mut Vec<WorkingGate>,
     mut raw: RawGateDef,
@@ -1125,23 +1131,6 @@ fn insert_gate_relative(
     raw.after = None;
     raw.before = None;
     if let Some((head, rest)) = anchor.split_once('.') {
-        if head == "tasks" {
-            let mut matching_blocks: Vec<&mut WorkingTasksBlock> = target
-                .iter_mut()
-                .filter_map(|g| g.tasks_children.as_mut())
-                .filter(|tb| contains_gate_path(&tb.gates, rest))
-                .collect();
-            if matching_blocks.len() != 1 {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "insertion anchor '{anchor}' matched {} tasks blocks (expected exactly 1)",
-                        matching_blocks.len()
-                    ),
-                ));
-            }
-            return insert_gate_relative(&mut matching_blocks[0].gates, raw, rest, insert_after);
-        }
         let parent = target
             .iter_mut()
             .find(|g| g.gate.id == head)
@@ -1151,7 +1140,12 @@ fn insert_gate_relative(
                     format!("insertion anchor '{anchor}' not found"),
                 )
             })?;
-        return insert_gate_relative(&mut parent.children, raw, rest, insert_after);
+        let child_gates = if let Some(ref mut sw) = parent.swarm_children {
+            &mut sw.gates
+        } else {
+            &mut parent.children
+        };
+        return insert_gate_relative(child_gates, raw, rest, insert_after);
     }
 
     if raw.id.as_deref().is_some_and(|id| id.contains('.')) {
@@ -1189,96 +1183,19 @@ fn insert_gate_relative(
     Ok(())
 }
 
-fn patch_tasks_block(target: &mut [WorkingGate], raw: RawGateDef) -> Result<(), AcddError> {
-    let Some(raw_tb) = raw.tasks else {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            "internal error: patch_tasks_block called without tasks",
-        ));
-    };
-    let child_when = match &raw_tb.when {
-        PatchField::Unset | PatchField::Clear => None,
-        PatchField::Set(w) => normalize_optional_when(Some(w))?,
-    };
-    let mut matches: Vec<&mut WorkingGate> = if let Some(ref explicit_id) = raw.id {
-        target
-            .iter_mut()
-            .filter(|g| g.tasks_children.is_some() && g.gate.id == *explicit_id)
-            .collect()
-    } else {
-        let mut matched = Vec::new();
-        for g in target.iter_mut() {
-            if let Some(tb) = &g.tasks_children {
-                let parent_when = normalize_optional_when(tb.when.as_deref())?;
-                if parent_when == child_when {
-                    matched.push(g);
-                }
-            }
-        }
-        matched
-    };
-
-    if matches.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "patch '- tasks:' target with when={child_when:?} does not match any inherited tasks block"
-            ),
-        ));
-    }
-    if matches.len() > 1 {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "ambiguous patch '- tasks:' target with when={child_when:?}: {} inherited blocks match; specify explicit id",
-                matches.len()
-            ),
-        ));
-    }
-
-    let tb = matches[0]
-        .tasks_children
-        .as_mut()
-        .expect("filtered for tasks_children");
-    apply_gates_patch(&mut tb.gates, raw_tb.gates)
-}
-
-fn patch_via_tasks_cursor(
-    target: &mut [WorkingGate],
-    rest: &str,
-    mut raw: RawGateDef,
-) -> Result<(), AcddError> {
-    let mut matching_blocks: Vec<&mut WorkingTasksBlock> = target
-        .iter_mut()
-        .filter_map(|g| g.tasks_children.as_mut())
-        .filter(|tb| contains_gate_path(&tb.gates, rest))
-        .collect();
-    if matching_blocks.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("patch target 'tasks.{rest}' not found in any inherited tasks block"),
-        ));
-    }
-    if matching_blocks.len() > 1 {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!(
-                "ambiguous patch target 'tasks.{rest}' matches {} tasks blocks; use structural '- tasks:' with when:",
-                matching_blocks.len()
-            ),
-        ));
-    }
-    raw.id = Some(rest.to_owned());
-    apply_gates_patch(
-        &mut matching_blocks[0].gates,
-        vec![RawGateItem::Gate(Box::new(raw))],
-    )
-}
-
 fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Result<(), AcddError> {
     let g = &mut target.gate;
 
-    raw.role.apply_to_option(&mut g.role, Clone::clone);
+    raw.agent.apply_to_option(&mut g.agent, Clone::clone);
+    raw.coordinator
+        .apply_to_option(&mut g.coordinator, Clone::clone);
+    match raw.mode {
+        PatchField::Unset => {}
+        PatchField::Clear => g.mode = GateMode::Linear,
+        PatchField::Set(m) => g.mode = m,
+    }
+    raw.max_concurrency
+        .apply_to_option(&mut g.max_concurrency, |v| *v);
     raw.command.apply_to_option(&mut g.command, Clone::clone);
     raw.call.apply_to_option(&mut g.call, Clone::clone);
     raw.with.apply_to_option(&mut g.with, Clone::clone);
@@ -1313,6 +1230,7 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
         }
     }
     raw.when.apply_to_option(&mut g.when, Clone::clone);
+    g.when = normalize_optional_when(g.when.as_deref())?;
 
     match raw.proof {
         PatchField::Unset => {}
@@ -1361,8 +1279,33 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
         PatchField::Clear => g.scope.clear(),
         PatchField::Set(v) => g.scope = v,
     }
-    if let Some(save_patch) = raw.save {
-        merge_save_policy(&mut g.save, save_patch);
+    if let Some(raw_sw) = raw.swarm {
+        match &mut target.swarm_children {
+            Some(sw) => {
+                if let PatchField::Set(o) = raw_sw.over {
+                    sw.over = o;
+                }
+                match raw_sw.gates {
+                    PatchField::Unset => {}
+                    PatchField::Clear => sw.gates.clear(),
+                    PatchField::Set(items) => apply_gates_patch(&mut sw.gates, items)?,
+                }
+                raw_sw
+                    .max_concurrency
+                    .apply_to_option(&mut sw.max_concurrency, |v| *v);
+                raw_sw
+                    .supervisor
+                    .apply_to_option(&mut sw.supervisor, Clone::clone);
+            }
+            None => {
+                target.swarm_children = Some(build_working_swarm_from_raw(&g.id, raw_sw)?);
+            }
+        }
+    }
+    match raw.save {
+        PatchField::Unset => {}
+        PatchField::Clear => g.save = SavePolicy::None,
+        PatchField::Set(s) => g.save = s,
     }
     match raw.max_attempts {
         PatchField::Unset => {}
@@ -1374,11 +1317,6 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             g.max_attempts = v;
             target.has_explicit_max_attempts = true;
         }
-    }
-    match raw.receipt {
-        PatchField::Unset => {}
-        PatchField::Clear => g.receipt = false,
-        PatchField::Set(v) => g.receipt = v,
     }
     match raw.independent_from {
         PatchField::Unset => {}
@@ -1396,28 +1334,6 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
         .apply_to_option(&mut g.fail_drift, Clone::clone);
 
     Ok(())
-}
-
-fn merge_save_policy(target: &mut SavePolicy, patch: SavePolicyPatch) {
-    patch.post.apply_to_option(&mut target.post, |a| *a);
-    match patch.immutable {
-        PatchField::Unset => {}
-        PatchField::Clear => target.immutable = false,
-        PatchField::Set(v) => target.immutable = v,
-    }
-    match patch.archive {
-        PatchField::Unset => {}
-        PatchField::Clear => target.archive = false,
-        PatchField::Set(v) => target.archive = v,
-    }
-    match patch.prune {
-        PatchField::Unset => {}
-        PatchField::Clear => target.prune = false,
-        PatchField::Set(v) => target.prune = v,
-    }
-    patch
-        .report
-        .apply_to_option(&mut target.report, Clone::clone);
 }
 
 fn expand_templates_in_working(working: &mut WorkingWorkflow) -> Result<(), AcddError> {
@@ -1498,8 +1414,8 @@ fn expand_gate_list(
             expand_gate_template(gate, tpl_name, templates, stack)?;
         }
         expand_gate_list(&mut gate.children, templates, stack)?;
-        if let Some(tb) = &mut gate.tasks_children {
-            expand_gate_list(&mut tb.gates, templates, stack)?;
+        if let Some(s) = &mut gate.swarm_children {
+            expand_gate_list(&mut s.gates, templates, stack)?;
         }
     }
     Ok(())

@@ -7,17 +7,18 @@ commands:
   mutate:
     command: "printf 'changed\n' > src/first.rs"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: prepare
           command: prepare
-          save:
-            post: none
+          save: none
         - id: review
           command: mutate
           save:
-            immutable: true
+            readonly:
+              immutable: true
         - id: finish
           need: [prepare, review]
-          receipt: true
           save: none

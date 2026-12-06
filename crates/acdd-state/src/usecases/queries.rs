@@ -715,7 +715,7 @@ pub fn find_root_gate_def_ref<'a>(
     let mut current = profile
         .gates
         .iter()
-        .find(|g| (!skip_tasks_blocks || !g.is_tasks_block()) && g.id == first.as_str())?;
+        .find(|g| (!skip_tasks_blocks || !g.is_swarm()) && g.id == first.as_str())?;
     for next in &gates[1..] {
         current = current.gates.iter().find(|g| g.id == next.as_str())?;
     }
@@ -728,8 +728,8 @@ pub fn find_task_block_gate_def_ref<'a>(
     gate_id: &str,
 ) -> Option<&'a GateDef> {
     for item in &profile.gates {
-        if let Some(ref tb) = item.tasks {
-            if let Some(found) = tb.gates.iter().find(|g| g.id == gate_id) {
+        if let Some(ref sw) = item.swarm {
+            if let Some(found) = sw.gates.iter().find(|g| g.id == gate_id) {
                 return Some(found);
             }
         }

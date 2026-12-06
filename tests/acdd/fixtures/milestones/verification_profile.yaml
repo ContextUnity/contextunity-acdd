@@ -19,11 +19,11 @@ contours:
     description: "Verify administration"
     criteria: ["Verify administration"]
 
-roles:
+agents:
   architect: {}
   builder: {}
   independent_reviewer:
-    reuse_on_reject: false
+    reuse: never
 
 commands:
   rust-check-and-test:
@@ -34,17 +34,18 @@ commands:
     timeout_seconds: 30
 
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: command
           command: rust-check-and-test
-          save:
-            post: none
+          save: none
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           independent_from: [build]
           contours:
@@ -56,5 +57,4 @@ gates:
           fail: build
         - id: deliver
           need: [build, review]
-          receipt: true
           save: none

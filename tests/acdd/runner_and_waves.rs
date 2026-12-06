@@ -6,7 +6,7 @@ use acdd_state::runner::{spawn_role_runner_borrowed, verify_runner_submitted, Ro
 use acdd_state::types::ClaimOutcome;
 use acdd_state::usecases::dto::{RunReq, StartReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
-use acdd_state::workflow::{RoleDef, RoleExecutionMode};
+use acdd_state::workflow::{AgentDef, RoleExecutionMode};
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -193,13 +193,16 @@ fn workflow_runner_execution_retries_failures_timeouts_and_roles_matrix() {
             TaskRef::new("t1").unwrap(),
             vec![GateId::new("build").unwrap()],
         );
-        let role_def = RoleDef {
+        let role_def = AgentDef {
             mode: RoleExecutionMode::Subagent,
-            reuse_on_reject: true,
+            reuse: acdd_core::AgentReusePolicy {
+                policy: acdd_core::AgentReuseMode::OnReject,
+                ..Default::default()
+            },
             runner: Some(
                 "cat > prompt.md && printf 'SID:%s\n' \"$ACDD_AGENT_SESSION_ID\"".to_owned(),
             ),
-            ..RoleDef::default()
+            ..AgentDef::default()
         };
         let worker_id = WorkerId::new("w-role").unwrap();
         let state_db = ws.path(".acdd/state.sqlite");

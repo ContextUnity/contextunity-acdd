@@ -5,12 +5,13 @@ commands:
   drift:
     command: "printf 'drift\n' >> docs/plans/linear.md"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: drift
           command: drift
-          save: { post: none }
+          save: none
         - id: finish
           need: [drift]
-          receipt: true
           save: none

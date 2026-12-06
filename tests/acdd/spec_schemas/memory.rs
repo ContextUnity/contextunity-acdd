@@ -99,14 +99,16 @@ modules: { code: true, docs: true, state: true, blackboard: true }
         r#"version: 2
 inherit: documentation
 git: { isolation: in_place }
-roles: { builder: {} }
+agents: { builder: {} }
 gates:
   - id: memory_synthesis
     use: memory_synthesis
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           scope: [specs.memory, src/billing/**]
           context:
             - context: specs.memories
@@ -771,28 +773,20 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         "modifying file under .retro/ must change compute_specs_digest"
     );
 
-    // (g) Live repo `.acdd/workflows/default.yaml` and `.acdd/workflows/memory_optimize.yaml` resolve cleanly.
+    // (g) Live repo `.acdd/workflows/default.yaml` resolves cleanly (memory_optimize.yaml migrated in Wave 5).
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for (wf_path, gate_id, expected_lens) in [
-        (".acdd/workflows/default.yaml", "polish", "specs.memories"),
-        (
-            ".acdd/workflows/memory_optimize.yaml",
-            "consolidate",
-            "specs.retrospectives",
-        ),
-    ] {
-        let wf = acdd_state::workflow::resolve_workflow_ref_with_dirs(
-            wf_path,
-            Some(&repo_root),
-            None,
-            None,
-        )
-        .unwrap_or_else(|e| panic!("{wf_path} must resolve cleanly: {e}"));
-        assert!(
-            wf.gates
-                .iter()
-                .any(|g| g.id.as_str() == gate_id && g.context.iter().any(|c| c == expected_lens)),
-            "{wf_path} gate {gate_id} must include {expected_lens}"
-        );
-    }
+    let (wf_path, gate_id, expected_lens) = (".acdd/workflows/default.yaml", "polish", "specs.memories");
+    let wf = acdd_state::workflow::resolve_workflow_ref_with_dirs(
+        wf_path,
+        Some(&repo_root),
+        None,
+        None,
+    )
+    .unwrap_or_else(|e| panic!("{wf_path} must resolve cleanly: {e}"));
+    assert!(
+        wf.gates
+            .iter()
+            .any(|g| g.id.as_str() == gate_id && g.context.iter().any(|c| c == expected_lens)),
+        "{wf_path} gate {gate_id} must include {expected_lens}"
+    );
 }

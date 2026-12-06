@@ -608,9 +608,9 @@ fn inv_single_owner_architectural_fences() {
         .find(|g| g["id"].as_str() == Some("triage"))
         .expect("audit.yaml must declare triage gate");
     assert_eq!(
-        triage_gate["save"]["report"].as_str(),
+        triage_gate["save"]["readonly"]["report"].as_str(),
         Some(".acdd/reports/{run_name}.md"),
-        "audit.yaml triage gate must declare explicit save.report"
+        "audit.yaml triage gate must declare explicit save.readonly.report"
     );
 
     // 6. `spec_planning.yaml` and `hotfix.yaml` examples match structural invariants without hardcoded runners/models.
@@ -619,8 +619,8 @@ fn inv_single_owner_architectural_fences() {
     assert_eq!(sp_yaml["inherit"].as_str(), Some("base"));
     assert_eq!(sp_yaml["git"]["isolation"].as_str(), Some("in_place"));
     assert_eq!(sp_yaml["save"].as_str(), Some("none"));
-    assert!(sp_yaml["roles"]["architect"]["runner"].is_null());
-    assert!(sp_yaml["roles"]["architect"]["models"].is_null());
+    assert!(sp_yaml["agents"]["architect"]["runner"].is_null());
+    assert!(sp_yaml["agents"]["architect"]["models"].is_null());
     let sp_review = sp_yaml["gates"]
         .as_sequence()
         .unwrap()
@@ -628,7 +628,7 @@ fn inv_single_owner_architectural_fences() {
         .find(|g| g["id"].as_str() == Some("review"))
         .expect("spec_planning.yaml must declare review gate");
     assert_eq!(
-        sp_review["save"]["report"].as_str(),
+        sp_review["save"]["readonly"]["report"].as_str(),
         Some(".acdd/reports/{run_name}.md")
     );
     assert!(examples_dir.join("hotfix.yaml").is_file());

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 const REVIEW_WORKFLOW: &str = r#"version: 2
 inherit: none
 save: none
-roles:
+agents:
   reviewer:
     mode: subagent
 contours:
@@ -18,7 +18,7 @@ contours:
     criteria: ["Verify hygiene"]
 gates:
   - id: review
-    role: reviewer
+    agent: reviewer
     proof: review
     contours: [correctness, hygiene]
 "#;
@@ -26,7 +26,7 @@ gates:
 const CUSTOM_PROOF_WORKFLOW: &str = r#"version: 2
 inherit: none
 save: none
-roles:
+agents:
   reviewer:
     mode: subagent
 proofs:
@@ -39,19 +39,19 @@ proofs:
           type: string
 gates:
   - id: custom_gate
-    role: reviewer
+    agent: reviewer
     proof: demo
 "#;
 
 const NONE_PROOF_WORKFLOW: &str = r#"version: 2
 inherit: none
 save: none
-roles:
+agents:
   reviewer:
     mode: subagent
 gates:
   - id: none_gate
-    role: reviewer
+    agent: reviewer
     proof: none
 "#;
 

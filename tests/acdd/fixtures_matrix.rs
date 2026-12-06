@@ -269,7 +269,7 @@ fn audit_all_47_fixtures_for_060_validity_and_negative_error_codes() {
     fs::create_dir_all(ws.path(".acdd/workflows")).unwrap();
     fs::write(
         ws.path(".acdd/workflows/minimal.yaml"),
-        "version: 2\ninherit: none\nsave: none\ngates:\n  - tasks:\n      gates:\n        - id: finish\n          need: []\n",
+        "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: finish\n          need: []\n",
     )
     .unwrap();
     // Valid minimal profile with two gates for Start/Claim/Submit negative spec tests.
@@ -277,13 +277,15 @@ fn audit_all_47_fixtures_for_060_validity_and_negative_error_codes() {
 inherit: none
 save: none
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: work
           pass: finish
         - id: finish
           need: [work]
-          receipt: true
+          save: none
 "#;
     fs::write(
         ws.path(".acdd/workflows/two-gate.yaml"),

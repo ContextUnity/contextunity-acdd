@@ -57,18 +57,18 @@ proofs:
                     contract_ref: { type: string }
                     specification: { type: string }
 
-roles:
+agents:
   architect:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn an architect subagent to map canonical doc/invariant owners and acdd-rule coverage; reuse on rejection."
   builder:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn a documentation builder in the assigned worktree; reuse on review rejection."
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     guidance: "Spawn a fresh independent_reviewer (distinct worker_id from build/polish) to verify docs, links, and invariants."
 
 guidance:
@@ -126,7 +126,7 @@ gate_templates:
   memory_synthesis:
     gates:
       - id: synthesize
-        role: builder
+        agent: builder
         scope:
           - specs.memory
         checks:
@@ -134,32 +134,33 @@ gate_templates:
         guidance:
           - core.execution
           - hitl.pro
-        save:
-          post: commit
+        save: commit
 
 gates:
   - id: blueprint_synthesis
     gates:
       - id: synthesize
-        role: architect
+        agent: architect
         proof: blueprint
         guidance: [docs.synthesis, core.execution, docs.principles, docs.tools, hitl.pro]
         context: [paths.instructions, paths.adrs, docs.invariants]
         pass: review
       - id: review
-        role: independent_reviewer
+        agent: independent_reviewer
         proof: review
         contours: [paths, claims, architecture, administration]
         independent_from: [synthesize]
         guidance: [docs.blueprint_review, core.review, docs.principles, docs.tools, hitl.pro]
         context: [paths.instructions, paths.adrs, docs.invariants]
-        save: { immutable: true }
+        save: { readonly: { immutable: true } }
         fail: synthesize
 
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks | blueprint.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           save: snapshot
           checks:
             - docs.links
@@ -169,27 +170,26 @@ gates:
           context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           contours: [paths, claims, architecture, administration]
           independent_from: [build]
           need: [build]
           guidance: [docs.review, core.review, docs.principles, docs.tools, hitl.pro]
           context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
-          save: { immutable: true }
+          save: { readonly: { immutable: true } }
           pass: deliver
           fail: build
           fail_drift: rearchitect
         - id: deliver
-          role: independent_reviewer
+          agent: independent_reviewer
           independent_from: [build]
           need: [build, review]
-          receipt: true
           guidance: [hitl.pro]
-          save: { immutable: true, post: commit }
+          save: { commit: { immutable: true } }
           fail: build
         - id: rearchitect
-          role: architect
+          agent: architect
           guidance: [docs.rearchitect, core.execution, docs.principles, docs.tools, hitl.pro]
           context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
           pass: build
@@ -205,7 +205,7 @@ gates:
     fail: polish
 
   - id: polish
-    role: builder
+    agent: builder
     scope: [".acdd/workflows/**", ".acdd/specs/**", ".acdd/lint/**", "paths.docs", "paths.adrs", "paths.instructions", "CHANGELOG.md", ".gitignore"]
     checks:
       - docs.links
@@ -217,21 +217,20 @@ gates:
     pass: verify_docs
 
   - id: integration_review
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: review
     contours: [paths, claims, architecture, administration]
     independent_from: [polish, "tasks.build"]
     need: [verify_docs]
     guidance: [docs.integration_review, core.review, docs.principles, docs.tools, hitl.pro]
     context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
-    save: { immutable: true }
+    save: { readonly: { immutable: true } }
     pass: handoff
     fail: polish
 
   - id: handoff
-    role: independent_reviewer
+    agent: independent_reviewer
     need: [verify_docs, integration_review]
-    receipt: true
     guidance: [docs.handoff, hitl.pro]
-    save: { immutable: true, post: commit, archive: true, prune: true }
+    save: { handoff: { immutable: true, commit_scope: true, archive: true, prune: true } }
     fail: polish

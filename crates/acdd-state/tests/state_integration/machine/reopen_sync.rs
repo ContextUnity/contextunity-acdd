@@ -480,14 +480,12 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     spec_with_t4.tasks[1].depends_on.clear(); // Remove T2 -> T1 edge (#17).
 
     let mut rebound_profile = profile.clone();
-    if let MachineGraphItem::TasksBlock(ref mut blk) = rebound_profile.gates[1] {
+    if let Some(ref mut sw) = rebound_profile.gates[1].swarm {
         let lint_gate = MachineGateDef::minimal(g("lint"));
-        blk.gates.insert(1, lint_gate);
+        sw.gates.insert(1, lint_gate);
     }
     let audit_gate = MachineGateDef::minimal(g("audit"));
-    rebound_profile
-        .gates
-        .insert(3, MachineGraphItem::Gate(Box::new(audit_gate)));
+    rebound_profile.gates.insert(3, audit_gate);
 
     let sync_ok = plan_sync(
         &snap,
@@ -780,8 +778,8 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     }
     let mut p9_rebound = p9_base_profile.clone();
     for item in &mut p9_rebound.gates {
-        if let MachineGraphItem::TasksBlock(ref mut blk) = item {
-            blk.gates.insert(1, MachineGateDef::minimal(g("check")));
+        if let Some(ref mut sw) = item.swarm {
+            sw.gates.insert(1, MachineGateDef::minimal(g("check")));
             break;
         }
     }
@@ -836,7 +834,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     let (r_base, mut r_snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
     let mut r_rebound = r_base.clone();
-    if let Some(MachineGraphItem::Gate(ref mut bp)) = r_rebound.gates.first_mut() {
+    if let Some(bp) = r_rebound.gates.first_mut() {
         bp.children.insert(0, MachineGateDef::minimal(g("early")));
     }
     let mut r_spec = MachineSpecInput {
@@ -892,10 +890,9 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     let (rc_base, mut rc_snap) =
         RunHarness::build_machine_sample_graph(IsolationMode::Worktree, true);
     let mut rc_rebound = rc_base.clone();
-    rc_rebound.gates.insert(
-        0,
-        MachineGraphItem::Gate(Box::new(MachineGateDef::minimal(g("pre_root")))),
-    );
+    rc_rebound
+        .gates
+        .insert(0, MachineGateDef::minimal(g("pre_root")));
     let mut rc_spec = MachineSpecInput {
         tasks: vec![make_task(
             "T1",
@@ -957,8 +954,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
     // Rebinding Container <-> RootGate fails closed (`WorkflowSchemaInvalid`), and adding child gates
     // under a Completed/Cancelled ancestor never inserts orphaned children.
     let mut kind_flip = rc_base.clone();
-    kind_flip.gates[0] =
-        MachineGraphItem::Gate(Box::new(MachineGateDef::minimal(g("blueprint_synthesis"))));
+    kind_flip.gates[0] = MachineGateDef::minimal(g("blueprint_synthesis"));
     let flip_err = plan_sync(
         &rc_snap,
         &rc_base,
@@ -986,11 +982,9 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
             .status = NodeStatus::Completed;
     }
     let mut add_under_done = rc_base.clone();
-    if let MachineGraphItem::Gate(ref mut gate_box) = add_under_done.gates[0] {
-        gate_box
-            .children
-            .push(MachineGateDef::minimal(g("late_extra")));
-    }
+    add_under_done.gates[0]
+        .children
+        .push(MachineGateDef::minimal(g("late_extra")));
     let done_sync = plan_sync(
         &rc_snap,
         &rc_base,

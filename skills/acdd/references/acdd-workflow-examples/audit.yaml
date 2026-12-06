@@ -30,14 +30,14 @@ default_tools:
   - acdd_submit
   - acdd_blackboard
 
-roles:
+agents:
   auditor:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn a read-only auditor subagent in the target workspace with thin prompt; reuse the same worker if triage requests deeper evidence."
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     guidance: "Spawn a fresh independent_reviewer distinct from the auditor to triage candidate findings against upstream guards and invariants."
 
 proofs:
@@ -192,7 +192,7 @@ contours:
 
 gates:
   - id: recon
-    role: auditor
+    agent: auditor
     proof: recon_map
     guidance:
       - audit.recon
@@ -205,11 +205,12 @@ gates:
       - docs.invariants
       - code.symbols
     save:
-      immutable: true
+      readonly:
+        immutable: true
     pass: analyze
 
   - id: analyze
-    role: auditor
+    agent: auditor
     proof: candidate_findings
     contours:
       - correctness
@@ -231,11 +232,12 @@ gates:
       - code.tests
       - code.external_callers
     save:
-      immutable: true
+      readonly:
+        immutable: true
     pass: triage
 
   - id: triage
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: audit_report
     contours:
       - claims
@@ -247,7 +249,6 @@ gates:
     need:
       - recon
       - analyze
-    receipt: true
     guidance:
       - audit.triage
       - core.review
@@ -258,7 +259,7 @@ gates:
       - paths.instructions
       - docs.invariants
     save:
-      immutable: true
-      post: none
-      report: ".acdd/reports/{run_name}.md"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/{run_name}.md"
     fail: analyze

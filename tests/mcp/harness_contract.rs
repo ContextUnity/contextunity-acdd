@@ -595,7 +595,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         ("acdd.yaml", "roots: [src/]\ndocs: [docs/]\nmodules:\n  domains:\n    probe: true\n"),
         ("src/lib.rs", "pub fn target_fn() -> i32 { 42 }\n#[cfg(test)]\nmod tests { #[test] fn covers_target() { assert_eq!(super::target_fn(), 42); } }\n"),
         ("docs/adr/0001-custom-db.md", "---\ntitle: Custom DB ADR\ndoc_type: adr\n---\n# Custom DB ADR\n"),
-        (".acdd/workflows/default.yaml", "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  adrs: [\"docs/adr/**\"]\nroles:\n  worker: {mode: subagent}\ngates:\n  - id: execute\n    role: worker\n    proof: none\n    checks: []\n    context: [paths.adrs]\n    save:\n      post: none\n      prune: true\n"),
+        (".acdd/workflows/default.yaml", "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  adrs: [\"docs/adr/**\"]\nagents:\n  worker: {mode: subagent}\ngates:\n  - id: execute\n    agent: worker\n    proof: none\n    checks: []\n    context: [paths.adrs]\n    save:\n      handoff:\n        commit_scope: false\n        archive: false\n        prune: true\n"),
     ]);
     workspace.seed_git().unwrap();
     let rel_wt = workspace.path(".worktrees/wt-rel");

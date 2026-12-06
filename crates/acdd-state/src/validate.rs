@@ -642,14 +642,14 @@ fn validate_tasks_against_profile(
     for task in &spec.tasks {
         let eff_tags = effective_task_tags(&task.tags, &profile.tags)?;
 
-        // Verify task matches exactly one `- tasks:` block and at least one task gate when profile defines tasks blocks.
+        // Verify task matches exactly one swarm block and at least one task gate when profile defines swarm blocks.
         let mut matched_blocks = 0usize;
         let mut matched_gates = 0usize;
         for item in &profile.gates {
-            if let Some(ref tb) = item.tasks {
-                if matches_when(tb.when.as_deref(), &eff_tags, &profile.tags)? {
+            if let Some(ref sw) = item.swarm {
+                if matches_when(item.when.as_deref(), &eff_tags, &profile.tags)? {
                     matched_blocks += 1;
-                    for g in &tb.gates {
+                    for g in &sw.gates {
                         if matches_when(g.when.as_deref(), &eff_tags, &profile.tags)? {
                             matched_gates += 1;
                         }
@@ -657,7 +657,7 @@ fn validate_tasks_against_profile(
                 }
             }
         }
-        if profile.gates.iter().any(|g| g.tasks.is_some()) {
+        if profile.gates.iter().any(|g| g.is_swarm()) {
             if matched_blocks != 1 {
                 return Err(AcddError::new(
                     ErrorCode::SpecSchemaInvalid,

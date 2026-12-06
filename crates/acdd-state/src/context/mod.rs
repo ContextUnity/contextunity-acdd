@@ -50,7 +50,9 @@ impl GateContextAssembler {
             detail,
         } = input;
         let spec = read_spec_readonly(config, &snapshot.run);
-        let skip_enrichment = matches!(gate.proof, ProofDef::Kind(ProofKind::None)) && gate.receipt;
+        let skip_enrichment = matches!(gate.proof, ProofDef::Kind(ProofKind::None))
+            && gate.pass.is_none()
+            && gate.save.produces_receipt();
         let (unresolved_findings, failed_trace_log_tail) = tiers::resolve_rework_diagnostics(
             snapshot,
             node,

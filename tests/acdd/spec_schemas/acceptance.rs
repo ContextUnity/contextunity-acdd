@@ -100,12 +100,12 @@ items:
 inherit: documentation
 git:
   isolation: in_place
-roles:
+agents:
   builder: {}
   reviewer: {}
 gates:
   - id: memory_synthesis
-    role: builder
+    agent: builder
     pass: preflight_review
     scope:
       - specs.memories
@@ -114,15 +114,17 @@ gates:
         with:
           spec: memories
   - id: preflight_review
-    role: reviewer
+    agent: reviewer
     proof: review
     contours:
       - architecture
     fail: memory_synthesis
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           checks:
             - spec.deltas_applied
           context:

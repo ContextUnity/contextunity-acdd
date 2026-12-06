@@ -12,7 +12,7 @@ fn removed_checkpoint_surfaces_are_absent_and_blackboard_serialization_is_opaque
         ("docs/milestones/010-snapshot.md", "---\nid: m-snapshot\ntitle: Snapshot\ndoc_type: milestone\nstatus: active\n---\n# Snapshot\n\n### task: snap-task\n```yaml\ntask_ref: snap-task\ntarget: Snapshot\nscope: [src/lib.rs]\n```\n"),
         (
             ".acdd/workflows/default.yaml",
-            "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\nroles:\n  worker: {mode: subagent}\ngates:\n  - tasks:\n      gates:\n        - id: verify\n          role: worker\n          proof: none\n",
+            "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\nagents:\n  worker: {mode: subagent}\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: verify\n          agent: worker\n          proof: none\n",
         ),
     ]);
     let git = |args: &[&str]| {

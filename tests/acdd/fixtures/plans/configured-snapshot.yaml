@@ -5,12 +5,13 @@ commands:
   implement:
     command: "printf 'implementation\n' >> src/first.rs"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: implement
           command: implement
-          save: { post: none }
+          save: none
         - id: finish
           need: [implement]
-          receipt: true
           save: none

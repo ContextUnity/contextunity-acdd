@@ -11,11 +11,12 @@ commands:
   check:
     command: "echo '1 passed; 0 failed'"
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: check
           command: check
           proof: command
         - id: finish
-          receipt: true
           save: none

@@ -1,5 +1,6 @@
 //! Pure Markdown presentation for task lifecycle responses.
 
+use acdd_core::AgentReuseMode;
 use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{GateNodeRecord, RunRecord};
 use acdd_state::usecases::{
@@ -148,18 +149,19 @@ fn push_backtick_list(out: &mut String, label: &str, items: &[String]) {
 fn push_gate_dispatch_markdown(out: &mut String, entry: &GateDispatchInfo) {
     out.push_str(&format!("- `{}`: ", entry.cursor));
     let mut details = Vec::new();
-    if let Some(ref role) = entry.role {
+    if let Some(ref agent) = entry.agent {
         let mode = entry.mode.unwrap_or_default();
         match mode {
-            RoleExecutionMode::Inline => out.push_str(&format!("run `{role}` `inline`")),
-            RoleExecutionMode::Subagent => out.push_str(&format!("spawn `{role}` (`subagent`)")),
+            RoleExecutionMode::Inline => out.push_str(&format!("run `{agent}` `inline`")),
+            RoleExecutionMode::Subagent => out.push_str(&format!("spawn `{agent}` (`subagent`)")),
         }
         if mode == RoleExecutionMode::Subagent {
-            details.push(if entry.reuse_on_reject == Some(true) {
-                "reuse on reject".to_owned()
-            } else {
-                "fresh worker on reject".to_owned()
-            });
+            let reuse_label = match entry.reuse.as_ref().map(|r| r.policy) {
+                Some(AgentReuseMode::OnReject) => "reuse on reject",
+                Some(AgentReuseMode::Always) => "always reuse",
+                _ => "fresh worker on reject",
+            };
+            details.push(reuse_label.to_owned());
         }
         if !entry.models.is_empty() {
             let models = entry
@@ -174,7 +176,7 @@ fn push_gate_dispatch_markdown(out: &mut String, entry: &GateDispatchInfo) {
         out.push_str("run directly");
     }
     if let Some(ref cmd) = entry.command {
-        let suffix = if entry.role.is_some() {
+        let suffix = if entry.agent.is_some() {
             ""
         } else {
             " via `verify` + `submit`"
@@ -468,9 +470,13 @@ mod tests {
         let start_plan = vec![
             GateDispatchInfo {
                 cursor: "tasks.build".to_owned(),
-                role: Some("builder".to_owned()),
+                agent: Some("builder".to_owned()),
                 mode: Some(RoleExecutionMode::Subagent),
-                reuse_on_reject: Some(true),
+                reuse: Some(acdd_core::AgentReusePolicy {
+                    policy: AgentReuseMode::OnReject,
+                    max_reuses: None,
+                    max_context_tokens: None,
+                }),
                 models: vec![ModelSpec {
                     model: "model-build".to_owned(),
                     reasoning: None,
@@ -481,9 +487,9 @@ mod tests {
             },
             GateDispatchInfo {
                 cursor: "run_tests".to_owned(),
-                role: None,
+                agent: None,
                 mode: None,
-                reuse_on_reject: None,
+                reuse: None,
                 models: Vec::new(),
                 guidance: None,
                 command: Some("verify_all".to_owned()),
@@ -491,9 +497,13 @@ mod tests {
             },
             GateDispatchInfo {
                 cursor: "handoff".to_owned(),
-                role: Some("coordinator".to_owned()),
+                agent: Some("coordinator".to_owned()),
                 mode: Some(RoleExecutionMode::Inline),
-                reuse_on_reject: Some(true),
+                reuse: Some(acdd_core::AgentReusePolicy {
+                    policy: AgentReuseMode::OnReject,
+                    max_reuses: None,
+                    max_context_tokens: None,
+                }),
                 models: vec![ModelSpec {
                     model: "model-orch".to_owned(),
                     reasoning: None,

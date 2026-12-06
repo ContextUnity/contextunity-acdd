@@ -16,7 +16,7 @@ fn blackboard_topics_routing_pagination_deferred_rollup_and_module_gating() {
     init_git_repo_on_branch(ws.root(), "dev");
     ws.write(
         ".acdd/workflows/bb.yaml",
-        "version: 2\ninherit: none\nsave: none\ngates:\n  - tasks:\n      gates:\n        - id: work\n          pass: finish\n        - id: finish\n          need: [work]\n          receipt: true\n",
+        "version: 2\ninherit: none\nsave: none\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: work\n          pass: finish\n        - id: finish\n          need: [work]\n          save: none\n",
     );
     ws.write(
         "docs/milestones/001-linear.md",

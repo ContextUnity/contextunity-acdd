@@ -612,10 +612,10 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
     // unused `rearchitect` becomes `Cancelled` when `deliver` completes the task.
     let mut drift_profile = RunHarness::canonical_machine_profile(IsolationMode::Worktree);
     drift_profile.gates.remove(0);
-    if let MachineGraphItem::TasksBlock(ref mut tb) = drift_profile.gates[0] {
-        tb.gates[1].fail_drift = Some("rearchitect".to_owned());
-        tb.gates.push(MachineGateDef {
-            role: Some("architect".to_owned()),
+    if let Some(ref mut sw) = drift_profile.gates[0].swarm {
+        sw.gates[1].fail_drift = Some("rearchitect".to_owned());
+        sw.gates.push(MachineGateDef {
+            agent: Some("architect".to_owned()),
             pass: Some("build".to_owned()),
             max_attempts: 3,
             ..MachineGateDef::minimal(g("rearchitect"))

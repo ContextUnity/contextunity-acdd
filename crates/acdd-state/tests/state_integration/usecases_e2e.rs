@@ -88,7 +88,7 @@ fn seam_run_workflow_runner_required_and_dry_run_in_place() {
     let wt_tmp = make_temp_dir("run-wt-cwd");
     let wt_root = wt_tmp.path();
     let _ = init_git_repo(wt_root, "main");
-    let wt_p = write_profile(wt_root, "wt_runner.yaml", "version: 2\ninherit: code\ngit:\n  isolation: worktree\n  worktrees: managed\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\nroles:\n  builder:\n    mode: subagent\n    runner: \"pwd > .acdd_runner_cwd\"\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          proof: none\n");
+    let wt_p = write_profile(wt_root, "wt_runner.yaml", "version: 2\ninherit: code\ngit:\n  isolation: worktree\n  worktrees: managed\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\nagents:\n  builder:\n    mode: subagent\n    runner: \"pwd > .acdd_runner_cwd\"\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n");
     let wt_cfg = base_config(wt_root);
     let (_, wt_prov) = build_provider_with_mock(&wt_cfg.modules);
     let wt_engine = StateEngine::open(wt_cfg, wt_prov).unwrap();
@@ -158,29 +158,31 @@ gates:
     call: http.dispatch
     with: { target: prod-api }
     context: [http.endpoint_summary]
-    save: { post: none }
-  - tasks:
+    save: none
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: build
-          role: builder
+          agent: builder
           proof: command
           command: test_cmd
-          save: { immutable: true }
+          save:
+            snapshot: { immutable: true }
           pass: review
         - id: review
-          role: independent_reviewer
+          agent: independent_reviewer
           proof: review
           independent_from: [build]
           need: [build]
           contours: [claims]
-          receipt: true
-          save: { post: commit }
+          save: commit
           fail: build
   - id: handoff
     proof: none
     need: [pre_verify]
-    receipt: true
-    save: { post: commit, archive: true, prune: true }
+    save:
+      handoff: { commit_scope: true, archive: true, prune: true }
 "#,
     );
     fs::create_dir_all(repo.join("docs/milestones")).unwrap();
@@ -891,8 +893,10 @@ gates:
     proof: command
     command: build_cmd
     checks: [{ check: http.headers }]
-    save: { post: none }
-  - tasks:
+    save: none
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: prep
           proof: none
@@ -900,12 +904,11 @@ gates:
         - id: work
           proof: none
           need: [prep]
-          receipt: true
   - id: handoff
     proof: none
     need: [pre]
-    receipt: true
-    save: { post: none, immutable: true, archive: true, prune: true }
+    save:
+      handoff: { commit_scope: false, immutable: true, archive: true, prune: true }
 "#,
     );
     fs::write(nroot.join("docs/milestones/AC-300.md"), "---\nid: AC-300\ntitle: NoCommit Recovery\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\ntarget: work\nscope: [src/lib.rs]\n```\n").unwrap();
@@ -1013,8 +1016,8 @@ gates:
     fs::write(p7_root.join("src/b.rs"), "pub fn b() -> i32 { 2 }\n").unwrap();
     git_ok(p7_root, &["add", "."]);
     git_ok(p7_root, &["commit", "-m", "add src a and b"]);
-    let p7_p = write_profile(p7_root, "p7_base.yaml", "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: command\n          command: test\n          pass: review\n        - id: review\n          proof: none\n          need: [build]\n          save: { immutable: true }\n");
-    let p7_managed_p = write_profile(p7_root, "p7_managed.yaml", "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n");
+    let p7_p = write_profile(p7_root, "p7_base.yaml", "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: command\n          command: test\n          pass: review\n        - id: review\n          proof: none\n          need: [build]\n          save:\n            snapshot: { immutable: true }\n");
+    let p7_managed_p = write_profile(p7_root, "p7_managed.yaml", "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n");
     fs::create_dir_all(p7_root.join("docs/milestones")).unwrap();
     fs::write(p7_root.join("docs/milestones/AC-700-seams.md"), "---\nid: AC-700\ntitle: P7 Seams\nstatus: active\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/a.rs]\n```\n### task: t2\n```yaml\ntask_ref: t2\nscope: [src/b.rs]\n```\n").unwrap();
 
@@ -1300,7 +1303,7 @@ gates:
     let cs_root = cskip_tmp.path();
     init_git_repo(cs_root, "main");
     fs::create_dir_all(cs_root.join("docs/milestones/archive")).unwrap();
-    let cskip_p = write_profile(cs_root, "cskip.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  fail_cmd: { command: \"false\" }\ngates:\n  - id: handoff\n    proof: command\n    command: fail_cmd\n    save: { post: commit, archive: true, prune: true }\n");
+    let cskip_p = write_profile(cs_root, "cskip.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  fail_cmd: { command: \"false\" }\ngates:\n  - id: handoff\n    proof: command\n    command: fail_cmd\n    save:\n      handoff: { commit_scope: true, archive: true, prune: true }\n");
     fs::write(
         cs_root.join("docs/milestones/AC-310.md"),
         "---\nid: AC-310\ntitle: Commit Preflight Skip\nstatus: planned\n---\n# Empty\n",
@@ -1350,7 +1353,7 @@ gates:
     );
     clear_run(&cs_eng, cs_s.run.run_id.as_str());
 
-    let prune_p = write_profile(cs_root, "prune_only.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n    save: { post: none, archive: false, prune: true }\n");
+    let prune_p = write_profile(cs_root, "prune_only.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n    save:\n      handoff: { commit_scope: false, archive: false, prune: true }\n");
     fs::write(
         cs_root.join("docs/milestones/AC-NP.md"),
         "---\nid: AC-NP\ntitle: Prune Without Archive\nstatus: planned\n---\n# Keep\n",
@@ -1425,7 +1428,7 @@ gates:
     let loc_p = write_profile(
         loc_root,
         "loc.yaml",
-        "version: 2\ninherit: code\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: design\n    gates:\n      - id: synthesize\n        role: architect\n        proof: blueprint\n        pass: review\n      - id: review\n        role: independent_reviewer\n        proof: none\n        independent_from: [synthesize]\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          proof: none\n          pass: review\n        - id: review\n          role: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          receipt: true\n          fail: build\n",
+        "version: 2\ninherit: code\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: design\n    gates:\n      - id: synthesize\n        agent: architect\n        proof: blueprint\n        pass: review\n      - id: review\n        agent: independent_reviewer\n        proof: none\n        independent_from: [synthesize]\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n          pass: review\n        - id: review\n          agent: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          fail: build\n",
     );
     fs::write(
         loc_root.join("docs/milestones/AC-LOC.md"),
@@ -1575,7 +1578,7 @@ gates:
     let lazy_loc_p = write_profile(
         loc_root,
         "lazy_loc.yaml",
-        "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: managed }\ncommands:\n  test: { command: \"true\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: design\n    gates:\n      - id: synthesize\n        role: architect\n        proof: blueprint\n        pass: review\n      - id: review\n        role: independent_reviewer\n        proof: none\n        independent_from: [synthesize]\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          proof: command\n          command: test\n          pass: review\n        - id: review\n          role: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          receipt: true\n          fail: build\n",
+        "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: managed }\ncommands:\n  test: { command: \"true\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: design\n    gates:\n      - id: synthesize\n        agent: architect\n        proof: blueprint\n        pass: review\n      - id: review\n        agent: independent_reviewer\n        proof: none\n        independent_from: [synthesize]\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: command\n          command: test\n          pass: review\n        - id: review\n          agent: independent_reviewer\n          proof: none\n          independent_from: [build]\n          need: [build]\n          fail: build\n",
     );
     let lazy_loc_start = start_run(
         &loc_eng,
@@ -1951,12 +1954,75 @@ gates:
     let audit_p = write_profile(
         audit_root,
         "audit.yaml",
-        include_str!("../../../../skills/acdd/references/acdd-workflow-examples/audit.yaml"),
+        r#"version: 2
+inherit: base
+git: { isolation: in_place, worktrees: manual }
+save: none
+agents:
+  auditor: { mode: subagent, reuse: on_reject }
+  independent_reviewer: { mode: subagent, reuse: never }
+proofs:
+  recon_map:
+    description: "Attack surface, entrypoints, sensitive sinks, and invariants in scope"
+    schema:
+      type: object
+      required: [scope_summary, entrypoints, sensitive_sinks, invariants_in_play]
+      properties:
+        scope_summary: { type: string }
+        entrypoints: { type: array, items: { type: string } }
+        sensitive_sinks: { type: array, items: { type: string } }
+        invariants_in_play: { type: array, items: { type: string } }
+  candidate_findings:
+    description: "Grounded candidate findings"
+    schema:
+      type: object
+      required: [summary, candidates]
+      properties:
+        summary: { type: string }
+        candidates: { type: array, items: { type: object } }
+  audit_report:
+    description: "Triaged audit report"
+    schema:
+      type: object
+      required: [summary]
+      properties:
+        summary: { type: string }
+        confirmed_findings: { type: array, items: { type: object } }
+contours:
+  claims: { description: "Claims", criteria: ["Verify"] }
+  correctness: { description: "Correctness", criteria: ["Verify"] }
+  security: { description: "Security", criteria: ["Verify"] }
+  architecture: { description: "Architecture", criteria: ["Verify"] }
+  administration: { description: "Administration", criteria: ["Verify"] }
+gates:
+  - id: recon
+    agent: auditor
+    proof: recon_map
+    context: [paths.instructions, docs.invariants]
+    save: { readonly: { immutable: true } }
+    pass: analyze
+  - id: analyze
+    agent: auditor
+    proof: candidate_findings
+    contours: [correctness, security, architecture]
+    context: [paths.instructions, docs.invariants]
+    save: { readonly: { immutable: true } }
+    pass: triage
+  - id: triage
+    agent: independent_reviewer
+    proof: audit_report
+    contours: [claims, security, architecture, administration]
+    independent_from: [analyze]
+    need: [recon, analyze]
+    context: [paths.instructions, docs.invariants]
+    save: { readonly: { immutable: true, report: ".acdd/reports/{run_name}.md" } }
+    fail: analyze
+"#,
     );
     let plan_commit_p = write_profile(
         audit_root,
         "audit_json.yaml",
-        "version: 2\ninherit: .acdd/workflows/audit.yaml\ngit: { isolation: worktree, worktrees: managed }\nsave: commit\ngates_patch:\n  - id: triage\n    save:\n      post: commit\n      report: \".acdd/reports/{spec_id}-{gate_id}.json\"\n",
+        "version: 2\ninherit: .acdd/workflows/audit.yaml\ngit: { isolation: worktree, worktrees: managed }\nsave: commit\ngates_patch:\n  - id: triage\n    save:\n      commit:\n        report: \".acdd/reports/{spec_id}-{gate_id}.json\"\n",
     );
     fs::write(
         audit_root.join("docs/plans/PLAN-001.md"),
@@ -2161,8 +2227,8 @@ gates:
             .find(|g| g.id == "triage")
             .unwrap()
             .save
-            .post,
-        Some(acdd_state::types::SaveAction::None)
+            .post_action(),
+        acdd_state::types::SaveAction::None
     );
 
     let p_rid = p_start.run.run_id.as_str();
@@ -2267,7 +2333,7 @@ gates:
     let yaml_ip = write_profile(
         audit_root,
         "yaml_ip.yaml",
-        "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: managed }\nsave: commit\ngates:\n  - id: g1\n    proof: none\n    save: { post: commit }\n",
+        "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: managed }\nsave: commit\ngates:\n  - id: g1\n    proof: none\n    save: commit\n",
     );
     let yip_s = start_run(
         &audit_eng,
@@ -2293,8 +2359,8 @@ gates:
         )
     );
     assert_eq!(
-        yip_prof.gates[0].save.post,
-        Some(acdd_state::types::SaveAction::None)
+        yip_prof.gates[0].save.post_action(),
+        acdd_state::types::SaveAction::None
     );
     audit_eng
         .execute(StateCommand::Sync(acdd_state::usecases::dto::SyncReq {
@@ -2313,8 +2379,8 @@ gates:
         (IsolationMode::InPlace, acdd_state::types::SaveAction::None)
     );
     assert_eq!(
-        rebound_prof.gates[0].save.post,
-        Some(acdd_state::types::SaveAction::None)
+        rebound_prof.gates[0].save.post_action(),
+        acdd_state::types::SaveAction::None
     );
     clear_run(&audit_eng, yip_s.run.run_id.as_str());
 
@@ -2323,7 +2389,7 @@ gates:
     let w1_p = write_profile(
         audit_root,
         "w1_mgr.yaml",
-        "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }]\n          save: { post: none }\n",
+        "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }]\n          save: none\n",
     );
     fs::create_dir_all(audit_root.join("docs/milestones")).unwrap();
     fs::write(
@@ -2515,7 +2581,7 @@ gates:
     let mc_p = write_profile(
         audit_root,
         "mc_gen.yaml",
-        "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }, { check: http.bump_gen }]\n          save: { post: none }\n",
+        "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n          checks: [{ check: http.headers }, { check: http.bump_gen }]\n          save: none\n",
     );
     let mc_s = start_run(
         &w1_eng,

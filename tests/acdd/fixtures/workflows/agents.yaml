@@ -1,7 +1,7 @@
 version: 2
 inherit: none
 save: none
-roles:
+agents:
   builder:
     runner: "./workflow-role-fixture workflow-runner '{prompt}'"
     prompt_template: "Implement {goal} as {role} at {stage}."
@@ -9,10 +9,10 @@ roles:
     runner: "./workflow-role-fixture workflow-runner '{prompt}'"
 gates:
   - id: build
-    role: builder
+    agent: builder
     max_attempts: 2
   - id: review
-    role: reviewer
+    agent: reviewer
     independent_from: [build]
     proof:
       scheme:

@@ -31,14 +31,14 @@ default_tools:
   - acdd_submit
   - acdd_blackboard
 
-roles:
+agents:
   architect:
     mode: subagent
-    reuse_on_reject: true
+    reuse: on_reject
     guidance: "Spawn an architect subagent in the workspace to ground codebase owners/invariants, draft or refine the target specification/plan/milestone using acdd.yaml specs rules, verify structural/link/lint checks, and reuse the same worker on review rejection."
   independent_reviewer:
     mode: subagent
-    reuse_on_reject: false
+    reuse: never
     guidance: "Spawn a fresh independent_reviewer distinct from the architect to audit Completeness, Correctness, and Coherence: behavioral AC-* testability, Occam's razor, ADR/invariant alignment, acyclic wave disjointness, negative boundaries, and proportional seam proofs."
 
 proofs:
@@ -137,7 +137,7 @@ contours:
 
 gates:
   - id: synthesize
-    role: architect
+    agent: architect
     proof: spec_plan
     checks:
       - docs.specs
@@ -162,7 +162,7 @@ gates:
     pass: review
 
   - id: review
-    role: independent_reviewer
+    agent: independent_reviewer
     proof: review
     contours:
       - paths
@@ -174,7 +174,6 @@ gates:
       - synthesize
     need:
       - synthesize
-    receipt: true
     guidance:
       - plan.review
       - core.review
@@ -187,7 +186,8 @@ gates:
       - paths.adrs
       - docs.invariants
     save:
-      immutable: true
-      report: ".acdd/reports/{run_name}.md"
+      readonly:
+        immutable: true
+        report: ".acdd/reports/{run_name}.md"
     max_attempts: 3
     fail: synthesize

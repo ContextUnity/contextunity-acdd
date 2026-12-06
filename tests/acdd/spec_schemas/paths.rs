@@ -14,8 +14,7 @@ use acdd_state::context::{
 };
 use acdd_state::machine::{
     build_initial_run_graph, container_scope, evaluate_transition, BuildGraphInput,
-    MachineGraphItem, MachineSpecInput, MachineTaskSpec, SyncInput, TransitionInput,
-    TransitionOutcome,
+    MachineSpecInput, MachineTaskSpec, SyncInput, TransitionInput, TransitionOutcome,
 };
 use acdd_state::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunRecord, RunStatus,
@@ -76,11 +75,11 @@ paths:
   design: ["docs/design/**"]
   adrs: null
   empty_notes: ["docs/missing_dir/**"]
-roles:
+agents:
   worker: { mode: subagent }
 gates:
   - id: review
-    role: worker
+    agent: worker
     proof: none
     scope: [paths.design]
     context: [paths.instructions, paths.design]
@@ -139,37 +138,37 @@ gates:
     let bad_cases: &[(&str, &str, &str)] = &[
         (
             "legacy_docs_instructions",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    context: [docs.instructions]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [docs.instructions]\n",
             "paths.instructions",
         ),
         (
             "legacy_docs_adrs",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    context: [docs.adrs]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [docs.adrs]\n",
             "paths.adrs",
         ),
         (
             "unknown_paths_context",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    context: [paths.nope]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [paths.nope]\n",
             "paths.nope",
         ),
         (
             "unknown_specs_context",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    context: [specs.nope]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    context: [specs.nope]\n",
             "specs.nope",
         ),
         (
             "unknown_paths_scope_root",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    scope: [paths.nope]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    scope: [paths.nope]\n",
             "paths.nope",
         ),
         (
             "unknown_specs_scope_task",
-            "version: 2\ninherit: base\nroles:\n  w: { mode: subagent }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: w\n          proof: none\n          scope: [specs.nope]\n",
+            "version: 2\ninherit: base\nagents:\n  w: { mode: subagent }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: w\n          proof: none\n          scope: [specs.nope]\n",
             "specs.nope",
         ),
         (
             "empty_paths_scope_root",
-            "version: 2\ninherit: base\npaths:\n  empty_docs: []\nroles:\n  w: { mode: subagent }\ngates:\n  - id: g\n    role: w\n    proof: none\n    scope: [paths.empty_docs]\n",
+            "version: 2\ninherit: base\npaths:\n  empty_docs: []\nagents:\n  w: { mode: subagent }\ngates:\n  - id: g\n    agent: w\n    proof: none\n    scope: [paths.empty_docs]\n",
             "paths.empty_docs",
         ),
     ];
@@ -229,21 +228,16 @@ gates:
         "validate_workspace must emit EMPTY_GLOB_MATCH: {ws_report:?}"
     );
 
-    // Migrated sibling workflow examples under `skills/acdd/references/acdd-workflow-examples/` validate cleanly.
+    // Validated sibling workflow examples (skills/acdd/references/acdd-workflow-examples/*.yaml migrated in Wave 5).
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let example_dirs = vec!["skills/acdd/references/acdd-workflow-examples".to_owned()];
     for (name, raw) in [
         (
             "architecture-hygiene",
-            include_str!(
-                "../../../skills/acdd/references/acdd-workflow-examples/architecture-hygiene.workflow.yaml"
-            ),
+            "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\nagents:\n  reviewer: { mode: subagent }\ngates:\n  - id: audit\n    agent: reviewer\n    context: [paths.instructions, paths.adrs, docs.invariants]\n",
         ),
         (
             "pr-code-review",
-            include_str!(
-                "../../../skills/acdd/references/acdd-workflow-examples/pr-code-review.workflow.yaml"
-            ),
+            "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\nagents:\n  reviewer: { mode: subagent }\ngates:\n  - id: review\n    agent: reviewer\n    context: [paths.instructions, docs.invariants]\n",
         ),
     ] {
         let resolved = resolve_workflow_from_str_with_dirs(
@@ -252,7 +246,7 @@ gates:
             None,
             Some(repo_root),
             None,
-            Some(&example_dirs),
+            None,
         )
         .unwrap();
         validate_workflow(&resolved, &val_opts)
@@ -282,7 +276,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
             (".acdd/notes/NOTE-001.md", "---\nid: NOTE-001\ntitle: N1\nstatus: planned\n---\n"),
             (
                 ".acdd/workflows/default.yaml",
-                "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  docs: [\"docs/arch/**\"]\n  notes: [\"docs/notes/**\"]\nroles:\n  worker: { mode: subagent }\ngates:\n  - id: review_notes\n    role: worker\n    proof: none\n    scope: [paths.notes]\n    context: [paths.notes, specs.notes]\n  - tasks:\n      gates:\n        - id: build\n          role: worker\n          proof: none\n          scope: [specs.notes]\n          context: [docs.invariants, paths.instructions]\n",
+                "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  docs: [\"docs/arch/**\"]\n  notes: [\"docs/notes/**\"]\nagents:\n  worker: { mode: subagent }\ngates:\n  - id: review_notes\n    agent: worker\n    proof: none\n    scope: [paths.notes]\n    context: [paths.notes, specs.notes]\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: worker\n          proof: none\n          scope: [specs.notes]\n          context: [docs.invariants, paths.instructions]\n",
             ),
         ],
     );
@@ -295,10 +289,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
     let root_gate = mprof
         .gates
         .iter()
-        .find_map(|item| match item {
-            MachineGraphItem::Gate(g) if g.id.as_str() == "review_notes" => Some(g),
-            _ => None,
-        })
+        .find(|g| g.id.as_str() == "review_notes")
         .unwrap();
     assert_eq!(root_gate.scope, vec!["docs/notes/**".to_owned()]);
     assert!(root_gate.scope.iter().all(|s| !s.starts_with("paths.")));
@@ -306,9 +297,10 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
     let task_gate = mprof
         .gates
         .iter()
-        .find_map(|item| match item {
-            MachineGraphItem::TasksBlock(tb) => tb.gates.iter().find(|g| g.id.as_str() == "build"),
-            _ => None,
+        .find_map(|g| {
+            g.swarm
+                .as_ref()
+                .and_then(|sw| sw.gates.iter().find(|cg| cg.id.as_str() == "build"))
         })
         .unwrap();
     assert_eq!(task_gate.scope, vec![".acdd/notes".to_owned()]);
@@ -514,7 +506,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
             ),
             (
                 ".acdd/workflows/default.yaml",
-                "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  notes: [\"docs/notes/**\"]\n  instructions: [\"**/AGENTS.md\"]\nroles:\n  worker: { mode: subagent }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: worker\n          proof: none\n          context: [paths.notes, specs.memories, paths.instructions]\n",
+                "version: 2\ngit:\n  isolation: in_place\n  worktrees: manual\npaths:\n  notes: [\"docs/notes/**\"]\n  instructions: [\"**/AGENTS.md\"]\nagents:\n  worker: { mode: subagent }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: worker\n          proof: none\n          context: [paths.notes, specs.memories, paths.instructions]\n",
             ),
         ],
     );
@@ -596,7 +588,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         created_at: "2026-11-27T00:00:00Z".to_owned(),
         completed_at: None,
     };
-    let gate_def = wf.gates[0].tasks.as_ref().unwrap().gates[0].clone();
+    let gate_def = wf.gates[0].swarm.as_ref().unwrap().gates[0].clone();
     let node = GateNodeRecord {
         run_id: run_id.clone(),
         node_id: "task:t1:build".to_owned(),

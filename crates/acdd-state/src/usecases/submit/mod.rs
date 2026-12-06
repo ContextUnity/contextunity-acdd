@@ -204,7 +204,8 @@ fn prepare_submit_observations<'m>(
         verified_hint,
     )?;
 
-    let unintegrated_tasks = if machine_gate.receipt && is_post_task_root_node(snapshot, node) {
+    let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate);
+    let unintegrated_tasks = if closes_container && is_post_task_root_node(snapshot, node) {
         let inputs = collect_integration_inputs(snapshot);
         verify_tasks_integrated(&snapshot.run.run_id, target_worktree, &inputs)?
     } else {
@@ -212,7 +213,7 @@ fn prepare_submit_observations<'m>(
     };
     let external_satisfied_deps = collect_external_satisfied_deps(config, snapshot)?;
     let container_tree =
-        if admitted_scope.is_empty() && machine_gate.save.post != SaveAction::Snapshot {
+        if admitted_scope.is_empty() && machine_gate.save.post_action() != SaveAction::Snapshot {
             None
         } else {
             Some(current_scope_tree(
@@ -353,16 +354,18 @@ pub(crate) fn submit_holding_repo_lock(
         let is_drift_target = effective_machine_profile
             .gates
             .iter()
-            .any(|item| match item {
-                crate::machine::MachineGraphItem::TasksBlock(tb) => tb
-                    .gates
-                    .iter()
-                    .any(|g| g.fail_drift.as_deref() == Some(machine_gate.id.as_str())),
-                crate::machine::MachineGraphItem::Gate(_) => false,
+            .any(|gate| {
+                gate.swarm.as_ref().is_some_and(|sw| {
+                    sw.gates
+                        .iter()
+                        .any(|g| g.fail_drift.as_deref() == Some(machine_gate.id.as_str()))
+                })
             });
+        let closes_container =
+            effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
         let is_task_impl_gate = node.kind == NodeKind::TaskGate
-            && !machine_gate.save.immutable
-            && !machine_gate.receipt
+            && !machine_gate.save.immutable()
+            && !closes_container
             && machine_gate.independent_from.is_empty()
             && machine_gate.need.is_empty()
             && !is_drift_target;
@@ -387,6 +390,7 @@ pub(crate) fn submit_holding_repo_lock(
             &snapshot,
             node,
             machine_gate,
+            closes_container,
             &cursor,
             &admitted_scope,
             &machine_profile.protected_paths,
@@ -408,10 +412,19 @@ pub(crate) fn submit_holding_repo_lock(
         &submit_input,
     )?;
 
-    attach_container_blackboard_cleanup(config, backend, &snapshot, node, machine_gate, &mut plan)?;
+    let closes_container =
+        effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
+    attach_container_blackboard_cleanup(
+        config,
+        backend,
+        &snapshot,
+        node,
+        closes_container,
+        &mut plan,
+    )?;
     let emitted_receipt = extract_receipt_from_plan(&plan);
 
-    let final_run_status = if machine_gate.save.prune {
+    let final_run_status = if machine_gate.save.prune() {
         finalize_with_prune(
             config,
             backend,

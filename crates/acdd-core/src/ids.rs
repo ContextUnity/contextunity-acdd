@@ -179,7 +179,7 @@ define_ident_newtype!(
     "worker_id"
 );
 
-/// Validated gate identifier forbidding reserved keywords (`tasks`, `__task__`, `__run__`, `__*`) and path/cursor separators.
+/// Validated gate identifier forbidding reserved keywords (`__task__`, `__run__`, `__*`) and path/cursor separators.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, schemars::JsonSchema)]
 #[serde(transparent)]
 #[schemars(transparent)]
@@ -194,9 +194,9 @@ impl GateId {
                 "gate_id '{s}' must not contain '.', '/', ':', or whitespace"
             )));
         }
-        if s == "tasks" || s == "__task__" || s == "__run__" || s.starts_with("__") {
+        if s == "__task__" || s == "__run__" || s.starts_with("__") {
             return Err(IdError::new(format!(
-                "gate_id '{s}' uses a reserved identifier ('tasks' or '__*' prefix)"
+                "gate_id '{s}' uses a reserved identifier ('__*' prefix)"
             )));
         }
         validate_standard_ident(&s, "gate_id")?;
@@ -702,7 +702,7 @@ mod tests {
             ("build", true),
             ("blueprint_synthesis", true),
             ("contract-review_1", true),
-            ("tasks", false),
+            ("tasks", true),
             ("__task__", false),
             ("__run__", false),
             ("__custom", false),
@@ -816,7 +816,10 @@ mod tests {
         assert_eq!(NodeCursor::tasks_block_node_id(0), "tasks#0");
         assert_eq!(NodeCursor::parse_tasks_block_node_id("tasks#2"), Some(2));
         assert!(NodeCursor::from_node_id("tasks#0").is_err());
-        assert!(NodeCursor::from_str("tasks.build").is_err());
+        assert_eq!(
+            NodeCursor::from_str("tasks.build").unwrap(),
+            NodeCursor::root(vec![g("tasks"), g("build")]).unwrap()
+        );
         assert!(serde_json::from_str::<NodeCursor>(r#"{"Root":[]}"#).is_err());
     }
 
@@ -842,7 +845,10 @@ mod tests {
             ),
             ("tasks", None),
             ("tasks.", None),
-            ("tasks.tasks", None),
+            (
+                "tasks.tasks",
+                Some(GateSelector::AllTasksGate(vec![g("tasks")])),
+            ),
             ("", None),
             (".polish", None),
         ];

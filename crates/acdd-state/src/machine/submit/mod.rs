@@ -310,7 +310,7 @@ fn evaluate_pass(
     }
 
     // 3. `save.immutable: true` check (`current_tree == claim_tree`).
-    if gate.save.immutable && node.claim_tree.as_ref() != Some(current_tree) {
+    if gate.save.immutable() && node.claim_tree.as_ref() != Some(current_tree) {
         return Err(AcddError::new(
             ErrorCode::TaskCandidateMismatch,
             format!(
@@ -381,8 +381,8 @@ fn evaluate_pass(
         ));
     }
 
-    // Handle `receipt: true` container completion & readiness fan-out.
-    if gate.receipt {
+    // Handle container completion & readiness fan-out for terminal/receipt gates.
+    if profile.gate_closes_container(snapshot, node, gate) {
         match node.kind {
             NodeKind::TaskGate => handle_task_receipt_completion(
                 snapshot,

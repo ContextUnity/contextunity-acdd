@@ -46,7 +46,7 @@ fn write_research_workspace(root: &Path, include_res_spec: bool) {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join(".acdd/workflows/default.yaml"),
-        "version: 2\nroles:\n  builder:\n    mode: subagent\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n",
+        "version: 2\nagents:\n  builder:\n    mode: subagent\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n",
     )
     .unwrap();
     fs::write(

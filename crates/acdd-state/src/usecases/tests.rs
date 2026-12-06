@@ -100,7 +100,7 @@ fn check_post_runner_completion_tombstone_matrix() {
 fn resolve_commands_context_reset_and_v060_compat_unit() {
     // `{scope_target}` changes rendered command lines inside `resolve_commands` (`execution_digest` sensitivity).
     let mut scope_prof = resolve_workflow_from_str_with_dirs(
-        "version: 2\ninherit: code\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - tasks:\n      gates:\n        - id: build\n          role: builder\n          proof: none\n        - id: review\n          role: independent_reviewer\n          proof: none\n",
+        "version: 2\ninherit: code\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n        - id: review\n          agent: independent_reviewer\n          proof: none\n",
         "loc",
         None,
         None,
@@ -156,7 +156,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
     });
     let mut impl_gate = crate::workflow::GateDef {
         id: "build".to_owned(),
-        role: Some("implementer".to_owned()),
+        agent: Some("implementer".to_owned()),
         ..Default::default()
     };
     reset_snap.artifacts.push(crate::types::GateArtifactRecord {
@@ -192,7 +192,7 @@ fn resolve_commands_context_reset_and_v060_compat_unit() {
         &impl_node,
         &impl_gate
     ));
-    impl_gate.role = Some("builder".to_owned());
+    impl_gate.agent = Some("builder".to_owned());
     assert!(crate::usecases::commands::is_context_reset_required(
         &reset_snap,
         &impl_node,

@@ -13,8 +13,8 @@ pub use inherit::{
 };
 pub use limits::ResourceLimits;
 pub use schema::{
-    CommandDef, GateDef, GateDispatchInfo, ProofDef, ProofKind, ResolvedWorkflow, RoleDef,
-    RoleExecutionMode,
+    AgentDef, CommandDef, GateDef, GateDispatchInfo, ProofDef, ProofKind, ResolvedWorkflow,
+    RoleExecutionMode, SavePolicy,
 };
 pub use shell_template::{render_command_with_scope_target, render_command_with_test_filter};
 pub use validate::{

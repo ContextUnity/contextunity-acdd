@@ -364,7 +364,9 @@ fn spec_deltas_applied_provider_workflow_freshness_and_gate_matrix() {
     let wf_yaml = r#"version: 2
 inherit: base
 gates:
-  - tasks:
+  - id: tasks
+    swarm:
+      over: spec.tasks
       gates:
         - id: apply
           checks:

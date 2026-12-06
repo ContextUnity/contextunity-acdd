@@ -1,14 +1,17 @@
 //! Pure input and output models consumed and produced by the `acdd_state::machine` core.
 
 use crate::types::{
-    GateClaimRecord, GateNodeRecord, IsolationMode, RejectionFindings, ReviewEvidence, SaveAction,
-    StoragePreconditions, SubmitAction, TaskDependencyRecord, TransitionPlan, WorktreeLifecycle,
+    GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, RejectionFindings, ReviewEvidence,
+    RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction, TaskDependencyRecord,
+    TransitionPlan, WorktreeLifecycle,
 };
+use crate::workflow::SavePolicy;
 use acdd_core::errors::AcddError;
 use acdd_core::ids::{
     CommitOid, GateId, NodeCursor, RunId, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
 use acdd_core::schema::SchemaDef;
+use acdd_core::{GateMode, SwarmDef};
 use acdd_spec::{ExtendedScopeEntry, SubtaskStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,23 +33,6 @@ impl Default for MachineGitPolicy {
             worktrees: WorktreeLifecycle::Manual,
         }
     }
-}
-
-/// Pure `save:` policy projection for a single gate.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct MachineSavePolicy {
-    /// Persistence action taken on gate acceptance (`none` or `commit`).
-    pub post: SaveAction,
-    /// Whether the working tree must remain identical to `claim_tree` at submission.
-    pub immutable: bool,
-    /// Whether accepting this root gate archives the run specification.
-    pub archive: bool,
-    /// Whether accepting this root gate prunes active run tables into `run_tombstones`.
-    pub prune: bool,
-    /// Optional workspace-relative report path rendered after gate acceptance.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub report: Option<String>,
 }
 
 /// Pure proof kind configured on a gate.
@@ -74,12 +60,18 @@ pub struct MachineCheckDef {
 }
 
 /// Pure gate definition used by the state machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineGateDef {
     /// Gate identifier within its container.
     pub id: GateId,
-    /// Optional role name responsible for executing this gate.
-    pub role: Option<String>,
+    /// Optional agent name responsible for executing this gate.
+    pub agent: Option<String>,
+    /// Optional coordinator agent bound to container/swarm threads.
+    pub coordinator: Option<String>,
+    /// Container execution mode (`linear` or `parallel`).
+    pub mode: GateMode,
+    /// Maximum concurrent child gates/shards admitted simultaneously.
+    pub max_concurrency: Option<usize>,
     /// Proof policy required for gate acceptance.
     pub proof: MachineProofKind,
     /// Optional configured command slot ID.
@@ -104,16 +96,16 @@ pub struct MachineGateDef {
     pub fail_drift: Option<String>,
     /// Maximum attempts or cycles allowed before transitioning to `Escalated` (`>= 1`).
     pub max_attempts: u32,
-    /// Whether passing this gate closes its owning task/run container with a receipt.
-    pub receipt: bool,
-    /// Gate persistence policy.
-    pub save: MachineSavePolicy,
+    /// Gate persistence policy (`none | readonly | snapshot | commit | handoff`).
+    pub save: SavePolicy,
     /// Optional explicit scope globs (for root gates such as `polish`).
     pub scope: Vec<String>,
-    /// Optional boolean `when:` tag expression (only valid on task gates).
+    /// Optional boolean `when:` tag expression.
     pub when: Option<String>,
-    /// Child gates if this gate is a structural root container (e.g. `blueprint_synthesis`).
+    /// Child gates if this gate is a structural container.
     pub children: Vec<MachineGateDef>,
+    /// First-class dynamic `swarm:` executor (`over`, `gates`, `max_concurrency`, `supervisor?`).
+    pub swarm: Option<SwarmDef<MachineGateDef>>,
     /// Canonical SHA-256 digest of this gate definition.
     pub definition_digest: String,
 }
@@ -125,7 +117,10 @@ impl MachineGateDef {
         let digest = format!("def:{id}");
         Self {
             id,
-            role: None,
+            agent: None,
+            coordinator: None,
+            mode: GateMode::Linear,
+            max_concurrency: None,
             proof: MachineProofKind::None,
             command: None,
             call: None,
@@ -138,32 +133,14 @@ impl MachineGateDef {
             fail: None,
             fail_drift: None,
             max_attempts: 3,
-            receipt: false,
-            save: MachineSavePolicy::default(),
+            save: SavePolicy::default(),
             scope: Vec::new(),
             when: None,
             children: Vec::new(),
+            swarm: None,
             definition_digest: digest,
         }
     }
-}
-
-/// `- tasks:` block inside a profile graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MachineTasksBlockDef {
-    /// Optional boolean `when:` tag expression selecting tasks for this block.
-    pub when: Option<String>,
-    /// Ordered gate definitions instantiated for each matching task.
-    pub gates: Vec<MachineGateDef>,
-}
-
-/// Top-level element in a profile's `gates:` list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MachineGraphItem {
-    /// Root-level gate or container of root gates.
-    Gate(Box<MachineGateDef>),
-    /// Task fan-out block instantiated per matching task.
-    TasksBlock(MachineTasksBlockDef),
 }
 
 /// Pure resolved profile projection consumed by the state machine.
@@ -185,8 +162,37 @@ pub struct MachineProfileInput {
     pub proof_schemas: BTreeMap<String, SchemaDef>,
     /// Cumulative rejected build/review cycles per task before escalation (`limits.max_review_cycles`).
     pub max_review_cycles: u32,
-    /// Ordered top-level root gates and `- tasks:` blocks.
-    pub gates: Vec<MachineGraphItem>,
+    /// Ordered top-level gate definitions (`gates:` / `swarm:` containers).
+    pub gates: Vec<MachineGateDef>,
+}
+
+impl MachineProfileInput {
+    /// Canonical owner determining whether passing `gate` at `node` closes its owning
+    /// task/run container and emits a receipt (including `save: readonly` terminal root
+    /// gates with `need:` and `save: commit`/`handoff` gates).
+    pub fn gate_closes_container(
+        &self,
+        snapshot: &RunGraphSnapshot,
+        node: &GateNodeRecord,
+        gate: &MachineGateDef,
+    ) -> bool {
+        if gate.pass.is_some() {
+            return false;
+        }
+        match node.kind {
+            NodeKind::TaskGate => true,
+            NodeKind::RootGate => {
+                gate.save.produces_receipt()
+                    || (node.parent_id.is_none()
+                        && !crate::machine::graph::is_pre_task_root_node(snapshot, node)
+                        && self.gates.last().is_some_and(|g| {
+                            g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
+                        })
+                        && !gate.need.is_empty())
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Pure task dependency specification input.
