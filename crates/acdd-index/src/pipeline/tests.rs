@@ -1,6 +1,9 @@
 use super::cold::build;
 use super::invalidation::{contract_mentions_import, module_exposes_provider_contract};
-use acdd_index::{db::reader as db_reader, typed_facts::TypedFacts};
+use crate::{
+    db::{reader as db_reader, writer::pipeline_session::PipelineDbSession},
+    typed_facts::TypedFacts,
+};
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -144,16 +147,17 @@ fn import_contract_matching_observes_identifier_boundaries_and_unknowns() {
 
 #[test]
 fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
-    use acdd_index::models::{Facts, Node, Reference};
+    use crate::models::{Facts, Node, Reference};
 
     let missing_facts_db = Connection::open_in_memory().unwrap();
     missing_facts_db
         .execute_batch("CREATE TABLE local_facts(path TEXT PRIMARY KEY, facts_blob BLOB);")
         .unwrap();
+    let missing_session = PipelineDbSession::from_connection(missing_facts_db);
     let mut facts = BTreeMap::new();
     let mut loaded_fact_files = 0;
     assert!(module_exposes_provider_contract(
-        &missing_facts_db,
+        &missing_session,
         "middle.py",
         "provider.py",
         &mut facts,
@@ -176,17 +180,18 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
                 (1,2,1,1,'imports'),(1,3,1,1,'imports');",
         )
         .unwrap();
+    let ambiguous_session = PipelineDbSession::from_connection(ambiguous_facts_db);
     let module = Node {
         native_semantic: None,
         id: "module:middle.py".to_owned(),
-        kind: acdd_index::models::tags::NodeKind::Module,
+        kind: crate::models::tags::NodeKind::Module,
         name: "middle".to_owned(),
         qualname: "middle".to_owned(),
         path: "middle.py".to_owned(),
         line: 1,
         end_line: 1,
         is_test: false,
-        language: acdd_index::models::tags::LanguageId::Python,
+        language: crate::models::tags::LanguageId::Python,
         generated: false,
         details: serde_json::json!({"exports": [], "bindings": []}),
     };
@@ -207,7 +212,7 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
     });
     facts.insert("middle.py".to_owned(), typed);
     assert!(module_exposes_provider_contract(
-        &ambiguous_facts_db,
+        &ambiguous_session,
         "middle.py",
         "provider.py",
         &mut facts,
@@ -218,7 +223,7 @@ fn unavailable_or_ambiguous_import_facts_expand_conservatively() {
 
 #[test]
 fn return_contract_and_known_private_import_bound_the_python_frontier() {
-    use acdd_index::{
+    use crate::{
         models::{Facts, Node, Reference},
         semantic::{TypeExpr, ValueFlowFacts},
     };
@@ -240,14 +245,14 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
     let module = Node {
         native_semantic: None,
         id: "module:middle.py".to_owned(),
-        kind: acdd_index::models::tags::NodeKind::Module,
+        kind: crate::models::tags::NodeKind::Module,
         name: "middle".to_owned(),
         qualname: "middle".to_owned(),
         path: "middle.py".to_owned(),
         line: 1,
         end_line: 2,
         is_test: false,
-        language: acdd_index::models::tags::LanguageId::Python,
+        language: crate::models::tags::LanguageId::Python,
         generated: false,
         details: serde_json::json!({
             "exports": [{"local": "visible", "name": "visible"}],
@@ -257,14 +262,14 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
     let function = Node {
         native_semantic: None,
         id: "function:middle.py:visible".to_owned(),
-        kind: acdd_index::models::tags::NodeKind::Function,
+        kind: crate::models::tags::NodeKind::Function,
         name: "visible".to_owned(),
         qualname: "visible".to_owned(),
         path: "middle.py".to_owned(),
         line: 2,
         end_line: 2,
         is_test: false,
-        language: acdd_index::models::tags::LanguageId::Python,
+        language: crate::models::tags::LanguageId::Python,
         generated: false,
         details: serde_json::Value::Null,
     };
@@ -295,10 +300,11 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
             ..ValueFlowFacts::default()
         },
     );
+    let db_session = PipelineDbSession::from_connection(db);
     let mut facts = BTreeMap::from([("middle.py".to_owned(), exposed_facts)]);
     let mut loaded_fact_files = 0;
     assert!(module_exposes_provider_contract(
-        &db,
+        &db_session,
         "middle.py",
         "provider.py",
         &mut facts,
@@ -318,7 +324,7 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
     );
     facts.insert("middle.py".to_owned(), known_facts);
     assert!(!module_exposes_provider_contract(
-        &db,
+        &db_session,
         "middle.py",
         "provider.py",
         &mut facts,
@@ -331,7 +337,7 @@ fn return_contract_and_known_private_import_bound_the_python_frontier() {
         TypedFacts::from_public(public_facts()),
     );
     assert!(module_exposes_provider_contract(
-        &db,
+        &db_session,
         "middle.py",
         "provider.py",
         &mut facts,
@@ -348,7 +354,7 @@ fn extraction_rejects_a_file_entry_digest_mismatch() {
     let source = "pub fn current() -> u8 { 1 }\n";
     fs::write(root.join("src/lib.rs"), source).unwrap();
     let adapter = acdd_core::config::load_adapter(root, None).unwrap();
-    let mut entry = acdd_index::scanner::scan_with_adapter(root, &adapter)
+    let mut entry = crate::scanner::scan_with_adapter(root, &adapter)
         .unwrap()
         .entries
         .into_iter()
@@ -357,7 +363,7 @@ fn extraction_rejects_a_file_entry_digest_mismatch() {
     let actual_digest = super::shared::hash_source_bytes(source);
     entry.digest = "deliberately-stale-digest".to_owned();
     let dependencies =
-        acdd_index::languages::dependency_registry::DependencyRegistry::collect(None);
+        crate::languages::dependency_registry::DependencyRegistry::collect(None);
     let error = super::shared::extract_typed_source_with_digest(
         &entry,
         source,
@@ -390,7 +396,7 @@ fn database_sidecars(database: &Path) -> Vec<(PathBuf, std::io::Result<fs::Metad
 fn delta_rollback_receipt_verification_matrix() {
     use super::delta::delta_with_test_hooks;
     use super::hooks::PipelineTestHooks;
-    use acdd_index::db;
+    use crate::db;
     use serde_json::{json, Value};
     use std::time::SystemTime;
 

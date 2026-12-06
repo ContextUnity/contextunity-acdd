@@ -1,7 +1,7 @@
 use crate::common::Workspace;
 use acdd_index::models::DocSection;
 use acdd_index::{db::commitments, scanner};
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::BTreeMap;

@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_index::db::reader;
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use rusqlite::Connection;
 use serde_json::Value;
 

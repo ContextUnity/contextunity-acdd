@@ -581,7 +581,7 @@ pub fn active_node_context(
     adapter: &Adapter,
     state_db: Option<&Path>,
     code_db: Option<&Path>,
-) -> anyhow::Result<Option<crate::engine::reader::ActiveNodeContext>> {
+) -> anyhow::Result<Option<acdd_index::reader::ActiveNodeContext>> {
     if !adapter.modules.is_enabled("state") {
         return Ok(None);
     }
@@ -630,7 +630,7 @@ pub fn active_node_context(
         Some(&engine_cfg.worktree),
     )?;
 
-    Ok(Some(crate::engine::reader::ActiveNodeContext {
+    Ok(Some(acdd_index::reader::ActiveNodeContext {
         run_id: run.run_id,
         node_cursor,
         is_root_gate: node.kind == acdd_state::types::NodeKind::RootGate,
@@ -678,7 +678,7 @@ pub fn resolve_worktree_span_context(
 #[cfg(test)]
 mod tests {
     use super::active_node_context;
-    use crate::engine::reader::{acdd_read_tool, ReadRequest};
+    use acdd_index::reader::{acdd_read_tool, ReadRequest};
     use acdd_core::config::Adapter;
     use acdd_core::fs::ScopedTempDir;
     use acdd_core::ids::WorkerId;

@@ -440,9 +440,10 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-fn load(path: &Path) -> Result<Document> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+fn load(root: &Path, path: &Path) -> Result<Document> {
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    let text = acdd_core::fs::read_confined_utf8(root, rel)
+        .with_context(|| format!("reading {}", path.display()))?;
     Ok(parse(&text))
 }
 
@@ -597,7 +598,8 @@ fn check_link_target(
     if let Some(range_res) = line_range(&anchor) {
         match range_res {
             Ok((start, end)) => {
-                let text = std::fs::read_to_string(&target)
+                let rel = target.strip_prefix(root).unwrap_or(&target);
+                let text = acdd_core::fs::read_confined_utf8(root, rel)
                     .with_context(|| format!("reading {}", target.display()))?;
                 let count = text.lines().count();
                 if start == 0 || end < start || end > count {
@@ -618,7 +620,7 @@ fn check_link_target(
         return Ok(());
     }
     if !documents.contains_key(&target) {
-        documents.insert(target.clone(), load(&target)?);
+        documents.insert(target.clone(), load(root, &target)?);
     }
     if !documents[&target].anchors.contains(&anchor) {
         errors.push(format!(
@@ -629,7 +631,7 @@ fn check_link_target(
     Ok(())
 }
 
-pub(crate) fn collect_link_errors(
+pub fn collect_link_errors(
     root: &Path,
     scoped_rel_paths: Option<&[String]>,
 ) -> Result<(usize, Vec<String>)> {
@@ -643,7 +645,7 @@ pub(crate) fn collect_link_errors(
             .unwrap_or(&source)
             .components()
             .any(|component| component.as_os_str() == "archive");
-        let document = load(&source)?;
+        let document = load(root, &source)?;
         for link in &document.links {
             check_link_target(root, &source, is_archive, link, &mut documents, &mut errors)?;
         }

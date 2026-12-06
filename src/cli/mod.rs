@@ -12,10 +12,11 @@ use args::Cli;
 pub(crate) use args::{Command, DocsCommand, QueryCommand, SwarmCommand};
 
 use crate::{
-    engine::{guide, init, pipeline as writer},
+    engine::{guide, init},
     format::{self, OperationKind, OutputFormat},
     state_bridge::InvocationSettings,
 };
+use acdd_index::pipeline as writer;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::subsystems::SubsystemId;
 use anyhow::{bail, Result};

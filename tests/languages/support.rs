@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_index::db::{commitments, reader};
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use rusqlite::Connection;
 use std::{
     path::PathBuf,

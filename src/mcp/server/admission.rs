@@ -6,6 +6,7 @@ use super::types::{
 use acdd_core::telemetry::unix_epoch_ms;
 use acdd_index::{
     db::{cache, reader},
+    pipeline::SourceSnapshotMismatch,
     scanner,
 };
 use anyhow::Result;
@@ -42,7 +43,7 @@ impl Server {
             .as_ref()
             .and_then(|settings| settings.config.as_deref());
         let adapter = selected.or(adapter);
-        crate::engine::pipeline::build_with_selection_and_guard(
+        acdd_index::pipeline::build_with_selection_and_guard(
             root,
             &self.db,
             adapter,
@@ -55,7 +56,7 @@ impl Server {
     fn delta(&self, root: &std::path::Path, modified: &[PathBuf]) -> Result<serde_json::Value> {
         self.ensure_current_binary_before_rebuild()?;
         let guard = || self.ensure_current_binary_before_rebuild();
-        crate::engine::pipeline::delta_with_selection_and_guard(
+        acdd_index::pipeline::delta_with_selection_and_guard(
             root,
             &self.db,
             modified,
@@ -402,7 +403,7 @@ impl Server {
                     Ok(_) => {
                         refresh = "delta";
                     }
-                    Err(error) if error.is::<crate::engine::pipeline::SourceSnapshotMismatch>() => {
+                    Err(error) if error.is::<SourceSnapshotMismatch>() => {
                         let backoff_ms = (25 * (1 << attempt)).min(200);
                         std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
                         continue;

@@ -348,10 +348,10 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         0,
     )
     .unwrap();
-    let read_out = contextunity_acdd::engine::reader::acdd_read_tool(
+    let read_out = acdd_index::reader::acdd_read_tool(
         ws.root(),
         &adapter,
-        &contextunity_acdd::engine::reader::ReadRequest {
+        &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             mode: acdd_core::model::ReadMode::Lines,
             start_line: Some(2),
@@ -361,7 +361,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(&conn),
+        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
         None,
     )
     .unwrap();
@@ -372,10 +372,10 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     );
 
     // Selector-only snippet and path-qualified snippet yield identical language-scoped arch_rules.
-    let snippet_with_path = contextunity_acdd::engine::reader::acdd_read_tool(
+    let snippet_with_path = acdd_index::reader::acdd_read_tool(
         ws.root(),
         &adapter,
-        &contextunity_acdd::engine::reader::ReadRequest {
+        &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             selector: Some("core_outer".to_string()),
             mode: acdd_core::model::ReadMode::Snippet,
@@ -383,14 +383,14 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(&conn),
+        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
         None,
     )
     .unwrap();
-    let snippet_selector_only = contextunity_acdd::engine::reader::acdd_read_tool(
+    let snippet_selector_only = acdd_index::reader::acdd_read_tool(
         ws.root(),
         &adapter,
-        &contextunity_acdd::engine::reader::ReadRequest {
+        &acdd_index::reader::ReadRequest {
             path: None,
             selector: Some("core_outer".to_string()),
             mode: acdd_core::model::ReadMode::Snippet,
@@ -398,7 +398,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         },
         &opts,
         &source_opts,
-        Some(&conn),
+        Some(acdd_index::db::DbReadRef::from_connection(&conn)),
         None,
     )
     .unwrap();
@@ -779,7 +779,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         0,
     )
     .unwrap();
-    let single_req = contextunity_acdd::engine::reader::ReadRequest {
+    let single_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/a.rs".into()]),
         mode: acdd_core::model::ReadMode::Search,
         pattern: Some("target".into()),
@@ -787,18 +787,18 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (single_stmts, _) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &single_req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()
     });
-    let req = contextunity_acdd::engine::reader::ReadRequest {
+    let req = acdd_index::reader::ReadRequest {
         paths: Some(vec![
             "src/a.rs".into(),
             "src/b.rs".into(),
@@ -811,13 +811,13 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (batch_stmts, batch) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()
@@ -826,7 +826,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         batch_stmts, single_stmts,
         "4-path Search+hints batch must execute identical O(1) SQL statements as 1-path ({batch_stmts} vs {single_stmts})"
     );
-    let glob_batch_req = contextunity_acdd::engine::reader::ReadRequest {
+    let glob_batch_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/*.rs".into(), "extra".into()]),
         mode: acdd_core::model::ReadMode::Search,
         pattern: Some("target".into()),
@@ -834,13 +834,13 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (glob_stmts, glob_batch) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &glob_batch_req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()
@@ -855,7 +855,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         "multi-scope Search batch must include both src/*.rs annotated and extra/ unannotated hits: {glob_batch}"
     );
     // Path-discriminated Snippet resolves owning file once at request boundary, emits selected-symbol doc hit, and avoids same-file doc bleed
-    let sym_snip_req = contextunity_acdd::engine::reader::ReadRequest {
+    let sym_snip_req = acdd_index::reader::ReadRequest {
         selector: Some("prod_target".into()),
         path: Some("src/a.rs".into()),
         mode: acdd_core::model::ReadMode::Snippet,
@@ -863,13 +863,13 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (snip_stmts, sym_snip) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &sym_snip_req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()
@@ -884,7 +884,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         snip_stmts <= 25,
         "path-discriminated Snippet+hints must stay bounded ({snip_stmts} stmts)"
     );
-    let same_file_miss_req = contextunity_acdd::engine::reader::ReadRequest {
+    let same_file_miss_req = acdd_index::reader::ReadRequest {
         selector: Some("unannotated_in_a".into()),
         path: Some("src/a.rs".into()),
         mode: acdd_core::model::ReadMode::Snippet,
@@ -892,13 +892,13 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (miss_stmts, same_file_miss) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &same_file_miss_req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()
@@ -917,7 +917,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         miss_stmts <= 25,
         "same-file Snippet+hints must stay bounded ({miss_stmts} stmts)"
     );
-    let batch_snip_req = contextunity_acdd::engine::reader::ReadRequest {
+    let batch_snip_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/a.rs".into(), "src/other.rs".into()]),
         selector: Some("prod_target".into()),
         mode: acdd_core::model::ReadMode::Snippet,
@@ -925,13 +925,13 @@ fn live_mcp_mode_aware_read_and_search_contract() {
         ..Default::default()
     };
     let (batch_snip_stmts, batch_snip) = count_executed_stmts(&conn, || {
-        contextunity_acdd::engine::reader::acdd_read_tool(
+        acdd_index::reader::acdd_read_tool(
             ws.root(),
             &adapter,
             &batch_snip_req,
             &page,
             &source,
-            Some(&conn),
+            Some(acdd_index::db::DbReadRef::from_connection(&conn)),
             None,
         )
         .unwrap()

@@ -1,0 +1,180 @@
+use super::delta_frontiers::DeltaAdmission;
+use super::delta_hydration::DeltaHydrationAndLink;
+use super::hooks::PipelineTestHooks;
+use super::shared::BuildMode;
+use crate::models::SourceSnapshotMismatch;
+use crate::db::{
+    cache,
+    writer::{delta_persist, pipeline_session},
+};
+use crate::scanner;
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::{path::Path, time::Instant};
+
+pub(super) fn persist_and_report_delta(
+    admission: DeltaAdmission,
+    hydration: DeltaHydrationAndLink,
+    db: &Path,
+    started: Instant,
+    test_hooks: Option<&PipelineTestHooks>,
+) -> Result<Value> {
+    let DeltaAdmission {
+        root,
+        adapter,
+        dependencies,
+        scan,
+        inventory,
+        previous: _,
+        modified,
+        scan_ms,
+        generation_lock,
+        idle_readers_guard: _idle_readers_guard,
+        admitted,
+        admitted_identity,
+        expected,
+    } = admission;
+
+    let DeltaHydrationAndLink {
+        facts,
+        graph,
+        affected,
+        replace_files,
+        loaded_fact_files,
+        extract_ms,
+        hydrate_ms,
+        link_ms,
+    } = hydration;
+
+    drop(admitted);
+
+    if let Some(hook) = test_hooks.and_then(|hooks| hooks.before_delta_persist.as_ref()) {
+        hook(db);
+    }
+
+    // Only a receipt matching the admitted generation may be recovered after
+    // SQLite has rolled back and closed its writer.
+    let trusted_receipt = match cache::matches_with_reason(db, &root, &expected, &admitted_identity)
+    {
+        Ok(()) => true,
+        Err(reason) => {
+            eprintln!(
+                "delta receipt is not trusted for {}: {reason:#}",
+                db.display()
+            );
+            false
+        }
+    };
+
+    let persist_result = delta_persist::persist_delta(
+        delta_persist::DeltaPersistenceInputs {
+            db,
+            root: &root,
+            expected: &expected,
+            admitted_identity: admitted_identity.clone(),
+            entries: &scan.entries,
+            affected: &affected,
+            replace_files: &replace_files,
+            facts: &facts,
+            graph: &graph,
+            manifest_digest: dependencies.digest(),
+        },
+        |persist_ms, seal_ms, verify_ms, _| {
+            let latest = scanner::scan_reusing(&root, &adapter, &scan.entries)?;
+            if latest.entries != scan.entries {
+                return Err(SourceSnapshotMismatch(format!(
+                    "workspace changed during delta; transaction rolled back (scan={scan_ms:.0}ms extract={extract_ms:.0}ms hydrate={hydrate_ms:.0}ms link={link_ms:.0}ms persist={persist_ms:.0}ms seal={seal_ms:.0}ms verify={verify_ms:.0}ms)"
+                ))
+                .into());
+            }
+            Ok(())
+        },
+    );
+    let persist_result = match persist_result {
+        Ok(result) => result,
+        Err(error) => {
+            if let Some(hook) = test_hooks.and_then(|hooks| hooks.after_delta_failure.as_ref()) {
+                hook(db);
+            }
+            if trusted_receipt {
+                let recovery = (|| -> anyhow::Result<()> {
+                    let after = cache::identity(db)?;
+                    if after == admitted_identity {
+                        return cache::matches_with_reason(db, &root, &expected, &after);
+                    }
+                    cache::matches_with_reason(db, &root, &expected, &admitted_identity)?;
+                    pipeline_session::verify_rollback_receipt(db, &expected)?;
+                    if let Some(hook) =
+                        test_hooks.and_then(|hooks| hooks.during_delta_verification.as_ref())
+                    {
+                        hook(db);
+                    }
+                    let stable = cache::identity(db)?;
+                    anyhow::ensure!(
+                        after == stable,
+                        "database changed during rollback verification ({})",
+                        cache::describe_diff(&after, &stable)
+                    );
+                    if let Some(hook) =
+                        test_hooks.and_then(|hooks| hooks.before_delta_receipt_publish.as_ref())
+                    {
+                        hook(db);
+                    }
+                    anyhow::ensure!(
+                        cache::publish_verified_identity(db, &root, &expected, &stable)?,
+                        "rollback receipt publication refused"
+                    );
+                    Ok(())
+                })();
+                if let Err(recovery_error) = recovery {
+                    if let Err(invalidation_error) = cache::invalidate_checked(db) {
+                        eprintln!(
+                            "delta receipt invalidation failed for {}: {invalidation_error:#}",
+                            db.display()
+                        );
+                    }
+                    eprintln!(
+                        "delta receipt recovery failed for {}: {recovery_error:#}",
+                        db.display()
+                    );
+                }
+            }
+            return Err(error);
+        }
+    };
+
+    drop(_idle_readers_guard);
+    drop(generation_lock);
+
+    let mut report = json!({
+        "files": scan.files,
+        "changed_files": modified.len(),
+        "affected_owners": affected.len(),
+        "reparsed_files": modified.iter().filter(|p| inventory.contains_key(p.as_str())).count(),
+        "loaded_fact_files": loaded_fact_files,
+        "rewritten_files": persist_result.rewritten_files,
+        "verification_cache": persist_result.verification_cache,
+        "output_root": persist_result.output_root,
+        "build_mode": BuildMode::IncrementalDelta.as_str(),
+        "scan_ms": scan_ms,
+        "extract_ms": extract_ms,
+        "hydrate_ms": hydrate_ms,
+        "link_ms": link_ms,
+        "persist_ms": persist_result.persist_ms,
+        "delete_ms": persist_result.delete_ms,
+        "files_ms": persist_result.files_ms,
+        "graph_ms": persist_result.graph_ms,
+        "aggregate_ms": persist_result.aggregate_ms,
+        "seal_ms": persist_result.seal_ms,
+        "verify_ms": persist_result.verify_ms,
+        "commit_ms": persist_result.commit_ms,
+        "elapsed_ms": started.elapsed().as_secs_f64() * 1000.,
+    });
+    report["framework_rule_diagnostics"] = json!(dependencies.framework_rule_diagnostics(
+        scan.entries
+            .iter()
+            .map(|file| (file.path.as_str(), file.language.as_str()))
+    ));
+    report["output"] = json!(db);
+    Ok(report)
+}

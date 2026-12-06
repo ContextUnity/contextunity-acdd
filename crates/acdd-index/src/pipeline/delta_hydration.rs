@@ -1,0 +1,205 @@
+use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFrontiers};
+use super::invalidation::named_projection_candidates;
+use super::shared::assign_components;
+use crate::ast;
+use crate::db::writer::delta_queries;
+use crate::linker;
+use crate::models::{compact_graph::CompactGraph, FileEntry, Node};
+use crate::typed_facts::{decode_facts, TypedFacts};
+use anyhow::Result;
+use rayon::prelude::*;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Instant,
+};
+
+fn reference_keys(facts: &TypedFacts) -> Vec<&str> {
+    facts.collect_reference_keys(true)
+}
+
+pub(super) struct DeltaHydrationAndLink {
+    pub(super) facts: BTreeMap<String, TypedFacts>,
+    pub(super) graph: CompactGraph,
+    pub(super) affected: BTreeSet<String>,
+    pub(super) replace_files: BTreeSet<String>,
+    pub(super) loaded_fact_files: usize,
+    pub(super) extract_ms: f64,
+    pub(super) hydrate_ms: f64,
+    pub(super) link_ms: f64,
+}
+
+pub(super) fn hydrate_and_link_delta(
+    admission: &DeltaAdmission,
+    frontiers: DeltaFrontiers<'_>,
+) -> Result<DeltaHydrationAndLink> {
+    let DeltaFrontiers {
+        frontier_tables,
+        mut facts,
+        changed_resolution,
+        mut affected,
+        mut named_candidates,
+        mut replace_files,
+        component_owners,
+        load_owners,
+        mut loaded_fact_files,
+        extract_ms,
+    } = frontiers;
+
+    let root = &admission.root;
+    let dependencies = &admission.dependencies;
+    let scan = &admission.scan;
+    let inventory: BTreeMap<&str, &FileEntry> = admission
+        .inventory
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let modified = &admission.modified;
+    let admitted = &admission.admitted;
+    let hydrating = Instant::now();
+
+    if !load_owners.is_empty() {
+        for (path, f) in load_frontier_local_facts(admitted, load_owners.iter().map(String::as_str))? {
+            facts.insert(path, f);
+            loaded_fact_files += 1;
+        }
+    }
+    {
+        let catalog: Vec<_> = scan
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.language.as_str()))
+            .collect();
+        // Borrow compact route metadata for endpoint provider selection. Full
+        // provider facts still enter through the canonical convergence below.
+        let route_catalog: Vec<Node> = delta_queries::load_route_catalog(admitted)?
+            .into_iter()
+            .filter(|node| !modified.contains(&node.path) && inventory.contains_key(node.path.as_str()))
+            .collect();
+        let mut attempted = BTreeSet::new();
+        let mut named_frontier: BTreeSet<String> = facts.keys().cloned().collect();
+        loop {
+            // Cached providers can themselves reference another named definition.
+            // Query each newly hydrated frontier through the same compact index.
+            named_candidates.extend(named_projection_candidates(
+                admitted,
+                &facts,
+                &named_frontier,
+                &inventory,
+                dependencies,
+                &changed_resolution,
+                None,
+            )?);
+            named_frontier.clear();
+            let missing_paths: Vec<String> = linker::required_full_typed_facts(
+                &facts,
+                &affected,
+                &catalog,
+                dependencies,
+                &named_candidates,
+                &route_catalog,
+            )
+            .into_iter()
+            .filter(|path| !facts.contains_key(path) && attempted.insert(path.clone()))
+            .collect();
+            if !missing_paths.is_empty() {
+                admitted.populate_temp_text_frontier(
+                    "delta_frontier_text",
+                    missing_paths.iter().map(String::as_str),
+                )?;
+                let raw_blobs = admitted.load_frontier_local_facts_blobs()?;
+                let decoded: Vec<(String, TypedFacts)> = raw_blobs
+                    .into_par_iter()
+                    .map(|(path, raw)| Ok((path, decode_facts(&raw)?)))
+                    .collect::<Result<_>>()?;
+                for (path, typed) in decoded {
+                    facts.insert(path.clone(), typed);
+                    named_frontier.insert(path);
+                    loaded_fact_files += 1;
+                }
+            }
+            if named_frontier.is_empty() {
+                break;
+            }
+        }
+    }
+    let composed_routes = ast::route_includes::compose_route_includes(&mut facts);
+    affected.extend(composed_routes.iter().cloned());
+    replace_files.extend(composed_routes);
+    assign_components(&mut facts, &component_owners);
+    let mut tokens = BTreeSet::new();
+    let mut doc_symbols = BTreeSet::new();
+    for f in facts.values() {
+        tokens.extend(reference_keys(f).into_iter().map(str::to_owned));
+        doc_symbols.extend(
+            f.docs
+                .iter()
+                .flat_map(|doc| doc.referenced_symbols.iter())
+                .map(|symbol| symbol.replace("::", "."))
+                .filter(|symbol| !symbol.is_empty()),
+        );
+    }
+    let mut suffix_ids = BTreeSet::new();
+    if !doc_symbols.is_empty() {
+        let mut terms = BTreeSet::new();
+        let mut fallback_symbols = BTreeSet::new();
+        for symbol in &doc_symbols {
+            let token = symbol
+                .is_ascii()
+                .then(|| symbol.rsplit(|c: char| !c.is_ascii_alphanumeric()).next())
+                .flatten()
+                .filter(|token| !token.is_empty() && token.len() <= 128);
+            if let Some(token) = token {
+                terms.insert(token.to_owned());
+            } else {
+                fallback_symbols.insert(symbol.as_str());
+            }
+        }
+        let terms_vec: Vec<_> = terms.into_iter().collect();
+        for (id, qualname) in delta_queries::load_node_search_matches(admitted, &terms_vec)? {
+            if qualname
+                .match_indices('.')
+                .any(|(at, _)| doc_symbols.contains(&qualname[at + 1..]))
+            {
+                suffix_ids.insert(id);
+            }
+        }
+        if !fallback_symbols.is_empty() {
+            for (id, qualname) in delta_queries::load_dotted_qualnames(admitted)? {
+                if qualname
+                    .match_indices('.')
+                    .any(|(at, _)| fallback_symbols.contains(&qualname[at + 1..]))
+                {
+                    suffix_ids.insert(id);
+                }
+            }
+        }
+    }
+    {
+        let complete: BTreeSet<_> = facts.keys().cloned().collect();
+        for (node, _is_shared_owner) in
+            delta_queries::load_hydration_candidate_nodes(admitted, &tokens, &suffix_ids)?
+        {
+            if complete.contains(&node.path) || modified.contains(&node.path) {
+                continue;
+            }
+            facts.entry(node.path.clone()).or_default().push_node(node);
+        }
+    }
+    drop(frontier_tables);
+    let hydrate_ms = hydrating.elapsed().as_secs_f64() * 1000.;
+    let linking = Instant::now();
+    let graph =
+        linker::link_compact_with_typed_registry(&facts, Some(&affected), Some(root), dependencies);
+    let link_ms = linking.elapsed().as_secs_f64() * 1000.;
+
+    Ok(DeltaHydrationAndLink {
+        facts,
+        graph,
+        affected,
+        replace_files,
+        loaded_fact_files,
+        extract_ms,
+        hydrate_ms,
+        link_ms,
+    })
+}

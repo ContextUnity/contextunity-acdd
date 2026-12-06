@@ -336,7 +336,7 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
             .build()
             .unwrap();
         roots.push(pool.install(|| {
-            contextunity_acdd::engine::pipeline::build(
+            acdd_index::pipeline::build(
                 &workspace.path("source"),
                 &workspace.path(format!("index-{threads}.sqlite")),
                 None,

@@ -554,7 +554,7 @@ mod tests {
 
         // Build code-map.sqlite, then delete `src/outside.rs` without rebuilding:
         // stale `code_db` edges from the deleted file must be filtered out.
-        crate::engine::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+        acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
         fs::remove_file(root.join("src/outside.rs")).unwrap();
         let sig_after_delete = provider
             .run_check(
@@ -886,7 +886,7 @@ mod tests {
 
         // #6: Even if live `code-map.sqlite` is refreshed WITHOUT deleted `src/deleted_mod.rs`,
         // `run_signature_scope_check` still consults `baseline_ref` callers and fails!
-        crate::engine::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+        acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
         let refreshed_del_outcome = provider
             .run_check(
                 "signature_scope",
@@ -935,7 +935,7 @@ mod tests {
             "#[test]\nfn direct_stale() { seam_demo::engine::target_entry(1, 2); }\n#[test]\nfn import_stale() { use seam_demo::engine::target_entry; target_entry(1, 2); }\n#[test]\nfn alias_stale() { use seam_demo::engine as eng; eng::target_entry(1, 2); }\n#[test]\nfn deep_chain() { seam_demo::hop1::step1(); }\n",
         )
         .unwrap();
-        crate::engine::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+        acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
 
         // Mutate live files WITHOUT rebuilding `code-map.sqlite`:
         fs::write(
@@ -1003,7 +1003,7 @@ mod tests {
         );
 
         // Rebuild code_db, then test untouched chain, line-shifted live edit, and deleted target symbol.
-        crate::engine::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+        acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
         assert_seam_outcome(&provider, &deep_req, true, "untouched deep chain passes");
         fs::write(
             root.join("src/hop3.rs"),

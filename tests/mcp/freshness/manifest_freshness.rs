@@ -339,7 +339,7 @@ fn manifest_changes_trigger_deterministic_rebuild_in_both_admit_and_delta() {
 
     // 2. Change manifest on disk and verify delta performs rebuild
     ws.write("requirements.txt", "requests>=2.2\n");
-    let delta_res = contextunity_acdd::engine::pipeline::delta_with_selection(
+    let delta_res = acdd_index::pipeline::delta_with_selection(
         ws.root(),
         &db,
         &[PathBuf::from("src/app.py")],

@@ -5,7 +5,7 @@ use acdd_index::{
     ast,
     db::{commitments, reader, symbols},
 };
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 use std::{collections::BTreeMap, fs};
 
 use crate::languages::PersistedWorkspaceHarness;

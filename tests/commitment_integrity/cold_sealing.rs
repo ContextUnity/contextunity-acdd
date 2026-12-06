@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_index::db::commitments;
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use rusqlite::{ffi, Connection};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},

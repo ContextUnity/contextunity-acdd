@@ -608,7 +608,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         workspace.path(".acdd/custom-state.sqlite"),
     );
     workspace.build_to(&custom_code_db);
-    contextunity_acdd::engine::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
+    acdd_index::pipeline::build(&rel_wt, &wt_code_db, None).unwrap();
 
     let server = Server::new(workspace.root().to_path_buf(), custom_code_db.clone())
         .with_cache_dir(workspace.path(".acdd/extraction-cache"))

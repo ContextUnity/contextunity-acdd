@@ -1,12 +1,15 @@
 //! Mode-aware `acdd_read` pre-edit shields (`<= 250 B` UTF-8-safe), search annotations, and `Delta` pulse.
 
-use acdd_core::model::ReadMode;
-use acdd_index::db::reader::{
-    batch_enclosing_for_paths, find_enclosing_range, EnclosingSymbol, PreloadedGovernance,
+use crate::db::read_facade::{
+    batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, evaluate_edit_pulse_for_read,
+    inspect_paged_for_read, snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
+    DbReadRef,
 };
-use acdd_index::scanner::Adapter;
+pub(super) use crate::db::read_facade::PreloadedReadData;
+use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
+use crate::scanner::Adapter;
+use acdd_core::model::ReadMode;
 use anyhow::Context as _;
-use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -18,7 +21,7 @@ use super::search::{
 const PRE_EDIT_SHIELD_MAX_BYTES: usize = 250;
 
 pub(super) fn graph_signals(
-    conn: &Connection,
+    db: DbReadRef<'_>,
     path: &str,
     node: Option<&Value>,
     adapter: &Adapter,
@@ -39,14 +42,10 @@ pub(super) fn graph_signals(
             .unwrap_or(0);
         (stats, tests)
     } else {
-        let stats: (u64, u64, u64, u64) = conn.query_row(
-            "WITH selected(hash) AS (SELECT n.node_hash FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1!='' AND n.id=?1) OR (?1='' AND p.path=?2)) SELECT count(*),count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash IN (SELECT hash FROM selected) THEN e.src_hash END),coalesce(sum(e.kind IN ('implements','inherits') AND e.dst_hash IN (SELECT hash FROM selected)),0),coalesce(sum(e.kind='governs' AND e.dst_hash IN (SELECT hash FROM selected)),0) FROM edges e WHERE e.src_hash IN (SELECT hash FROM selected) OR e.dst_hash IN (SELECT hash FROM selected)",
-            rusqlite::params![id, path],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let stats = edge_stats_for_path_or_id(db, id, path)?;
         let page = super::QueryOptions::resolve(&adapter.response, Some(1), 0, None, None)?;
-        let tests = acdd_index::db::symbols::tests_paged_with_path(
-            conn,
+        let tests = tests_paged_for_read(
+            db,
             if id.is_empty() { path } else { id },
             None,
             "inbound",
@@ -73,19 +72,8 @@ pub(super) fn graph_signals(
     if !id.is_empty() && implementations > 0 {
         let sibs: Vec<String> = if let Some(pre) = preloaded {
             pre.id_siblings.get(id).cloned().unwrap_or_default()
-        } else if let Ok(mut stmt) = conn.prepare_cached(
-            "SELECT DISTINCT src.name FROM edges e \
-             JOIN nodes dst ON dst.node_hash = e.dst_hash \
-             JOIN nodes src ON src.node_hash = e.src_hash \
-             WHERE dst.id = ?1 AND e.kind IN ('implements','inherits') \
-             ORDER BY src.name ASC LIMIT 3",
-        ) {
-            stmt.query_map([id], |r| r.get::<_, String>(0))
-                .ok()
-                .map(|rows| rows.flatten().collect())
-                .unwrap_or_default()
         } else {
-            Vec::new()
+            trait_siblings_for_id(db, id)
         };
         if !sibs.is_empty() {
             pulse.insert("trait_siblings".into(), json!(sibs));
@@ -146,7 +134,7 @@ pub(super) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
 pub(super) fn attach_delta_edit_pulse(
     root: &Path,
     adapter: &Adapter,
-    conn: Option<&Connection>,
+    db: Option<DbReadRef<'_>>,
     path: &str,
     revision: &str,
     value: &mut Value,
@@ -154,19 +142,7 @@ pub(super) fn attach_delta_edit_pulse(
     if path.is_empty() {
         return;
     }
-    let paths = [path.to_owned()];
-    let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-    let req = acdd_index::db::lint::EditPulseRequest {
-        workspace_root: root,
-        paths: &paths,
-        conn,
-        architecture: Some(&adapter.architecture),
-        policy: &policy,
-        git_baseline: Some(revision),
-        adapter: Some(adapter),
-        link_fn: None,
-    };
-    if let Ok(report) = acdd_index::db::lint::evaluate_edit_pulse(&req) {
+    if let Ok(report) = evaluate_edit_pulse_for_read(db, root, adapter, path, revision) {
         if !report.lines.is_empty() {
             value["edit_pulse"] = json!({
                 "lines": report.lines,
@@ -197,20 +173,19 @@ pub(super) struct PreloadedTargets {
 pub(super) fn resolve_snippet_entry(
     root: &Path,
     adapter: &Adapter,
-    conn: &Connection,
+    db: DbReadRef<'_>,
     selector: &str,
     path_filter: Option<&str>,
     page: &super::QueryOptions,
     source: &super::SourceOptions,
 ) -> anyhow::Result<Value> {
-    let inspection =
-        acdd_index::db::reader::inspect_paged_with_path(conn, selector, path_filter, false, page)?;
+    let inspection = inspect_paged_for_read(db, selector, path_filter, false, page)?;
     let path = inspection["node"]["path"]
         .as_str()
         .context("selected symbol has no path")?;
     super::admitted_file(root, adapter, path)?;
-    let mut value = acdd_index::db::symbols::snippet_paged_with_response_budget(
-        conn,
+    let mut value = snippet_paged_for_read(
+        db,
         root,
         selector,
         path_filter,
@@ -237,7 +212,7 @@ pub(super) fn resolve_snippet_entry(
 pub(super) fn resolve_preload_targets(
     root: &Path,
     adapter: &Adapter,
-    conn: Option<&Connection>,
+    db: Option<DbReadRef<'_>>,
     request: &super::ReadRequest,
     page: &super::QueryOptions,
     source: &super::SourceOptions,
@@ -248,7 +223,7 @@ pub(super) fn resolve_preload_targets(
         let mut paths = gov_paths;
         let mut snippet_ids = Vec::new();
         let mut snippets = BTreeMap::new();
-        if let Some(c) = conn {
+        if let Some(c) = db {
             let is_batch = request.paths.as_ref().is_some_and(|p| !p.is_empty());
             let batch_paths = paths.clone();
             let items: Vec<(String, &str, Option<&str>)> = if is_batch {
@@ -368,229 +343,11 @@ impl<R: std::io::Read> std::io::Read for HashingReader<R> {
     }
 }
 
-pub(super) struct PreloadedReadData {
-    pub(super) gov: Option<PreloadedGovernance>,
-    pub(super) edge_stats: BTreeMap<String, (u64, u64, u64, u64)>,
-    pub(super) id_edge_stats: BTreeMap<String, (u64, u64, u64, u64)>,
-    pub(super) id_siblings: BTreeMap<String, Vec<String>>,
-    pub(super) doc_hints: BTreeMap<String, Option<(String, String)>>,
-    pub(super) id_doc_hints: BTreeMap<String, Option<(String, String)>>,
-    pub(super) enclosing_symbols: BTreeMap<String, Vec<EnclosingSymbol>>,
-}
-
-fn load_doc_hint_map(
-    conn: &Connection,
-    sql: &str,
-    keys: &[String],
-) -> BTreeMap<String, Option<(String, String)>> {
-    let mut map: BTreeMap<String, Option<(String, String)>> =
-        keys.iter().map(|k| (k.clone(), None)).collect();
-    let Ok(keys_json) = serde_json::to_string(keys) else {
-        return map;
-    };
-    if let Ok(mut stmt) = conn.prepare_cached(sql) {
-        if let Ok(rows) = stmt.query_map([&keys_json], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        }) {
-            for (k, dp, sec) in rows.flatten() {
-                let slot = map.entry(k).or_insert(None);
-                if slot.is_none() {
-                    *slot = Some((dp, sec));
-                }
-            }
-        }
-    }
-    map
-}
-
-impl PreloadedReadData {
-    pub(super) fn load(
-        conn: &Connection,
-        paths: &[String],
-        snippet_ids: &[String],
-        protected: &[String],
-        mode: ReadMode,
-        codemap_enabled: bool,
-        include_docs_hints: bool,
-    ) -> Self {
-        let gov = codemap_enabled
-            .then(|| {
-                acdd_index::db::reader::preload_governance(
-                    conn,
-                    paths,
-                    protected,
-                    mode == ReadMode::Outline,
-                )
-                .ok()
-            })
-            .flatten();
-        let mut edge_stats = BTreeMap::new();
-        let mut id_edge_stats = BTreeMap::new();
-        let mut id_siblings: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut doc_hints = BTreeMap::new();
-        let mut id_doc_hints = BTreeMap::new();
-        let mut enclosing_symbols = BTreeMap::new();
-        if codemap_enabled && !snippet_ids.is_empty() {
-            if let Ok(ids_json) = serde_json::to_string(snippet_ids) {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "WITH target_ids(id) AS (SELECT value FROM json_each(?1)), \
-                     selected(id, hash) AS (SELECT n.id, n.node_hash FROM nodes n JOIN target_ids ti ON ti.id = n.id) \
-                     SELECT s.id, count(e.src_hash), \
-                       count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash=s.hash THEN e.src_hash END), \
-                       coalesce(sum(CASE WHEN e.kind IN ('implements','inherits') AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0), \
-                       coalesce(sum(CASE WHEN e.kind='governs' AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0) \
-                     FROM selected s LEFT JOIN edges e ON e.src_hash = s.hash OR e.dst_hash = s.hash GROUP BY s.id",
-                ) {
-                    if let Ok(rows) = stmt.query_map([&ids_json], |r| {
-                        Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-                    }) {
-                        for (id, st) in rows.flatten() {
-                            id_edge_stats.insert(id, st);
-                        }
-                    }
-                }
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "WITH target_ids(id) AS (SELECT value FROM json_each(?1)) \
-                     SELECT DISTINCT dst.id, src.name FROM target_ids ti \
-                     JOIN nodes dst ON dst.id = ti.id \
-                     JOIN edges e ON e.dst_hash = dst.node_hash AND e.kind IN ('implements','inherits') \
-                     JOIN nodes src ON src.node_hash = e.src_hash ORDER BY dst.id, src.name ASC",
-                ) {
-                    if let Ok(rows) = stmt.query_map([&ids_json], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    }) {
-                        for (id, name) in rows.flatten() {
-                            let entry = id_siblings.entry(id).or_default();
-                            if entry.len() < 3 {
-                                entry.push(name);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if include_docs_hints && !snippet_ids.is_empty() {
-            id_doc_hints = load_doc_hint_map(
-                conn,
-                "WITH target_ids(id) AS (SELECT value FROM json_each(?1)) \
-                 SELECT target.id, d.path, d.section_title FROM target_ids ti \
-                 JOIN nodes target ON target.id = ti.id \
-                 JOIN edges e ON e.dst_hash = target.node_hash AND e.kind IN ('documents','governs') \
-                 JOIN nodes dn ON dn.node_hash = e.src_hash \
-                 JOIN doc_sections d ON d.doc_id = dn.id ORDER BY 1, 2, 3",
-                snippet_ids,
-            );
-        }
-        if paths.is_empty() {
-            return Self {
-                gov,
-                edge_stats,
-                id_edge_stats,
-                id_siblings,
-                doc_hints,
-                id_doc_hints,
-                enclosing_symbols,
-            };
-        }
-        let Ok(paths_json) = serde_json::to_string(paths) else {
-            return Self {
-                gov,
-                edge_stats,
-                id_edge_stats,
-                id_siblings,
-                doc_hints,
-                id_doc_hints,
-                enclosing_symbols,
-            };
-        };
-        if codemap_enabled {
-            if let Ok(mut stmt) = conn.prepare_cached(
-                "WITH target_paths(path) AS (SELECT value FROM json_each(?1)), \
-                 selected(path, hash) AS ( \
-                   SELECT p.path, n.node_hash FROM nodes n \
-                   JOIN path_dictionary p ON p.path_id = n.path_id \
-                   JOIN target_paths tp ON tp.path = p.path \
-                 ) \
-                 SELECT s.path, \
-                   count(DISTINCT e.rowid), \
-                   count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash=s.hash THEN e.src_hash END), \
-                   coalesce(sum(CASE WHEN e.kind IN ('implements','inherits') AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0), \
-                   coalesce(sum(CASE WHEN e.kind='governs' AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0) \
-                 FROM selected s \
-                 LEFT JOIN edges e ON e.src_hash = s.hash OR e.dst_hash = s.hash \
-                 GROUP BY s.path",
-            ) {
-                if let Ok(rows) = stmt.query_map([&paths_json], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        (
-                            r.get::<_, u64>(1)?,
-                            r.get::<_, u64>(2)?,
-                            r.get::<_, u64>(3)?,
-                            r.get::<_, u64>(4)?,
-                        ),
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        edge_stats.insert(row.0, row.1);
-                    }
-                }
-            }
-            if matches!(mode, ReadMode::Lines | ReadMode::Search) {
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                enclosing_symbols = batch_enclosing_for_paths(conn, &refs).unwrap_or_default();
-            }
-        }
-        if include_docs_hints {
-            doc_hints = load_doc_hint_map(
-                conn,
-                "WITH target_paths(path) AS (SELECT value FROM json_each(?1)) \
-                 SELECT tp.path, d.path, d.section_title \
-                 FROM target_paths tp \
-                 JOIN doc_sections d ON d.path = tp.path \
-                 UNION ALL \
-                 SELECT p.path, d.path, d.section_title \
-                 FROM target_paths tp \
-                 JOIN path_dictionary p ON p.path = tp.path \
-                 JOIN nodes target ON target.path_id = p.path_id \
-                 JOIN edges e ON e.dst_hash = target.node_hash AND e.kind IN ('documents','governs') \
-                 JOIN nodes dn ON dn.node_hash = e.src_hash \
-                 JOIN doc_sections d ON d.doc_id = dn.id \
-                 ORDER BY 1, 2, 3",
-                paths,
-            );
-        }
-        Self {
-            gov,
-            edge_stats,
-            id_edge_stats,
-            id_siblings,
-            doc_hints,
-            id_doc_hints,
-            enclosing_symbols,
-        }
-    }
-
-    pub(super) fn enclosing_for_lines(
-        &self,
-        path: &str,
-        start: u64,
-        end: u64,
-    ) -> Option<(String, String)> {
-        let syms = self.enclosing_symbols.get(path)?;
-        let sym = find_enclosing_range(syms, start, end)?;
-        Some((sym.kind.clone(), sym.selector.clone()))
-    }
-}
 
 pub(super) fn render_search_hits(
     hits: &[SearchHit],
     default_path: &str,
-    conn: Option<&Connection>,
+    db: Option<DbReadRef<'_>>,
     preloaded: Option<&PreloadedReadData>,
 ) -> String {
     if hits.is_empty() {
@@ -600,7 +357,7 @@ pub(super) fn render_search_hits(
         BTreeMap::new()
     } else {
         let mut missing: Vec<&str> = Vec::new();
-        if conn.is_some() {
+        if db.is_some() {
             for h in hits {
                 let p = h.path.as_deref().unwrap_or(default_path);
                 if !p.is_empty() && !missing.contains(&p) {
@@ -608,8 +365,8 @@ pub(super) fn render_search_hits(
                 }
             }
         }
-        conn.filter(|_| !missing.is_empty())
-            .and_then(|c| batch_enclosing_for_paths(c, &missing).ok())
+        db.filter(|_| !missing.is_empty())
+            .and_then(|c| batch_enclosing_for_paths_for_read(c, &missing).ok())
             .unwrap_or_default()
     };
     let mut out = String::new();

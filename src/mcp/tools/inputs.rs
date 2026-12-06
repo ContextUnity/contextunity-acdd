@@ -268,7 +268,7 @@ pub enum LinesInput {
 pub struct Snippet {
     #[serde(flatten)]
     /// Shared layered reader request.
-    pub read: crate::engine::reader::ReadRequest,
+    pub read: acdd_index::reader::ReadRequest,
     /// Indexed symbol name, ID, or qualified selector; alias for selector. Supply only one.
     pub symbol: Option<String>,
     /// Alias for path.
@@ -368,13 +368,13 @@ impl Snippet {
         }
         if let Some(path) = self.read.path.take() {
             self.read.path =
-                Some(crate::engine::reader::strip_root_path(&path, root).unwrap_or(path));
+                Some(acdd_index::reader::strip_root_path(&path, root).unwrap_or(path));
         }
         if let Some(paths) = self.read.paths.take() {
             self.read.paths = Some(
                 paths
                     .into_iter()
-                    .map(|p| crate::engine::reader::strip_root_path(&p, root).unwrap_or(p))
+                    .map(|p| acdd_index::reader::strip_root_path(&p, root).unwrap_or(p))
                     .collect(),
             );
         }

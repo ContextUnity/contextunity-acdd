@@ -1,7 +1,7 @@
 use crate::common::Workspace;
 use acdd_core::errors::ErrorCode;
 use acdd_state::store::sqlite::SqliteStateBackend;
-use contextunity_acdd::engine::pipeline::{build, validate_code_map_target};
+use acdd_index::pipeline::{build, validate_code_map_target};
 
 #[test]
 fn database_publication_recovery_matrix() {
@@ -49,7 +49,7 @@ fn database_publication_recovery_matrix() {
         match case {
             Input::PipelineFailures => {
                 use acdd_index::db::cache;
-                use contextunity_acdd::engine::pipeline::{
+                use acdd_index::pipeline::{
                     build_with_selection_and_guard, hooks::PipelineTestHooks,
                 };
                 use std::sync::{Arc, Mutex};
@@ -258,7 +258,7 @@ fn database_publication_recovery_matrix() {
             Input::StageSidecars => {
                 #[cfg(unix)]
                 {
-                    use contextunity_acdd::engine::pipeline::{
+                    use acdd_index::pipeline::{
                         build_with_selection_and_guard, hooks::PipelineTestHooks,
                     };
                     use std::os::unix::fs::symlink;
@@ -516,7 +516,7 @@ fn database_target_guard_matrix() {
                             break;
                         }
                         let (rejected, diagnostic) = if command == "delta" {
-                            let result = contextunity_acdd::engine::pipeline::delta_with_selection(
+                            let result = acdd_index::pipeline::delta_with_selection(
                                 ws.root(),
                                 &target,
                                 &[ws.root().join("app.py")],

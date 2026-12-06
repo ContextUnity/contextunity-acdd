@@ -18,10 +18,12 @@ pub mod cache;
 pub mod delta;
 #[doc(hidden)]
 pub use delta as delta_persist;
+pub mod delta_queries;
 mod dictionary;
 pub(crate) mod entrypoints;
 mod ingest;
 mod node_domain;
+pub mod pipeline_session;
 mod seal;
 pub mod temp_table;
 
@@ -30,8 +32,6 @@ use dictionary::*;
 use ingest::*;
 
 mod payload_store;
-pub use ingest::{LocalFactsBatchWriter, StatementSkeletonsBatchWriter};
-pub use payload_store::PayloadStore;
 use payload_store::StagedPreparedStorage;
 
 /// Staged payloads for an indexed file entry.

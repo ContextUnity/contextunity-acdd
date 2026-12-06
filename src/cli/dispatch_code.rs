@@ -1,9 +1,6 @@
 use super::args::{AstCommand, Command, DocsCommand, QueryCommand};
 use super::paths;
-use crate::{
-    engine::{ast, pipeline as writer},
-    format::OutputFormat,
-};
+use crate::format::OutputFormat;
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::lint::{LintCategory, LintSeverity};
@@ -11,7 +8,8 @@ use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{lint as db_lint, reader, symbols, traversal};
+use acdd_index::db::{ast_search as ast, lint as db_lint, reader, symbols, traversal};
+use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -110,7 +108,7 @@ fn open_or_rebuild(
     writer::validate_code_map_target(root, db)?;
     let rebuild = || match cache_dir {
         Some(cache_dir) => {
-            crate::engine::pipeline::build_with_cache_dir(root, db, explicit_config, cache_dir)
+            acdd_index::pipeline::build_with_cache_dir(root, db, explicit_config, cache_dir)
         }
         None => writer::build(root, db, explicit_config),
     };
@@ -192,7 +190,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             detail,
         } => {
             let mode = serde_json::from_value::<acdd_core::model::ReadMode>(json!(mode))?;
-            let request = crate::engine::reader::ReadRequest {
+            let request = acdd_index::reader::ReadRequest {
                 path: path.or(path_flag),
                 paths: None,
                 mode,
@@ -227,13 +225,13 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             .ok()
             .flatten();
             let run_read = |conn: Option<&rusqlite::Connection>| {
-                crate::engine::reader::acdd_read_tool(
+                acdd_index::reader::acdd_read_tool(
                     ctx.root,
                     ctx.adapter,
                     &request,
                     &page,
                     &source,
-                    conn,
+                    conn.map(acdd_index::db::DbReadRef::from_connection),
                     node_ctx.as_ref(),
                 )
             };
@@ -282,7 +280,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 .unwrap_or_else(|| ctx.db.to_path_buf());
             writer::validate_code_map_target(ctx.root, &output_db)?;
             match ctx.cache_dir {
-                Some(cache_dir) => crate::engine::pipeline::build_with_cache_dir(
+                Some(cache_dir) => acdd_index::pipeline::build_with_cache_dir(
                     ctx.root,
                     &output_db,
                     adapter_path.as_deref(),
@@ -329,7 +327,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 ctx.explicit_config,
                 false,
             )?;
-            crate::engine::pipeline::delta_with_selection(
+            acdd_index::pipeline::delta_with_selection(
                 ctx.root,
                 ctx.db,
                 &modified_files,

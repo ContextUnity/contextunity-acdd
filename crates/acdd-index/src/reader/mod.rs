@@ -9,6 +9,9 @@ use search::{
     search_directory_or_glob, split_linked_workspace, validated_search_bounds,
 };
 
+use crate::db::read_facade::{
+    batch_enclosing_ranges_for_read, doc_hint_for_path_or_id, DbReadRef,
+};
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use acdd_core::{
     config::{resolve_file_path, Adapter},
@@ -16,7 +19,6 @@ use acdd_core::{
     subsystems::{disabled_read_mode_error, filter_subsystem_tools},
 };
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -275,7 +277,7 @@ pub fn acdd_read_tool(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
     let mut val = acdd_read_tool_with_digest(root, adapter, request, page, source, conn, node_ctx)?;
@@ -294,13 +296,13 @@ pub fn acdd_read_tool(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn acdd_read_tool_with_digest(
+pub fn acdd_read_tool_with_digest(
     root: &Path,
     adapter: &Adapter,
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     node_ctx: Option<&ActiveNodeContext>,
 ) -> Result<Value> {
     if request.resolved_mode() == ReadMode::Lines {
@@ -506,7 +508,7 @@ fn rendered_content(value: &Value) -> Option<&str> {
 }
 
 fn find_enclosing_symbol(
-    conn: &Connection,
+    conn: DbReadRef<'_>,
     path: &str,
     start_line: i64,
     end_line: Option<i64>,
@@ -516,11 +518,9 @@ fn find_enclosing_symbol(
     }
     let start = start_line as u64;
     let end = end_line.unwrap_or(start_line).max(start_line) as u64;
-    Ok(
-        acdd_index::db::reader::batch_enclosing_ranges(conn, path, &[(start, end)])?
-            .remove(&(start, end))
-            .map(|sym| (sym.kind, sym.selector)),
-    )
+    Ok(batch_enclosing_ranges_for_read(conn, path, &[(start, end)])?
+        .remove(&(start, end))
+        .map(|sym| (sym.kind, sym.selector)))
 }
 
 fn read_snippet_value(
@@ -529,7 +529,7 @@ fn read_snippet_value(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     targets: Option<&shields::PreloadedTargets>,
 ) -> Result<Value> {
     let conn = conn.context("snippet requires the code index")?;
@@ -584,25 +584,25 @@ fn read_outline_content(
     let text = String::from_utf8(bytes).context("outline file is not valid UTF-8")?;
     if markdown {
         return Ok((
-            acdd_index::docs::render_outline(path, &text, &adapter.spec_paths())?,
+            crate::docs::render_outline(path, &text, &adapter.spec_paths())?,
             false,
             digest,
         ));
     }
-    let profile = acdd_index::languages::for_path(file)
+    let profile = crate::languages::for_path(file)
         .context("no compiled language profile for outline")?;
-    let facts = acdd_index::ast::extract(path, profile.id(), &text)?;
+    let facts = crate::ast::extract(path, profile.id(), &text)?;
     let content = facts
         .nodes
         .iter()
-        .filter(|n| n.kind != acdd_index::models::tags::NodeKind::Module)
+        .filter(|n| n.kind != crate::models::tags::NodeKind::Module)
         .map(|n| {
             format!(
                 "{}:{} {} {}",
                 n.line,
                 n.end_line,
                 n.kind,
-                n.detail_str(acdd_index::models::NodeDetailKey::SIGNATURE)
+                n.detail_str(crate::models::NodeDetailKey::SIGNATURE)
                     .unwrap_or(&n.qualname)
             )
         })
@@ -618,7 +618,7 @@ fn read_non_snippet_value(
     request: &ReadRequest,
     mode: ReadMode,
     markdown: bool,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     preloaded: Option<&shields::PreloadedReadData>,
     targets: Option<&shields::PreloadedTargets>,
     node_ctx: Option<&ActiveNodeContext>,
@@ -733,7 +733,7 @@ fn acdd_read_single(
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     node_ctx: Option<&ActiveNodeContext>,
     preloaded: Option<&shields::PreloadedReadData>,
     targets: Option<&shields::PreloadedTargets>,
@@ -986,7 +986,7 @@ fn compute_file_delta(
 #[allow(clippy::too_many_arguments)]
 fn render_read_hints(
     root: &Path,
-    conn: Option<&Connection>,
+    conn: Option<DbReadRef<'_>>,
     adapter: &Adapter,
     path: &str,
     value: &Value,
@@ -1039,12 +1039,7 @@ fn render_read_hints(
                     pre.doc_hints.get(path).cloned().flatten()
                 }
             } else {
-                let mut stmt = conn.prepare_cached("SELECT DISTINCT d.path,d.section_title FROM doc_sections d LEFT JOIN nodes dn ON dn.id=d.doc_id LEFT JOIN edges e ON e.src_hash=dn.node_hash AND e.kind IN ('documents','governs') LEFT JOIN nodes target ON target.node_hash=e.dst_hash LEFT JOIN path_dictionary p ON p.path_id=target.path_id WHERE d.path=?1 OR (?2!='' AND target.id=?2) OR (?2='' AND p.path=?1) ORDER BY d.path,d.section_title LIMIT 1")?;
-                let found = stmt
-                    .query_map(params![path, id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .next()
-                    .transpose()?;
-                found
+                doc_hint_for_path_or_id(conn, path, id)?
             };
             if let Some((doc_path, section)) = section {
                 calls.push((
@@ -1127,7 +1122,7 @@ fn render_read_hints(
 #[cfg(test)]
 mod tests {
     use acdd_core::config::Adapter;
-    use acdd_index::db::source::check_sensitive_path_with_case as sensitive_with_case;
+    use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
 
     #[test]
     fn sensitive_policy_honors_case_insensitive_volume_flag() {

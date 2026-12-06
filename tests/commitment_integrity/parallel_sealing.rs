@@ -9,7 +9,7 @@ fn clean_delta_preserves_node_fts_data_and_commitment() {
         .collect();
     workspace.write("source/lib.rs", &code);
     let path = workspace.path("pipeline.sqlite");
-    contextunity_acdd::engine::pipeline::build_with_cache_dir(
+    acdd_index::pipeline::build_with_cache_dir(
         &source,
         &path,
         None,
@@ -28,7 +28,7 @@ fn clean_delta_preserves_node_fts_data_and_commitment() {
     let before = fts_data(&conn);
     drop(conn);
     workspace.write("source/lib.rs", &format!("{code}\n"));
-    contextunity_acdd::engine::pipeline::delta_with_selection(
+    acdd_index::pipeline::delta_with_selection(
         &source,
         &path,
         &["lib.rs".into()],

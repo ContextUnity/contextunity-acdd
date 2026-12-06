@@ -487,7 +487,7 @@ fn directory_suffix_lists_real_nodes_and_exact_file_keeps_graph_traversal() {
     injected.execute_batch("CREATE TRIGGER reject_edge_insert BEFORE INSERT ON edges BEGIN SELECT RAISE(ABORT,'injected edge failure'); END;").unwrap();
     drop(injected);
     ws.write(consumer, "from contextunity.commerce.ingestion.renamed import publish\ndef consume(): return publish()\n");
-    let failure = contextunity_acdd::engine::pipeline::delta_with_selection(
+    let failure = acdd_index::pipeline::delta_with_selection(
         ws.root(),
         &ws.db(),
         &[std::path::PathBuf::from(consumer)],

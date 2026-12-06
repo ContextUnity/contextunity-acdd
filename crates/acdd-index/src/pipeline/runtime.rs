@@ -2,15 +2,14 @@
 
 use super::budget::{ByteBudget, MemoryPermit};
 use super::hooks::PipelineTestHooks;
-use acdd_core::config::Adapter;
-use acdd_index::{
-    db::writer::{cache::ExtractionCache, StagedFilePayload},
+use crate::{
+    db::writer::{cache::ExtractionCache, pipeline_session::PipelineDbSession, StagedFilePayload},
     languages::dependency_registry::DependencyRegistry,
     models::FileEntry,
     scanner::{self, BuildCandidate},
     typed_facts::SymbolCatalog,
 };
-use rusqlite::Connection;
+use acdd_core::config::Adapter;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -82,7 +81,7 @@ pub(super) struct PipelineItem {
     pub(super) encoded_facts: Vec<u8>,
     pub(super) skeleton_blob: Option<Vec<u8>>,
     pub(super) local_facts_leaf: (String, String),
-    pub(super) storage_rows: acdd_index::db::writer::cache::PreparedCatalogStorage,
+    pub(super) storage_rows: crate::db::writer::cache::PreparedCatalogStorage,
     pub(super) permit: MemoryPermit,
 }
 
@@ -106,7 +105,7 @@ pub(super) struct ColdPipelineInputs<'a> {
     pub(super) dependencies: Arc<DependencyRegistry>,
     pub(super) extraction_cache: Arc<ExtractionCache>,
     pub(super) effective_ruleset_hash: Arc<str>,
-    pub(super) connection: Connection,
+    pub(super) session: PipelineDbSession,
     pub(super) budget_bytes: u64,
     pub(super) candidates: Vec<BuildCandidate>,
     pub(super) scan: scanner::BuildStreamReport,
@@ -115,7 +114,7 @@ pub(super) struct ColdPipelineInputs<'a> {
 }
 
 pub(super) struct PipelineConsumerOutput {
-    pub(super) connection: Connection,
+    pub(super) session: PipelineDbSession,
     pub(super) entries: Vec<FileEntry>,
     pub(super) catalog: SymbolCatalog,
     pub(super) staged_payloads: BTreeMap<String, StagedFilePayload>,

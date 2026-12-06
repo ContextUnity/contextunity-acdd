@@ -1,7 +1,7 @@
 use crate::common::Workspace;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::reader;
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 
 #[test]
 fn cold_build_roundtrip_query_suite() {
