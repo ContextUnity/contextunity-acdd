@@ -394,6 +394,15 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         ));
     }
 
+    let rewritten = prepare_archive_link_rewrites(
+        &req.worktree,
+        &norm_spec,
+        &norm_archive,
+        &req.rendered_archive_markdown,
+    )?;
+    let final_archive_md = rewritten.archive_markdown;
+    let final_archive_digest = sha256_hex(final_archive_md.as_bytes());
+
     let claim_trailer = format!(
         "Acdd-Claim: {}/{}/{}",
         req.run_id.as_str(),
@@ -417,17 +426,14 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
                 blob_oid_at(&req.worktree, existing_oid.as_str(), &norm_archive)?.is_some();
             if archive_on_disk || archive_in_commit {
                 if !archive_on_disk {
-                    atomic_write(
-                        &archive_abs,
-                        req.rendered_archive_markdown.as_bytes(),
-                        false,
-                    )
-                    .map_err(|err| {
-                        AcddError::new(
-                            ErrorCode::ExternalGitDrift,
-                            format!("failed re-materializing '{norm_archive}' on retry: {err}"),
-                        )
-                    })?;
+                    atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(
+                        |err| {
+                            AcddError::new(
+                                ErrorCode::ExternalGitDrift,
+                                format!("failed re-materializing '{norm_archive}' on retry: {err}"),
+                            )
+                        },
+                    )?;
                 }
                 remove_confined_file(&req.worktree, &norm_spec)?;
                 if existing_oid == current_head_commit(&req.worktree)? {
@@ -442,7 +448,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
                 }
                 return Ok(ArchiveCommitResp {
                     archive_path: norm_archive,
-                    archive_digest: req.rendered_archive_digest.clone(),
+                    archive_digest: final_archive_digest,
                     committed_oid: Some(existing_oid),
                     recovered_idempotently: true,
                 });
@@ -453,12 +459,10 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         opts.read(true);
         if let Ok(mut file) = open_confined(&req.worktree, Path::new(&norm_archive), &mut opts) {
             let mut bytes = Vec::new();
-            if file.read_to_end(&mut bytes).is_ok()
-                && sha256_hex(&bytes) == req.rendered_archive_digest
-            {
+            if file.read_to_end(&mut bytes).is_ok() && sha256_hex(&bytes) == final_archive_digest {
                 return Ok(ArchiveCommitResp {
                     archive_path: norm_archive,
-                    archive_digest: req.rendered_archive_digest.clone(),
+                    archive_digest: final_archive_digest,
                     committed_oid: None,
                     recovered_idempotently: true,
                 });
@@ -477,31 +481,39 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         false
     };
 
-    atomic_write(
-        &archive_abs,
-        req.rendered_archive_markdown.as_bytes(),
-        false,
-    )
-    .map_err(|err| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("failed writing archive '{norm_archive}': {err}"),
-        )
+    atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
+        AcddError::new(ErrorCode::ExternalGitDrift, format!("failed writing archive '{norm_archive}': {e}"))
     })?;
+    for doc in &rewritten.updated_docs {
+        let abs = checked_child(&req.worktree, Path::new(&doc.relpath))
+            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, format!("doc '{}' confinement: {e}", doc.relpath)))?;
+        atomic_write(&abs, doc.updated.as_bytes(), false)
+            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, format!("failed writing doc '{}': {e}", doc.relpath)))?;
+    }
     failpoint_hit("archive_after_write");
 
     if will_commit {
+        let rollback_writes = || {
+            if !archive_existed_before && !archive_tracked_before {
+                let _ = remove_confined_file(&req.worktree, &norm_archive);
+            }
+            for doc in &rewritten.updated_docs {
+                if let Ok(abs) = checked_child(&req.worktree, Path::new(&doc.relpath)) {
+                    let _ = atomic_write(&abs, doc.original.as_bytes(), false);
+                }
+            }
+        };
+        let mut stage_list = vec![norm_archive.clone()];
+        stage_list.extend(rewritten.updated_docs.iter().map(|d| d.relpath.clone()));
         let base_head = current_head_commit(&req.worktree)?;
         let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
         if let Err(err) = (|| -> Result<TreeOid, AcddError> {
             temp_index.read_tree(base_head.as_str())?;
-            temp_index.stage_paths(std::slice::from_ref(&norm_archive))?;
+            temp_index.stage_paths(&stage_list)?;
             temp_index.remove_paths(std::slice::from_ref(&norm_spec))?;
             temp_index.write_tree()
         })() {
-            if !archive_existed_before && !archive_tracked_before {
-                let _ = remove_confined_file(&req.worktree, &norm_archive);
-            }
+            rollback_writes();
             return Err(err);
         }
         let expected_tree = temp_index.write_tree()?;
@@ -516,9 +528,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         ) {
             Ok(oid) => oid,
             Err(err) => {
-                if !archive_existed_before && !archive_tracked_before {
-                    let _ = remove_confined_file(&req.worktree, &norm_archive);
-                }
+                rollback_writes();
                 return Err(err);
             }
         };
@@ -526,7 +536,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         remove_confined_file(&req.worktree, &norm_spec)?;
         return Ok(ArchiveCommitResp {
             archive_path: norm_archive,
-            archive_digest: req.rendered_archive_digest.clone(),
+            archive_digest: final_archive_digest,
             committed_oid: Some(committed_oid),
             recovered_idempotently: false,
         });
@@ -534,7 +544,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
 
     Ok(ArchiveCommitResp {
         archive_path: norm_archive,
-        archive_digest: req.rendered_archive_digest.clone(),
+        archive_digest: final_archive_digest,
         committed_oid: None,
         recovered_idempotently: false,
     })
@@ -672,4 +682,165 @@ pub(crate) fn find_claim_commit_in_range(
         return Ok(None);
     }
     first_commit_with_exact_trailer(worktree, &rev_out.stdout, claim_trailer)
+}
+
+struct RewrittenDoc {
+    relpath: String,
+    original: String,
+    updated: String,
+}
+
+struct PreparedArchiveRewrites {
+    archive_markdown: String,
+    updated_docs: Vec<RewrittenDoc>,
+}
+
+fn prepare_archive_link_rewrites(
+    worktree: &Path,
+    norm_spec: &str,
+    norm_archive: &str,
+    archive_markdown: &str,
+) -> Result<PreparedArchiveRewrites, AcddError> {
+    let spec_dir = norm_spec.rfind('/').map_or("", |i| &norm_spec[..i]);
+    let archive_dir = norm_archive.rfind('/').map_or("", |i| &norm_archive[..i]);
+    let mut errors = Vec::new();
+
+    let archive_markdown = process_markdown_links(archive_markdown, |line_no, path_part| {
+        let new_path = if spec_dir == archive_dir {
+            path_part.to_owned()
+        } else if let Some(res) = resolve_rel_from_dir(spec_dir, path_part) {
+            relative_path_between(archive_dir, if res == norm_spec { norm_archive } else { &res })
+        } else {
+            path_part.to_owned()
+        };
+        check_archive_link(worktree, norm_archive, line_no, archive_dir, &new_path, true, norm_spec, norm_archive, &mut errors);
+        (new_path != path_part).then_some(new_path)
+    });
+
+    let mut candidate_docs = Vec::new();
+    if fs::symlink_metadata(worktree.join("ROADMAP.md")).is_ok_and(|m| m.is_file()) {
+        candidate_docs.push("ROADMAP.md".to_owned());
+    }
+    let spec_dir_abs = if spec_dir.is_empty() { worktree.to_path_buf() } else { worktree.join(spec_dir) };
+    if let Ok(entries) = fs::read_dir(&spec_dir_abs) {
+        let mut siblings: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|ft| ft.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".md"))
+            .map(|n| if spec_dir.is_empty() { n } else { format!("{spec_dir}/{n}") })
+            .filter(|rel| rel != norm_spec && rel != norm_archive)
+            .collect();
+        siblings.sort();
+        candidate_docs.extend(siblings);
+    }
+
+    let mut updated_docs = Vec::new();
+    for doc_rel in candidate_docs {
+        let Ok(original) = acdd_core::fs::read_confined_utf8(worktree, Path::new(&doc_rel)) else { continue };
+        let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
+        let updated = process_markdown_links(&original, |line_no, path_part| {
+            let rewritten = resolve_rel_from_dir(doc_dir, path_part)
+                .filter(|r| r == norm_spec)
+                .map(|_| relative_path_between(doc_dir, norm_archive));
+            let effective = rewritten.as_deref().unwrap_or(path_part);
+            check_archive_link(worktree, &doc_rel, line_no, doc_dir, effective, false, norm_spec, norm_archive, &mut errors);
+            rewritten
+        });
+        if updated != original {
+            updated_docs.push(RewrittenDoc { relpath: doc_rel, original, updated });
+        }
+    }
+
+    if !errors.is_empty() {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("post-archive docs check failed with broken relative links: {}", errors.join("; ")),
+        ));
+    }
+    Ok(PreparedArchiveRewrites { archive_markdown, updated_docs })
+}
+
+fn resolve_rel_from_dir(base_dir: &str, rel_target: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in rel_target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => { parts.pop()?; }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn relative_path_between(from_dir: &str, to_path: &str) -> String {
+    let from_parts: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
+    let to_parts: Vec<&str> = to_path.split('/').filter(|s| !s.is_empty()).collect();
+    let common = from_parts.iter().zip(to_parts.iter()).take_while(|(a, b)| a == b).count();
+    let mut out = vec![".."; from_parts.len() - common];
+    out.extend_from_slice(&to_parts[common..]);
+    if out.is_empty() { ".".to_owned() } else { out.join("/") }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_archive_link(
+    worktree: &Path, doc_relpath: &str, line_no: usize, doc_dir: &str, path_part: &str,
+    is_archive: bool, norm_spec: &str, norm_archive: &str, errors: &mut Vec<String>,
+) {
+    match resolve_rel_from_dir(doc_dir, path_part) {
+        None => errors.push(format!("{doc_relpath}:{line_no}: link escapes workspace '{path_part}'")),
+        Some(r) if r == norm_spec => errors.push(format!("{doc_relpath}:{line_no}: dangling link '{path_part}'")),
+        Some(r) if r != norm_archive && (!is_archive || acdd_core::fs::is_doc_path(&r))
+            && !checked_child(worktree, Path::new(&r)).is_ok_and(|p| p.exists()) => {
+            errors.push(format!("{doc_relpath}:{line_no}: missing target '{path_part}'"));
+        }
+        _ => {}
+    }
+}
+
+fn process_markdown_links(text: &str, mut on_link: impl FnMut(usize, &str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut in_fence, mut fence_ch) = (false, b'`');
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let t = line.trim_start();
+        if let Some(fc) = t.starts_with("```").then_some(b'`').or_else(|| t.starts_with("~~~").then_some(b'~')) {
+            if !in_fence { in_fence = true; fence_ch = fc; } else if fc == fence_ch { in_fence = false; }
+            out.push_str(line);
+            continue;
+        }
+        if in_fence { out.push_str(line); continue; }
+        let bytes = line.as_bytes();
+        let (mut i, mut in_code) = (0usize, false);
+        while i < bytes.len() {
+            if bytes[i] == b'`' { in_code = !in_code; out.push('`'); i += 1; continue; }
+            if !in_code && bytes[i] == b']' && bytes.get(i + 1) == Some(&b'(') {
+                if let Some(close) = bytes[i + 2..].iter().position(|&b| b == b')') {
+                    let inner = &line[i + 2..i + 2 + close];
+                    let trimmed = inner.trim();
+                    let (url_part, tail) = trimmed.find(char::is_whitespace).map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
+                    let (wrap, raw) = url_part.strip_prefix('<').and_then(|s| s.strip_suffix('>')).map_or((false, url_part), |u| (true, u));
+                    let (pq, frag) = raw.find('#').map_or((raw, ""), |p| (&raw[..p], &raw[p..]));
+                    let (path, query) = pq.find('?').map_or((pq, ""), |p| (&pq[..p], &pq[p..]));
+                    let is_ext = trimmed.starts_with('#') || trimmed.starts_with('/')
+                        || trimmed.split_once(':').is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')));
+                    out.push_str("](");
+                    if !path.is_empty() && !is_ext {
+                        if let Some(rep) = on_link(idx + 1, path) {
+                            if wrap { out.push('<'); }
+                            out.push_str(&rep); out.push_str(query); out.push_str(frag);
+                            if wrap { out.push('>'); }
+                            out.push_str(tail);
+                        } else { out.push_str(inner); }
+                    } else { out.push_str(inner); }
+                    out.push(')');
+                    i += close + 3;
+                    continue;
+                }
+            }
+            let clen = line[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&line[i..i + clen]);
+            i += clen;
+        }
+    }
+    out
 }

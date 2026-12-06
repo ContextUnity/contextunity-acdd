@@ -34,6 +34,10 @@ const MIGRATIONS: &[MigrationStep] = &[
         target_version: 3,
         apply: apply_v3,
     },
+    MigrationStep {
+        target_version: 4,
+        apply: apply_v4,
+    },
 ];
 
 fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
@@ -57,33 +61,26 @@ fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
     Ok(())
 }
 
-fn runs_has_column(conn: &Connection, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
-    let mut stmt = conn.prepare("PRAGMA table_info(runs)").map_err(|err| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("failed to inspect runs columns before {step_label} migration: {err}"),
-        )
-    })?;
-    let rows = stmt
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to read runs columns during {step_label} migration: {err}"),
-            )
-        })?;
+fn table_has_column(conn: &Connection, table: &str, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
+    let pragma = match table {
+        "runs" => "PRAGMA table_info(runs)",
+        "blackboard" => "PRAGMA table_info(blackboard)",
+        "gate_nodes" => "PRAGMA table_info(gate_nodes)",
+        other => return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("unsupported table '{other}' in {step_label}"))),
+    };
+    let map_err = |e: rusqlite::Error| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("inspect {table} ({step_label}): {e}"));
+    let mut stmt = conn.prepare(pragma).map_err(map_err)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1)).map_err(map_err)?;
     for col in rows {
-        let name = col.map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to decode runs column name during {step_label} migration: {err}"),
-            )
-        })?;
-        if name == col_name {
+        if col.map_err(map_err)? == col_name {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn runs_has_column(conn: &Connection, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
+    table_has_column(conn, "runs", col_name, step_label)
 }
 
 fn apply_v2(conn: &Connection) -> Result<(), AcddError> {
@@ -112,6 +109,29 @@ fn apply_v3(conn: &Connection) -> Result<(), AcddError> {
             )
         })?;
     }
+    Ok(())
+}
+
+fn apply_v4(conn: &Connection) -> Result<(), AcddError> {
+    const V4_COLUMNS: &[(&str, &str, &str)] = &[
+        ("blackboard", "mentions_json", "ALTER TABLE blackboard ADD COLUMN mentions_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(mentions_json))"),
+        ("blackboard", "thread_id", "ALTER TABLE blackboard ADD COLUMN thread_id TEXT"),
+        ("blackboard", "seq", "ALTER TABLE blackboard ADD COLUMN seq BIGINT NOT NULL DEFAULT 0 CHECK (seq >= 0)"),
+        ("gate_nodes", "last_session_id", "ALTER TABLE gate_nodes ADD COLUMN last_session_id TEXT"),
+        ("gate_nodes", "reuse_count", "ALTER TABLE gate_nodes ADD COLUMN reuse_count INTEGER NOT NULL DEFAULT 0 CHECK (reuse_count >= 0)"),
+        ("gate_nodes", "last_context_tokens", "ALTER TABLE gate_nodes ADD COLUMN last_context_tokens BIGINT CHECK (last_context_tokens IS NULL OR last_context_tokens >= 0)"),
+    ];
+    for (table, col, ddl) in V4_COLUMNS {
+        if !table_has_column(conn, table, col, "v4")? {
+            conn.execute(ddl, []).map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v4 {table}.{col}: {e}")))?;
+        }
+    }
+    conn.execute_batch(
+        "UPDATE blackboard SET seq = id WHERE seq = 0;
+         CREATE INDEX IF NOT EXISTS idx_blackboard_run_seq ON blackboard(run_id, seq);
+         CREATE INDEX IF NOT EXISTS idx_blackboard_run_thread_seq ON blackboard(run_id, thread_id, seq);",
+    )
+    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v4 blackboard indexes: {e}")))?;
     Ok(())
 }
 
