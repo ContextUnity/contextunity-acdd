@@ -8,15 +8,15 @@ use crate::machine::compute_schedule;
 use crate::observability::render_prometheus_text;
 use crate::store::traits::StateReader;
 use crate::types::{
-    ArtifactKind, BlackboardListReq, GateNodeRecord, ListRunsReq, NodeKind, NodeStatus,
-    RunGraphSnapshot, RunStatus, SubtaskRecord, ValidatedObservations,
+    ArtifactKind, GateNodeRecord, ListRunsReq, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus,
+    SubtaskRecord, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{
-    ArtifactSelector, BlackboardReadReq, BlackboardReadResp, ContextReq, GateArtifactEntry,
-    ListReq, ListResp, NextReq, NextResp, ObservabilityReq, ObservabilityResp, ShowReq, ShowResp,
-    StateQuery, StateQueryOutput, StatusReq, StatusResp,
+    ArtifactSelector, ContextReq, GateArtifactEntry, ListReq, ListResp, NextReq, NextResp,
+    ObservabilityReq, ObservabilityResp, ShowReq, ShowResp, StateQuery, StateQueryOutput,
+    StatusReq, StatusResp,
 };
 use crate::usecases::lifecycle::{
     auto_select_context_cursor, build_path_policy, compute_unintegrated_tasks,
@@ -71,10 +71,22 @@ pub fn execute_query(
         StateQuery::Next(req) => Ok(StateQueryOutput::Next(handle_next(config, reader, req)?)),
         StateQuery::BlackboardRead(req) => {
             ensure_blackboard_enabled(config)?;
-            Ok(StateQueryOutput::BlackboardRead(handle_blackboard_read(
-                config, reader, req,
-            )?))
+            Ok(StateQueryOutput::BlackboardRead(
+                crate::usecases::swarm_ops::handle_blackboard_read(config, reader, req)?,
+            ))
         }
+        StateQuery::BlackboardWait(req) => {
+            ensure_blackboard_enabled(config)?;
+            Ok(StateQueryOutput::BlackboardWait(
+                crate::usecases::swarm_ops::handle_blackboard_wait(config, reader, req)?,
+            ))
+        }
+        StateQuery::SwarmPulse(req) => Ok(StateQueryOutput::SwarmPulse(
+            crate::usecases::swarm_ops::handle_swarm_pulse(config, reader, provider, req)?,
+        )),
+        StateQuery::SwarmWait(req) => Ok(StateQueryOutput::SwarmPulse(
+            crate::usecases::swarm_ops::handle_swarm_wait(config, reader, provider, req)?,
+        )),
         StateQuery::Observability(req) => Ok(StateQueryOutput::Observability(
             handle_observability(reader, req)?,
         )),
@@ -476,64 +488,6 @@ fn handle_next(
         ready_cursors,
         waves,
         ready_gates,
-    })
-}
-
-fn handle_blackboard_read(
-    config: &StateEngineConfig,
-    reader: &dyn StateReader,
-    req: BlackboardReadReq,
-) -> Result<BlackboardReadResp, AcddError> {
-    let run = resolve_run_optional(config, reader, req.run.as_deref(), None, false)?.ok_or_else(
-        || {
-            AcddError::new(
-                ErrorCode::RunSelectorAmbiguous,
-                "no run found for blackboard read",
-            )
-        },
-    )?;
-
-    let graph_opt = reader.load_run_graph(&run.run_id)?;
-    let normalize_cursor = |raw: &str| -> Result<String, AcddError> {
-        if let Some(ref g) = graph_opt {
-            parse_cursor_for_snapshot(g, raw)?
-                .to_node_id()
-                .map_err(AcddError::from)
-        } else {
-            raw.parse::<NodeCursor>()
-                .map_err(AcddError::from)?
-                .to_node_id()
-                .map_err(AcddError::from)
-        }
-    };
-
-    let node_id = req.node.as_deref().map(normalize_cursor).transpose()?;
-    let recipient_node_id = req
-        .recipient_node
-        .as_deref()
-        .map(normalize_cursor)
-        .transpose()?;
-
-    let page = reader.list_blackboard(
-        &run.run_id,
-        &BlackboardListReq {
-            node_id,
-            recipient_node_id,
-            topic: req.topic,
-            status: req.status,
-            limit: req.limit.unwrap_or(50).clamp(1, 100),
-            offset: req.offset,
-            generation: req.generation,
-        },
-    )?;
-
-    Ok(BlackboardReadResp {
-        run_id: run.run_id,
-        items: page.items,
-        total: page.total,
-        generation: page.generation,
-        limit: page.limit,
-        offset: page.offset,
     })
 }
 

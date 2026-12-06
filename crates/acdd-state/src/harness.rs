@@ -1103,6 +1103,9 @@ mod tests {
             status: BlackboardStatus::Open,
             payload: "compiled cleanly".to_owned(),
             created_at: "2026-11-17T10:02:06.000Z".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: 0,
         };
         harness
             .exec_tx(|tx| {
@@ -1438,6 +1441,9 @@ mod tests {
                         status: BlackboardStatus::Open,
                         payload: "ping".to_owned(),
                         created_at: "2026-11-17T10:04:00.000Z".to_owned(),
+                        mentions: Vec::new(),
+                        thread_id: None,
+                        seq: 0,
                     })?;
                     Ok(())
                 })

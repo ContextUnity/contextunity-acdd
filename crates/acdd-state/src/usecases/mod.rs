@@ -14,6 +14,7 @@ pub mod queries;
 pub mod roadmap;
 pub mod run;
 pub mod submit;
+pub mod swarm_ops;
 #[cfg(test)]
 mod tests;
 pub mod verify;
@@ -183,6 +184,9 @@ fn execute_on_dyn(
         )?)),
         StateCommand::Claim(req) => Ok(StateCommandOutput::Claim(Box::new(
             commands::handle_claim_dyn(config, backend, provider, req)?,
+        ))),
+        StateCommand::SwarmClaim(req) => Ok(StateCommandOutput::Claim(Box::new(
+            commands::handle_swarm_claim_dyn(config, backend, provider, req)?,
         ))),
         StateCommand::Verify(req) => Ok(StateCommandOutput::Verify(verify::handle_verify_dyn(
             config, backend, provider, req,

@@ -18,7 +18,7 @@ use crate::types::{
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
-use crate::usecases::dto::ClaimReq;
+use crate::usecases::dto::{ClaimReq, SwarmClaimReq};
 use crate::usecases::lifecycle::{
     append_trace_event, auto_select_ready_cursor, compute_unintegrated_tasks,
     current_session_fingerprint, ensure_state_enabled, is_local_pid_alive, load_active_run_graph,
@@ -41,6 +41,43 @@ pub(crate) fn handle_claim_dyn(
     provider: &CompositeDomainProvider,
     req: ClaimReq,
 ) -> Result<crate::context::ClaimResp, AcddError> {
+    handle_claim_with_container(config, backend, provider, req, None)
+}
+
+pub(crate) fn handle_swarm_claim_dyn(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    req: SwarmClaimReq,
+) -> Result<crate::context::ClaimResp, AcddError> {
+    handle_claim_with_container(
+        config,
+        backend,
+        provider,
+        req.claim,
+        req.container.as_deref(),
+    )
+}
+
+fn resolve_claim_cursor(
+    snapshot: &crate::types::RunGraphSnapshot,
+    sched_obs: &ValidatedObservations,
+    node: Option<&str>,
+    container: Option<&str>,
+) -> Result<acdd_core::ids::NodeCursor, AcddError> {
+    if let Some(raw) = node {
+        return parse_cursor_for_snapshot(snapshot, raw);
+    }
+    crate::usecases::lifecycle::auto_select_ready_cursor_in(snapshot, sched_obs, container)
+}
+
+fn handle_claim_with_container(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    req: ClaimReq,
+    container: Option<&str>,
+) -> Result<crate::context::ClaimResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
     let has_git = crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some();
@@ -55,10 +92,8 @@ pub(crate) fn handle_claim_dyn(
             now_utc: acdd_core::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
-        let cursor = match req.node {
-            Some(ref raw) => parse_cursor_for_snapshot(&loaded.snapshot, raw)?,
-            None => auto_select_ready_cursor(&loaded.snapshot, &sched_obs)?,
-        };
+        let cursor =
+            resolve_claim_cursor(&loaded.snapshot, &sched_obs, req.node.as_deref(), container)?;
         let node_id = cursor.to_node_id()?;
         let lock_free_save_none = loaded
             .snapshot
@@ -87,13 +122,15 @@ pub(crate) fn handle_claim_dyn(
         if !lock_free_save_none {
             return Ok(None);
         }
+        let mut resolved_req = req.clone();
+        resolved_req.node = Some(cursor.to_string());
         claim_with_loaded(
             config,
             backend,
             provider,
             None,
             &primary,
-            req.clone(),
+            resolved_req,
             loaded,
             has_git,
             true,
@@ -109,13 +146,24 @@ pub(crate) fn handle_claim_dyn(
     with_repo_lock_and_maintenance(config, backend, |primary, layout| {
         let loaded =
             load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+        let ext_deps = collect_external_satisfied_deps(config, &loaded.snapshot)?;
+        let sched_obs = ValidatedObservations {
+            external_satisfied_deps: ext_deps,
+            external_deps_authoritative: true,
+            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            ..ValidatedObservations::default()
+        };
+        let cursor =
+            resolve_claim_cursor(&loaded.snapshot, &sched_obs, req.node.as_deref(), container)?;
+        let mut resolved_req = req.clone();
+        resolved_req.node = Some(cursor.to_string());
         claim_with_loaded(
             config,
             backend,
             provider,
             layout,
             primary,
-            req.clone(),
+            resolved_req,
             loaded,
             layout.is_some(),
             false,

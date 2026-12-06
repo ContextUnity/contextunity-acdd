@@ -972,13 +972,9 @@ fn verify_memory_spec_evidence(
             let page = backend.list_blackboard(
                 run_id,
                 &crate::types::BlackboardListReq {
-                    node_id: None,
-                    recipient_node_id: None,
-                    topic: None,
-                    status: None,
                     limit: 100,
                     offset,
-                    generation: None,
+                    ..Default::default()
                 },
             )?;
             for item in &page.items {

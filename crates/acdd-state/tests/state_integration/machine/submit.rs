@@ -588,6 +588,9 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             status: BlackboardStatus::Open,
             payload: "note".to_owned(),
             created_at: "t".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: 1,
         },
         BlackboardRecord {
             id: Some(2),
@@ -601,6 +604,9 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             status: BlackboardStatus::Open,
             payload: "defer".to_owned(),
             created_at: "t".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: 2,
         },
     ];
     let bb_patches = plan_container_blackboard_cleanup(&snap, "task:T1", &bb_items);

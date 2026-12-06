@@ -746,6 +746,9 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                             "swarm.supervisor waking @agent:{agent}: reason={reason}, intervention={interventions}"
                         ),
                         created_at: obs.now_utc.clone(),
+                        mentions: vec![format!("@agent:{agent}")],
+                        thread_id: Some(container.node_id.clone()),
+                        seq: 0,
                     });
                     additions
                         .supervisor_interventions

@@ -9,7 +9,7 @@ pub mod reload;
 mod validate;
 
 use args::Cli;
-pub(crate) use args::{Command, DocsCommand, QueryCommand};
+pub(crate) use args::{Command, DocsCommand, QueryCommand, SwarmCommand};
 
 use crate::{
     engine::{guide, init, pipeline as writer},
@@ -54,6 +54,12 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Verify { .. } => (OperationKind::Task, "acdd_verify", None),
         Command::Submit { .. } => (OperationKind::Task, "acdd_submit", None),
         Command::Blackboard { .. } => (OperationKind::Task, "acdd_blackboard", None),
+        Command::Swarm { command } => match command {
+            SwarmCommand::Claim { .. } => (OperationKind::Task, "acdd_swarm", None),
+            SwarmCommand::Pulse { .. } | SwarmCommand::Wait { .. } => {
+                (OperationKind::Task, "acdd_swarm", Some(true))
+            }
+        },
         Command::Read { .. } => (OperationKind::Navigation, "acdd_read", None),
         Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
         Command::Ast { .. } => (OperationKind::Navigation, "ast_grep_search", None),
@@ -198,9 +204,17 @@ pub async fn run_from_env() -> Result<()> {
     use clap::{parser::ValueSource, CommandFactory, FromArgMatches};
     let matches = Cli::command().get_matches();
     let root_from_cli = matches.value_source("root") == Some(ValueSource::CommandLine);
-    let run_from_cli = matches.subcommand().is_some_and(|(_, sub)| {
-        sub.ids().any(|id| id == "run") && sub.value_source("run") == Some(ValueSource::CommandLine)
-    });
+    let mut run_from_cli = false;
+    let mut cur_sub = matches.subcommand();
+    while let Some((_, sub)) = cur_sub {
+        if sub.ids().any(|id| id == "run")
+            && sub.value_source("run") == Some(ValueSource::CommandLine)
+        {
+            run_from_cli = true;
+            break;
+        }
+        cur_sub = sub.subcommand();
+    }
     let cli = Cli::from_arg_matches(&matches)?;
     let sources = CliRunSources {
         root_from_cli,
@@ -544,6 +558,9 @@ impl Cli {
 
         let span_worktree = match &command {
             Command::Claim { worktree, .. }
+            | Command::Swarm {
+                command: SwarmCommand::Claim { worktree, .. },
+            }
             | Command::Verify { worktree, .. }
             | Command::Submit { worktree, .. }
             | Command::Tool { worktree, .. } => worktree.as_deref().unwrap_or(&root),

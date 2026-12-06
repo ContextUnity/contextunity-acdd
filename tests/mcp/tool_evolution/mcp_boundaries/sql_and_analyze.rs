@@ -1074,6 +1074,21 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             json!({"action": "draft", "collection": "milestones", "slug": "demo"}),
             &["UNSUPPORTED_ACTION", "acdd draft"][..],
         ),
+        (
+            "acdd_state",
+            json!({"action": "swarm_wait", "timeout_seconds": 0}),
+            &["timeout_seconds"][..],
+        ),
+        (
+            "acdd_state",
+            json!({"action": "swarm_pulse"}),
+            &["RUN_SELECTOR_AMBIGUOUS"][..],
+        ),
+        (
+            "acdd_blackboard",
+            json!({"action": "wait", "timeout_seconds": 0}),
+            &["timeout_seconds"][..],
+        ),
     ] {
         let (_, resp) = m.call(tool, args).expect("MCP transport");
         assert_eq!(resp["result"]["isError"], true, "{tool}: {resp}");
@@ -1251,6 +1266,132 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             "expected '{expected_err}': {err}"
         );
     }
+
+    m.finish().expect("server must finish successfully");
+}
+
+#[test]
+fn wave4_mcp_swarm_ops_and_blackboard_wait_active_run_contract() {
+    let wf = r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: batch
+    mode: parallel
+    gates:
+      - id: g1
+        agent: worker
+        proof: none
+        save: none
+      - id: g2
+        agent: worker
+        proof: none
+        save: none
+"#;
+    let (w, m) = McpTestHarness::with_files(&[
+        (
+            "acdd.yaml",
+            "roots: [.]\nmodules: {state: true, blackboard: true}\n",
+        ),
+        (".acdd/workflows/ops.yaml", wf),
+    ]);
+    w.seed_git().expect("seed git repo");
+    let mut m = m.expect("MCP initialize");
+
+    let started = m
+        .payload(
+            "acdd_state",
+            json!({
+                "action": "start",
+                "goal": "mcp swarm test",
+                "workflow": ".acdd/workflows/ops.yaml",
+                "in_place": true,
+                "format": "json"
+            }),
+        )
+        .expect("acdd_state start");
+    let run_id = started["run"]["run_id"]
+        .as_str()
+        .or_else(|| started["run_id"].as_str())
+        .expect("run_id string")
+        .to_owned();
+
+    let pulse = m
+        .payload(
+            "acdd_state",
+            json!({
+                "action": "swarm_pulse",
+                "run": &run_id,
+                "container": "batch",
+                "format": "json"
+            }),
+        )
+        .expect("acdd_state swarm_pulse");
+    assert_eq!(pulse["settled"], false);
+    assert_eq!(pulse["ready"], 2);
+
+    let claimed = m
+        .payload(
+            "acdd_state",
+            json!({
+                "action": "swarm_claim",
+                "run": &run_id,
+                "container": "batch",
+                "worker_id": "mcp-w1",
+                "format": "json"
+            }),
+        )
+        .expect("acdd_state swarm_claim");
+    assert_eq!(
+        claimed["node_cursor"]["Root"][0], "batch",
+        "unexpected cursor: {claimed}"
+    );
+
+    let waited = m
+        .payload(
+            "acdd_state",
+            json!({
+                "action": "swarm_wait",
+                "run": &run_id,
+                "container": "batch",
+                "timeout_seconds": 1,
+                "format": "json"
+            }),
+        )
+        .expect("acdd_state swarm_wait");
+    assert_eq!(waited["settled"], false);
+    assert_eq!(waited["active"], 1);
+
+    m.payload(
+        "acdd_blackboard",
+        json!({
+            "action": "post",
+            "run": &run_id,
+            "topic": "notes",
+            "author": "mcp-w1",
+            "payload": "ping @mcp-w2",
+            "format": "json"
+        }),
+    )
+    .expect("acdd_blackboard post");
+    let bb_wait = m
+        .payload(
+            "acdd_blackboard",
+            json!({
+                "action": "wait",
+                "run": &run_id,
+                "recipient": "mcp-w2",
+                "since_seq": 0,
+                "timeout_seconds": 1,
+                "format": "json"
+            }),
+        )
+        .expect("acdd_blackboard wait");
+    assert_eq!(bb_wait["timed_out"], false);
+    assert_eq!(bb_wait["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(bb_wait["items"][0]["payload"], "ping @mcp-w2");
 
     m.finish().expect("server must finish successfully");
 }

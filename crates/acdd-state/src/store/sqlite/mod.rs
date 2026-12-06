@@ -26,12 +26,58 @@ use acdd_core::fs::{
 };
 use acdd_core::ids::RunId;
 use rusqlite::{Connection, OpenFlags};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
+type CommitPair = Arc<(Mutex<u64>, Condvar)>;
+
+fn db_commit_registry() -> &'static Mutex<HashMap<PathBuf, CommitPair>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, CommitPair>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn db_commit_pair(db_path: &Path) -> CommitPair {
+    let key = db_path
+        .canonicalize()
+        .unwrap_or_else(|_| db_path.to_path_buf());
+    let mut guard = db_commit_registry()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .entry(key)
+        .or_insert_with(|| Arc::new((Mutex::new(0), Condvar::new())))
+        .clone()
+}
+
+fn notify_commit_pair(pair: &CommitPair) {
+    let (lock, cvar) = &**pair;
+    let mut seq = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *seq = seq.wrapping_add(1);
+    cvar.notify_all();
+}
+
+fn wait_commit_pair(pair: &CommitPair, timeout: Duration) -> bool {
+    if timeout.is_zero() {
+        return false;
+    }
+    let (lock, cvar) = &**pair;
+    let guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let start_seq = *guard;
+    let bounded = timeout.min(Duration::from_millis(100));
+    let (after, _) = cvar
+        .wait_timeout_while(guard, bounded, |seq| *seq == start_seq)
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *after != start_seq
+}
 
 /// Configuration options for opening [`SqliteStateBackend`].
 #[derive(Debug, Clone)]
@@ -457,6 +503,11 @@ impl StateReader for SqliteStateReader {
             reader::observability_snapshot(conn)
         })
     }
+
+    fn wait_for_change(&self, timeout: Duration) -> bool {
+        let pair = db_commit_pair(&self.db_path);
+        wait_commit_pair(&pair, timeout)
+    }
 }
 
 /// Disk-backed WAL SQLite [`StateBackend`] with symlink confinement, CAS preconditions,
@@ -688,6 +739,7 @@ impl StateBackend for SqliteStateBackend {
         if significant {
             self.significant_dirty.store(true, Ordering::Release);
         }
+        notify_commit_pair(&db_commit_pair(&self.reader.db_path));
 
         Ok(())
     }
@@ -729,6 +781,7 @@ impl Drop for QueryOnlyGuard<'_> {
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) struct InMemorySqliteStore {
     conn: Mutex<Connection>,
+    notifier: CommitPair,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -750,7 +803,12 @@ impl InMemorySqliteStore {
         migrations::ensure_schema(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            notifier: Arc::new((Mutex::new(0), Condvar::new())),
         })
+    }
+
+    pub(crate) fn wait_for_change(&self, timeout: Duration) -> bool {
+        wait_commit_pair(&self.notifier, timeout)
     }
 
     pub(crate) fn with_reader<T>(
@@ -801,6 +859,7 @@ impl InMemorySqliteStore {
                 format!("failed to commit in-memory SQLite transaction: {err}"),
             )
         })?;
+        notify_commit_pair(&self.notifier);
         Ok(())
     }
 

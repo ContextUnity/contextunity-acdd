@@ -806,6 +806,9 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
             status: BlackboardStatus::Open,
             payload: format!("bb-{i}: {}", "x".repeat(300)),
             created_at: "2026-11-26T10:00:00.000Z".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq: i,
         })
         .collect();
 

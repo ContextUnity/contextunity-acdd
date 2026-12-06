@@ -330,6 +330,13 @@ pub(super) fn decode_artifact_row(row: &Row<'_>) -> Result<GateArtifactRecord, A
 }
 
 pub(super) fn decode_blackboard_row(row: &Row<'_>) -> Result<BlackboardRecord, AcddError> {
+    let mentions_raw: String = col(row, 11, "blackboard.mentions_json")?;
+    let mentions: Vec<String> = serde_json::from_str(&mentions_raw).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid blackboard.mentions_json: {err}"),
+        )
+    })?;
     Ok(BlackboardRecord {
         id: Some(col(row, 0, "blackboard.id")?),
         run_id: col_id(row, 1, RunId::new, "blackboard.run_id")?,
@@ -342,6 +349,9 @@ pub(super) fn decode_blackboard_row(row: &Row<'_>) -> Result<BlackboardRecord, A
         status: col_enum(row, 8, "blackboard.status")?,
         payload: col(row, 9, "blackboard.payload")?,
         created_at: col(row, 10, "blackboard.created_at")?,
+        mentions,
+        thread_id: col(row, 12, "blackboard.thread_id")?,
+        seq: col(row, 13, "blackboard.seq")?,
     })
 }
 

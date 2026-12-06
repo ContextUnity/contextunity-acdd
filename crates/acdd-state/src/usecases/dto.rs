@@ -108,6 +108,18 @@ pub struct ClaimReq {
     pub detail: acdd_core::response::Detail,
 }
 
+/// Request payload for container-scoped swarm claim (`swarm claim`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmClaimReq {
+    /// Core claim parameters (`run`, `node`, `worker_id`, `force`, `worktree`, `detail`).
+    #[serde(flatten)]
+    pub claim: ClaimReq,
+    /// Optional container cursor to scope ready-gate selection inside CAS retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+
 /// Request payload for running gate verification (`command`, `call`, `checks`, scope barrier).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -690,6 +702,69 @@ pub struct BlackboardReadReq {
     /// Optional `runs.generation` pin for stable pagination.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<u64>,
+    /// Optional thread cursor filter (`thread_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// Optional monotonic sequence lower bound (`seq > since_seq`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_seq: Option<i64>,
+    /// Optional `@mention` recipient filter (e.g. `@worker-a`, `@agent:builder`, `@all`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    /// When `true`, return only entries matching `@mention` recipients.
+    #[serde(default)]
+    pub mentions_only: bool,
+}
+
+/// Read-only query request for `StateQuery::BlackboardWait`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlackboardWaitQueryReq {
+    /// Optional run ID or name selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// Core wait parameters (`since_seq`, `mentions_only`, `thread_id`, `recipient`, `timeout_seconds`).
+    #[serde(flatten)]
+    pub wait: acdd_core::BlackboardWaitReq,
+}
+
+/// Response payload returned by `StateQuery::BlackboardWait`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BlackboardWaitResp {
+    /// Active run identifier.
+    pub run_id: RunId,
+    /// Matching blackboard entries with `seq > since_seq`.
+    pub items: Vec<BlackboardRecord>,
+    /// Highest observed `seq` in `items` (or `since_seq` if empty).
+    pub last_seq: i64,
+    /// `true` when the wait exited on timeout with no matching messages.
+    pub timed_out: bool,
+}
+
+/// Read-only query request for `StateQuery::SwarmPulse`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmPulseReq {
+    /// Optional run ID or name selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// Optional container cursor filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+}
+
+/// Read-only bounded wait request for `StateQuery::SwarmWait`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SwarmWaitReq {
+    /// Optional run ID or name selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// Optional container cursor filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// Mandatory bounded wait timeout in seconds (`> 0`).
+    pub timeout_seconds: u64,
 }
 
 /// Read-only response returned by `StateQuery::BlackboardRead`.
@@ -783,6 +858,8 @@ pub enum StateCommand {
     Draft(DraftReq),
     /// Claim or re-claim a ready/active node.
     Claim(ClaimReq),
+    /// Atomically claim the next ready shard/gate (optionally scoped to `container`).
+    SwarmClaim(SwarmClaimReq),
     /// Execute gate verification (`command`, `call`, `checks`, scope barrier).
     Verify(VerifyReq),
     /// Submit `pass` or `reject` for a claimed node.
@@ -875,6 +952,12 @@ pub enum StateQuery {
     Next(NextReq),
     /// Paginate blackboard entries for a run.
     BlackboardRead(BlackboardReadReq),
+    /// Bounded zero-token wait for matching blackboard entries (`since_seq`, `mentions_only`).
+    BlackboardWait(BlackboardWaitQueryReq),
+    /// Read-only operational swarm pulse (`SwarmPulseResp`, `< 5 ms`).
+    SwarmPulse(SwarmPulseReq),
+    /// Bounded operational wait until swarm/container settles or timeout expires.
+    SwarmWait(SwarmWaitReq),
     /// Aggregate observability snapshot (and optional Prometheus text).
     Observability(ObservabilityReq),
     /// Validate workspace specs, config, profiles, and dependencies.
@@ -898,6 +981,10 @@ pub enum StateQueryOutput {
     Next(NextResp),
     /// Output of `BlackboardRead`.
     BlackboardRead(BlackboardReadResp),
+    /// Output of `BlackboardWait`.
+    BlackboardWait(BlackboardWaitResp),
+    /// Output of `SwarmPulse` and `SwarmWait`.
+    SwarmPulse(acdd_core::SwarmPulseResp),
     /// Output of `Observability`.
     Observability(ObservabilityResp),
     /// Output of `Validate`.
@@ -917,6 +1004,8 @@ impl StateQueryOutput {
             Self::Show(resp) => serde_json::to_value(resp),
             Self::Next(resp) => serde_json::to_value(resp),
             Self::BlackboardRead(resp) => serde_json::to_value(resp),
+            Self::BlackboardWait(resp) => serde_json::to_value(resp),
+            Self::SwarmPulse(resp) => serde_json::to_value(resp),
             Self::Observability(resp) => serde_json::to_value(resp),
             Self::Validate(resp) => serde_json::to_value(resp),
             Self::Context(resp) => serde_json::to_value(resp),

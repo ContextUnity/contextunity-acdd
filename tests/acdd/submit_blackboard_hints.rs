@@ -262,7 +262,7 @@ fn submit_and_blackboard_cli_errors_emit_actionable_hints() {
             "blackboard invalid action",
             &["blackboard", "--action", "delete"],
             &[
-                "blackboard --action must be 'read' or 'post', got 'delete'",
+                "blackboard --action must be 'read', 'post', or 'wait', got 'delete'",
                 "hint: use --action read",
             ],
         ),

@@ -435,6 +435,9 @@ pub(crate) mod tests {
                 status: BlackboardStatus::Open,
                 payload: "D-blackboard".to_owned(),
                 created_at: "2026-01-01T00:02:00Z".to_owned(),
+                mentions: Vec::new(),
+                thread_id: None,
+                seq: 1,
             },
             BlackboardRecord {
                 id: Some(2),
@@ -448,6 +451,9 @@ pub(crate) mod tests {
                 status: BlackboardStatus::CarriedOver,
                 payload: "F-deferred".to_owned(),
                 created_at: "2026-01-01T00:03:00Z".to_owned(),
+                mentions: Vec::new(),
+                thread_id: None,
+                seq: 2,
             },
         ];
         let archive = build_archive_render_input(

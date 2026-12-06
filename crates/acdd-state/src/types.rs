@@ -673,6 +673,9 @@ pub struct BlackboardRecord {
     pub payload: String,
     /// UTC ISO-8601 creation timestamp.
     pub created_at: String,
+    #[doc = "Parsed `@mention` recipients."] #[serde(default, skip_serializing_if = "Vec::is_empty")] pub mentions: Vec<String>,
+    #[doc = "Optional enclosing container cursor (`thread_id`)."] #[serde(default, skip_serializing_if = "Option::is_none")] pub thread_id: Option<String>,
+    #[doc = "Monotonic per-run sequence number."] #[serde(default)] pub seq: i64,
 }
 
 /// Row representation for the `run_tombstones` table.
@@ -1110,19 +1113,19 @@ pub struct BlackboardListReq {
     pub offset: usize,
     /// Optional expected `runs.generation` for stable pagination (`BackendConflict` on drift).
     pub generation: Option<u64>,
+    /// Optional thread cursor filter.
+    pub thread_id: Option<String>,
+    /// Optional monotonic sequence lower bound (`seq > since_seq`).
+    pub since_seq: Option<i64>,
+    /// Optional `@mention` recipient filter.
+    pub recipient: Option<String>,
+    /// Match only entries mentioning `recipient` (or `@all`).
+    pub mentions_only: bool,
 }
 
 impl Default for BlackboardListReq {
     fn default() -> Self {
-        Self {
-            node_id: None,
-            recipient_node_id: None,
-            topic: None,
-            status: None,
-            limit: 50,
-            offset: 0,
-            generation: None,
-        }
+        Self { node_id: None, recipient_node_id: None, topic: None, status: None, limit: 50, offset: 0, generation: None, thread_id: None, since_seq: None, recipient: None, mentions_only: false }
     }
 }
 

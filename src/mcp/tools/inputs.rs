@@ -799,6 +799,12 @@ pub enum McpStateAction {
     Clear,
     /// Execute automated DAG waves (`StateCommand::Run`).
     Run,
+    /// Atomically claim the next ready shard/gate (`swarm_claim`).
+    SwarmClaim,
+    /// Read-only `< 5 ms` operational swarm status pulse (`StateQuery::SwarmPulse`).
+    SwarmPulse,
+    /// Bounded wait until swarm/container settles or `timeout_seconds` expires (`StateQuery::SwarmWait`).
+    SwarmWait,
 }
 
 impl McpStateAction {
@@ -811,15 +817,17 @@ impl McpStateAction {
                 | Self::Next
                 | Self::Observability
                 | Self::Context
+                | Self::SwarmPulse
+                | Self::SwarmWait
         )
     }
 }
 
-/// Canonical `acdd_state` MCP tool input covering 8 active-run `StateCommand` actions and 6 read-only `StateQuery` actions.
+/// Canonical `acdd_state` MCP tool input covering 9 active-run `StateCommand` actions and 8 read-only `StateQuery` actions.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StateInput {
-    /// State action (`status`, `list`, `show`, `next`, `context`, `observability`, `start`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`).
+    /// State action (`status`, `list`, `show`, `next`, `context`, `observability`, `start`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`).
     pub action: McpStateAction,
     /// Snapshot operation: save, restore, or clear.
     pub snapshot_action: Option<acdd_state::usecases::SnapshotAction>,
@@ -903,6 +911,10 @@ pub struct StateInput {
     pub artifact: Option<acdd_state::usecases::ArtifactSelector>,
     /// Context detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB) on `context`.
     pub detail: Option<acdd_core::response::Detail>,
+    /// Optional container cursor filter (`swarm_claim`, `swarm_pulse`, `swarm_wait`).
+    pub container: Option<String>,
+    /// Mandatory bounded wait timeout in seconds (`swarm_wait`, `> 0`).
+    pub timeout_seconds: Option<u64>,
     /// Worktree routing selector (or boolean `true` on `action="start"` to create a managed worktree).
     pub worktree: Option<WorktreeInput>,
     /// Output format: markdown (default) or json.
@@ -999,7 +1011,7 @@ pub struct SubmitInput {
     pub format: Option<OutputFormat>,
 }
 
-/// Blackboard operation (`read` or `post`).
+/// Blackboard operation (`read`, `post`, or `wait`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum McpBlackboardAction {
@@ -1007,13 +1019,15 @@ pub enum McpBlackboardAction {
     Read,
     /// Post a new message to the run blackboard (`StateCommand::BlackboardPost`).
     Post,
+    /// Zero-token bounded wait for matching blackboard entries (`StateQuery::BlackboardWait`).
+    Wait,
 }
 
-/// Canonical `acdd_blackboard` MCP tool input (`StateQuery::BlackboardRead` + `StateCommand::BlackboardPost`).
+/// Canonical `acdd_blackboard` MCP tool input (`StateQuery::BlackboardRead` + `StateCommand::BlackboardPost` + `StateQuery::BlackboardWait`).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BlackboardInput {
-    /// Blackboard action (`read` or `post`).
+    /// Blackboard action (`read`, `post`, or `wait`).
     pub action: McpBlackboardAction,
     /// Optional run ID or run name selector.
     pub run: Option<String>,
@@ -1039,6 +1053,16 @@ pub struct BlackboardInput {
     pub offset: Option<usize>,
     /// Optional `runs.generation` pin for stable `read` pagination.
     pub generation: Option<u64>,
+    /// Optional container thread cursor (`thread_id`) for `read` or `wait`.
+    pub thread_id: Option<String>,
+    /// Return entries strictly newer than this monotonic sequence number (`seq > since_seq`).
+    pub since_seq: Option<i64>,
+    /// Optional `@mention` recipient filter (`@worker-a`, `@coordinator`, `@agent:<name>`, `@all`).
+    pub recipient: Option<String>,
+    /// Filter exclusively to matching `@mention` entries (defaults to `true` on `wait`, `false` on `read`).
+    pub mentions_only: Option<bool>,
+    /// Mandatory bounded wait timeout in seconds for `wait` (`> 0`).
+    pub timeout_seconds: Option<u64>,
     /// Worktree selector.
     pub worktree: Option<String>,
     /// Output format: markdown (default) or json.

@@ -14,6 +14,10 @@ macro_rules! impl_state_reader_delegate {
         let $self_ident = $self_val;
         $target.$method($($arg),*)
     }};
+    (@call $self_val:expr, $self_ident:ident, with_reader, $target:expr, wait_for_change($timeout:expr)) => {{
+        let $self_ident = $self_val;
+        $target.wait_for_change($timeout)
+    }};
     (@call $self_val:expr, $self_ident:ident, with_reader, $target:expr, $method:ident($($arg:expr),*)) => {{
         let $self_ident = $self_val;
         $target.with_reader(|conn| $crate::store::sqlite::reader::$method(conn $(, $arg)*))
@@ -129,6 +133,10 @@ macro_rules! impl_state_reader_delegate {
                 &self,
             ) -> Result<$crate::types::ObservabilitySnapshot, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, observability_snapshot())
+            }
+
+            fn wait_for_change(&self, timeout: std::time::Duration) -> bool {
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, wait_for_change(timeout))
             }
         }
     };

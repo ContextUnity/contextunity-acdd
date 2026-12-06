@@ -431,10 +431,23 @@ pub(super) fn insert_blackboard_row(
     conn: &Transaction<'_>,
     item: &BlackboardRecord,
 ) -> Result<BlackboardRecord, AcddError> {
+    let next_seq: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM blackboard WHERE run_id = ?1",
+            params![item.run_id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|err| map_write_err(err, "next blackboard seq"))?;
+    let mentions_json = serde_json::to_string(&item.mentions).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed to serialize blackboard mentions: {err}"),
+        )
+    })?;
     conn.execute(
         "INSERT INTO blackboard (
-            run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status, payload, created_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            run_id, node_id, recipient_node_id, subtask_ref, gate, author, topic, status, payload, created_at, mentions_json, thread_id, seq
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             item.run_id.as_str(),
             item.node_id,
@@ -446,12 +459,16 @@ pub(super) fn insert_blackboard_row(
             item.status.as_str(),
             item.payload,
             item.created_at,
+            mentions_json,
+            item.thread_id,
+            next_seq,
         ],
     )
     .map_err(|err| map_write_err(err, "insert blackboard"))?;
     let id = conn.last_insert_rowid();
     let mut stored = item.clone();
     stored.id = Some(id);
+    stored.seq = next_seq;
     Ok(stored)
 }
 

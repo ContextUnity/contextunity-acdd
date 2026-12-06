@@ -9,10 +9,10 @@ use acdd_index::scanner;
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{BlackboardStatus, BlackboardTopic, RunStatus};
 use acdd_state::usecases::{
-    BlackboardPostReq, BlackboardReadReq, ClaimReq, ClearReq, ContextReq, ExtendScopeReq, ListReq,
-    NextReq, ObservabilityReq, ReopenReq, RunReq, ShowReq, SnapshotReq, StartReq, StateCommand,
-    StateCommandOutput, StateQuery, StateQueryOutput, StatusReq, SubmitReq, SubtaskReq, SyncReq,
-    VerifyReq,
+    BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq, ClaimReq, ClearReq, ContextReq,
+    ExtendScopeReq, ListReq, NextReq, ObservabilityReq, ReopenReq, RunReq, ShowReq, SnapshotReq,
+    StartReq, StateCommand, StateCommandOutput, StateQuery, StateQueryOutput, StatusReq,
+    SubmitReq, SubtaskReq, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq, SyncReq, VerifyReq,
 };
 use rmcp::model::CallToolResult;
 use serde_json::Value;
@@ -182,7 +182,10 @@ fn build_state_command_from_input(
         | McpStateAction::Show
         | McpStateAction::Next
         | McpStateAction::Observability
-        | McpStateAction::Context => unreachable!("read-only actions route via StateQuery"),
+        | McpStateAction::Context
+        | McpStateAction::SwarmClaim
+        | McpStateAction::SwarmPulse
+        | McpStateAction::SwarmWait => unreachable!("routed prior to build_state_command_from_input"),
     }
 }
 
@@ -220,6 +223,23 @@ fn build_state_query_from_input(p: StateInput) -> std::result::Result<StateQuery
             worker_id: p.worker_id,
             detail: p.detail,
         })),
+        McpStateAction::SwarmPulse => Ok(StateQuery::SwarmPulse(SwarmPulseReq {
+            run,
+            container: p.container,
+        })),
+        McpStateAction::SwarmWait => {
+            let timeout_seconds = p.timeout_seconds.filter(|&t| t > 0).ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "'timeout_seconds' (> 0) is required for action 'swarm_wait'",
+                )
+            })?;
+            Ok(StateQuery::SwarmWait(SwarmWaitReq {
+                run,
+                container: p.container,
+                timeout_seconds,
+            }))
+        }
         _ => unreachable!("mutating actions route via StateCommand"),
     }
 }
@@ -308,7 +328,24 @@ pub(super) async fn acdd_state(server: &Server, p: StateInput) -> CallToolResult
             Ok((md, val))
         } else {
             let explicit = explicit_wt_nonempty.then(|| ctx.target_root.to_path_buf());
-            let cmd = build_state_command_from_input(p, explicit)?;
+            let cmd = if p.action == McpStateAction::SwarmClaim {
+                let worker_id = require_present(p.worker_id, "worker_id", "swarm_claim")?;
+                StateCommand::SwarmClaim(SwarmClaimReq {
+                    claim: ClaimReq {
+                        run: p.run,
+                        node: p.node,
+                        worker_id,
+                        session_fingerprint: ctx.server.session_fingerprint.clone(),
+                        force: p.force.unwrap_or(false),
+                        steal_remote: false,
+                        worktree: explicit,
+                        detail: p.detail.unwrap_or_default(),
+                    },
+                    container: p.container,
+                })
+            } else {
+                build_state_command_from_input(p, explicit)?
+            };
             let out = ctx.execute_command(cmd)?;
             let md = crate::format::render_state_command_markdown(&out, "acdd_state");
             let val = out.into_untagged_json()?;
@@ -420,6 +457,10 @@ pub(super) async fn acdd_blackboard(server: &Server, p: BlackboardInput) -> Call
                     limit: p.limit,
                     offset: p.offset.unwrap_or(0),
                     generation: p.generation,
+                    thread_id: p.thread_id,
+                    since_seq: p.since_seq,
+                    recipient: p.recipient,
+                    mentions_only: p.mentions_only.unwrap_or(false),
                 };
                 let out = ctx.execute_query(StateQuery::BlackboardRead(req))?;
                 let StateQueryOutput::BlackboardRead(resp) = out else {
@@ -447,6 +488,36 @@ pub(super) async fn acdd_blackboard(server: &Server, p: BlackboardInput) -> Call
                 let out = ctx.execute_command(StateCommand::BlackboardPost(req))?;
                 let StateCommandOutput::BlackboardPost(resp) = out else {
                     unreachable!("BlackboardPost command always returns BlackboardPost output");
+                };
+                let val = serde_json::to_value(&resp)?;
+                let md = crate::format::render_blackboard_markdown(&val, "acdd_blackboard");
+                Ok((md, val))
+            }
+            McpBlackboardAction::Wait => {
+                let timeout_seconds = p.timeout_seconds.filter(|&t| t > 0).ok_or_else(|| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        "'timeout_seconds' (> 0) is required for action 'wait'",
+                    )
+                })?;
+                let recipient = p
+                    .recipient
+                    .as_deref()
+                    .map(acdd_core::BlackboardRecipient::from_str)
+                    .transpose()?;
+                let req = BlackboardWaitQueryReq {
+                    run: p.run,
+                    wait: acdd_core::BlackboardWaitReq {
+                        since_seq: p.since_seq.unwrap_or(0),
+                        mentions_only: p.mentions_only.unwrap_or(true),
+                        thread_id: p.thread_id,
+                        recipient,
+                        timeout_seconds,
+                    },
+                };
+                let out = ctx.execute_query(StateQuery::BlackboardWait(req))?;
+                let StateQueryOutput::BlackboardWait(resp) = out else {
+                    unreachable!("BlackboardWait query always returns BlackboardWait output");
                 };
                 let val = serde_json::to_value(&resp)?;
                 let md = crate::format::render_blackboard_markdown(&val, "acdd_blackboard");
