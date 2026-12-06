@@ -391,8 +391,26 @@ fn prepare_submit_observations<'m>(
             policy,
         )?)
     };
+    let needs_pred_live_tree = current_tree.as_str().bytes().all(|b| b == b'0')
+        && machine_gate.need.iter().any(|sel| {
+            crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(|preds| {
+                preds.iter().any(|pred| {
+                    pred.status == NodeStatus::Completed
+                        && pred
+                            .accepted_tree
+                            .as_ref()
+                            .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
+                })
+            })
+        });
+    let predecessor_live_tree = if needs_pred_live_tree {
+        Some(current_scope_tree(target_worktree, None, policy)?)
+    } else {
+        None
+    };
     let obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
+        predecessor_live_tree,
         container_tree,
         changed_paths,
         out_of_scope_paths: Vec::new(),

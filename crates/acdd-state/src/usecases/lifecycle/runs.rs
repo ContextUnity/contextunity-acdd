@@ -358,12 +358,13 @@ pub fn collect_integration_inputs(snapshot: &RunGraphSnapshot) -> Vec<TaskIntegr
         .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n)))
         .collect();
 
+    let is_zero = |t: &acdd_core::ids::TreeOid| t.as_str().bytes().all(|b| b == b'0');
     let mut out = Vec::new();
     for (tref, task_node) in &completed_tasks {
-        let Some(ref initial_claim_tree) = task_node.claim_tree else {
+        let Some(initial_claim_tree) = task_node.claim_tree.as_ref().filter(|t| !is_zero(t)) else {
             continue;
         };
-        let Some(ref accepted_tree) = task_node.accepted_tree else {
+        let Some(accepted_tree) = task_node.accepted_tree.as_ref().filter(|t| !is_zero(t)) else {
             continue;
         };
         let mut downstream = Vec::new();

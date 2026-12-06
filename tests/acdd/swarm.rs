@@ -6987,14 +6987,21 @@ status: active
     assert!(val.valid, "validate failed: {:?}", val.diagnostics);
 
     let engine = StateEngine::open(cfg, providers).unwrap();
-    for (spec_path, inputs) in [
-        ("docs/plans/skip.md", None),
-        ("docs/plans/admit.md", None),
+    for (spec_path, inputs, expected_node, expected_item) in [
+        ("docs/plans/skip.md", None, None, None),
+        (
+            "docs/plans/admit.md",
+            None,
+            Some("alpha.opt"),
+            Some(serde_json::json!(["ok"])),
+        ),
         (
             "docs/plans/empty.md",
             Some(
                 serde_json::json!({ "tasks": [{ "id": "fallback", "acceptance_criteria": ["ok"] }] }),
             ),
+            Some("fallback.opt"),
+            Some(serde_json::json!(["ok"])),
         ),
     ] {
         let StateCommandOutput::Start(started) = engine
@@ -7009,10 +7016,58 @@ status: active
         else {
             unreachable!();
         };
+        let run_id = started.run.run_id.to_string();
+        match expected_node {
+            None => {
+                assert_eq!(
+                    started.run.status,
+                    acdd_state::types::RunStatus::Completed,
+                    "empty acceptance_criteria should skip alpha.opt and complete run for {spec_path}"
+                );
+                assert!(
+                    started.ready_nodes.is_empty(),
+                    "skipped case must not have ready nodes: {:?}",
+                    started.ready_nodes
+                );
+            }
+            Some(cursor) => {
+                assert_eq!(
+                    started.run.status,
+                    acdd_state::types::RunStatus::Active,
+                    "non-empty acceptance_criteria should admit {cursor} for {spec_path}"
+                );
+                let StateCommandOutput::Claim(claimed) = engine
+                    .execute(StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
+                        run: Some(run_id.clone()),
+                        node: Some(cursor.to_owned()),
+                        worker_id: acdd_core::ids::WorkerId::new("w1").unwrap(),
+                        session_fingerprint: None,
+                        force: false,
+                        steal_remote: false,
+                        worktree: None,
+                        detail: acdd_core::response::Detail::Compact,
+                    }))
+                    .unwrap_or_else(|e| panic!("claim {cursor} failed for {spec_path}: {e}"))
+                else {
+                    unreachable!();
+                };
+                assert_eq!(claimed.node_cursor.to_string(), cursor);
+                let ac = claimed
+                    .inputs
+                    .as_ref()
+                    .and_then(|inputs| inputs.get("item"))
+                    .and_then(|item| item.get("acceptance_criteria"))
+                    .cloned();
+                assert_eq!(
+                    ac, expected_item,
+                    "claimed {cursor} should carry typed item.acceptance_criteria"
+                );
+            }
+        }
         if started.run.status == acdd_state::types::RunStatus::Active {
             engine
                 .execute(StateCommand::Clear(ClearReq {
-                    run: Some(started.run.run_id.to_string()),
+                    run: Some(run_id),
                     reason: Some("matrix cleanup".to_owned()),
                     force: false,
                     purge: false,
@@ -7473,6 +7528,273 @@ gates:
         wt_al.worktree.ends_with("-alpha"),
         "mutating boundary must create managed shard worktree, got {}",
         wt_al.worktree
+    );
+    engine
+        .execute(StateCommand::Clear(ClearReq {
+            run: Some(wt_run),
+            reason: Some("worktree done".to_owned()),
+            force: false,
+            purge: false,
+        }))
+        .unwrap();
+
+    // 3. Both directions of mixed `save` policies + closing `save: none` + stale predecessor rejection:
+    //    `baseline` (save: readonly) -> `check` (save: none, need: [baseline]) -> `done` (closing save: none).
+    fs::write(
+        root.join(".acdd/workflows/mixed-inverse.yaml"),
+        r#"version: 2
+inherit: none
+agents:
+  worker:
+    mode: subagent
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      gates:
+        - id: baseline
+          agent: worker
+          proof: none
+          save: readonly
+          pass: check
+        - id: check
+          agent: worker
+          need: [baseline]
+          proof: none
+          save: none
+          pass: done
+        - id: done
+          agent: worker
+          proof: none
+          save: none
+"#,
+    )
+    .unwrap();
+    super::support::git_cmd(root, &["add", ".acdd/workflows/mixed-inverse.yaml"]);
+    super::support::git_cmd(root, &["commit", "-m", "add mixed-inverse workflow"]);
+
+    let StateCommandOutput::Start(inv_started) = engine
+        .execute(StateCommand::Start(StartReq {
+            spec_path: Some("docs/plans/mixed.md".to_owned()),
+            workflow: Some(".acdd/workflows/mixed-inverse.yaml".to_owned()),
+            in_place: true,
+            ..Default::default()
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    let inv_run = inv_started.run.run_id.to_string();
+
+    // Claim, verify, submit `alpha.baseline` (save: readonly -> non-zero accepted_tree).
+    let StateCommandOutput::Claim(c_base) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(inv_run.clone()),
+            node: Some("alpha.baseline".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_ne!(c_base.candidate_tree, zero_tree);
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.baseline".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_base.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.baseline".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_base.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+
+    // Claim `alpha.check` (save: none, need: [baseline]): stays on zero_tree.
+    let StateCommandOutput::Claim(c_chk) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(inv_run.clone()),
+            node: Some("alpha.check".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(c_chk.candidate_tree, zero_tree);
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.check".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_chk.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+
+    // Edit admitted file `src/lib.rs` after `alpha.baseline` was accepted;
+    // submitting `alpha.check` (save: none) must fail closed with TaskCandidateMismatch
+    // and mark `alpha.baseline` stale!
+    fs::write(root.join("src/lib.rs"), "pub fn f() -> i32 { 42 }\n").unwrap();
+    let stale_err = engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.check".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_chk.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap_err();
+    assert_eq!(stale_err.code, ErrorCode::TaskCandidateMismatch);
+
+    // Restore `src/lib.rs`, reopen stale `alpha.baseline`, and re-run `alpha.baseline` -> `alpha.check` -> closing `alpha.done` (save: none).
+    fs::write(root.join("src/lib.rs"), "pub fn f() {}\n").unwrap();
+    engine
+        .execute(StateCommand::Reopen(acdd_state::usecases::dto::ReopenReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.baseline".to_owned(),
+            reason: Some("re-baseline after restoring src/lib.rs".to_owned()),
+            cascade: false,
+        }))
+        .unwrap();
+    let StateCommandOutput::Claim(c_base2) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(inv_run.clone()),
+            node: Some("alpha.baseline".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.baseline".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_base2.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.baseline".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_base2.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+    let StateCommandOutput::Claim(c_chk2) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(inv_run.clone()),
+            node: Some("alpha.check".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: true,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(c_chk2.candidate_tree, zero_tree);
+    engine
+        .execute(StateCommand::Verify(VerifyReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.check".to_owned(),
+            worker_id: Some(WorkerId::new("w1").unwrap()),
+            test_target: None,
+            claim_revision: Some(c_chk2.claim_revision),
+            worktree: None,
+        }))
+        .unwrap();
+    engine
+        .execute(StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(inv_run.clone()),
+            node: "alpha.check".to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("w1").unwrap(),
+            claim_revision: Some(c_chk2.claim_revision),
+            worktree: None,
+            test_target: None,
+            review_evidence: None,
+            custom_evidence: None,
+            rejection_findings: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+        })))
+        .unwrap();
+    let StateCommandOutput::Claim(c_done) = engine
+        .execute(StateCommand::Claim(ClaimReq {
+            run: Some(inv_run.clone()),
+            node: Some("alpha.done".to_owned()),
+            worker_id: WorkerId::new("w1").unwrap(),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        }))
+        .unwrap()
+    else {
+        unreachable!();
+    };
+    assert_eq!(
+        c_done.candidate_tree, zero_tree,
+        "closing save: none gate with mutating sibling must stay on zero_tree"
     );
     let _ = ErrorCode::TaskScopeConflict;
 }

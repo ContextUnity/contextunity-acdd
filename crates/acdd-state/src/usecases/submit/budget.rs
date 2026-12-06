@@ -23,7 +23,7 @@ pub(super) fn enforce_blueprint_max_net_loc(
     target_worktree: &Path,
     observations: &ValidatedObservations,
 ) -> Result<(), AcddError> {
-    if snapshot.run.is_ephemeral {
+    if snapshot.run.is_ephemeral || machine_gate.save == crate::workflow::SavePolicy::None {
         return Ok(());
     }
     let Some(ref task_ref) = node.task_ref else {
@@ -55,11 +55,10 @@ pub(super) fn enforce_blueprint_max_net_loc(
             "submit observations are missing path_policy",
         )
     })?;
-    let effective_tree = if current_tree.as_str().bytes().all(|b| b == b'0') {
-        crate::git_ops::snapshot::current_scope_tree(target_worktree, None, policy)?
-    } else {
-        current_tree.clone()
-    };
+    if current_tree.as_str().bytes().all(|b| b == b'0') {
+        return Ok(());
+    }
+    let effective_tree = current_tree.clone();
     let admitted_scope = crate::machine::container_scope(snapshot, node);
     let net_loc = compute_scoped_prod_net_loc(
         target_worktree,

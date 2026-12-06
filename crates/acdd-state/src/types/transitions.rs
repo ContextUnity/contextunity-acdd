@@ -192,6 +192,9 @@ pub struct TransitionPlan {
 pub struct ValidatedObservations {
     /// Current working tree OID across `is_candidate_included` paths.
     pub current_tree: Option<TreeOid>,
+    /// Live working tree OID captured solely to verify `save != none` `need:` predecessors when `current_tree` is zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predecessor_live_tree: Option<TreeOid>,
     /// Current working tree OID restricted to the active node's `container_scope`.
     pub container_tree: Option<TreeOid>,
     /// Candidate changed paths relative to the worktree.

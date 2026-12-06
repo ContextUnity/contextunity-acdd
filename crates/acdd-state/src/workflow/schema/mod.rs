@@ -290,34 +290,60 @@ fn normalize_legacy_persisted_workflow(value: &mut serde_json::Value) -> bool {
     changed
 }
 
+fn build_save_options(
+    variant: &str,
+    immutable: bool,
+    report: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut opts = serde_json::Map::new();
+    opts.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
+    if let Some(r) = report {
+        opts.insert("report".to_owned(), r);
+    }
+    let mut outer = serde_json::Map::new();
+    outer.insert(variant.to_owned(), serde_json::Value::Object(opts));
+    serde_json::Value::Object(outer)
+}
+
 fn normalize_legacy_save_policy(save: &mut serde_json::Value) -> bool {
+    const LEGACY_KEYS: &[&str] = &["post", "archive", "prune", "immutable", "report"];
     let Some(obj) = save.as_object() else {
         return false;
     };
-    let is_legacy = obj.contains_key("post")
-        || obj.contains_key("archive")
-        || obj.contains_key("prune")
-        || obj.contains_key("immutable")
-        || obj.contains_key("report");
-    if !is_legacy {
+    if !obj.keys().any(|k| LEGACY_KEYS.contains(&k.as_str()))
+        || obj.keys().any(|k| !LEGACY_KEYS.contains(&k.as_str()))
+    {
         return false;
     }
-    let post = obj.get("post").and_then(serde_json::Value::as_str);
-    let immutable = obj
-        .get("immutable")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let archive = obj
-        .get("archive")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let prune = obj
-        .get("prune")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let post = match obj.get("post") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s))
+            if matches!(
+                s.as_str(),
+                "none" | "readonly" | "snapshot" | "commit" | "handoff"
+            ) =>
+        {
+            Some(s.as_str())
+        }
+        _ => return false,
+    };
+    let parse_bool = |key: &str| match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Some(false),
+        Some(serde_json::Value::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let Some(immutable) = parse_bool("immutable") else {
+        return false;
+    };
+    let Some(archive) = parse_bool("archive") else {
+        return false;
+    };
+    let Some(prune) = parse_bool("prune") else {
+        return false;
+    };
     let report = obj.get("report").cloned().filter(|v| !v.is_null());
 
-    if archive || prune {
+    if archive || prune || post == Some("handoff") {
         let mut handoff = serde_json::Map::new();
         handoff.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
         handoff.insert("archive".to_owned(), serde_json::Value::Bool(archive));
@@ -329,23 +355,11 @@ fn normalize_legacy_save_policy(save: &mut serde_json::Value) -> bool {
         outer.insert("handoff".to_owned(), serde_json::Value::Object(handoff));
         *save = serde_json::Value::Object(outer);
     } else if post == Some("commit") {
-        let mut opts = serde_json::Map::new();
-        opts.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
-        if let Some(r) = report {
-            opts.insert("report".to_owned(), r);
-        }
-        let mut outer = serde_json::Map::new();
-        outer.insert("commit".to_owned(), serde_json::Value::Object(opts));
-        *save = serde_json::Value::Object(outer);
-    } else if immutable || report.is_some() {
-        let mut opts = serde_json::Map::new();
-        opts.insert("immutable".to_owned(), serde_json::Value::Bool(immutable));
-        if let Some(r) = report {
-            opts.insert("report".to_owned(), r);
-        }
-        let mut outer = serde_json::Map::new();
-        outer.insert("readonly".to_owned(), serde_json::Value::Object(opts));
-        *save = serde_json::Value::Object(outer);
+        *save = build_save_options("commit", immutable, report);
+    } else if post == Some("snapshot") {
+        *save = build_save_options("snapshot", immutable, report);
+    } else if post == Some("readonly") || immutable || report.is_some() {
+        *save = build_save_options("readonly", immutable, report);
     } else {
         *save = serde_json::Value::String("none".to_owned());
     }
@@ -525,5 +539,23 @@ mod tests {
             })
         ));
         assert!(ResolvedWorkflow::from_persisted_json("{\"unknown_root\":1}").is_err());
+
+        // Malformed legacy `save` objects (unknown `post`, unknown keys, non-bool flags) must fail closed.
+        for bad_save in [
+            serde_json::json!({ "post": "bogus" }),
+            serde_json::json!({ "post": "commit", "unexpected": true }),
+            serde_json::json!({ "post": "none", "immutable": "yes" }),
+        ] {
+            let malformed = serde_json::json!({
+                "version": 2,
+                "workflow_id": "code",
+                "gates": [{ "id": "check", "save": bad_save }],
+            })
+            .to_string();
+            assert!(
+                ResolvedWorkflow::from_persisted_json(&malformed).is_err(),
+                "malformed legacy save {bad_save} must be rejected"
+            );
+        }
     }
 }
