@@ -1045,4 +1045,70 @@ impl StateTx for SqliteTx<'_> {
         bump_write_seq(self.conn)?;
         Ok(())
     }
+
+    fn update_run_inputs_event(
+        &mut self,
+        run_id: &RunId,
+        inputs: Option<&serde_json::Value>,
+        event: Option<&serde_json::Value>,
+    ) -> Result<(), AcddError> {
+        let inputs_json = inputs
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+        let event_json = event
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO swarm_inputs (run_id, node_id, inputs_json, event_json, supervisor_interventions)
+                 VALUES (?1, '', ?2, ?3, 0)
+                 ON CONFLICT(run_id, node_id) DO UPDATE SET inputs_json = excluded.inputs_json, event_json = excluded.event_json",
+                params![run_id.as_str(), inputs_json, event_json],
+            )
+            .map_err(|err| map_write_err(err, "update_run_inputs_event"))?;
+        bump_write_seq(self.conn)?;
+        Ok(())
+    }
+
+    fn update_node_inputs(
+        &mut self,
+        run_id: &RunId,
+        node_id: &str,
+        inputs: Option<&serde_json::Value>,
+    ) -> Result<(), AcddError> {
+        let inputs_json = inputs
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO swarm_inputs (run_id, node_id, inputs_json, event_json, supervisor_interventions)
+                 VALUES (?1, ?2, ?3, NULL, 0)
+                 ON CONFLICT(run_id, node_id) DO UPDATE SET inputs_json = excluded.inputs_json",
+                params![run_id.as_str(), node_id, inputs_json],
+            )
+            .map_err(|err| map_write_err(err, "update_node_inputs"))?;
+        bump_write_seq(self.conn)?;
+        Ok(())
+    }
+
+    fn update_supervisor_interventions(
+        &mut self,
+        run_id: &RunId,
+        node_id: &str,
+        count: u32,
+    ) -> Result<(), AcddError> {
+        self.conn
+            .execute(
+                "INSERT INTO swarm_inputs (run_id, node_id, inputs_json, event_json, supervisor_interventions)
+                 VALUES (?1, ?2, NULL, NULL, ?3)
+                 ON CONFLICT(run_id, node_id) DO UPDATE SET supervisor_interventions = excluded.supervisor_interventions",
+                params![run_id.as_str(), node_id, i64::from(count)],
+            )
+            .map_err(|err| map_write_err(err, "update_supervisor_interventions"))?;
+        bump_write_seq(self.conn)?;
+        Ok(())
+    }
 }

@@ -18,7 +18,6 @@ use crate::usecases::lifecycle::{
     compute_archive_relpath, load_active_run_graph, parse_cursor_for_snapshot,
     resolve_bound_node_worktree,
 };
-use crate::usecases::queries::find_profile_gate_def;
 use crate::usecases::verify::{find_machine_gate, resolve_commands, split_qualified_check};
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::CLAIM_TRAILER_KEY;
@@ -87,7 +86,8 @@ pub(super) fn inspect_submit_preflight(
     {
         return Ok(None);
     }
-    let machine_gate = find_machine_gate(&loaded.machine_profile, &node)?.clone();
+    let machine_gate =
+        find_machine_gate(&loaded.snapshot, &loaded.machine_profile, &node)?.clone();
     let target_worktree =
         resolve_bound_node_worktree(config, &loaded.snapshot, &node, req.worktree.as_deref())?;
 
@@ -229,7 +229,12 @@ pub(super) fn observe_existing_trace_freshness(
         policy,
         ..
     } = preflight;
-    let gate_def = find_profile_gate_def(resolved_profile, cursor).ok_or_else(|| {
+    let gate_def = crate::usecases::queries::find_profile_gate_def_for_node(
+        snapshot,
+        resolved_profile,
+        node,
+    )
+    .ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no gate definition found for '{cursor}'"),
@@ -437,7 +442,12 @@ pub(super) fn ensure_fresh_trace(
         return Ok(None);
     }
 
-    let _gate_def = find_profile_gate_def(resolved_profile, cursor).ok_or_else(|| {
+    let _gate_def = crate::usecases::queries::find_profile_gate_def_for_node(
+        snapshot,
+        resolved_profile,
+        node,
+    )
+    .ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no gate definition found for '{cursor}'"),

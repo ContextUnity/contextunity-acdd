@@ -129,6 +129,9 @@ pub struct ClaimResp {
     pub contract: Value,
     /// Tier 1: Mandatory resolved guidance entries (never truncated; fails with `GuidanceBudgetExceeded` on hard-cap overflow).
     pub guidance: Vec<Value>,
+    /// Tier 2: Optional resolved `swarm.over` / run `inputs` payload.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Value>,
     /// Tier 2: Unresolved findings and failed trace log tail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_findings: Option<Value>,

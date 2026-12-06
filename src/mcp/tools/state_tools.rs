@@ -117,6 +117,8 @@ fn build_state_command_from_input(
                 worktree: create_wt,
                 in_place,
                 worktree_path,
+                inputs: None,
+                event: None,
             }))
         }
         McpStateAction::ExtendScope => {

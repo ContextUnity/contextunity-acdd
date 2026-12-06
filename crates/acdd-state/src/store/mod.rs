@@ -39,6 +39,13 @@ macro_rules! impl_state_reader_delegate {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_run_graph(run_id))
             }
 
+            fn load_swarm_runtime_state(
+                &self,
+                run_id: &acdd_core::ids::RunId,
+            ) -> Result<$crate::store::traits::SwarmRuntimeState, acdd_core::errors::AcddError> {
+                $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_swarm_runtime_state(run_id))
+            }
+
             fn list_runs(
                 &self,
                 req: &$crate::types::ListRunsReq,

@@ -3,38 +3,39 @@
 
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
-    resolve_gate_def,
+    resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
+    SwarmSubmitEvaluation,
 };
+use crate::machine::swarm::{apply_post_submit_swarm_transitions, SwarmEvalContext};
 use crate::machine::schedule::{
     all_non_cancelled_tasks_completed, check_post_task_integration_barrier,
 };
 use crate::machine::verify::detect_scope_violations;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
-    ClaimOutcomePatch, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, IsolationMode,
-    NodeKind, NodeStatus, NodeStatusPatch, PredecessorTreeExpectation, RunGraphSnapshot,
-    RunStatus, SubmitAction, TraceStatus, TransitionPlan, ValidatedObservations,
+    ClaimOutcomePatch, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, NodeKind,
+    NodeStatus, NodeStatusPatch, PredecessorTreeExpectation, RunGraphSnapshot, RunStatus,
+    SubmitAction, TraceStatus, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{GateSelector, TaskRef, TreeOid, WorkerId};
+use acdd_core::ids::{GateSelector, TreeOid, WorkerId};
 use acdd_spec::SubtaskStatus;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 mod parallel;
 mod reject;
 mod review_evidence;
 pub(crate) use parallel::{
-    is_branch_in_progress, parse_findings_artifact, resolve_parallel_parent,
-    shares_parallel_ancestor,
-};
-use parallel::{
     activate_node_and_parallel_children, finalize_parallel_barrier_failure,
-    handle_root_container_completion, has_barrier_pending_siblings, promote_parallel_window,
+    has_barrier_pending_siblings_pub, is_branch_in_progress, parse_findings_artifact,
+    promote_parallel_window, resolve_parallel_parent, shares_parallel_ancestor,
+    unlock_eligible_pending_tasks_for_patches,
 };
+use parallel::{handle_root_container_completion, has_barrier_pending_siblings};
 use reject::evaluate_reject;
 use review_evidence::validate_review_evidence;
 
@@ -61,7 +62,7 @@ pub fn evaluate_submit(
         )
     })?;
 
-    let gate = resolve_gate_def(profile, node)?;
+    let gate = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
 
     // Enforce `independent_from` worker inequality on both pass and reject.
     enforce_independent_from(snapshot, node, gate, &input.worker_id)?;
@@ -85,6 +86,49 @@ pub fn evaluate_submit(
             active_claim.claim_revision,
             input,
         ),
+    }
+}
+
+/// Evaluate `submit` (`pass` or `reject`) and atomically materialize newly activated
+/// `swarm:` containers, evaluate `when:`, and evaluate `swarm.supervisor`.
+pub(crate) fn evaluate_submit_with_swarm(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &SubmitInput,
+    swarm_ctx: &SwarmEvalContext<'_>,
+) -> Result<SwarmSubmitEvaluation, AcddError> {
+    let evaluation = evaluate_submit(snapshot, profile, obs, input)?;
+    match evaluation {
+        SubmitEvaluation::MarkStaleAndReject { .. } => Ok(SwarmSubmitEvaluation {
+            evaluation,
+            added_nodes: Vec::new(),
+            added_dependencies: Vec::new(),
+            shard_inputs: Vec::new(),
+            seq_order_updates: Vec::new(),
+            supervisor_interventions: Vec::new(),
+        }),
+        SubmitEvaluation::Apply(mut plan) => {
+            let node = find_node(snapshot, &input.node_cursor.to_node_id()?)?;
+            let additions = apply_post_submit_swarm_transitions(
+                snapshot,
+                profile,
+                obs,
+                node,
+                input.action,
+                &mut plan,
+                swarm_ctx,
+                is_post_task_root_node,
+            )?;
+            Ok(SwarmSubmitEvaluation {
+                evaluation: SubmitEvaluation::Apply(plan),
+                added_nodes: additions.added_nodes,
+                added_dependencies: additions.added_dependencies,
+                shard_inputs: additions.shard_inputs,
+                seq_order_updates: additions.seq_order_updates,
+                supervisor_interventions: additions.supervisor_interventions,
+            })
+        }
     }
 }
 
@@ -351,28 +395,31 @@ fn evaluate_pass(
     complete_patch.active_span_id = Some(None);
     transition.node_patches.push(complete_patch);
 
+    let is_leaf_swarm_gate = node.kind == NodeKind::TaskGate && gate.is_leaf_swarm();
     // Advance `pass:` target inside the same container/level.
-    if let Some(ref pass_id) = gate.pass {
-        let next_node = snapshot
-            .nodes
-            .iter()
-            .find(|n| n.parent_id == node.parent_id && n.gate_id == *pass_id)
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "pass target '{pass_id}' not found in container of '{}'",
-                        node.node_id
-                    ),
-                )
-            })?;
-        activate_node_and_parallel_children(
-            snapshot,
-            profile,
-            next_node,
-            &mut watch_ids,
-            &mut transition.node_patches,
-        );
+    if !is_leaf_swarm_gate {
+        if let Some(ref pass_id) = gate.pass {
+            let next_node = snapshot
+                .nodes
+                .iter()
+                .find(|n| n.parent_id == node.parent_id && n.gate_id == *pass_id)
+                .ok_or_else(|| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "pass target '{pass_id}' not found in container of '{}'",
+                            node.node_id
+                        ),
+                    )
+                })?;
+            activate_node_and_parallel_children(
+                snapshot,
+                profile,
+                next_node,
+                &mut watch_ids,
+                &mut transition.node_patches,
+            );
+        }
     }
 
     // Parallel container barrier & sliding-window `max_concurrency` promotion.
@@ -380,12 +427,22 @@ fn evaluate_pass(
         parallel::resolve_parallel_parent(snapshot, profile, node)
     {
         let parent_id = parent_node.node_id.as_str();
-        let any_in_progress = parallel::has_in_progress_sibling_branch(
-            snapshot,
-            parent_id,
-            &node.node_id,
-            &mut watch_ids,
-        );
+        let newly_activated_sibling = transition.node_patches.iter().any(|p| {
+            p.new_status == NodeStatus::Ready
+                && p.node_id != node.node_id
+                && snapshot
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_id == p.node_id)
+                    .is_some_and(|n| n.parent_id.as_deref() == Some(parent_id))
+        });
+        let any_in_progress = newly_activated_sibling
+            || parallel::has_in_progress_sibling_branch(
+                snapshot,
+                parent_id,
+                &node.node_id,
+                &mut watch_ids,
+            );
         let has_pending_barrier = has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
         if !any_in_progress && has_pending_barrier {
             return finalize_parallel_barrier_failure(
@@ -419,15 +476,22 @@ fn evaluate_pass(
     // Handle container completion & readiness fan-out for terminal/receipt gates.
     if profile.gate_closes_container(snapshot, node, gate) {
         match node.kind {
-            NodeKind::TaskGate => handle_task_receipt_completion(
-                snapshot,
-                obs,
-                node,
-                current_tree,
-                input,
-                &mut watch_ids,
-                &mut transition,
-            )?,
+            NodeKind::TaskGate => {
+                if let Some(early) = handle_task_receipt_completion(
+                    snapshot,
+                    profile,
+                    obs,
+                    node,
+                    gate,
+                    claim_revision,
+                    current_tree,
+                    input,
+                    &mut watch_ids,
+                    &mut transition,
+                )? {
+                    return Ok(early);
+                }
+            }
             NodeKind::RootGate => handle_root_receipt_completion(
                 snapshot,
                 obs,
@@ -751,15 +815,19 @@ fn make_gate_artifact<T: serde::Serialize>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_task_receipt_completion<'a>(
     snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
     obs: &ValidatedObservations,
-    node: &GateNodeRecord,
+    node: &'a GateNodeRecord,
+    gate: &MachineGateDef,
+    claim_revision: u32,
     current_tree: &TreeOid,
     input: &SubmitInput,
     watch_ids: &mut Vec<&'a str>,
     transition: &mut TransitionPlan,
-) -> Result<(), AcddError> {
+) -> Result<Option<SubmitEvaluation>, AcddError> {
     let parent_id = node.parent_id.as_deref().ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
@@ -865,38 +933,27 @@ fn handle_task_receipt_completion<'a>(
         "task receipt",
     )?);
 
-    unblock_newly_ready_tasks(
+    parallel::unblock_newly_ready_tasks(
         snapshot,
+        profile,
         task_ref,
         obs,
         watch_ids,
         &mut transition.node_patches,
     );
 
-    let others_done = snapshot.nodes.iter().all(|n| {
-        n.kind != NodeKind::Task
-            || n.node_id == parent_task.node_id
-            || matches!(n.status, NodeStatus::Cancelled | NodeStatus::Completed)
-    });
-    if others_done
-        && (snapshot.run.isolation != IsolationMode::Worktree || obs.unintegrated_tasks.is_empty())
-    {
-        if let Some(first_post) = snapshot
-            .nodes
-            .iter()
-            .filter(|n| is_post_task_root_node(snapshot, n))
-            .min_by_key(|n| n.seq_order)
-        {
-            if first_post.status == NodeStatus::Pending {
-                watch_ids.push(first_post.node_id.as_str());
-                transition.node_patches.push(NodeStatusPatch::status_only(
-                    &first_post.node_id,
-                    NodeStatus::Ready,
-                ));
-            }
-        }
-    }
-    Ok(())
+    parallel::complete_swarm_container_and_advance(
+        snapshot,
+        profile,
+        obs,
+        node,
+        gate,
+        parent_task,
+        claim_revision,
+        current_tree,
+        watch_ids,
+        transition,
+    )
 }
 
 fn handle_root_receipt_completion(
@@ -1033,110 +1090,4 @@ fn resolve_need_targets<'a>(
             Ok(out)
         }
     }
-}
-
-fn unlock_eligible_pending_tasks<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    task_statuses: &BTreeMap<&TaskRef, NodeStatus>,
-    obs: &ValidatedObservations,
-    watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    for task_node in &snapshot.nodes {
-        if task_node.kind != NodeKind::Task || task_node.status != NodeStatus::Pending {
-            continue;
-        }
-        let Some(ref tref) = task_node.task_ref else {
-            continue;
-        };
-        let all_deps_ok = snapshot
-            .dependencies
-            .iter()
-            .filter(|d| &d.task_ref == tref)
-            .all(|dep| {
-                crate::machine::schedule::is_dep_satisfied_against_statuses(
-                    &snapshot.run.run_id,
-                    dep,
-                    |ref_id| task_statuses.get(ref_id).copied() == Some(NodeStatus::Completed),
-                    obs,
-                )
-            });
-        if !all_deps_ok {
-            continue;
-        }
-        watch_ids.push(task_node.node_id.as_str());
-        node_patches.push(NodeStatusPatch::status_only(
-            &task_node.node_id,
-            NodeStatus::Ready,
-        ));
-        if let Some(first_gate) = snapshot
-            .nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
-            .min_by_key(|n| n.seq_order)
-        {
-            if first_gate.status == NodeStatus::Pending {
-                watch_ids.push(first_gate.node_id.as_str());
-                node_patches.push(NodeStatusPatch::status_only(
-                    &first_gate.node_id,
-                    NodeStatus::Ready,
-                ));
-            }
-        }
-    }
-}
-
-fn unblock_newly_ready_tasks<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    just_completed: &TaskRef,
-    obs: &ValidatedObservations,
-    watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    let task_statuses: BTreeMap<&TaskRef, NodeStatus> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .filter_map(|n| {
-            n.task_ref.as_ref().map(|tr| {
-                let st = if tr == just_completed {
-                    NodeStatus::Completed
-                } else {
-                    n.status
-                };
-                (tr, st)
-            })
-        })
-        .collect();
-
-    unlock_eligible_pending_tasks(snapshot, &task_statuses, obs, watch_ids, node_patches);
-}
-
-pub(super) fn activate_tasks_after_pre_barrier<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    obs: &ValidatedObservations,
-    watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    for block in &snapshot.nodes {
-        if block.kind == NodeKind::Container
-            && block.node_id.starts_with("tasks#")
-            && block.status == NodeStatus::Pending
-        {
-            watch_ids.push(block.node_id.as_str());
-            node_patches.push(NodeStatusPatch::status_only(
-                &block.node_id,
-                NodeStatus::Ready,
-            ));
-        }
-    }
-
-    let task_statuses: BTreeMap<&TaskRef, NodeStatus> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n.status)))
-        .collect();
-
-    unlock_eligible_pending_tasks(snapshot, &task_statuses, obs, watch_ids, node_patches);
 }

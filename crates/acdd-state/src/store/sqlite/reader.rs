@@ -299,6 +299,66 @@ fn load_run_graph_inner(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+pub(crate) fn load_swarm_runtime_state(
+    conn: &Connection,
+    run_id: &RunId,
+) -> Result<crate::store::traits::SwarmRuntimeState, AcddError> {
+    load_swarm_runtime_state_with_version(conn, run_id, super::schema::CURRENT_SCHEMA_VERSION)
+}
+
+pub(crate) fn load_swarm_runtime_state_with_version(
+    conn: &Connection,
+    run_id: &RunId,
+    schema_version: u32,
+) -> Result<crate::store::traits::SwarmRuntimeState, AcddError> {
+    if schema_version < 5 {
+        return Ok(crate::store::traits::SwarmRuntimeState::default());
+    }
+    with_read_tx(conn, "begin load_swarm_runtime_state", || {
+        let mut out = crate::store::traits::SwarmRuntimeState::default();
+        let mut stmt = conn
+            .prepare(
+                "SELECT node_id, inputs_json, event_json, supervisor_interventions FROM swarm_inputs WHERE run_id = ?1",
+            )
+            .map_err(|err| map_sql_err(err, "prepare load_swarm_runtime_state(swarm_inputs)"))?;
+        let rows = stmt
+            .query_map(params![run_id.as_str()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|err| map_sql_err(err, "query load_swarm_runtime_state(swarm_inputs)"))?;
+        for item in rows {
+            let (node_id, inputs_raw, event_raw, sup_count) =
+                item.map_err(|err| map_sql_err(err, "read load_swarm_runtime_state(swarm_inputs)"))?;
+            if node_id.is_empty() {
+                out.run_inputs = inputs_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok());
+                out.run_event = event_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok());
+            } else {
+                if let Some(raw) = inputs_raw {
+                    if let Ok(val) = serde_json::from_str(&raw) {
+                        out.node_inputs.insert(node_id.clone(), val);
+                    }
+                }
+                if sup_count > 0 {
+                    if let Ok(c) = u32::try_from(sup_count) {
+                        out.supervisor_interventions.insert(node_id, c);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn list_runs(conn: &Connection, req: &ListRunsReq) -> Result<ListRunsPage, AcddError> {
     list_runs_with_version(conn, req, super::schema::CURRENT_SCHEMA_VERSION)
 }

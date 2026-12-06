@@ -3,13 +3,20 @@
 use crate::machine::inputs::{
     BuildGraphInput, MachineGateDef, MachineProfileInput, MachineTaskSpec,
 };
+use crate::machine::swarm::{
+    collect_known_gate_ids, effective_swarm_gates, matches_when_ctx, materialize_swarm_container,
+    SwarmEvalContext,
+};
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, NodeVersionExpectation, RunGraphSnapshot, RunRecord,
     RunStatus, StoragePreconditions, SubtaskRecord, TaskDependencyRecord,
 };
+use crate::workflow::when::WhenEvalContext;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{NodeCursor, TaskRef};
+use acdd_core::swarm::WithSource;
 use acdd_spec::InvariantsState;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use crate::workflow::when::WhenExpr;
@@ -52,41 +59,70 @@ fn merge_task_and_gate_scope(task_scope: &[String], gate_scope: &[String]) -> Ve
     out
 }
 
-/// Evaluate an optional `when:` expression against `task_tags` (`None` evaluates to `true`).
-pub fn matches_when(
-    when: Option<&str>,
-    task_tags: &[String],
-    allowed_tags: &BTreeSet<String>,
-) -> Result<bool, AcddError> {
-    let Some(expr_raw) = when else {
-        return Ok(true);
-    };
-    let expr = WhenExpr::parse(expr_raw)?;
-    expr.validate_tags(allowed_tags, "when")?;
-    Ok(expr.eval(task_tags))
-}
-
 /// Construct the initial `RunGraphSnapshot` from a profile, specification tasks, and run metadata.
 pub fn build_initial_run_graph(
     profile: &MachineProfileInput,
     input: &BuildGraphInput,
 ) -> Result<RunGraphSnapshot, AcddError> {
+    build_initial_run_graph_with_context(profile, input, &SwarmEvalContext::default())
+        .map(|(snapshot, _)| snapshot)
+}
+
+fn sw_over_starts_with_spec_tasks(over: &WithSource) -> bool {
+    let first_expr = match over {
+        WithSource::Expr(e) => e.as_str(),
+        WithSource::List(list) => match list.first() {
+            Some(first) => first.as_str(),
+            None => return false,
+        },
+        WithSource::Count { .. } | WithSource::Items { .. } => return false,
+    };
+    WithSource::parse_coalesce_branches(first_expr)
+        .ok()
+        .and_then(|branches| branches.into_iter().next())
+        .is_some_and(|(root, path)| {
+            root == acdd_core::swarm::NamespaceRoot::Spec
+                && path.len() == 1
+                && path[0] == "tasks"
+        })
+}
+
+fn swarm_requires_static_spec_tasks(gate: &MachineGateDef) -> bool {
+    let Some(ref sw) = gate.swarm else {
+        return false;
+    };
+    !sw.gates.is_empty() && sw_over_starts_with_spec_tasks(&sw.over)
+}
+
+/// Construct the initial `RunGraphSnapshot` and per-shard `inputs` payloads using full
+/// `SwarmEvalContext` (`spec.*`, `input.*`, `event.*`, `diff.*`).
+pub(crate) fn build_initial_run_graph_with_context(
+    profile: &MachineProfileInput,
+    input: &BuildGraphInput,
+    swarm_ctx: &SwarmEvalContext<'_>,
+) -> Result<(RunGraphSnapshot, Vec<(String, Value)>), AcddError> {
     validate_tasks_spec(&input.spec.tasks, &input.run_id, &profile.tags)?;
 
-    let first_tasks_idx = profile
-        .gates
-        .iter()
-        .position(|g| g.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
+    let known_gates = collect_known_gate_ids(profile);
+    let empty_gate_outputs: BTreeMap<String, Value> = BTreeMap::new();
+    let default_tags = vec!["default".to_owned()];
+
+    let first_tasks_idx = profile.gates.iter().position(|g| g.swarm.is_some());
     let has_pre_task_root = first_tasks_idx.is_some_and(|idx| idx > 0);
-    if first_tasks_idx.is_some() && !has_pre_task_root && input.spec.tasks.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::SpecSchemaInvalid,
-            format!(
-                "spec '{}' declares 0 tasks, but workflow '{}' starts directly with a tasks block without a pre-task synthesis gate; add at least one `### task:` block or start an ephemeral run with `--goal`",
-                input.spec_path.as_deref().unwrap_or("<inline>"),
-                profile.profile_id
-            ),
-        ));
+    if let Some(idx) = first_tasks_idx {
+        if !has_pre_task_root
+            && input.spec.tasks.is_empty()
+            && swarm_requires_static_spec_tasks(&profile.gates[idx])
+        {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "spec '{}' declares 0 tasks, but workflow '{}' starts directly with a tasks block without a pre-task synthesis gate; add at least one `### task:` block or start an ephemeral run with `--goal`",
+                    input.spec_path.as_deref().unwrap_or("<inline>"),
+                    profile.profile_id
+                ),
+            ));
+        }
     }
 
     let mut builder = RunGraphBuilder {
@@ -98,104 +134,219 @@ pub fn build_initial_run_graph(
         seq_counter: 0,
     };
     let mut assigned_tasks: BTreeSet<TaskRef> = BTreeSet::new();
+    let mut existing_task_refs: BTreeSet<String> = BTreeSet::new();
+    let mut shard_inputs: Vec<(String, Value)> = Vec::new();
     let mut tasks_block_idx = 0usize;
-    let mut activated_first_pre_root = false;
+    let mut activated_entry = false;
+    let mut any_deferred_static_swarm = false;
 
-    for (top_idx, gate) in profile.gates.iter().enumerate() {
-        if let Some(sw) = gate.swarm.as_ref().filter(|sw| !sw.gates.is_empty()) {
+    for gate in &profile.gates {
+        if let Some(ref sw) = gate.swarm {
             let block_node_id = NodeCursor::tasks_block_node_id(tasks_block_idx);
+            tasks_block_idx += 1;
             let block_seq = builder.seq_counter;
             builder.seq_counter += 1;
 
+            let has_pending_or_active_pre = builder
+                .nodes
+                .iter()
+                .any(|n| !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
+            let container_ready = !activated_entry && !has_pending_or_active_pre;
+
             let mut matched_tasks: Vec<&MachineTaskSpec> = Vec::new();
-            for task in &input.spec.tasks {
-                let tags = effective_task_tags(&task.tags, &profile.tags)?;
-                if matches_when(gate.when.as_deref(), &tags, &profile.tags)? {
-                    if !assigned_tasks.insert(task.task_ref.clone()) {
-                        return Err(AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
-                            format!(
-                                "task '{}' matches multiple swarm task containers in profile '{}'",
-                                task.task_ref, profile.profile_id
-                            ),
-                        ));
+            let container_when_refs_item = gate
+                .when
+                .as_deref()
+                .map(WhenExpr::parse)
+                .transpose()?
+                .is_some_and(|e| e.references_item());
+            let sw_has_runtime_gate_when = sw.gates.iter().any(|g| {
+                g.when
+                    .as_deref()
+                    .and_then(|w| WhenExpr::parse(w).ok())
+                    .is_some_and(|e| e.references_runtime_namespace())
+            });
+            let defer_static_swarm =
+                !container_ready && (gate.when.is_some() || sw_has_runtime_gate_when);
+            if defer_static_swarm && sw_over_starts_with_spec_tasks(&sw.over) {
+                any_deferred_static_swarm = true;
+            }
+            let use_static_spec_tasks = sw_over_starts_with_spec_tasks(&sw.over)
+                && !container_when_refs_item
+                && !defer_static_swarm;
+            if use_static_spec_tasks {
+                for task in &input.spec.tasks {
+                    let tags = effective_task_tags(&task.tags, &profile.tags)?;
+                    let ctx = WhenEvalContext {
+                        tags: &tags,
+                        spec: swarm_ctx.spec_json,
+                        input: swarm_ctx.run_inputs,
+                        item: None,
+                        event: swarm_ctx.run_event,
+                        diff: swarm_ctx.diff_json,
+                        gates: Some(&empty_gate_outputs),
+                    };
+                    if matches_when_ctx(gate.when.as_deref(), &ctx, &profile.tags, &known_gates)? {
+                        if !assigned_tasks.insert(task.task_ref.clone()) {
+                            return Err(AcddError::new(
+                                ErrorCode::WorkflowSchemaInvalid,
+                                format!(
+                                    "task '{}' matches multiple swarm task containers in profile '{}'",
+                                    task.task_ref, profile.profile_id
+                                ),
+                            ));
+                        }
+                        matched_tasks.push(task);
                     }
-                    matched_tasks.push(task);
                 }
             }
-
-            let block_status = if !has_pre_task_root && !matched_tasks.is_empty() {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
+            let mut container_node = GateNodeRecord {
+                run_id: input.run_id.clone(),
+                node_id: block_node_id.clone(),
+                parent_id: None,
+                kind: NodeKind::Container,
+                task_ref: None,
+                gate_id: gate.id.as_str().to_owned(),
+                seq_order: block_seq,
+                status: if container_ready {
+                    NodeStatus::Ready
+                } else {
+                    NodeStatus::Pending
+                },
+                node_version: 1,
+                isolation: profile.git.isolation,
+                attempt: 0,
+                cycle_count: 0,
+                max_attempts: 1,
+                claim_revision: 0,
+                contract_revision: 1,
+                worker_id: None,
+                session_fingerprint: None,
+                branch: input.branch.clone(),
+                worktree: input.worktree.clone(),
+                baseline_commit: input.target_base_commit.clone(),
+                claim_tree: None,
+                accepted_tree: None,
+                accepted_definition_digest: None,
+                tags: default_tags.clone(),
+                invariants: InvariantsState::default(),
+                scope: Vec::new(),
+                extended_scope: Vec::new(),
+                active_span_id: None,
+                last_session_id: None,
+                reuse_count: 0,
+                last_context_tokens: None,
             };
 
-                builder.nodes.push(GateNodeRecord {
-                    run_id: input.run_id.clone(),
-                    node_id: block_node_id.clone(),
-                    parent_id: None,
-                    kind: NodeKind::Container,
-                    task_ref: None,
-                    gate_id: block_node_id.clone(),
-                    seq_order: block_seq,
-                    status: block_status,
-                    node_version: 1,
-                    isolation: profile.git.isolation,
-                    attempt: 0,
-                    cycle_count: 0,
-                    max_attempts: 1,
-                    claim_revision: 0,
-                    contract_revision: 1,
-                    worker_id: None,
-                    session_fingerprint: None,
-                    branch: None,
-                    worktree: None,
-                    baseline_commit: None,
-                    claim_tree: None,
-                    accepted_tree: None,
-                    accepted_definition_digest: None,
-                    tags: vec!["default".to_owned()],
-                    invariants: InvariantsState::default(),
-                    scope: Vec::new(),
-                    extended_scope: Vec::new(),
-                    active_span_id: None,
-                    last_session_id: None,
-                    reuse_count: 0,
-                    last_context_tokens: None,
-                });
-
-            for task in matched_tasks {
-                builder.append_task_nodes(
-                    task,
-                    &block_node_id,
-                    &sw.gates,
-                    !has_pre_task_root,
+            if !matched_tasks.is_empty() {
+                if container_ready {
+                    activated_entry = true;
+                }
+                let child_gates = effective_swarm_gates(gate, sw);
+                let max_conc = sw.max_concurrency.unwrap_or(usize::MAX).max(1);
+                let mut admitted = 0usize;
+                builder.nodes.push(container_node);
+                for task in matched_tasks {
+                    existing_task_refs.insert(task.task_ref.as_str().to_owned());
+                    let task_ready_allowed = if container_ready && task.depends_on.is_empty() {
+                        if admitted < max_conc {
+                            admitted += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        container_ready
+                    };
+                    builder.append_task_nodes_with_ctx(
+                        task,
+                        &block_node_id,
+                        child_gates.as_ref(),
+                        task_ready_allowed,
+                        swarm_ctx,
+                        &known_gates,
+                        &empty_gate_outputs,
+                    )?;
+                }
+            } else if container_ready {
+                let mat = materialize_swarm_container(
+                    &input.run_id,
+                    &mut existing_task_refs,
+                    profile,
+                    &container_node,
+                    gate,
+                    sw,
+                    swarm_ctx,
+                    &empty_gate_outputs,
+                    &mut builder.seq_counter,
                 )?;
+                if sw_over_starts_with_spec_tasks(&sw.over) {
+                    for n in &mat.added_nodes {
+                        if let Some(ref tr) = n.task_ref {
+                            assigned_tasks.insert(tr.clone());
+                        }
+                    }
+                }
+                if mat.empty_container {
+                    container_node.status = NodeStatus::Completed;
+                    builder.nodes.push(container_node);
+                    builder.nodes.extend(mat.added_nodes);
+                    builder.dependencies.extend(mat.added_dependencies);
+                    shard_inputs.extend(mat.shard_inputs);
+                } else {
+                    activated_entry = true;
+                    builder.nodes.push(container_node);
+                    builder.nodes.extend(mat.added_nodes);
+                    builder.dependencies.extend(mat.added_dependencies);
+                    shard_inputs.extend(mat.shard_inputs);
+                }
+            } else {
+                builder.nodes.push(container_node);
             }
-
-            tasks_block_idx += 1;
         } else {
-            let is_pre_task = first_tasks_idx.is_some_and(|idx| top_idx < idx);
-            let activate_entry =
-                !activated_first_pre_root && (is_pre_task || input.spec.tasks.is_empty());
-            if activate_entry {
-                activated_first_pre_root = true;
+            let activate_this = !activated_entry;
+            let activated = builder.append_root_gate_nodes(
+                gate,
+                None,
+                Vec::new(),
+                activate_this,
+                false,
+                swarm_ctx,
+                &known_gates,
+                &empty_gate_outputs,
+                &mut existing_task_refs,
+                &mut shard_inputs,
+            )?;
+            if activated {
+                activated_entry = true;
             }
-            builder.append_root_gate_nodes(gate, None, Vec::new(), activate_entry)?;
         }
     }
 
-    for task in &input.spec.tasks {
-        if !assigned_tasks.contains(&task.task_ref) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "task '{}' did not match any 'swarm:' container in profile '{}'",
-                    task.task_ref, profile.profile_id
-                ),
-            ));
+    let enforces_static_spec_tasks = profile.gates.iter().any(|g| {
+        g.swarm
+            .as_ref()
+            .is_some_and(|sw| sw_over_starts_with_spec_tasks(&sw.over))
+    });
+    if enforces_static_spec_tasks && !any_deferred_static_swarm {
+        for task in &input.spec.tasks {
+            if !assigned_tasks.contains(&task.task_ref) {
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "task '{}' did not match any 'swarm:' container in profile '{}'",
+                        task.task_ref, profile.profile_id
+                    ),
+                ));
+            }
         }
     }
+
+    let (run_status, completed_at) = if activated_entry {
+        (RunStatus::Active, None)
+    } else {
+        (RunStatus::Completed, Some(input.created_at.clone()))
+    };
 
     let run = RunRecord {
         run_id: input.run_id.clone(),
@@ -215,12 +366,12 @@ pub fn build_initial_run_graph(
         branch: input.branch.clone(),
         worktree: input.worktree.clone(),
         trace_id: input.trace_id.clone(),
-        status: RunStatus::Active,
+        status: run_status,
         cancellation_reason: None,
         root_cycle_count: 0,
         generation: 1,
         created_at: input.created_at.clone(),
-        completed_at: None,
+        completed_at,
     };
 
     let RunGraphBuilder {
@@ -229,15 +380,18 @@ pub fn build_initial_run_graph(
         dependencies,
         ..
     } = builder;
-    Ok(RunGraphSnapshot {
-        run,
-        nodes,
-        dependencies,
-        subtasks,
-        claims: Vec::new(),
-        traces: Vec::new(),
-        artifacts: Vec::new(),
-    })
+    Ok((
+        RunGraphSnapshot {
+            run,
+            nodes,
+            dependencies,
+            subtasks,
+            claims: Vec::new(),
+            traces: Vec::new(),
+            artifacts: Vec::new(),
+        },
+        shard_inputs,
+    ))
 }
 
 struct RunGraphBuilder<'a> {
@@ -250,13 +404,20 @@ struct RunGraphBuilder<'a> {
 }
 
 impl RunGraphBuilder<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn append_root_gate_nodes(
         &mut self,
         gate: &MachineGateDef,
         parent_id: Option<&str>,
         prefix_gates: Vec<acdd_core::ids::GateId>,
         activate_entry: bool,
-    ) -> Result<(), AcddError> {
+        force_completed: bool,
+        swarm_ctx: &SwarmEvalContext<'_>,
+        known_gates: &BTreeSet<String>,
+        gate_outputs: &BTreeMap<String, Value>,
+        existing_task_refs: &mut BTreeSet<String>,
+        shard_inputs: &mut Vec<(String, Value)>,
+    ) -> Result<bool, AcddError> {
         let profile = self.profile;
         let input = self.input;
 
@@ -266,19 +427,90 @@ impl RunGraphBuilder<'_> {
         let seq = self.seq_counter;
         self.seq_counter += 1;
 
-        let is_container = !gate.children.is_empty();
+        let default_tags = vec!["default".to_owned()];
+        if !force_completed && activate_entry && gate.swarm.is_none() && gate.when.is_some() {
+            let root_ctx = WhenEvalContext {
+                tags: &default_tags,
+                spec: swarm_ctx.spec_json,
+                input: swarm_ctx.run_inputs,
+                item: None,
+                event: swarm_ctx.run_event,
+                diff: swarm_ctx.diff_json,
+                gates: Some(gate_outputs),
+            };
+            if !matches_when_ctx(gate.when.as_deref(), &root_ctx, &profile.tags, known_gates)? {
+                let kind = if gate.children.is_empty() {
+                    NodeKind::RootGate
+                } else {
+                    NodeKind::Container
+                };
+                self.nodes.push(GateNodeRecord {
+                    run_id: input.run_id.clone(),
+                    node_id: node_id.clone(),
+                    parent_id: parent_id.map(str::to_owned),
+                    kind,
+                    task_ref: None,
+                    gate_id: gate.id.as_str().to_owned(),
+                    seq_order: seq,
+                    status: NodeStatus::Completed,
+                    node_version: 1,
+                    isolation: profile.git.isolation,
+                    attempt: 0,
+                    cycle_count: 0,
+                    max_attempts: gate.max_attempts.max(1),
+                    claim_revision: 0,
+                    contract_revision: 1,
+                    worker_id: None,
+                    session_fingerprint: None,
+                    branch: input.branch.clone(),
+                    worktree: input.worktree.clone(),
+                    baseline_commit: input.target_base_commit.clone(),
+                    claim_tree: None,
+                    accepted_tree: None,
+                    accepted_definition_digest: None,
+                    tags: default_tags,
+                    invariants: InvariantsState::default(),
+                    scope: gate.scope.clone(),
+                    extended_scope: Vec::new(),
+                    active_span_id: None,
+                    last_session_id: None,
+                    reuse_count: 0,
+                    last_context_tokens: None,
+                });
+                for child in &gate.children {
+                    self.append_root_gate_nodes(
+                        child,
+                        Some(&node_id),
+                        path_gates.clone(),
+                        false,
+                        true,
+                        swarm_ctx,
+                        known_gates,
+                        gate_outputs,
+                        existing_task_refs,
+                        shard_inputs,
+                    )?;
+                }
+                return Ok(false);
+            }
+        }
+
+        let is_container = !gate.children.is_empty() || gate.swarm.is_some();
         let kind = if is_container {
             NodeKind::Container
         } else {
             NodeKind::RootGate
         };
 
-        let status = if activate_entry {
+        let status = if force_completed {
+            NodeStatus::Completed
+        } else if activate_entry {
             NodeStatus::Ready
         } else {
             NodeStatus::Pending
         };
 
+        let container_idx = self.nodes.len();
         self.nodes.push(GateNodeRecord {
             run_id: input.run_id.clone(),
             node_id: node_id.clone(),
@@ -303,7 +535,7 @@ impl RunGraphBuilder<'_> {
             claim_tree: None,
             accepted_tree: None,
             accepted_definition_digest: None,
-            tags: vec!["default".to_owned()],
+            tags: default_tags,
             invariants: InvariantsState::default(),
             scope: gate.scope.clone(),
             extended_scope: Vec::new(),
@@ -313,6 +545,37 @@ impl RunGraphBuilder<'_> {
             last_context_tokens: None,
         });
 
+        if let Some(ref sw) = gate.swarm {
+            if activate_entry {
+                let container_clone = self.nodes[container_idx].clone();
+                let mat = materialize_swarm_container(
+                    &input.run_id,
+                    existing_task_refs,
+                    profile,
+                    &container_clone,
+                    gate,
+                    sw,
+                    swarm_ctx,
+                    gate_outputs,
+                    &mut self.seq_counter,
+                )?;
+                let empty = mat.empty_container;
+                self.nodes.extend(mat.added_nodes);
+                self.dependencies.extend(mat.added_dependencies);
+                shard_inputs.extend(mat.shard_inputs);
+                if empty {
+                    self.nodes[container_idx].status = NodeStatus::Completed;
+                    return Ok(false);
+                }
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+
+        if gate.children.is_empty() {
+            return Ok(activate_entry);
+        }
+
         let parallel_limit = match gate.mode {
             acdd_core::GateMode::Parallel => gate
                 .max_concurrency
@@ -320,24 +583,43 @@ impl RunGraphBuilder<'_> {
                 .max(1),
             acdd_core::GateMode::Linear => 1,
         };
-        for (child_idx, child) in gate.children.iter().enumerate() {
-            self.append_root_gate_nodes(
+        let mut active_children = 0usize;
+        for child in &gate.children {
+            let try_activate = activate_entry && active_children < parallel_limit;
+            let child_activated = self.append_root_gate_nodes(
                 child,
                 Some(&node_id),
                 path_gates.clone(),
-                activate_entry && child_idx < parallel_limit,
+                try_activate,
+                force_completed,
+                swarm_ctx,
+                known_gates,
+                gate_outputs,
+                existing_task_refs,
+                shard_inputs,
             )?;
+            if child_activated {
+                active_children += 1;
+            }
+        }
+        if activate_entry && active_children == 0 {
+            self.nodes[container_idx].status = NodeStatus::Completed;
+            return Ok(false);
         }
 
-        Ok(())
+        Ok(activate_entry)
     }
 
-    pub(crate) fn append_task_nodes(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn append_task_nodes_with_ctx(
         &mut self,
         task: &MachineTaskSpec,
         parent_block_id: &str,
         template_gates: &[MachineGateDef],
         pre_task_satisfied: bool,
+        swarm_ctx: &SwarmEvalContext<'_>,
+        known_gates: &BTreeSet<String>,
+        gate_outputs: &BTreeMap<String, Value>,
     ) -> Result<(), AcddError> {
         let profile = self.profile;
         let input = self.input;
@@ -348,7 +630,16 @@ impl RunGraphBuilder<'_> {
 
         let mut matched_gates: Vec<&MachineGateDef> = Vec::new();
         for gate in template_gates {
-            if matches_when(gate.when.as_deref(), &tags, &profile.tags)? {
+            let ctx = WhenEvalContext {
+                tags: &tags,
+                spec: swarm_ctx.spec_json,
+                input: swarm_ctx.run_inputs,
+                item: None,
+                event: swarm_ctx.run_event,
+                diff: swarm_ctx.diff_json,
+                gates: Some(gate_outputs),
+            };
+            if matches_when_ctx(gate.when.as_deref(), &ctx, &profile.tags, known_gates)? {
                 matched_gates.push(gate);
             }
         }
@@ -583,7 +874,7 @@ pub fn find_node<'a>(
 }
 
 /// Resolve the `MachineGateDef` corresponding to a `GateNodeRecord`.
-pub fn resolve_gate_def<'a>(
+fn resolve_gate_def<'a>(
     profile: &'a MachineProfileInput,
     node: &GateNodeRecord,
 ) -> Result<&'a MachineGateDef, AcddError> {
@@ -599,6 +890,11 @@ pub fn resolve_gate_def<'a>(
                         ),
                     )
                 });
+            }
+            if node.kind == NodeKind::Container && node.node_id.starts_with("tasks#") {
+                if let Some(found) = profile.gates.iter().find(|g| g.id.as_str() == node.gate_id) {
+                    return Ok(found);
+                }
             }
             Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -620,10 +916,8 @@ pub fn resolve_gate_def<'a>(
                 )
             })?;
             for gate in &profile.gates {
-                if let Some(ref sw) = gate.swarm {
-                    if let Some(found) = sw.gates.iter().find(|g| g.id == target_gate_id) {
-                        return Ok(found);
-                    }
+                if let Some(found) = find_swarm_child_gate(gate, &target_gate_id) {
+                    return Ok(found);
                 }
             }
             Err(AcddError::new(
@@ -642,6 +936,82 @@ pub fn resolve_gate_def<'a>(
             ),
         )),
     }
+}
+
+/// Resolve the `MachineGateDef` for `node` using `snapshot` to disambiguate
+/// `TaskGate`s across multiple `swarm:` containers sharing child gate IDs.
+pub fn resolve_gate_def_in_snapshot<'a>(
+    snapshot: &RunGraphSnapshot,
+    profile: &'a MachineProfileInput,
+    node: &GateNodeRecord,
+) -> Result<&'a MachineGateDef, AcddError> {
+    if node.kind == NodeKind::TaskGate {
+        if let Ok(NodeCursor::Task { mut gates, .. }) = NodeCursor::from_node_id(&node.node_id) {
+            if let Some(target_gate_id) = gates.pop() {
+                let container_node = node
+                    .parent_id
+                    .as_deref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+                    .and_then(|task| task.parent_id.as_deref())
+                    .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid));
+                if let Some(container) = container_node {
+                    if let Some(container_def) = resolve_container_def(&profile.gates, container) {
+                        if let Some(found) = find_swarm_child_gate(container_def, &target_gate_id) {
+                            return Ok(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    resolve_gate_def(profile, node)
+}
+
+fn resolve_container_def<'a>(
+    gates: &'a [MachineGateDef],
+    container: &GateNodeRecord,
+) -> Option<&'a MachineGateDef> {
+    if let Ok(NodeCursor::Root(path)) = NodeCursor::from_node_id(&container.node_id) {
+        return find_root_gate_def(gates, &path);
+    }
+    find_swarm_container_by_id_recursive(gates, &container.gate_id)
+}
+
+fn find_swarm_container_by_id_recursive<'a>(
+    gates: &'a [MachineGateDef],
+    gate_id: &str,
+) -> Option<&'a MachineGateDef> {
+    gates
+        .iter()
+        .find(|g| g.swarm.is_some() && g.id.as_str() == gate_id)
+        .or_else(|| {
+            gates.iter().find_map(|g| {
+                find_swarm_container_by_id_recursive(&g.children, gate_id).or_else(|| {
+                    g.swarm
+                        .as_ref()
+                        .and_then(|sw| find_swarm_container_by_id_recursive(&sw.gates, gate_id))
+                })
+            })
+        })
+}
+
+fn find_swarm_child_gate<'a>(
+    container_def: &'a MachineGateDef,
+    target_gate_id: &acdd_core::ids::GateId,
+) -> Option<&'a MachineGateDef> {
+    let sw = container_def.swarm.as_ref()?;
+    if let Some(found) = sw.gates.iter().find(|g| &g.id == target_gate_id) {
+        return Some(found);
+    }
+    if sw.gates.is_empty() && &container_def.id == target_gate_id {
+        return Some(container_def);
+    }
+    for g in &sw.gates {
+        if let Some(found) = find_swarm_child_gate(g, target_gate_id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 fn find_root_gate_def<'a>(
@@ -709,54 +1079,77 @@ pub fn container_scope(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> Ve
     combined
 }
 
-/// Return the minimum `seq_order` of any `tasks#<idx>` container block, if present.
+/// Return `true` when `node` is a `swarm:` (or legacy `tasks#<idx>`) container.
+pub(crate) fn is_swarm_container_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    if node.kind != NodeKind::Container {
+        return false;
+    }
+    if node.node_id.starts_with("tasks#") {
+        return true;
+    }
+    !snapshot.nodes.iter().any(|c| {
+        c.parent_id.as_deref() == Some(node.node_id.as_str())
+            && matches!(c.kind, NodeKind::RootGate | NodeKind::Container)
+    })
+}
+
+/// Return the minimum `seq_order` of any `swarm:` / `tasks#<idx>` container block, if present.
 pub(crate) fn first_tasks_block_seq(snapshot: &RunGraphSnapshot) -> Option<u32> {
     snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Container && n.node_id.starts_with("tasks#"))
+        .filter(|n| is_swarm_container_node(snapshot, n))
         .map(|n| n.seq_order)
         .min()
 }
 
-/// Return the maximum `seq_order` of any `tasks#<idx>` container or task/task_gate node.
+/// Return the maximum `seq_order` of any `swarm:` / `tasks#<idx>` container region.
 pub(crate) fn last_tasks_region_seq(snapshot: &RunGraphSnapshot) -> Option<u32> {
     snapshot
         .nodes
         .iter()
         .filter(|n| {
-            (n.kind == NodeKind::Container && n.node_id.starts_with("tasks#"))
-                || n.kind == NodeKind::Task
-                || n.kind == NodeKind::TaskGate
+            is_swarm_container_node(snapshot, n)
+                || matches!(n.kind, NodeKind::Task | NodeKind::TaskGate)
         })
         .map(|n| n.seq_order)
         .max()
 }
 
-/// Return `true` if `node` is a post-task root gate (positioned after `tasks#...` blocks).
-pub fn is_post_task_root_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
-    if !matches!(node.kind, NodeKind::RootGate | NodeKind::Container)
-        || node.node_id.starts_with("tasks#")
-    {
-        return false;
-    }
-    match last_tasks_region_seq(snapshot) {
-        Some(max_tasks_seq) => node.seq_order > max_tasks_seq,
-        None => false,
-    }
+fn shares_container_with_swarm(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    let parent_of = |id: &str| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|p| p.node_id == id)
+            .and_then(|p| p.parent_id.as_deref())
+    };
+    let is_swarm_anc = |target_id: &str| {
+        snapshot.nodes.iter().any(|n| {
+            is_swarm_container_node(snapshot, n)
+                && std::iter::successors(n.parent_id.as_deref(), |&pid| parent_of(pid))
+                    .any(|pid| pid == target_id)
+        })
+    };
+    std::iter::successors(Some(node.node_id.as_str()), |&id| parent_of(id)).any(is_swarm_anc)
 }
 
-/// Return `true` if `node` is a pre-task root gate or container (positioned before `tasks#...`).
+fn is_root_region_candidate(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    matches!(node.kind, NodeKind::RootGate | NodeKind::Container)
+        && !is_swarm_container_node(snapshot, node)
+        && !shares_container_with_swarm(snapshot, node)
+}
+
+/// Return `true` if `node` is a post-task root gate (positioned after `swarm:` / `tasks#...` blocks).
+pub fn is_post_task_root_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+    is_root_region_candidate(snapshot, node)
+        && last_tasks_region_seq(snapshot).is_some_and(|max_seq| node.seq_order > max_seq)
+}
+
+/// Return `true` if `node` is a pre-task root gate or container (positioned before `swarm:` / `tasks#...`).
 pub fn is_pre_task_root_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
-    if !matches!(node.kind, NodeKind::RootGate | NodeKind::Container)
-        || node.node_id.starts_with("tasks#")
-    {
-        return false;
-    }
-    match first_tasks_block_seq(snapshot) {
-        Some(min_tasks_seq) => node.seq_order < min_tasks_seq,
-        None => false,
-    }
+    is_root_region_candidate(snapshot, node)
+        && first_tasks_block_seq(snapshot).is_some_and(|min_seq| node.seq_order < min_seq)
 }
 
 /// Build `StoragePreconditions` asserting `runs.generation` and `node_version` for a set of nodes.
@@ -766,27 +1159,16 @@ pub fn build_preconditions(
     primary_node: Option<&GateNodeRecord>,
 ) -> StoragePreconditions {
     let mut seen = BTreeSet::new();
-    let mut expected_node_versions = Vec::new();
-    for &id in node_ids {
-        if seen.insert(id) {
-            if let Some(n) = snapshot.nodes.iter().find(|n| n.node_id == id) {
-                expected_node_versions.push(NodeVersionExpectation {
-                    node_id: n.node_id.clone(),
-                    expected_version: n.node_version,
-                });
-            }
-        }
-    }
+    let expected_node_versions = node_ids
+        .iter()
+        .filter(|&&id| seen.insert(id))
+        .filter_map(|&id| snapshot.nodes.iter().find(|n| n.node_id == id))
+        .map(|n| NodeVersionExpectation { node_id: n.node_id.clone(), expected_version: n.node_version })
+        .collect();
     StoragePreconditions {
         expected_run_generation: snapshot.run.generation,
         expected_node_versions,
-        expected_claim_revision: primary_node.and_then(|n| {
-            if n.claim_revision > 0 {
-                Some(n.claim_revision)
-            } else {
-                None
-            }
-        }),
+        expected_claim_revision: primary_node.and_then(|n| (n.claim_revision > 0).then_some(n.claim_revision)),
         expected_contract_revision: primary_node.map(|n| n.contract_revision),
         expected_worker_id: primary_node.and_then(|n| n.worker_id.clone()),
         required_predecessor_trees: Vec::new(),

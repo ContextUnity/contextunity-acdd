@@ -3,7 +3,7 @@
 //! Owned by `acdd-state` so `acdd validate`, `acdd start`, `acdd draft`, `acdd sync`,
 //! `StateQuery::Validate`, and `docs check` share structural, profile, and state-backed checks.
 
-use crate::machine::{effective_task_tags, matches_when};
+use crate::machine::effective_task_tags;
 use crate::store::traits::StateReader;
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::try_resolve_effective_state_db;
@@ -635,22 +635,83 @@ fn validate_parsed_spec(
     }
 }
 
+fn collect_resolved_gate_ids(gates: &[crate::workflow::schema::GateDef], out: &mut std::collections::BTreeSet<String>) {
+    for g in gates {
+        out.insert(g.id.as_str().to_owned());
+        collect_resolved_gate_ids(&g.gates, out);
+        if let Some(ref sw) = g.swarm {
+            collect_resolved_gate_ids(&sw.gates, out);
+        }
+    }
+}
+
+fn static_when_matches(
+    when: Option<&str>,
+    eff_tags: &[String],
+    spec_json: Option<&serde_json::Value>,
+    allowed_tags: &std::collections::BTreeSet<String>,
+    known_gates: &std::collections::BTreeSet<String>,
+) -> Result<(bool, bool), AcddError> {
+    let Some(raw) = when else {
+        return Ok((true, false));
+    };
+    let expr = crate::workflow::when::WhenExpr::parse(raw)?;
+    expr.validate_with_gates(allowed_tags, known_gates, "when")?;
+    if expr.references_runtime_namespace() {
+        return Ok((true, true));
+    }
+    let ctx = crate::workflow::when::WhenEvalContext {
+        tags: eff_tags,
+        spec: spec_json,
+        ..Default::default()
+    };
+    Ok((expr.eval_with(&ctx), false))
+}
+
 fn validate_tasks_against_profile(
     spec: &SpecDocument,
     profile: &ResolvedWorkflow,
 ) -> Result<(), AcddError> {
+    let mut known_gates = std::collections::BTreeSet::new();
+    collect_resolved_gate_ids(&profile.gates, &mut known_gates);
+    known_gates.extend(profile.proofs.keys().cloned());
+    let spec_json = serde_json::json!({
+        "id": spec.id,
+        "tasks": spec.tasks.iter().map(|t| serde_json::json!({
+            "task_ref": t.task_ref,
+            "tags": t.tags,
+        })).collect::<Vec<_>>(),
+    });
+
     for task in &spec.tasks {
         let eff_tags = effective_task_tags(&task.tags, &profile.tags)?;
 
         // Verify task matches exactly one swarm block and at least one task gate when profile defines swarm blocks.
         let mut matched_blocks = 0usize;
         let mut matched_gates = 0usize;
+        let mut any_runtime_block = false;
         for item in &profile.gates {
             if let Some(ref sw) = item.swarm {
-                if matches_when(item.when.as_deref(), &eff_tags, &profile.tags)? {
+                let (block_matches, is_runtime) = static_when_matches(
+                    item.when.as_deref(),
+                    &eff_tags,
+                    Some(&spec_json),
+                    &profile.tags,
+                    &known_gates,
+                )?;
+                any_runtime_block |= is_runtime;
+                if block_matches {
                     matched_blocks += 1;
                     for g in &sw.gates {
-                        if matches_when(g.when.as_deref(), &eff_tags, &profile.tags)? {
+                        if static_when_matches(
+                            g.when.as_deref(),
+                            &eff_tags,
+                            Some(&spec_json),
+                            &profile.tags,
+                            &known_gates,
+                        )?
+                        .0
+                        {
                             matched_gates += 1;
                         }
                     }
@@ -658,7 +719,7 @@ fn validate_tasks_against_profile(
             }
         }
         if profile.gates.iter().any(|g| g.is_swarm()) {
-            if matched_blocks != 1 {
+            if (matched_blocks == 0) || (matched_blocks > 1 && !any_runtime_block) {
                 return Err(AcddError::new(
                     ErrorCode::SpecSchemaInvalid,
                     format!(

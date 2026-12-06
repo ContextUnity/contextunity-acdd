@@ -400,6 +400,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         session_reason: None,
         contract: serde_json::json!({}),
         guidance: Vec::new(),
+        inputs: None,
         unresolved_findings: None,
         pre_task_slice: None,
         dependency_receipts: Vec::new(),

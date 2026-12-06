@@ -5,7 +5,7 @@ use crate::git_ops::worktree::{
     canonicalize_macos_var, create_managed_worktree, create_run_worktree,
     remove_worktree_and_branch, CreateWorktreeReq, RepoWorktreeLayout,
 };
-use crate::machine::{build_initial_run_graph, BuildGraphInput};
+use crate::machine::BuildGraphInput;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     AttachedSpecItemSummary, AttachedSpecRecord, IsolationMode, NodeKind, NodeStatus,
@@ -198,10 +198,12 @@ fn start_holding_repo_lock(
     provider: &CompositeDomainProvider,
     layout: Option<&RepoWorktreeLayout>,
     primary: &Path,
-    req: StartReq,
+    mut req: StartReq,
     requested_specs: Vec<String>,
     source_override: Option<&Adapter>,
 ) -> Result<StartResp, AcddError> {
+    let inputs = req.inputs.take();
+    let event = req.event.take();
     let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
 
     let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
@@ -331,7 +333,10 @@ fn start_holding_repo_lock(
             Some(name) => name,
             None => RunName::new(run_id.as_str())?,
         };
-        let has_tasks_block = resolved.gates.iter().any(|gate| gate.is_swarm());
+        let has_tasks_block = resolved
+            .gates
+            .iter()
+            .any(|gate| gate.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
         let effective_scope = if !has_tasks_block {
             for pattern in &requested_scope {
                 if !acdd_core::path_policy::is_valid_scope_glob(pattern) {
@@ -514,24 +519,34 @@ fn start_holding_repo_lock(
     let machine_spec = build_machine_spec_input(&spec_doc, &primary_str, &run_id, &checkout)?;
     let spec_cols = effective_spec_collections(&checkout);
     let machine_profile = to_machine_profile(&resolved_profile, Some(&spec_cols))?;
-    let mut graph = build_initial_run_graph(
-        &machine_profile,
-        &BuildGraphInput {
-            run_id: run_id.clone(),
-            run_name,
-            collection,
-            workspace: primary_str.clone(),
-            spec_path: spec_path_rel,
-            is_ephemeral,
-            target_base,
-            target_base_commit,
-            branch: planned_branch,
-            worktree: planned_worktree,
-            trace_id,
-            created_at,
-            spec: machine_spec,
-        },
-    )?;
+    let spec_json = crate::machine::swarm::spec_to_json(&spec_doc);
+    let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
+        spec_json: Some(&spec_json),
+        run_inputs: inputs.as_ref(),
+        run_event: event.as_ref(),
+        diff_json: None,
+        supervisor_interventions: None,
+    };
+    let (mut graph, initial_shard_inputs) =
+        crate::machine::graph::build_initial_run_graph_with_context(
+            &machine_profile,
+            &BuildGraphInput {
+                run_id: run_id.clone(),
+                run_name,
+                collection,
+                workspace: primary_str.clone(),
+                spec_path: spec_path_rel,
+                is_ephemeral,
+                target_base,
+                target_base_commit,
+                branch: planned_branch,
+                worktree: planned_worktree,
+                trace_id,
+                created_at,
+                spec: machine_spec,
+            },
+            &swarm_ctx,
+        )?;
     graph.run.spec_id = Some(spec_doc.id.clone());
     graph.run.attached_specs = attached_specs;
 
@@ -648,7 +663,16 @@ fn start_holding_repo_lock(
         None
     };
 
-    if let Err(err) = exec_tx_with(backend, |tx| tx.insert_run_graph(&graph)) {
+    if let Err(err) = exec_tx_with(backend, |tx| {
+        tx.insert_run_graph(&graph)?;
+        if inputs.is_some() || event.is_some() {
+            tx.update_run_inputs_event(&graph.run.run_id, inputs.as_ref(), event.as_ref())?;
+        }
+        for (nid, val) in &initial_shard_inputs {
+            tx.update_node_inputs(&graph.run.run_id, nid, Some(val))?;
+        }
+        Ok(())
+    }) {
         if let Some((wt, br)) = created_managed {
             let _ = remove_worktree_and_branch(primary, Some(&wt), Some(&br), true);
         }
@@ -704,6 +728,9 @@ fn apply_initial_external_dep_satisfaction(
     graph: &mut RunGraphSnapshot,
     ext_satisfied: &[(String, RunId, TaskRef)],
 ) {
+    if ext_satisfied.is_empty() {
+        return;
+    }
     for dep in &mut graph.dependencies {
         if ext_satisfied.iter().any(|(ws, rid, tref)| {
             ws == &dep.depends_on_workspace
@@ -725,12 +752,12 @@ fn apply_initial_external_dep_satisfaction(
         .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Pending)
         .filter_map(|n| {
             let tref = n.task_ref.as_ref()?;
-            let all_ok = graph
+            let mut deps = graph
                 .dependencies
                 .iter()
                 .filter(|d| &d.task_ref == tref)
-                .all(|d| d.satisfied);
-            all_ok.then(|| n.node_id.clone())
+                .peekable();
+            (deps.peek().is_some() && deps.all(|d| d.satisfied)).then(|| n.node_id.clone())
         })
         .collect();
 

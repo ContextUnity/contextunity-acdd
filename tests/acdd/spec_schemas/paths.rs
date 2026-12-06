@@ -648,7 +648,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         proof_pointers: Vec::new(),
     };
 
-    let assembled = GateContextAssembler::assemble(&req, providers.as_ref()).unwrap();
+    let assembled = GateContextAssembler::assemble(&req, providers.as_ref(), None).unwrap();
     let note_paths: Vec<&str> = assembled.context_lenses["paths.notes"]["items"]
         .as_array()
         .unwrap()

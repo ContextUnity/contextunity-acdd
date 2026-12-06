@@ -783,6 +783,8 @@ mod tests {
                 worktree: false,
                 in_place: true,
                 worktree_path: None,
+                inputs: None,
+                event: None,
             }))
             .unwrap();
         let run_id = match started {
@@ -987,6 +989,8 @@ mod tests {
                 worktree: false,
                 in_place: true,
                 worktree_path: None,
+                inputs: None,
+                event: None,
             }))
             .unwrap();
         let root_run_id = match root_start {

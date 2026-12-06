@@ -177,8 +177,10 @@ pub(crate) fn resolve_gate_proof(
         )
     })?;
     let cursor = parse_cursor_for_snapshot(&graph, node)?;
+    let node_id = cursor.to_node_id()?;
+    let target_node = crate::machine::graph::find_node(&graph, &node_id)?;
     let profile = parse_profile_from_run(&graph.run)?;
-    let gate_def = find_profile_gate_def(&profile, &cursor).ok_or_else(|| {
+    let gate_def = find_profile_gate_def_for_node(&graph, &profile, target_node).ok_or_else(|| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no gate definition found for '{cursor}'"),
@@ -332,13 +334,13 @@ fn build_node_context_request(
     reader: &dyn StateReader,
     graph: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    cursor: &NodeCursor,
+    _cursor: &NodeCursor,
     claim_revision: u32,
     worker_id: WorkerId,
     detail: acdd_core::response::Detail,
 ) -> Result<Option<crate::context::ClaimContextRequest>, AcddError> {
     let profile = parse_profile_from_run(&graph.run)?;
-    let Some(gate_def) = find_profile_gate_def(&profile, cursor) else {
+    let Some(gate_def) = find_profile_gate_def_for_node(graph, &profile, node) else {
         return Ok(None);
     };
     let worktree = resolve_node_worktree(config, &graph.run, node, None);
@@ -393,7 +395,12 @@ fn build_show_context_preview(
         return Ok(None);
     };
 
-    match GateContextAssembler::assemble(&ctx_req, provider) {
+    let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
+    let inputs = swarm_state
+        .node_inputs
+        .get(&node.node_id)
+        .or(swarm_state.run_inputs.as_ref());
+    match GateContextAssembler::assemble(&ctx_req, provider, inputs) {
         Ok(resp) => Ok(Some(serde_json::to_value(resp).map_err(|err| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -451,7 +458,9 @@ fn handle_next(
         .iter()
         .filter_map(|raw| {
             let cursor = parse_cursor_for_snapshot(&graph, raw).ok()?;
-            let gate = find_profile_gate_def_ref(&profile, &cursor)?;
+            let node_id = cursor.to_node_id().ok()?;
+            let target_node = crate::machine::graph::find_node(&graph, &node_id).ok()?;
+            let gate = find_profile_gate_def_for_node_ref(&graph, &profile, target_node)?;
             Some(profile.gate_dispatch_info(raw.clone(), gate, true))
         })
         .collect();
@@ -639,7 +648,12 @@ fn handle_context(
             format!("no gate definition found for '{cursor}'"),
         )
     })?;
-    let resp = GateContextAssembler::assemble(&ctx_req, provider)?;
+    let swarm_state = reader.load_swarm_runtime_state(&graph.run.run_id)?;
+    let inputs = swarm_state
+        .node_inputs
+        .get(&node.node_id)
+        .or(swarm_state.run_inputs.as_ref());
+    let resp = GateContextAssembler::assemble(&ctx_req, provider, inputs)?;
 
     if let Some(graph_after) = reader.load_run_graph(&run.run_id)? {
         if let Some(after) = graph_after.nodes.iter().find(|n| n.node_id == node_id) {
@@ -727,9 +741,44 @@ pub fn find_task_block_gate_def_ref<'a>(
     profile: &'a ResolvedWorkflow,
     gate_id: &str,
 ) -> Option<&'a GateDef> {
-    for item in &profile.gates {
-        if let Some(ref sw) = item.swarm {
-            if let Some(found) = sw.gates.iter().find(|g| g.id == gate_id) {
+    fn walk_swarm_gates<'a>(gates: &'a [GateDef], gate_id: &str) -> Option<&'a GateDef> {
+        for item in gates {
+            if let Some(ref sw) = item.swarm {
+                if let Some(found) = sw.gates.iter().find(|g| g.id == gate_id) {
+                    return Some(found);
+                }
+                if sw.gates.is_empty() && item.id == gate_id {
+                    return Some(item);
+                }
+                if let Some(found) = walk_swarm_gates(&sw.gates, gate_id) {
+                    return Some(found);
+                }
+            }
+            if let Some(found) = walk_swarm_gates(&item.gates, gate_id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    walk_swarm_gates(&profile.gates, gate_id)
+}
+
+fn find_swarm_container_in_workflow<'a>(
+    gates: &'a [GateDef],
+    container_gate_id: &str,
+) -> Option<&'a GateDef> {
+    if let Some(found) = gates
+        .iter()
+        .find(|g| g.swarm.is_some() && g.id == container_gate_id)
+    {
+        return Some(found);
+    }
+    for g in gates {
+        if let Some(found) = find_swarm_container_in_workflow(&g.gates, container_gate_id) {
+            return Some(found);
+        }
+        if let Some(ref sw) = g.swarm {
+            if let Some(found) = find_swarm_container_in_workflow(&sw.gates, container_gate_id) {
                 return Some(found);
             }
         }
@@ -737,23 +786,60 @@ pub fn find_task_block_gate_def_ref<'a>(
     None
 }
 
-/// Borrow the [`GateDef`] inside `profile` corresponding to `cursor`.
-pub fn find_profile_gate_def_ref<'a>(
+/// Borrow the [`GateDef`] inside `profile` corresponding to `node`, disambiguating
+/// `TaskGate`s by their owning `swarm:` container in `snapshot`.
+pub(crate) fn find_profile_gate_def_for_node_ref<'a>(
+    snapshot: &crate::types::RunGraphSnapshot,
     profile: &'a ResolvedWorkflow,
-    cursor: &NodeCursor,
+    node: &crate::types::GateNodeRecord,
 ) -> Option<&'a GateDef> {
+    if node.kind == crate::types::NodeKind::TaskGate {
+        if let Ok(NodeCursor::Task { gates, .. }) = NodeCursor::from_node_id(&node.node_id) {
+            if let Some(target_gate_id) = gates.last() {
+                let container_node = node
+                    .parent_id
+                    .as_deref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+                    .and_then(|task| task.parent_id.as_deref())
+                    .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid));
+                if let Some(c) = container_node {
+                    let container_def = if let Ok(NodeCursor::Root(path)) =
+                        NodeCursor::from_node_id(&c.node_id)
+                    {
+                        find_root_gate_def_ref(profile, &path, false)
+                    } else {
+                        find_swarm_container_in_workflow(&profile.gates, &c.gate_id)
+                    };
+                    if let Some(container_def) = container_def {
+                        if let Some(ref sw) = container_def.swarm {
+                            if let Some(found) =
+                                sw.gates.iter().find(|g| g.id == target_gate_id.as_str())
+                            {
+                                return Some(found);
+                            }
+                            if sw.gates.is_empty() && container_def.id == target_gate_id.as_str() {
+                                return Some(container_def);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let cursor = NodeCursor::from_node_id(&node.node_id).ok()?;
     match cursor {
-        NodeCursor::Root(gates) => find_root_gate_def_ref(profile, gates, true),
+        NodeCursor::Root(gates) => find_root_gate_def_ref(profile, &gates, false),
         NodeCursor::Task { gates, .. } => {
             find_task_block_gate_def_ref(profile, gates.last()?.as_str())
         }
     }
 }
 
-/// Find the [`GateDef`] inside `profile` corresponding to `cursor`.
-pub(crate) fn find_profile_gate_def(
+/// Find the [`GateDef`] inside `profile` corresponding to `node` using `snapshot`.
+pub(crate) fn find_profile_gate_def_for_node(
+    snapshot: &crate::types::RunGraphSnapshot,
     profile: &ResolvedWorkflow,
-    cursor: &NodeCursor,
+    node: &crate::types::GateNodeRecord,
 ) -> Option<GateDef> {
-    find_profile_gate_def_ref(profile, cursor).cloned()
+    find_profile_gate_def_for_node_ref(snapshot, profile, node).cloned()
 }

@@ -146,9 +146,11 @@ impl GateContextAssembler {
     }
 
     /// Assemble `ClaimResp` under the strict 6-tier budget reservation order (`GuidanceBudgetExceeded` on Tier 1 or response hard-cap overflow).
+    /// Assemble `ClaimResp` under the strict 6-tier budget reservation order (`GuidanceBudgetExceeded` on Tier 1 or response hard-cap overflow).
     pub fn assemble(
         req: &ClaimContextRequest,
         provider: &CompositeDomainProvider,
+        inputs: Option<&serde_json::Value>,
     ) -> Result<ClaimResp, AcddError> {
         let (mut resp, node_cursor, mut running_bytes) = Self::preflight_mandatory(req)?;
         let response_hard_cap = req.effective_hard_max_bytes();
@@ -160,6 +162,12 @@ impl GateContextAssembler {
             &req.run.attached_specs,
             optional_target_cap.saturating_sub(running_bytes),
             req.full_detail,
+            &mut running_bytes,
+        );
+        budget::add_swarm_inputs_evidence(
+            &mut resp,
+            inputs,
+            optional_target_cap.saturating_sub(running_bytes),
             &mut running_bytes,
         );
 
@@ -248,5 +256,5 @@ pub(crate) fn build_claim_context(
     req: &ClaimContextRequest,
     provider: &CompositeDomainProvider,
 ) -> Result<ClaimResp, AcddError> {
-    GateContextAssembler::assemble(req, provider)
+    GateContextAssembler::assemble(req, provider, None)
 }

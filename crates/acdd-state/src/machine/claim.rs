@@ -154,7 +154,7 @@ fn collect_active_mutating_leaves<'a>(
     branch: &'a crate::types::GateNodeRecord,
     out: &mut Vec<&'a crate::types::GateNodeRecord>,
 ) -> Result<(), AcddError> {
-    if branch.kind == NodeKind::Container {
+    if matches!(branch.kind, NodeKind::Container | NodeKind::Task) {
         for child in &snapshot.nodes {
             if child.parent_id.as_deref() == Some(branch.node_id.as_str())
                 && crate::machine::submit::is_branch_in_progress(snapshot, child)
@@ -165,7 +165,7 @@ fn collect_active_mutating_leaves<'a>(
         return Ok(());
     }
     if branch.status == NodeStatus::InProgress
-        && crate::machine::graph::resolve_gate_def(profile, branch)?.save
+        && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, branch)?.save
             != crate::workflow::SavePolicy::None
     {
         out.push(branch);
@@ -252,7 +252,9 @@ pub fn admit_claim(
             let Ok(parent_node) = find_node(snapshot, pid) else {
                 break;
             };
-            if let Ok(parent_gate) = crate::machine::graph::resolve_gate_def(profile, parent_node) {
+            if let Ok(parent_gate) =
+                crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
+            {
                 if parent_gate.mode == acdd_core::GateMode::Parallel {
                     ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
                 }
@@ -313,7 +315,7 @@ pub fn admit_claim(
             NodeKind::RootGate | NodeKind::Container | NodeKind::TaskGate
         )
     {
-        let my_gate = crate::machine::graph::resolve_gate_def(profile, node)?;
+        let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
         if my_gate.save != crate::workflow::SavePolicy::None {
             let my_scope = container_scope(snapshot, node);
             let mut active_leaves = Vec::new();

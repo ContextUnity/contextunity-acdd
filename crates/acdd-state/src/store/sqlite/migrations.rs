@@ -38,6 +38,10 @@ const MIGRATIONS: &[MigrationStep] = &[
         target_version: 4,
         apply: apply_v4,
     },
+    MigrationStep {
+        target_version: 5,
+        apply: apply_v5,
+    },
 ];
 
 fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
@@ -132,6 +136,21 @@ fn apply_v4(conn: &Connection) -> Result<(), AcddError> {
          CREATE INDEX IF NOT EXISTS idx_blackboard_run_thread_seq ON blackboard(run_id, thread_id, seq);",
     )
     .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v4 blackboard indexes: {e}")))?;
+    Ok(())
+}
+
+fn apply_v5(conn: &Connection) -> Result<(), AcddError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS swarm_inputs (
+            run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+            node_id TEXT NOT NULL DEFAULT '',
+            inputs_json TEXT CHECK (inputs_json IS NULL OR json_valid(inputs_json)),
+            event_json TEXT CHECK (event_json IS NULL OR json_valid(event_json)),
+            supervisor_interventions INTEGER NOT NULL DEFAULT 0 CHECK (supervisor_interventions >= 0),
+            PRIMARY KEY (run_id, node_id)
+        );",
+    )
+    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v5 swarm_inputs: {e}")))?;
     Ok(())
 }
 
