@@ -12,6 +12,7 @@ use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, FreshnessObservation};
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
 use acdd_index::db::{lint as db_lint, reader};
+use acdd_index::pipeline::SourceSnapshotMismatch;
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
 use acdd_index::scanner::{self, ScanReport};
 use anyhow::Result;
@@ -141,10 +142,10 @@ fn rebuild_index(
 ) -> Result<()> {
     match cache_dir {
         Some(dir) => {
-            crate::engine::pipeline::build_with_cache_dir(worktree, db, adapter_path, dir)?;
+            acdd_index::pipeline::build_with_cache_dir(worktree, db, adapter_path, dir)?;
         }
         None => {
-            crate::engine::pipeline::build(worktree, db, adapter_path)?;
+            acdd_index::pipeline::build(worktree, db, adapter_path)?;
         }
     }
     Ok(())
@@ -159,7 +160,7 @@ pub(crate) fn ensure_fresh_worktree_index(
     cache_dir: Option<&Path>,
     pre_scan: Option<&ScanReport>,
 ) -> Result<()> {
-    crate::engine::pipeline::validate_code_map_target(worktree, db)?;
+    acdd_index::pipeline::validate_code_map_target(worktree, db)?;
     let conn = match reader::open_locked(db, worktree) {
         Ok(conn) => conn,
         Err(err)
@@ -242,7 +243,7 @@ pub(crate) fn ensure_fresh_worktree_index(
     }
 
     let modified: Vec<PathBuf> = changed.into_iter().map(PathBuf::from).collect();
-    match crate::engine::pipeline::delta_with_selection(
+    match acdd_index::pipeline::delta_with_selection(
         worktree,
         db,
         &modified,
@@ -250,7 +251,7 @@ pub(crate) fn ensure_fresh_worktree_index(
         cache_dir,
     ) {
         Ok(_) => Ok(()),
-        Err(err) if err.is::<crate::engine::pipeline::SourceSnapshotMismatch>() => {
+        Err(err) if err.is::<SourceSnapshotMismatch>() => {
             rebuild_index(worktree, db, adapter_path, cache_dir)
         }
         Err(err) => Err(err),

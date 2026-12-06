@@ -9,7 +9,7 @@ use acdd_index::db::{
 };
 use acdd_index::docs;
 use acdd_index::models::details::NodeDetailKey;
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -245,12 +245,12 @@ rules:
     let read_surface_rows = [
         ("src/cli/dispatch_code.rs", true),
         ("src/engine/guide.rs", true),
-        ("src/engine/reader.rs", true),
+        ("crates/acdd-index/src/reader/mod.rs", true),
         ("src/state_bridge/overview.rs", true),
         ("src/state_bridge/mod.rs", true),
         ("crates/acdd-index/src/db/lint/rogue.rs", true),
         ("src/engine/init.rs", false),
-        ("src/engine/pipeline/publish.rs", false),
+        ("crates/acdd-index/src/pipeline/publish.rs", false),
     ];
     for (path, _) in read_surface_rows {
         ws.write(

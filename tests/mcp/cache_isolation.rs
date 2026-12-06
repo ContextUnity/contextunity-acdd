@@ -1,6 +1,6 @@
 use crate::cache_fixture::{entries, global_copies, CacheFixture, RebuildCause};
 use crate::{cli, harness::McpTestHarness};
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use serde_json::json;
 
 #[test]

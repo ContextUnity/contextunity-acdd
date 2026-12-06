@@ -8,8 +8,9 @@ use super::runtime::{
 use super::shared::{
     assign_file_component, components, extract_typed_source_with_digest, hash_source_bytes,
     manage_publication_sidecars, open_and_read_verified_source, BuildMode, SidecarDisposition,
-    SourceSnapshotMismatch, EXTRACTION_MEMORY_MULTIPLIER, NONCE,
+    EXTRACTION_MEMORY_MULTIPLIER, NONCE,
 };
+use crate::models::SourceSnapshotMismatch;
 use super::staging::consume_pipeline_results;
 use acdd_core::{
     config::{
@@ -19,13 +20,14 @@ use acdd_core::{
     errors::{AcddError, ErrorCode},
     fs::canonical_root,
 };
-use acdd_index::{
+use crate::{
     ast,
     db::{
-        cache, reader as db_reader,
+        cache, pipeline_facade, reader as db_reader,
         writer::{
             self as db_writer,
             cache::{self as extraction_cache, ExtractionCache},
+            pipeline_session,
         },
     },
     languages::dependency_registry::DependencyRegistry,
@@ -35,7 +37,6 @@ use acdd_index::{
     typed_facts::{SymbolCatalog, TypedFacts},
 };
 use anyhow::{bail, Context, Result};
-use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::{
     fs::{self, OpenOptions},
@@ -51,7 +52,7 @@ type CandidateExtraction = (
     TypedFacts,
     bool,
     Option<Vec<u8>>,
-    Option<Vec<acdd_index::models::Edge>>,
+    Option<Vec<crate::models::Edge>>,
     Option<Vec<u8>>,
     String,
 );
@@ -119,7 +120,7 @@ pub(super) fn run_cold_pipeline(
         dependencies,
         extraction_cache,
         effective_ruleset_hash,
-        connection,
+        session,
         budget_bytes,
         candidates,
         scan,
@@ -143,7 +144,7 @@ pub(super) fn run_cold_pipeline(
     let consumer = thread::spawn(move || {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             consume_pipeline_results(
-                connection,
+                session,
                 result_rx,
                 &consumer_payload_spool_path,
                 (budget_bytes / 16).min(128 * 1024 * 1024),
@@ -390,9 +391,9 @@ pub(super) fn extraction_worker(context: ExtractionWorkerContext) {
                     Some(encoded) => (encoded, cached_skeletons),
                     None => {
                         let (encoded, length) =
-                            acdd_index::typed_facts::encode_facts_with_len(&facts)?;
+                            crate::typed_facts::encode_facts_with_len(&facts)?;
                         let skeletons =
-                            acdd_index::typed_facts::encode_statement_skeletons(&facts.facts);
+                            crate::typed_facts::encode_statement_skeletons(&facts.facts);
                         extraction_cache.store_encoded_with_skeletons(
                             &key,
                             &encoded,
@@ -513,7 +514,7 @@ fn atomic_build(
     }
     let temporary = stage.join("generation.sqlite");
     let payload_spool_path = stage.join("payloads.bin");
-    let result = (|| {
+    let result: Result<Value> = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -530,13 +531,8 @@ fn atomic_build(
             payload_options.mode(0o600);
         }
         payload_options.open(&payload_spool_path)?;
-        let mut conn = Connection::open_with_flags(
+        let session = pipeline_facade::open_temporary_session(
             &temporary,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        conn.execute_batch("PRAGMA page_size=32768;")?;
-        db_writer::prepare_pipeline_schema(
-            &mut conn,
             memory_budget,
             test_hooks.as_deref().is_some_and(|h| h.fail_consumer),
         )?;
@@ -550,7 +546,7 @@ fn atomic_build(
                 &adapter.digest,
                 dependencies.digest(),
             )),
-            connection: conn,
+            session,
             budget_bytes: memory_budget,
             candidates,
             scan,
@@ -584,23 +580,20 @@ fn atomic_build(
         let facts = streamed.catalog.into_files();
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();
 
-        let mut report = db_writer::populate_owned(
-            &mut streamed.connection,
-            db_writer::PopulateOwnedParams {
-                root,
-                adapter,
-                entries: &streamed.entries,
-                facts,
-                graph: &graph,
-                build_inputs: db_writer::BuildInputs {
-                    manifest_digest: dependencies.digest(),
-                    memory_budget,
-                    schema_ready: true,
-                },
-                staged_payloads: &mut streamed.staged_payloads,
-                payload_spool_path: Some(&payload_spool_path),
+        let mut report = pipeline_facade::populate_owned_session(&mut streamed.session, db_writer::PopulateOwnedParams {
+            root,
+            adapter,
+            entries: &streamed.entries,
+            facts,
+            graph: &graph,
+            build_inputs: db_writer::BuildInputs {
+                manifest_digest: dependencies.digest(),
+                memory_budget,
+                schema_ready: true,
             },
-        )?;
+            staged_payloads: &mut streamed.staged_payloads,
+            payload_spool_path: Some(&payload_spool_path),
+        })?;
         report["link_ms"] = json!(link_ms);
         report["staged_disk_bytes"] = json!(staged_disk_bytes);
         report["linking_facts_mode"] = json!("symbol-catalog");
@@ -627,16 +620,7 @@ fn atomic_build(
                 .iter()
                 .map(|file| (file.path.as_str(), file.language.as_str()))
         ));
-        cache::checkpoint(&streamed.connection, true)?;
-        let candidate_mode: String =
-            streamed
-                .connection
-                .query_row("PRAGMA journal_mode=DELETE;", [], |r| r.get(0))?;
-        anyhow::ensure!(
-            candidate_mode.eq_ignore_ascii_case("delete"),
-            "candidate database failed to finalize in DELETE journal mode (got '{candidate_mode}')"
-        );
-        streamed.connection.close().map_err(|(_, e)| e)?;
+        streamed.session.finalize_and_close()?;
         if let Some(action) = test_hooks
             .as_ref()
             .and_then(|hooks| hooks.before_candidate_verify.as_ref())
@@ -644,21 +628,7 @@ fn atomic_build(
             action(&temporary);
         }
         let verifying = Instant::now();
-        let candidate = Connection::open_with_flags(
-            &temporary,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .context("candidate database failed integrity check")?;
-        let integrity: String = candidate
-            .query_row("PRAGMA integrity_check(sqlite_schema)", [], |r| r.get(0))
-            .context("candidate database failed integrity check")?;
-        let page_count: i64 = candidate
-            .query_row("PRAGMA page_count", [], |r| r.get(0))
-            .context("candidate database failed integrity check")?;
-        if integrity != "ok" || page_count <= 0 {
-            bail!("candidate database failed integrity check: {integrity}");
-        }
-        candidate.close().map_err(|(_, e)| e)?;
+        pipeline_session::verify_candidate_database(&temporary)?;
         report["verify_ms"] = json!(verifying.elapsed().as_secs_f64() * 1000.);
         if let Some(action) = test_hooks
             .as_ref()
@@ -675,14 +645,7 @@ fn atomic_build(
         if manage_publication_sidecars(&output, SidecarDisposition::Reject).is_err() {
             manage_publication_sidecars(&output, SidecarDisposition::Allow)?;
             if output.exists() {
-                let open_path = acdd_core::fs::confined_database_open_path(&output)?;
-                let connection = Connection::open_with_flags(
-                    open_path,
-                    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-                )?;
-                cache::checkpoint(&connection, true)?;
-                let _ = connection.query_row("PRAGMA journal_mode=DELETE;", [], |_| Ok(()));
-                connection.close().map_err(|(_, err)| err)?;
+                pipeline_session::checkpoint_existing_delete_mode(&output)?;
             }
             manage_publication_sidecars(&output, SidecarDisposition::Remove)?;
         }
@@ -907,7 +870,7 @@ fn check_legacy_tasks_db_collision(
     if !cfg_path.is_file() {
         return Ok(());
     }
-    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+    let Ok(raw) = acdd_core::fs::read_confined_utf8(candidate_root, Path::new("acdd.yaml")) else {
         return Ok(());
     };
     let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
@@ -997,36 +960,13 @@ fn check_existing_code_map_target(output: &Path, output_abs: &Path) -> Result<()
         }
         return Ok(());
     }
-    let conn = db_reader::open_raw_confined_readonly(output_abs).map_err(|err| {
+    let is_task_db = pipeline_session::is_task_database(output_abs).map_err(|err| {
         anyhow::anyhow!(
             "TASK_DATABASE_COLLISION: Cannot inspect SQLite database schema at '{}' ({}). Refusing to overwrite potentially active task database.",
             output.display(),
             err
         )
     })?;
-    let is_task_db = conn
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM sqlite_schema
-                WHERE type='table' AND name IN (
-                    'tasks', 'task_gates', 'task_claims', 'task_subtasks',
-                    'task_blackboard', 'task_findings', 'task_submissions',
-                    'task_revisions', 'task_store_metadata',
-                    'runs', 'gate_nodes', 'task_dependencies', 'subtasks',
-                    'gate_claims', 'gate_traces', 'gate_artifacts',
-                    'blackboard', 'run_tombstones'
-                )
-            )",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(|err| {
-            anyhow::anyhow!(
-                "TASK_DATABASE_COLLISION: Cannot inspect SQLite database schema at '{}' ({}). Refusing to overwrite potentially active task database.",
-                output.display(),
-                err
-            )
-        })?;
     if is_task_db {
         bail!(
             "TASK_DATABASE_COLLISION: Refusing to overwrite task database at '{}' with code map index. The target database contains active task tracking tables. The code map database must be separate (default: '.acdd/code-map.sqlite').",

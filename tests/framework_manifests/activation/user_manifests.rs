@@ -324,7 +324,7 @@ fn invalid_user_framework_manifest_fails_before_index_publication() {
         }
         let manifest_path = format!(".acdd/frameworks/django.{extension}");
         workspace.write(manifest_path.as_str(), manifest.as_str());
-        let result = contextunity_acdd::engine::pipeline::build_with_cache_dir(
+        let result = acdd_index::pipeline::build_with_cache_dir(
             workspace.root(),
             &workspace.db(),
             None,

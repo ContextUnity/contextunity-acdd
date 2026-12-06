@@ -4,13 +4,14 @@ use super::inputs::{
     Query, SearchSymbols, Snippet,
 };
 use crate::{
-    engine::{ast, guide},
+    engine::guide,
     format::{
         attach_document_presentation_uris, attach_lint_presentation_uris, attach_presentation_uris,
         attach_traversal_presentation_uris, DiscoveryKind, OperationKind, OutputFormat,
     },
     state_bridge,
 };
+use acdd_index::db::ast_search as ast;
 use acdd_core::response::{CoverageOptions, Detail, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::{
@@ -242,13 +243,13 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             .ok()
             .flatten();
             let read = |conn: Option<&rusqlite::Connection>| {
-                crate::engine::reader::acdd_read_tool_with_digest(
+                acdd_index::reader::acdd_read_tool_with_digest(
                     &server.root,
                     adapter,
                     &p.read,
                     &page,
                     &source,
-                    conn,
+                    conn.map(acdd_index::db::DbReadRef::from_connection),
                     node_ctx.as_ref(),
                 )
             };

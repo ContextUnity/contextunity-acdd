@@ -1,7 +1,7 @@
 #![cfg(any(feature = "lang-python", feature = "lang-rust", feature = "lang-vue"))]
 
 use acdd_index::db::{commitments, reader};
-use contextunity_acdd::engine::pipeline::delta_with_selection;
+use acdd_index::pipeline::delta_with_selection;
 use rusqlite::Connection;
 use std::fs;
 

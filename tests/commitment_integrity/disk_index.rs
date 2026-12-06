@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_index::db::{commitments, reader};
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 use rusqlite::Connection;
 
 #[test]
@@ -279,7 +279,7 @@ fn read_only_query_only_verification_uses_temporary_logical_fts_views() {
         ("docs/17.md", "# Stable title\n\nstable content\n"),
     ]);
     let path = workspace.db();
-    contextunity_acdd::engine::pipeline::build(workspace.root(), &path, None).unwrap();
+    acdd_index::pipeline::build(workspace.root(), &path, None).unwrap();
 
     // Keep a writer connection open in WAL mode so `-shm` remains materialized for `SQLITE_OPEN_READ_ONLY` on macOS
     // and the writer can commit concurrently with `reader`'s snapshot.

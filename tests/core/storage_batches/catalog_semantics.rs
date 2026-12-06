@@ -4,7 +4,7 @@ use acdd_index::{
     db::{commitments, reader},
     scanner,
 };
-use contextunity_acdd::engine::pipeline;
+use acdd_index::pipeline;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 

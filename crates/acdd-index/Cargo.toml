@@ -26,6 +26,8 @@ zstd = { workspace = true }
 walkdir = { workspace = true }
 ignore = { workspace = true }
 pulldown-cmark = { workspace = true }
+regex = { workspace = true }
+schemars = { workspace = true }
 libc = { workspace = true }
 
 # Language parser dependencies

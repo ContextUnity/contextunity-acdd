@@ -554,7 +554,7 @@ fn callable_imports_preserve_exact_targets_across_provider_deltas() {
                     .extend(invalid.as_object().unwrap().clone());
                 workspace.write(manifest, &rewrite(&toml::to_string(&rejected).unwrap()));
                 assert!(
-                    contextunity_acdd::engine::pipeline::build_with_cache_dir(
+                    acdd_index::pipeline::build_with_cache_dir(
                         workspace.root(),
                         &workspace.db(),
                         None,

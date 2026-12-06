@@ -1,6 +1,6 @@
 use crate::common::Workspace;
 use acdd_index::db::reader;
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 use rusqlite::Connection;
 use std::path::PathBuf;
 

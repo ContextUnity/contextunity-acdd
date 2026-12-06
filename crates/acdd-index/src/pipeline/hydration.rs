@@ -1,14 +1,13 @@
 use super::shared::{
     extract_typed_source_with_digest, hash_source_bytes, open_and_read_verified_source,
-    sanitize_extracted_facts, SourceSnapshotMismatch,
+    sanitize_extracted_facts,
 };
 use acdd_core::config::Adapter;
-use acdd_index::{
+use crate::{
     db::writer::cache::{self as extraction_cache, ExtractionCache},
     languages::dependency_registry::DependencyRegistry,
-    models::FileEntry,
+    models::{FileEntry, SourceSnapshotMismatch, INDEX_SEMANTICS_VERSION},
     typed_facts::TypedFacts,
-    INDEX_SEMANTICS_VERSION,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -84,8 +83,8 @@ pub(super) fn extract_typed_with_cache(
         &spec_paths,
         Some(&zones),
     )?;
-    if let Ok((encoded, length)) = acdd_index::typed_facts::encode_facts_with_len(&facts) {
-        let skeletons = acdd_index::typed_facts::encode_statement_skeletons(&facts.facts);
+    if let Ok((encoded, length)) = crate::typed_facts::encode_facts_with_len(&facts) {
+        let skeletons = crate::typed_facts::encode_statement_skeletons(&facts.facts);
         extraction_cache.store_encoded_with_skeletons(&key, &encoded, length, skeletons.as_deref());
     } else {
         extraction_cache.store(&key, &facts);

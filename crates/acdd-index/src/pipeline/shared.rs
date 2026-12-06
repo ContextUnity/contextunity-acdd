@@ -1,7 +1,8 @@
 //! Shared leaf pipeline types, snapshot verification, component ownership, and DB target guards.
 
+use crate::models::SourceSnapshotMismatch;
 use acdd_core::config::{resolve_file_path, Adapter};
-use acdd_index::{
+use crate::{
     ast, commitments, docs,
     languages::dependency_registry::DependencyRegistry,
     models::{Edge, Facts, FileEntry, Node},
@@ -45,18 +46,6 @@ impl std::fmt::Display for BuildMode {
         write!(f, "{}", self.as_str())
     }
 }
-
-#[derive(Debug)]
-/// Reports that a source file changed after its inventory digest was scanned.
-pub(crate) struct SourceSnapshotMismatch(pub(crate) String);
-
-impl std::fmt::Display for SourceSnapshotMismatch {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for SourceSnapshotMismatch {}
 
 /// Removes classic value flow on globals before catalog storage or linking.
 pub(super) fn sanitize_extracted_facts(facts: &mut TypedFacts) {
@@ -142,7 +131,7 @@ pub(super) fn extract_typed_source_with_digest(
             .and_then(|(_, metadata)| metadata.get("frontmatter_error"))
             .and_then(Value::as_str)
         {
-            errors.push(acdd_index::models::Diagnostic {
+            errors.push(crate::models::Diagnostic {
                 path: file.path.clone(),
                 line: 1,
                 message: format!("invalid frontmatter: {err_msg}"),
@@ -155,7 +144,7 @@ pub(super) fn extract_typed_source_with_digest(
                 for err in rule_errors {
                     let err_line = err["line"].as_u64().unwrap_or(line as u64) as usize;
                     if let Some(msg) = err["message"].as_str() {
-                        errors.push(acdd_index::models::Diagnostic {
+                        errors.push(crate::models::Diagnostic {
                             path: file.path.clone(),
                             line: err_line,
                             message: msg.to_owned(),
@@ -182,11 +171,11 @@ pub(super) fn extract_typed_source_with_digest(
                     obj.insert("spec".to_owned(), Value::String(spec.to_owned()));
                 }
                 if let Some(rules) = metadata
-                    .get(acdd_index::models::details::NodeDetailKey::ARCH_RULES)
+                    .get(crate::models::details::NodeDetailKey::ARCH_RULES)
                     .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
                 {
                     obj.insert(
-                        acdd_index::models::details::NodeDetailKey::ARCH_RULES.to_owned(),
+                        crate::models::details::NodeDetailKey::ARCH_RULES.to_owned(),
                         rules.clone(),
                     );
                 }
@@ -194,14 +183,14 @@ pub(super) fn extract_typed_source_with_digest(
             nodes.push(Node {
                 native_semantic: None,
                 id: doc.doc_id.clone(),
-                kind: acdd_index::models::tags::NodeKind::Document,
+                kind: crate::models::tags::NodeKind::Document,
                 name: doc.section_title.clone(),
                 qualname: doc.doc_id.clone(),
                 path: doc.path.clone(),
                 line,
                 end_line,
                 is_test: false,
-                language: acdd_index::models::tags::LanguageId::Markdown,
+                language: crate::models::tags::LanguageId::Markdown,
                 generated: false,
                 details,
             });
@@ -214,14 +203,14 @@ pub(super) fn extract_typed_source_with_digest(
                     nodes.push(Node {
                         native_semantic: None,
                         id: format!("invariant:{}:{invariant_line}:{name}", doc.path),
-                        kind: acdd_index::models::tags::NodeKind::Invariant,
+                        kind: crate::models::tags::NodeKind::Invariant,
                         name: name.to_owned(),
                         qualname: format!("{}::{name}", doc.doc_id),
                         path: doc.path.clone(),
                         line: invariant_line,
                         end_line: invariant_line,
                         is_test: false,
-                        language: acdd_index::models::tags::LanguageId::Markdown,
+                        language: crate::models::tags::LanguageId::Markdown,
                         generated: false,
                         details: json!({
                             "document_id": doc.doc_id,
@@ -253,7 +242,7 @@ pub fn components(facts: &mut BTreeMap<String, TypedFacts>) -> BTreeSet<String> 
     let owners = component_owners(facts.iter().filter_map(|(path, f)| {
         f.nodes
             .iter()
-            .any(|n| n.kind == acdd_index::models::tags::NodeKind::Module)
+            .any(|n| n.kind == crate::models::tags::NodeKind::Module)
             .then_some(path.as_str())
     }));
     assign_components(facts, &owners);
@@ -284,12 +273,12 @@ pub(super) fn assign_file_component(
     owners: Option<&BTreeMap<String, String>>,
 ) {
     f.facts
-        .retain_nodes(|n| n.kind != acdd_index::models::tags::NodeKind::Component);
+        .retain_nodes(|n| n.kind != crate::models::tags::NodeKind::Component);
     f.edges.retain(|e| !e.src.starts_with("component:"));
     if !f
         .nodes
         .iter()
-        .any(|n| n.kind == acdd_index::models::tags::NodeKind::Module)
+        .any(|n| n.kind == crate::models::tags::NodeKind::Module)
     {
         return;
     }
@@ -299,14 +288,14 @@ pub(super) fn assign_file_component(
         f.nodes.push(Node {
             native_semantic: None,
             id: id.clone(),
-            kind: acdd_index::models::tags::NodeKind::Component,
+            kind: crate::models::tags::NodeKind::Component,
             name: root.into(),
             qualname: root.into(),
             path: root.into(),
             line: 1,
             end_line: 1,
             is_test: false,
-            language: acdd_index::models::tags::LanguageId::Workspace,
+            language: crate::models::tags::LanguageId::Workspace,
             generated: false,
             details: Value::Null,
         });

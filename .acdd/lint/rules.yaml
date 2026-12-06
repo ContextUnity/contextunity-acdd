@@ -50,7 +50,7 @@ rules:
       external_symbols: ["walkdir"]
     owner_paths:
       - "crates/acdd-index/src/scanner/**"
-      - "src/engine/docs_check.rs"
+      - "crates/acdd-index/src/docs_check.rs"
       - "src/state_bridge/docs_domain/walk.rs"
       - "src/state_bridge/common.rs"
     message: "walkdir traversal is confined to canonical scanner, docs_check, docs_domain/walk, and state_bridge/common owners"
@@ -204,12 +204,12 @@ rules:
     severity: error
     kind: boundary_entry
     to:
-      paths: ["src/engine/pipeline/**"]
+      paths: ["crates/acdd-index/src/pipeline/**"]
     entrypoints:
-      - "src/engine/pipeline/mod.rs"
-      - "src/engine/pipeline/cold.rs"
-      - "src/engine/pipeline/delta.rs"
-    message: "External callers must enter src/engine/pipeline via mod.rs, cold.rs, or delta.rs"
+      - "crates/acdd-index/src/pipeline/mod.rs"
+      - "crates/acdd-index/src/pipeline/cold.rs"
+      - "crates/acdd-index/src/pipeline/delta.rs"
+    message: "External callers must enter crates/acdd-index/src/pipeline via mod.rs, cold.rs, or delta.rs"
 
   - id: ARCH-SUBPROCESS-CONFINED
     severity: error
@@ -483,9 +483,9 @@ rules:
     kind: ast_pattern
     from: &read_surfaces
       paths:
-        - "src/engine/reader.rs"
-        - "src/engine/ast.rs"
-        - "src/engine/docs_check.rs"
+        - "crates/acdd-index/src/reader/**"
+        - "crates/acdd-index/src/ast/**"
+        - "crates/acdd-index/src/docs_check.rs"
         - "src/engine/guide.rs"
         - "src/cli/dispatch_code.rs"
         - "src/cli/docs_check.rs"

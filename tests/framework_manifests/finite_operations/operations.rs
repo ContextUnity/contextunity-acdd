@@ -423,7 +423,7 @@ pub(super) fn rejected(
     for invalid in [unknown, boundary].into_iter().chain(additional_invalids) {
         fixture.install_manifest(&invalid);
         assert!(
-            contextunity_acdd::engine::pipeline::build_with_cache_dir(
+            acdd_index::pipeline::build_with_cache_dir(
                 fixture.workspace.root(),
                 &fixture.workspace.db(),
                 None,

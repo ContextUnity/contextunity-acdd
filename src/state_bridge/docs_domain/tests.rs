@@ -260,7 +260,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         "---\ntitle: ADR Index\ndoc_type: adr\n---\n# ADR Index\n",
     )
     .unwrap();
-    crate::engine::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
     fs::write(
         root.join("docs/adr/ADR-0002-live.md"),
         "---\ntitle: Live Unindexed ADR\ndoc_type: adr\n---\n# Live Unindexed ADR\n",

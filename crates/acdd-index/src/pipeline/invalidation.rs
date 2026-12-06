@@ -1,134 +1,29 @@
 use super::shared::component_owners;
-use acdd_core::config;
-use acdd_index::{
+use crate::{
+    db::writer::{delta_queries, pipeline_session::PipelineDbSession},
     languages, linker,
-    models::{stable_hash64, Facts, FileEntry},
+    models::{Facts, FileEntry, NodeDetailKey},
     typed_facts::{decode_facts, TypedFacts},
 };
+use acdd_core::config;
 use anyhow::Result;
 use rayon::prelude::*;
-use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-struct TempFrontierWriteGuard<'a> {
-    conn: &'a Connection,
-    restore_query_only: bool,
-}
-
-impl<'a> TempFrontierWriteGuard<'a> {
-    fn enter(conn: &'a Connection) -> Result<Self> {
-        let restore_query_only: bool = conn.query_row("PRAGMA query_only", [], |r| r.get(0))?;
-        if restore_query_only {
-            conn.execute_batch("PRAGMA query_only = OFF;")?;
-        }
-        Ok(Self {
-            conn,
-            restore_query_only,
-        })
-    }
-}
-
-impl Drop for TempFrontierWriteGuard<'_> {
-    fn drop(&mut self) {
-        if self.restore_query_only {
-            let _ = self.conn.execute_batch("PRAGMA query_only = ON;");
-        }
-    }
-}
-
-pub(super) struct TempFrontierTables<'a> {
-    conn: &'a Connection,
-    tables: Option<Vec<acdd_index::db::writer::temp_table::TempTableGuard<'a>>>,
-}
-
-impl Drop for TempFrontierTables<'_> {
-    fn drop(&mut self) {
-        if let Ok(_write) = TempFrontierWriteGuard::enter(self.conn) {
-            drop(self.tables.take());
-        }
-    }
-}
-
-pub(super) fn ensure_temp_frontier_tables(conn: &Connection) -> Result<TempFrontierTables<'_>> {
-    use acdd_index::db::writer::temp_table::TempTableGuard;
-    let _write = TempFrontierWriteGuard::enter(conn)?;
-    let temp_store: i64 = conn.query_row("PRAGMA temp_store", [], |r| r.get(0))?;
-    if temp_store != 2 {
-        let _ = conn.execute_batch("PRAGMA temp_store = MEMORY;");
-    }
-    let mut tables = Vec::new();
-    for (name, schema) in [
-        ("delta_modified_paths", "(key TEXT PRIMARY KEY)"),
-        ("delta_changed_resolution", "(key TEXT PRIMARY KEY)"),
-        ("delta_frontier_text", "(key TEXT PRIMARY KEY)"),
-        ("delta_frontier_text_2", "(key TEXT PRIMARY KEY)"),
-        ("delta_frontier_int", "(key INTEGER PRIMARY KEY)"),
-    ] {
-        tables.push(TempTableGuard::new(conn, name, schema)?);
-    }
-    Ok(TempFrontierTables {
-        conn,
-        tables: Some(tables),
-    })
-}
-
-pub(super) fn populate_temp_frontier<T: rusqlite::ToSql>(
-    conn: &Connection,
-    table: &str,
-    values: impl IntoIterator<Item = T>,
-) -> Result<()> {
-    let _guard = TempFrontierWriteGuard::enter(conn)?;
-    conn.execute_batch(&format!("DELETE FROM temp.{table};"))?;
-    let mut stmt = conn.prepare_cached(&format!(
-        "INSERT OR IGNORE INTO temp.{table}(key) VALUES(?1)"
-    ))?;
-    for value in values {
-        stmt.execute([value])?;
-    }
-    Ok(())
-}
-
-pub(super) fn populate_temp_text_frontier<'a>(
-    conn: &Connection,
-    table: &str,
-    values: impl IntoIterator<Item = &'a str>,
-) -> Result<()> {
-    populate_temp_frontier(conn, table, values)
-}
-
-pub(super) fn populate_temp_int_frontier(
-    conn: &Connection,
-    table: &str,
-    values: impl IntoIterator<Item = i64>,
-) -> Result<()> {
-    populate_temp_frontier(conn, table, values)
-}
-
 pub(super) fn delta_components(
-    conn: &Connection,
+    session: &PipelineDbSession,
     modified: &BTreeSet<String>,
     facts: &BTreeMap<String, TypedFacts>,
     replace_files: &mut BTreeSet<String>,
 ) -> Result<BTreeMap<String, String>> {
-    let mut st = conn.prepare("SELECT path.path,owner.path FROM nodes n JOIN path_dictionary path ON path.path_id=n.path_id JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='component'")?;
-    let previous = st
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    populate_temp_text_frontier(
-        conn,
-        "delta_modified_paths",
-        modified.iter().map(String::as_str),
-    )?;
-    let mut st = conn.prepare("SELECT owner.path FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='module' AND owner.path NOT IN(SELECT key FROM temp.delta_modified_paths)")?;
-    let paths = st
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let previous = delta_queries::load_component_owners_map(session)?;
+    let paths = delta_queries::load_unmodified_module_owners(session, modified)?;
     let current = component_owners(paths.iter().map(String::as_str).chain(
         facts.iter().filter_map(|(path, f)| {
             f.nodes
                 .iter()
-                .any(|n| n.kind == acdd_index::models::tags::NodeKind::Module)
+                .any(|n| n.kind == crate::models::tags::NodeKind::Module)
                 .then_some(path.as_str())
         }),
     ));
@@ -165,13 +60,13 @@ pub(super) fn rust_impl_shapes(facts: &Facts) -> Result<RustImplShapes> {
     for implementation in facts
         .nodes
         .iter()
-        .filter(|node| node.kind == acdd_index::models::tags::NodeKind::Impl)
+        .filter(|node| node.kind == crate::models::tags::NodeKind::Impl)
     {
         let identity = serde_json::json!({
-            "receiver_type": implementation.details["receiver_type"],
-            "impl_trait": implementation.details["impl_trait"],
-            "generic_impl": implementation.details["generic_impl"],
-            "uniform_generic_impl": implementation.details["uniform_generic_impl"],
+            "receiver_type": implementation.detail_get(NodeDetailKey::RECEIVER_TYPE).unwrap_or(&Value::Null),
+            "impl_trait": implementation.detail_get(NodeDetailKey::IMPL_TRAIT).unwrap_or(&Value::Null),
+            "generic_impl": implementation.detail_get(NodeDetailKey::GENERIC_IMPL).unwrap_or(&Value::Null),
+            "uniform_generic_impl": implementation.detail_get(NodeDetailKey::UNIFORM_GENERIC_IMPL).unwrap_or(&Value::Null),
             "imports": &imports,
         });
         let key = serde_json::to_string(&identity)?;
@@ -190,16 +85,16 @@ pub(super) fn rust_impl_shapes(facts: &Facts) -> Result<RustImplShapes> {
         ) else {
             continue;
         };
-        if method.kind != acdd_index::models::tags::NodeKind::Method {
+        if method.kind != crate::models::tags::NodeKind::Method {
             continue;
         }
         let signature = serde_json::json!({
             "name": method.name,
-            "is_static": method.details["is_static"],
-            "unproven_bounds": method.details["unproven_bounds"],
-            "signature": method.details["signature"],
+            "is_static": method.detail_get(NodeDetailKey::IS_STATIC).unwrap_or(&Value::Null),
+            "unproven_bounds": method.detail_get(NodeDetailKey::UNPROVEN_BOUNDS).unwrap_or(&Value::Null),
+            "signature": method.detail_get(NodeDetailKey::SIGNATURE).unwrap_or(&Value::Null),
             "param_types": method.parameter_types_value(),
-            "return_type": method.details["return_type"],
+            "return_type": method.detail_get(NodeDetailKey::RETURN_TYPE).unwrap_or(&Value::Null),
         });
         shapes
             .get_mut(implementation)
@@ -210,7 +105,7 @@ pub(super) fn rust_impl_shapes(facts: &Facts) -> Result<RustImplShapes> {
 }
 
 pub(super) fn changed_rust_impl_methods(
-    conn: &Connection,
+    session: &PipelineDbSession,
     changed_rust_paths: &BTreeSet<String>,
     facts: &BTreeMap<String, TypedFacts>,
     old_modified_facts: &BTreeMap<String, TypedFacts>,
@@ -226,15 +121,8 @@ pub(super) fn changed_rust_impl_methods(
     let fetched_old: BTreeMap<String, TypedFacts> = if missing_paths.is_empty() {
         BTreeMap::new()
     } else {
-        populate_temp_text_frontier(conn, "delta_frontier_text", missing_paths)?;
-        let mut st = conn.prepare(
-            "SELECT path,facts_blob FROM local_facts WHERE path IN(SELECT key FROM temp.delta_frontier_text)",
-        )?;
-        let raw_blobs = st
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        session.populate_temp_text_frontier("delta_frontier_text", missing_paths)?;
+        let raw_blobs = session.load_frontier_local_facts_blobs()?;
         raw_blobs
             .into_par_iter()
             .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
@@ -277,51 +165,38 @@ pub(super) fn changed_rust_impl_methods(
 }
 
 pub(super) fn route_include_closure(
-    conn: &Connection,
+    session: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
     modified: &BTreeSet<String>,
     inventory: &BTreeMap<&str, &FileEntry>,
 ) -> Result<BTreeSet<String>> {
     let mut module_paths = std::collections::HashMap::new();
-    {
-        let mut statement = conn.prepare(
-            "SELECT owner.path,n.qualname FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='module' AND n.language='python'",
-        )?;
-        for row in statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })? {
-            let (path, module) = row?;
-            if modified.contains(&path) || inventory.contains_key(path.as_str()) {
-                module_paths.insert((config::workspace_path(&path).0.to_owned(), module), path);
-            }
+    for (path, module) in delta_queries::load_python_module_paths(session)? {
+        if modified.contains(&path) || inventory.contains_key(path.as_str()) {
+            module_paths.insert((config::workspace_path(&path).0.to_owned(), module), path);
         }
     }
     for (path, typed) in facts {
         let workspace = config::workspace_path(path).0.to_owned();
         for module in typed.facts.nodes.iter().filter(|node| {
-            node.kind == acdd_index::models::tags::NodeKind::Module
-                && node.language == acdd_index::models::tags::LanguageId::Python
+            node.kind == crate::models::tags::NodeKind::Module
+                && node.language == crate::models::tags::LanguageId::Python
         }) {
             module_paths.insert((workspace.clone(), module.qualname.clone()), path.clone());
         }
     }
 
     let mut include_rows = Vec::new();
-    {
-        let mut statement = conn.prepare(
-            "SELECT owner.path,n.details FROM nodes n JOIN path_dictionary owner ON owner.path_id=n.owner_path_id WHERE n.kind='route' AND json_extract(n.details,'$.include_module') IS NOT NULL",
-        )?;
-        for row in statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })? {
-            let (owner, details) = row?;
-            if modified.contains(&owner) || !inventory.contains_key(owner.as_str()) {
-                continue;
-            }
-            let details: serde_json::Value = serde_json::from_str(&details)?;
-            if let Some(module) = details["include_module"].as_str() {
-                include_rows.push((owner, module.to_owned()));
-            }
+    for (owner, details) in delta_queries::load_route_include_details(session)? {
+        if modified.contains(&owner) || !inventory.contains_key(owner.as_str()) {
+            continue;
+        }
+        let details: serde_json::Value = serde_json::from_str(&details)?;
+        if let Some(module) = details
+            .get(NodeDetailKey::INCLUDE_MODULE)
+            .and_then(Value::as_str)
+        {
+            include_rows.push((owner, module.to_owned()));
         }
     }
     for (path, typed) in facts {
@@ -329,9 +204,9 @@ pub(super) fn route_include_closure(
             .facts
             .nodes
             .iter()
-            .filter(|node| node.kind == acdd_index::models::tags::NodeKind::Route)
+            .filter(|node| node.kind == crate::models::tags::NodeKind::Route)
         {
-            if let Some(module) = route.details["include_module"].as_str() {
+            if let Some(module) = route.detail_str(NodeDetailKey::INCLUDE_MODULE) {
                 include_rows.push((path.clone(), module.to_owned()));
             }
         }
@@ -361,7 +236,7 @@ pub(super) fn route_include_closure(
 }
 
 pub(super) fn semantic_fact_owners(
-    conn: &Connection,
+    session: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
     seeds: &BTreeSet<String>,
     inventory: &BTreeMap<&str, &FileEntry>,
@@ -369,9 +244,9 @@ pub(super) fn semantic_fact_owners(
     let mut keys = BTreeSet::new();
     for (_, typed) in facts.iter().filter(|(path, _)| seeds.contains(*path)) {
         for (_, entry) in typed.facts.semantic.entries() {
-            let acdd_index::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state
+            let crate::typed_facts::SemanticState::Valid { facts: values, .. } = &entry.state
             else {
-                if let acdd_index::typed_facts::SemanticState::Invalid { error, .. } = &entry.state
+                if let crate::typed_facts::SemanticState::Invalid { error, .. } = &entry.state
                 {
                     anyhow::bail!("{error}");
                 }
@@ -393,24 +268,12 @@ pub(super) fn semantic_fact_owners(
         }
     }
     if !seeds.is_empty() {
-        populate_temp_text_frontier(
-            conn,
-            "delta_frontier_text",
-            seeds.iter().map(String::as_str),
-        )?;
-        let mut old = conn.prepare("SELECT k.key FROM shared_owners s JOIN shared_keys k ON k.key_hash=s.key_hash JOIN path_dictionary p ON p.path_id=s.owner_id WHERE s.kind_id=1 AND p.path IN(SELECT key FROM temp.delta_frontier_text) AND typeof(k.key)='text' AND k.key LIKE 'semantic:%'")?;
-        for key in old.query_map([], |row| row.get::<_, String>(0))? {
-            keys.insert(key?);
-        }
+        keys.extend(delta_queries::load_old_semantic_keys(session, seeds)?);
     }
     if keys.is_empty() {
         return Ok(BTreeSet::new());
     }
-    populate_temp_text_frontier(conn, "delta_frontier_text", keys.iter().map(String::as_str))?;
-    let mut owners = conn.prepare("SELECT DISTINCT p.path FROM shared_owners s JOIN shared_keys k ON k.key_hash=s.key_hash JOIN path_dictionary p ON p.path_id=s.owner_id WHERE s.kind_id=1 AND k.key IN(SELECT key FROM temp.delta_frontier_text)")?;
-    let paths = owners
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let paths = delta_queries::load_shared_owners_for_text_keys(session, &keys)?;
     Ok(paths
         .into_iter()
         .filter(|path| inventory.contains_key(path.as_str()))
@@ -418,7 +281,7 @@ pub(super) fn semantic_fact_owners(
 }
 
 pub(super) fn named_projection_candidates(
-    conn: &Connection,
+    session: &PipelineDbSession,
     facts: &BTreeMap<String, TypedFacts>,
     seeds: &BTreeSet<String>,
     inventory: &BTreeMap<&str, &FileEntry>,
@@ -458,19 +321,11 @@ pub(super) fn named_projection_candidates(
     // Only modified/deleted inputs need an old snapshot comparison. Unchanged
     // affected providers contribute selectors after their one canonical load.
     if let Some(previous_owners) = previous_owners.filter(|owners| !owners.is_empty()) {
-        populate_temp_text_frontier(
-            conn,
+        session.populate_temp_text_frontier(
             "delta_frontier_text",
             previous_owners.iter().map(String::as_str),
         )?;
-        let mut old = conn.prepare(
-            "SELECT path,facts_blob FROM local_facts WHERE path IN(SELECT key FROM temp.delta_frontier_text)",
-        )?;
-        let raw_blobs = old
-            .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let raw_blobs = session.load_frontier_local_facts_blobs()?;
         let decoded: Vec<(String, TypedFacts)> = raw_blobs
             .into_par_iter()
             .map(|(path, blob)| Ok((path, decode_facts(&blob)?)))
@@ -499,75 +354,33 @@ pub(super) fn named_projection_candidates(
             }
         }
     }
-    let mut query = conn.prepare("SELECT DISTINCT p.path FROM shared_owners domain JOIN shared_keys dk ON dk.key_hash=domain.key_hash JOIN path_dictionary p ON p.path_id=domain.owner_id WHERE domain.kind_id=1 AND domain.key_hash=?1 AND dk.key=?2 AND (?3='' OR EXISTS(SELECT 1 FROM shared_owners key_owner JOIN shared_keys kk ON kk.key_hash=key_owner.key_hash WHERE key_owner.owner_id=domain.owner_id AND key_owner.kind_id=1 AND key_owner.key_hash IN(?4,?5) AND kk.key IN(?3,'')))")?;
-    for (owner, domain, key, definition) in selectors {
-        for row in query.query_map(
-            params![
-                stable_hash64(&domain),
-                domain,
-                key,
-                stable_hash64(&key),
-                stable_hash64("")
-            ],
-            |row| row.get::<_, String>(0),
-        )? {
-            let path = row?;
-            if inventory.contains_key(path.as_str())
-                && if definition {
-                    dependencies.named_scope_admits(&path, &owner, &domain)
-                } else {
-                    dependencies.named_scope_admits(&owner, &path, &domain)
-                }
-            {
-                selected.insert(path);
+    let selectors_vec: Vec<_> = selectors.into_iter().collect();
+    delta_queries::query_named_domain_owners(session, &selectors_vec, |path, owner, domain, definition| {
+        if inventory.contains_key(path.as_str())
+            && if definition {
+                dependencies.named_scope_admits(&path, &owner, &domain)
+            } else {
+                dependencies.named_scope_admits(&owner, &path, &domain)
             }
+        {
+            selected.insert(path);
         }
-    }
+    })?;
     Ok(selected)
 }
 
 pub(super) fn persisted_possible_call_owners(
-    conn: &Connection,
+    session: &PipelineDbSession,
     changed_rust_paths: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    if changed_rust_paths.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    populate_temp_text_frontier(
-        conn,
-        "delta_frontier_text",
-        changed_rust_paths.iter().map(String::as_str),
-    )?;
-    let mut owners = BTreeSet::new();
-    let mut statement = conn.prepare(
-        "SELECT DISTINCT owner.path FROM edge_occurrences candidate JOIN nodes target ON target.node_hash=candidate.dst_hash JOIN path_dictionary target_path ON target_path.path_id=target.path_id JOIN path_dictionary owner ON owner.path_id=candidate.owner_id WHERE candidate.kind='possible_calls' AND target_path.path IN(SELECT key FROM temp.delta_frontier_text)",
-    )?;
-    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-        owners.insert(row?);
-    }
-    Ok(owners)
+    delta_queries::load_persisted_possible_call_owners(session, changed_rust_paths)
 }
 
 pub(super) fn unchanged_trait_dispatch_owners(
-    conn: &Connection,
+    session: &PipelineDbSession,
     implementation_methods: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    if implementation_methods.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    populate_temp_text_frontier(
-        conn,
-        "delta_frontier_text",
-        implementation_methods.iter().map(String::as_str),
-    )?;
-    let mut owners = BTreeSet::new();
-    let mut statement = conn.prepare(
-        "SELECT DISTINCT owner.path FROM edge_occurrences call JOIN nodes declaration ON declaration.node_hash=call.dst_hash JOIN path_dictionary owner ON owner.path_id=call.owner_id WHERE call.kind='calls' AND declaration.kind='method' AND declaration.name IN(SELECT key FROM temp.delta_frontier_text) AND EXISTS(SELECT 1 FROM resolution_coverage coverage JOIN coverage_expressions expression ON expression.expression_id=coverage.expression_id WHERE coverage.path_id=call.owner_id AND coverage.line=call.line AND expression.expression='trait_object_dispatch')",
-    )?;
-    for row in statement.query_map([], |row| row.get::<_, String>(0))? {
-        owners.insert(row?);
-    }
-    Ok(owners)
+    delta_queries::load_unchanged_trait_dispatch_owners(session, implementation_methods)
 }
 
 pub(super) fn contract_mentions_import(
@@ -634,21 +447,14 @@ pub(super) struct ImportTargetKinds {
 }
 
 pub(super) fn module_exposes_provider_contract(
-    conn: &Connection,
+    session: &PipelineDbSession,
     owner: &str,
     upstream: &str,
     facts: &mut BTreeMap<String, TypedFacts>,
     loaded_fact_files: &mut usize,
 ) -> Result<bool> {
     if !facts.contains_key(owner) {
-        let blob: Option<Vec<u8>> = conn
-            .query_row(
-                "SELECT facts_blob FROM local_facts WHERE path=?1",
-                [owner],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(blob) = blob else {
+        let Some(blob) = session.load_local_facts_blob_opt(owner)? else {
             return Ok(true);
         };
         facts.insert(owner.to_owned(), decode_facts(&blob)?);
@@ -659,22 +465,14 @@ pub(super) fn module_exposes_provider_contract(
         .facts
         .nodes
         .iter()
-        .find(|node| node.kind == acdd_index::models::tags::NodeKind::Module)
+        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
     else {
         return Ok(true);
     };
-    let mut statement = conn.prepare(
-        "SELECT DISTINCT edge.line,evidence.evidence,target.kind FROM edge_occurrences edge JOIN nodes target ON target.node_hash=edge.dst_hash JOIN path_dictionary owner ON owner.path_id=edge.owner_id JOIN path_dictionary target_path ON target_path.path_id=target.path_id JOIN coverage_evidence evidence ON evidence.evidence_id=edge.evidence_id WHERE owner.path=?1 AND target_path.path=?2 AND edge.kind='imports'",
-    )?;
     let mut import_edges: BTreeMap<(usize, String), ImportTargetKinds> = BTreeMap::new();
-    for row in statement.query_map([owner, upstream], |row| {
-        Ok((
-            row.get::<_, usize>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })? {
-        let (line, expression, target_kind) = row?;
+    for (line, expression, target_kind) in
+        delta_queries::load_import_edges_for_owner_pair(session, owner, upstream)?
+    {
         let targets = import_edges.entry((line, expression)).or_default();
         if target_kind == "module" {
             targets.module = true;
@@ -712,7 +510,7 @@ pub(super) fn module_exposes_provider_contract(
         let is_typescript_namespace_import =
             reference.expression == "*" && alias != "*" && targets.module && !targets.non_module;
         let is_python_module_import = module.language
-            == acdd_index::models::tags::LanguageId::Python
+            == crate::models::tags::LanguageId::Python
             && targets.module
             && !targets.non_module;
         if is_typescript_namespace_import || is_python_module_import {
@@ -725,7 +523,10 @@ pub(super) fn module_exposes_provider_contract(
         return Ok(true);
     }
 
-    let Some(exports) = module.details["exports"].as_array() else {
+    let Some(exports) = module
+        .detail_get(NodeDetailKey::EXPORTS)
+        .and_then(Value::as_array)
+    else {
         return Ok(true);
     };
     let explicit_reexport = exports.iter().any(|export| {
@@ -746,7 +547,7 @@ pub(super) fn module_exposes_provider_contract(
         .iter()
         .filter(|node| matches!(node.kind.as_str(), "function" | "method"))
     {
-        let exported = if module.language == acdd_index::models::tags::LanguageId::Python {
+        let exported = if module.language == crate::models::tags::LanguageId::Python {
             !node.name.starts_with('_')
         } else {
             exports.iter().any(|export| {

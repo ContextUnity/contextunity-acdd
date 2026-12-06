@@ -8,6 +8,18 @@ use serde_json::Value;
 #[cfg(test)]
 use std::collections::BTreeMap;
 
+/// Reports that a source file changed after its inventory digest was scanned.
+#[derive(Debug)]
+pub struct SourceSnapshotMismatch(pub String);
+
+impl std::fmt::Display for SourceSnapshotMismatch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SourceSnapshotMismatch {}
+
 /// Current index semantics version combining the contract epoch and language profile digest.
 pub const INDEX_SEMANTICS_VERSION: &str = concat!(
     "16:specs-contract-v1:",

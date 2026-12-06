@@ -202,7 +202,7 @@ fn configured_syntax_rules_follow_effective_rules_and_delta() {
         pack["syntax_rules"][0]["operation"] = invalid;
         write(&pack);
         assert!(
-            contextunity_acdd::engine::pipeline::build_with_cache_dir(
+            acdd_index::pipeline::build_with_cache_dir(
                 workspace.root(),
                 &workspace.db(),
                 None,

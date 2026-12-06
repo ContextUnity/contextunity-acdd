@@ -79,7 +79,7 @@ impl VirtualWorkspace {
             );
         }
         ast::route_includes::compose_route_includes(&mut facts);
-        contextunity_acdd::engine::pipeline::shared::components(&mut facts);
+        acdd_index::pipeline::shared::components(&mut facts);
         let graph = linker::link_compact_with_typed_registry(&facts, None, None, registry);
         let mut conn = Connection::open_in_memory()?;
         let root = std::path::Path::new("/__acdd_virtual_workspace__");

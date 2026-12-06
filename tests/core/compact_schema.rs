@@ -2,7 +2,7 @@ use crate::common::Workspace;
 use acdd_core::format::stable_hash64;
 use acdd_index::db::{commitments, reader, schema::SCHEMA_DDL};
 use anyhow::Result;
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 use rusqlite::{params, Connection};
 
 #[test]

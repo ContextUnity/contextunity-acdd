@@ -5,7 +5,7 @@ mod common;
 #[cfg(feature = "lang-python")]
 use acdd_core::response::{CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions};
 use acdd_index::db::{reader, symbols, traversal};
-use contextunity_acdd::engine::pipeline as writer;
+use acdd_index::pipeline as writer;
 #[cfg(feature = "lang-python")]
 use rusqlite::{
     hooks::{AuthAction, AuthContext, Authorization},
@@ -98,6 +98,8 @@ mod impact_context;
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[path = "query_context/linked_workspaces.rs"]
 mod linked_workspaces;
+#[path = "query_context/ast_search.rs"]
+mod ast_search;
 #[path = "query_context/live_edit_pulse.rs"]
 mod live_edit_pulse;
 #[cfg(feature = "lang-python")]

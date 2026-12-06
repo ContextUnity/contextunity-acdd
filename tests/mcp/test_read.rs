@@ -4,7 +4,7 @@ use crate::common::Workspace;
 use crate::harness::McpTestHarness;
 use acdd_core::model::ReadMode;
 use acdd_core::subsystems::{filter_subsystem_tools, SubsystemPreset, SubsystemRegistry};
-use contextunity_acdd::engine::reader::ReadRequest;
+use acdd_index::reader::ReadRequest;
 use serde_json::{json, Value};
 
 fn read_response(client: &mut McpTestHarness, arguments: Value) -> Value {
@@ -173,7 +173,7 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
         ("src/lib.rs", "pub fn value() {}\n"),
         ("test.txt", "hello\n"),
     ]);
-    let disabled_build = contextunity_acdd::engine::pipeline::build(
+    let disabled_build = acdd_index::pipeline::build(
         workspace.root(),
         &workspace.path(".acdd/code-map.sqlite"),
         None,

@@ -120,9 +120,9 @@ impl DocsDomainProvider {
                 });
             }
             LinksScope::FullRepo => {
-                crate::engine::docs_check::collect_link_errors(&req.worktree, None)?
+                acdd_index::docs_check::collect_link_errors(&req.worktree, None)?
             }
-            LinksScope::Scoped(patterns) => crate::engine::docs_check::collect_link_errors(
+            LinksScope::Scoped(patterns) => acdd_index::docs_check::collect_link_errors(
                 &req.worktree,
                 Some(patterns.as_slice()),
             )?,
