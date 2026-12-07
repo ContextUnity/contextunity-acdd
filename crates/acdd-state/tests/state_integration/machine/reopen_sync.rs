@@ -627,7 +627,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         run_id: chain_snap.run.run_id.clone(),
         node_id: "task:T4".to_owned(),
         parent_id: Some("tasks#0".to_owned()),
-        kind: NodeKind::Task,
+        kind: NodeKind::Container,
         task_ref: Some(t4.clone()),
         gate_id: "__task__".to_owned(),
         seq_order: 50,
@@ -660,7 +660,7 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         run_id: chain_snap.run.run_id.clone(),
         node_id: "task:T4:build".to_owned(),
         parent_id: Some("task:T4".to_owned()),
-        kind: NodeKind::TaskGate,
+        kind: NodeKind::Gate,
         task_ref: Some(t4.clone()),
         gate_id: "build".to_owned(),
         seq_order: 51,
@@ -1034,4 +1034,182 @@ fn unified_evaluate_transition_routes_all_variants() {
     assert!(
         matches!(out, TransitionOutcome::Claim(b) if matches!(*b, ClaimDecision::Admit { .. }))
     );
+}
+
+#[test]
+fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
+    use crate::state_integration::common::{base_config, make_temp_dir, pass_req, write_profile};
+    use acdd_core::{ports::CompositeDomainProvider, response::Detail};
+    use acdd_state::machine::{MachineGateDef as Mg, MachineProfileInput as Mp, MachineSpecInput};
+    use acdd_state::types::NodeStatus as S;
+    use acdd_state::usecases::dto::{
+        ClaimReq, ReopenReq, StartReq, StateCommand as Cmd, StateCommandOutput as Out,
+    };
+    let tmp = make_temp_dir("nested-shards");
+    let root = tmp.path();
+    std::fs::write(root.join("spec.md"), "---\nid: AC-N1\ntitle: N\nstatus: planned\n---\n### task: S1\n```yaml\ntarget: s1\nscope: [\"crates/a/**\"]\n```\n### task: S2\n```yaml\ntarget: s2\nscope: [\"crates/b/**\"]\ndepends_on: [\"S1\"]\n```\n").unwrap();
+    let wf = write_profile(root, "nest.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\nagents: { w: { mode: inline } }\ngates:\n  - id: work\n    swarm:\n      over: \"spec.tasks\"\n      gates:\n        - { id: skip_me, when: \"input.enable_skip\" }\n        - id: stage\n          mode: linear\n          gates:\n            - { id: step_a, agent: w }\n            - { id: opt_skip, when: \"input.enable_skip\" }\n            - { id: step_rev, agent: w, when: \"item.task_ref & !diff.has_changes\", pass: inner_swarm_with_long_prefix_30, fail: step_a }\n            - id: inner_swarm_with_long_prefix_30\n              swarm: { over: { items: [\"nested_item_id_long_for_cap_check_32chars_total\"] }, gates: [{ id: sub, agent: w }] }\n  - { id: all_skipped, swarm: { over: { items: [\"e1\"] }, gates: [{ id: only_skip, when: \"input.enable_skip\" }] } }\n  - { id: def, swarm: { over: { count: 1 }, gates: [{ id: g, agent: w }] } }\n");
+    let mut cfg = base_config(root);
+    cfg.spec_collections.get_mut("milestones").unwrap().path = Some(".".into());
+    let (pv, mem) = (
+        CompositeDomainProvider::default(),
+        RunHarness::in_memory().unwrap(),
+    );
+    let cmd = |c| mem.execute(&cfg, &pv, c);
+    let snap = |r: &RunId| mem.load_run_graph(r).unwrap().unwrap();
+    let Out::Start(s) = cmd(Cmd::Start(StartReq {
+        spec_path: Some("spec.md".into()),
+        workflow: Some(wf),
+        ..Default::default()
+    }))
+    .unwrap() else {
+        unreachable!()
+    };
+    let rid = s.run.run_id;
+    let st = |id: &str| {
+        snap(&rid)
+            .nodes
+            .into_iter()
+            .find(|n| n.node_id == id)
+            .unwrap()
+            .status
+    };
+    let step = |c: &str| {
+        let cr = ClaimReq {
+            run: Some(rid.as_str().into()),
+            node: Some(c.into()),
+            worker_id: w("w"),
+            session_fingerprint: None,
+            force: false,
+            steal_remote: false,
+            worktree: None,
+            detail: Detail::Compact,
+        };
+        cmd(Cmd::Claim(cr)).unwrap();
+        cmd(Cmd::Submit(Box::new(pass_req(
+            rid.as_str(),
+            c,
+            "w",
+            None,
+            false,
+        ))))
+        .unwrap();
+    };
+    assert!(snap(&rid).nodes.iter().any(|n| n.gate_id == "skip_me"
+        && n.status == S::Completed
+        && n.claim_revision == 0
+        && n.accepted_tree.is_none()));
+    let (mut s1_sub, mut pre_reop) = (String::new(), snap(&rid));
+    for s in ["S1", "S2"] {
+        step(&format!("{s}.stage.step_a"));
+        step(&format!("{s}.stage.step_rev"));
+        let tr = snap(&rid)
+            .nodes
+            .into_iter()
+            .find(|n| n.gate_id == "sub" && n.status == S::Ready)
+            .and_then(|n| n.task_ref)
+            .unwrap();
+        assert!(tr.as_str().len() <= 64);
+        if s == "S1" {
+            s1_sub = format!("{tr}.sub");
+        } else {
+            pre_reop = snap(&rid);
+        }
+        step(&format!("{tr}.sub"));
+    }
+    assert_eq!(st("tasks#1"), S::Completed);
+    let reop = |n: &str, cas: bool| {
+        let rq = ReopenReq {
+            run: Some(rid.as_str().into()),
+            node: n.into(),
+            cascade: cas,
+            reason: None,
+        };
+        cmd(Cmd::Reopen(rq))
+    };
+    assert_eq!(
+        reop(&s1_sub, false).unwrap_err().code,
+        ErrorCode::DependentTaskCompleted
+    );
+    reop("S1.stage", true).unwrap();
+    assert_eq!(st("task:S2:stage.step_a"), S::Stale);
+    assert_eq!(st("task:S1:stage"), S::Ready);
+    assert_eq!(st("task:S1:stage.opt_skip"), S::Completed);
+
+    let cur = snap(&rid);
+    let pj: acdd_state::workflow::ResolvedWorkflow =
+        serde_json::from_str(&cur.run.profile_json).unwrap();
+    let prof = acdd_state::machine::inputs::to_machine_profile(&pj, None).unwrap();
+    let tasks = vec![
+        make_task("S1", &[], &["crates/a/**"], &[], &rid),
+        make_task("S2", &[], &["crates/b/**"], &["S1"], &rid),
+    ];
+    let spec = MachineSpecInput {
+        tasks,
+        spec_digest: cur.run.spec_digest.clone(),
+    };
+    let obs_a = obs_with_tree(tree('a'));
+    fn st_c(x: &mut Mp) -> &mut Vec<Mg> {
+        &mut x.gates[0].swarm.as_mut().unwrap().gates[1].children
+    }
+    fn push_sw(m: &mut Mg, id: &str) {
+        m.swarm.as_mut().unwrap().gates.push(Mg::minimal(g(id)));
+    }
+    let run_sync = |b: &_, rb: bool, f: fn(&mut Mp)| {
+        let mut p = prof.clone();
+        f(&mut p);
+        let i = SyncInput {
+            spec: spec.clone(),
+            new_profile: Some(p),
+            rebind_workflow: rb,
+        };
+        plan_sync(b, &prof, &obs_a, &i)
+    };
+    let sp0 = run_sync(&cur, false, |p| {
+        p.gates[1].swarm.as_mut().unwrap().over =
+            acdd_core::swarm::WithSource::List(vec!["e1".into(), "e2".into()])
+    })
+    .unwrap();
+    assert!(
+        sp0.transition
+            .node_patches
+            .iter()
+            .all(|x| x.new_status != S::Cancelled)
+            && sp0
+                .added_nodes
+                .iter()
+                .all(|n| n.task_ref.as_ref() != Some(&t("e2")))
+    );
+    type SyncCase<'a> = (&'a RunGraphSnapshot, bool, fn(&mut Mp));
+    let cases: [SyncCase<'_>; 7] = [
+        (&cur, false, |p| {
+            st_c(p)[0].children.push(Mg::minimal(g("leaf")))
+        }),
+        (&cur, false, |p| p.gates[0].swarm = None),
+        (&cur, true, |p| push_sw(&mut st_c(p)[3], "sub2")),
+        (&cur, true, |p| st_c(p)[0].when = Some("input.skip".into())),
+        (&cur, true, |p| st_c(p)[0].when = Some("event.pr".into())),
+        (&pre_reop, true, |p| push_sw(&mut p.gates[2], "h")),
+        (&pre_reop, true, |p| {
+            p.gates.retain(|x| x.id != g("all_skipped"))
+        }),
+    ];
+    for (base, hint, f) in cases {
+        let e = run_sync(base, true, f).unwrap_err();
+        assert!(
+            e.code == ErrorCode::WorkflowSchemaInvalid
+                && (!hint || e.hint.as_deref().is_some_and(|x| x.contains("acdd reopen")))
+        );
+    }
+    let mut term = cur;
+    for n in &mut term.nodes {
+        if n.task_ref
+            .as_ref()
+            .is_some_and(|x| x.as_str() != "S1" && x.as_str() != "S2")
+        {
+            n.status = S::Completed;
+        }
+    }
+    let sp_t = run_sync(&term, true, |p| push_sw(&mut p.gates[0], "lint")).unwrap();
+    assert!(sp_t.added_nodes.iter().any(|n| n.node_id == "task:S1:lint"));
 }

@@ -1,7 +1,7 @@
 //! Pure `CompletedRunDigest`, `summary_json`, and `metrics_json` builders for `run_tombstones`.
 
 use crate::types::{
-    ClaimOutcome, CompletedRunDigest, NodeKind, NodeStatus, RunGraphSnapshot, RunTombstoneRecord,
+    ClaimOutcome, CompletedRunDigest, NodeStatus, RunGraphSnapshot, RunTombstoneRecord,
 };
 use acdd_core::errors::AcddError;
 use acdd_core::format::canonical_json_string;
@@ -32,11 +32,7 @@ pub fn build_completed_run_digest(
         closed_at: tombstone_seed.closed_at.clone(),
     };
 
-    let task_nodes: Vec<_> = graph
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .collect();
+    let task_nodes: Vec<_> = graph.nodes.iter().filter(|n| n.is_shard_root()).collect();
     let tasks_total = task_nodes.len();
     let tasks_completed = task_nodes
         .iter()

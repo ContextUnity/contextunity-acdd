@@ -259,7 +259,8 @@ fn prepare_submit_observations<'m>(
     if let Some(rec) = recovered {
         scope_changed_paths.retain(|p| p != &rec.archive_rel);
     }
-    let is_unscoped_root = node.kind == NodeKind::RootGate && admitted_scope.is_empty();
+    let is_unscoped_root =
+        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_obs = ValidatedObservations {
         current_tree: Some(current_tree.clone()),
         changed_paths: scope_changed_paths.clone(),
@@ -587,7 +588,8 @@ fn submit_inner(
         });
         let closes_container =
             effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
-        let is_task_impl_gate = node.kind == NodeKind::TaskGate
+        let is_task_impl_gate = node.kind == NodeKind::Gate
+            && node.task_ref.is_some()
             && !machine_gate.save.immutable()
             && !closes_container
             && machine_gate.independent_from.is_empty()
@@ -690,7 +692,10 @@ fn submit_inner(
 
     let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
     for added in &swarm_eval.added_nodes {
-        if added.kind == NodeKind::TaskGate && added.status == NodeStatus::Ready {
+        if added.kind == NodeKind::Gate
+            && added.task_ref.is_some()
+            && added.status == NodeStatus::Ready
+        {
             if let Ok(c) = NodeCursor::from_node_id(&added.node_id) {
                 let s = c.to_string();
                 if !unblocked_nodes.contains(&s) {
@@ -880,6 +885,7 @@ fn eval_submit_with_swarm_or_mark_stale(
         run_inputs: swarm_state.run_inputs.as_ref(),
         run_event: swarm_state.run_event.as_ref(),
         diff_json: Some(&diff_json),
+        node_inputs: Some(&swarm_state.node_inputs),
         supervisor_interventions: Some(&swarm_state.supervisor_interventions),
     };
     let mut swarm_eval = crate::machine::submit::evaluate_submit_with_swarm(

@@ -7,8 +7,8 @@ use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
 };
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RejectionKind,
-    RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RejectionKind, RunGraphSnapshot,
+    SubmitAction, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -154,17 +154,15 @@ pub(super) fn evaluate_reject(
         &obs.now_utc,
     )?;
 
-    let is_leaf_swarm_gate = node.kind == NodeKind::TaskGate && gate.is_leaf_swarm();
+    let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
     let target_fail_id = if is_leaf_swarm_gate {
         None
     } else if findings.kind == RejectionKind::ArchitecturalDrift {
         gate.fail_drift
             .as_ref()
             .filter(|id| {
-                snapshot
-                    .nodes
-                    .iter()
-                    .any(|n| n.parent_id == node.parent_id && n.gate_id == **id)
+                crate::machine::graph::resolve_relative_gate_target(snapshot, node, id.as_str())
+                    .is_some()
             })
             .or(gate.fail.as_ref())
     } else {
@@ -214,32 +212,36 @@ pub(super) fn evaluate_reject(
             if let Some(ref fallback_fail_id) = gate.fail {
                 // `fail_drift` targets placed after `node` (e.g. `rearchitect`): also reset
                 // `gate.fail` (`build`) and intermediate gates (`< node.seq_order`) to `Pending`.
-                let fb_node = snapshot
-                    .nodes
-                    .iter()
-                    .find(|n| n.parent_id == node.parent_id && n.gate_id == *fallback_fail_id)
-                    .ok_or_else(|| {
-                        AcddError::new(
-                            ErrorCode::WorkflowSchemaInvalid,
-                            format!(
-                                "fail target '{fallback_fail_id}' not found in container of '{}'",
-                                node.node_id
-                            ),
-                        )
-                    })?;
+                let fb_node = crate::machine::graph::resolve_relative_gate_target(
+                    snapshot,
+                    node,
+                    fallback_fail_id.as_str(),
+                )
+                .ok_or_else(|| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "fail target '{fallback_fail_id}' not found in container of '{}'",
+                            node.node_id
+                        ),
+                    )
+                })?;
                 for prev in &snapshot.nodes {
-                    if prev.parent_id == node.parent_id
+                    if prev.parent_id == fb_node.parent_id
                         && prev.seq_order >= fb_node.seq_order
                         && prev.seq_order < node.seq_order
                         && prev.node_id != target.node_id
                         && prev.node_id != node.node_id
                     {
-                        watch_ids.push(prev.node_id.as_str());
-                        node_patches.push(crate::machine::clear_claim_patch(
-                            &prev.node_id,
+                        crate::machine::tree::reset_subtree(
+                            snapshot,
+                            prev,
                             NodeStatus::Pending,
                             true,
-                        ));
+                            Some(&node.node_id),
+                            &mut watch_ids,
+                            &mut node_patches,
+                        );
                     }
                 }
             }

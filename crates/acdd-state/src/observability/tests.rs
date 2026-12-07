@@ -1,7 +1,7 @@
 use super::*;
 use crate::harness::RunHarness;
 use crate::types::{
-    ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeKind, NodeStatus, ObservabilitySnapshot,
+    ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeStatus, ObservabilitySnapshot,
     RunTombstoneRecord, TerminalStatus, TraceStatus,
 };
 use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
@@ -72,7 +72,7 @@ fn completed_run_digest_builds_canonical_summary_and_metrics_matrix() {
     .unwrap();
 
     for node in &mut graph.nodes {
-        if node.kind == NodeKind::Task {
+        if node.is_shard_root() {
             node.status = if node.task_ref.as_ref().map(|r| r.as_str()) == Some("t1") {
                 NodeStatus::Completed
             } else {

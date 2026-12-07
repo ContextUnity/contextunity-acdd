@@ -9,8 +9,9 @@ use crate::machine::inputs::{
     VerifyEvaluation, VerifyInput,
 };
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
-    TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan,
+    ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::canonical_json_sha256;
@@ -231,7 +232,7 @@ fn classify_verify_outcome(
     }
 
     let is_unscoped_root =
-        node.kind == crate::types::NodeKind::RootGate && admitted_scope.is_empty();
+        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
     let scope_violations = detect_scope_violations(
         snapshot,
@@ -377,10 +378,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,
 ) -> Result<&'a GateNodeRecord, AcddError> {
-    let target = snapshot
-        .nodes
-        .iter()
-        .find(|n| n.parent_id == node.parent_id && n.gate_id == fail_id)
+    let target = crate::machine::graph::resolve_relative_gate_target(snapshot, node, fail_id)
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -390,30 +388,32 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
                 ),
             )
         })?;
-    watch_ids.push(target.node_id.as_str());
-
-    node_patches.push(super::clear_claim_patch(
-        &target.node_id,
+    super::tree::reset_subtree(
+        snapshot,
+        target,
         NodeStatus::Ready,
         true,
-    ));
+        Some(&node.node_id),
+        watch_ids,
+        node_patches,
+    );
 
     if target.seq_order <= node.seq_order {
         for mid in &snapshot.nodes {
-            if mid.parent_id == node.parent_id
+            if mid.parent_id == target.parent_id
                 && mid.seq_order > target.seq_order
                 && mid.seq_order < node.seq_order
+                && mid.node_id != node.node_id
             {
-                watch_ids.push(mid.node_id.as_str());
-                let mid_patch = if clear_mid_claims {
-                    super::clear_claim_patch(&mid.node_id, NodeStatus::Pending, true)
-                } else {
-                    let mut p = NodeStatusPatch::status_only(&mid.node_id, NodeStatus::Pending);
-                    p.accepted_tree = Some(None);
-                    p.accepted_definition_digest = Some(None);
-                    p
-                };
-                node_patches.push(mid_patch);
+                super::tree::reset_subtree(
+                    snapshot,
+                    mid,
+                    NodeStatus::Pending,
+                    clear_mid_claims,
+                    Some(&node.node_id),
+                    watch_ids,
+                    node_patches,
+                );
             }
         }
     }
@@ -557,9 +557,9 @@ mod tests {
                     run_id: run_id.clone(),
                     node_id: "task:T1".to_owned(),
                     parent_id: None,
-                    kind: NodeKind::Task,
+                    kind: NodeKind::Container,
                     task_ref: Some(t1.clone()),
-                    gate_id: "T1".to_owned(),
+                    gate_id: "__task__".to_owned(),
                     seq_order: 1,
                     status: NodeStatus::InProgress,
                     node_version: 1,
@@ -590,7 +590,7 @@ mod tests {
                     run_id: run_id.clone(),
                     node_id: node_id.to_owned(),
                     parent_id: Some("task:T1".to_owned()),
-                    kind: NodeKind::TaskGate,
+                    kind: NodeKind::Gate,
                     task_ref: Some(t1.clone()),
                     gate_id: "build".to_owned(),
                     seq_order: 2,

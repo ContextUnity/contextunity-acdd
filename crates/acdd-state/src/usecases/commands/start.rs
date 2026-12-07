@@ -8,8 +8,8 @@ use crate::git_ops::worktree::{
 use crate::machine::BuildGraphInput;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    AttachedSpecItemSummary, AttachedSpecRecord, IsolationMode, NodeKind, NodeStatus,
-    RunGraphSnapshot, ValidatedObservations, WorktreeLifecycle,
+    AttachedSpecItemSummary, AttachedSpecRecord, IsolationMode, NodeStatus, RunGraphSnapshot,
+    ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::{collect_external_satisfied_deps, verify_run_level_depends_on};
@@ -527,6 +527,7 @@ fn start_holding_repo_lock(
         run_inputs: inputs.as_ref(),
         run_event: event.as_ref(),
         diff_json: None,
+        node_inputs: None,
         supervisor_interventions: None,
     };
     let (mut graph, initial_shard_inputs) =
@@ -751,7 +752,7 @@ fn apply_initial_external_dep_satisfaction(
     let newly_ready_tasks: Vec<String> = graph
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Pending)
+        .filter(|n| n.is_shard_root() && n.status == NodeStatus::Pending)
         .filter_map(|n| {
             let tref = n.task_ref.as_ref()?;
             let mut deps = graph

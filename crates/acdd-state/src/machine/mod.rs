@@ -12,6 +12,7 @@ pub mod scope;
 pub mod submit;
 pub mod swarm;
 pub mod sync;
+pub(crate) mod tree;
 pub mod verify;
 
 #[cfg(test)]
@@ -20,7 +21,6 @@ mod tests;
 use claim::admit_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use graph::build_initial_run_graph;
-pub use graph::{container_scope, effective_task_tags};
 pub(crate) use inputs::SwarmSubmitEvaluation;
 pub use inputs::{
     ActionExecutionOutcome, BuildGraphInput, ClaimDecision, ClaimInput, ExtendScopeInput,
@@ -33,31 +33,15 @@ pub(crate) use review_cycles::task_review_cycles;
 pub use schedule::compute_schedule;
 pub use submit::{evaluate_submit, plan_container_blackboard_cleanup};
 pub(crate) use sync::plan_sync;
+pub(crate) use tree::clear_claim_patch;
+pub use tree::{container_scope, effective_task_tags};
 pub use verify::{compute_execution_digest, evaluate_verify, ExecutionDigestInput};
 
 use crate::types::{
-    GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot, RunStatus,
-    ValidatedObservations,
+    GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{NodeCursor, WorkerId};
-
-/// Construct a [`NodeStatusPatch`] that clears active claim ownership (and optionally accepted tree/digest).
-pub(crate) fn clear_claim_patch(
-    node_id: &str,
-    status: NodeStatus,
-    clear_accepted: bool,
-) -> NodeStatusPatch {
-    let mut patch = NodeStatusPatch::status_only(node_id, status);
-    if clear_accepted {
-        patch.accepted_tree = Some(None);
-        patch.accepted_definition_digest = Some(None);
-    }
-    patch.worker_id = Some(None);
-    patch.session_fingerprint = Some(None);
-    patch.active_span_id = Some(None);
-    patch
-}
 
 /// Verify the node is claimed in_progress, matches any expected `claim_revision`, and belongs to `worker_id`.
 pub(crate) fn require_claimed_in_progress<'a>(
@@ -119,14 +103,14 @@ pub(crate) fn require_active_node<'a>(
     graph::find_node(snapshot, &node_id)
 }
 
-/// Verify the run is active and `cursor` resolves to a claimable gate node (`RootGate` or `TaskGate`).
+/// Verify the run is active and `cursor` resolves to a claimable gate node (`NodeKind::Gate`).
 pub(crate) fn require_active_claimable_node<'a>(
     snapshot: &'a RunGraphSnapshot,
     cursor: &NodeCursor,
     action_label: &str,
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let node = require_active_node(snapshot, cursor, action_label)?;
-    if !matches!(node.kind, NodeKind::RootGate | NodeKind::TaskGate) {
+    if node.kind != NodeKind::Gate {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(

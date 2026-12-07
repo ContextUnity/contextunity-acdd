@@ -32,10 +32,7 @@ fn latest_container_findings<'a>(
         .iter()
         .filter(|n| {
             (n.parent_id == node.parent_id
-                && matches!(
-                    n.kind,
-                    NodeKind::RootGate | NodeKind::TaskGate | NodeKind::Container
-                ))
+                && matches!(n.kind, NodeKind::Gate | NodeKind::Container))
                 || (node.parent_id.as_deref() == Some(n.node_id.as_str())
                     && n.kind == NodeKind::Container)
         })
@@ -298,7 +295,7 @@ pub(super) fn apply_tier4_receipts(
 }
 
 fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord) -> bool {
-    if node.kind != NodeKind::TaskGate {
+    if !(node.kind == NodeKind::Gate && node.task_ref.is_some()) {
         return true;
     }
     let Some(source_node) = item.node_id.as_deref() else {
@@ -599,7 +596,8 @@ pub(super) fn apply_tier6_context_lenses(
         let remaining_lenses = req.gate.context.len().saturating_sub(idx).max(1);
         let lens_budget =
             (remaining / remaining_lenses).max(remaining.min(MIN_LENS_BUDGET_BYTES / 8));
-        let baseline_ref = if req.node.kind == NodeKind::RootGate
+        let baseline_ref = if req.node.kind == NodeKind::Gate
+            && req.node.task_ref.is_none()
             && !is_pre_task_root_in_profile(&req.profile, &req.node)
         {
             req.run

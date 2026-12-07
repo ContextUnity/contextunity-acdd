@@ -138,7 +138,7 @@ fn base_request() -> ClaimContextRequest {
         run_id: run_id.clone(),
         node_id: "task:t1:build".to_owned(),
         parent_id: Some("task:t1".to_owned()),
-        kind: NodeKind::TaskGate,
+        kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),
         seq_order: 1,
@@ -1063,11 +1063,8 @@ fn profile_gates_claim_context_window_budget_matrix() {
             let mut req = base_request();
             req.profile = profile.clone();
             req.gate = gate;
-            req.node.kind = if is_task {
-                NodeKind::TaskGate
-            } else {
-                NodeKind::RootGate
-            };
+            req.node.kind = NodeKind::Gate;
+            req.node.task_ref = is_task.then(|| TaskRef::new("t1").unwrap());
             req.node.node_id = if is_task {
                 format!("task:t1:{}", req.gate.id)
             } else {

@@ -1,12 +1,21 @@
 //! Task dependency and task-node reconciliation for pure `sync` planning.
 
-use super::patch::{cancel_node, upsert_reconciled_node, PatchAccumulator};
-use super::readiness::{ordered_children_ids, reconcile_ordered_sequence};
-use crate::machine::schedule::is_dep_satisfied_against_statuses;
+use super::patch::{
+    cancel_node, cancel_subtree, dep_satisfied_for_sync, gate_has_dynamic_when,
+    has_completed_or_cancelled_ancestor, is_static_spec_swarm_materialized,
+    is_target_precompleted_skip, rebind_active_subtree_err, reconcile_task_dependencies,
+    upsert_reconciled_node, PatchAccumulator,
+};
+use super::readiness::reconcile_container_children;
+use crate::machine::graph::{
+    collect_descendant_nodes, is_swarm_container_node, resolve_gate_def_in_snapshot,
+};
+use crate::machine::inputs::MachineProfileInput;
 use crate::types::{
     ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SubtaskRecord,
     TaskDependencyRecord, ValidatedObservations,
 };
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::TaskRef;
 use acdd_spec::SubtaskStatus;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +25,7 @@ pub(super) struct SyncPlanBuilder<'a> {
     pub(super) completed_tasks: BTreeSet<&'a TaskRef>,
     pub(super) existing_by_id: BTreeMap<&'a str, &'a GateNodeRecord>,
     pub(super) target_by_id: BTreeMap<&'a str, &'a GateNodeRecord>,
+    pub(super) spec_tasks_empty: bool,
     pub(super) claim_patches: Vec<ClaimOutcomePatch>,
     pub(super) new_subtasks: Vec<SubtaskRecord>,
     pub(super) added_dependencies: Vec<TaskDependencyRecord>,
@@ -24,13 +34,17 @@ pub(super) struct SyncPlanBuilder<'a> {
 }
 
 impl<'a> SyncPlanBuilder<'a> {
-    pub(super) fn new(snapshot: &'a RunGraphSnapshot, target: &'a RunGraphSnapshot) -> Self {
+    pub(super) fn new(
+        snapshot: &'a RunGraphSnapshot,
+        target: &'a RunGraphSnapshot,
+        spec_tasks_empty: bool,
+    ) -> Self {
         Self {
             acc: PatchAccumulator::new(),
             completed_tasks: snapshot
                 .nodes
                 .iter()
-                .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Completed)
+                .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
                 .filter_map(|n| n.task_ref.as_ref())
                 .collect(),
             existing_by_id: snapshot
@@ -43,6 +57,7 @@ impl<'a> SyncPlanBuilder<'a> {
                 .iter()
                 .map(|n| (n.node_id.as_str(), n))
                 .collect(),
+            spec_tasks_empty,
             claim_patches: Vec::new(),
             new_subtasks: Vec::new(),
             added_dependencies: Vec::new(),
@@ -52,125 +67,85 @@ impl<'a> SyncPlanBuilder<'a> {
     }
 }
 
-fn dep_satisfied_for_sync(
-    snapshot: &RunGraphSnapshot,
-    completed_tasks: &BTreeSet<&TaskRef>,
-    dep: &TaskDependencyRecord,
-    obs: &ValidatedObservations,
-) -> bool {
-    let mut probe = dep.clone();
-    probe.satisfied = snapshot.dependencies.iter().any(|d| {
-        d.task_ref == dep.task_ref
-            && d.depends_on_workspace == dep.depends_on_workspace
-            && d.depends_on_run_id == dep.depends_on_run_id
-            && d.depends_on_ref == dep.depends_on_ref
-            && d.satisfied
-    });
-    is_dep_satisfied_against_statuses(
-        &snapshot.run.run_id,
-        &probe,
-        |r| completed_tasks.contains(r),
-        obs,
-    )
-}
-
-fn reconcile_task_dependencies(
-    snapshot: &RunGraphSnapshot,
-    target: &RunGraphSnapshot,
-    obs: &ValidatedObservations,
-    task_ref: &TaskRef,
-    completed_tasks: &BTreeSet<&TaskRef>,
-    added_dependencies: &mut Vec<TaskDependencyRecord>,
-    removed_dependencies: &mut Vec<TaskDependencyRecord>,
-) -> bool {
-    let target_deps: Vec<&TaskDependencyRecord> = target
-        .dependencies
-        .iter()
-        .filter(|d| &d.task_ref == task_ref)
-        .collect();
-    for t_dep in &target_deps {
-        if !snapshot.dependencies.iter().any(|d| {
-            d.task_ref == t_dep.task_ref
-                && d.depends_on_workspace == t_dep.depends_on_workspace
-                && d.depends_on_run_id == t_dep.depends_on_run_id
-                && d.depends_on_ref == t_dep.depends_on_ref
-        }) {
-            let mut dep = (*t_dep).clone();
-            dep.satisfied = dep_satisfied_for_sync(snapshot, completed_tasks, t_dep, obs);
-            added_dependencies.push(dep);
-        }
-    }
-    for existing_dep in snapshot
-        .dependencies
-        .iter()
-        .filter(|d| &d.task_ref == task_ref)
-    {
-        if !target_deps.iter().any(|d| {
-            d.depends_on_workspace == existing_dep.depends_on_workspace
-                && d.depends_on_run_id == existing_dep.depends_on_run_id
-                && d.depends_on_ref == existing_dep.depends_on_ref
-        }) {
-            removed_dependencies.push(existing_dep.clone());
-        }
-    }
-    target_deps
-        .iter()
-        .all(|d| dep_satisfied_for_sync(snapshot, completed_tasks, d, obs))
-}
-
 impl<'a> SyncPlanBuilder<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn reconcile_existing_task(
         &mut self,
         snapshot: &'a RunGraphSnapshot,
+        current_profile: &MachineProfileInput,
+        target_profile: &MachineProfileInput,
         target: &RunGraphSnapshot,
         obs: &ValidatedObservations,
         rebind_profile: bool,
         pre_ok: bool,
         existing_task: &'a GateNodeRecord,
-    ) {
+    ) -> Result<(), AcddError> {
         let task_ref = existing_task
             .task_ref
             .as_ref()
-            .expect("task nodes have task_ref");
+            .expect("shard root nodes have task_ref");
         let Some(t_task) = self
             .target_by_id
             .get(existing_task.node_id.as_str())
             .copied()
         else {
-            if !matches!(
-                existing_task.status,
-                NodeStatus::Completed | NodeStatus::Cancelled
-            ) {
-                cancel_node(
-                    snapshot,
-                    existing_task,
-                    &obs.now_utc,
-                    &mut self.acc,
-                    &mut self.claim_patches,
-                    None,
-                );
-                for child in snapshot
-                    .nodes
-                    .iter()
-                    .filter(|n| n.parent_id.as_deref() == Some(existing_task.node_id.as_str()))
-                {
-                    cancel_node(
+            let parent_swarm = existing_task
+                .parent_id
+                .as_deref()
+                .and_then(|pid| self.existing_by_id.get(pid).copied());
+            let target_parent = parent_swarm.and_then(|p| {
+                self.target_by_id
+                    .get(p.node_id.as_str())
+                    .copied()
+                    .or_else(|| {
+                        (p.parent_id.is_none() && is_swarm_container_node(snapshot, p))
+                            .then(|| {
+                                target.nodes.iter().find(|t| {
+                                    t.parent_id.is_none()
+                                        && is_swarm_container_node(target, t)
+                                        && t.gate_id == p.gate_id
+                                })
+                            })
+                            .flatten()
+                    })
+            });
+            let removed_from_spec = target_parent.is_some_and(|tp| {
+                is_static_spec_swarm_materialized(target, target_profile, tp, self.spec_tasks_empty)
+            });
+            if removed_from_spec {
+                if !matches!(
+                    self.acc.effective_status(existing_task),
+                    NodeStatus::Completed | NodeStatus::Cancelled
+                ) {
+                    cancel_subtree(
                         snapshot,
-                        child,
+                        existing_task,
                         &obs.now_utc,
                         &mut self.acc,
                         &mut self.claim_patches,
-                        None,
                     );
                 }
+                return Ok(());
             }
-            return;
+            if !rebind_profile
+                || matches!(
+                    self.acc.effective_status(existing_task),
+                    NodeStatus::Completed | NodeStatus::Cancelled
+                )
+            {
+                return Ok(());
+            }
+            return Err(rebind_active_subtree_err(format!(
+                "cannot rebind workflow with active runtime/deferred shard '{}'",
+                existing_task.node_id
+            )));
         };
+
         if matches!(
             existing_task.status,
             NodeStatus::Completed | NodeStatus::Cancelled
         ) {
-            return;
+            return Ok(());
         }
 
         for sub in target
@@ -178,24 +153,16 @@ impl<'a> SyncPlanBuilder<'a> {
             .iter()
             .filter(|s| s.node_id == existing_task.node_id)
         {
-            let mut merged = sub.clone();
-            if let Some(prev) = snapshot
+            if !snapshot
                 .subtasks
                 .iter()
-                .find(|s| s.node_id == sub.node_id && s.subtask_ref == sub.subtask_ref)
+                .any(|s| s.node_id == existing_task.node_id && s.subtask_ref == sub.subtask_ref)
             {
-                let has_prev_ev = prev
-                    .evidence
-                    .as_deref()
-                    .is_some_and(|ev| !ev.trim().is_empty());
-                if prev.status != SubtaskStatus::Pending || has_prev_ev {
-                    merged.status = prev.status;
-                    if has_prev_ev {
-                        merged.evidence = prev.evidence.clone();
-                    }
-                }
+                let mut inserted = sub.clone();
+                inserted.status = SubtaskStatus::Pending;
+                inserted.evidence = None;
+                self.new_subtasks.push(inserted);
             }
-            self.new_subtasks.push(merged);
         }
 
         let remaining_deps_satisfied = reconcile_task_dependencies(
@@ -207,19 +174,16 @@ impl<'a> SyncPlanBuilder<'a> {
             &mut self.added_dependencies,
             &mut self.removed_dependencies,
         );
-        let existing_children: Vec<&GateNodeRecord> = snapshot
-            .nodes
-            .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(existing_task.node_id.as_str()))
-            .collect();
-        let any_child_started = existing_children.iter().any(|c| {
+        let existing_descendants: Vec<&GateNodeRecord> =
+            collect_descendant_nodes(snapshot, &existing_task.node_id)
+                .into_iter()
+                .filter(|n| n.task_ref.as_ref() == Some(task_ref))
+                .collect();
+        let any_child_started = existing_descendants.iter().any(|c| {
             c.claim_revision > 0
                 || matches!(
                     c.status,
-                    NodeStatus::InProgress
-                        | NodeStatus::Completed
-                        | NodeStatus::Stale
-                        | NodeStatus::Escalated
+                    NodeStatus::InProgress | NodeStatus::Completed | NodeStatus::Stale
                 )
         });
         let new_task_status =
@@ -247,28 +211,83 @@ impl<'a> SyncPlanBuilder<'a> {
             }
         }
 
-        for &child in &existing_children {
+        for &child in &existing_descendants {
             if matches!(child.status, NodeStatus::Completed | NodeStatus::Cancelled) {
                 continue;
             }
-            if rebind_profile && !self.target_by_id.contains_key(child.node_id.as_str()) {
-                cancel_node(
-                    snapshot,
-                    child,
-                    &obs.now_utc,
-                    &mut self.acc,
-                    &mut self.claim_patches,
-                    Some((&t_task.tags, &t_task.scope, &inv)),
-                );
+            let demoted = if new_task_status == NodeStatus::Pending
+                && child.status == NodeStatus::Ready
+                && child.claim_revision == 0
+            {
+                NodeStatus::Pending
             } else {
-                let demoted = if new_task_status == NodeStatus::Pending
-                    && child.status == NodeStatus::Ready
-                    && child.claim_revision == 0
+                child.status
+            };
+            if rebind_profile {
+                let child_is_swarm = is_swarm_container_node(snapshot, child);
+                if child_is_swarm
+                    && !snapshot
+                        .nodes
+                        .iter()
+                        .any(|n| n.parent_id.as_deref() == Some(child.node_id.as_str()))
                 {
-                    NodeStatus::Pending
-                } else {
-                    child.status
-                };
+                    let old_def =
+                        resolve_gate_def_in_snapshot(snapshot, current_profile, child).ok();
+                    let new_def =
+                        resolve_gate_def_in_snapshot(snapshot, target_profile, child).ok();
+                    if old_def != new_def {
+                        return Err(rebind_active_subtree_err(format!(
+                            "cannot rebind active 0-child deferred swarm container '{}'",
+                            child.node_id
+                        )));
+                    }
+                }
+                match self.target_by_id.get(child.node_id.as_str()).copied() {
+                    Some(t_node)
+                        if t_node.kind != child.kind
+                            || is_swarm_container_node(target, t_node) != child_is_swarm =>
+                    {
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!(
+                                "cannot rebind gate '{}' across node kind change ({} -> {})",
+                                child.node_id, child.kind, t_node.kind
+                            ),
+                        ));
+                    }
+                    Some(t_node) => {
+                        if is_target_precompleted_skip(t_node) {
+                            return Err(rebind_active_subtree_err(format!(
+                                "cannot rebind non-terminal node '{}' to pre-completed skip",
+                                child.node_id
+                            )));
+                        }
+                        let old_when =
+                            resolve_gate_def_in_snapshot(snapshot, current_profile, child)
+                                .ok()
+                                .and_then(|g| g.when.as_deref());
+                        let new_def =
+                            resolve_gate_def_in_snapshot(target, target_profile, t_node).ok();
+                        if new_def.is_some_and(|g| {
+                            gate_has_dynamic_when(g) && old_when != g.when.as_deref()
+                        }) {
+                            return Err(rebind_active_subtree_err(format!(
+                                "cannot introduce dynamic when: on active shard node '{}'",
+                                child.node_id
+                            )));
+                        }
+                        upsert_reconciled_node(&mut self.acc, child, demoted, t_node, &inv);
+                    }
+                    None => cancel_node(
+                        snapshot,
+                        child,
+                        &obs.now_utc,
+                        &mut self.acc,
+                        &mut self.claim_patches,
+                        Some((&t_task.tags, &t_task.scope, &inv)),
+                    ),
+                }
+            } else {
                 let gate_template = self
                     .target_by_id
                     .get(child.node_id.as_str())
@@ -283,11 +302,29 @@ impl<'a> SyncPlanBuilder<'a> {
             for t_gate in target
                 .nodes
                 .iter()
-                .filter(|n| n.parent_id.as_deref() == Some(existing_task.node_id.as_str()))
+                .filter(|n| n.task_ref.as_ref() == Some(task_ref) && !n.is_shard_root())
             {
-                if !self.existing_by_id.contains_key(t_gate.node_id.as_str()) {
+                if !self.existing_by_id.contains_key(t_gate.node_id.as_str())
+                    && !has_completed_or_cancelled_ancestor(
+                        snapshot,
+                        &self.target_by_id,
+                        &self.acc,
+                        t_gate.parent_id.as_deref(),
+                    )
+                {
+                    if resolve_gate_def_in_snapshot(target, target_profile, t_gate)
+                        .ok()
+                        .is_some_and(gate_has_dynamic_when)
+                    {
+                        return Err(rebind_active_subtree_err(format!(
+                            "cannot introduce dynamic when: gate '{}' on active shard '{}'",
+                            t_gate.node_id, existing_task.node_id
+                        )));
+                    }
                     let mut gate = t_gate.clone();
-                    gate.status = NodeStatus::Pending;
+                    if !is_target_precompleted_skip(t_gate) {
+                        gate.status = NodeStatus::Pending;
+                    }
                     gate.invariants = inv.clone();
                     gate.extended_scope = existing_task.extended_scope.clone();
                     task_added_gates.push(gate);
@@ -295,29 +332,56 @@ impl<'a> SyncPlanBuilder<'a> {
             }
         }
         if matches!(new_task_status, NodeStatus::Ready | NodeStatus::InProgress) {
-            let ordered_gates =
-                ordered_children_ids(&existing_task.node_id, snapshot, target, &task_added_gates);
-            reconcile_ordered_sequence(
-                &ordered_gates,
+            reconcile_container_children(
+                &existing_task.node_id,
                 rebind_profile,
                 snapshot,
                 target,
                 &mut task_added_gates,
                 &mut self.acc,
-                None,
+                Some(target_profile),
             );
         }
+        if rebind_profile {
+            for &child in &existing_descendants {
+                if child.kind == NodeKind::Container
+                    && is_swarm_container_node(snapshot, child)
+                    && child.status == NodeStatus::Pending
+                    && self.acc.effective_status(child) == NodeStatus::Ready
+                    && !snapshot
+                        .nodes
+                        .iter()
+                        .chain(task_added_gates.iter())
+                        .any(|n| n.parent_id.as_deref() == Some(child.node_id.as_str()))
+                {
+                    return Err(rebind_active_subtree_err(format!(
+                        "cannot promote 0-child deferred swarm container '{}' during rebind",
+                        child.node_id
+                    )));
+                }
+            }
+        }
         self.added_nodes.extend(task_added_gates);
+        Ok(())
     }
 
     pub(super) fn instantiate_new_task(
         &mut self,
         snapshot: &'a RunGraphSnapshot,
+        profile: &MachineProfileInput,
         target: &RunGraphSnapshot,
         obs: &ValidatedObservations,
         pre_ok: bool,
         t_task: &GateNodeRecord,
     ) {
+        if has_completed_or_cancelled_ancestor(
+            snapshot,
+            &self.target_by_id,
+            &self.acc,
+            t_task.parent_id.as_deref(),
+        ) {
+            return;
+        }
         let tref = t_task.task_ref.as_ref().expect("task nodes have task_ref");
         if let Some(ref block_id) = t_task.parent_id {
             if !self.existing_by_id.contains_key(block_id.as_str())
@@ -369,19 +433,29 @@ impl<'a> SyncPlanBuilder<'a> {
             NodeStatus::Pending
         };
         self.added_nodes.push(added_task);
-        for (g_idx, t_gate) in target
+        let mut new_shard_children: Vec<GateNodeRecord> = target
             .nodes
             .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(t_task.node_id.as_str()))
-            .enumerate()
-        {
-            let mut gate = t_gate.clone();
-            gate.status = if deps_satisfied && g_idx == 0 {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
-            };
-            self.added_nodes.push(gate);
+            .filter(|n| n.task_ref.as_ref() == Some(tref) && !n.is_shard_root())
+            .map(|t_gate| {
+                let mut gate = t_gate.clone();
+                if !is_target_precompleted_skip(t_gate) {
+                    gate.status = NodeStatus::Pending;
+                }
+                gate
+            })
+            .collect();
+        if deps_satisfied {
+            reconcile_container_children(
+                &t_task.node_id,
+                false,
+                snapshot,
+                target,
+                &mut new_shard_children,
+                &mut self.acc,
+                Some(profile),
+            );
         }
+        self.added_nodes.extend(new_shard_children);
     }
 }

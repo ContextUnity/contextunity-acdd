@@ -6,8 +6,10 @@ use super::helpers::{
 };
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, resolve_gate_def_in_snapshot,
+    resolve_relative_gate_target,
 };
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation};
+use crate::machine::tree::is_precompleted_skip;
 use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
     NodeStatusPatch, RejectionFindings, RejectionKind, RunGraphSnapshot, TransitionPlan,
@@ -24,6 +26,9 @@ fn reset_barrier_subtree<'a>(
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,
 ) {
+    if is_precompleted_skip(snapshot, node_patches, node) {
+        return;
+    }
     watch_ids.push(node.node_id.as_str());
     let mut patch = crate::machine::clear_claim_patch(&node.node_id, status, true);
     if node_has_barrier_pending(snapshot, node) {
@@ -34,7 +39,7 @@ fn reset_barrier_subtree<'a>(
     }
     node_patches.push(patch);
 
-    if !matches!(node.kind, NodeKind::Container | NodeKind::Task) {
+    if node.kind != NodeKind::Container {
         return;
     }
 
@@ -49,8 +54,13 @@ fn reset_barrier_subtree<'a>(
         .filter(|n| n.parent_id.as_deref() == Some(node.node_id.as_str()))
         .collect();
     grandchildren.sort_by_key(|n| n.seq_order);
-    for (idx, grandchild) in grandchildren.into_iter().enumerate() {
-        let grand_status = if idx < limit {
+    let mut active = 0usize;
+    for grandchild in grandchildren {
+        if is_precompleted_skip(snapshot, node_patches, grandchild) {
+            continue;
+        }
+        let grand_status = if active < limit {
+            active += 1;
             NodeStatus::Ready
         } else {
             NodeStatus::Pending
@@ -98,7 +108,7 @@ fn settle_escalated_subtree<'a>(
             });
         }
     }
-    if matches!(node.kind, NodeKind::Container | NodeKind::Task) {
+    if node.kind == NodeKind::Container {
         for child in &snapshot.nodes {
             if child.parent_id.as_deref() == Some(node.node_id.as_str()) {
                 settle_escalated_subtree(
@@ -116,6 +126,57 @@ fn settle_escalated_subtree<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn reset_parallel_children_and_parent<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    parent_node: &'a GateNodeRecord,
+    children: &[&'a GateNodeRecord],
+    current_attempt: (&str, u32),
+    new_parent_cycle: u32,
+    parent_status: NodeStatus,
+    clear_parent_claim: bool,
+    ready_target_id: Option<&str>,
+    max_ready: Option<usize>,
+    watch_ids: &mut Vec<&'a str>,
+    node_patches: &mut Vec<NodeStatusPatch>,
+) {
+    let mut active = 0usize;
+    for child in children {
+        if is_precompleted_skip(snapshot, node_patches, child) {
+            continue;
+        }
+        let status = if let Some(tid) = ready_target_id {
+            if child.node_id == tid {
+                NodeStatus::Ready
+            } else {
+                NodeStatus::Pending
+            }
+        } else if max_ready.is_some_and(|limit| active < limit) {
+            active += 1;
+            NodeStatus::Ready
+        } else {
+            NodeStatus::Pending
+        };
+        reset_barrier_subtree(
+            snapshot,
+            profile,
+            child,
+            status,
+            current_attempt,
+            watch_ids,
+            node_patches,
+        );
+    }
+    let mut parent_patch = if clear_parent_claim {
+        crate::machine::clear_claim_patch(&parent_node.node_id, parent_status, true)
+    } else {
+        NodeStatusPatch::status_only(&parent_node.node_id, parent_status)
+    };
+    parent_patch.cycle_count = Some(new_parent_cycle);
+    node_patches.push(parent_patch);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_parallel_barrier_failure(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -130,7 +191,11 @@ pub(crate) fn finalize_parallel_barrier_failure(
     max_review_cycles: u32,
     completed_trailing: &[&str],
 ) -> Result<SubmitEvaluation, AcddError> {
-    let mut branches: Vec<(u32, &str, StoredFindingsArtifact)> = snapshot
+    let mut branches: Vec<(
+        &GateNodeRecord,
+        Option<&MachineGateDef>,
+        StoredFindingsArtifact,
+    )> = snapshot
         .nodes
         .iter()
         .filter(|n| {
@@ -149,13 +214,14 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 })
                 .max_by_key(|a| a.created_at.as_str())
                 .and_then(|a| parse_findings_artifact(&a.payload_json))?;
-            Some((n.seq_order, n.gate_id.as_str(), parsed))
+            let gate_def = resolve_gate_def_in_snapshot(snapshot, profile, n).ok();
+            Some((n, gate_def, parsed))
         })
         .collect();
     if let Some(rej) = current_rejection {
         branches.push((
-            current_node.seq_order,
-            current_node.gate_id.as_str(),
+            current_node,
+            Some(current_gate),
             StoredFindingsArtifact {
                 findings: rej.clone(),
                 reset_worker_context: rej.kind == RejectionKind::ArchitecturalDrift,
@@ -164,39 +230,63 @@ pub(crate) fn finalize_parallel_barrier_failure(
             },
         ));
     }
-    branches.sort_by_key(|(seq, _, _)| *seq);
+    branches.sort_by_key(|(n, _, _)| n.seq_order);
 
     let mut consolidated_kind = RejectionKind::Defect;
     let mut summaries = Vec::with_capacity(branches.len());
     let mut items = Vec::new();
     let mut blackboard_message_id = None;
-    for (_, gate_id, stored) in &branches {
+    for (branch_node, _, stored) in &branches {
         if stored.findings.kind == RejectionKind::ArchitecturalDrift {
             consolidated_kind = RejectionKind::ArchitecturalDrift;
         }
-        summaries.push(format!("[{gate_id}] {}", stored.findings.summary));
+        summaries.push(format!(
+            "[{}] {}",
+            branch_node.gate_id, stored.findings.summary
+        ));
         items.extend(stored.findings.items.iter().cloned());
         if blackboard_message_id.is_none() {
             blackboard_message_id = stored.findings.blackboard_message_id;
         }
     }
 
-    let target_fail_id = if consolidated_kind == RejectionKind::ArchitecturalDrift {
-        parent_gate
-            .fail_drift
-            .as_ref()
-            .or(parent_gate.fail.as_ref())
-            .or(current_gate.fail_drift.as_ref())
-            .or(current_gate.fail.as_ref())
+    let mut fail_candidates: Vec<(Option<&str>, &GateNodeRecord)> = Vec::new();
+    if consolidated_kind == RejectionKind::ArchitecturalDrift {
+        fail_candidates.push((parent_gate.fail_drift.as_deref(), parent_node));
+        fail_candidates.push((parent_gate.fail.as_deref(), parent_node));
+        for (cn, cg, stored) in &branches {
+            if stored.findings.kind == RejectionKind::ArchitecturalDrift {
+                if let Some(cg) = cg {
+                    fail_candidates.push((cg.fail_drift.as_deref(), *cn));
+                }
+            }
+        }
+        for (cn, cg, _) in &branches {
+            if let Some(cg) = cg {
+                fail_candidates.push((cg.fail_drift.as_deref(), *cn));
+            }
+        }
+        for (cn, cg, _) in &branches {
+            if let Some(cg) = cg {
+                fail_candidates.push((cg.fail.as_deref(), *cn));
+            }
+        }
+        fail_candidates.push((current_gate.fail_drift.as_deref(), current_node));
+        fail_candidates.push((current_gate.fail.as_deref(), current_node));
     } else {
-        parent_gate.fail.as_ref().or(current_gate.fail.as_ref())
+        fail_candidates.push((parent_gate.fail.as_deref(), parent_node));
+        for (cn, cg, _) in &branches {
+            if let Some(cg) = cg {
+                fail_candidates.push((cg.fail.as_deref(), *cn));
+            }
+        }
+        fail_candidates.push((current_gate.fail.as_deref(), current_node));
     }
-    .filter(|fid| {
-        snapshot
-            .nodes
-            .iter()
-            .any(|n| n.parent_id == parent_node.parent_id && n.gate_id == **fid)
+    let resolved_fail = fail_candidates.into_iter().find_map(|(opt_id, anchor)| {
+        let fid = opt_id?;
+        resolve_relative_gate_target(snapshot, anchor, fid).map(|t| (fid, t))
     });
+    let target_fail_id = resolved_fail.map(|(fid, _)| fid);
 
     let consolidated_findings = RejectionFindings {
         kind: consolidated_kind,
@@ -205,7 +295,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
         items,
     };
     let reset_gate_id = (consolidated_kind == RejectionKind::ArchitecturalDrift)
-        .then(|| target_fail_id.map(|id| id.as_str()))
+        .then_some(target_fail_id)
         .flatten();
     let consolidated_artifact = build_findings_artifact(
         &snapshot.run.run_id,
@@ -312,52 +402,69 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 );
             }
         }
-    } else if let Some(fail_id) = target_fail_id {
-        let _ = crate::machine::verify::reset_fail_target_and_intermediates(
-            snapshot,
-            parent_node,
-            fail_id,
-            true,
-            &mut watch_ids,
-            &mut node_patches,
-        )?;
-        for child in &children {
-            reset_barrier_subtree(
+    } else if let Some((fail_id, fail_target)) = resolved_fail {
+        if fail_target.parent_id.as_deref() == Some(parent_node.node_id.as_str()) {
+            reset_parallel_children_and_parent(
                 snapshot,
                 profile,
-                child,
-                NodeStatus::Pending,
+                parent_node,
+                &children,
                 (&current_node.node_id, new_attempt),
+                new_parent_cycle,
+                NodeStatus::Ready,
+                false,
+                Some(&fail_target.node_id),
+                None,
+                &mut watch_ids,
+                &mut node_patches,
+            );
+        } else {
+            let mid_anchor = std::iter::successors(Some(parent_node), |cur| {
+                cur.parent_id
+                    .as_deref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+            })
+            .find(|anc| anc.parent_id == fail_target.parent_id)
+            .unwrap_or(parent_node);
+            let _ = crate::machine::verify::reset_fail_target_and_intermediates(
+                snapshot,
+                mid_anchor,
+                fail_id,
+                true,
+                &mut watch_ids,
+                &mut node_patches,
+            )?;
+            reset_parallel_children_and_parent(
+                snapshot,
+                profile,
+                parent_node,
+                &children,
+                (&current_node.node_id, new_attempt),
+                new_parent_cycle,
+                NodeStatus::Pending,
+                true,
+                None,
+                None,
                 &mut watch_ids,
                 &mut node_patches,
             );
         }
-        let mut parent_patch =
-            crate::machine::clear_claim_patch(&parent_node.node_id, NodeStatus::Pending, true);
-        parent_patch.cycle_count = Some(new_parent_cycle);
-        node_patches.push(parent_patch);
     } else {
         let limit = parent_gate.max_concurrency.unwrap_or(children.len()).max(1);
-        for (idx, child) in children.iter().enumerate() {
-            let status = if idx < limit {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
-            };
-            reset_barrier_subtree(
-                snapshot,
-                profile,
-                child,
-                status,
-                (&current_node.node_id, new_attempt),
-                &mut watch_ids,
-                &mut node_patches,
-            );
-        }
-        let mut parent_patch =
-            NodeStatusPatch::status_only(&parent_node.node_id, NodeStatus::Ready);
-        parent_patch.cycle_count = Some(new_parent_cycle);
-        node_patches.push(parent_patch);
+        reset_parallel_children_and_parent(
+            snapshot,
+            profile,
+            parent_node,
+            &children,
+            (&current_node.node_id, new_attempt),
+            new_parent_cycle,
+            NodeStatus::Ready,
+            false,
+            None,
+            Some(limit),
+            &mut watch_ids,
+            &mut node_patches,
+        );
     }
 
     let preconditions = build_preconditions(snapshot, &watch_ids, Some(current_node));

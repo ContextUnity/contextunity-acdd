@@ -500,3 +500,79 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         assert!(tomb_104.closed_commit.is_some());
     }
 }
+
+#[test]
+fn v5_to_v6_migration_fk_restore_and_readonly_compat() {
+    use acdd_state::store::sqlite::migrations::{ensure_schema, migrate_up_to, read_meta};
+    use acdd_state::types::NodeKind;
+    use rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE as NO_CKPT;
+    let q = |c: &Connection, sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    let ver = |c: &Connection| read_meta(c).unwrap().schema_version;
+    let open_fk = |p: &std::path::Path| {
+        let c = Connection::open(p).unwrap();
+        c.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        c
+    };
+    let seed = |p: &std::path::Path, bad: bool| {
+        let mut c = open_fk(p);
+        migrate_up_to(&mut c, 5).unwrap();
+        let sql = r#"INSERT INTO runs (run_id,run_name,collection,workspace,profile_id,profile_json,spec_path,spec_digest,is_ephemeral,isolation,worktree,trace_id,status,generation,created_at) VALUES ('run-v5','v5',NULL,'/r','code','{}',NULL,'d',0,'worktree','/r/.wt','t','active',1,'2026-01-01T00:00:00Z');
+INSERT INTO gate_nodes (run_id,node_id,parent_id,kind,task_ref,gate_id,seq_order,status,isolation,max_attempts,claim_revision,worker_id,scope_json) VALUES ('run-v5','tasks#0',NULL,'container',NULL,'tasks',0,'in_progress','worktree',1,0,NULL,'[]'),('run-v5','task:t1','tasks#0','task','t1','__task__',1,'in_progress','worktree',3,0,NULL,'["src/**"]'),('run-v5','task:t1:build','task:t1','task_gate','t1','build',2,'completed','worktree',3,1,'w1','["src/**"]'),('run-v5','root:handoff',NULL,'root_gate',NULL,'handoff',3,'pending','in_place',1,0,NULL,'[]');
+INSERT INTO subtasks VALUES ('run-v5','task:t1','s1',0,'step','completed','done','2026-01-01T00:00:00Z');
+INSERT INTO gate_claims (run_id,node_id,claim_revision,worker_id,worktree,span_id,claim_tree,claimed_at,ended_at,outcome) VALUES ('run-v5','task:t1:build',1,'w1','/wt','sp','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z','passed');
+INSERT INTO gate_traces (run_id,node_id,claim_revision,contract_revision,execution_digest,status,candidate_tree_before,candidate_tree_after,log_relpath,started_at,finished_at) VALUES ('run-v5','task:t1:build',1,1,'dig','passed','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','l.log','2026-01-01T00:00:00Z','2026-01-01T00:00:30Z');
+INSERT INTO gate_artifacts (run_id,node_id,claim_revision,kind,payload_json,snapshot_commit,created_at) VALUES ('run-v5','task:t1:build',1,'proof','{"ok":true}',NULL,'2026-01-01T00:01:00Z');"#;
+        c.execute_batch(sql).unwrap();
+        if bad {
+            let b = "PRAGMA foreign_keys=OFF;INSERT INTO subtasks VALUES ('run-v5','x','b',0,'o','pending',NULL,'2026-01-01T00:00:00Z');PRAGMA foreign_keys=ON;";
+            c.execute_batch(b).unwrap();
+        }
+    };
+    let d = crate::state_integration::common::make_temp_dir("mig-v6");
+    let p = |s| d.path().join(s);
+    let (ro, mig_p, bad_p, wal_p) = (p("r"), p("m"), p("b"), p("r-wal"));
+    seed(&ro, false);
+    fs::copy(&ro, &mig_p).unwrap();
+    seed(&bad_p, true);
+    {
+        let w = Connection::open(&ro).unwrap();
+        let ws =
+            "PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;UPDATE runs SET generation=2;";
+        w.execute_batch(ws).unwrap();
+        let _ = w.set_db_config(NO_CKPT, true);
+    }
+    let _ = fs::remove_file(p("r-shm"));
+    let (ro_b, wal_l) = (fs::read(&ro).unwrap(), fs::metadata(&wal_p).unwrap().len());
+    assert!(wal_l > 0);
+    let snap = SqliteStateReader::new(&ro)
+        .load_run_graph(&RunId::new("run-v5").unwrap())
+        .unwrap()
+        .unwrap();
+    let shards = snap.nodes.iter().filter(|n| n.is_shard_root()).count();
+    let gates = snap
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Gate)
+        .count();
+    assert_eq!((snap.run.generation, shards, gates), (2, 1, 2));
+    assert_eq!(fs::read(&ro).unwrap(), ro_b);
+    assert_eq!(fs::metadata(&wal_p).unwrap().len(), wal_l);
+    assert_eq!(ver(&Connection::open(&ro).unwrap()), 5);
+    let mut mig = open_fk(&mig_p);
+    ensure_schema(&mut mig).unwrap();
+    assert_eq!((ver(&mig), q(&mig, "PRAGMA foreign_keys")), (6, 1));
+    for t in ["subtasks", "gate_claims", "gate_traces", "gate_artifacts"] {
+        assert_eq!(q(&mig, &format!("SELECT COUNT(*) FROM {t}")), 1, "{t}");
+    }
+    let ks = "SELECT kind FROM gate_nodes WHERE node_id='task:t1:build'";
+    assert_eq!(
+        mig.query_row(ks, [], |r| r.get::<_, String>(0)).unwrap(),
+        "gate"
+    );
+    let mut bad = open_fk(&bad_p);
+    let err = ensure_schema(&mut bad).unwrap_err();
+    assert_eq!(
+        (err.code, ver(&bad), q(&bad, "PRAGMA foreign_keys")),
+        (ErrorCode::WorkflowSchemaInvalid, 5, 1)
+    );
+}

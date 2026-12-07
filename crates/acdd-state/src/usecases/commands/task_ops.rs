@@ -14,7 +14,7 @@ use crate::machine::{
 };
 use crate::store::traits::{exec_tx_with, StateBackend, StateReader};
 use crate::types::{
-    BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord, IsolationMode, NodeKind,
+    BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord, IsolationMode,
     RunGraphSnapshot, RunRecord, SubtaskRecord, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
@@ -152,8 +152,7 @@ pub(crate) fn handle_snapshot_dyn(
             .flatten()
             .and_then(|want| {
                 g?.nodes.iter().position(|n| {
-                    n.kind == NodeKind::Task
-                        && n.task_ref.as_ref().is_some_and(|t| t.as_str() == want)
+                    n.is_shard_root() && n.task_ref.as_ref().is_some_and(|t| t.as_str() == want)
                 })
             })
     };

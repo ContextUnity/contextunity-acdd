@@ -3,7 +3,8 @@
 use crate::context::slices::extract_predecessor_gate_proofs;
 use crate::git_ops::commit::{
     archive_spec_with_git, create_scoped_commit_with_expected, current_branch_name,
-    current_head_commit, is_protected_main_branch, ArchiveCommitReq, ScopedCommitReq,
+    current_head_commit, head_parent_if_exact_claim_commit, is_protected_main_branch,
+    ArchiveCommitReq, ScopedCommitReq,
 };
 use crate::git_ops::integrate::{repack_run_worktree, RepackWorktreeReq};
 use crate::git_ops::snapshot::{save_task_snapshot, snapshot_prefix};
@@ -174,16 +175,49 @@ pub(super) fn execute_post_save_git(
         )?;
     }
 
+    let mut repack_base_head: Option<CommitOid> = None;
     if let SavePolicy::Handoff(h) = &machine_gate.save {
         if let Some(repack_mode) = h.repack.filter(|m| *m != HandoffRepackMode::None) {
             if let Some(base_commit) = snapshot.run.target_base_commit.clone() {
-                let _ = repack_run_worktree(&RepackWorktreeReq {
-                    worktree: target_worktree.to_path_buf(),
-                    base_commit,
-                    mode: repack_mode,
-                    allow_main: req.allow_main,
-                    squash_message: None,
-                })?;
+                if should_commit && snapshot.run.is_ephemeral {
+                    if let Some(parent) = head_parent_if_exact_claim_commit(
+                        target_worktree,
+                        &snapshot.run.run_id,
+                        &node.node_id,
+                        node.claim_revision,
+                    )? {
+                        repack_base_head = Some(parent);
+                    } else {
+                        if let Some(ref c) = node.baseline_commit {
+                            let actual_head = current_head_commit(target_worktree)?;
+                            if actual_head != *c {
+                                return Err(AcddError::new(
+                                    ErrorCode::ExternalGitDrift,
+                                    format!(
+                                        "HEAD drifted from baseline commit '{}' to '{}' before handoff repack",
+                                        c, actual_head
+                                    ),
+                                ));
+                            }
+                        }
+                        let rep = repack_run_worktree(&RepackWorktreeReq {
+                            worktree: target_worktree.to_path_buf(),
+                            base_commit,
+                            mode: repack_mode,
+                            allow_main: req.allow_main,
+                            squash_message: None,
+                        })?;
+                        repack_base_head = Some(rep.head_after);
+                    }
+                } else {
+                    let _ = repack_run_worktree(&RepackWorktreeReq {
+                        worktree: target_worktree.to_path_buf(),
+                        base_commit,
+                        mode: repack_mode,
+                        allow_main: req.allow_main,
+                        squash_message: None,
+                    })?;
+                }
             }
         }
     }
@@ -267,9 +301,12 @@ pub(super) fn execute_post_save_git(
                 ),
             ));
         }
-        let base_head = match node.baseline_commit.clone() {
-            Some(c) => c,
-            None => current_head_commit(target_worktree)?,
+        let base_head = match repack_base_head {
+            Some(h) => h,
+            None => match node.baseline_commit.clone() {
+                Some(c) => c,
+                None => current_head_commit(target_worktree)?,
+            },
         };
         let commit_scope = if admitted_scope.is_empty() {
             vec!["**".to_owned()]

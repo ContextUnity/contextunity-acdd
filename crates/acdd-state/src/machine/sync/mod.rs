@@ -1,18 +1,24 @@
-//! Pure `sync` and `sync --rebind-workflow` planning built on canonical [`build_initial_run_graph`].
+//! Pure `sync` and `sync --rebind-workflow` planning built on canonical [`build_initial_run_graph_with_context`].
 
 mod patch;
 mod readiness;
 mod tasks;
 
-use patch::{cancel_node, has_completed_or_cancelled_ancestor};
+use patch::{
+    cancel_subtree, has_completed_or_cancelled_ancestor, is_deferred_swarm_def,
+    is_target_precompleted_skip, rebind_active_subtree_err,
+};
 use readiness::{compute_reconciled_seq_order, reconcile_root_readiness};
 use tasks::SyncPlanBuilder;
 
 use crate::machine::graph::{
-    build_initial_run_graph, build_preconditions, is_pre_task_root_node, is_swarm_container_node,
+    build_initial_run_graph_with_context, build_machine_spec_json, build_preconditions,
+    is_pre_task_root_node, is_swarm_container_node, resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{BuildGraphInput, MachineProfileInput, SyncInput, SyncPlan};
 use crate::machine::schedule::pre_task_barrier_satisfied;
+use crate::machine::swarm::SwarmEvalContext;
+use crate::machine::tree::ancestors;
 use crate::types::{
     ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus,
     TransitionPlan, ValidatedObservations,
@@ -50,7 +56,14 @@ pub(crate) fn plan_sync(
         current_profile
     };
 
-    let target = build_initial_run_graph(
+    let spec_json = build_machine_spec_json(&input.spec);
+    let target_swarm_ctx = SwarmEvalContext {
+        spec_json: Some(&spec_json),
+        spec_tasks: Some(&input.spec.tasks),
+        created_at: Some(&obs.now_utc),
+        ..SwarmEvalContext::default()
+    };
+    let (target, _) = build_initial_run_graph_with_context(
         effective_profile,
         &BuildGraphInput {
             run_id: snapshot.run.run_id.clone(),
@@ -67,19 +80,26 @@ pub(crate) fn plan_sync(
             created_at: obs.now_utc.clone(),
             spec: input.spec.clone(),
         },
+        &target_swarm_ctx,
     )?;
 
-    let existing_tasks: BTreeMap<TaskRef, &GateNodeRecord> = snapshot
+    let mut existing_tasks: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr.clone(), n)))
+        .filter(|n| n.is_shard_root())
+        .collect();
+    // Process outer shards before nested shards so cancelling a removed outer shard
+    // marks its nested subtree Cancelled before child shards are inspected.
+    existing_tasks.sort_by_key(|n| ancestors(snapshot, n).count());
+    let existing_task_refs: BTreeSet<&TaskRef> = existing_tasks
+        .iter()
+        .filter_map(|n| n.task_ref.as_ref())
         .collect();
     if input
         .spec
         .tasks
         .iter()
-        .any(|t| !existing_tasks.contains_key(&t.task_ref))
+        .any(|t| !existing_task_refs.contains(&t.task_ref))
         && has_pre_task_tasks_fanout_artifact(snapshot)
     {
         return Err(AcddError::new(
@@ -88,7 +108,7 @@ pub(crate) fn plan_sync(
         ).with_hint("run 'acdd reopen <pre_task_gate>' before syncing new tasks"));
     }
 
-    let mut sync = SyncPlanBuilder::new(snapshot, &target);
+    let mut sync = SyncPlanBuilder::new(snapshot, &target, input.spec.tasks.is_empty());
     let target_first_tasks_seq = target
         .nodes
         .iter()
@@ -100,42 +120,100 @@ pub(crate) fn plan_sync(
     // 1. Reconcile root gates/containers and `tasks#N` containers on `rebind_workflow`.
     if input.rebind_workflow {
         for node in &snapshot.nodes {
-            if !matches!(node.kind, NodeKind::RootGate | NodeKind::Container)
-                || is_swarm_container_node(snapshot, node)
+            if node.task_ref.is_some()
                 || matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled)
             {
                 continue;
             }
-            match sync.target_by_id.get(node.node_id.as_str()) {
-                Some(t_node) if t_node.kind == node.kind => {
-                    if node.kind == NodeKind::RootGate {
-                        sync.acc.upsert(node, |patch| {
-                            patch.scope = Some(t_node.scope.clone());
-                            patch.invariants = Some(InvariantsState::default());
-                        });
-                    }
-                }
-                Some(t_node) => {
+            let existing_is_swarm = is_swarm_container_node(snapshot, node);
+            let semantic_target = || {
+                target.nodes.iter().find(|t| {
+                    t.task_ref.is_none()
+                        && t.parent_id == node.parent_id
+                        && t.gate_id == node.gate_id
+                })
+            };
+            let matched_target = if node.node_id.starts_with("tasks#")
+                && !node.gate_id.starts_with("tasks#")
+            {
+                semantic_target()
+            } else {
+                sync.target_by_id
+                    .get(node.node_id.as_str())
+                    .copied()
+                    .or_else(|| {
+                        semantic_target()
+                            .filter(|t| existing_is_swarm || is_swarm_container_node(&target, t))
+                    })
+            };
+            if let Some(t_node) = matched_target {
+                if t_node.kind != node.kind
+                    || is_swarm_container_node(&target, t_node) != existing_is_swarm
+                {
                     return Err(AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,
                         format!(
                             "cannot rebind gate '{}' across node kind change ({} -> {})",
                             node.node_id, node.kind, t_node.kind
                         ),
-                    ))
+                    ));
                 }
-                None => cancel_node(
-                    snapshot,
-                    node,
-                    &obs.now_utc,
-                    &mut sync.acc,
-                    &mut sync.claim_patches,
-                    None,
-                ),
+                if is_target_precompleted_skip(t_node) {
+                    return Err(rebind_active_subtree_err(format!(
+                        "cannot rebind non-terminal node '{}' to pre-completed skip",
+                        node.node_id
+                    )));
+                }
+            }
+            if existing_is_swarm {
+                let zero_children = !snapshot
+                    .nodes
+                    .iter()
+                    .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()));
+                if zero_children {
+                    let old_def =
+                        resolve_gate_def_in_snapshot(snapshot, current_profile, node).ok();
+                    let new_def =
+                        resolve_gate_def_in_snapshot(snapshot, effective_profile, node).ok();
+                    let is_deferred = old_def.is_some_and(|g| is_deferred_swarm_def(node, g))
+                        || new_def.is_some_and(|g| is_deferred_swarm_def(node, g))
+                        || new_def.is_none();
+                    if is_deferred && old_def != new_def {
+                        return Err(rebind_active_subtree_err(format!(
+                            "cannot rebind active 0-child deferred swarm container '{}'",
+                            node.node_id
+                        )));
+                    }
+                }
+                continue;
+            }
+            match sync.target_by_id.get(node.node_id.as_str()) {
+                Some(t_node) => {
+                    if node.kind == NodeKind::Gate {
+                        sync.acc.upsert(node, |patch| {
+                            patch.scope = Some(t_node.scope.clone());
+                            patch.invariants = Some(InvariantsState::default());
+                        });
+                    }
+                }
+                None => {
+                    if !matches!(
+                        sync.acc.effective_status(node),
+                        NodeStatus::Completed | NodeStatus::Cancelled
+                    ) {
+                        cancel_subtree(
+                            snapshot,
+                            node,
+                            &obs.now_utc,
+                            &mut sync.acc,
+                            &mut sync.claim_patches,
+                        );
+                    }
+                }
             }
         }
         for t_node in &target.nodes {
-            if matches!(t_node.kind, NodeKind::RootGate | NodeKind::Container)
+            if t_node.task_ref.is_none()
                 && !sync.existing_by_id.contains_key(t_node.node_id.as_str())
                 && !has_completed_or_cancelled_ancestor(
                     snapshot,
@@ -150,7 +228,9 @@ pub(crate) fn plan_sync(
                     pre_task_added_ids.insert(t_node.node_id.clone());
                 }
                 let mut inserted = t_node.clone();
-                inserted.status = NodeStatus::Pending;
+                if !is_target_precompleted_skip(t_node) {
+                    inserted.status = NodeStatus::Pending;
+                }
                 sync.added_nodes.push(inserted);
             }
         }
@@ -173,43 +253,73 @@ pub(crate) fn plan_sync(
     };
 
     // 2. Reconcile existing tasks (`INV-SYNC-COMPLETED-IMMUTABLE`: never mutate Completed/Cancelled).
-    {
-        for (task_ref, existing_task) in &existing_tasks {
-            let _ = task_ref;
-            sync.reconcile_existing_task(
-                snapshot,
-                &target,
-                obs,
-                input.rebind_workflow,
-                pre_ok,
-                existing_task,
-            );
-        }
+    for existing_task in existing_tasks {
+        sync.reconcile_existing_task(
+            snapshot,
+            current_profile,
+            effective_profile,
+            &target,
+            obs,
+            input.rebind_workflow,
+            pre_ok,
+            existing_task,
+        )?;
+    }
 
-        // 3. Instantiate newly added tasks from `target` (plus missing `tasks#N` containers).
-        for t_task in target.nodes.iter().filter(|n| n.kind == NodeKind::Task) {
-            let Some(ref tref) = t_task.task_ref else {
-                continue;
-            };
-            if existing_tasks.contains_key(tref) {
-                continue;
-            }
-            let _ = tref;
-            sync.instantiate_new_task(snapshot, &target, obs, pre_ok, t_task);
+    // 3. Instantiate newly added `spec.tasks` shards from `target` (plus missing `tasks#N` containers).
+    for t_task in target.nodes.iter().filter(|n| n.is_shard_root()) {
+        let Some(ref tref) = t_task.task_ref else {
+            continue;
+        };
+        if existing_task_refs.contains(tref)
+            || !input.spec.tasks.iter().any(|t| &t.task_ref == tref)
+        {
+            continue;
         }
+        sync.instantiate_new_task(snapshot, effective_profile, &target, obs, pre_ok, t_task);
     }
 
     // 4. Reconcile root-level readiness when `rebind_workflow == true`.
     if input.rebind_workflow {
         reconcile_root_readiness(
             snapshot,
-            input.new_profile.as_ref().unwrap_or(current_profile),
+            effective_profile,
             &target,
             target_first_tasks_seq,
             &mut sync.acc,
             &mut sync.added_nodes,
             pre_ok,
         );
+        for node in &snapshot.nodes {
+            if node.task_ref.is_none()
+                && node.kind == NodeKind::Container
+                && is_swarm_container_node(snapshot, node)
+                && node.status == NodeStatus::Pending
+                && !snapshot
+                    .nodes
+                    .iter()
+                    .chain(sync.added_nodes.iter())
+                    .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+            {
+                let promoted_in_acc = sync.acc.effective_status(node) == NodeStatus::Ready;
+                let root_next_ready = node.parent_id.is_none()
+                    && pre_ok
+                    && !snapshot.nodes.iter().any(|earlier| {
+                        earlier.parent_id.is_none()
+                            && earlier.seq_order < node.seq_order
+                            && !matches!(
+                                sync.acc.effective_status(earlier),
+                                NodeStatus::Completed | NodeStatus::Cancelled
+                            )
+                    });
+                if promoted_in_acc || root_next_ready {
+                    return Err(rebind_active_subtree_err(format!(
+                        "cannot promote 0-child deferred swarm container '{}' during rebind",
+                        node.node_id
+                    )));
+                }
+            }
+        }
     }
 
     // 5. Maintain canonical `seq_order` whenever workflow rebound or new nodes were added.

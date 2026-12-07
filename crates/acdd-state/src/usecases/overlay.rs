@@ -190,7 +190,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             return reconciled_statuses;
         };
         for node in snap.nodes {
-            if node.kind == NodeKind::Task {
+            if node.is_shard_root() {
                 if let Some(tref) = node.task_ref {
                     let mapped = match node.status {
                         NodeStatus::Ready => RuntimeTaskStatus::Ready,
@@ -264,11 +264,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                 has_external_deps,
             ) = match graph_opt {
                 Some(ref graph) => {
-                    let task_nodes: Vec<&GateNodeRecord> = graph
-                        .nodes
-                        .iter()
-                        .filter(|n| n.kind == NodeKind::Task && n.task_ref.is_some())
-                        .collect();
+                    let task_nodes: Vec<&GateNodeRecord> =
+                        graph.nodes.iter().filter(|n| n.is_shard_root()).collect();
                     let completed_refs: BTreeSet<TaskRef> = task_nodes
                         .iter()
                         .filter(|n| n.status == NodeStatus::Completed)
@@ -277,10 +274,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                     let active_gates = graph
                         .nodes
                         .iter()
-                        .filter(|n| {
-                            matches!(n.kind, NodeKind::RootGate | NodeKind::TaskGate)
-                                && n.status == NodeStatus::InProgress
-                        })
+                        .filter(|n| n.kind == NodeKind::Gate && n.status == NodeStatus::InProgress)
                         .map(to_active_gate_entry)
                         .collect();
                     let local_blocks: Vec<(TaskRef, TaskRef)> = graph
@@ -350,7 +344,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
         let completed_refs: BTreeSet<TaskRef> = graph
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Completed)
+            .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
             .filter_map(|n| n.task_ref.clone())
             .collect();
         let mut out = Vec::with_capacity(graph.dependencies.len());
@@ -413,11 +407,8 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
             ..Default::default()
         };
         let disk_doc = read_spec_readonly(config, &run);
-        let task_nodes: Vec<&GateNodeRecord> = graph
-            .nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Task && n.task_ref.is_some())
-            .collect();
+        let task_nodes: Vec<&GateNodeRecord> =
+            graph.nodes.iter().filter(|n| n.is_shard_root()).collect();
         let completed_refs: BTreeSet<TaskRef> = task_nodes
             .iter()
             .filter(|n| n.status == NodeStatus::Completed)
@@ -482,7 +473,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
                 .nodes
                 .iter()
                 .filter(|n| {
-                    n.kind == NodeKind::TaskGate
+                    n.kind == NodeKind::Gate
                         && n.task_ref.as_ref().is_some_and(|t| t.as_str() == t_ref)
                         && n.status == NodeStatus::InProgress
                 })
@@ -522,7 +513,7 @@ impl SpecRuntimeOverlay for StateRuntimeOverlay<'_> {
 
 fn to_active_gate_entry(node: &GateNodeRecord) -> RoadmapActiveGateEntry {
     let cursor = match (&node.kind, &node.task_ref) {
-        (NodeKind::TaskGate, Some(t_ref)) => format!("{t_ref}.{}", node.gate_id),
+        (NodeKind::Gate, Some(t_ref)) => format!("{t_ref}.{}", node.gate_id),
         _ => node.gate_id.clone(),
     };
     RoadmapActiveGateEntry {

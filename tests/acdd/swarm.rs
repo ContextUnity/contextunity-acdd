@@ -348,7 +348,7 @@ fn sqlite_v3_to_v4_migration_is_idempotent_and_preserves_existing_rows() {
         backend.read_meta().expect("meta").schema_version,
         schema::CURRENT_SCHEMA_VERSION
     );
-    assert_eq!(schema::CURRENT_SCHEMA_VERSION, 5);
+    assert_eq!(schema::CURRENT_SCHEMA_VERSION, 6);
     drop(backend);
 
     // Reopen idempotently at current version.
@@ -559,6 +559,103 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
     );
     assert!(squashed_msg.contains("Acdd-Integrated: run-repack-01/t1/"));
     assert!(squashed_msg.contains("Acdd-Integrated: run-repack-01/t2/"));
+
+    // 2. Ephemeral `save.handoff { commit_scope: true, repack: squash }`: drift fails closed; handoff & retry succeed.
+    fs::create_dir_all(primary.join(".acdd/workflows")).unwrap();
+    fs::write(primary.join(".acdd/workflows/er.yaml"), "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: manual }\nagents: { a1: { mode: inline } }\ngates:\n  - { id: handoff, agent: a1, save: { handoff: { commit_scope: true, repack: squash } } }\n").unwrap();
+    let gcmd = |d: &std::path::Path, a: &[&str]| super::support::git_cmd(d, a);
+    gcmd(&primary, &["add", ".acdd/workflows/er.yaml"]);
+    gcmd(&primary, &["commit", "-m", "add er"]);
+    let ad = load_adapter(&primary, None).unwrap();
+    let pv = build_domain_providers(&primary, &ad, None, vec![]).unwrap();
+    let eng =
+        acdd_state::usecases::StateEngine::open(super::support::base_engine_config(&primary), pv)
+            .unwrap();
+    let cr = CreateWorktreeReq {
+        primary_worktree: primary,
+        worktree_path: tmp.path().join("ewt"),
+        branch_name: "milestone/er".into(),
+        base_ref: "main".into(),
+        copy_uncommitted_paths: vec![],
+    };
+    let wt = create_run_worktree(&cr).unwrap();
+    use acdd_state::usecases::dto::{StartReq, StateCommand as Cmd, StateCommandOutput as Out};
+    let start_ep = |g: &str| {
+        let Out::Start(st) = eng
+            .execute(Cmd::Start(StartReq {
+                goal: Some(g.into()),
+                workflow: Some(".acdd/workflows/er.yaml".into()),
+                worktree_path: Some(wt.worktree.clone()),
+                target_base: Some("main".into()),
+                ..Default::default()
+            }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        st.run.run_id
+    };
+    let claim_sub = |rid: &RunId| {
+        let r = rid.as_str().to_owned();
+        let (Cmd::Claim(mut cl), Cmd::Submit(mut sb)) = (
+            swarm_claim_cmd(&r, Some("handoff"), "a1"),
+            swarm_pass_cmd(&r, "handoff", "a1"),
+        ) else {
+            unreachable!()
+        };
+        (cl.worktree, sb.worktree) = (Some(wt.worktree.clone()), Some(wt.worktree.clone()));
+        eng.execute(Cmd::Claim(cl)).unwrap();
+        sb
+    };
+    let rid0 = start_ep("e-0");
+    for f in ["c1.rs", "c2.rs"] {
+        fs::write(wt.worktree.join(format!("src/{f}")), "// r\n").unwrap();
+        gcmd(&wt.worktree, &["add", &format!("src/{f}")]);
+        gcmd(&wt.worktree, &["commit", "-m", f]);
+    }
+    let sb0 = claim_sub(&rid0);
+    let head0 = current_head_commit(&wt.worktree).unwrap();
+    gcmd(&wt.worktree, &["commit", "--allow-empty", "-m", "ext"]);
+    let revs = || gcmd(&wt.worktree, &["rev-list", "--count", "main..HEAD"]);
+    let n0 = revs();
+    assert_eq!(
+        eng.execute(Cmd::Submit(sb0.clone())).unwrap_err().code,
+        ErrorCode::ExternalGitDrift
+    );
+    assert_eq!(revs(), n0);
+    gcmd(&wt.worktree, &["reset", "--hard", head0.as_str()]);
+    let Out::Submit(sub0) = eng.execute(Cmd::Submit(sb0)).unwrap() else {
+        unreachable!()
+    };
+    let oid = sub0.committed_oid.unwrap();
+    assert!(
+        gcmd(&wt.worktree, &["rev-parse", &format!("{oid}^")]).trim() != head0.as_str()
+            && revs().trim() == "2"
+    );
+
+    let rid1 = start_ep("e-1");
+    let sb1 = claim_sub(&rid1);
+    let pre = create_scoped_commit_with_expected(
+        &ScopedCommitReq {
+            worktree: wt.worktree,
+            run_id: rid1,
+            node_id: "root:handoff".into(),
+            claim_revision: 1,
+            base_head: oid,
+            admitted_scope: vec!["**".into()],
+            path_policy: policy,
+            message: "acdd(root:handoff): crash-retry".into(),
+            allow_main: false,
+        },
+        None,
+    )
+    .unwrap()
+    .committed_oid
+    .unwrap();
+    let Out::Submit(sub1) = eng.execute(Cmd::Submit(sb1)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(sub1.committed_oid, Some(pre));
 }
 
 #[test]
@@ -1727,7 +1824,7 @@ fn agent_reuse_policy_and_usage_input_tokens_matrix() {
             run_id: RunId::new("run-1").unwrap(),
             node_id: "root:work".to_owned(),
             parent_id: None,
-            kind: NodeKind::RootGate,
+            kind: NodeKind::Gate,
             task_ref: None,
             gate_id: "work".to_owned(),
             seq_order: 0,
@@ -4650,7 +4747,11 @@ gates:
     let second_shard_gate = g4_mid
         .nodes
         .iter()
-        .find(|n| n.kind == acdd_state::types::NodeKind::TaskGate && n.gate_id == "second_swarm")
+        .find(|n| {
+            n.kind == acdd_state::types::NodeKind::Gate
+                && n.task_ref.is_some()
+                && n.gate_id == "second_swarm"
+        })
         .expect("sequential second_swarm must materialize and activate");
     assert_eq!(
         second_shard_gate.status,
@@ -4793,7 +4894,11 @@ gates:
     let top_shard_gate = g5_mid
         .nodes
         .iter()
-        .find(|n| n.kind == acdd_state::types::NodeKind::TaskGate && n.gate_id == "top_swarm")
+        .find(|n| {
+            n.kind == acdd_state::types::NodeKind::Gate
+                && n.task_ref.is_some()
+                && n.gate_id == "top_swarm"
+        })
         .unwrap();
     let top_cursor = acdd_core::ids::NodeCursor::from_node_id(&top_shard_gate.node_id)
         .unwrap()

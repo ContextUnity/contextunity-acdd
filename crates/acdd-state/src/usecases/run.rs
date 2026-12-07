@@ -92,7 +92,7 @@ pub(crate) fn handle_run_dyn(
                 let Some(task_node) = current
                     .nodes
                     .iter()
-                    .find(|n| n.node_id == parent_id && n.kind == NodeKind::Task)
+                    .find(|n| n.node_id == parent_id && n.is_shard_root())
                 else {
                     break;
                 };
@@ -104,7 +104,7 @@ pub(crate) fn handle_run_dyn(
                     }
                     _ => {}
                 }
-                let Some(next_gate) = find_next_task_gate(&current, &parent_id) else {
+                let Some(next_gate) = find_next_task_gate(&current, task_ref) else {
                     break;
                 };
                 let step = execute_gate_node(
@@ -318,13 +318,14 @@ fn build_schedule_observations(
 
 fn find_next_task_gate<'a>(
     snapshot: &'a RunGraphSnapshot,
-    parent_id: &str,
+    task_ref: &TaskRef,
 ) -> Option<&'a crate::types::GateNodeRecord> {
     let mut gates: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
         .filter(|n| {
-            n.parent_id.as_deref() == Some(parent_id)
+            n.kind == NodeKind::Gate
+                && n.task_ref.as_ref() == Some(task_ref)
                 && matches!(
                     n.status,
                     NodeStatus::Ready | NodeStatus::InProgress | NodeStatus::Stale
@@ -671,7 +672,7 @@ fn land_completed_task_branches(
         let mut completed_tasks: Vec<&GateNodeRecord> = snapshot
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Completed)
+            .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
             .collect();
         completed_tasks.sort_by_key(|n| n.seq_order);
 

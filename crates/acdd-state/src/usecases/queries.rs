@@ -147,7 +147,7 @@ fn handle_status(
     let review_cycles = graph
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task)
+        .filter(|n| n.is_shard_root())
         .filter_map(|n| {
             crate::machine::task_review_cycles(&graph, n, limit).map(|c| (n.node_id.clone(), c))
         })
@@ -295,13 +295,12 @@ fn handle_show(
             )
         })?;
 
-    let subtask_owner_id = match node.kind {
-        NodeKind::Task => node.node_id.clone(),
-        NodeKind::TaskGate => node
-            .parent_id
-            .clone()
-            .unwrap_or_else(|| node.node_id.clone()),
-        _ => String::new(),
+    let subtask_owner_id = if node.task_ref.is_some() {
+        crate::machine::graph::find_shard_root(&graph, &node)
+            .map(|sr| sr.node_id.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
     };
     let subtasks: Vec<SubtaskRecord> = if subtask_owner_id.is_empty() {
         Vec::new()
@@ -315,12 +314,12 @@ fn handle_show(
     };
 
     let gate_artifacts = collect_show_artifacts(&graph, Some(&node.node_id), req.artifact);
-    let context_preview = if matches!(node.kind, NodeKind::RootGate | NodeKind::TaskGate) {
+    let context_preview = if node.kind == NodeKind::Gate {
         build_show_context_preview(config, reader, provider, &graph, &node, &cursor)?
     } else {
         None
     };
-    let review_cycles = if matches!(node.kind, NodeKind::Task | NodeKind::TaskGate) {
+    let review_cycles = if node.task_ref.is_some() {
         let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
         crate::machine::task_review_cycles(&graph, &node, limit)
     } else {
@@ -546,7 +545,7 @@ fn handle_context(
             )
         })?;
 
-    if !matches!(node.kind, NodeKind::RootGate | NodeKind::TaskGate) {
+    if node.kind != NodeKind::Gate {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(
@@ -634,13 +633,12 @@ pub(crate) fn collect_ready_cursors_with_fallback(
         out.push(NodeCursor::from_node_id(nid)?.to_string());
     }
     for tref in &schedule.ready_tasks {
-        let parent_id = format!("task:{tref}");
         if let Some(gate) = graph
             .nodes
             .iter()
             .filter(|n| {
-                n.kind == NodeKind::TaskGate
-                    && n.parent_id.as_deref() == Some(parent_id.as_str())
+                n.kind == NodeKind::Gate
+                    && n.task_ref.as_ref() == Some(tref)
                     && n.status == NodeStatus::Ready
             })
             .min_by_key(|n| n.seq_order)
@@ -741,43 +739,53 @@ fn find_swarm_container_in_workflow<'a>(
     None
 }
 
+fn find_gate_path_in<'a>(
+    gates: &'a [GateDef],
+    path: &[acdd_core::ids::GateId],
+) -> Option<&'a GateDef> {
+    let first = path.first()?;
+    let mut current = gates.iter().find(|g| g.id == first.as_str())?;
+    for next in &path[1..] {
+        current = current.gates.iter().find(|g| g.id == next.as_str())?;
+    }
+    Some(current)
+}
+
 /// Borrow the [`GateDef`] inside `profile` corresponding to `node`, disambiguating
-/// `TaskGate`s by their owning `swarm:` container in `snapshot`.
+/// shard gates and nested containers by their owning `swarm:` container in `snapshot`.
 pub fn find_profile_gate_def_for_node_ref<'a>(
     snapshot: &crate::types::RunGraphSnapshot,
     profile: &'a ResolvedWorkflow,
     node: &crate::types::GateNodeRecord,
 ) -> Option<&'a GateDef> {
-    if node.kind == crate::types::NodeKind::TaskGate {
+    if node.is_shard_root() {
+        return None;
+    }
+    if node.task_ref.is_some() {
         if let Ok(NodeCursor::Task { gates, .. }) = NodeCursor::from_node_id(&node.node_id) {
-            if let Some(target_gate_id) = gates.last() {
-                let container_node = node
-                    .parent_id
-                    .as_deref()
-                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
-                    .and_then(|task| task.parent_id.as_deref())
-                    .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid));
-                if let Some(c) = container_node {
-                    let container_def =
-                        if let Ok(NodeCursor::Root(path)) = NodeCursor::from_node_id(&c.node_id) {
-                            find_root_gate_def_ref(profile, &path, false)
-                        } else {
-                            find_swarm_container_in_workflow(&profile.gates, &c.gate_id)
-                        };
-                    if let Some(container_def) = container_def {
-                        if let Some(ref sw) = container_def.swarm {
-                            if let Some(found) =
-                                sw.gates.iter().find(|g| g.id == target_gate_id.as_str())
-                            {
-                                return Some(found);
-                            }
-                            if sw.gates.is_empty() && container_def.id == target_gate_id.as_str() {
-                                return Some(container_def);
-                            }
+            if let Some(container_node) = crate::machine::graph::find_shard_root(snapshot, node)
+                .and_then(|sr| sr.parent_id.as_deref())
+                .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+            {
+                if let Some(container_def) =
+                    find_profile_gate_def_for_node_ref(snapshot, profile, container_node)
+                {
+                    if let Some(ref sw) = container_def.swarm {
+                        if let Some(found) = find_gate_path_in(&sw.gates, &gates) {
+                            return Some(found);
+                        }
+                        if sw.gates.is_empty()
+                            && gates.len() == 1
+                            && container_def.id == gates[0].as_str()
+                        {
+                            return Some(container_def);
                         }
                     }
                 }
             }
+            return gates
+                .last()
+                .and_then(|gid| find_task_block_gate_def_ref(profile, gid.as_str()));
         }
     }
     if node.kind == crate::types::NodeKind::Container {

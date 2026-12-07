@@ -2,7 +2,7 @@
 //! spec `owners` confinement, and `TASK_SCOPE_CONFLICT` checks against every non-terminal
 //! task's reserved scope.
 
-use crate::machine::graph::{build_preconditions, container_scope, find_node};
+use crate::machine::graph::{build_preconditions, container_scope};
 use crate::machine::inputs::{ExtendScopeInput, MachineProfileInput};
 use crate::machine::schedule::{check_task_scope_overlap, ScopeContention};
 use crate::types::{
@@ -22,25 +22,18 @@ pub enum ScopeMode {
     Strict,
 }
 
-/// Resolve the canonical task container for `node` (`Task` itself or parent of `TaskGate`).
+/// Resolve the canonical shard-root container for `node` (`is_shard_root()` or ancestor thereof).
 fn resolve_task_container<'a>(
     snapshot: &'a RunGraphSnapshot,
     node: &'a GateNodeRecord,
 ) -> Option<&'a GateNodeRecord> {
-    match node.kind {
-        NodeKind::Task => Some(node),
-        NodeKind::TaskGate => node
-            .parent_id
-            .as_deref()
-            .and_then(|pid| find_node(snapshot, pid).ok()),
-        _ => None,
-    }
+    crate::machine::graph::find_shard_root(snapshot, node)
 }
 
 /// Resolve the concrete bound canonical worktree string for a task container from `snapshot`.
 ///
-/// Prefers `task_node.worktree`, then any child gate's `worktree`, then any active claim's
-/// `worktree` for the task or its child gates. Returns `None` when unresolved or blank.
+/// Prefers `task_node.worktree`, then any descendant gate's `worktree`, then any active claim's
+/// `worktree` for the task or its descendant gates. Returns `None` when unresolved or blank.
 pub(crate) fn task_bound_worktree<'a>(
     snapshot: &'a RunGraphSnapshot,
     task_node: &'a GateNodeRecord,
@@ -55,7 +48,7 @@ pub(crate) fn task_bound_worktree<'a>(
     if let Some(wt) = snapshot
         .nodes
         .iter()
-        .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
+        .filter(|n| !n.is_shard_root() && n.task_ref == task_node.task_ref)
         .find_map(|n| n.worktree.as_deref().and_then(non_empty))
     {
         return Some(wt);
@@ -68,7 +61,8 @@ pub(crate) fn task_bound_worktree<'a>(
                 && (c.node_id == task_node.node_id
                     || snapshot.nodes.iter().any(|n| {
                         n.node_id == c.node_id
-                            && n.parent_id.as_deref() == Some(task_node.node_id.as_str())
+                            && n.task_ref == task_node.task_ref
+                            && !n.is_shard_root()
                     }))
         })
         .find_map(|c| non_empty(&c.worktree))
@@ -107,8 +101,8 @@ pub(crate) fn tasks_have_distinct_worktrees(
 /// `documentation`), and tasks sharing a canonical worktree with another claimed unfinished
 /// task stay strictly scoped (`ScopeMode::Strict`).
 pub fn effective_scope_mode(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> ScopeMode {
-    let is_lazy_task_node = node.kind == NodeKind::Task
-        || (node.kind == NodeKind::TaskGate && node.node_id.ends_with(":build"));
+    let is_lazy_task_node = node.is_shard_root()
+        || (node.kind == NodeKind::Gate && node.task_ref.is_some() && node.gate_id == "build");
     if snapshot.run.isolation != IsolationMode::Worktree
         || node.isolation != IsolationMode::Worktree
         || !is_lazy_task_node
@@ -120,7 +114,7 @@ pub fn effective_scope_mode(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) 
     };
     if let Some(my_wt) = task_bound_worktree(snapshot, task_node) {
         let shares_worktree = snapshot.nodes.iter().any(|other| {
-            other.kind == NodeKind::Task
+            other.is_shard_root()
                 && other.node_id != task_node.node_id
                 && crate::machine::schedule::is_task_claimed_unfinished(snapshot, other)
                 && task_bound_worktree(snapshot, other) == Some(my_wt)
@@ -152,7 +146,10 @@ fn build_extended_scope_plan(
     node_patches.push(task_patch);
 
     for child in &snapshot.nodes {
-        if child.parent_id.as_deref() == Some(task_node.node_id.as_str()) {
+        if task_node.is_shard_root()
+            && child.task_ref == task_node.task_ref
+            && child.node_id != task_node.node_id
+        {
             if child.node_id != primary.node_id {
                 watch_ids.push(child.node_id.as_str());
             }
@@ -196,18 +193,8 @@ pub(crate) fn plan_auto_admit_lazy_scope(
     if effective_scope_mode(snapshot, node) != ScopeMode::Lazy || changed_paths.is_empty() {
         return Ok(None);
     }
-    let task_node = match node.kind {
-        NodeKind::Task => node,
-        NodeKind::TaskGate => {
-            let parent_id = node.parent_id.as_deref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("task_gate '{}' has no parent task container", node.node_id),
-                )
-            })?;
-            find_node(snapshot, parent_id)?
-        }
-        _ => return Ok(None),
+    let Some(task_node) = resolve_task_container(snapshot, node) else {
+        return Ok(None);
     };
     let policy = crate::machine::verify::effective_path_policy(snapshot, obs);
     let admitted_scope = container_scope(snapshot, node);
@@ -305,7 +292,7 @@ pub(crate) fn plan_extend_scope_with_obs(
     }
 
     if let Some(ref worker) = input.worker_id {
-        if matches!(target_node.kind, NodeKind::TaskGate | NodeKind::RootGate)
+        if target_node.kind == NodeKind::Gate
             && target_node.status == NodeStatus::InProgress
             && target_node.worker_id.as_ref() != Some(worker)
         {
@@ -319,26 +306,24 @@ pub(crate) fn plan_extend_scope_with_obs(
         }
     }
 
-    let task_node = match target_node.kind {
-        NodeKind::Task => target_node,
-        NodeKind::TaskGate => {
-            let parent_id = target_node.parent_id.as_deref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("task_gate '{target_id}' has no parent task container"),
-                )
-            })?;
-            find_node(snapshot, parent_id)?
-        }
-        NodeKind::RootGate if target_node.node_id == "root:polish" => target_node,
-        _ => {
-            return Err(AcddError::new(
+    let task_node = if target_node.is_shard_root() {
+        target_node
+    } else if target_node.task_ref.is_some() {
+        resolve_task_container(snapshot, target_node).ok_or_else(|| {
+            AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "extend_scope requires a task, task_gate, or root:polish cursor (got '{target_id}')"
-                ),
-            ));
-        }
+                format!("shard gate '{target_id}' has no shard-root task container"),
+            )
+        })?
+    } else if target_node.kind == NodeKind::Gate && target_node.node_id == "root:polish" {
+        target_node
+    } else {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "extend_scope requires a task, task_gate, or root:polish cursor (got '{target_id}')"
+            ),
+        ));
     };
 
     if matches!(
@@ -422,7 +407,7 @@ pub(crate) fn plan_extend_scope_with_obs(
     }
 
     let next_contract_rev = task_node.contract_revision + 1;
-    let primary = if target_node.kind == NodeKind::TaskGate {
+    let primary = if target_node.kind == NodeKind::Gate && target_node.task_ref.is_some() {
         target_node
     } else {
         task_node

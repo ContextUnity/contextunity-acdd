@@ -1,10 +1,18 @@
-//! Eligible task unlocking and post-pre-barrier activation.
+//! Eligible task unlocking, shard-root closure, and post-pre-barrier activation.
 
-use crate::machine::graph::resolve_gate_def_in_snapshot;
-use crate::machine::inputs::MachineProfileInput;
-use crate::types::{
-    NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot, ValidatedObservations,
+use super::helpers::{activate_node_and_parallel_children, activate_pass_chain};
+use crate::machine::graph::{is_swarm_container_node, resolve_gate_def_in_snapshot};
+use crate::machine::inputs::{MachineProfileInput, SubmitInput};
+use crate::machine::tree::{
+    effective_node_status, is_precompleted_skip, is_terminal_eff, validate_shard_subtasks_complete,
 };
+use crate::types::{
+    ArtifactKind, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, NodeKind,
+    NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+};
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ids::TreeOid;
+use serde_json::json;
 
 fn unlock_eligible_pending_tasks<'a>(
     snapshot: &'a RunGraphSnapshot,
@@ -17,7 +25,7 @@ fn unlock_eligible_pending_tasks<'a>(
     let mut active_by_container: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
     for n in &snapshot.nodes {
-        if n.kind == NodeKind::Task {
+        if n.is_shard_root() {
             if let Some(ref pid) = n.parent_id {
                 let effective = n
                     .task_ref
@@ -32,12 +40,9 @@ fn unlock_eligible_pending_tasks<'a>(
     }
 
     for task_node in &snapshot.nodes {
-        if task_node.kind != NodeKind::Task
-            || crate::machine::swarm::effective_node_status(
-                snapshot,
-                node_patches,
-                &task_node.node_id,
-            ) != Some(NodeStatus::Pending)
+        if !task_node.is_shard_root()
+            || effective_node_status(snapshot, node_patches, &task_node.node_id)
+                != Some(NodeStatus::Pending)
         {
             continue;
         }
@@ -63,7 +68,7 @@ fn unlock_eligible_pending_tasks<'a>(
         if let Some(ref pid) = task_node.parent_id {
             let parent_container = snapshot.nodes.iter().find(|c| &c.node_id == pid);
             if parent_container.is_some_and(|c| {
-                crate::machine::swarm::effective_node_status(snapshot, node_patches, &c.node_id)
+                effective_node_status(snapshot, node_patches, &c.node_id)
                     == Some(NodeStatus::Pending)
             }) {
                 continue;
@@ -92,79 +97,65 @@ fn unlock_eligible_pending_tasks<'a>(
             .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
             .min_by_key(|n| n.seq_order)
         {
-            if crate::machine::swarm::effective_node_status(
-                snapshot,
-                node_patches,
-                &first_gate.node_id,
-            ) == Some(NodeStatus::Pending)
-            {
-                watch_ids.push(first_gate.node_id.as_str());
-                node_patches.push(NodeStatusPatch::status_only(
-                    &first_gate.node_id,
-                    NodeStatus::Ready,
-                ));
+            let skip = is_precompleted_skip(snapshot, node_patches, first_gate);
+            let need_chain = skip
+                || (effective_node_status(snapshot, node_patches, &first_gate.node_id)
+                    == Some(NodeStatus::Pending)
+                    && !activate_node_and_parallel_children(
+                        snapshot,
+                        profile,
+                        first_gate,
+                        watch_ids,
+                        node_patches,
+                    ));
+            if need_chain {
+                let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
+                    .ok()
+                    .and_then(|d| d.pass.as_deref());
+                let _ = activate_pass_chain(
+                    snapshot,
+                    profile,
+                    first_gate,
+                    first_pass,
+                    watch_ids,
+                    node_patches,
+                );
             }
         }
     }
 }
 
-pub(in crate::machine::submit) fn unblock_newly_ready_tasks<'a>(
+fn collect_task_statuses<'a>(
     snapshot: &'a RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    just_completed: &acdd_core::ids::TaskRef,
-    obs: &ValidatedObservations,
-    watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    let task_statuses: std::collections::BTreeMap<&acdd_core::ids::TaskRef, NodeStatus> = snapshot
+    node_patches: &[NodeStatusPatch],
+    just_completed: Option<&acdd_core::ids::TaskRef>,
+) -> std::collections::BTreeMap<&'a acdd_core::ids::TaskRef, NodeStatus> {
+    snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task)
+        .filter(|n| n.is_shard_root())
         .filter_map(|n| {
             n.task_ref.as_ref().map(|tr| {
-                let st = if tr == just_completed {
+                let st = if just_completed == Some(tr) {
                     NodeStatus::Completed
                 } else {
-                    n.status
+                    effective_node_status(snapshot, node_patches, &n.node_id).unwrap_or(n.status)
                 };
                 (tr, st)
             })
         })
-        .collect();
-
-    unlock_eligible_pending_tasks(
-        snapshot,
-        profile,
-        &task_statuses,
-        obs,
-        watch_ids,
-        node_patches,
-    );
+        .collect()
 }
 
-pub(crate) fn unlock_eligible_pending_tasks_for_patches<'a>(
+pub(crate) fn unblock_newly_ready_tasks<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
+    just_completed: Option<&acdd_core::ids::TaskRef>,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,
 ) {
-    let task_statuses: std::collections::BTreeMap<&acdd_core::ids::TaskRef, NodeStatus> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .filter_map(|n| {
-            n.task_ref.as_ref().map(|tr| {
-                let st = crate::machine::swarm::effective_node_status(
-                    snapshot,
-                    node_patches,
-                    &n.node_id,
-                )
-                .unwrap_or(n.status);
-                (tr, st)
-            })
-        })
-        .collect();
+    let task_statuses = collect_task_statuses(snapshot, node_patches, just_completed);
     unlock_eligible_pending_tasks(
         snapshot,
         profile,
@@ -187,7 +178,7 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
         .iter()
         .filter(|b| {
             b.parent_id.is_none()
-                && crate::machine::graph::is_swarm_container_node(snapshot, b)
+                && is_swarm_container_node(snapshot, b)
                 && b.status == NodeStatus::Pending
         })
         .min_by_key(|b| b.seq_order)
@@ -198,20 +189,170 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
             NodeStatus::Ready,
         ));
     }
+    unblock_newly_ready_tasks(snapshot, profile, None, obs, watch_ids, node_patches);
+}
 
-    let task_statuses: std::collections::BTreeMap<&acdd_core::ids::TaskRef, NodeStatus> = snapshot
-        .nodes
+pub(in crate::machine::submit) fn make_gate_artifact<T: serde::Serialize>(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    kind: ArtifactKind,
+    payload: &T,
+    input: &SubmitInput,
+    obs: &ValidatedObservations,
+    label: &str,
+) -> Result<GateArtifactRecord, AcddError> {
+    Ok(GateArtifactRecord {
+        run_id: snapshot.run.run_id.clone(),
+        node_id: node.node_id.clone(),
+        claim_revision: node.claim_revision,
+        kind,
+        payload_json: serde_json::to_string(payload).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed to serialize {label}: {err}"),
+            )
+        })?,
+        snapshot_commit: input.snapshot_commit.clone(),
+        created_at: obs.now_utc.clone(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::machine::submit) fn close_shard_root<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    trigger_node: &'a GateNodeRecord,
+    shard_root: &'a GateNodeRecord,
+    current_tree: &TreeOid,
+    receipt_input: Option<&SubmitInput>,
+    watch_ids: &mut Vec<&'a str>,
+    transition: &mut TransitionPlan,
+) -> Result<(), AcddError> {
+    if is_terminal_eff(snapshot, &transition.node_patches, &shard_root.node_id) {
+        return Ok(());
+    }
+    let task_ref = shard_root.task_ref.as_ref().ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("shard container '{}' missing task_ref", shard_root.node_id),
+        )
+    })?;
+    watch_ids.push(shard_root.node_id.as_str());
+
+    validate_shard_subtasks_complete(
+        task_ref,
+        snapshot
+            .subtasks
+            .iter()
+            .filter(|s| s.node_id == shard_root.node_id),
+    )?;
+
+    let mut task_patch = NodeStatusPatch::status_only(&shard_root.node_id, NodeStatus::Completed);
+    // Preserve the latest non-zero accepted_tree from the shard root or a completed gate
+    // in the shard when the closing gate itself uses `save: none` (zero TreeOid).
+    let is_non_zero = |t: &TreeOid| !t.as_str().bytes().all(|b| b == b'0');
+    let effective_accepted_tree = if is_non_zero(current_tree) {
+        current_tree.clone()
+    } else if let Some(prev) = shard_root.accepted_tree.as_ref().filter(|t| is_non_zero(t)) {
+        prev.clone()
+    } else {
+        snapshot
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::Gate
+                    && n.task_ref.as_ref() == Some(task_ref)
+                    && n.status == NodeStatus::Completed
+            })
+            .filter_map(|n| n.accepted_tree.as_ref().filter(|t| is_non_zero(t)))
+            .next_back()
+            .cloned()
+            .unwrap_or_else(|| current_tree.clone())
+    };
+    task_patch.accepted_tree = Some(Some(effective_accepted_tree));
+    let mut inv = shard_root.invariants.clone();
+    if let Some(input) = receipt_input {
+        for v in &input.verified_invariants {
+            if !inv.verified.contains(v) {
+                inv.verified.push(v.clone());
+            }
+        }
+    }
+    task_patch.invariants = Some(inv.clone());
+    crate::machine::tree::upsert_patch(
+        watch_ids,
+        &mut transition.node_patches,
+        &shard_root.node_id,
+        task_patch,
+        None,
+    );
+
+    for sibling in &snapshot.nodes {
+        if sibling.task_ref.as_ref() == Some(task_ref)
+            && !sibling.is_shard_root()
+            && sibling.node_id != trigger_node.node_id
+            && effective_node_status(snapshot, &transition.node_patches, &sibling.node_id)
+                == Some(NodeStatus::Pending)
+        {
+            crate::machine::tree::upsert_patch(
+                watch_ids,
+                &mut transition.node_patches,
+                &sibling.node_id,
+                NodeStatusPatch::status_only(&sibling.node_id, NodeStatus::Cancelled),
+                Some(NodeStatus::Cancelled),
+            );
+        }
+    }
+
+    if !transition
+        .dependency_patches
         .iter()
-        .filter(|n| n.kind == NodeKind::Task)
-        .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n.status)))
-        .collect();
+        .any(|d| &d.depends_on_ref == task_ref && d.satisfied)
+    {
+        transition
+            .dependency_patches
+            .push(DependencySatisfiedPatch {
+                depends_on_ref: task_ref.clone(),
+                dependent_task_ref: None,
+                satisfied: true,
+            });
+    }
 
-    unlock_eligible_pending_tasks(
+    if let Some(input) = receipt_input {
+        let receipt_payload = json!({
+            "run_id": snapshot.run.run_id.as_str(),
+            "node_cursor": input.node_cursor.to_string(),
+            "gate_id": trigger_node.gate_id,
+            "worker_id": input.worker_id.as_str(),
+            "claim_revision": trigger_node.claim_revision,
+            "contract_revision": trigger_node.contract_revision,
+            "candidate_tree": current_tree.as_str(),
+            "committed_oid": input.snapshot_commit.as_ref().map(|c| c.as_str()),
+            "accepted_at": obs.now_utc,
+            "rollup": {
+                "verified_invariants": inv,
+                "review_summary": input.summary,
+            }
+        });
+        transition.new_artifacts.push(make_gate_artifact(
+            snapshot,
+            trigger_node,
+            ArtifactKind::Receipt,
+            &receipt_payload,
+            input,
+            obs,
+            "task receipt",
+        )?);
+    }
+
+    unblock_newly_ready_tasks(
         snapshot,
         profile,
-        &task_statuses,
+        Some(task_ref),
         obs,
         watch_ids,
-        node_patches,
+        &mut transition.node_patches,
     );
+    Ok(())
 }
