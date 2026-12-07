@@ -67,14 +67,10 @@ define_string_enum!(
     /// Structural kind of a node in `gate_nodes`.
     NodeKind,
     {
-        /// Structural container node (`root:<container>` or `tasks#<idx>`).
+        /// Structural container node (`root:<container>`, `tasks#<idx>`, shard root, or nested container).
         Container => "container",
-        /// Root-level gate executed outside individual tasks.
-        RootGate => "root_gate",
-        /// Task container node (`task:<task_ref>`, `gate_id = "__task__"`).
-        Task => "task",
-        /// Gate nested inside a task container (`task:<task_ref>:<gate>`).
-        TaskGate => "task_gate",
+        /// Executable gate node (root-level or inside a shard/nested container).
+        Gate => "gate",
     }
 );
 

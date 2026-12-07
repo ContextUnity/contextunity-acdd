@@ -29,10 +29,8 @@ Every lifecycle execution instantiates one **`Run`** bound to a resolved
 - **`GateNode` (`gate_nodes`)**: Materializes the workflow's `gates:` hierarchy
   (including `mode: linear | parallel` containers and `swarm:` dynamic sharding)
   into one tree of typed nodes addressed by dotted/hierarchical `NodeCursor` identifiers:
-  - `container`: Structural group of gates (`linear`, `parallel`, or `swarm`, e.g. `blueprint_synthesis`, `tasks`).
-  - `root_gate`: Pre-task or post-task milestone/run gate (e.g. `run_tests`, `polish`, `integration_review`, `handoff`).
-  - `task`: Task or shard container (`gate_id = "__task__"`, `task_ref = <ref>`) matching `swarm.over` / `when:` expressions.
-  - `task_gate`: Leaf gate inside a task/shard (e.g. `<task_ref>.build`, `<container>[<item_id>].<gate>`).
+  - `container`: Structural group of gates (`linear`, `parallel`, or `swarm`, e.g. `blueprint_synthesis`, `tasks`) or shard root (`task_ref` set, `gate_id = "__task__"`, identified by `GateNodeRecord::is_shard_root()`) matching `swarm.over` / `when:` expressions.
+  - `gate`: Executable leaf gate — either root/milestone-scoped (`task_ref` unset, e.g. `run_tests`, `polish`, `integration_review`, `handoff`) or shard-scoped (`task_ref` set, e.g. `<task_ref>.build`, `<container>[<item_id>].<gate>`).
 - **Node statuses**: `pending`, `ready`, `in_progress`, `completed`, `stale`,
   `escalated`, and `cancelled`.
 
@@ -265,16 +263,16 @@ primary repository root and common Git dir via
   - `traces.lock`: Serializes run trace retention pruning
   - `state.bak.sqlite`: Verified SQLite online-backup snapshot maintained atomically alongside `_sqlite_meta.write_seq` / `last_backup_seq`
 
-### Schema (`v5`: 10 domain tables + `_sqlite_meta`)
+### Schema (`v6`: 10 domain tables + `_sqlite_meta`)
 
 [`crates/acdd-state/src/store/sqlite/schema.rs`](../../crates/acdd-state/src/store/sqlite/schema.rs)
-defines `_sqlite_meta` (`schema_version = 5`, `write_seq`, `last_backup_seq`) plus
+defines `_sqlite_meta` (`schema_version = 6`, `write_seq`, `last_backup_seq`; with read-only decode compatibility for `v5` node kinds) plus
 10 pure domain tables:
 
 | Table | Purpose |
 | --- | --- |
 | `runs` | Run identity, `spec_id`, `inputs_json`, `event_json`, `attached_specs_json`, resolved `profile_json`, `spec_digest`, `isolation`, `target_base`, `status`, `generation` |
-| `gate_nodes` | Hierarchical nodes (`container`, `root_gate`, `task`, `task_gate`), status, `node_version`, `claim_revision`, `contract_revision`, trees, scopes, `last_session_id`, `reuse_count`, `last_context_tokens`, `supervisor_interventions` |
+| `gate_nodes` | Hierarchical nodes (`container`, `gate`), `task_ref`/`parent_id`, status, `node_version`, `claim_revision`, `contract_revision`, trees, scopes, `last_session_id`, `reuse_count`, `last_context_tokens`, `supervisor_interventions` |
 | `task_dependencies` | Intra-run and cross-run task dependency DAG edges and satisfaction flags |
 | `subtasks` | Subtask status (`pending \| in_progress \| completed \| cancelled`) with mandatory terminal `evidence` CHECK constraint |
 | `gate_claims` | Active and historical claim revisions (`active \| passed \| rejected \| superseded \| reopened \| cancelled`) |

@@ -50,7 +50,6 @@ mod tests {
     use super::io::current_host_id;
     use super::*;
     use crate::harness::RunHarness;
-    use crate::types::NodeKind;
     use acdd_core::config::{default_specs, WORKTREES_DIR};
     use acdd_core::response::ResponsePolicy;
     use acdd_core::subsystems::SubsystemRegistry;
@@ -73,7 +72,7 @@ mod tests {
         graph.run.spec_path = Some(SPEC.to_owned());
         graph.run.branch = Some("feature/user-owned".to_owned());
         for node in &mut graph.nodes {
-            if node.kind == NodeKind::Task {
+            if node.is_shard_root() {
                 node.branch = Some("task/AC-001-t1".to_owned());
                 node.worktree = Some(
                     root.join(WORKTREES_DIR)
@@ -124,7 +123,7 @@ mod tests {
             ..managed_graph
                 .nodes
                 .iter()
-                .find(|n| n.kind == NodeKind::Task)
+                .find(|n| n.is_shard_root())
                 .unwrap()
                 .clone()
         });

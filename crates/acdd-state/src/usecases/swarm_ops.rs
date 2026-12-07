@@ -45,7 +45,7 @@ pub(crate) fn resolve_nearest_coordinator_and_thread(
         let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == nid) else {
             break;
         };
-        if matches!(node.kind, NodeKind::Container | NodeKind::Task) {
+        if node.kind == NodeKind::Container {
             if nearest_container.is_none() {
                 nearest_container = Some(node.node_id.as_str());
             }
@@ -460,7 +460,7 @@ pub(crate) fn handle_swarm_pulse(
                 continue;
             }
         }
-        if matches!(node.kind, NodeKind::Container | NodeKind::Task) {
+        if node.kind == NodeKind::Container {
             match node.status {
                 NodeStatus::Pending
                 | NodeStatus::Ready

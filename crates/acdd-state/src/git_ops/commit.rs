@@ -146,17 +146,50 @@ pub fn is_protected_main_branch(branch: Option<&str>) -> bool {
     )
 }
 
+fn format_claim_trailer(run_id: &RunId, node_id: &str, claim_revision: u32) -> String {
+    format!(
+        "Acdd-Claim: {}/{}/{}",
+        run_id.as_str(),
+        node_id,
+        claim_revision
+    )
+}
+
+/// Return the tree OID of `commit_oid`.
+pub(crate) fn commit_tree(worktree: &Path, commit_oid: &str) -> Result<TreeOid, AcddError> {
+    let tree_spec = format!("{commit_oid}^{{tree}}");
+    let tree_raw = run_git_stdout(
+        worktree,
+        &["rev-parse", "--verify", &tree_spec],
+        None,
+        ErrorCode::ExternalGitDrift,
+    )?;
+    TreeOid::new(tree_raw).map_err(AcddError::from)
+}
+
+/// If `HEAD` in `worktree` already carries the exact `Acdd-Claim` trailer for
+/// `(run_id, node_id, claim_revision)` and has a single parent, return `Some(HEAD^)`.
+pub(crate) fn head_parent_if_exact_claim_commit(
+    worktree: &Path,
+    run_id: &RunId,
+    node_id: &str,
+    claim_revision: u32,
+) -> Result<Option<CommitOid>, AcddError> {
+    let head = current_head_commit(worktree)?;
+    let trailer = format_claim_trailer(run_id, node_id, claim_revision);
+    if commit_has_exact_trailer(worktree, head.as_str(), &trailer)? {
+        let (_, parent) = commit_tree_and_single_parent(worktree, head.as_str())?;
+        return Ok(Some(parent));
+    }
+    Ok(None)
+}
+
 /// Create or idempotently recover a scoped plumbing commit while verifying the staged scoped subset matches `expected_scoped_tree`.
 pub fn create_scoped_commit_with_expected(
     req: &ScopedCommitReq,
     expected_scoped_tree: Option<&TreeOid>,
 ) -> Result<ScopedCommitResp, AcddError> {
-    let claim_trailer = format!(
-        "Acdd-Claim: {}/{}/{}",
-        req.run_id.as_str(),
-        req.node_id,
-        req.claim_revision
-    );
+    let claim_trailer = format_claim_trailer(&req.run_id, &req.node_id, req.claim_revision);
 
     ensure_branch_writable(&req.worktree, req.allow_main)?;
     let actual_head = current_head_commit(&req.worktree)?;
@@ -641,14 +674,10 @@ fn commit_tree_and_single_parent(
             format!("commit '{commit_oid}' does not have exactly one parent"),
         ));
     }
-    let tree_spec = format!("{commit_oid}^{{tree}}");
-    let tree_raw = run_git_stdout(
-        worktree,
-        &["rev-parse", "--verify", &tree_spec],
-        None,
-        ErrorCode::ExternalGitDrift,
-    )?;
-    Ok((TreeOid::new(tree_raw)?, CommitOid::new(fields[1])?))
+    Ok((
+        commit_tree(worktree, commit_oid)?,
+        CommitOid::new(fields[1])?,
+    ))
 }
 
 fn diff_tree_paths(worktree: &Path, base: &str, new: &str) -> Result<Vec<String>, AcddError> {

@@ -153,11 +153,7 @@ pub fn active_node_context(
     let primary = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
     let state_db = acdd_core::config::resolve_effective_state_db_path(&primary, state_db, adapter);
     let Some((run, graph, node)) = resolve_worktree_active_run_node(&state_db, root, &|n| {
-        n.status == NodeStatus::InProgress
-            && matches!(
-                n.kind,
-                acdd_state::types::NodeKind::RootGate | acdd_state::types::NodeKind::TaskGate
-            )
+        n.status == NodeStatus::InProgress && n.kind == acdd_state::types::NodeKind::Gate
     })?
     else {
         return Ok(None);
@@ -196,7 +192,7 @@ pub fn active_node_context(
     Ok(Some(acdd_index::reader::ActiveNodeContext {
         run_id: run.run_id,
         node_cursor,
-        is_root_gate: node.kind == acdd_state::types::NodeKind::RootGate,
+        is_root_gate: node.kind == acdd_state::types::NodeKind::Gate && node.task_ref.is_none(),
         is_in_place: node.isolation == acdd_state::types::IsolationMode::InPlace,
         baseline_commit: node.baseline_commit.as_ref().map(|c| c.as_str().to_owned()),
         claim_tree: node.claim_tree.as_ref().map(|t| t.as_str().to_owned()),

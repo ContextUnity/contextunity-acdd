@@ -2,8 +2,8 @@
 //! `immutable` / `need:` drift detection, `receipt: true` container closure, and DAG advancement.
 
 use crate::machine::graph::{
-    active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
-    resolve_gate_def_in_snapshot,
+    active_claim_for_node, build_preconditions, container_scope, find_node, find_shard_root,
+    is_post_task_root_node, resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
@@ -12,32 +12,34 @@ use crate::machine::inputs::{
 use crate::machine::schedule::{
     all_non_cancelled_tasks_completed, check_post_task_integration_barrier,
 };
-use crate::machine::swarm::{apply_post_submit_swarm_transitions, SwarmEvalContext};
+use crate::machine::swarm::SwarmEvalContext;
 use crate::machine::verify::detect_scope_violations;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
-    ClaimOutcomePatch, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, NodeKind,
-    NodeStatus, NodeStatusPatch, PredecessorTreeExpectation, RunGraphSnapshot, RunStatus,
-    SubmitAction, TraceStatus, TransitionPlan, ValidatedObservations,
+    ClaimOutcomePatch, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
+    PredecessorTreeExpectation, RunGraphSnapshot, RunStatus, SubmitAction, TraceStatus,
+    TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{GateSelector, TreeOid, WorkerId};
-use acdd_spec::SubtaskStatus;
+use acdd_core::ids::{GateSelector, NodeCursor, TreeOid, WorkerId};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 mod parallel;
 mod reject;
 mod review_evidence;
-pub(crate) use parallel::{
-    activate_node_and_parallel_children, finalize_parallel_barrier_failure,
-    has_barrier_pending_siblings_pub, is_branch_in_progress, parse_findings_artifact,
-    promote_parallel_window, resolve_parallel_parent, shares_parallel_ancestor,
-    unlock_eligible_pending_tasks_for_patches,
+mod swarm_transitions;
+use parallel::{
+    activate_pass_chain, close_shard_root, finalize_parallel_barrier_failure, make_gate_artifact,
+    promote_parallel_window, propagate_container_completion, PassChainOutcome, PropagationOutcome,
 };
-use parallel::{handle_root_container_completion, has_barrier_pending_siblings};
+pub(crate) use parallel::{
+    has_barrier_pending_siblings, is_branch_in_progress, parse_findings_artifact,
+    resolve_parallel_parent, shares_parallel_ancestor, subtree_activation_limit,
+};
 use reject::evaluate_reject;
 use review_evidence::validate_review_evidence;
+use swarm_transitions::apply_post_submit_swarm_transitions;
 
 /// Evaluate a `submit` (`pass` or `reject`) purely against `snapshot`, `profile`, and `obs`.
 pub fn evaluate_submit(
@@ -161,8 +163,7 @@ fn enforce_independent_from(
                     .collect::<Vec<_>>()
                     .join(".");
                 for task_node in &snapshot.nodes {
-                    if task_node.kind != NodeKind::Task || task_node.status == NodeStatus::Cancelled
-                    {
+                    if !task_node.is_shard_root() || task_node.status == NodeStatus::Cancelled {
                         continue;
                     }
                     let Some(ref task_ref) = task_node.task_ref else {
@@ -213,49 +214,55 @@ fn resolve_local_selector<'a>(
     node: &GateNodeRecord,
     gates: &[acdd_core::ids::GateId],
 ) -> Result<&'a GateNodeRecord, AcddError> {
+    let mut candidates = Vec::new();
+    if let Ok(cursor) = NodeCursor::from_node_id(&node.node_id) {
+        match cursor {
+            NodeCursor::Task {
+                task,
+                gates: mut cur_gates,
+            } => {
+                cur_gates.pop();
+                if !cur_gates.is_empty() {
+                    cur_gates.extend(gates.iter().cloned());
+                    if let Ok(nid) = NodeCursor::task(task.clone(), cur_gates).to_node_id() {
+                        candidates.push(nid);
+                    }
+                }
+                if let Ok(nid) = NodeCursor::task(task, gates.to_vec()).to_node_id() {
+                    candidates.push(nid);
+                }
+            }
+            NodeCursor::Root(mut cur_gates) => {
+                cur_gates.pop();
+                if !cur_gates.is_empty() {
+                    cur_gates.extend(gates.iter().cloned());
+                    if let Ok(nid) = NodeCursor::root(cur_gates).and_then(|c| c.to_node_id()) {
+                        candidates.push(nid);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(root_nid) = NodeCursor::root(gates.to_vec()).and_then(|c| c.to_node_id()) {
+        candidates.push(root_nid);
+    }
+    for nid in candidates {
+        if let Some(found) = snapshot.nodes.iter().find(|n| n.node_id == nid) {
+            return Ok(found);
+        }
+    }
     let joined = gates
         .iter()
         .map(|g| g.as_str())
         .collect::<Vec<_>>()
         .join(".");
-    let target_node_id = match node.kind {
-        NodeKind::TaskGate => {
-            let task_ref = node.task_ref.as_ref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("task_gate '{}' missing task_ref", node.node_id),
-                )
-            })?;
-            format!("task:{task_ref}:{joined}")
-        }
-        NodeKind::RootGate => {
-            if let Some(ref parent_id) = node.parent_id {
-                format!("{parent_id}.{joined}")
-            } else {
-                format!("root:{joined}")
-            }
-        }
-        _ => format!("root:{joined}"),
-    };
-
-    snapshot
-        .nodes
-        .iter()
-        .find(|n| n.node_id == target_node_id)
-        .or_else(|| {
-            // Fallback: try direct `root:<joined>` if local selector references a top-level root gate.
-            let root_id = format!("root:{joined}");
-            snapshot.nodes.iter().find(|n| n.node_id == root_id)
-        })
-        .ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "selector '{joined}' referenced from '{}' does not match any gate node",
-                    node.node_id
-                ),
-            )
-        })
+    Err(AcddError::new(
+        ErrorCode::WorkflowSchemaInvalid,
+        format!(
+            "selector '{joined}' referenced from '{}' does not match any gate node",
+            node.node_id
+        ),
+    ))
 }
 
 fn evaluate_pass(
@@ -279,7 +286,8 @@ fn evaluate_pass(
 
     // 1. Scope barrier check.
     let admitted_scope = container_scope(snapshot, node);
-    let is_unscoped_root = node.kind == NodeKind::RootGate && admitted_scope.is_empty();
+    let is_unscoped_root =
+        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
     let violations = detect_scope_violations(
         snapshot,
@@ -412,30 +420,28 @@ fn evaluate_pass(
     complete_patch.active_span_id = Some(None);
     transition.node_patches.push(complete_patch);
 
-    let is_leaf_swarm_gate = node.kind == NodeKind::TaskGate && gate.is_leaf_swarm();
-    // Advance `pass:` target inside the same container/level.
-    if !is_leaf_swarm_gate {
-        if let Some(ref pass_id) = gate.pass {
-            let next_node = snapshot
-                .nodes
-                .iter()
-                .find(|n| n.parent_id == node.parent_id && n.gate_id == *pass_id)
-                .ok_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!(
-                            "pass target '{pass_id}' not found in container of '{}'",
-                            node.node_id
-                        ),
-                    )
-                })?;
-            activate_node_and_parallel_children(
+    let closes_container = profile.gate_closes_container(snapshot, node, gate);
+    let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
+    // Advance `pass:` target or omitted-pass linear sibling inside the same container (skipping pre-completed nodes).
+    let mut activated_pass_target = false;
+    let mut pass_terminal: Option<&GateNodeRecord> = None;
+    if !is_leaf_swarm_gate && !closes_container {
+        let in_linear_container = node.parent_id.as_deref().is_some_and(|pid| {
+            find_node(snapshot, pid)
+                .is_ok_and(|p| crate::machine::tree::is_linear_container(snapshot, profile, p))
+        });
+        if gate.pass.is_some() || in_linear_container {
+            match activate_pass_chain(
                 snapshot,
                 profile,
-                next_node,
+                node,
+                gate.pass.as_deref(),
                 &mut watch_ids,
                 &mut transition.node_patches,
-            );
+            )? {
+                PassChainOutcome::Activated => activated_pass_target = true,
+                PassChainOutcome::Exhausted(terminal) => pass_terminal = terminal,
+            }
         }
     }
 
@@ -491,26 +497,23 @@ fn evaluate_pass(
         }
     }
 
-    // Handle container completion & readiness fan-out for terminal/receipt gates.
-    if profile.gate_closes_container(snapshot, node, gate) {
-        match node.kind {
-            NodeKind::TaskGate => {
-                if let Some(early) = handle_task_receipt_completion(
-                    snapshot,
-                    profile,
-                    obs,
-                    node,
-                    gate,
-                    claim_revision,
-                    current_tree,
-                    input,
-                    &mut watch_ids,
-                    &mut transition,
-                )? {
-                    return Ok(early);
-                }
-            }
-            NodeKind::RootGate => handle_root_receipt_completion(
+    // Handle receipt closure & unified upward parent_id container/shard/run propagation.
+    let shard_root = find_shard_root(snapshot, node);
+    if closes_container {
+        if let Some(sr) = shard_root {
+            close_shard_root(
+                snapshot,
+                profile,
+                obs,
+                node,
+                sr,
+                current_tree,
+                Some(input),
+                &mut watch_ids,
+                &mut transition,
+            )?;
+        } else {
+            handle_root_receipt_completion(
                 snapshot,
                 obs,
                 node,
@@ -518,24 +521,35 @@ fn evaluate_pass(
                 current_tree,
                 input,
                 &mut transition,
-            )?,
-            _ => {}
+            )?;
         }
     }
 
-    // Handle root container completion (e.g., `blueprint_synthesis.review` or `mode: parallel` container).
-    if let Some(early) = handle_root_container_completion(
-        snapshot,
-        profile,
-        obs,
-        node,
-        gate,
-        claim_revision,
-        current_tree,
-        &mut watch_ids,
-        &mut transition,
-    )? {
-        return Ok(early);
+    if closes_container
+        || (!activated_pass_target && gate.pass.is_none())
+        || (gate.pass.is_some() && !activated_pass_target && !is_leaf_swarm_gate)
+    {
+        let start_node = if closes_container {
+            shard_root.unwrap_or(node)
+        } else {
+            pass_terminal.unwrap_or(node)
+        };
+        if let PropagationOutcome::Early(eval) = propagate_container_completion(
+            snapshot,
+            profile,
+            obs,
+            start_node,
+            node,
+            gate,
+            claim_revision,
+            current_tree,
+            input,
+            &[],
+            &mut watch_ids,
+            &mut transition,
+        )? {
+            return Ok(*eval);
+        }
     }
 
     transition.preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
@@ -746,7 +760,7 @@ fn validate_pre_task_tasks_proof(
     let expected_refs: BTreeSet<&str> = snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task && n.status != NodeStatus::Cancelled)
+        .filter(|n| n.is_shard_root() && n.status != NodeStatus::Cancelled)
         .filter_map(|n| n.task_ref.as_ref().map(|t| t.as_str()))
         .collect();
     if expected_refs.is_empty() {
@@ -806,198 +820,6 @@ fn validate_pre_task_tasks_proof(
         }
     }
     Ok(())
-}
-
-fn make_gate_artifact<T: serde::Serialize>(
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    kind: ArtifactKind,
-    payload: &T,
-    input: &SubmitInput,
-    obs: &ValidatedObservations,
-    label: &str,
-) -> Result<GateArtifactRecord, AcddError> {
-    Ok(GateArtifactRecord {
-        run_id: snapshot.run.run_id.clone(),
-        node_id: node.node_id.clone(),
-        claim_revision: node.claim_revision,
-        kind,
-        payload_json: serde_json::to_string(payload).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to serialize {label}: {err}"),
-            )
-        })?,
-        snapshot_commit: input.snapshot_commit.clone(),
-        created_at: obs.now_utc.clone(),
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn handle_task_receipt_completion<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
-    node: &'a GateNodeRecord,
-    gate: &MachineGateDef,
-    claim_revision: u32,
-    current_tree: &TreeOid,
-    input: &SubmitInput,
-    watch_ids: &mut Vec<&'a str>,
-    transition: &mut TransitionPlan,
-) -> Result<Option<SubmitEvaluation>, AcddError> {
-    let parent_id = node.parent_id.as_deref().ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("task_gate '{}' has no parent task container", node.node_id),
-        )
-    })?;
-    let parent_task = find_node(snapshot, parent_id)?;
-    let task_ref = parent_task.task_ref.as_ref().ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("task container '{parent_id}' missing task_ref"),
-        )
-    })?;
-    watch_ids.push(parent_task.node_id.as_str());
-
-    for sub in snapshot
-        .subtasks
-        .iter()
-        .filter(|s| s.node_id == parent_task.node_id)
-    {
-        if !matches!(
-            sub.status,
-            SubtaskStatus::Completed | SubtaskStatus::Cancelled
-        ) {
-            return Err(AcddError::new(
-                ErrorCode::GateVerificationFailed,
-                format!(
-                    "cannot complete task '{task_ref}': subtask '{}' is '{}' (expected completed or cancelled)",
-                    sub.subtask_ref, sub.status
-                ),
-            ));
-        }
-        if !sub
-            .evidence
-            .as_deref()
-            .is_some_and(|e| !e.trim().is_empty())
-        {
-            return Err(AcddError::new(
-                ErrorCode::GateVerificationFailed,
-                format!(
-                    "cannot complete task '{task_ref}': subtask '{}' missing non-empty evidence",
-                    sub.subtask_ref
-                ),
-            ));
-        }
-    }
-
-    let mut task_patch = NodeStatusPatch::status_only(&parent_task.node_id, NodeStatus::Completed);
-    // Preserve the latest non-zero accepted_tree from the parent task or a completed sibling gate
-    // when the closing gate itself uses `save: none` (zero TreeOid), so `TASK_NOT_INTEGRATED`
-    // and branch landing cannot be bypassed by a state-only `deliver` gate.
-    let is_non_zero = |t: &TreeOid| !t.as_str().bytes().all(|b| b == b'0');
-    let effective_accepted_tree = if is_non_zero(current_tree) {
-        current_tree.clone()
-    } else if let Some(prev) = parent_task
-        .accepted_tree
-        .as_ref()
-        .filter(|t| is_non_zero(t))
-    {
-        prev.clone()
-    } else {
-        snapshot
-            .nodes
-            .iter()
-            .filter(|n| {
-                n.kind == NodeKind::TaskGate
-                    && n.parent_id.as_deref() == Some(parent_task.node_id.as_str())
-                    && n.status == NodeStatus::Completed
-            })
-            .filter_map(|n| n.accepted_tree.as_ref().filter(|t| is_non_zero(t)))
-            .next_back()
-            .cloned()
-            .unwrap_or_else(|| current_tree.clone())
-    };
-    task_patch.accepted_tree = Some(Some(effective_accepted_tree));
-    let mut inv = parent_task.invariants.clone();
-    for v in &input.verified_invariants {
-        if !inv.verified.contains(v) {
-            inv.verified.push(v.clone());
-        }
-    }
-    task_patch.invariants = Some(inv.clone());
-    transition.node_patches.push(task_patch);
-
-    for sibling in &snapshot.nodes {
-        if sibling.kind == NodeKind::TaskGate
-            && sibling.parent_id.as_deref() == Some(parent_task.node_id.as_str())
-            && sibling.node_id != node.node_id
-            && sibling.status == NodeStatus::Pending
-        {
-            watch_ids.push(sibling.node_id.as_str());
-            transition.node_patches.push(NodeStatusPatch::status_only(
-                &sibling.node_id,
-                NodeStatus::Cancelled,
-            ));
-        }
-    }
-
-    transition
-        .dependency_patches
-        .push(DependencySatisfiedPatch {
-            depends_on_ref: task_ref.clone(),
-            dependent_task_ref: None,
-            satisfied: true,
-        });
-
-    let receipt_payload = json!({
-        "run_id": snapshot.run.run_id.as_str(),
-        "node_cursor": input.node_cursor.to_string(),
-        "gate_id": node.gate_id,
-        "worker_id": input.worker_id.as_str(),
-        "claim_revision": node.claim_revision,
-        "contract_revision": node.contract_revision,
-        "candidate_tree": current_tree.as_str(),
-        "committed_oid": input.snapshot_commit.as_ref().map(|c| c.as_str()),
-        "accepted_at": obs.now_utc,
-        "rollup": {
-            "verified_invariants": inv,
-            "review_summary": input.summary,
-        }
-    });
-    transition.new_artifacts.push(make_gate_artifact(
-        snapshot,
-        node,
-        ArtifactKind::Receipt,
-        &receipt_payload,
-        input,
-        obs,
-        "task receipt",
-    )?);
-
-    parallel::unblock_newly_ready_tasks(
-        snapshot,
-        profile,
-        task_ref,
-        obs,
-        watch_ids,
-        &mut transition.node_patches,
-    );
-
-    parallel::complete_swarm_container_and_advance(
-        snapshot,
-        profile,
-        obs,
-        node,
-        gate,
-        parent_task,
-        claim_revision,
-        current_tree,
-        watch_ids,
-        transition,
-    )
 }
 
 fn handle_root_receipt_completion(
@@ -1115,7 +937,7 @@ pub(crate) fn resolve_need_targets<'a>(
                 .join(".");
             let mut out = Vec::new();
             for task_node in &snapshot.nodes {
-                if task_node.kind != NodeKind::Task || task_node.status == NodeStatus::Cancelled {
+                if !task_node.is_shard_root() || task_node.status == NodeStatus::Cancelled {
                     continue;
                 }
                 if let Some(ref task_ref) = task_node.task_ref {

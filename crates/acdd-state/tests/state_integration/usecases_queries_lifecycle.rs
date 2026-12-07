@@ -3631,7 +3631,6 @@ fn resume_pending_tombstone_cleanups_handles_linked_and_missing_worktree() {
 fn build_path_policy_trace_pruning_and_checkout_config_invariants() {
     use acdd_core::config::{ACDD_DIR, WORKTREES_DIR};
     use acdd_state::store::sqlite::SqliteStateReader;
-    use acdd_state::types::NodeKind;
     use acdd_state::usecases::lifecycle::{
         build_path_policy, checkout_config, prune_old_run_trace_dirs,
     };
@@ -3650,7 +3649,7 @@ fn build_path_policy_trace_pruning_and_checkout_config_invariants() {
     graph.run.spec_path = Some("docs/milestones/AC-001.md".to_owned());
     graph.run.branch = Some("feature/user-owned".to_owned());
     for node in &mut graph.nodes {
-        if node.kind == NodeKind::Task {
+        if node.is_shard_root() {
             node.branch = Some("task/AC-001-t1".to_owned());
             node.worktree = Some(
                 root.join(WORKTREES_DIR)

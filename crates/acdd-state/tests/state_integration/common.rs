@@ -649,7 +649,7 @@ pub fn build_rich_graph(
         make_node(
             "task:t1",
             Some("tasks#0"),
-            NodeKind::Task,
+            NodeKind::Container,
             Some(t1.clone()),
             "__task__",
             1,
@@ -659,7 +659,7 @@ pub fn build_rich_graph(
         make_node(
             "task:t1:build",
             Some("task:t1"),
-            NodeKind::TaskGate,
+            NodeKind::Gate,
             Some(t1.clone()),
             "build",
             2,
@@ -669,7 +669,7 @@ pub fn build_rich_graph(
         make_node(
             "task:t1:review",
             Some("task:t1"),
-            NodeKind::TaskGate,
+            NodeKind::Gate,
             Some(t1),
             "review",
             3,
@@ -679,7 +679,7 @@ pub fn build_rich_graph(
         make_node(
             "task:t2",
             Some("tasks#0"),
-            NodeKind::Task,
+            NodeKind::Container,
             Some(t2.clone()),
             "__task__",
             4,
@@ -689,7 +689,7 @@ pub fn build_rich_graph(
         make_node(
             "task:t2:build",
             Some("task:t2"),
-            NodeKind::TaskGate,
+            NodeKind::Gate,
             Some(t2.clone()),
             "build",
             5,
@@ -699,7 +699,7 @@ pub fn build_rich_graph(
         make_node(
             "root:handoff",
             None,
-            NodeKind::RootGate,
+            NodeKind::Gate,
             None,
             "handoff",
             6,

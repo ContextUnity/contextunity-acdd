@@ -310,7 +310,7 @@ fn guide_content_and_surfaces_matrix() {
             }
             "gates" => {
                 let when = value["when"].to_string().to_lowercase();
-                for term in ["boolean", "tag", "tasks", "task_gate", "root_gate"] {
+                for term in ["boolean", "tag", "tasks", "container", "gate"] {
                     assert!(when.contains(term), "when expression must explain {term}");
                 }
                 let transitions = value["transitions"].to_string().to_lowercase();

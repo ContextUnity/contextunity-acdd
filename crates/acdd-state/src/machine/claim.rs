@@ -103,22 +103,14 @@ fn admit_reclaim_in_progress(
     let (claim_insert, patch) = build_claim_admission(node, new_claim_rev, input, &obs.now_utc);
 
     let mut node_patches = vec![patch];
-    if node.kind == NodeKind::TaskGate {
-        if let Some(parent_task) = node
-            .parent_id
-            .as_deref()
-            .and_then(|parent_id| find_node(snapshot, parent_id).ok())
-            .filter(|parent| {
-                parent.worktree.as_deref() != Some(input.worktree.as_str())
-                    || parent.branch != input.branch
-            })
-        {
-            let mut parent_patch =
-                NodeStatusPatch::status_only(&parent_task.node_id, parent_task.status);
-            parent_patch.worktree = Some(Some(input.worktree.clone()));
-            parent_patch.branch = Some(input.branch.clone());
-            node_patches.push(parent_patch);
-        }
+    if let Some(parent_task) = crate::machine::graph::find_shard_root(snapshot, node).filter(|p| {
+        p.worktree.as_deref() != Some(input.worktree.as_str()) || p.branch != input.branch
+    }) {
+        let mut parent_patch =
+            NodeStatusPatch::status_only(&parent_task.node_id, parent_task.status);
+        parent_patch.worktree = Some(Some(input.worktree.clone()));
+        parent_patch.branch = Some(input.branch.clone());
+        node_patches.push(parent_patch);
     }
 
     let transition = TransitionPlan {
@@ -154,7 +146,7 @@ fn collect_active_mutating_leaves<'a>(
     branch: &'a crate::types::GateNodeRecord,
     out: &mut Vec<&'a crate::types::GateNodeRecord>,
 ) -> Result<(), AcddError> {
-    if matches!(branch.kind, NodeKind::Container | NodeKind::Task) {
+    if branch.kind == NodeKind::Container {
         for child in &snapshot.nodes {
             if child.parent_id.as_deref() == Some(branch.node_id.as_str())
                 && crate::machine::submit::is_branch_in_progress(snapshot, child)
@@ -188,7 +180,7 @@ pub fn admit_claim(
         return admit_reclaim_in_progress(snapshot, obs, input, node);
     }
 
-    if node.kind == NodeKind::TaskGate
+    if node.task_ref.is_some()
         && matches!(node.status, NodeStatus::Pending | NodeStatus::Ready)
         && !pre_task_barrier_satisfied(snapshot)
     {
@@ -201,7 +193,7 @@ pub fn admit_claim(
             })
             .min_by_key(|n| {
                 (
-                    n.kind != NodeKind::RootGate,
+                    n.kind != NodeKind::Gate,
                     !matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress),
                     n.seq_order,
                 )
@@ -313,12 +305,7 @@ pub fn admit_claim(
         }
     }
 
-    if parent_is_parallel
-        && matches!(
-            node.kind,
-            NodeKind::RootGate | NodeKind::Container | NodeKind::TaskGate
-        )
-    {
+    if parent_is_parallel {
         let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
         if my_gate.save != crate::workflow::SavePolicy::None {
             let my_scope = container_scope(snapshot, node);
@@ -374,20 +361,20 @@ pub fn admit_claim(
     let mut node_patches = Vec::new();
     let mut watch_ids = vec![node.node_id.as_str()];
 
-    if node.kind == NodeKind::TaskGate {
-        let parent_id = node.parent_id.as_deref().ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("task_gate '{node_id}' has no parent task container"),
-            )
-        })?;
-        let parent_task = find_node(snapshot, parent_id)?;
+    if node.task_ref.is_some() {
+        let parent_task =
+            crate::machine::graph::find_shard_root(snapshot, node).ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("shard gate '{node_id}' has no shard-root task container"),
+                )
+            })?;
         watch_ids.push(parent_task.node_id.as_str());
 
         let task_ref = parent_task.task_ref.as_ref().ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                format!("parent node '{parent_id}' missing task_ref"),
+                format!("parent node '{}' missing task_ref", parent_task.node_id),
             )
         })?;
 

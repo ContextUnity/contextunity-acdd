@@ -439,7 +439,10 @@ where
     let mut task_rows_by_run: BTreeMap<String, Vec<TaskLocation>> = BTreeMap::new();
     {
         let mut stmt = conn
-            .prepare("SELECT run_id, worktree, branch FROM gate_nodes WHERE kind = 'task'")
+            .prepare(
+                "SELECT run_id, worktree, branch FROM gate_nodes
+                 WHERE kind IN ('container', 'task') AND task_ref IS NOT NULL AND gate_id = '__task__'",
+            )
             .map_err(|err| {
                 AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

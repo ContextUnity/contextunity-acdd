@@ -110,9 +110,9 @@ pub struct GateNodeRecord {
     pub parent_id: Option<String>,
     /// Structural node kind.
     pub kind: NodeKind,
-    /// Owning task reference (`None` for `Container` and `RootGate`).
+    /// Owning task/shard reference (`None` for root nodes, `Some(task_ref)` inside a task/swarm shard).
     pub task_ref: Option<TaskRef>,
-    /// Gate identifier (`"__task__"` for `Task`, block key for `Container`).
+    /// Gate identifier (`"__task__"` for shard-root container, block key for other nodes).
     pub gate_id: String,
     /// Deterministic topological/declaration sequence order.
     pub seq_order: u32,
@@ -167,6 +167,13 @@ pub struct GateNodeRecord {
     /// Input token count from the previous agent runner invocation (if available).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_context_tokens: Option<u64>,
+}
+
+impl GateNodeRecord {
+    /// Return `true` when this node is a materialized shard-root container (`task:<task_ref>`).
+    pub fn is_shard_root(&self) -> bool {
+        self.kind == NodeKind::Container && self.task_ref.is_some() && self.gate_id == "__task__"
+    }
 }
 
 /// Row representation for the `task_dependencies` table.

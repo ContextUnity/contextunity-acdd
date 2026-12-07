@@ -4,8 +4,8 @@ use super::specs::compute_archive_relpath;
 use crate::git_ops::worktree::{canonicalize_macos_var, resolve_repo_layout, RepoWorktreeLayout};
 use crate::store::traits::{StateBackend, StateReader};
 use crate::types::{
-    ClaimOutcome, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, RunGraphSnapshot,
-    RunRecord, RunStatus, SaveAction, WorktreeLifecycle,
+    ClaimOutcome, GateNodeRecord, IsolationMode, ListRunsReq, RunGraphSnapshot, RunRecord,
+    RunStatus, SaveAction, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::{validate_workflow, GateDef, ResolvedWorkflow, WorkflowValidationOptions};
@@ -401,11 +401,7 @@ pub fn resolve_node_worktree(
     if let Some(ref wt) = node.worktree {
         return canonicalize_macos_var(Path::new(wt));
     }
-    if node.kind == NodeKind::TaskGate {
-        if let Some(ref wt) = run.worktree {
-            return canonicalize_macos_var(Path::new(wt));
-        }
-    } else if let Some(ref wt) = run.worktree {
+    if let Some(ref wt) = run.worktree {
         return canonicalize_macos_var(Path::new(wt));
     }
     canonicalize_macos_var(&config.worktree)
@@ -431,15 +427,8 @@ pub fn resolve_bound_node_worktree(
         })
         .map(|c| c.worktree.as_str())
         .or_else(|| {
-            let task_node = match node.kind {
-                NodeKind::Task => Some(node),
-                NodeKind::TaskGate => node
-                    .parent_id
-                    .as_deref()
-                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid)),
-                _ => None,
-            };
-            task_node.and_then(|t| crate::machine::scope::task_bound_worktree(snapshot, t))
+            crate::machine::graph::find_shard_root(snapshot, node)
+                .and_then(|t| crate::machine::scope::task_bound_worktree(snapshot, t))
         })
         .or_else(|| {
             node.worktree

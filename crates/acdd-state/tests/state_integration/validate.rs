@@ -344,7 +344,7 @@ fn validate_workspace_config_profile_and_spec_matrix() {
             run_id: r_done.clone(),
             node_id: "task:t1".to_owned(),
             parent_id: None,
-            kind: NodeKind::Task,
+            kind: NodeKind::Container,
             task_ref: Some(TaskRef::new("t1").unwrap()),
             gate_id: "__task__".to_owned(),
             seq_order: 0,

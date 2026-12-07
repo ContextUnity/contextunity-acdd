@@ -244,6 +244,17 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
                         ),
                     )
                 })?;
+                rw_conn
+                    .set_db_config(
+                        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                        true,
+                    )
+                    .map_err(|cfg_err| {
+                        AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!("failed to disable SQLite checkpoint-on-close: {cfg_err}"),
+                        )
+                    })?;
                 configure_read_only_conn(&rw_conn, &confined).map_err(|pragma_err| {
                     AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,
@@ -386,7 +397,9 @@ impl StateReader for SqliteStateReader {
         run_id: &RunId,
         node_id: &str,
     ) -> Result<Option<GateNodeRecord>, AcddError> {
-        self.with_conn_or_default(None, |conn| reader::load_node(conn, run_id, node_id))
+        self.with_versioned_conn_or_default(None, |conn, schema_version| {
+            reader::load_node_with_version(conn, run_id, node_id, schema_version)
+        })
     }
 
     fn latest_claim(

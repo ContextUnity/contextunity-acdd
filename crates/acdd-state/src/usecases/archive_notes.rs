@@ -85,7 +85,7 @@ pub(super) fn build_archive_render_input(
     let mut deferred_findings = Vec::new();
 
     for node in &snapshot.nodes {
-        if node.kind != NodeKind::Task {
+        if !node.is_shard_root() {
             continue;
         }
         let Some(ref tref) = node.task_ref else {
@@ -124,9 +124,8 @@ pub(super) fn build_archive_render_input(
             .nodes
             .iter()
             .filter(|g| {
-                g.kind == NodeKind::TaskGate
-                    && (g.parent_id.as_deref() == Some(node.node_id.as_str())
-                        || g.node_id.starts_with(&prefix))
+                g.kind == NodeKind::Gate
+                    && (g.task_ref.as_ref() == Some(tref) || g.node_id.starts_with(&prefix))
             })
             .map(|g| (g.node_id.as_str(), g))
             .collect();
@@ -307,7 +306,7 @@ pub(crate) mod tests {
                     run_id: run_id.clone(),
                     node_id: "task:T1".to_owned(),
                     parent_id: None,
-                    kind: NodeKind::Task,
+                    kind: NodeKind::Container,
                     task_ref: Some(TaskRef::new("T1").expect("task_ref")),
                     gate_id: "__task__".to_owned(),
                     seq_order: 1,
@@ -340,7 +339,7 @@ pub(crate) mod tests {
                     run_id: run_id.clone(),
                     node_id: "task:T1:deliver".to_owned(),
                     parent_id: Some("task:T1".to_owned()),
-                    kind: NodeKind::TaskGate,
+                    kind: NodeKind::Gate,
                     task_ref: Some(TaskRef::new("T1").expect("task_ref")),
                     gate_id: "deliver".to_owned(),
                     seq_order: 2,

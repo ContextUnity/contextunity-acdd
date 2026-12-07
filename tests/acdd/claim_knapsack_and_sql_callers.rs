@@ -132,7 +132,7 @@ fn sample_claim_request(
         run_id,
         node_id: "task:t1:build".to_owned(),
         parent_id: Some("task:t1".to_owned()),
-        kind: NodeKind::TaskGate,
+        kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),
         seq_order: 1,

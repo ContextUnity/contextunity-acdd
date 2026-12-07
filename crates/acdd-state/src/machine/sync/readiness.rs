@@ -1,10 +1,31 @@
 //! Container readiness reconciliation and canonical `seq_order` computation for `sync`.
 
-use super::patch::{collect_descendant_ids, is_active_status, PatchAccumulator};
+use super::patch::{is_active_status, is_target_precompleted_skip, PatchAccumulator};
 use crate::machine::graph::{is_pre_task_root_node, is_swarm_container_node};
 use crate::machine::inputs::MachineProfileInput;
+use crate::machine::tree::{collect_descendant_nodes_with_added, resolve_gate_def_in_snapshot};
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) fn reconcile_container_children<'a>(
+    container_id: &str,
+    demote: bool,
+    snap: &'a RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    added: &mut [GateNodeRecord],
+    acc: &mut PatchAccumulator<'a>,
+    profile: Option<&MachineProfileInput>,
+) {
+    let child_ids = ordered_children_ids(container_id, snap, target, added);
+    if let Some(limit) =
+        profile.and_then(|p| parallel_container_limit(container_id, snap, added, p))
+    {
+        let prof = profile.expect("checked Some");
+        reconcile_parallel_children(&child_ids, limit, snap, target, added, acc, prof);
+    } else {
+        reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc, profile);
+    }
+}
 
 fn demote_ready_ordered_nodes<'a>(
     ordered_ids: &[String],
@@ -14,8 +35,10 @@ fn demote_ready_ordered_nodes<'a>(
 ) {
     let mut seen_non_terminal = false;
     for id in ordered_ids {
-        if let Some(a) = added.iter().find(|n| &n.node_id == id) {
-            if !matches!(a.status, NodeStatus::Completed | NodeStatus::Cancelled) {
+        if let Some(a) = added.iter_mut().find(|a| &a.node_id == id) {
+            if seen_non_terminal && a.status == NodeStatus::Ready {
+                a.status = NodeStatus::Pending;
+            } else if !matches!(a.status, NodeStatus::Completed | NodeStatus::Cancelled) {
                 seen_non_terminal = true;
             }
             continue;
@@ -34,7 +57,10 @@ fn demote_ready_ordered_nodes<'a>(
             acc.upsert(n, |patch| patch.new_status = NodeStatus::Pending);
             continue;
         }
-        let desc = collect_descendant_ids(snap, added, &n.node_id);
+        let desc: Vec<String> = collect_descendant_nodes_with_added(snap, added, &n.node_id)
+            .into_iter()
+            .map(|d| d.node_id.clone())
+            .collect();
         let desc_safe = desc.iter().all(|did| {
             snap.nodes
                 .iter()
@@ -69,13 +95,26 @@ fn parallel_container_limit(
         .iter()
         .chain(added.iter())
         .find(|n| n.node_id == container_id && n.kind == NodeKind::Container)?;
-    let gate =
-        crate::machine::graph::resolve_gate_def_in_snapshot(snap, profile, container).ok()?;
+    let gate = resolve_gate_def_in_snapshot(snap, profile, container).ok()?;
     (gate.mode == acdd_core::GateMode::Parallel)
         .then(|| gate.max_concurrency.unwrap_or(usize::MAX).max(1))
 }
 
-fn reconcile_parallel_children<'a>(
+fn is_precompleted_skip_in_sync<'a>(
+    id: &str,
+    snap: &'a RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    added: &[GateNodeRecord],
+    acc: &PatchAccumulator<'a>,
+) -> bool {
+    acc.status(snap, added, id) == Some(NodeStatus::Completed)
+        || target
+            .nodes
+            .iter()
+            .any(|t| t.node_id == id && is_target_precompleted_skip(t))
+}
+
+pub(super) fn reconcile_parallel_children<'a>(
     ordered_ids: &[String],
     limit: usize,
     snap: &'a RunGraphSnapshot,
@@ -90,7 +129,10 @@ fn reconcile_parallel_children<'a>(
         .count();
     let to_ready: Vec<String> = ordered_ids
         .iter()
-        .filter(|id| acc.status(snap, added, id) == Some(NodeStatus::Pending))
+        .filter(|id| {
+            acc.status(snap, added, id) == Some(NodeStatus::Pending)
+                && !is_precompleted_skip_in_sync(id, snap, target, added, acc)
+        })
         .take(limit.saturating_sub(active_count))
         .cloned()
         .collect();
@@ -102,28 +144,7 @@ fn reconcile_parallel_children<'a>(
             .chain(added.iter())
             .any(|n| n.node_id == id && n.kind == NodeKind::Container)
         {
-            let child_ids = ordered_children_ids(&id, snap, target, added);
-            if let Some(child_limit) = parallel_container_limit(&id, snap, added, profile) {
-                reconcile_parallel_children(
-                    &child_ids,
-                    child_limit,
-                    snap,
-                    target,
-                    added,
-                    acc,
-                    profile,
-                );
-            } else {
-                reconcile_ordered_sequence(
-                    &child_ids,
-                    false,
-                    snap,
-                    target,
-                    added,
-                    acc,
-                    Some(profile),
-                );
-            }
+            reconcile_container_children(&id, false, snap, target, added, acc, Some(profile));
         }
     }
 }
@@ -149,10 +170,10 @@ pub(super) fn reconcile_ordered_sequence<'a>(
         return;
     }
 
-    if let Some(first_pending) = ordered_ids
-        .iter()
-        .find(|id| acc.status(snap, added, id) == Some(NodeStatus::Pending))
-    {
+    if let Some(first_pending) = ordered_ids.iter().find(|id| {
+        acc.status(snap, added, id) == Some(NodeStatus::Pending)
+            && !is_precompleted_skip_in_sync(id, snap, target, added, acc)
+    }) {
         acc.set_status(snap, added, first_pending, NodeStatus::Ready);
         if snap
             .nodes
@@ -160,15 +181,7 @@ pub(super) fn reconcile_ordered_sequence<'a>(
             .chain(added.iter())
             .any(|n| &n.node_id == first_pending && n.kind == NodeKind::Container)
         {
-            let child_ids = ordered_children_ids(first_pending, snap, target, added);
-            if let Some(limit) =
-                profile.and_then(|p| parallel_container_limit(first_pending, snap, added, p))
-            {
-                let prof = profile.expect("checked Some");
-                reconcile_parallel_children(&child_ids, limit, snap, target, added, acc, prof);
-            } else {
-                reconcile_ordered_sequence(&child_ids, demote, snap, target, added, acc, profile);
-            }
+            reconcile_container_children(first_pending, demote, snap, target, added, acc, profile);
         }
     }
 }
@@ -195,6 +208,7 @@ pub(super) fn ordered_children_ids(
     let mut extras: Vec<&GateNodeRecord> = snap
         .nodes
         .iter()
+        .chain(added.iter())
         .filter(|n| n.parent_id.as_deref() == Some(parent_id) && !ids.contains(&n.node_id))
         .collect();
     extras.sort_by_key(|n| n.seq_order);
@@ -249,21 +263,31 @@ pub(super) fn reconcile_root_readiness<'a>(
             Some(profile),
         );
     }
+
+    let has_empty_pending_swarm = snapshot.nodes.iter().chain(added_nodes.iter()).any(|n| {
+        n.kind == NodeKind::Container
+            && !n.is_shard_root()
+            && is_swarm_container_node(snapshot, n)
+            && !snapshot
+                .nodes
+                .iter()
+                .chain(added_nodes.iter())
+                .any(|c| c.parent_id.as_deref() == Some(n.node_id.as_str()))
+            && acc
+                .status(snapshot, added_nodes, &n.node_id)
+                .is_some_and(|st| !matches!(st, NodeStatus::Completed | NodeStatus::Cancelled))
+    });
     let all_tasks_done = pre_ok
+        && !has_empty_pending_swarm
         && snapshot
             .nodes
             .iter()
-            .filter(|n| n.kind == NodeKind::Task)
+            .chain(added_nodes.iter())
+            .filter(|n| n.is_shard_root())
             .all(|n| {
-                matches!(
-                    acc.effective_status(n),
-                    NodeStatus::Completed | NodeStatus::Cancelled
-                )
-            })
-        && added_nodes
-            .iter()
-            .filter(|n| n.kind == NodeKind::Task)
-            .all(|n| matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
+                acc.status(snapshot, added_nodes, &n.node_id)
+                    .is_some_and(|st| matches!(st, NodeStatus::Completed | NodeStatus::Cancelled))
+            });
     if all_tasks_done {
         let post_top_ids = top_ids_for(added_nodes, false);
         reconcile_ordered_sequence(
@@ -276,42 +300,33 @@ pub(super) fn reconcile_root_readiness<'a>(
             Some(profile),
         );
     }
-    let container_ids: Vec<String> = snapshot
+
+    let container_ids: Vec<(String, bool)> = snapshot
         .nodes
         .iter()
+        .chain(added_nodes.iter())
         .filter(|n| {
             n.kind == NodeKind::Container
                 && !is_swarm_container_node(snapshot, n)
-                && matches!(
-                    acc.effective_status(n),
-                    NodeStatus::Ready | NodeStatus::InProgress
-                )
+                && acc
+                    .status(snapshot, added_nodes, &n.node_id)
+                    .is_some_and(|st| matches!(st, NodeStatus::Ready | NodeStatus::InProgress))
         })
-        .map(|n| n.node_id.clone())
+        .map(|n| {
+            let from_snap = snapshot.nodes.iter().any(|s| s.node_id == n.node_id);
+            (n.node_id.clone(), !n.is_shard_root() && from_snap)
+        })
         .collect();
-    for cid in container_ids {
-        let child_ids = ordered_children_ids(&cid, snapshot, target, added_nodes);
-        if let Some(limit) = parallel_container_limit(&cid, snapshot, added_nodes, profile) {
-            reconcile_parallel_children(
-                &child_ids,
-                limit,
-                snapshot,
-                target,
-                added_nodes,
-                acc,
-                profile,
-            );
-        } else {
-            reconcile_ordered_sequence(
-                &child_ids,
-                true,
-                snapshot,
-                target,
-                added_nodes,
-                acc,
-                Some(profile),
-            );
-        }
+    for (cid, demote) in container_ids {
+        reconcile_container_children(
+            &cid,
+            demote,
+            snapshot,
+            target,
+            added_nodes,
+            acc,
+            Some(profile),
+        );
     }
 }
 
@@ -343,21 +358,24 @@ pub(super) fn compute_reconciled_seq_order(
         }
     }
 
-    let mut orphan_by_parent: BTreeMap<&str, Vec<&GateNodeRecord>> = BTreeMap::new();
-    for n in &snapshot.nodes {
+    let mut orphan_by_parent: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
+    for n in snapshot.nodes.iter().chain(added_nodes.iter()) {
         if !target_ids.contains(n.node_id.as_str()) {
             if let Some(pid) = n.parent_id.as_deref() {
-                orphan_by_parent.entry(pid).or_default().push(n);
+                orphan_by_parent
+                    .entry(pid.to_owned())
+                    .or_default()
+                    .push((n.node_id.clone(), n.seq_order));
             }
         }
     }
     for children in orphan_by_parent.values_mut() {
-        children.sort_by_key(|n| n.seq_order);
+        children.sort_by_key(|(_, seq)| *seq);
     }
 
-    fn push_subtree<'a>(
+    fn push_subtree(
         node_id: &str,
-        orphan_by_parent: &BTreeMap<&'a str, Vec<&'a GateNodeRecord>>,
+        orphan_by_parent: &BTreeMap<String, Vec<(String, u32)>>,
         live_ids: &BTreeSet<&str>,
         seen: &mut BTreeSet<String>,
         out: &mut Vec<String>,
@@ -366,59 +384,47 @@ pub(super) fn compute_reconciled_seq_order(
             out.push(node_id.to_owned());
         }
         if let Some(children) = orphan_by_parent.get(node_id) {
-            for child in children {
-                push_subtree(&child.node_id, orphan_by_parent, live_ids, seen, out);
+            for (child_id, _) in children {
+                push_subtree(child_id, orphan_by_parent, live_ids, seen, out);
             }
         }
     }
 
-    let first_tasks_idx = target
-        .nodes
-        .iter()
-        .position(|n| is_swarm_container_node(target, n));
-    let first_post_idx = target.nodes.iter().enumerate().position(|(idx, n)| {
-        first_tasks_idx.is_some_and(|t_idx| idx > t_idx)
-            && n.parent_id.is_none()
-            && !is_swarm_container_node(target, n)
-    });
-    let mut legacy_pre: Vec<&GateNodeRecord> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| is_pre_task_root_node(snapshot, n) && !target_ids.contains(n.node_id.as_str()))
-        .collect();
-    legacy_pre.sort_by_key(|n| n.seq_order);
-    let mut legacy_tasks: Vec<&GateNodeRecord> = snapshot
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut ordered_ids: Vec<String> = Vec::with_capacity(live_ids.len());
+
+    let mut extra_roots: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
         .filter(|n| {
             ((n.kind == NodeKind::Container && is_swarm_container_node(snapshot, n))
-                || n.kind == NodeKind::Task
-                || n.kind == NodeKind::TaskGate)
+                || (n.task_ref.is_some()
+                    && n.parent_id
+                        .as_deref()
+                        .is_none_or(|pid| !live_ids.contains(pid))))
                 && !target_ids.contains(n.node_id.as_str())
         })
         .collect();
-    legacy_tasks.sort_by_key(|n| n.seq_order);
+    extra_roots.sort_by_key(|n| n.seq_order);
+    let mut next_extra = 0usize;
 
-    let mut ordered_ids = Vec::with_capacity(live_ids.len());
-    let mut seen = BTreeSet::new();
     let mut open_ends: Vec<(usize, usize)> = Vec::new();
-    let (mut flushed_pre, mut flushed_tasks) = (false, false);
-
-    let flush_group =
-        |group: &[&GateNodeRecord], seen: &mut BTreeSet<String>, out: &mut Vec<String>| {
-            for n in group {
-                push_subtree(&n.node_id, &orphan_by_parent, &live_ids, seen, out);
-            }
-        };
-
     for (idx, t_node) in target.nodes.iter().enumerate() {
-        if !flushed_pre && (first_tasks_idx == Some(idx) || first_post_idx == Some(idx)) {
-            flush_group(&legacy_pre, &mut seen, &mut ordered_ids);
-            flushed_pre = true;
-        }
-        if !flushed_tasks && first_post_idx == Some(idx) {
-            flush_group(&legacy_tasks, &mut seen, &mut ordered_ids);
-            flushed_tasks = true;
+        if t_node.parent_id.is_none() {
+            while let Some(&extra) = extra_roots.get(next_extra) {
+                if extra.seq_order <= t_node.seq_order {
+                    push_subtree(
+                        &extra.node_id,
+                        &orphan_by_parent,
+                        &live_ids,
+                        &mut seen,
+                        &mut ordered_ids,
+                    );
+                    next_extra += 1;
+                } else {
+                    break;
+                }
+            }
         }
         if live_ids.contains(t_node.node_id.as_str()) && seen.insert(t_node.node_id.clone()) {
             ordered_ids.push(t_node.node_id.clone());
@@ -427,34 +433,57 @@ pub(super) fn compute_reconciled_seq_order(
         while open_ends.last().is_some_and(|&(_, end)| end == idx) {
             let (done_idx, _) = open_ends.pop().expect("checked non-empty");
             if let Some(orphans) = orphan_by_parent.get(target.nodes[done_idx].node_id.as_str()) {
-                flush_group(orphans, &mut seen, &mut ordered_ids);
+                for (oid, _) in orphans {
+                    push_subtree(
+                        oid,
+                        &orphan_by_parent,
+                        &live_ids,
+                        &mut seen,
+                        &mut ordered_ids,
+                    );
+                }
             }
         }
     }
-    if !flushed_pre {
-        flush_group(&legacy_pre, &mut seen, &mut ordered_ids);
-    }
-    if !flushed_tasks {
-        flush_group(&legacy_tasks, &mut seen, &mut ordered_ids);
+
+    for extra in &extra_roots[next_extra..] {
+        push_subtree(
+            &extra.node_id,
+            &orphan_by_parent,
+            &live_ids,
+            &mut seen,
+            &mut ordered_ids,
+        );
     }
     let mut remaining: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
+        .chain(added_nodes.iter())
         .filter(|n| !seen.contains(&n.node_id))
         .collect();
     remaining.sort_by_key(|n| n.seq_order);
-    flush_group(&remaining, &mut seen, &mut ordered_ids);
+    for n in remaining {
+        ordered_ids.push(n.node_id.clone());
+    }
 
-    let mut seq_updates = Vec::new();
-    for (next_seq, nid) in ordered_ids.into_iter().enumerate() {
-        let seq = next_seq as u32;
-        if let Some(existing) = snapshot.nodes.iter().find(|n| n.node_id == nid) {
-            if existing.seq_order != seq {
-                seq_updates.push((nid, seq));
-            }
-        } else if let Some(added) = added_nodes.iter_mut().find(|n| n.node_id == nid) {
-            added.seq_order = seq;
+    let existing_seq: BTreeMap<&str, u32> = snapshot
+        .nodes
+        .iter()
+        .map(|n| (n.node_id.as_str(), n.seq_order))
+        .collect();
+    let added_idx: BTreeMap<String, usize> = added_nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.node_id.clone(), i))
+        .collect();
+    let mut updates = Vec::new();
+    for (new_seq, nid) in ordered_ids.into_iter().enumerate() {
+        let new_seq = new_seq as u32;
+        if let Some(&idx) = added_idx.get(nid.as_str()) {
+            added_nodes[idx].seq_order = new_seq;
+        } else if existing_seq.get(nid.as_str()).copied() != Some(new_seq) {
+            updates.push((nid, new_seq));
         }
     }
-    seq_updates
+    updates
 }

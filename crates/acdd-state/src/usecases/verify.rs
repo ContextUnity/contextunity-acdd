@@ -278,8 +278,9 @@ pub(crate) fn handle_verify_with_failure_return(
         now_utc: started_at.clone(),
         ..ValidatedObservations::default()
     };
-    let initial_is_unscoped_root =
-        initial_node.kind == NodeKind::RootGate && initial_admitted_scope.is_empty();
+    let initial_is_unscoped_root = initial_node.task_ref.is_none()
+        && initial_node.kind == NodeKind::Gate
+        && initial_admitted_scope.is_empty();
     let initial_scope_mode =
         crate::machine::scope::effective_scope_mode(&loaded.snapshot, initial_node);
     let pre_violations = detect_scope_violations(

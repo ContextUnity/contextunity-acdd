@@ -1,7 +1,7 @@
 //! Canonical SQLite DDL for the 10 pure domain tables and SQLite-private `_sqlite_meta`.
 
 /// Current schema version seeded into `_sqlite_meta.schema_version`.
-pub const CURRENT_SCHEMA_VERSION: u32 = 5;
+pub const CURRENT_SCHEMA_VERSION: u32 = 6;
 
 /// Authoritative list of the 10 pure domain tables (9 base + `swarm_inputs` added in v5).
 pub const DOMAIN_TABLES: [&str; 10] = [

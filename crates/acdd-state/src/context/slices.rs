@@ -210,7 +210,7 @@ fn completed_predecessor_proof_entries<'a>(
             n.parent_id == node.parent_id
                 && n.seq_order < node.seq_order
                 && n.status == NodeStatus::Completed
-                && matches!(n.kind, NodeKind::RootGate | NodeKind::TaskGate)
+                && n.kind == NodeKind::Gate
                 && crate::machine::graph::is_pre_task_root_node(graph, n) == node_is_pre_task
         })
         .collect();
@@ -350,7 +350,7 @@ mod tests {
 
         let mut rejected_snap = crate::usecases::archive_notes::tests::sample_snapshot(&run_id);
         rejected_snap.nodes[0].node_id = "blueprint_synthesis.synthesize".to_owned();
-        rejected_snap.nodes[0].kind = NodeKind::RootGate;
+        rejected_snap.nodes[0].kind = NodeKind::Gate;
         rejected_snap.nodes[0].task_ref = None;
         rejected_snap.nodes[0].gate_id = "synthesize".to_owned();
         rejected_snap.nodes[0].status = NodeStatus::Stale;
@@ -358,6 +358,7 @@ mod tests {
         rejected_snap.nodes[1].node_id = "tasks#1".to_owned();
         rejected_snap.nodes[1].parent_id = None;
         rejected_snap.nodes[1].kind = NodeKind::Container;
+        rejected_snap.nodes[1].task_ref = None;
         rejected_snap.nodes[1].gate_id = "tasks".to_owned();
         rejected_snap.nodes[1].status = NodeStatus::Pending;
         rejected_snap.artifacts = vec![rev1.clone()];

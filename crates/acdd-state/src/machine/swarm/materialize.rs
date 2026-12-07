@@ -1,17 +1,16 @@
 //! Dynamic shard materialization for `swarm:` containers.
 
-use super::ctx::{
-    collect_known_gate_ids, effective_swarm_gates, matches_when_ctx, SwarmEvalContext,
-};
+use super::ctx::{collect_known_gate_ids, effective_swarm_gates, SwarmEvalContext};
 use super::over::{resolve_swarm_over_with_origin, topo_sort_shards};
 use crate::machine::inputs::{
     effective_task_tags, merge_task_and_gate_scope, MachineGateDef, MachineProfileInput,
     MachineTaskSpec,
 };
+use crate::machine::tree::{make_node_record, SubtreeEmitState, SubtreeOwner};
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::errors::AcddError;
-use acdd_core::ids::{NodeCursor, RunId, TaskRef};
+use acdd_core::ids::{GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::swarm::SwarmDef;
 use acdd_spec::InvariantsState;
 use serde_json::{Map, Value};
@@ -20,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Result of materializing a `swarm:` container's dynamic shards.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SwarmMaterialization {
-    /// Newly materialized `Task` and `TaskGate` nodes.
+    /// Newly materialized shard-root and subtree nodes.
     pub added_nodes: Vec<GateNodeRecord>,
     /// Newly materialized intra-swarm `depends_on` edges.
     pub added_dependencies: Vec<TaskDependencyRecord>,
@@ -32,6 +31,72 @@ pub(crate) struct SwarmMaterialization {
     pub empty_container: bool,
     /// True when shards were materialized from `spec.tasks`.
     pub from_spec_tasks: bool,
+}
+
+fn shard_tags(
+    spec_task: Option<&MachineTaskSpec>,
+    item_tags: &[String],
+    profile_tags: &BTreeSet<String>,
+) -> Result<Vec<String>, AcddError> {
+    if let Some(task) = spec_task {
+        effective_task_tags(&task.tags, profile_tags)
+    } else if item_tags.is_empty() {
+        Ok(vec!["default".to_owned()])
+    } else {
+        Ok(item_tags.to_vec())
+    }
+}
+
+fn allocate_shard_task_ref(
+    container: &GateNodeRecord,
+    container_gate_id: &str,
+    shard_id: &str,
+    existing: &mut BTreeSet<String>,
+) -> Result<TaskRef, AcddError> {
+    let mut try_claim = |raw: &str| -> Result<Option<TaskRef>, AcddError> {
+        if existing.contains(raw) {
+            return Ok(None);
+        }
+        let tref = TaskRef::new(raw)?;
+        existing.insert(tref.as_str().to_owned());
+        Ok(Some(tref))
+    };
+    if let Some(tref) = try_claim(shard_id)? {
+        return Ok(tref);
+    }
+    let raw_prefix = format!("{container_gate_id}_{shard_id}");
+    if raw_prefix.len() <= 64 {
+        if let Ok(Some(tref)) = try_claim(&raw_prefix) {
+            return Ok(tref);
+        }
+    }
+    let raw_digest =
+        acdd_core::format::canonical_json_sha256(&serde_json::json!([container.node_id, shard_id]));
+    let short_hash = &raw_digest[..8];
+    let fit_prefix = |max_len: usize| -> &str {
+        let mut end = raw_prefix.len().min(max_len);
+        while end > 0 && !raw_prefix.is_char_boundary(end) {
+            end -= 1;
+        }
+        let b = raw_prefix[..end].trim_end_matches(['_', '-']);
+        if b.is_empty() {
+            "shard"
+        } else {
+            b
+        }
+    };
+    let cand = format!("{}_{short_hash}", fit_prefix(64 - 1 - short_hash.len()));
+    if let Some(tref) = try_claim(&cand)? {
+        return Ok(tref);
+    }
+    for suffix in 2u32.. {
+        let tail = format!("_{short_hash}_{suffix}");
+        let cand = format!("{}{tail}", fit_prefix(64usize.saturating_sub(tail.len())));
+        if let Some(tref) = try_claim(&cand)? {
+            return Ok(tref);
+        }
+    }
+    unreachable!()
 }
 
 /// Materialize dynamic shards for an activated `swarm:` `Container` node.
@@ -117,13 +182,7 @@ pub(crate) fn materialize_swarm_container(
         let spec_task = spec_task_map.get(item.id.as_str()).map(|(_, t)| *t);
         if let Some(ref expr) = container_when_expr {
             if per_item_when {
-                let tags = if let Some(task) = spec_task {
-                    effective_task_tags(&task.tags, &profile.tags)?
-                } else if item.tags.is_empty() {
-                    vec!["default".to_owned()]
-                } else {
-                    item.tags.clone()
-                };
+                let tags = shard_tags(spec_task, &item.tags, &profile.tags)?;
                 let ctx = WhenEvalContext {
                     tags: &tags,
                     spec: swarm_ctx.spec_json,
@@ -156,14 +215,13 @@ pub(crate) fn materialize_swarm_container(
 
     let mut id_to_task_ref: BTreeMap<String, TaskRef> = BTreeMap::new();
     for shard in &ordered {
-        let candidate = if existing_task_refs.contains(&shard.id) {
-            format!("{}_{}", container_gate.id, shard.id)
-        } else {
-            shard.id.clone()
-        };
-        let task_ref = TaskRef::new(&candidate)?;
-        existing_task_refs.insert(task_ref.as_str().to_owned());
-        id_to_task_ref.insert(shard.id.clone(), task_ref);
+        let tref = allocate_shard_task_ref(
+            container,
+            container_gate.id.as_str(),
+            &shard.id,
+            existing_task_refs,
+        )?;
+        id_to_task_ref.insert(shard.id.clone(), tref);
     }
 
     let child_gates = effective_swarm_gates(container_gate, sw);
@@ -175,6 +233,16 @@ pub(crate) fn materialize_swarm_container(
         from_spec_tasks,
         ..Default::default()
     };
+    let (inherit_branch, inherit_worktree, inherit_baseline) =
+        if profile.git.isolation == crate::types::IsolationMode::Worktree {
+            (None, None, None)
+        } else {
+            (
+                container.branch.as_deref(),
+                container.worktree.as_deref(),
+                container.baseline_commit.as_ref(),
+            )
+        };
 
     for shard in &ordered {
         let spec_task = spec_task_map.get(shard.id.as_str()).map(|(_, t)| *t);
@@ -186,29 +254,7 @@ pub(crate) fn materialize_swarm_container(
         let task_seq = *seq_counter;
         *seq_counter += 1;
 
-        let tags = if let Some(task) = spec_task {
-            effective_task_tags(&task.tags, &profile.tags)?
-        } else if shard.tags.is_empty() {
-            vec!["default".to_owned()]
-        } else {
-            shard.tags.clone()
-        };
-
-        let mut matched_gates: Vec<&MachineGateDef> = Vec::new();
-        for g in child_gates.iter() {
-            let ctx = WhenEvalContext {
-                tags: &tags,
-                spec: swarm_ctx.spec_json,
-                input: swarm_ctx.run_inputs,
-                item: Some(&shard.item),
-                event: swarm_ctx.run_event,
-                diff: swarm_ctx.diff_json,
-                gates: Some(gate_outputs),
-            };
-            if matches_when_ctx(g.when.as_deref(), &ctx, &profile.tags, &known_gates)? {
-                matched_gates.push(g);
-            }
-        }
+        let tags = shard_tags(spec_task, &shard.tags, &profile.tags)?;
 
         let is_root_wave = if let Some(task) = spec_task {
             task.depends_on
@@ -220,23 +266,7 @@ pub(crate) fn materialize_swarm_container(
                 .iter()
                 .all(|dep| completed_empty_shards.contains(dep))
         };
-        let shard_ready = container_ready
-            && !matched_gates.is_empty()
-            && is_root_wave
-            && admitted_root_wave < max_concurrency;
-        if shard_ready {
-            admitted_root_wave += 1;
-        }
-        let task_status = if matched_gates.is_empty() {
-            completed_empty_shards.insert(shard.id.clone());
-            NodeStatus::Completed
-        } else if shard_ready {
-            any_open_shard = true;
-            NodeStatus::Ready
-        } else {
-            any_open_shard = true;
-            NodeStatus::Pending
-        };
+        let shard_ready = container_ready && is_root_wave && admitted_root_wave < max_concurrency;
 
         let (task_scope, task_extended_scope, task_invariants) = if let Some(task) = spec_task {
             (
@@ -251,24 +281,6 @@ pub(crate) fn materialize_swarm_container(
             (shard.scope.clone(), Vec::new(), InvariantsState::default())
         };
 
-        out.added_nodes.push(make_shard_node(
-            run_id,
-            task_node_id.clone(),
-            container.node_id.clone(),
-            NodeKind::Task,
-            task_ref.clone(),
-            "__task__".to_owned(),
-            task_seq,
-            task_status,
-            profile.git.isolation,
-            3,
-            container,
-            tags.clone(),
-            task_scope.clone(),
-            task_extended_scope.clone(),
-            task_invariants.clone(),
-        ));
-
         let mut shard_input_obj = Map::new();
         shard_input_obj.insert("item".into(), shard.item.clone());
         if let Some(ref args) = shard.args {
@@ -281,40 +293,74 @@ pub(crate) fn materialize_swarm_container(
         out.shard_inputs
             .push((task_node_id.clone(), shard_input_val.clone()));
 
-        for (g_idx, g) in matched_gates.iter().enumerate() {
-            let gate_node_id =
-                NodeCursor::task(task_ref.clone(), vec![g.id.clone()]).to_node_id()?;
-            let gate_seq = *seq_counter;
-            *seq_counter += 1;
-            let gate_status = if shard_ready && g_idx == 0 {
+        let owner = SubtreeOwner {
+            run_id,
+            task_ref: Some(&task_ref),
+            isolation: profile.git.isolation,
+            branch: inherit_branch,
+            worktree: inherit_worktree,
+            baseline_commit: inherit_baseline,
+            tags: &tags,
+            base_scope: &task_scope,
+            extended_scope: &task_extended_scope,
+            invariants: &task_invariants,
+            shard_item: Some(&shard.item),
+            shard_input: Some(&shard_input_val),
+        };
+        let shard_root_idx = out.added_nodes.len();
+        out.added_nodes.push(make_node_record(
+            &owner,
+            task_node_id.clone(),
+            Some(container.node_id.clone()),
+            NodeKind::Container,
+            "__task__".to_owned(),
+            task_seq,
+            if shard_ready {
                 NodeStatus::Ready
             } else {
                 NodeStatus::Pending
-            };
-            let scope = if task_scope.is_empty() {
-                g.scope.clone()
-            } else {
-                merge_task_and_gate_scope(&task_scope, &g.scope)
-            };
-            out.added_nodes.push(make_shard_node(
-                run_id,
-                gate_node_id.clone(),
-                task_node_id.clone(),
-                NodeKind::TaskGate,
-                task_ref.clone(),
-                g.id.as_str().to_owned(),
-                gate_seq,
-                gate_status,
-                profile.git.isolation,
-                g.max_attempts.max(1),
-                container,
-                tags.clone(),
-                scope,
-                task_extended_scope.clone(),
-                task_invariants.clone(),
-            ));
-            out.shard_inputs
-                .push((gate_node_id, shard_input_val.clone()));
+            },
+            3,
+            task_scope.clone(),
+        ));
+        let mut emit_state = SubtreeEmitState {
+            nodes: &mut out.added_nodes,
+            dependencies: &mut out.added_dependencies,
+            subtasks: &mut out.added_subtasks,
+            shard_inputs: &mut out.shard_inputs,
+            seq_counter,
+            existing_task_refs,
+        };
+        let mut activated_child = false;
+        for g in child_gates.iter() {
+            let try_activate = shard_ready && !activated_child;
+            if append_gate_subtree(
+                profile,
+                &owner,
+                &mut emit_state,
+                g,
+                Some(&task_node_id),
+                Vec::new(),
+                try_activate,
+                false,
+                swarm_ctx,
+                &known_gates,
+                gate_outputs,
+            )? {
+                activated_child = true;
+            }
+        }
+        let has_open_child = out.added_nodes[shard_root_idx + 1..]
+            .iter()
+            .any(|n| !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
+        if !has_open_child {
+            out.added_nodes[shard_root_idx].status = NodeStatus::Completed;
+            completed_empty_shards.insert(shard.id.clone());
+        } else {
+            any_open_shard = true;
+            if shard_ready {
+                admitted_root_wave += 1;
+            }
         }
 
         if let Some(task) = spec_task {
@@ -343,10 +389,7 @@ pub(crate) fn materialize_swarm_container(
             }
         } else {
             for dep in &shard.depends_on {
-                let dep_ref = id_to_task_ref
-                    .get(dep)
-                    .expect("topo_sort_shards validated depends_on")
-                    .clone();
+                let dep_ref = id_to_task_ref.get(dep).expect("topo_sort_shards").clone();
                 out.added_dependencies.push(TaskDependencyRecord {
                     run_id: run_id.clone(),
                     task_ref: task_ref.clone(),
@@ -367,64 +410,161 @@ pub(crate) fn materialize_swarm_container(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_shard_node(
-    run_id: &RunId,
-    node_id: String,
-    parent_id: String,
-    kind: NodeKind,
-    task_ref: TaskRef,
-    gate_id: String,
-    seq_order: u32,
-    status: NodeStatus,
-    isolation: crate::types::IsolationMode,
-    max_attempts: u32,
-    container: &GateNodeRecord,
-    tags: Vec<String>,
-    scope: Vec<String>,
-    extended_scope: Vec<acdd_spec::ExtendedScopeEntry>,
-    invariants: InvariantsState,
-) -> GateNodeRecord {
-    let (branch, worktree, baseline_commit) = if isolation == crate::types::IsolationMode::Worktree
-    {
-        (None, None, None)
-    } else {
-        (
-            container.branch.clone(),
-            container.worktree.clone(),
-            container.baseline_commit.clone(),
-        )
+pub(crate) fn append_gate_subtree(
+    profile: &MachineProfileInput,
+    owner: &SubtreeOwner<'_>,
+    state: &mut SubtreeEmitState<'_>,
+    gate: &MachineGateDef,
+    parent_id: Option<&str>,
+    prefix_gates: Vec<GateId>,
+    activate_entry: bool,
+    force_completed: bool,
+    swarm_ctx: &SwarmEvalContext<'_>,
+    known_gates: &BTreeSet<String>,
+    gate_outputs: &BTreeMap<String, Value>,
+) -> Result<bool, AcddError> {
+    let mut path_gates = prefix_gates;
+    path_gates.push(gate.id.clone());
+    let node_id = match owner.task_ref {
+        None => NodeCursor::root(path_gates.clone())?.to_node_id()?,
+        Some(tref) => NodeCursor::task(tref.clone(), path_gates.clone()).to_node_id()?,
     };
-    GateNodeRecord {
-        run_id: run_id.clone(),
-        node_id,
-        parent_id: Some(parent_id),
-        kind,
-        task_ref: Some(task_ref),
-        gate_id,
-        seq_order,
-        status,
-        node_version: 1,
-        isolation,
-        attempt: 0,
-        cycle_count: 0,
-        max_attempts,
-        claim_revision: 0,
-        contract_revision: 1,
-        worker_id: None,
-        session_fingerprint: None,
-        branch,
-        worktree,
-        baseline_commit,
-        claim_tree: None,
-        accepted_tree: None,
-        accepted_definition_digest: None,
-        tags,
-        invariants,
-        scope,
-        extended_scope,
-        active_span_id: None,
-        last_session_id: None,
-        reuse_count: 0,
-        last_context_tokens: None,
+
+    let mut skipped_by_when = false;
+    if !force_completed && gate.swarm.is_none() {
+        if let Some(ref raw_when) = gate.when {
+            let expr = WhenExpr::parse(raw_when)?;
+            expr.validate_with_gates(&profile.tags, known_gates, "when")?;
+            let defer = !activate_entry && expr.references_dynamic_runtime();
+            if !defer && (owner.task_ref.is_some() || activate_entry) {
+                let ctx = WhenEvalContext {
+                    tags: owner.tags,
+                    spec: swarm_ctx.spec_json,
+                    input: swarm_ctx.run_inputs,
+                    item: owner.shard_item,
+                    event: swarm_ctx.run_event,
+                    diff: swarm_ctx.diff_json,
+                    gates: Some(gate_outputs),
+                };
+                skipped_by_when = !expr.eval_with(&ctx);
+            }
+        }
     }
+
+    let seq = *state.seq_counter;
+    *state.seq_counter += 1;
+    let is_container = !gate.children.is_empty() || gate.swarm.is_some();
+    let kind = if is_container {
+        NodeKind::Container
+    } else {
+        NodeKind::Gate
+    };
+    let status = if force_completed || skipped_by_when {
+        NodeStatus::Completed
+    } else if activate_entry {
+        NodeStatus::Ready
+    } else {
+        NodeStatus::Pending
+    };
+    let scope = if owner.base_scope.is_empty() {
+        gate.scope.clone()
+    } else {
+        merge_task_and_gate_scope(owner.base_scope, &gate.scope)
+    };
+
+    let container_idx = state.nodes.len();
+    state.nodes.push(make_node_record(
+        owner,
+        node_id.clone(),
+        parent_id.map(str::to_owned),
+        kind,
+        gate.id.as_str().to_owned(),
+        seq,
+        status,
+        gate.max_attempts.max(1),
+        scope,
+    ));
+    if let Some(si) = owner.shard_input {
+        state.shard_inputs.push((node_id.clone(), si.clone()));
+    }
+    if skipped_by_when {
+        for child in &gate.children {
+            append_gate_subtree(
+                profile,
+                owner,
+                state,
+                child,
+                Some(&node_id),
+                path_gates.clone(),
+                false,
+                true,
+                swarm_ctx,
+                known_gates,
+                gate_outputs,
+            )?;
+        }
+        return Ok(false);
+    }
+
+    if let Some(ref sw) = gate.swarm {
+        if activate_entry {
+            let container_clone = state.nodes[container_idx].clone();
+            let mat = materialize_swarm_container(
+                owner.run_id,
+                state.existing_task_refs,
+                profile,
+                &container_clone,
+                true,
+                gate,
+                sw,
+                swarm_ctx,
+                gate_outputs,
+                state.seq_counter,
+            )?;
+            let empty = mat.empty_container;
+            state.nodes.extend(mat.added_nodes);
+            state.dependencies.extend(mat.added_dependencies);
+            state.subtasks.extend(mat.added_subtasks);
+            state.shard_inputs.extend(mat.shard_inputs);
+            if empty {
+                state.nodes[container_idx].status = NodeStatus::Completed;
+            }
+            return Ok(!empty);
+        }
+        return Ok(false);
+    }
+
+    if gate.children.is_empty() {
+        return Ok(activate_entry);
+    }
+
+    let parallel_limit = match gate.mode {
+        acdd_core::GateMode::Parallel => gate.max_concurrency.unwrap_or(gate.children.len()).max(1),
+        acdd_core::GateMode::Linear => 1,
+    };
+    let mut active_children = 0usize;
+    for child in &gate.children {
+        let try_activate = activate_entry && active_children < parallel_limit;
+        if append_gate_subtree(
+            profile,
+            owner,
+            state,
+            child,
+            Some(&node_id),
+            path_gates.clone(),
+            try_activate,
+            force_completed,
+            swarm_ctx,
+            known_gates,
+            gate_outputs,
+        )? {
+            active_children += 1;
+        }
+    }
+    if activate_entry && active_children == 0 {
+        state.nodes[container_idx].status = NodeStatus::Completed;
+        return Ok(false);
+    }
+
+    Ok(activate_entry)
 }

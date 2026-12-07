@@ -2,7 +2,7 @@
 
 use crate::types::{
     ArchiveCleanupEntry, BlackboardRecord, CheckResultRecord, GateArtifactRecord, GateClaimRecord,
-    GateNodeRecord, GateTraceRecord, RunRecord, RunTombstoneRecord, SubtaskRecord,
+    GateNodeRecord, GateTraceRecord, NodeKind, RunRecord, RunTombstoneRecord, SubtaskRecord,
     TaskDependencyRecord,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -187,12 +187,23 @@ pub(super) fn decode_run_row(row: &Row<'_>) -> Result<RunRecord, AcddError> {
     })
 }
 
+pub(super) fn parse_node_kind_compat(raw: &str) -> Result<NodeKind, AcddError> {
+    match raw {
+        "container" | "task" => Ok(NodeKind::Container),
+        "gate" | "root_gate" | "task_gate" => Ok(NodeKind::Gate),
+        other => Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid gate_nodes.kind '{other}'"),
+        )),
+    }
+}
+
 pub(super) fn decode_node_row(row: &Row<'_>) -> Result<GateNodeRecord, AcddError> {
     Ok(GateNodeRecord {
         run_id: col_id(row, 0, RunId::new, "gate_nodes.run_id")?,
         node_id: col(row, 1, "gate_nodes.node_id")?,
         parent_id: col(row, 2, "gate_nodes.parent_id")?,
-        kind: col_enum(row, 3, "gate_nodes.kind")?,
+        kind: parse_node_kind_compat(&col::<String>(row, 3, "gate_nodes.kind")?)?,
         task_ref: col_opt_id(row, 4, TaskRef::new, "gate_nodes.task_ref")?,
         gate_id: col(row, 5, "gate_nodes.gate_id")?,
         seq_order: col_u32(row, 6, "gate_nodes.seq_order")?,

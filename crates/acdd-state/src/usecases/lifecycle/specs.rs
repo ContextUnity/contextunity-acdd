@@ -114,9 +114,10 @@ pub fn parse_cursor_for_snapshot(
 ) -> Result<NodeCursor, AcddError> {
     let trimmed = raw.trim();
     NodeCursor::parse_with_task_lookup(trimmed, |seg| {
-        snapshot.nodes.iter().any(|n| {
-            n.kind == NodeKind::Task && n.task_ref.as_ref().is_some_and(|t| t.as_str() == seg)
-        })
+        snapshot
+            .nodes
+            .iter()
+            .any(|n| n.is_shard_root() && n.task_ref.as_ref().is_some_and(|t| t.as_str() == seg))
     })
     .map_err(AcddError::from)
 }
@@ -163,13 +164,12 @@ pub(crate) fn auto_select_ready_cursor_in(
         return NodeCursor::from_node_id(root_node_id).map_err(AcddError::from);
     }
     for task_ref in &schedule.ready_tasks {
-        let parent_id = format!("task:{task_ref}");
         if let Some(gate_node) = snapshot
             .nodes
             .iter()
             .filter(|n| {
-                n.kind == NodeKind::TaskGate
-                    && n.parent_id.as_deref() == Some(parent_id.as_str())
+                n.kind == NodeKind::Gate
+                    && n.task_ref.as_ref() == Some(task_ref)
                     && matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress)
                     && in_scope(&n.node_id)
             })
@@ -182,9 +182,7 @@ pub(crate) fn auto_select_ready_cursor_in(
         .nodes
         .iter()
         .filter(|n| {
-            matches!(n.kind, NodeKind::RootGate | NodeKind::TaskGate)
-                && n.status == NodeStatus::Ready
-                && in_scope(&n.node_id)
+            n.kind == NodeKind::Gate && n.status == NodeStatus::Ready && in_scope(&n.node_id)
         })
         .min_by_key(|n| n.seq_order)
     {
@@ -210,7 +208,7 @@ pub fn auto_select_context_cursor(
     snapshot: &RunGraphSnapshot,
     worker_id: Option<&WorkerId>,
 ) -> Result<NodeCursor, AcddError> {
-    let is_gate = |n: &GateNodeRecord| matches!(n.kind, NodeKind::RootGate | NodeKind::TaskGate);
+    let is_gate = |n: &GateNodeRecord| n.kind == NodeKind::Gate;
     let matches_worker =
         |n: &GateNodeRecord| worker_id.is_none_or(|w| n.worker_id.as_ref() == Some(w));
     let to_cursors = |nodes: &[&GateNodeRecord]| -> Result<Vec<String>, AcddError> {

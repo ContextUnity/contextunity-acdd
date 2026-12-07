@@ -208,7 +208,8 @@ fn claim_with_loaded(
             )
         })?;
     let need_unintegrated = !lock_free
-        || (node.kind == NodeKind::RootGate
+        || (node.task_ref.is_none()
+            && node.kind == NodeKind::Gate
             && crate::machine::graph::is_post_task_root_node(&loaded.snapshot, node));
     let unintegrated_tasks = if need_unintegrated {
         compute_unintegrated_tasks(config, &loaded.snapshot)?
@@ -564,47 +565,44 @@ fn plan_claim_worktree(
         return Ok((p, node.branch.clone(), None));
     }
 
-    if node.kind == NodeKind::TaskGate {
-        if let Some(ref pid) = node.parent_id {
-            if let Some(parent_task) = snapshot.nodes.iter().find(|n| &n.node_id == pid) {
-                if let Some(ref pwt) = parent_task.worktree {
-                    let p = canonicalize_macos_var(Path::new(pwt));
-                    return Ok((p, parent_task.branch.clone(), None));
-                }
-                let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
-                    .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
-                if has_git
-                    && is_mutating_gate
-                    && snapshot.run.isolation == IsolationMode::Worktree
-                    && profile.git.worktrees == WorktreeLifecycle::Managed
-                {
-                    if let Some(ref tref) = parent_task.task_ref {
-                        let wt_path = primary
-                            .join(WORKTREES_DIR)
-                            .join(format!("{}-{tref}", snapshot.run.run_name));
-                        let canon_wt = canonicalize_macos_var(&wt_path);
-                        let branch_name = format!("task/{}-{tref}", snapshot.run.run_name);
-                        let base_ref = snapshot
-                            .run
-                            .branch
-                            .as_deref()
-                            .or(snapshot.run.target_base.as_deref())
-                            .unwrap_or("HEAD")
-                            .to_owned();
-                        let copy_paths: Vec<String> =
-                            snapshot.run.spec_path.iter().cloned().collect();
-                        return Ok((
-                            canon_wt,
-                            Some(branch_name.clone()),
-                            Some(CreateWorktreeReq {
-                                primary_worktree: primary.to_path_buf(),
-                                worktree_path: wt_path,
-                                branch_name,
-                                base_ref,
-                                copy_uncommitted_paths: copy_paths,
-                            }),
-                        ));
-                    }
+    if node.kind == NodeKind::Gate && node.task_ref.is_some() {
+        if let Some(parent_task) = crate::machine::graph::find_shard_root(snapshot, node) {
+            if let Some(ref pwt) = parent_task.worktree {
+                let p = canonicalize_macos_var(Path::new(pwt));
+                return Ok((p, parent_task.branch.clone(), None));
+            }
+            let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
+                .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
+            if has_git
+                && is_mutating_gate
+                && snapshot.run.isolation == IsolationMode::Worktree
+                && profile.git.worktrees == WorktreeLifecycle::Managed
+            {
+                if let Some(ref tref) = parent_task.task_ref {
+                    let wt_path = primary
+                        .join(WORKTREES_DIR)
+                        .join(format!("{}-{tref}", snapshot.run.run_name));
+                    let canon_wt = canonicalize_macos_var(&wt_path);
+                    let branch_name = format!("task/{}-{tref}", snapshot.run.run_name);
+                    let base_ref = snapshot
+                        .run
+                        .branch
+                        .as_deref()
+                        .or(snapshot.run.target_base.as_deref())
+                        .unwrap_or("HEAD")
+                        .to_owned();
+                    let copy_paths: Vec<String> = snapshot.run.spec_path.iter().cloned().collect();
+                    return Ok((
+                        canon_wt,
+                        Some(branch_name.clone()),
+                        Some(CreateWorktreeReq {
+                            primary_worktree: primary.to_path_buf(),
+                            worktree_path: wt_path,
+                            branch_name,
+                            base_ref,
+                            copy_uncommitted_paths: copy_paths,
+                        }),
+                    ));
                 }
             }
         }

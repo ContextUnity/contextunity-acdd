@@ -2,6 +2,10 @@
 
 use crate::machine::graph::resolve_gate_def_in_snapshot;
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
+use crate::machine::tree::{
+    effective_node_status, find_next_linear_sibling, is_precompleted_skip, is_swarm_container_node,
+    is_terminal_eff, reset_subtree, resolve_relative_gate_target, upsert_patch,
+};
 use crate::types::{
     ArtifactKind, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
     RejectionFindings, RejectionKind, RunGraphSnapshot,
@@ -9,6 +13,7 @@ use crate::types::{
 use acdd_core::errors::{AcddError, ErrorCode};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::BTreeSet;
 
 /// Internal storage view of a persisted [`ArtifactKind::Findings`] JSON payload.
 #[derive(Debug, Clone, Deserialize)]
@@ -23,12 +28,12 @@ pub(crate) struct StoredFindingsArtifact {
     pub(crate) barrier_pending: bool,
 }
 
-/// Return `true` when `branch` (or any descendant of a `NodeKind::Container` / `NodeKind::Task` branch) is `InProgress`.
+/// Return `true` when `branch` (or any descendant of a `NodeKind::Container` branch) is `InProgress`.
 pub(crate) fn is_branch_in_progress(snapshot: &RunGraphSnapshot, branch: &GateNodeRecord) -> bool {
     if branch.status == NodeStatus::InProgress {
         return true;
     }
-    matches!(branch.kind, NodeKind::Container | NodeKind::Task)
+    branch.kind == NodeKind::Container
         && snapshot.nodes.iter().any(|child| {
             child.parent_id.as_deref() == Some(branch.node_id.as_str())
                 && is_branch_in_progress(snapshot, child)
@@ -41,7 +46,7 @@ fn collect_branch_watch_ids<'a>(
     watch_ids: &mut Vec<&'a str>,
 ) {
     watch_ids.push(branch.node_id.as_str());
-    if matches!(branch.kind, NodeKind::Container | NodeKind::Task) {
+    if branch.kind == NodeKind::Container {
         for child in &snapshot.nodes {
             if child.parent_id.as_deref() == Some(branch.node_id.as_str()) {
                 collect_branch_watch_ids(snapshot, child, watch_ids);
@@ -97,33 +102,28 @@ pub(in crate::machine::submit) fn build_findings_artifact(
     trace_row_id: Option<i64>,
     now_utc: &str,
 ) -> Result<GateArtifactRecord, AcddError> {
-    let reset_worker_context = findings.kind == RejectionKind::ArchitecturalDrift;
-    let mut payload = serde_json::Map::new();
-    payload.insert("kind".to_owned(), json!(findings.kind));
-    payload.insert(
-        "reset_worker_context".to_owned(),
-        json!(reset_worker_context),
-    );
-    payload.insert("reset_gate_id".to_owned(), json!(reset_gate_id));
-    if let Some(bp) = barrier_pending {
-        payload.insert("barrier_pending".to_owned(), json!(bp));
+    let mut payload = json!({
+        "kind": findings.kind,
+        "reset_worker_context": findings.kind == RejectionKind::ArchitecturalDrift,
+        "reset_gate_id": reset_gate_id,
+        "summary": findings.summary,
+        "blackboard_message_id": findings.blackboard_message_id,
+        "items": findings.items,
+    });
+    if let Some(map) = payload.as_object_mut() {
+        if let Some(bp) = barrier_pending {
+            map.insert("barrier_pending".into(), json!(bp));
+        }
+        if let Some(tid) = trace_row_id {
+            map.insert("trace_row_id".into(), json!(tid));
+        }
     }
-    payload.insert("summary".to_owned(), json!(findings.summary));
-    payload.insert(
-        "blackboard_message_id".to_owned(),
-        json!(findings.blackboard_message_id),
-    );
-    payload.insert("items".to_owned(), json!(findings.items));
-    if let Some(tid) = trace_row_id {
-        payload.insert("trace_row_id".to_owned(), json!(tid));
-    }
-    let payload_json =
-        serde_json::to_string(&serde_json::Value::Object(payload)).map_err(|err| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("failed to serialize findings artifact: {err}"),
-            )
-        })?;
+    let payload_json = serde_json::to_string(&payload).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed to serialize findings artifact: {err}"),
+        )
+    })?;
     Ok(GateArtifactRecord {
         run_id: run_id.clone(),
         node_id: node_id.to_owned(),
@@ -160,7 +160,7 @@ pub(in crate::machine::submit) fn node_has_barrier_pending(
         .is_some_and(|parsed| parsed.barrier_pending)
 }
 
-pub(in crate::machine::submit) fn has_barrier_pending_siblings(
+pub(crate) fn has_barrier_pending_siblings(
     snapshot: &RunGraphSnapshot,
     parent_id: &str,
     exclude_node_id: Option<&str>,
@@ -172,15 +172,7 @@ pub(in crate::machine::submit) fn has_barrier_pending_siblings(
     })
 }
 
-pub(crate) fn has_barrier_pending_siblings_pub(
-    snapshot: &RunGraphSnapshot,
-    parent_id: &str,
-    exclude_node_id: Option<&str>,
-) -> bool {
-    has_barrier_pending_siblings(snapshot, parent_id, exclude_node_id)
-}
-
-pub(in crate::machine::submit) fn subtree_activation_limit(
+pub(crate) fn subtree_activation_limit(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     node: &GateNodeRecord,
@@ -198,29 +190,158 @@ pub(in crate::machine::submit) fn subtree_activation_limit(
     }
 }
 
+pub(crate) enum PassChainOutcome<'a> {
+    Activated,
+    Exhausted(Option<&'a GateNodeRecord>),
+}
+
 pub(crate) fn activate_node_and_parallel_children<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
     target: &'a GateNodeRecord,
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,
-) {
-    watch_ids.push(target.node_id.as_str());
-    node_patches.push(NodeStatusPatch::status_only(
-        &target.node_id,
-        NodeStatus::Ready,
-    ));
-    if matches!(target.kind, NodeKind::Container | NodeKind::Task) {
+) -> bool {
+    if is_precompleted_skip(snapshot, node_patches, target) {
+        return false;
+    }
+    let tid = target.node_id.as_str();
+    upsert_patch(
+        watch_ids,
+        node_patches,
+        tid,
+        NodeStatusPatch::status_only(tid, NodeStatus::Ready),
+        Some(NodeStatus::Ready),
+    );
+    if is_swarm_container_node(snapshot, target) {
+        return true;
+    }
+    if target.kind == NodeKind::Container {
         let limit = subtree_activation_limit(snapshot, profile, target);
-        let mut children: Vec<&GateNodeRecord> = snapshot
+        let mut children: Vec<_> = snapshot
             .nodes
             .iter()
-            .filter(|n| n.parent_id.as_deref() == Some(target.node_id.as_str()))
+            .filter(|n| n.parent_id.as_deref() == Some(tid))
             .collect();
         children.sort_by_key(|n| n.seq_order);
-        for child in children.into_iter().take(limit) {
-            activate_node_and_parallel_children(snapshot, profile, child, watch_ids, node_patches);
+        let mut activated = 0usize;
+        for c in children {
+            if activated >= limit {
+                break;
+            }
+            if !is_precompleted_skip(snapshot, node_patches, c)
+                && !is_terminal_eff(snapshot, node_patches, &c.node_id)
+                && activate_node_and_parallel_children(
+                    snapshot,
+                    profile,
+                    c,
+                    watch_ids,
+                    node_patches,
+                )
+            {
+                activated += 1;
+            }
         }
+        if snapshot.nodes.iter().all(|c| {
+            c.parent_id.as_deref() != Some(tid)
+                || is_terminal_eff(snapshot, node_patches, &c.node_id)
+        }) {
+            upsert_patch(
+                watch_ids,
+                node_patches,
+                tid,
+                NodeStatusPatch::status_only(tid, NodeStatus::Completed),
+                Some(NodeStatus::Completed),
+            );
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn activate_pass_chain<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    start_node: &'a GateNodeRecord,
+    initial_pass: Option<&str>,
+    watch_ids: &mut Vec<&'a str>,
+    node_patches: &mut Vec<NodeStatusPatch>,
+) -> Result<PassChainOutcome<'a>, AcddError> {
+    let mut cur_node = start_node;
+    let mut cur_pass: Option<String> = initial_pass.map(str::to_owned);
+    let mut seen: BTreeSet<&str> = BTreeSet::from([start_node.node_id.as_str()]);
+    loop {
+        let next_node = if let Some(pid) = cur_pass.as_deref() {
+            let Some(next) = resolve_relative_gate_target(snapshot, cur_node, pid) else {
+                let msg = format!(
+                    "pass target '{pid}' not found in container of '{}'",
+                    cur_node.node_id
+                );
+                return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg));
+            };
+            next
+        } else if let Some(n) = find_next_linear_sibling(snapshot, profile, node_patches, cur_node)
+        {
+            n
+        } else {
+            let tail = (cur_node.node_id != start_node.node_id).then_some(cur_node);
+            return Ok(PassChainOutcome::Exhausted(tail));
+        };
+        if !seen.insert(next_node.node_id.as_str()) {
+            return Ok(PassChainOutcome::Exhausted(None));
+        }
+        let eff = effective_node_status(snapshot, node_patches, &next_node.node_id);
+        let skip = is_precompleted_skip(snapshot, node_patches, next_node);
+        let backward = next_node.seq_order <= cur_node.seq_order;
+        if backward {
+            if skip || eff == Some(NodeStatus::Cancelled) {
+                return Ok(PassChainOutcome::Exhausted(None));
+            }
+            reset_subtree(
+                snapshot,
+                next_node,
+                NodeStatus::Pending,
+                true,
+                None,
+                watch_ids,
+                node_patches,
+            );
+            for mid in &snapshot.nodes {
+                if mid.parent_id == next_node.parent_id
+                    && mid.seq_order > next_node.seq_order
+                    && mid.seq_order < cur_node.seq_order
+                    && mid.node_id != cur_node.node_id
+                {
+                    reset_subtree(
+                        snapshot,
+                        mid,
+                        NodeStatus::Pending,
+                        true,
+                        None,
+                        watch_ids,
+                        node_patches,
+                    );
+                }
+            }
+        }
+        if !backward && !skip && !matches!(eff, Some(NodeStatus::Pending | NodeStatus::Stale)) {
+            return Ok(PassChainOutcome::Exhausted(None));
+        }
+        if !skip
+            && activate_node_and_parallel_children(
+                snapshot,
+                profile,
+                next_node,
+                watch_ids,
+                node_patches,
+            )
+        {
+            return Ok(PassChainOutcome::Activated);
+        }
+        cur_node = next_node;
+        cur_pass = resolve_gate_def_in_snapshot(snapshot, profile, next_node)
+            .ok()
+            .and_then(|d| d.pass.clone());
     }
 }
 
@@ -241,11 +362,7 @@ pub(crate) fn promote_parallel_window<'a>(
             n.parent_id.as_deref() == Some(parent_id)
                 && n.node_id != completed_node_id
                 && matches!(
-                    crate::machine::swarm::effective_node_status(
-                        snapshot,
-                        node_patches,
-                        &n.node_id
-                    ),
+                    effective_node_status(snapshot, node_patches, &n.node_id),
                     Some(NodeStatus::Ready | NodeStatus::InProgress)
                 )
         })
@@ -256,16 +373,20 @@ pub(crate) fn promote_parallel_window<'a>(
         .filter(|n| {
             n.parent_id.as_deref() == Some(parent_id)
                 && n.node_id != completed_node_id
-                && crate::machine::swarm::effective_node_status(snapshot, node_patches, &n.node_id)
+                && effective_node_status(snapshot, node_patches, &n.node_id)
                     == Some(NodeStatus::Pending)
                 && !node_has_barrier_pending(snapshot, n)
+                && !is_precompleted_skip(snapshot, node_patches, n)
         })
         .collect();
     pending_children.sort_by_key(|n| n.seq_order);
-    for child in pending_children
-        .into_iter()
-        .take(limit.saturating_sub(active_count))
-    {
-        activate_node_and_parallel_children(snapshot, profile, child, watch_ids, node_patches);
+    let mut slots = limit.saturating_sub(active_count);
+    for child in pending_children {
+        if slots == 0 {
+            break;
+        }
+        if activate_node_and_parallel_children(snapshot, profile, child, watch_ids, node_patches) {
+            slots -= 1;
+        }
     }
 }

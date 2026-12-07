@@ -13,7 +13,8 @@ pub(crate) fn save_none_verify_paths(
 ) -> Result<(Vec<String>, Vec<String>), AcddError> {
     let has_call = gate.call.is_some();
     let has_lint = gate.checks.iter().any(|c| c.qualified_name == "code.lint");
-    let check_scope = node.kind == crate::types::NodeKind::TaskGate
+    let check_scope = node.kind == crate::types::NodeKind::Gate
+        && node.task_ref.is_some()
         && !admitted_scope.is_empty()
         && gate.independent_from.is_empty()
         && gate.need.is_empty()
@@ -193,7 +194,8 @@ pub(super) fn inspect_submit_preflight(
     }
 
     let admitted_scope = container_scope(&loaded.snapshot, &node);
-    let is_unscoped_root = node.kind == NodeKind::RootGate && admitted_scope.is_empty();
+    let is_unscoped_root =
+        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
     let changed_paths = if lock_free {
         Vec::new()
     } else {
@@ -382,6 +384,23 @@ pub(super) fn observe_existing_trace_freshness(
     Ok((tr.execution_digest == expected_digest).then_some(expected_digest))
 }
 
+fn clear_immutable_in_gates(
+    gates: &mut [MachineGateDef],
+    gate_id: &str,
+    in_swarm: bool,
+    want_swarm: bool,
+) {
+    for gate in gates {
+        if in_swarm == want_swarm && gate.id.as_str() == gate_id {
+            gate.save.clear_immutable();
+        }
+        clear_immutable_in_gates(&mut gate.children, gate_id, in_swarm, want_swarm);
+        if let Some(ref mut sw) = gate.swarm {
+            clear_immutable_in_gates(&mut sw.gates, gate_id, true, want_swarm);
+        }
+    }
+}
+
 fn mark_drifted_need_predecessors_stale(
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
@@ -391,20 +410,12 @@ fn mark_drifted_need_predecessors_stale(
     req: &SubmitReq,
 ) -> Result<(), AcddError> {
     let mut probe_profile = machine_profile.clone();
-    for gate in &mut probe_profile.gates {
-        if node.kind == NodeKind::RootGate && gate.id.as_str() == node.gate_id {
-            gate.save.clear_immutable();
-        }
-        if node.kind == NodeKind::TaskGate {
-            if let Some(ref mut sw) = gate.swarm {
-                for g in &mut sw.gates {
-                    if g.id.as_str() == node.gate_id {
-                        g.save.clear_immutable();
-                    }
-                }
-            }
-        }
-    }
+    clear_immutable_in_gates(
+        &mut probe_profile.gates,
+        &node.gate_id,
+        false,
+        node.task_ref.is_some(),
+    );
     let probe_input = SubmitInput {
         node_cursor: NodeCursor::from_node_id(&node.node_id)?,
         action: SubmitAction::Pass,

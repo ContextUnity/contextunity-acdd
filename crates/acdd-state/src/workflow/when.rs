@@ -95,43 +95,58 @@ impl WhenExpr {
         }
     }
 
-    fn references_root(&self, target: &NamespaceRoot) -> bool {
+    fn references_root_pred(&self, pred: &impl Fn(&NamespaceRoot) -> bool) -> bool {
         match self {
             Self::Tag(_) => false,
-            Self::Ref { root, .. } => root == target,
-            Self::Not(inner) => inner.references_root(target),
+            Self::Ref { root, .. } => pred(root),
+            Self::Not(inner) => inner.references_root_pred(pred),
             Self::And(left, right) | Self::Or(left, right) => {
-                left.references_root(target) || right.references_root(target)
+                left.references_root_pred(pred) || right.references_root_pred(pred)
             }
         }
     }
 
     /// Return `true` when this predicate references any `item.*` field.
     pub fn references_item(&self) -> bool {
-        self.references_root(&NamespaceRoot::Item)
+        self.references_root_pred(&|root| *root == NamespaceRoot::Item)
     }
 
     /// Return `true` when this predicate references any `diff.*` field.
     pub(crate) fn references_diff(&self) -> bool {
-        self.references_root(&NamespaceRoot::Diff)
+        self.references_root_pred(&|root| *root == NamespaceRoot::Diff)
+    }
+
+    /// Return `true` when this predicate references any dynamic runtime namespace (`diff.*` or `<gate>.*`).
+    pub(crate) fn references_dynamic_runtime(&self) -> bool {
+        self.references_root_pred(&|root| {
+            matches!(root, NamespaceRoot::Diff | NamespaceRoot::Gate(_))
+        })
+    }
+
+    /// Return `true` when this predicate references dynamic `item.*`, `event.*`, `diff.*`, or `<gate>.*`.
+    pub(crate) fn references_dynamic_when(&self) -> bool {
+        self.references_root_pred(&|root| {
+            matches!(
+                root,
+                NamespaceRoot::Item
+                    | NamespaceRoot::Event
+                    | NamespaceRoot::Diff
+                    | NamespaceRoot::Gate(_)
+            )
+        })
     }
 
     /// Return `true` when this predicate references any runtime-only namespace (`diff.*`, `<gate>.*`, `input.*`, `event.*`).
     pub(crate) fn references_runtime_namespace(&self) -> bool {
-        match self {
-            Self::Tag(_) => false,
-            Self::Ref { root, .. } => matches!(
+        self.references_root_pred(&|root| {
+            matches!(
                 root,
                 NamespaceRoot::Diff
                     | NamespaceRoot::Gate(_)
                     | NamespaceRoot::Input
                     | NamespaceRoot::Event
-            ),
-            Self::Not(inner) => inner.references_runtime_namespace(),
-            Self::And(left, right) | Self::Or(left, right) => {
-                left.references_runtime_namespace() || right.references_runtime_namespace()
-            }
-        }
+            )
+        })
     }
 
     /// Collect every bare tag identifier referenced in this expression.

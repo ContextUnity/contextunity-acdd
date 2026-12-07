@@ -12,8 +12,8 @@ use crate::git_ops::worktree::{
 use crate::machine::{container_scope, MachineProfileInput};
 use crate::store::traits::{exec_tx_with, StateBackend, StateReader};
 use crate::types::{
-    ArchiveCleanupEntry, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus,
-    RunGraphSnapshot, RunRecord, RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
+    ArchiveCleanupEntry, GateNodeRecord, IsolationMode, ListRunsReq, NodeStatus, RunGraphSnapshot,
+    RunRecord, RunStatus, RunTombstoneRecord, TerminalStatus, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::ResolvedWorkflow;
@@ -214,7 +214,7 @@ pub(crate) fn build_tombstone_cleanup_manifest_from_snapshot(
     let task_wt_br: Vec<(Option<&str>, Option<&str>)> = snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task)
+        .filter(|n| n.is_shard_root())
         .map(|n| (n.worktree.as_deref(), n.branch.as_deref()))
         .collect();
     build_tombstone_cleanup_manifest_with_policy(
@@ -354,7 +354,7 @@ pub fn collect_integration_inputs(snapshot: &RunGraphSnapshot) -> Vec<TaskIntegr
     let completed_tasks: BTreeMap<&TaskRef, &GateNodeRecord> = snapshot
         .nodes
         .iter()
-        .filter(|n| n.kind == NodeKind::Task && n.status == NodeStatus::Completed)
+        .filter(|n| n.is_shard_root() && n.status == NodeStatus::Completed)
         .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n)))
         .collect();
 

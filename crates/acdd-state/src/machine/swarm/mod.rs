@@ -7,11 +7,9 @@ mod materialize;
 mod over;
 
 pub(crate) use over::resolve_swarm_over_with_origin;
-mod transitions;
 
 pub(crate) use ctx::{
-    build_diff_json, collect_known_gate_ids, coordinator_mentions, matches_when_ctx,
+    build_diff_json, collect_gate_outputs_with_plan, collect_known_gate_ids, coordinator_mentions,
     scoped_coordinator_mention, spec_to_json, SwarmEvalContext,
 };
-pub(crate) use materialize::materialize_swarm_container;
-pub(crate) use transitions::{apply_post_submit_swarm_transitions, effective_node_status};
+pub(crate) use materialize::{append_gate_subtree, materialize_swarm_container};

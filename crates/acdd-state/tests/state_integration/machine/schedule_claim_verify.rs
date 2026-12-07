@@ -54,7 +54,14 @@ fn graph_construction_node_ids_and_when_filtering() {
     assert!(ids.contains("task:T1"));
     assert!(ids.contains("task:T1:build"));
     assert!(ids.contains("task:T3"));
-    assert!(!ids.contains("task:T3:build"));
+    let t3_build = snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "task:T3:build")
+        .expect("when:false shard gate must be emitted as pre-completed");
+    assert_eq!(t3_build.status, NodeStatus::Completed);
+    assert_eq!(t3_build.claim_revision, 0);
+    assert!(t3_build.accepted_tree.is_none());
     assert!(ids.contains("task:T3:review"));
     assert!(ids.contains("root:verify"));
 
@@ -139,7 +146,7 @@ fn schedule_waves_scope_overlap_and_in_place_constraints() {
 
     // 4. Post-task integration barrier returns TASK_NOT_INTEGRATED when unintegrated_tasks non-empty.
     for n in &mut wt_snap.nodes {
-        if n.kind == NodeKind::Task || n.kind == NodeKind::TaskGate {
+        if n.task_ref.is_some() {
             n.status = NodeStatus::Completed;
         }
     }
@@ -386,7 +393,7 @@ fn claim_idempotency_force_takeover_in_place_and_scope_conflict_matrix() {
             run_id: ip_snap.run.run_id.clone(),
             node_id: "root:audit".to_owned(),
             parent_id: None,
-            kind: NodeKind::RootGate,
+            kind: NodeKind::Gate,
             task_ref: None,
             gate_id: "audit".to_owned(),
             seq_order: 0,
@@ -630,7 +637,7 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
     // Mechanical root gate `verify -> polish` increments `root_cycle_count` and escalates at `max_attempts = 3`.
     let mut root_snap = snap.clone();
     for n in &mut root_snap.nodes {
-        if n.kind == NodeKind::Task || n.kind == NodeKind::TaskGate {
+        if n.task_ref.is_some() {
             n.status = NodeStatus::Completed;
         }
     }

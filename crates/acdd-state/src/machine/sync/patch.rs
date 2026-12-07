@@ -1,9 +1,19 @@
 //! Patch accumulation and graph traversal helpers for pure `sync` planning.
 
-use crate::machine::graph::active_claim_for_node;
+use crate::machine::graph::{
+    active_claim_for_node, is_swarm_container_node, resolve_gate_def_in_snapshot,
+    sw_over_spec_tasks,
+};
+use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
+use crate::machine::schedule::is_dep_satisfied_against_statuses;
+use crate::machine::tree::collect_descendant_nodes;
 use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
+    TaskDependencyRecord, ValidatedObservations,
 };
+use crate::workflow::when::WhenExpr;
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::ids::TaskRef;
 use acdd_spec::InvariantsState;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,6 +136,23 @@ pub(super) fn cancel_node<'a>(
     });
 }
 
+pub(super) fn cancel_subtree<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    node: &'a GateNodeRecord,
+    now_utc: &str,
+    acc: &mut PatchAccumulator<'a>,
+    claim_patches: &mut Vec<ClaimOutcomePatch>,
+) {
+    cancel_node(snapshot, node, now_utc, acc, claim_patches, None);
+    for child in collect_descendant_nodes(snapshot, &node.node_id) {
+        cancel_node(snapshot, child, now_utc, acc, claim_patches, None);
+    }
+}
+
+pub(super) fn is_target_precompleted_skip(t_node: &GateNodeRecord) -> bool {
+    t_node.status == NodeStatus::Completed && t_node.claim_revision == 0
+}
+
 pub(super) fn has_completed_or_cancelled_ancestor<'b>(
     snapshot: &'b RunGraphSnapshot,
     target_by_id: &BTreeMap<&'b str, &'b GateNodeRecord>,
@@ -150,21 +177,129 @@ pub(super) fn has_completed_or_cancelled_ancestor<'b>(
     false
 }
 
-pub(super) fn collect_descendant_ids(
-    snap: &RunGraphSnapshot,
-    added: &[GateNodeRecord],
-    root_id: &str,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    let mut frontier = vec![root_id];
-    while let Some(pid) = frontier.pop() {
-        for n in snap.nodes.iter().chain(added.iter()) {
-            if n.parent_id.as_deref() == Some(pid) && seen.insert(n.node_id.as_str()) {
-                out.push(n.node_id.clone());
-                frontier.push(n.node_id.as_str());
-            }
+pub(super) fn rebind_active_subtree_err(msg: impl Into<String>) -> AcddError {
+    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg).with_hint(
+        "run 'acdd reopen' before rebinding active conditional or deferred swarm subtrees",
+    )
+}
+
+pub(super) fn gate_has_dynamic_when(gate: &MachineGateDef) -> bool {
+    gate.when
+        .as_deref()
+        .and_then(|w| WhenExpr::parse(w).ok())
+        .is_some_and(|e| e.references_dynamic_when())
+}
+
+pub(super) fn swarm_has_runtime_when(gates: &[MachineGateDef]) -> bool {
+    gates.iter().any(|g| {
+        g.when
+            .as_deref()
+            .and_then(|w| WhenExpr::parse(w).ok())
+            .is_some_and(|e| e.references_runtime_namespace())
+            || swarm_has_runtime_when(&g.children)
+    })
+}
+
+pub(super) fn is_deferred_swarm_def(node: &GateNodeRecord, gate: &MachineGateDef) -> bool {
+    let Some(ref sw) = gate.swarm else {
+        return true;
+    };
+    node.parent_id.is_some()
+        || !sw_over_spec_tasks(&sw.over, false)
+        || gate.when.is_some()
+        || swarm_has_runtime_when(&sw.gates)
+}
+
+pub(super) fn is_static_spec_swarm_materialized(
+    target: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    target_swarm: &GateNodeRecord,
+    spec_tasks_empty: bool,
+) -> bool {
+    if target_swarm.parent_id.is_some() || !is_swarm_container_node(target, target_swarm) {
+        return false;
+    }
+    let Ok(gate_def) = resolve_gate_def_in_snapshot(target, profile, target_swarm) else {
+        return false;
+    };
+    let Some(ref sw) = gate_def.swarm else {
+        return false;
+    };
+    if !sw_over_spec_tasks(&sw.over, false) {
+        return false;
+    }
+    if target
+        .nodes
+        .iter()
+        .any(|n| n.parent_id.as_deref() == Some(target_swarm.node_id.as_str()) && n.is_shard_root())
+    {
+        return true;
+    }
+    spec_tasks_empty && gate_def.when.is_none() && !swarm_has_runtime_when(&sw.gates)
+}
+
+pub(super) fn dep_satisfied_for_sync(
+    snapshot: &RunGraphSnapshot,
+    completed_tasks: &BTreeSet<&TaskRef>,
+    dep: &TaskDependencyRecord,
+    obs: &ValidatedObservations,
+) -> bool {
+    let mut probe = dep.clone();
+    probe.satisfied = snapshot.dependencies.iter().any(|d| {
+        d.task_ref == dep.task_ref
+            && d.depends_on_workspace == dep.depends_on_workspace
+            && d.depends_on_run_id == dep.depends_on_run_id
+            && d.depends_on_ref == dep.depends_on_ref
+            && d.satisfied
+    });
+    is_dep_satisfied_against_statuses(
+        &snapshot.run.run_id,
+        &probe,
+        |r| completed_tasks.contains(r),
+        obs,
+    )
+}
+
+pub(super) fn reconcile_task_dependencies(
+    snapshot: &RunGraphSnapshot,
+    target: &RunGraphSnapshot,
+    obs: &ValidatedObservations,
+    task_ref: &TaskRef,
+    completed_tasks: &BTreeSet<&TaskRef>,
+    added_dependencies: &mut Vec<TaskDependencyRecord>,
+    removed_dependencies: &mut Vec<TaskDependencyRecord>,
+) -> bool {
+    let existing_deps: Vec<&TaskDependencyRecord> = snapshot
+        .dependencies
+        .iter()
+        .filter(|d| &d.task_ref == task_ref)
+        .collect();
+    let target_deps: Vec<&TaskDependencyRecord> = target
+        .dependencies
+        .iter()
+        .filter(|d| &d.task_ref == task_ref)
+        .collect();
+    let dep_eq = |a: &TaskDependencyRecord, b: &TaskDependencyRecord| {
+        a.depends_on_workspace == b.depends_on_workspace
+            && a.depends_on_run_id == b.depends_on_run_id
+            && a.depends_on_ref == b.depends_on_ref
+    };
+    for old in &existing_deps {
+        if !target_deps.iter().any(|new_d| dep_eq(old, new_d)) {
+            removed_dependencies.push((*old).clone());
         }
     }
-    out
+    let mut remaining_deps_satisfied = true;
+    for t_dep in &target_deps {
+        let sat = dep_satisfied_for_sync(snapshot, completed_tasks, t_dep, obs);
+        if !sat {
+            remaining_deps_satisfied = false;
+        }
+        if !existing_deps.iter().any(|old| dep_eq(old, t_dep)) {
+            let mut added = (*t_dep).clone();
+            added.satisfied = sat;
+            added_dependencies.push(added);
+        }
+    }
+    remaining_deps_satisfied
 }

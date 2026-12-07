@@ -42,6 +42,10 @@ const MIGRATIONS: &[MigrationStep] = &[
         target_version: 5,
         apply: apply_v5,
     },
+    MigrationStep {
+        target_version: 6,
+        apply: apply_v6,
+    },
 ];
 
 fn apply_v1(conn: &Connection) -> Result<(), AcddError> {
@@ -176,6 +180,105 @@ fn apply_v5(conn: &Connection) -> Result<(), AcddError> {
     Ok(())
 }
 
+fn apply_v6(conn: &Connection) -> Result<(), AcddError> {
+    conn.execute_batch(
+        "CREATE TABLE gate_nodes_v6 (
+            run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+            node_id TEXT NOT NULL,
+            parent_id TEXT,
+            kind TEXT NOT NULL CHECK (kind IN ('container', 'gate')),
+            task_ref TEXT,
+            gate_id TEXT NOT NULL,
+            seq_order INTEGER NOT NULL CHECK (seq_order >= 0),
+            status TEXT NOT NULL CHECK (status IN ('pending', 'ready', 'in_progress', 'completed', 'stale', 'escalated', 'cancelled')),
+            node_version BIGINT NOT NULL DEFAULT 1 CHECK (node_version >= 1),
+            isolation TEXT NOT NULL CHECK (isolation IN ('in_place', 'worktree')),
+            attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+            cycle_count INTEGER NOT NULL DEFAULT 0 CHECK (cycle_count >= 0),
+            max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (max_attempts >= 1),
+            claim_revision INTEGER NOT NULL DEFAULT 0 CHECK (claim_revision >= 0),
+            contract_revision INTEGER NOT NULL DEFAULT 1 CHECK (contract_revision >= 1),
+            worker_id TEXT,
+            session_fingerprint TEXT,
+            branch TEXT,
+            worktree TEXT,
+            baseline_commit TEXT,
+            claim_tree TEXT,
+            accepted_tree TEXT,
+            accepted_definition_digest TEXT,
+            tags_json TEXT NOT NULL DEFAULT '[\"default\"]' CHECK (json_valid(tags_json)),
+            invariants_json TEXT NOT NULL DEFAULT '{\"applicable\":[],\"verified\":[]}' CHECK (json_valid(invariants_json)),
+            scope_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(scope_json)),
+            extended_scope_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(extended_scope_json)),
+            active_span_id TEXT,
+            last_session_id TEXT,
+            reuse_count INTEGER NOT NULL DEFAULT 0 CHECK (reuse_count >= 0),
+            last_context_tokens BIGINT CHECK (last_context_tokens IS NULL OR last_context_tokens >= 0),
+            PRIMARY KEY (run_id, node_id),
+            FOREIGN KEY (run_id, parent_id) REFERENCES gate_nodes(run_id, node_id) ON DELETE CASCADE,
+            CHECK (gate_id != '__task__' OR (kind = 'container' AND task_ref IS NOT NULL))
+        );
+        INSERT INTO gate_nodes_v6 (
+            run_id, node_id, parent_id, kind, task_ref, gate_id, seq_order, status,
+            node_version, isolation, attempt, cycle_count, max_attempts,
+            claim_revision, contract_revision, worker_id, session_fingerprint,
+            branch, worktree, baseline_commit, claim_tree, accepted_tree,
+            accepted_definition_digest, tags_json, invariants_json, scope_json,
+            extended_scope_json, active_span_id, last_session_id, reuse_count,
+            last_context_tokens
+        )
+        SELECT
+            run_id, node_id, parent_id,
+            CASE kind
+                WHEN 'task' THEN 'container'
+                WHEN 'root_gate' THEN 'gate'
+                WHEN 'task_gate' THEN 'gate'
+                ELSE kind
+            END,
+            task_ref, gate_id, seq_order, status,
+            node_version, isolation, attempt, cycle_count, max_attempts,
+            claim_revision, contract_revision, worker_id, session_fingerprint,
+            branch, worktree, baseline_commit, claim_tree, accepted_tree,
+            accepted_definition_digest, tags_json, invariants_json, scope_json,
+            extended_scope_json, active_span_id, last_session_id, reuse_count,
+            last_context_tokens
+        FROM gate_nodes;
+        DROP TABLE gate_nodes;
+        ALTER TABLE gate_nodes_v6 RENAME TO gate_nodes;
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_gate_nodes_task
+            ON gate_nodes(run_id, task_ref)
+            WHERE kind = 'container' AND task_ref IS NOT NULL AND gate_id = '__task__';
+        CREATE INDEX IF NOT EXISTS idx_gate_nodes_parent
+            ON gate_nodes(run_id, parent_id);
+        CREATE INDEX IF NOT EXISTS idx_gate_nodes_status_seq
+            ON gate_nodes(run_id, status, seq_order);
+        CREATE INDEX IF NOT EXISTS idx_gate_nodes_worktree_status
+            ON gate_nodes(worktree, status) WHERE worktree IS NOT NULL;",
+    )
+    .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("v6 gate_nodes: {e}")))?;
+
+    let fk_violation: Option<(String, i64, String, i64)> = conn
+        .query_row("PRAGMA foreign_key_check", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+        .map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("v6 PRAGMA foreign_key_check: {e}"),
+            )
+        })?;
+    if let Some((table, rowid, parent, fkid)) = fk_violation {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "v6 foreign_key_check failed on table '{table}' rowid={rowid} parent='{parent}' fkid={fkid}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Validate SQLite `PRAGMA user_version` against `CURRENT_SCHEMA_VERSION` without mutating the DB.
 pub(crate) fn validate_user_version(conn: &Connection) -> Result<(), AcddError> {
     let raw: i64 = conn
@@ -216,6 +319,49 @@ pub fn ensure_schema(conn: &mut Connection) -> Result<(), AcddError> {
         ));
     }
 
+    // `PRAGMA foreign_keys` is a silent no-op inside an active SQLite transaction.
+    // Disable it in autocommit mode before `apply_v6` table rebuild and always restore it afterward.
+    let fk_was_on = if pre_version < 6 {
+        let enabled: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("failed to inspect PRAGMA foreign_keys before migration: {err}"),
+                )
+            })?;
+        if enabled != 0 {
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")
+                .map_err(|err| {
+                    AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("failed to disable PRAGMA foreign_keys before v6 migration: {err}"),
+                    )
+                })?;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let res = ensure_schema_in_tx(conn);
+    if fk_was_on {
+        let restore_res = conn.execute_batch("PRAGMA foreign_keys = ON;");
+        if res.is_ok() {
+            restore_res.map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("failed to restore PRAGMA foreign_keys = ON after v6 migration: {err}"),
+                )
+            })?;
+        }
+    }
+    res
+}
+
+fn ensure_schema_in_tx(conn: &mut Connection) -> Result<(), AcddError> {
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|err| {
@@ -439,4 +585,30 @@ fn verify_required_tables(conn: &Connection) -> Result<(), AcddError> {
         }
     }
     Ok(())
+}
+
+/// Apply migrations up to `max_version` (inclusive) on an uninitialized database (test helper).
+#[cfg(any(test, feature = "test-support"))]
+pub fn migrate_up_to(conn: &mut Connection, max_version: u32) -> Result<(), AcddError> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|err| AcddError::new(ErrorCode::BackendConflict, format!("tx begin: {err}")))?;
+    for step in MIGRATIONS
+        .iter()
+        .take_while(|m| m.target_version <= max_version)
+    {
+        (step.apply)(&tx)?;
+    }
+    tx.execute(
+        "UPDATE _sqlite_meta SET schema_version = ?1 WHERE id = 1",
+        params![i64::from(max_version)],
+    )
+    .map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("meta update: {err}"),
+        )
+    })?;
+    tx.commit()
+        .map_err(|err| AcddError::new(ErrorCode::BackendConflict, format!("tx commit: {err}")))
 }

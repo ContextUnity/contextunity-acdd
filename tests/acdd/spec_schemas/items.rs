@@ -421,7 +421,7 @@ fn multi_spec_start_sqlite_v3_and_claim_contract_matrix() {
         ensure_schema(&mut conn).unwrap();
         let meta = read_meta(&conn).unwrap();
         assert_eq!(meta.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 6);
     }
 
     // 3. In-memory RunHarness roundtrip with attached_specs.

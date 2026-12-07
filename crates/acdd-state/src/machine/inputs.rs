@@ -184,25 +184,42 @@ impl MachineProfileInput {
         node: &GateNodeRecord,
         gate: &MachineGateDef,
     ) -> bool {
-        if node.kind == NodeKind::TaskGate && gate.is_leaf_swarm() {
-            return true;
-        }
-        if gate.pass.is_some() {
+        if node.kind != NodeKind::Gate {
             return false;
         }
-        match node.kind {
-            NodeKind::TaskGate => true,
-            NodeKind::RootGate => {
-                node.parent_id.is_none()
-                    && (gate.save.produces_receipt()
-                        || (!crate::machine::graph::is_pre_task_root_node(snapshot, node)
-                            && self.gates.last().is_some_and(|g| {
-                                g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
-                            })
-                            && !gate.need.is_empty()))
+        if node.task_ref.is_some() {
+            if gate.is_leaf_swarm() {
+                return true;
             }
-            _ => false,
+            if gate.pass.is_some() {
+                return false;
+            }
+            let Some(parent) = node
+                .parent_id
+                .as_deref()
+                .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+            else {
+                return false;
+            };
+            if !parent.is_shard_root() {
+                return false;
+            }
+            return gate.save.produces_receipt()
+                || !crate::machine::tree::has_next_non_recovery_linear_sibling(
+                    snapshot,
+                    self,
+                    &[],
+                    node,
+                );
         }
+        gate.pass.is_none()
+            && node.parent_id.is_none()
+            && (gate.save.produces_receipt()
+                || (!crate::machine::graph::is_pre_task_root_node(snapshot, node)
+                    && self.gates.last().is_some_and(|g| {
+                        g.id == gate.id && g.swarm.is_none() && g.children.is_empty()
+                    })
+                    && !gate.need.is_empty()))
     }
 
     /// Return `true` when a `save: none` gate skips Git `TreeOid` snapshots (`claim`/`verify`/`submit`),

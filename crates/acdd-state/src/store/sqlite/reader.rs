@@ -626,7 +626,10 @@ pub(crate) fn load_task_statuses(
     conn: &Connection,
 ) -> Result<Vec<(RunId, String, NodeStatus)>, AcddError> {
     let mut stmt = conn
-        .prepare("SELECT run_id, node_id, status FROM gate_nodes WHERE kind = 'task'")
+        .prepare(
+            "SELECT run_id, node_id, status FROM gate_nodes
+             WHERE kind IN ('container', 'task') AND task_ref IS NOT NULL AND gate_id = '__task__'",
+        )
         .map_err(|err| map_sql_err(err, "prepare task statuses"))?;
     collect_rows(
         &mut stmt,
@@ -655,7 +658,7 @@ pub(crate) fn active_worker_claims(
                ON parent.run_id = gn.run_id AND parent.node_id = gn.parent_id
              WHERE r.status = 'active'
                AND gn.status = 'in_progress'
-               AND gn.kind IN ('root_gate', 'task_gate')
+               AND gn.kind IN ('gate', 'root_gate', 'task_gate')
                AND gn.worker_id = ?1
              ORDER BY r.run_id ASC, gn.seq_order ASC, gn.node_id ASC",
         )
@@ -674,12 +677,13 @@ pub(crate) fn active_worker_claims(
     )
 }
 
-pub(crate) fn load_node(
+pub(crate) fn load_node_with_version(
     conn: &Connection,
     run_id: &RunId,
     node_id: &str,
+    schema_version: u32,
 ) -> Result<Option<GateNodeRecord>, AcddError> {
-    let node_cols_sql = node_cols(super::schema::CURRENT_SCHEMA_VERSION);
+    let node_cols_sql = node_cols(schema_version);
     let sql = format!("SELECT {node_cols_sql} FROM gate_nodes WHERE run_id = ?1 AND node_id = ?2");
     query_opt_decoded(
         conn,
@@ -688,6 +692,15 @@ pub(crate) fn load_node(
         decode_node_row,
         "load_node",
     )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn load_node(
+    conn: &Connection,
+    run_id: &RunId,
+    node_id: &str,
+) -> Result<Option<GateNodeRecord>, AcddError> {
+    load_node_with_version(conn, run_id, node_id, super::schema::CURRENT_SCHEMA_VERSION)
 }
 
 pub(crate) fn latest_claim(

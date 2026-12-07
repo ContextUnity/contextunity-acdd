@@ -126,8 +126,8 @@ gate uses one primary proof/execution contract:
 
 ### Hierarchical gate cursors and `code.seam` checks
 
-Workflow containers expand into `gate_nodes` rows (`container`, `root_gate`,
-`task`, `task_gate`) addressed by dotted/hierarchical `NodeCursor` identifiers
+Workflow containers expand into `gate_nodes` rows (`container`, `gate`)
+addressed by dotted/hierarchical `NodeCursor` identifiers
 (`blueprint_synthesis.synthesize`, `tasks[<task_ref>].build`, `verify`, `handoff`).
 Pre-task root gates run before `swarm:` task containers unlock; when a pre-task gate
 like `blueprint_synthesis.synthesize` submits `proof: blueprint` containing

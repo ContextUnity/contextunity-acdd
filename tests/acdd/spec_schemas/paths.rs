@@ -343,7 +343,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
     let build_node = snapshot
         .nodes
         .iter()
-        .find(|n| n.kind == NodeKind::TaskGate && n.gate_id == "build")
+        .find(|n| n.kind == NodeKind::Gate && n.task_ref.is_some() && n.gate_id == "build")
         .unwrap();
     let effective_gate_scope = container_scope(&snapshot, build_node);
     assert_eq!(
@@ -409,8 +409,7 @@ fn specs_and_paths_scope_expansion_and_docs_invariants_over_custom_paths_docs() 
     let tree_a = TreeOid::new("1".repeat(40)).unwrap();
     let tree_b = TreeOid::new("2".repeat(40)).unwrap();
     for node in &mut completed_snapshot.nodes {
-        if node.kind == NodeKind::Task && node.task_ref.as_ref().is_some_and(|t| t.as_str() == "t1")
-        {
+        if node.is_shard_root() && node.task_ref.as_ref().is_some_and(|t| t.as_str() == "t1") {
             node.status = NodeStatus::Completed;
             node.claim_tree = Some(tree_a.clone());
             node.accepted_tree = Some(tree_b.clone());
@@ -592,7 +591,7 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         run_id: run_id.clone(),
         node_id: "task:t1:build".to_owned(),
         parent_id: Some("task:t1".to_owned()),
-        kind: NodeKind::TaskGate,
+        kind: NodeKind::Gate,
         task_ref: Some(TaskRef::new("t1").unwrap()),
         gate_id: "build".to_owned(),
         seq_order: 1,
