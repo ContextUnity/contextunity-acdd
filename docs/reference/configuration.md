@@ -257,7 +257,7 @@ Workflow gates are configured via **`WorkflowDef` (`version: 2`)** YAML files (s
 - **`id` & `role`**: stable gate identifier (`[A-Za-z0-9_-]`) and assigned worker role (`architect`, `builder`, `independent_reviewer`, ...).
 - **Execution & checks**: shell `command:`, plugin action `call: <domain>.<action>` (`with:`), and automated `checks: [<domain>.<check>]`.
 - **Context & tools**: dynamic `context: [<domain>.<lens>]` slices and per-gate `tools` / `tools_add` / `tools_remove` allowlists.
-- **Proofs**: built-in `none`, `command`, `call`, or `review` (`contours:`), plus custom JSON Schemas under `proofs:`.
+- **Proofs**: built-in execution primitives (`none`, `command`, `call`), plus declarative JSON Schemas under `proofs:` (including `base.yaml`'s `proofs.review` with `contours:` and `rejection_kinds:`).
 - **Persistence (`save:`)**: `snapshot` checkpoints on leaf task gates (see [task snapshots](tasks.md#task-snapshots)), atomic `commit` receipts on delivery, `report` Markdown outputs, and terminal `archive` / `prune`.
 - **Routing & guards**: `pass` and declarative `fail` (`<gate>` or ordered `{ <kind>: <gate> | { to, reset_context? } }`) edges, `need` dependencies, `independent_from` worker separation, and `when` predicates.
 - **SHA-256 pinning**: `<path>:<sha256_prefix>` (`>= 7` hex chars) locks parent/custom workflows and fails closed (`ACDD_WORKFLOW_SCHEMA_INVALID`) on unauthorized edits. See [ACDD Workflows Reference](workflows.md) for full schema details.

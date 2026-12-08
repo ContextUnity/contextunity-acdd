@@ -2987,7 +2987,6 @@ gates:
                 worker_id: worker,
                 claim_revision: revision,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -3832,8 +3831,7 @@ fn seam_domain_context_req_forwards_graph_metadata_and_omits_undeclared_lens() {
         DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
     };
     use acdd_state::types::{
-        FindingItem, FindingSeverity, RejectionFindings, RejectionKind, ReviewContourResult,
-        ReviewEvidence, SubmitAction,
+        FindingItem, FindingSeverity, RejectionFindings, RejectionKind, SubmitAction,
     };
     use acdd_state::usecases::dto::SubmitReq;
     use std::sync::{Arc, Mutex};
@@ -3896,7 +3894,7 @@ fn seam_domain_context_req_forwards_graph_metadata_and_omits_undeclared_lens() {
         "ctx-lens.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -3991,20 +3989,7 @@ scope: [src/shared.rs]
     let r3 = claim_node(&engine, &rid, "t3.review", "rev3", None, false, false, None).unwrap();
     assert!(r3.context_lenses.contains_key("code.review_signals"));
     let mut pass_r3 = pass_req(&rid, "t3.review", "rev3", None, false);
-    pass_r3.review_evidence = Some(ReviewEvidence {
-        decision: SubmitAction::Pass,
-        contours: [(
-            "claims".to_owned(),
-            ReviewContourResult {
-                applicable: true,
-                evidence: "ok".to_owned(),
-            },
-        )]
-        .into_iter()
-        .collect(),
-        summary: "ok".to_owned(),
-        notes: None,
-    });
+    pass_r3.custom_evidence = Some(pass_review_json(&["claims"], "ok"));
     submit_req(&engine, pass_r3).unwrap();
     claim_node(
         &engine,
@@ -4091,7 +4076,6 @@ scope: [src/shared.rs]
             worker_id: WorkerId::new("rev1").unwrap(),
             claim_revision: Some(rev1.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::defect(),
                 summary: "round 2".to_owned(),

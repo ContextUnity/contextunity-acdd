@@ -577,7 +577,6 @@ gates:
             worker_id: worker,
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),

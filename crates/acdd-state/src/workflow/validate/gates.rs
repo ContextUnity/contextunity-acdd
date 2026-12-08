@@ -516,6 +516,29 @@ fn validate_gate_selector(
     Ok(())
 }
 
+fn validate_schema_contour_gate_constraints(
+    gate: &GateDef,
+    schema: &acdd_core::schema::SchemaDef,
+    ctx: &str,
+    proof_label: &str,
+) -> Result<(), AcddError> {
+    if schema.properties.contains_key("contours") {
+        if gate.command.is_some() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: {proof_label} cannot be combined with 'command'"),
+            ));
+        }
+        if gate.agent.is_none() || gate.contours.is_empty() {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: {proof_label} requires 'agent' and non-empty 'contours'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_gate_proof(
     profile: &ResolvedWorkflow,
     gate: &GateDef,
@@ -539,20 +562,6 @@ fn validate_gate_proof(
                 ));
             }
         }
-        ProofDef::Kind(ProofKind::Review) => {
-            if gate.command.is_some() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{ctx}: 'proof: review' cannot be combined with 'command'"),
-                ));
-            }
-            if gate.agent.is_none() || gate.contours.is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{ctx}: 'proof: review' requires 'agent' and non-empty 'contours'"),
-                ));
-            }
-        }
         ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
             let Some(catalog_entry) = profile.proofs.get(name) else {
                 return Err(AcddError::new(
@@ -563,6 +572,12 @@ fn validate_gate_proof(
             catalog_entry
                 .schema
                 .validate_schema(&format!("{ctx}.proof.{name}"))?;
+            validate_schema_contour_gate_constraints(
+                gate,
+                &catalog_entry.schema,
+                ctx,
+                &format!("catalog proof '{name}'"),
+            )?;
             if gate.call.is_none() && gate.agent.is_none() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
@@ -576,6 +591,7 @@ fn validate_gate_proof(
         } => {
             scheme.validate_schema(&format!("{ctx}.proof.scheme"))?;
             validate_unique_rejection_kinds(rejection_kinds, &format!("{ctx}.proof.scheme"))?;
+            validate_schema_contour_gate_constraints(gate, scheme, ctx, "inline scheme proof")?;
             if gate.call.is_none() && gate.agent.is_none() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

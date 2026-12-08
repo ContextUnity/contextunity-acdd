@@ -5,8 +5,8 @@ use crate::runner::WaveExecutionReport;
 use crate::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, CheckResultRecord,
     GateNodeRecord, IsolationMode, ListRunsPage, ObservabilitySnapshot, RejectionFindings,
-    ReviewCycles, ReviewEvidence, RunRecord, RunStatus, RunTombstoneRecord, SubmitAction,
-    SubtaskRecord, TraceStatus,
+    ReviewCycles, RunRecord, RunStatus, RunTombstoneRecord, SubmitAction, SubtaskRecord,
+    TraceStatus,
 };
 use crate::workflow::GateDispatchInfo;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -185,13 +185,10 @@ pub struct SubmitReq {
     /// Optional `--test` target forwarded if `submit` auto-triggers `verify`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_target: Option<String>,
-    /// Typed review evidence JSON/struct for `proof: review`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review_evidence: Option<ReviewEvidence>,
     /// Structured rejection findings required for `action == Reject`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejection_findings: Option<RejectionFindings>,
-    /// Custom schema JSON evidence (`proof: blueprint` or custom `proofs:` schema).
+    /// Custom schema JSON evidence (`proof: blueprint`, `proof: review`, or custom `proofs:` schema).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_evidence: Option<Value>,
     /// Verified invariant identifiers attested by this submission.

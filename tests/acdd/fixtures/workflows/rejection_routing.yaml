@@ -1,6 +1,6 @@
 # Canonical Rejection Routing Workflow Fixture (ADR 0022 / AC-003)
 version: 2
-inherit: none
+inherit: base
 save: none
 contours:
   correctness:

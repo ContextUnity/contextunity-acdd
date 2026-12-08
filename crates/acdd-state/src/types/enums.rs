@@ -4,7 +4,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -355,31 +354,6 @@ pub struct RejectionFindings {
     pub blackboard_message_id: Option<i64>,
     /// One or more structured finding items.
     pub items: Vec<FindingItem>,
-}
-
-/// Per-contour review attestation inside `ReviewEvidence`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewContourResult {
-    /// Whether this contour applied to the reviewed diff/artifacts.
-    pub applicable: bool,
-    /// Concrete verification evidence (must be non-empty on `pass`).
-    pub evidence: String,
-}
-
-/// Typed evidence payload required for `proof: review` submissions.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ReviewEvidence {
-    /// Review outcome matching the submission action.
-    pub decision: SubmitAction,
-    /// Map keyed 1:1 by the gate's declared `contours`.
-    pub contours: BTreeMap<String, ReviewContourResult>,
-    /// Concise review summary.
-    pub summary: String,
-    /// Optional non-blocking notes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<String>,
 }
 
 /// Recorded outcome of a single `DomainProvider::run_check` invocation inside a trace.

@@ -2,8 +2,8 @@
 
 use crate::types::{
     GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, RejectionFindings, RejectionKind,
-    ReviewEvidence, RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction,
-    TaskDependencyRecord, TransitionPlan, WorktreeLifecycle,
+    RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction, TaskDependencyRecord,
+    TransitionPlan, WorktreeLifecycle,
 };
 use crate::workflow::schema::FailRouting;
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy};
@@ -46,8 +46,6 @@ pub enum MachineProofKind {
     Command,
     /// DomainProvider action call proof.
     Call,
-    /// Independent structured contour review proof.
-    Review,
     /// Custom schema-validated proof catalog entry.
     CustomSchema(String),
 }
@@ -144,7 +142,7 @@ pub struct MachineGateDef {
     pub with_params: Value,
     /// Domain checks evaluated during `verify`.
     pub checks: Vec<MachineCheckDef>,
-    /// Required review contour keys for `proof: review`.
+    /// Contour keys required when the gate's proof schema declares `contours`.
     pub contours: Vec<String>,
     /// Gate selectors whose closing workers must differ from this gate's worker.
     pub independent_from: Vec<acdd_core::ids::GateSelector>,
@@ -509,11 +507,9 @@ pub struct SubmitInput {
     pub claim_revision: Option<u32>,
     /// Expected `execution_digest` computed from current gate inputs for trace freshness.
     pub expected_execution_digest: Option<String>,
-    /// Typed review evidence for `proof: review` gates.
-    pub review_evidence: Option<ReviewEvidence>,
     /// Structured rejection findings required when `action == SubmitAction::Reject`.
     pub rejection_findings: Option<RejectionFindings>,
-    /// Custom schema JSON evidence for `proof: CustomSchema(...)` or `proof: blueprint` gates.
+    /// Custom schema JSON evidence for `proof: CustomSchema(...)` (e.g. `blueprint`, `review`) gates.
     pub custom_evidence: Option<Value>,
     /// Invariant identifiers verified by this submission.
     pub verified_invariants: Vec<String>,
@@ -802,7 +798,6 @@ fn convert_gate_def(
         ProofDef::Kind(ProofKind::None) => MachineProofKind::None,
         ProofDef::Kind(ProofKind::Command) => MachineProofKind::Command,
         ProofDef::Kind(ProofKind::Call) => MachineProofKind::Call,
-        ProofDef::Kind(ProofKind::Review) => MachineProofKind::Review,
         ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
             MachineProofKind::CustomSchema(name.clone())
         }

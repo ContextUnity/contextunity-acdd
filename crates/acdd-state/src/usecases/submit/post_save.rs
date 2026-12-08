@@ -503,10 +503,6 @@ fn render_gate_report(
 ) -> Result<Vec<u8>, AcddError> {
     let proof_value = match &machine_gate.proof {
         MachineProofKind::CustomSchema(_) => req.custom_evidence.clone(),
-        MachineProofKind::Review => req
-            .review_evidence
-            .as_ref()
-            .and_then(|rev| serde_json::to_value(rev).ok()),
         _ => None,
     };
     let predecessor_proofs = extract_predecessor_gate_proofs(snapshot, node);

@@ -1,10 +1,12 @@
-use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch, TestProvider};
+use super::support::{
+    base_engine_config, git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider,
+};
 use crate::common::Workspace;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::WorkerId;
 use acdd_state::types::{
     BlackboardTopic, FindingItem, FindingSeverity, NodeStatus, RejectionFindings, RejectionKind,
-    ReviewContourResult, ReviewEvidence, RunStatus, SubmitAction,
+    RunStatus, SubmitAction,
 };
 use acdd_state::usecases::dto::{
     BlackboardPostReq, ClaimReq, ListReq, RunReq, StartReq, SubmitReq, SyncReq, VerifyReq,
@@ -12,12 +14,12 @@ use acdd_state::usecases::dto::{
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateQuery, StateQueryEngine, StateQueryOutput,
 };
-use std::collections::BTreeMap;
+use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 
 const GIT_E2E_PROFILE: &str = r#"version: 2
-inherit: none
+inherit: base
 git:
   isolation: worktree
   worktrees: managed
@@ -157,7 +159,6 @@ scope: [src/lib.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_build2.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -202,7 +203,6 @@ scope: [src/lib.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_build3.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -228,14 +228,7 @@ scope: [src/lib.rs]
     else {
         panic!("expected ClaimResp");
     };
-    let mut contours = BTreeMap::new();
-    contours.insert(
-        "claims".to_owned(),
-        ReviewContourResult {
-            applicable: true,
-            evidence: "verified feat".to_owned(),
-        },
-    );
+    let review_ev = pass_review_json(&["claims"], "verified feat");
     let self_err = engine
         .execute(StateCommand::Submit(Box::new(SubmitReq {
             run: Some(rid.clone()),
@@ -244,14 +237,8 @@ scope: [src/lib.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_rev_self.claim_revision),
             test_target: None,
-            review_evidence: Some(ReviewEvidence {
-                decision: SubmitAction::Pass,
-                contours: contours.clone(),
-                summary: "self".to_owned(),
-                notes: None,
-            }),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(review_ev.clone()),
             verified_invariants: Vec::new(),
             summary: None,
             allow_main: false,
@@ -283,7 +270,6 @@ scope: [src/lib.rs]
             worker_id: w_rev.clone(),
             claim_revision: Some(c_rev1.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::defect(),
                 summary: "add doc comment".to_owned(),
@@ -337,7 +323,6 @@ scope: [src/lib.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_build4.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -370,14 +355,8 @@ scope: [src/lib.rs]
             worker_id: w_rev.clone(),
             claim_revision: Some(c_rev2.claim_revision),
             test_target: None,
-            review_evidence: Some(ReviewEvidence {
-                decision: SubmitAction::Pass,
-                contours,
-                summary: "LGTM".to_owned(),
-                notes: None,
-            }),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(review_ev),
             verified_invariants: Vec::new(),
             summary: Some("review ok".to_owned()),
             allow_main: false,
@@ -412,7 +391,6 @@ scope: [src/lib.rs]
             worker_id: w_build,
             claim_revision: Some(c_del.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -465,7 +443,6 @@ scope: [src/lib.rs]
             worker_id: w_rev,
             claim_revision: Some(c_hand.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -730,7 +707,6 @@ gates:
                 worker_id: w_arch.clone(),
                 claim_revision: Some(c_syn.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(serde_json::json!({
                     "cited_invariants": ["INV-SINGLE-OWNER"],
@@ -792,7 +768,6 @@ gates:
                 worker_id: w_rev.clone(),
                 claim_revision: Some(c_syn_rev.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -836,7 +811,6 @@ gates:
                 worker_id: w_build.clone(),
                 claim_revision: Some(c_b1.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -872,7 +846,6 @@ gates:
                     worker_id: w_build.clone(),
                     claim_revision: Some(c_b1.claim_revision),
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: None,
                     custom_evidence: None,
                     verified_invariants: Vec::new(),
@@ -906,7 +879,6 @@ gates:
                 worker_id: w_build.clone(),
                 claim_revision: Some(c_b1.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -945,7 +917,6 @@ gates:
                 worker_id: w_build.clone(),
                 claim_revision: Some(c_b1.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -978,7 +949,6 @@ gates:
                 worker_id: w_rev.clone(),
                 claim_revision: Some(c_rev.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
                     kind: RejectionKind::architectural_drift(),
                     summary: "shadow helpers bypass canonical owner".to_owned(),
@@ -1021,7 +991,6 @@ gates:
                 worker_id: w_arch,
                 claim_revision: Some(c_rearch.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -1066,7 +1035,6 @@ gates:
                     worker_id: worker.clone(),
                     claim_revision: Some(rev),
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: findings,
                     custom_evidence: None,
                     verified_invariants: Vec::new(),
@@ -1317,7 +1285,7 @@ fn code_review_signals_real_git_multi_round_and_budget_matrix() {
         ".acdd/workflows/review-signals.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -1356,7 +1324,7 @@ gates:
         ".acdd/workflows/no-lens.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -1440,7 +1408,7 @@ scope: [src/shared.rs]
         };
         resp
     };
-    let pass_in = |run: &str, node: &str, worker: &str, review: Option<ReviewEvidence>| {
+    let pass_in = |run: &str, node: &str, worker: &str, review: Option<Value>| {
         engine
             .execute(StateCommand::Submit(Box::new(SubmitReq {
                 run: Some(run.to_owned()),
@@ -1449,9 +1417,8 @@ scope: [src/shared.rs]
                 worker_id: WorkerId::new(worker).unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: review,
                 rejection_findings: None,
-                custom_evidence: None,
+                custom_evidence: review,
                 verified_invariants: Vec::new(),
                 summary: None,
                 allow_main: false,
@@ -1498,23 +1465,10 @@ scope: [src/shared.rs]
     let rid = start.run.run_id.to_string();
 
     let claim_node = |node: &str, worker: &str| claim_in(&rid, node, worker);
-    let pass_node = |node: &str, worker: &str, review: Option<ReviewEvidence>| {
+    let pass_node = |node: &str, worker: &str, review: Option<Value>| {
         pass_in(&rid, node, worker, review);
     };
-    let review_ok = Some(ReviewEvidence {
-        decision: SubmitAction::Pass,
-        contours: [(
-            "claims".to_owned(),
-            ReviewContourResult {
-                applicable: true,
-                evidence: "ok".to_owned(),
-            },
-        )]
-        .into_iter()
-        .collect(),
-        summary: "ok".to_owned(),
-        notes: None,
-    });
+    let review_ok = Some(pass_review_json(&["claims"], "ok"));
 
     claim_node("t3.build", "b3");
     pass_node("t3.build", "b3", None);
@@ -1666,7 +1620,6 @@ scope: [src/shared.rs]
             worker_id: WorkerId::new("rev1").unwrap(),
             claim_revision: Some(rev),
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::defect(),
                 summary: "fix signals".to_owned(),
@@ -1859,7 +1812,7 @@ scope: [src/shared.rs]
         ".acdd/workflows/save-none-build.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: manual }
 agents:
   builder: { mode: subagent }
@@ -2008,7 +1961,7 @@ gates:
         ".acdd/workflows/save-none-managed.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -2130,7 +2083,7 @@ gates:
         ".acdd/workflows/sym.yaml",
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -2230,7 +2183,6 @@ scope: [src/a.rs, src/submod]
                 worker_id: WorkerId::new(worker).unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -2376,7 +2328,7 @@ scope: [src/a.rs, src/submod]
         p_repo.join(".acdd/workflows/save-none-managed.yaml"),
         r#"
 version: 2
-inherit: none
+inherit: base
 git: { isolation: worktree, worktrees: managed }
 agents:
   builder: { mode: subagent }
@@ -2481,7 +2433,6 @@ scope: [src/blocked.rs]
                 worker_id: WorkerId::new(worker).unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),

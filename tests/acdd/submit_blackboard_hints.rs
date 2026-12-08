@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 const REVIEW_WORKFLOW: &str = r#"version: 2
-inherit: none
+inherit: base
 save: none
 agents:
   reviewer:
@@ -187,9 +187,9 @@ fn submit_and_blackboard_cli_errors_emit_actionable_hints() {
                 r#"{"decision":"pass","summary":"missing contours"}"#,
             ],
             &[
-                "invalid review evidence",
-                "hint: review --evidence requires",
-                "\"contours\"",
+                "proof.review.contours is required",
+                "hint: custom --evidence must match the proof schema for gate 'review'",
+                "acdd show review",
             ],
         ),
         (

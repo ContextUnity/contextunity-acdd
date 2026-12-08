@@ -225,3 +225,23 @@ impl DomainProvider for TestProvider {
         Ok(DomainToolOutput::Json(json!({"pong": args})))
     }
 }
+
+pub(crate) fn pass_review_json(contours: &[&str], summary: &str) -> Value {
+    let map: serde_json::Map<String, Value> = contours
+        .iter()
+        .map(|c| {
+            (
+                (*c).to_owned(),
+                json!({
+                    "applicable": true,
+                    "evidence": summary
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "decision": "pass",
+        "contours": map,
+        "summary": summary,
+    })
+}

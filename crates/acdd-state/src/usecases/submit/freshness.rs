@@ -422,7 +422,6 @@ fn mark_drifted_need_predecessors_stale(
         worker_id: req.worker_id.clone(),
         claim_revision: req.claim_revision,
         expected_execution_digest: None,
-        review_evidence: req.review_evidence.clone(),
         rejection_findings: None,
         custom_evidence: req.custom_evidence.clone(),
         verified_invariants: req.verified_invariants.clone(),

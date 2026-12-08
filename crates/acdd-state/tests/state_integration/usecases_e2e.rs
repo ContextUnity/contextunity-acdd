@@ -5,8 +5,7 @@ use acdd_state::harness::RunHarness;
 use acdd_state::store::traits::{StateBackend, StateReader};
 use acdd_state::types::{
     BlackboardTopic, FindingItem, FindingSeverity, IsolationMode, NodeStatus, RejectionFindings,
-    RejectionKind, ReviewContourResult, ReviewEvidence, RunStatus, SubmitAction, TerminalStatus,
-    TraceStartInput, WorktreeLifecycle,
+    RejectionKind, RunStatus, SubmitAction, TerminalStatus, TraceStartInput, WorktreeLifecycle,
 };
 use acdd_state::usecases::dto::{
     BlackboardPostReq, ListReq, ReopenReq, RunReq, StartReq, StatusReq, SubmitReq,
@@ -555,20 +554,9 @@ gates:
         None,
     )
     .unwrap();
-    let contours = BTreeMap::from([(
-        "claims".to_owned(),
-        ReviewContourResult {
-            applicable: true,
-            evidence: "verified feat() returns 42".to_owned(),
-        },
-    )]);
+    let review_ev = pass_review_json(&["claims"], "LGTM");
     let same_worker_req = SubmitReq {
-        review_evidence: Some(ReviewEvidence {
-            decision: SubmitAction::Pass,
-            contours: contours.clone(),
-            summary: "self pass".to_owned(),
-            notes: None,
-        }),
+        custom_evidence: Some(review_ev.clone()),
         ..pass_req(
             &rid,
             "t1.review",
@@ -683,12 +671,7 @@ gates:
     let rev_pass = submit_req(
         &engine,
         SubmitReq {
-            review_evidence: Some(ReviewEvidence {
-                decision: SubmitAction::Pass,
-                contours,
-                summary: "LGTM".to_owned(),
-                notes: None,
-            }),
+            custom_evidence: Some(review_ev),
             summary: Some("review passed".to_owned()),
             ..pass_req(
                 &rid,

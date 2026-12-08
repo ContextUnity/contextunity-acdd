@@ -37,7 +37,7 @@ Workflows configure Git execution declaratively under `git:` ([`GitPolicy`](../.
 
 - **Candidate drift & rebinding**: Non-runtime drift on `immutable: true` gates fails closed with `TASK_CANDIDATE_MISMATCH`. Reopening (`acdd reopen`), confined Git restore, re-verifying, and obtaining fresh independent review binds the new candidate cleanly.
 - **Hierarchical scope conflict detection**: `acdd extend-scope` checks exact, parent, and child path overlap against the declared scope of every other non-terminal task, pending tasks and distinct worktrees included (`TASK_SCOPE_CONFLICT`), and blocks `.acdd/**`, `protected_paths`, and paths outside the spec `owners` roots (`OUT_OF_SCOPE_CHANGES`).
-- **Six review contours**: `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, and `administration` govern independent reviews (`proof: review`).
+- **Six review contours**: `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, and `administration` govern independent reviews using `base.yaml`'s declarative `proofs.review` schema (`proof: review`).
 
 ### 4. Stateless Git Recovery Without `op_intents`
 

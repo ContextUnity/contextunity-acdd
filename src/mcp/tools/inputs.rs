@@ -4,7 +4,7 @@ use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,
 };
-use acdd_state::types::{RejectionFindings, ReviewEvidence, SubmitAction};
+use acdd_state::types::{RejectionFindings, SubmitAction};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
@@ -995,11 +995,9 @@ pub struct SubmitInput {
     pub claim_revision: Option<u32>,
     /// Optional `--test` target forwarded to scoped verification contracts (`submit` requires a prior fresh `verify` trace on `command:`/`call:`/`checks:` gates).
     pub test_target: Option<String>,
-    /// Typed review evidence for `proof: review`.
-    pub review_evidence: Option<ReviewEvidence>,
     /// Structured rejection findings required for `action: "reject"` (supports optional `kind` defaulting to `"defect"`).
     pub rejection_findings: Option<RejectionFindings>,
-    /// Custom schema JSON evidence (`proof: blueprint` or custom `proofs:` schema).
+    /// Custom schema JSON evidence (`proof: blueprint`, `proof: review`, or custom `proofs:` schema).
     #[serde(default)]
     #[schemars(schema_with = "any_json_schema")]
     pub custom_evidence: Option<Value>,

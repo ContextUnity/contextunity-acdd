@@ -27,7 +27,6 @@ use std::collections::BTreeSet;
 
 mod parallel;
 mod reject;
-mod review_evidence;
 mod swarm_transitions;
 use parallel::{
     activate_pass_chain, close_shard_root, finalize_parallel_barrier_failure, make_gate_artifact,
@@ -38,7 +37,6 @@ pub(crate) use parallel::{
     resolve_parallel_parent, shares_parallel_ancestor, subtree_activation_limit,
 };
 use reject::evaluate_reject;
-use review_evidence::validate_review_evidence;
 use swarm_transitions::apply_post_submit_swarm_transitions;
 
 /// Evaluate a `submit` (`pass` or `reject`) purely against `snapshot`, `profile`, and `obs`.
@@ -666,43 +664,7 @@ fn collect_pass_proof_artifacts(
 ) -> Result<Vec<GateArtifactRecord>, AcddError> {
     let mut new_artifacts = Vec::new();
     match &gate.proof {
-        MachineProofKind::Review => {
-            if input.custom_evidence.is_some() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "proof: review on '{}' does not accept custom_evidence; pass review_evidence",
-                        node.node_id
-                    ),
-                ));
-            }
-            let rev = input.review_evidence.as_ref().ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("proof: review on '{}' requires --evidence", node.node_id),
-                )
-            })?;
-            validate_review_evidence(gate, rev, SubmitAction::Pass)?;
-            new_artifacts.push(make_gate_artifact(
-                snapshot,
-                node,
-                ArtifactKind::Proof,
-                rev,
-                input,
-                obs,
-                "review evidence",
-            )?);
-        }
         MachineProofKind::CustomSchema(schema_name) => {
-            if input.review_evidence.is_some() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "proof schema '{schema_name}' on '{}' does not accept review_evidence; pass custom_evidence",
-                        node.node_id
-                    ),
-                ));
-            }
             let schema = profile.proof_schemas.get(schema_name).ok_or_else(|| {
                 AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
@@ -720,6 +682,7 @@ fn collect_pass_proof_artifacts(
             })?;
             schema.validate_value(val, &format!("proof.{schema_name}"))?;
             validate_pre_task_tasks_proof(snapshot, node, schema, schema_name, val)?;
+            validate_contours_proof(gate, schema, schema_name, val)?;
             new_artifacts.push(make_gate_artifact(
                 snapshot,
                 node,
@@ -731,7 +694,7 @@ fn collect_pass_proof_artifacts(
             )?);
         }
         _ => {
-            if input.review_evidence.is_some() || input.custom_evidence.is_some() {
+            if input.custom_evidence.is_some() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!(
@@ -833,6 +796,63 @@ fn validate_pre_task_tasks_proof(
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_contours_proof(
+    gate: &MachineGateDef,
+    schema: &acdd_core::schema::SchemaDef,
+    schema_name: &str,
+    val: &serde_json::Value,
+) -> Result<(), AcddError> {
+    if !schema.properties.contains_key("contours") || gate.contours.is_empty() {
+        return Ok(());
+    }
+    if val
+        .get("summary")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|s| s.trim().is_empty())
+    {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("proof.{schema_name}.summary must not be blank"),
+        ));
+    }
+    let contours_obj = val
+        .get("contours")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "proof.{schema_name}.contours must be an object keyed by declared contours"
+                ),
+            )
+        })?;
+    let declared: BTreeSet<&str> = gate.contours.iter().map(String::as_str).collect();
+    let provided: BTreeSet<&str> = contours_obj.keys().map(String::as_str).collect();
+    if declared != provided {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "proof.{schema_name} contours {provided:?} must match declared gate contours {declared:?} 1:1"
+            ),
+        ));
+    }
+    for (contour, entry) in contours_obj {
+        if entry
+            .get("evidence")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "proof.{schema_name}.contours.{contour}.evidence must not be blank on pass"
+                ),
+            ));
         }
     }
     Ok(())

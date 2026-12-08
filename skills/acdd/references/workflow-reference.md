@@ -73,7 +73,7 @@ acdd validate .acdd/workflows/hotfix.yaml                                       
   - `{ command, description?, timeout_seconds?, test_filter?, scope_args_by_pattern? }`: detailed command (`test_filter: true | false | "-- {test}"` expands `{test_filter}` from `--test <filter>`; `{scope_target}` expands from `scope_args_by_pattern` matching task scope globs).
   - `{ by_pattern: { "<glob>": "<command>", ... }, description?, timeout_seconds?, test_filter?, scope_args_by_pattern? }` (or YAML list of `{ pattern, command, ... }`): selects the most specific scope-matching command.
 
-- **`proofs.<id>`**: `{ description?, schema: <JSON Schema> }` reusable schema catalog referenced by `proof: <id>`.
+- **`proofs.<id>`**: `{ description?, schema: <JSON Schema>, rejection_kinds?: [...] }` reusable schema catalog referenced by `proof: <id>` (`base.yaml` defines `proofs.review` with `rejection_kinds: [defect, architectural_drift]` and `contours`).
 - **`guidance.<id>`**: plain string or `{ description, criteria: [...] }` reusable slot referenced on gates (inline overrides use `{ inline: "..." }`).
 - **`contours.<id>`**: `{ description, criteria: [...] }` required when referenced in a review gate's `contours:`.
 - **`gate_templates.<id>`**: `{ gates: [...], command?, guidance?, max_attempts? }` expanded into any gate setting `use: <id>`.
@@ -101,7 +101,7 @@ Inside `gates_patch`:
 - `agent`, `command`, `call` (`"<domain>.<action>"`), `with` (JSON arguments strictly for `call:`/`check:`).
 - `checks`: list of `"<domain>.<check>"` or `{ check, with? }` (e.g. `code.seam`, `code.lint`, `code.signature_scope`, `docs.links`, `docs.specs`, `spec.deltas_applied`).
 - `context`: list of domain context lenses as string shorthand (`"<ref>"`) or parameterized object (`{ context: "<ref>", with?: { ... } }`), e.g. `specs.memories`, `specs.memory` (base-agnostic), `paths.instructions`, `paths.adrs`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`.
-- `proof`: `none` (default) | `command` | `call` | `review` (requires `agent` + non-empty `contours`) | `<catalog_id>` | `{ scheme: <JSON Schema> }` (`code` enforces `proofs.blueprint` with non-empty `consumers`, `edge_cases`, and `reference_patterns` per task slice, and `proofs.blueprint_review` with `contours` and `spec_audit` verdict on `blueprint_synthesis.review`).
+- `proof`: `none` (default) | `command` | `call` | `<catalog_id>` (including inherited `review` from `base.yaml` requiring `agent` + non-empty `contours`) | `{ scheme: <JSON Schema>, rejection_kinds?: [...] }` (`code` enforces `proofs.blueprint` with non-empty `consumers`, `edge_cases`, and `reference_patterns` per task slice, and `proofs.blueprint_review` with `contours` and `spec_audit` verdict on `blueprint_synthesis.review`).
 - `tools` / `tools_add` / `tools_remove`: replace or adjust `default_tools` (validated fail-closed against static + registered `DomainProvider` plugin tools).
 - `guidance`, `contours`, `scope` (`[<glob>, ...]` explicit gate scope e.g. `polish`).
 - `save`: mutually exclusive variants `none` | `readonly` | `snapshot` | `commit` | `handoff` (`{ archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`), plus scalar `none | readonly | snapshot | commit` shorthand. `save: snapshot` is valid only on leaf task/shard gates. `save.report` writes `.md` or `.json` strictly under `.acdd/reports/` using `{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`.

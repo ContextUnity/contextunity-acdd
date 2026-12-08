@@ -289,7 +289,6 @@ fn classify_verify_outcome(
         MachineProofKind::Command
         | MachineProofKind::Call
         | MachineProofKind::None
-        | MachineProofKind::Review
         | MachineProofKind::CustomSchema(_) => {
             if matches!(gate.proof, MachineProofKind::Command) || gate.command.is_some() {
                 if let Err(err) = verify_command_success(node, input) {

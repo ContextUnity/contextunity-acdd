@@ -152,7 +152,6 @@ fn blackboard_topics_routing_pagination_deferred_rollup_and_module_gating() {
                     worker_id: worker.clone(),
                     claim_revision: Some(1),
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: None,
                     custom_evidence: None,
                     verified_invariants: Vec::new(),
