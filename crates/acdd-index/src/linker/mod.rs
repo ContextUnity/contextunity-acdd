@@ -20,6 +20,7 @@ mod indexing;
 pub(crate) mod javascript;
 mod named_bindings;
 mod projections;
+mod proto_rpc;
 pub(crate) mod python;
 pub(crate) mod resolution;
 pub(crate) mod routes;
@@ -1203,6 +1204,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
                 dependency_registry,
                 profiles,
                 &semantic_context,
+                occurrences,
                 semantic_facts::CompositionInput {
                     nodes: &nodes,
                     by_id: &by_id,

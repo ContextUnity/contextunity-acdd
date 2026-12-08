@@ -2207,3 +2207,72 @@ fn rust_inline_mod_relative_reexports_and_split_clap_handles_resolve_exactly() {
         .unwrap();
     assert_eq!(clap_entry.as_deref(), Some("cli_command"));
 }
+
+#[cfg(all(feature = "lang-proto", feature = "lang-python"))]
+#[test]
+fn proto_rpc_cross_language_links_servicer_implementations_and_stub_calls() {
+    let proto_src = r#"
+syntax = "proto3";
+package demo;
+
+message HelloReq {}
+message HelloResp {}
+
+service Greeter {
+  rpc SayHello (HelloReq) returns (HelloResp);
+  rpc StreamUpdates (HelloReq) returns (HelloResp);
+  rpc UnusedRpc (HelloReq) returns (HelloResp);
+}
+"#;
+    let py_server = r#"
+class GreeterServicer:
+    def SayHello(self, request, context):
+        return request
+"#;
+    let py_client = r#"
+from gen import greeter_pb2_grpc
+
+def call_updates(channel):
+    stub = greeter_pb2_grpc.GreeterStub(channel)
+    return stub.StreamUpdates(None)
+"#;
+    let mut all = std::collections::BTreeMap::new();
+    all.insert(
+        "proto/greeter.proto".to_owned(),
+        acdd_index::ast::extract("proto/greeter.proto", "proto", proto_src).unwrap(),
+    );
+    all.insert(
+        "server.py".to_owned(),
+        acdd_index::ast::extract("server.py", "python", py_server).unwrap(),
+    );
+    all.insert(
+        "client.py".to_owned(),
+        acdd_index::ast::extract("client.py", "python", py_client).unwrap(),
+    );
+    let graph = crate::common::link_facts(&all);
+
+    for (expected_kind, src_substr, dst_substr) in [
+        ("implements", "SayHello", "SayHello"),
+        ("calls", "call_updates", "StreamUpdates"),
+    ] {
+        assert!(
+            graph.edges.iter().any(|edge| {
+                edge.kind == expected_kind
+                    && edge.src.contains(src_substr)
+                    && edge.dst.starts_with("rpc:")
+                    && edge.dst.contains(dst_substr)
+            }),
+            "expected {expected_kind} edge from {src_substr} to proto rpc {dst_substr}: {:#?}",
+            graph.edges
+        );
+    }
+    assert!(
+        !graph.edges.iter().any(|edge| {
+            matches!(edge.kind.as_str(), "implements" | "calls")
+                && edge.dst.starts_with("rpc:")
+                && edge.dst.contains("UnusedRpc")
+        }),
+        "UnusedRpc must not be linked: {:#?}",
+        graph.edges
+    );
+}

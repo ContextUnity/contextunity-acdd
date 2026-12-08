@@ -58,6 +58,8 @@ fn compose_file_framework_relations<'a>(
     route_index: &routes::RouteIndex<'_>,
     http_target_contexts: &routes::HttpTargetContexts,
     semantic_targets: &BTreeMap<languages::semantic::SemanticIdentity, BTreeSet<SymbolId>>,
+    occurrences: Option<&BTreeMap<String, Vec<u8>>>,
+    proto_rpcs: &super::proto_rpc::ProtoRpcIndex<'a>,
     #[cfg(feature = "lang-html")] render_contexts: &html_templates::RenderContextRegistry<'a>,
     #[cfg(feature = "lang-html")] expressions: &html_templates::ExpressionRegistry<'a>,
 ) -> Graph {
@@ -245,6 +247,7 @@ fn compose_file_framework_relations<'a>(
         dependencies,
         &mut graph,
     );
+    super::proto_rpc::compose_file_relations(path, facts, occurrences, proto_rpcs, &mut graph);
     graph
 }
 
@@ -370,6 +373,7 @@ fn emit_file_endpoint_and_route_relations(
 /// Route handlers, HTTP clients, HTML requests, and template render contexts
 /// are indexed independently by their source profiles. This pass joins those
 /// explicit facts after language resolution and returns only graph output.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compose<'a>(
     all: &'a (dyn crate::FactsLookup + Sync),
     owners: Option<&std::collections::BTreeSet<String>>,
@@ -377,6 +381,7 @@ pub(super) fn compose<'a>(
     dependencies: &languages::dependency_registry::DependencyRegistry,
     _profiles: &HashMap<&'a str, &'static dyn LanguageProfile>,
     semantic_context: &semantic_context::Context<'a>,
+    occurrences: Option<&BTreeMap<String, Vec<u8>>>,
     input: CompositionInput<'a, '_>,
 ) -> Vec<Graph> {
     let CompositionInput {
@@ -396,6 +401,7 @@ pub(super) fn compose<'a>(
         sql_qualified.entry(full).or_default().push(node);
     }
     let route_index = routes::RouteIndex::build(nodes);
+    let proto_rpcs = super::proto_rpc::ProtoRpcIndex::build(all, nodes);
     let http_target_contexts = routes::HttpTargetContexts::build(
         all.iter_facts()
             .filter(|(path, _)| owners.is_none_or(|owners| owners.contains(*path)))
@@ -463,6 +469,8 @@ pub(super) fn compose<'a>(
                 &route_index,
                 &http_target_contexts,
                 &semantic_targets,
+                occurrences,
+                &proto_rpcs,
                 #[cfg(feature = "lang-html")]
                 &render_contexts,
                 #[cfg(feature = "lang-html")]

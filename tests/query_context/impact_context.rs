@@ -939,3 +939,176 @@ pub fn unused_cfg() {}
     );
     Ok(())
 }
+
+#[cfg(all(feature = "lang-python", feature = "lang-proto"))]
+#[test]
+fn dead_tails_marks_event_handler_entrypoints_and_linked_proto_rpcs_live() -> Result<()> {
+    let workspace = Workspace::new();
+    workspace.write(
+        "pyproject.toml",
+        r#"
+[project]
+name = "probe"
+dependencies = ["pydantic", "textual", "celery", "click"]
+"#,
+    );
+    workspace.write(
+        "app.py",
+        r#"
+from pydantic import BaseModel, model_validator, field_validator, computed_field
+from textual import on
+from celery import shared_task
+import click
+
+class User(BaseModel):
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, v):
+        return v
+
+    @model_validator(mode="after")
+    def check_model(self):
+        return self
+
+    @computed_field
+    @property
+    def display_name(self) -> str:
+        return self.name
+
+    def __post_init__(self):
+        return None
+
+    def __str__(self) -> str:
+        return self.name
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+    def unused_method(self):
+        return None
+
+def __getattr__(name: str):
+    return name
+
+class Panel:
+    @on("Button.Pressed")
+    def handle_press(self):
+        return None
+
+@shared_task
+def bg_task():
+    return None
+
+@click.command()
+def run_cli():
+    return call_health()
+
+def call_health():
+    from gen import greeter_pb2_grpc
+    stub = greeter_pb2_grpc.GreeterStub(None)
+    return stub.CheckHealth(None)
+
+def unused_helper():
+    return 42
+"#,
+    );
+    workspace.write(
+        "greeter.proto",
+        r#"
+syntax = "proto3";
+package demo;
+
+message Req {}
+message Resp {}
+
+service Greeter {
+  rpc SayHello (Req) returns (Resp);
+  rpc CheckHealth (Req) returns (Resp);
+  rpc UnusedRpc (Req) returns (Resp);
+}
+"#,
+    );
+    workspace.write(
+        "servicer.py",
+        r#"
+class GreeterServicer:
+    def SayHello(self, request, context):
+        return request
+"#,
+    );
+    workspace.build();
+    let conn = workspace.open();
+
+    for (name, expected_ep) in [
+        ("check_name", "event_handler"),
+        ("check_model", "event_handler"),
+        ("display_name", "event_handler"),
+        ("handle_press", "event_handler"),
+        ("bg_task", "event_handler"),
+        ("run_cli", "cli_command"),
+    ] {
+        let ep: Option<String> = conn.query_row(
+            "SELECT json_extract(details, '$.entrypoint') FROM nodes WHERE name = ?1 AND kind IN ('function', 'method') LIMIT 1",
+            [name],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            ep.as_deref(),
+            Some(expected_ep),
+            "expected entrypoint={expected_ep} for {name}"
+        );
+    }
+
+    let res = traversal::query_with_path_options(
+        &conn,
+        "dead_tails",
+        None,
+        None,
+        &traversal::GraphQueryOptions {
+            depth: 2,
+            direction: traversal::ImpactDirection::Inbound,
+            coverage: Default::default(),
+            page: &options(50, 0, Detail::Compact)?,
+        },
+    )?;
+    let dead: Vec<&str> = res["dead_tails"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+
+    for live_sym in [
+        "check_name",
+        "check_model",
+        "display_name",
+        "__post_init__",
+        "__str__",
+        "__enter__",
+        "__exit__",
+        "__getattr__",
+        "handle_press",
+        "bg_task",
+        "run_cli",
+        "call_health",
+        "SayHello",
+        "CheckHealth",
+    ] {
+        assert!(
+            !dead.contains(&live_sym),
+            "`{live_sym}` must be live in dead_tails: {dead:?}"
+        );
+    }
+    for dead_sym in ["unused_helper", "unused_method", "UnusedRpc"] {
+        assert!(
+            dead.contains(&dead_sym),
+            "`{dead_sym}` must be flagged in dead_tails: {dead:?}"
+        );
+    }
+    Ok(())
+}
