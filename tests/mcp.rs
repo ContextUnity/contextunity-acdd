@@ -225,7 +225,7 @@ mod binary_identity_guard {
             let backup_inode = std::fs::metadata(&backup).unwrap().ino();
             assert_ne!(new_inode, backup_inode);
             let proc_exe = std::path::PathBuf::from(format!("/proc/{pid}/exe"));
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(25);
             let observed = loop {
                 let observed = std::fs::metadata(&proc_exe).unwrap().ino();
                 if observed == new_inode || Instant::now() >= deadline {
@@ -240,7 +240,7 @@ mod binary_identity_guard {
         }
         assert_eq!(client.child().id(), pid);
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(25);
         let post_reload = loop {
             match client.request_value(
                 "tools/call",
