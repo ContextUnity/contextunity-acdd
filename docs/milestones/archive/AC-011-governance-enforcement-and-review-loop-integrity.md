@@ -61,7 +61,7 @@ required_skills:
 | `extend_scope` overlap check covers only claimed tasks and is skipped across distinct worktrees | `crates/acdd-state/src/machine/schedule.rs` (`check_task_scope_overlap`) | Wave 0/1 tasks wrote into Wave 2/3 task scopes (`src/cli/*`, `src/engine/reader.rs`) |
 | Task worktrees copy the spec from the primary checkout; specs are never committed during a run | `crates/acdd-state/src/git_ops/worktree.rs` (`create_task_worktree`), `usecases/commands/claim.rs` | Three divergent spec copies; the active builder worked against a superseded contract |
 
-Lint-side defects from the same run live in [LN-001](LN-001-canonical-owner-lint-rules.md) (`v0.8.2`) and [LN-002](../LN-002-design-depth-lints-and-seam-deferral.md) (next).
+Lint-side defects from the same run live in [LN-001](LN-001-canonical-owner-lint-rules.md) (`v0.8.2`) and [LN-002](LN-002-design-depth-lints-and-seam-deferral.md) (next).
 
 ## Tasks in this milestone
 

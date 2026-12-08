@@ -274,7 +274,8 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
             let src: i64 = row.get(0)?;
             let kind_str: String = row.get(1)?;
             let dst: i64 = row.get(2)?;
-            if matches!(kind_str.as_str(), "routes_to" | "dispatches" | "listens_to") && src != dst {
+            if matches!(kind_str.as_str(), "routes_to" | "dispatches" | "listens_to") && src != dst
+            {
                 if let Some(src_node) = nodes.get(&src) {
                     if !src_node.is_test_ctx && nodes.contains_key(&dst) {
                         non_callable_prod_targets.insert(dst);

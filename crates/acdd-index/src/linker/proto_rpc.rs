@@ -46,13 +46,7 @@ fn strip_service_affixes(type_name: &str) -> Vec<(&str, ServiceRole)> {
         return candidates;
     }
 
-    const CLIENT_SUFFIXES: &[&str] = &[
-        "AsyncStub",
-        "BlockingStub",
-        "FutureStub",
-        "Stub",
-        "Client",
-    ];
+    const CLIENT_SUFFIXES: &[&str] = &["AsyncStub", "BlockingStub", "FutureStub", "Stub", "Client"];
     const IMPL_SUFFIXES: &[&str] = &[
         "Servicer",
         "ServiceImpl",
@@ -223,15 +217,7 @@ pub(super) fn compose_file_relations(
     let mut emitted_keys: HashSet<(String, EdgeKind, String)> = HashSet::new();
     let mut emit = |src: &str, kind: EdgeKind, dst: &str, line: usize, expr: &str| {
         if emitted_keys.insert((src.to_owned(), kind, dst.to_owned())) {
-            graph.push_edge(
-                path,
-                src,
-                dst,
-                kind,
-                line,
-                expr,
-                EdgeConfidence::Exact,
-            );
+            graph.push_edge(path, src, dst, kind, line, expr, EdgeConfidence::Exact);
         }
     };
 

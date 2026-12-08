@@ -44,8 +44,8 @@ required_skills:
 **Goal.** Move code-shape rules that are mechanically checkable out of workflow guidance into `.acdd/lint/`, removing existing violations first. Ships in `v0.8.2`.
 
 **Non-goals.**
-- The file-size ratchet baseline: verified stable for worktree-isolated tasks (the baseline is the task branch fork point; snapshots live under `refs/acdd/snapshots/` and never move `HEAD`). The in-place case, where each re-claim recaptures `claim_tree`, moves to [LN-002](../LN-002-design-depth-lints-and-seam-deferral.md) because it needs a persisted per-task baseline.
-- `unused_public_api` deferral for blueprint `outgoing_seams` and structural design lints (`tangle`, `shallow-module`, `field-leak`, `wide-directory`, allow-file baselines); those belong to [LN-002](../LN-002-design-depth-lints-and-seam-deferral.md).
+- The file-size ratchet baseline: verified stable for worktree-isolated tasks (the baseline is the task branch fork point; snapshots live under `refs/acdd/snapshots/` and never move `HEAD`). The in-place case, where each re-claim recaptures `claim_tree`, moves to [LN-002](LN-002-design-depth-lints-and-seam-deferral.md) because it needs a persisted per-task baseline.
+- `unused_public_api` deferral for blueprint `outgoing_seams` and structural design lints (`tangle`, `shallow-module`, `field-leak`, `wide-directory`, allow-file baselines); those belong to [LN-002](LN-002-design-depth-lints-and-seam-deferral.md).
 - A generic "new violations only" ratchet for every arch rule; existing violations are removed before each rule turns on.
 - Linting process rules (budgets, reopen, scope, spec amendments); those belong to [AC-011](AC-011-governance-enforcement-and-review-loop-integrity.md).
 - Linting wall-clock assertions in tests: macro arguments are opaque token trees to AST patterns and `.elapsed()` has legitimate polling uses, so that rule stays in `repo.tests` guidance.
