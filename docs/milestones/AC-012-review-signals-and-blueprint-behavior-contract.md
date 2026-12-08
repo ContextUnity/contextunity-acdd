@@ -10,6 +10,7 @@ guidance:
 owners:
   - crates/acdd-core/src/ports.rs
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/git_ops/
   - crates/acdd-state/src/usecases/queries.rs
   - crates/acdd-state/src/workflow/embedded/base.yaml
   - crates/acdd-state/src/workflow/embedded/code.yaml
@@ -89,6 +90,7 @@ tags:
 scope:
   - crates/acdd-core/src/ports.rs
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/git_ops/
   - crates/acdd-state/src/usecases/submit/budget.rs
   - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/workflow/embedded/code.yaml
