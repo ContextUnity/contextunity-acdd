@@ -57,7 +57,7 @@ acdd docs check
 
 # 3. Hygiene, lint & index refresh
 acdd delta src/mod.rs                                  # or: acdd build
-acdd lint [src/] --categories all
+acdd lint [src/] --categories all                     # at most one positional [TARGET]
 acdd lint --live-edit src/mod.rs                       # optional PostToolUse read-only advisory pulse (silent on clean, exit 0)
 acdd query run duplicates --level symbol --min-lines 5 --path src/
 acdd query run dead_tails --path src/
@@ -152,7 +152,9 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
    `website/sync-docs.py`), reconcile affected `website/` sources in the same
    scope and verify `./website/build.sh --check` (`sync-docs.py && zola build && zola check`).
 4. Verify via `acdd_verify(node=..., test_target=...)` (`acdd verify <cursor> [--test <filter>]`)
-   before submitting command/check gates so `execution_digest` and candidate trees bind.
+   before submitting command/check gates, targeting the same claimed worktree
+   (`ClaimResp.worktree`) for both `verify` and `submit` so `execution_digest` and
+   candidate trees bind (`TASK_PROOF_UNOBSERVED` otherwise).
 5. Submit via `acdd_submit` / `acdd submit` (`pass` or `reject`). For large JSON proofs (`> 8 KiB`, e.g. `blueprint`), write `.acdd/tmp/<name>.json` and submit via `acdd submit <cursor> --action pass --evidence @.acdd/tmp/<name>.json`, keeping `tasks` keys as plain unquoted `task_ref` IDs (no extra inner quotes or `{}`). Note `acdd run`
    requires shell `runner:` commands on roles (`WORKFLOW_RUNNER_REQUIRED` when roles
    use `mode: subagent` without `runner:`); subagent orchestration coordinates

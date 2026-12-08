@@ -117,3 +117,16 @@ evidence:
   - AR-003-unified-lint-engine-and-documentation-profile
   - LS-004-rust-entrypoints-and-inline-module-exports
 ```
+
+### rule: isolated-session-worktrees-and-immutable-integration
+```yaml
+scope:
+  - AGENTS.md
+  - crates/acdd-state/src/git_ops/**
+  - crates/acdd-spec/src/discovery.rs
+statement: Run concurrent sessions in isolated worktrees (never edit primary dev directly or reuse milestone IDs) and never mutate live task worktrees or Git before SQLite CAS during sync or integration.
+status: active
+evidence:
+  - AC-011-governance-enforcement-and-review-loop-integrity
+  - crates/acdd-state/src/git_ops/integrate.rs
+```

@@ -6,6 +6,7 @@ status: active
 owners:
   - crates/acdd-index/src/**
   - src/engine/**
+  - .acdd/lint/**
 ---
 
 # Indexing, Linker Precision, Search, and Lint Engine
@@ -74,4 +75,39 @@ evidence:
   - AR-002-modularize-db-reader-and-traversal
   - AR-003-unified-lint-engine-and-documentation-profile
   - docs/adr/0015-retrospective-memory-and-diff-aware-context.md
+```
+
+### rule: lint-rule-test-externals-and-fixture-proofs
+```yaml
+scope:
+  - .acdd/lint/**
+  - crates/acdd-index/src/db/lint/**
+  - tests/acdd/**
+symbols:
+  - run_lint
+statement: 'single_owner misses #[cfg(test)] external imports because test externals are unindexed; use ast_pattern with explicit to.zones and prove every lint rule fires via a positive/negative seam test.'
+status: active
+evidence:
+  - LN-001-canonical-owner-lint-rules
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - .acdd/lint/rules.yaml
+```
+
+### rule: codemap-facade-errors-and-docs-link-normalization
+```yaml
+scope:
+  - crates/acdd-index/src/db/codemap_handle.rs
+  - crates/acdd-index/src/docs_check.rs
+  - crates/acdd-core/src/fs.rs
+symbols:
+  - CodeMapReader
+  - IndexError
+  - SelectorError
+  - resolve_link_target
+statement: 'Keep raw SQLite/Tree-sitter/Markdown parsers out of host src/** behind CodeMapReader, preserve typed SelectorError envelopes across IndexError, and normalize .. segments before read_confined_utf8.'
+status: active
+evidence:
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - crates/acdd-index/src/db/codemap_handle.rs
+  - crates/acdd-index/src/docs_check.rs
 ```

@@ -93,9 +93,55 @@ scope:
   - crates/acdd-state/src/usecases/**
   - .acdd/workflows/default.yaml
   - scripts/check-full-repo.sh
-statement: Run commands via worktree binary when schemas lead $PATH acdd, never run <worktree>/target/debug/acdd verify run_tests while check_full_repo runs cargo run in the same target/, and clean .acdd/index.db* before submit.
+statement: 'Run worktree ./target/debug/acdd whenever code or schemas lead $PATH acdd; never run it for verify run_tests while check_full_repo uses cargo run in the same target/, and clean .acdd/index.db*.'
 status: active
 evidence:
   - AR-004-agnostic-linker-lint-hygiene-and-modularity-overhaul
   - LS-003-universal-parser-tier1-coverage-and-shell-css-json
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+```
+
+### rule: preserve-accepted-tree-on-save-none-close
+```yaml
+scope:
+  - crates/acdd-state/src/machine/submit/**
+  - crates/acdd-state/src/git_ops/integrate.rs
+symbols:
+  - close_shard_root
+statement: 'Preserve the latest non-zero accepted_tree from completed sibling gates when closing a shard or container via a save: none gate so TASK_NOT_INTEGRATED cannot be bypassed at handoff.'
+status: active
+evidence:
+  - AC-005-unified-swarm-gates-and-peer-board-coordination
+  - crates/acdd-state/src/machine/submit/parallel/task_unlock.rs
+```
+
+### rule: persisted-workflow-snapshot-cutover-compat
+```yaml
+scope:
+  - crates/acdd-state/src/workflow/schema/**
+  - crates/acdd-state/src/sqlite/**
+symbols:
+  - ResolvedWorkflow
+statement: 'Keep workflow YAML config strict (deny_unknown_fields), but normalize legacy keys in ResolvedWorkflow::from_persisted_json across state.sqlite schema upgrades so active runs stay readable.'
+status: active
+evidence:
+  - AC-005-unified-swarm-gates-and-peer-board-coordination
+  - crates/acdd-state/src/workflow/schema/mod.rs
+```
+
+### rule: owning-worktree-spec-reads-and-fail-closed-scope
+```yaml
+scope:
+  - crates/acdd-state/src/context/slices.rs
+  - crates/acdd-state/src/machine/scope.rs
+  - crates/acdd-state/src/usecases/**
+symbols:
+  - read_spec_readonly
+  - plan_extend_scope_with_obs
+statement: 'Read specs in read_spec_readonly from the owning worktree (no symlink), fail closed on extend_scope */** widening or unreadable specs, and run verify and submit on the same claimed worktree.'
+status: active
+evidence:
+  - AC-011-governance-enforcement-and-review-loop-integrity
+  - crates/acdd-state/src/context/slices.rs
+  - crates/acdd-state/src/machine/scope.rs
 ```

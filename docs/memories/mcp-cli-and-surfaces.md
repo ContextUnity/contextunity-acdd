@@ -89,3 +89,20 @@ evidence:
   - UX-004-mcp-tool-surface-consolidation
   - AR-004-agnostic-linker-lint-hygiene-and-modularity-overhaul
 ```
+
+### rule: workspace-services-lint-target-and-live-probes
+```yaml
+scope:
+  - src/state_bridge/services.rs
+  - src/cli/**
+  - src/mcp/**
+symbols:
+  - WorkspaceServices
+  - run_lint
+statement: 'Route host CLI/MCP handlers through WorkspaceServices, pass at most one positional [TARGET] to acdd lint (exit 2 on multiple), and run live CLI/MCP boundary probes with the compiled worktree binary.'
+status: active
+evidence:
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - AC-005-unified-swarm-gates-and-peer-board-coordination
+  - src/state_bridge/services.rs
+```

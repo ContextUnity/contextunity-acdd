@@ -95,3 +95,29 @@ evidence:
   - AR-006-acdd-spec-crate-and-workflow-cutover
   - UX-004-mcp-tool-surface-consolidation
 ```
+
+### rule: blueprint-consumer-census-before-start
+```yaml
+scope:
+  - AGENTS.md
+  - skills/contract-planning/SKILL.md
+  - .acdd/workflows/default.yaml
+statement: 'Run a workspace-wide code_map_impact and test/lint-caller census (tests/**, .acdd/lint/, docs/) before blueprint_synthesis submit so every affected consumer sits in an admitted task scope.'
+status: active
+evidence:
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - skills/contract-planning/SKILL.md
+```
+
+### rule: strict-contract-scope-and-no-unreviewed-integration-code
+```yaml
+scope:
+  - AGENTS.md
+  - skills/contract-planning/SKILL.md
+  - skills/close-review-findings/SKILL.md
+statement: 'Never fold out-of-contract patches or new milestones into an active build to save a review cycle, and never add unreviewed behavior changes as integration glue; split into its own task or review gate.'
+status: active
+evidence:
+  - AC-011-governance-enforcement-and-review-loop-integrity
+  - skills/contract-planning/SKILL.md
+```
