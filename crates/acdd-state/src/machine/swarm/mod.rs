@@ -10,6 +10,6 @@ pub(crate) use over::resolve_swarm_over_with_origin;
 
 pub(crate) use ctx::{
     build_diff_json, collect_gate_outputs_with_plan, collect_known_gate_ids, coordinator_mentions,
-    scoped_coordinator_mention, spec_to_json, SwarmEvalContext,
+    eval_node_when, scoped_coordinator_mention, spec_to_json, SwarmEvalContext,
 };
 pub(crate) use materialize::{append_gate_subtree, materialize_swarm_container};

@@ -3,13 +3,139 @@
 use super::commands_proofs::{CheckRef, ContextEntry, GateGuidanceRef, ProofDef};
 use super::common::{PatchField, DEFAULT_MAX_ATTEMPTS};
 use super::save::SavePolicy;
+use crate::types::RejectionKind;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::canonical_json_sha256;
 use acdd_core::ids::{GateId, GateSelector};
 use acdd_core::{GateMode, SwarmDef, SwarmSupervisorDef, WithSource};
-use serde::de::{self, Deserializer};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::fmt;
+
+/// Single ordered route entry inside [`FailRouting::Routes`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailRouteEntry {
+    /// Rejection kind matched by this route.
+    pub kind: RejectionKind,
+    /// Target sibling gate ID activated on match.
+    pub to: GateId,
+    /// When `true`, marks cached worker context for reset on the resumed gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_context: bool,
+}
+
+/// Declarative gate rejection routing (`fail: <gate>` or priority-ordered `fail: { <kind>: <target> }`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailRouting {
+    /// Compact scalar fallback (`fail: build`) routing any rejection kind without context reset.
+    Scalar(GateId),
+    /// Priority-ordered declarative route list preserving YAML declaration order.
+    Routes(Vec<FailRouteEntry>),
+}
+
+impl FailRouting {
+    /// Return all target gate IDs referenced by this routing policy.
+    pub fn target_gates(&self) -> Vec<&GateId> {
+        match self {
+            Self::Scalar(id) => vec![id],
+            Self::Routes(entries) => entries.iter().map(|e| &e.to).collect(),
+        }
+    }
+}
+
+impl Serialize for FailRouting {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Scalar(id) => serializer.serialize_str(id.as_str()),
+            // Serialize as an ordered array so canonical JSON key sorting never scrambles barrier priority.
+            Self::Routes(entries) => entries.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FailRouting {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TargetObj {
+            to: GateId,
+            #[serde(default)]
+            reset_context: bool,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum TargetRepr {
+            Gate(GateId),
+            Object(TargetObj),
+        }
+
+        fn finish_routes<E: de::Error>(entries: Vec<FailRouteEntry>) -> Result<FailRouting, E> {
+            if entries.is_empty() {
+                return Err(de::Error::custom("fail route map cannot be empty"));
+            }
+            let mut seen = BTreeSet::new();
+            for entry in &entries {
+                if !seen.insert(&entry.kind) {
+                    return Err(de::Error::custom(format!(
+                        "duplicate fail route for rejection kind '{}'",
+                        entry.kind
+                    )));
+                }
+            }
+            Ok(FailRouting::Routes(entries))
+        }
+
+        struct FailRoutingVisitor;
+
+        impl<'de> Visitor<'de> for FailRoutingVisitor {
+            type Value = FailRouting;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a gate ID string or non-empty declarative fail route map")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                GateId::new(v).map(FailRouting::Scalar).map_err(E::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element::<FailRouteEntry>()? {
+                    entries.push(entry);
+                }
+                finish_routes(entries)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some((kind, target)) = map.next_entry::<RejectionKind, TargetRepr>()? {
+                    let (to, reset_context) = match target {
+                        TargetRepr::Gate(to) => (to, false),
+                        TargetRepr::Object(obj) => (obj.to, obj.reset_context),
+                    };
+                    entries.push(FailRouteEntry {
+                        kind,
+                        to,
+                        reset_context,
+                    });
+                }
+                finish_routes(entries)
+            }
+        }
+
+        deserializer.deserialize_any(FailRoutingVisitor)
+    }
+}
 
 /// Reusable subgraph template declared in `profile.gate_templates`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -101,12 +227,9 @@ pub struct GateDef {
     /// Target sibling gate activated on pass.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pass: Option<GateId>,
-    /// Target sibling gate activated on reject/failure.
+    /// Declarative rejection/failure routing (`fail: <gate>` or ordered `fail: { <kind>: ... }`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fail: Option<GateId>,
-    /// Target sibling gate activated on `architectural_drift` rejection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fail_drift: Option<GateId>,
+    pub fail: Option<FailRouting>,
 }
 
 impl PartialEq for GateDef {
@@ -136,7 +259,6 @@ impl PartialEq for GateDef {
             && self.need == other.need
             && self.pass == other.pass
             && self.fail == other.fail
-            && self.fail_drift == other.fail_drift
     }
 }
 
@@ -169,7 +291,6 @@ impl Default for GateDef {
             need: Vec::new(),
             pass: None,
             fail: None,
-            fail_drift: None,
         }
     }
 }
@@ -291,12 +412,9 @@ pub struct RawGateDef {
     /// Pass transition target.
     #[serde(skip_serializing)]
     pub pass: PatchField<GateId>,
-    /// Fail transition target.
+    /// Declarative fail transition routing.
     #[serde(skip_serializing)]
-    pub fail: PatchField<GateId>,
-    /// Architectural-drift fail transition target.
-    #[serde(skip_serializing)]
-    pub fail_drift: PatchField<GateId>,
+    pub fail: PatchField<FailRouting>,
 }
 
 /// Single element in a YAML `gates:` sequence: either a gate/patch object or `<id>: null` deletion.

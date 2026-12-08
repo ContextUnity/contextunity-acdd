@@ -15,7 +15,7 @@
    - `contract` & `guidance` → `unresolved_findings` → `pre_task_slice` → `dependency_receipts` → `blackboard` → `context_lenses` (`specs.*`, `paths.*`, `docs.*`, `code.*` with 5-tier diff-aware ranking), degrading gracefully via `omitted_sections` with counts (`blackboard (N of M omitted)`) and exact CLI/MCP inspect commands (`acdd blackboard --action read`, `acdd context --detail full`, `acdd show`).
 4. **Verify & submit**:
    - `acdd_verify` / `acdd verify` runs bound shell `commands:` and `DomainProvider` `checks:` (`code.seam`, `code.lint`, `docs.links`, `docs.specs`), recording signed traces.
-   - `acdd_submit` / `acdd submit` validates proofs/reviews, checks `independent_from` and `need` invariants, applies `save:` policies (`snapshot`, `commit`, `immutable`, `archive`, `prune`, `report`), and routes to `pass`, `fail`, or `fail_drift`.
+   - `acdd_submit` / `acdd submit` validates proofs/reviews, checks `independent_from` and `need` invariants, applies `save:` policies (`snapshot`, `commit`, `immutable`, `archive`, `prune`, `report`), and routes along `pass` or declarative `fail` maps.
 
 ## Pages in this section
 

@@ -3,6 +3,8 @@
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::machine::tree::{find_shard_root, resolve_gate_def_in_snapshot};
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
+use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use acdd_core::errors::AcddError;
 use acdd_core::swarm::SwarmDef;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
@@ -98,7 +100,6 @@ pub(crate) fn effective_swarm_gates<'a>(
     leaf.when = None;
     leaf.pass = None;
     leaf.fail = None;
-    leaf.fail_drift = None;
     Cow::Owned(vec![leaf])
 }
 
@@ -198,4 +199,43 @@ fn merge_shard_proof(target: &mut Value, shard_payload: &Value) {
             }
         }
     }
+}
+
+/// Evaluate `gate_def.when` for `node` under `swarm_ctx`, returning `Ok(true)` when absent, truthy,
+/// or deferred (`item.*` without `node_inputs`).
+pub(crate) fn eval_node_when(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    node: &GateNodeRecord,
+    gate_def: &MachineGateDef,
+    swarm_ctx: &SwarmEvalContext<'_>,
+    known_gates: Option<&BTreeSet<String>>,
+    gate_outputs: Option<&BTreeMap<String, Value>>,
+) -> Result<bool, AcddError> {
+    let Some(raw) = gate_def.when.as_deref() else {
+        return Ok(true);
+    };
+    let expr = WhenExpr::parse(raw)?;
+    if let Some(k) = known_gates {
+        expr.validate_with_gates(&profile.tags, k, "when")?;
+    }
+    if swarm_ctx.node_inputs.is_none() && node.task_ref.is_some() && expr.references_item() {
+        return Ok(true);
+    }
+    let owned_out = (gate_outputs.is_none() && expr.references_dynamic_runtime())
+        .then(|| collect_gate_outputs_with_plan(snapshot, &[], profile));
+    let item = swarm_ctx.node_inputs.and_then(|m| {
+        m.get(&node.node_id)
+            .or_else(|| find_shard_root(snapshot, node).and_then(|sr| m.get(&sr.node_id)))
+            .and_then(|v| v.get("item"))
+    });
+    Ok(expr.eval_with(&WhenEvalContext {
+        tags: &node.tags,
+        spec: swarm_ctx.spec_json,
+        input: swarm_ctx.run_inputs,
+        item,
+        event: swarm_ctx.run_event,
+        diff: swarm_ctx.diff_json,
+        gates: gate_outputs.or(owned_out.as_ref()),
+    }))
 }

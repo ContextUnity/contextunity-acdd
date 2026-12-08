@@ -48,6 +48,16 @@ pub fn evaluate_submit(
     obs: &ValidatedObservations,
     input: &SubmitInput,
 ) -> Result<SubmitEvaluation, AcddError> {
+    evaluate_submit_with_ctx(snapshot, profile, obs, input, None)
+}
+
+fn evaluate_submit_with_ctx(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &SubmitInput,
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
+) -> Result<SubmitEvaluation, AcddError> {
     let node = crate::machine::require_claimed_in_progress(
         snapshot,
         &input.node_cursor,
@@ -78,6 +88,7 @@ pub fn evaluate_submit(
             active_claim.claim_revision,
             obs,
             input,
+            swarm_ctx,
         ),
         SubmitAction::Pass => evaluate_pass(
             snapshot,
@@ -87,6 +98,7 @@ pub fn evaluate_submit(
             gate,
             active_claim.claim_revision,
             input,
+            swarm_ctx,
         ),
     }
 }
@@ -100,7 +112,7 @@ pub(crate) fn evaluate_submit_with_swarm(
     input: &SubmitInput,
     swarm_ctx: &SwarmEvalContext<'_>,
 ) -> Result<SwarmSubmitEvaluation, AcddError> {
-    let evaluation = evaluate_submit(snapshot, profile, obs, input)?;
+    let evaluation = evaluate_submit_with_ctx(snapshot, profile, obs, input, Some(swarm_ctx))?;
     match evaluation {
         SubmitEvaluation::MarkStaleAndReject { .. } => Ok(SwarmSubmitEvaluation {
             evaluation,
@@ -265,6 +277,7 @@ fn resolve_local_selector<'a>(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_pass(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -273,6 +286,7 @@ fn evaluate_pass(
     gate: &MachineGateDef,
     claim_revision: u32,
     input: &SubmitInput,
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
     let current_tree = obs.current_tree.as_ref().ok_or_else(|| {
         AcddError::new(
@@ -482,6 +496,7 @@ fn evaluate_pass(
                 obs,
                 profile.max_review_cycles,
                 &[],
+                swarm_ctx,
             );
         }
         if !has_pending_barrier {
@@ -545,6 +560,7 @@ fn evaluate_pass(
             current_tree,
             input,
             &[],
+            swarm_ctx,
             &mut watch_ids,
             &mut transition,
         )? {

@@ -968,8 +968,8 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
     if claim.context_reset_required {
         out.push_str(
             "\n> [!WARNING]\n\
-             > **CONTEXT RESET REQUIRED**: A prior `architectural_drift` rejection triggered `rearchitect`. \
-             Discard cached builder assumptions, read the latest `rearchitect` decision on `acdd_blackboard`, and implement cleanly from scratch.\n",
+             > **CONTEXT RESET REQUIRED**: A prior rejection triggered a `reset_context` route. \
+             Discard cached worker assumptions, review unresolved findings and `acdd_blackboard` decisions, and implement cleanly from scratch.\n",
         );
     }
     out.push_str("\n## Contract\n\n");

@@ -783,7 +783,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         32_768,
     );
     direct_req.unresolved_findings = Some(RejectionFindings {
-        kind: RejectionKind::Defect,
+        kind: RejectionKind::defect(),
         summary: "Preserve unresolved findings".to_owned(),
         blackboard_message_id: Some(11),
         items: vec![FindingItem {

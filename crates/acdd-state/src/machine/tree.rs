@@ -164,7 +164,7 @@ pub(crate) fn collect_shard_root_ancestors<'a>(
         .collect()
 }
 
-/// Resolve a relative gate reference (`pass:`, `fail:`, `fail_drift:`) by searching
+/// Resolve a relative gate reference (`pass:` or `fail:` route target) by searching
 /// immediate `parent_id` siblings first, then walking ancestor levels upward.
 pub(crate) fn resolve_relative_gate_target<'a>(
     snapshot: &'a RunGraphSnapshot,
@@ -357,7 +357,7 @@ pub(crate) fn is_linear_container(
 }
 
 /// Return `true` when `candidate` is a recovery sibling in a linear container
-/// (targeted by an earlier sibling's `fail:`/`fail_drift:` without any `pass:` targeting it).
+/// (targeted by an earlier sibling's `fail:` route without any `pass:` targeting it).
 pub(crate) fn is_recovery_gate_sibling(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -395,12 +395,12 @@ pub(crate) fn is_recovery_gate_sibling(
                 let Ok(def) = resolve_gate_def_in_snapshot(snapshot, profile, from_node) else {
                     return false;
                 };
-                let selectors: [Option<&str>; 2] = if on_fail {
-                    [def.fail.as_deref(), def.fail_drift.as_deref()]
+                let selectors: Vec<&str> = if on_fail {
+                    def.fail.as_ref().map(|f| f.targets()).unwrap_or_default()
                 } else {
-                    [def.pass.as_deref(), None]
+                    def.pass.as_deref().into_iter().collect()
                 };
-                selectors.into_iter().flatten().any(|selector_id| {
+                selectors.into_iter().any(|selector_id| {
                     resolve_relative_gate_target(snapshot, from_node, selector_id)
                         .is_some_and(|target| target.node_id == candidate.node_id)
                 })
@@ -525,9 +525,16 @@ pub(crate) fn find_next_linear_sibling<'a>(
     if is_pre_task_root_node(snapshot, cur_node) {
         return pick_next(&|n| is_pre_task_root_node(snapshot, n));
     }
-    is_post_task_root_node(snapshot, cur_node)
-        .then(|| pick_next(&|n| is_post_task_root_node(snapshot, n)))
-        .flatten()
+    if is_post_task_root_node(snapshot, cur_node) {
+        return pick_next(&|n| is_post_task_root_node(snapshot, n));
+    }
+    (is_root_region_candidate(snapshot, cur_node)
+        && !snapshot
+            .nodes
+            .iter()
+            .any(|n| is_swarm_container_node(snapshot, n) || n.task_ref.is_some()))
+    .then(|| pick_next(&|n| is_root_region_candidate(snapshot, n)))
+    .flatten()
 }
 
 /// Resolve the `MachineGateDef` corresponding to `node` using `snapshot` `parent_id` links

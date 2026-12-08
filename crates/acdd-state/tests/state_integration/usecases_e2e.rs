@@ -598,7 +598,7 @@ gates:
         SubmitReq {
             action: SubmitAction::Reject,
             rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::Defect,
+                kind: RejectionKind::defect(),
                 summary: "need cleaner docs comment".to_owned(),
                 blackboard_message_id: None,
                 items: vec![FindingItem {
@@ -1724,7 +1724,7 @@ gates:
         SubmitReq {
             action: SubmitAction::Reject,
             rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::Defect,
+                kind: RejectionKind::defect(),
                 summary: "expand slightly".to_owned(),
                 blackboard_message_id: None,
                 items: vec![FindingItem {
@@ -1897,7 +1897,7 @@ gates:
             SubmitReq {
                 action: SubmitAction::Reject,
                 rejection_findings: Some(RejectionFindings {
-                    kind: RejectionKind::Defect,
+                    kind: RejectionKind::defect(),
                     summary: "still incomplete".to_owned(),
                     blackboard_message_id: None,
                     items: vec![FindingItem {

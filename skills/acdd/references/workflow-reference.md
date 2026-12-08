@@ -105,7 +105,7 @@ Inside `gates_patch`:
 - `tools` / `tools_add` / `tools_remove`: replace or adjust `default_tools` (validated fail-closed against static + registered `DomainProvider` plugin tools).
 - `guidance`, `contours`, `scope` (`[<glob>, ...]` explicit gate scope e.g. `polish`).
 - `save`: mutually exclusive variants `none` | `readonly` | `snapshot` | `commit` | `handoff` (`{ archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`), plus scalar `none | readonly | snapshot | commit` shorthand. `save: snapshot` is valid only on leaf task/shard gates. `save.report` writes `.md` or `.json` strictly under `.acdd/reports/` using `{run_id}`, `{run_name}`, `{gate_id}`, `{spec_id}`.
-- `max_attempts` (default `3`), `independent_from: [<cursor>]`, `need: [<cursor>]` (enforces predecessor accepted tree match), `pass`, `fail` (`defect` routing), `fail_drift` (`architectural_drift` routing triggering builder context reset).
+- `max_attempts` (default `3`), `independent_from: [<cursor>]`, `need: [<cursor>]` (enforces predecessor accepted tree match), `pass`, `fail` (scalar `<gate>` or ordered `{ <kind>: <gate> | { to, reset_context? } }` map validated against proof `rejection_kinds`).
 - Passing a container predecessor gate with `proof` propagates structured outputs into downstream `ClaimResp.pre_task_slice` (`tasks[<task_ref>]` and `predecessor_proofs`).
 
 ```yaml

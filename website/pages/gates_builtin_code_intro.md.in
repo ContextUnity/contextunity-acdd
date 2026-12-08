@@ -32,11 +32,11 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Must pass `build_check`, `code.seam`, and `code.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
 4. **`tasks[<id>].review`** (`independent_reviewer`, `independent_from: [build]`):
    - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses.
-   - Routes localized defects to `build` (`fail`) or systemic drift to `rearchitect` (`fail_drift`).
+   - Routes rejections via declarative `fail:` (`defect` to `build`; `architectural_drift` with `reset_context: true` to `rearchitect`).
 5. **`tasks[<id>].deliver`** (`independent_reviewer`, `need: [build, review]`):
    - Verifies `candidate_tree` OID parity and creates the atomic `Acdd-Claim` commit plus durable receipt.
 6. **`tasks[<id>].rearchitect`** (`architect`, `max_attempts: 3`):
-   - Triggered on `architectural_drift` (`context_reset_required: true`).
+   - Triggered by the `architectural_drift` (`reset_context: true`) route (`context_reset_required: true`).
    - Receives `docs.*` and `code.symbols` to realign the design.
 7. **`run_tests` & `polish`**:
    - `run_tests` runs `verify_all` + `code.lint` (`[arch, syntax, docs]`).

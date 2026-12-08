@@ -997,7 +997,7 @@ pub struct SubmitInput {
     pub test_target: Option<String>,
     /// Typed review evidence for `proof: review`.
     pub review_evidence: Option<ReviewEvidence>,
-    /// Structured rejection findings required for `action: "reject"` (supports optional `kind`: `defect | architectural_drift`).
+    /// Structured rejection findings required for `action: "reject"` (supports optional `kind` defaulting to `"defect"`).
     pub rejection_findings: Option<RejectionFindings>,
     /// Custom schema JSON evidence (`proof: blueprint` or custom `proofs:` schema).
     #[serde(default)]

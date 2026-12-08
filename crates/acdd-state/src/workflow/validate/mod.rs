@@ -159,6 +159,7 @@ fn validate_proof_catalog(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
         }
         def.schema
             .validate_schema(&format!("proofs.{name}.schema"))?;
+        gates::validate_unique_rejection_kinds(&def.rejection_kinds, &format!("proofs.{name}"))?;
     }
     Ok(())
 }

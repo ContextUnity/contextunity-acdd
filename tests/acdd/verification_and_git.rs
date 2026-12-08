@@ -285,7 +285,7 @@ scope: [src/lib.rs]
             test_target: None,
             review_evidence: None,
             rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::Defect,
+                kind: RejectionKind::defect(),
                 summary: "add doc comment".to_owned(),
                 blackboard_message_id: None,
                 items: vec![FindingItem {
@@ -640,6 +640,10 @@ commands:
     test_filter: "--filter {test}"
   build_check: { command: "true" }
   verify_all: { command: "true" }
+proofs:
+  drift_review:
+    rejection_kinds: [architectural_drift, defect]
+    schema: { type: object }
 gates:
   - id: blueprint_synthesis
     gates:
@@ -662,12 +666,15 @@ gates:
           pass: review
         - id: review
           agent: independent_reviewer
-          proof: none
+          proof: drift_review
           independent_from: [build]
           need: [build]
           pass: deliver
-          fail: build
-          fail_drift: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
         - id: rearchitect
           agent: architect
           proof: none
@@ -973,7 +980,7 @@ gates:
                 test_target: None,
                 review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
-                    kind: RejectionKind::ArchitecturalDrift,
+                    kind: RejectionKind::architectural_drift(),
                     summary: "shadow helpers bypass canonical owner".to_owned(),
                     blackboard_message_id: None,
                     items: vec![FindingItem {
@@ -1089,7 +1096,7 @@ gates:
             Some((1, 2))
         );
         let defect = RejectionFindings {
-            kind: RejectionKind::Defect,
+            kind: RejectionKind::defect(),
             summary: "still incomplete".to_owned(),
             blackboard_message_id: None,
             items: vec![FindingItem {
@@ -1127,7 +1134,7 @@ gates:
         ws.write(
             ".acdd/runner-review.sh",
             &format!(
-                "#!/bin/sh\nset -eu\ncat >/dev/null\nif [ ! -f .acdd/defect-once ]; then\n  : > .acdd/defect-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"minor defect\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"typo\",\"remediation\":\"fix typo\"}}]}}'\nfi\nif [ ! -f .acdd/drift-once ]; then\n  : > .acdd/drift-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"architectural_drift\",\"summary\":\"drift\",\"items\":[{{\"severity\":\"high\",\"path\":\"src/lib.rs\",\"message\":\"drift\",\"remediation\":\"rearchitect\"}}]}}'\nfi\nexec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\"\n"
+                "#!/bin/sh\nset -eu\ncat >/dev/null\nif [ ! -f .acdd/defect-once ]; then\n  : > .acdd/defect-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"defect\",\"summary\":\"minor defect\",\"items\":[{{\"severity\":\"low\",\"path\":\"src/lib.rs\",\"message\":\"typo\",\"remediation\":\"fix typo\"}}]}}'\nfi\nif [ ! -f .acdd/drift-once ]; then\n  : > .acdd/drift-once\n  exec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action reject --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --findings '{{\"kind\":\"architectural_drift\",\"summary\":\"drift\",\"items\":[{{\"severity\":\"high\",\"path\":\"src/lib.rs\",\"message\":\"drift\",\"remediation\":\"rearchitect\"}}]}}'\nfi\nexec '{acdd_bin}' submit \"$ACDD_NODE_CURSOR\" --run \"$ACDD_RUN_ID\" --action pass --worker \"$ACDD_WORKER_ID\" --claim-revision \"$ACDD_CLAIM_REVISION\" --evidence '{{}}'\n"
             ),
         );
         ws.write(
@@ -1153,6 +1160,10 @@ agents:
   architect:
     mode: subagent
     runner: "sh .acdd/runner-arch.sh"
+proofs:
+  drift_review:
+    rejection_kinds: [architectural_drift, defect]
+    schema: { type: object }
 gates:
   - id: tasks
     swarm:
@@ -1165,12 +1176,15 @@ gates:
           pass: review
         - id: review
           agent: independent_reviewer
-          proof: none
+          proof: drift_review
           independent_from: [build]
           need: [build]
           pass: deliver
-          fail: build
-          fail_drift: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
         - id: rearchitect
           agent: architect
           proof: none

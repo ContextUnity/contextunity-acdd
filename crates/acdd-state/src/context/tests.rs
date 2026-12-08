@@ -255,7 +255,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     // caps blackboard at 6 x 220 chars, and preserves YAML lens declaration order.
     let mut tiered_req = base_request();
     tiered_req.unresolved_findings = Some(RejectionFindings {
-        kind: RejectionKind::Defect,
+        kind: RejectionKind::defect(),
         summary: "Fix defect".to_owned(),
         blackboard_message_id: Some(7),
         items: vec![FindingItem {
@@ -563,7 +563,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     let mut findings_req = base_request();
     findings_req.gate.context.clear();
     findings_req.unresolved_findings = Some(RejectionFindings {
-        kind: RejectionKind::Defect,
+        kind: RejectionKind::defect(),
         summary: "Preserve all remediation findings".to_owned(),
         blackboard_message_id: Some(584),
         items: (1..=6)
@@ -1165,6 +1165,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
         ProofCatalogDef {
             description: Some("bp".to_owned()),
             schema: bp_schema.clone(),
+            rejection_kinds: Vec::new(),
         },
     );
     req.gate.proof = ProofDef::ResolvedNamed {
@@ -1245,7 +1246,7 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
     let mut tier_req = base_request();
     tier_req.gate.context.clear();
     tier_req.unresolved_findings = Some(RejectionFindings {
-        kind: RejectionKind::Defect,
+        kind: RejectionKind::defect(),
         summary: "fix canonical owner".to_owned(),
         blackboard_message_id: Some(42),
         items: vec![FindingItem {

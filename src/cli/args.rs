@@ -317,7 +317,7 @@ pub enum Command {
         /// Typed review or custom schema JSON evidence (or `@path` to a confined JSON file).
         #[arg(long)]
         evidence: Option<String>,
-        /// Structured rejection findings JSON (or `@path` to a confined JSON file) required for `--action reject` (supports `kind: defect | architectural_drift`).
+        /// Structured rejection findings JSON (or `@path` to a confined JSON file) required for `--action reject` (supports any workflow-declared `kind`, defaulting to `defect`).
         #[arg(long)]
         findings: Option<String>,
         /// Verified invariant IDs attested by this submission.

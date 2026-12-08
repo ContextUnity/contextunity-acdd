@@ -489,15 +489,15 @@ fn mcp_session_context_is_absent_from_schemas_and_rejected_in_json() {
         if name == "acdd_submit" {
             let kind_schema = &schema["$defs"]["RejectionKind"];
             let kind_str = if kind_schema.is_null() {
-                schema["properties"]["rejection_findings"].to_string()
+                schema["properties"]["rejection_findings"]["properties"]["kind"].to_string()
             } else {
                 kind_schema.to_string()
             };
             assert!(
                 schema.to_string().contains("\"kind\"")
-                    && kind_str.contains("defect")
-                    && kind_str.contains("architectural_drift"),
-                "acdd_submit schema must expose rejection_findings.kind: {schema}"
+                    && kind_str.contains("\"string\"")
+                    && !kind_str.contains("\"enum\""),
+                "acdd_submit schema must expose open string rejection_findings.kind: {schema}"
             );
         }
         let mut arguments = match name {

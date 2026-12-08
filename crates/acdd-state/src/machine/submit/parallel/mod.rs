@@ -12,7 +12,10 @@ pub(crate) use helpers::{
     promote_parallel_window, resolve_parallel_parent, shares_parallel_ancestor,
     subtree_activation_limit,
 };
-pub(super) use helpers::{activate_pass_chain, build_findings_artifact, PassChainOutcome};
+pub(super) use helpers::{
+    activate_pass_chain, build_findings_artifact, compute_reset_gate_id,
+    reset_reentry_before_anchor, resolve_fail_route, PassChainOutcome,
+};
 pub(super) use propagation::{propagate_container_completion, PropagationOutcome};
 pub(crate) use task_unlock::unblock_newly_ready_tasks;
 pub(super) use task_unlock::{close_shard_root, make_gate_artifact};

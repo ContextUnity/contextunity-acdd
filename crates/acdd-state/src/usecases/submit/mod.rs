@@ -579,11 +579,13 @@ fn submit_inner(
             &submit_input,
         )?;
 
-        let is_drift_target = effective_machine_profile.gates.iter().any(|gate| {
+        let is_reset_context_target = effective_machine_profile.gates.iter().any(|gate| {
             gate.swarm.as_ref().is_some_and(|sw| {
-                sw.gates
-                    .iter()
-                    .any(|g| g.fail_drift.as_deref() == Some(machine_gate.id.as_str()))
+                sw.gates.iter().any(|g| {
+                    g.fail
+                        .as_ref()
+                        .is_some_and(|f| f.resets_target(machine_gate.id.as_str()))
+                })
             })
         });
         let closes_container =
@@ -594,7 +596,7 @@ fn submit_inner(
             && !closes_container
             && machine_gate.independent_from.is_empty()
             && machine_gate.need.is_empty()
-            && !is_drift_target;
+            && !is_reset_context_target;
         if is_task_impl_gate {
             enforce_blueprint_max_net_loc(
                 config,

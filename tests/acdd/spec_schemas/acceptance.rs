@@ -319,7 +319,7 @@ fn ac006_end_to_end_universal_specs_lenses_roadmap_deltas_and_memory() {
                 review_evidence: None,
                 custom_evidence: None,
                 rejection_findings: Some(acdd_state::types::RejectionFindings {
-                    kind: acdd_state::types::RejectionKind::Defect,
+                    kind: acdd_state::types::RejectionKind::defect(),
                     blackboard_message_id: Some(finding_id),
                     summary: "Validate invoice currency before charging".to_owned(),
                     items: vec![acdd_state::types::FindingItem {

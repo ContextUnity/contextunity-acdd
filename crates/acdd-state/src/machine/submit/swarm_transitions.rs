@@ -12,7 +12,7 @@ use crate::machine::swarm::{
 };
 use crate::machine::tree::{
     active_claim_for_node, cancel_pending_recovery_siblings_if_terminal, collect_descendant_nodes,
-    effective_node_status, enclosing_swarm_containers, find_shard_root, is_pre_task_root_node,
+    effective_node_status, enclosing_swarm_containers, is_pre_task_root_node,
     is_swarm_container_node, is_terminal_eff, resolve_gate_def_in_snapshot,
 };
 use crate::types::{
@@ -20,7 +20,6 @@ use crate::types::{
     NodeStatus, NodeStatusPatch, NodeVersionExpectation, RunGraphSnapshot, RunStatus, SubmitAction,
     TaskDependencyRecord, TransitionPlan, ValidatedObservations,
 };
-use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::errors::AcddError;
 use acdd_core::ids::TreeOid;
 use acdd_core::swarm::SwarmSupervisorDef;
@@ -257,30 +256,15 @@ fn try_skip_node_via_when(
     gate_def: &MachineGateDef,
     complete_descendants: bool,
 ) -> Result<bool, AcddError> {
-    let Some(ref raw_when) = gate_def.when else {
-        return Ok(false);
-    };
-    let expr = WhenExpr::parse(raw_when)?;
-    expr.validate_with_gates(&ctx.profile.tags, ctx.known_gates, "when")?;
-    if ctx.swarm_ctx.node_inputs.is_none() && node.task_ref.is_some() && expr.references_item() {
-        return Ok(false);
-    }
-    let item_val = ctx.swarm_ctx.node_inputs.and_then(|inputs| {
-        inputs
-            .get(&node.node_id)
-            .or_else(|| find_shard_root(ctx.snapshot, node).and_then(|sr| inputs.get(&sr.node_id)))
-            .and_then(|v| v.get("item"))
-    });
-    let wctx = WhenEvalContext {
-        tags: &node.tags,
-        spec: ctx.swarm_ctx.spec_json,
-        input: ctx.swarm_ctx.run_inputs,
-        item: item_val,
-        event: ctx.swarm_ctx.run_event,
-        diff: ctx.swarm_ctx.diff_json,
-        gates: Some(ctx.gate_outputs),
-    };
-    if expr.eval_with(&wctx) {
+    if crate::machine::swarm::eval_node_when(
+        ctx.snapshot,
+        ctx.profile,
+        node,
+        gate_def,
+        ctx.swarm_ctx,
+        Some(ctx.known_gates),
+        Some(ctx.gate_outputs),
+    )? {
         return Ok(false);
     }
     if complete_descendants {
@@ -416,6 +400,7 @@ fn cascade_next_activation(
                                 ctx.obs,
                                 profile.max_review_cycles,
                                 &completed_trailing,
+                                Some(ctx.swarm_ctx),
                             )?
                         {
                             for exp in barrier_plan.preconditions.expected_node_versions {

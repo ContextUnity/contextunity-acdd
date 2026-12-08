@@ -1,17 +1,22 @@
-//! Rejection evaluation: structured findings, attempt and cumulative review-cycle escalation, and `fail`/`fail_drift` routing.
+//! Rejection evaluation: structured findings, attempt and cumulative review-cycle escalation, and declarative `fail:` routing.
 
-use super::parallel::finalize_parallel_barrier_failure;
+use super::parallel::{
+    compute_reset_gate_id, finalize_parallel_barrier_failure, reset_reentry_before_anchor,
+    resolve_fail_route,
+};
 use super::review_evidence::validate_review_evidence;
 use crate::machine::graph::build_preconditions;
 use crate::machine::inputs::{
     MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
 };
+use crate::machine::swarm::SwarmEvalContext;
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RejectionKind, RunGraphSnapshot,
-    SubmitAction, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot, SubmitAction,
+    TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_reject(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -20,6 +25,7 @@ pub(super) fn evaluate_reject(
     claim_revision: u32,
     obs: &ValidatedObservations,
     input: &SubmitInput,
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
     let max_review_cycles = profile.max_review_cycles;
     let findings = input.rejection_findings.as_ref().ok_or_else(|| {
@@ -78,12 +84,27 @@ pub(super) fn evaluate_reject(
         .max_by_key(|t| t.trace_row_id.unwrap_or(0))
         .and_then(|t| t.trace_row_id);
 
-    let reset_gate_id = (findings.kind == RejectionKind::ArchitecturalDrift)
-        .then(|| gate.fail.as_deref().unwrap_or(node.gate_id.as_str()));
-
     if let Some((parent_node, parent_gate)) =
         super::parallel::resolve_parallel_parent(snapshot, profile, node)
     {
+        let child_reset_context = parent_gate
+            .fail
+            .as_ref()
+            .map(|r| (parent_node, r))
+            .or_else(|| gate.fail.as_ref().map(|r| (node, r)))
+            .map(|(anchor, routing)| {
+                resolve_fail_route(
+                    snapshot,
+                    profile,
+                    anchor,
+                    routing,
+                    &findings.kind,
+                    swarm_ctx,
+                )
+                .map(|res| res.reset_context)
+            })
+            .transpose()?
+            .unwrap_or(false);
         let mut watch_ids = vec![node.node_id.as_str(), parent_node.node_id.as_str()];
         let has_in_flight = super::parallel::has_in_progress_sibling_branch(
             snapshot,
@@ -97,7 +118,8 @@ pub(super) fn evaluate_reject(
                 &node.node_id,
                 claim_revision,
                 findings,
-                reset_gate_id,
+                child_reset_context,
+                None,
                 Some(true),
                 latest_trace_row_id,
                 &obs.now_utc,
@@ -140,38 +162,45 @@ pub(super) fn evaluate_reject(
             obs,
             max_review_cycles,
             &[],
+            swarm_ctx,
         );
     }
+
+    let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
+    let resolved_route = if is_leaf_swarm_gate {
+        None
+    } else if let Some(ref routing) = gate.fail {
+        Some(resolve_fail_route(
+            snapshot,
+            profile,
+            node,
+            routing,
+            &findings.kind,
+            swarm_ctx,
+        )?)
+    } else {
+        None
+    };
+    let reset_worker_context = resolved_route.as_ref().is_some_and(|r| r.reset_context);
+    let reset_gate_id = resolved_route
+        .as_ref()
+        .and_then(|r| compute_reset_gate_id(snapshot, profile, node, r, swarm_ctx));
 
     let artifact = super::parallel::build_findings_artifact(
         &snapshot.run.run_id,
         &node.node_id,
         claim_revision,
         findings,
+        reset_worker_context,
         reset_gate_id,
         None,
         latest_trace_row_id,
         &obs.now_utc,
     )?;
 
-    let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
-    let target_fail_id = if is_leaf_swarm_gate {
-        None
-    } else if findings.kind == RejectionKind::ArchitecturalDrift {
-        gate.fail_drift
-            .as_ref()
-            .filter(|id| {
-                crate::machine::graph::resolve_relative_gate_target(snapshot, node, id.as_str())
-                    .is_some()
-            })
-            .or(gate.fail.as_ref())
-    } else {
-        gate.fail.as_ref()
-    };
-
     let new_attempt = node.attempt + 1;
     let is_top_level_root = node.parent_id.is_none();
-    let (new_root_cycle_count, new_cycle_count, cycle_exceeded) = if target_fail_id.is_some() {
+    let (new_root_cycle_count, new_cycle_count, cycle_exceeded) = if resolved_route.is_some() {
         if is_top_level_root {
             let next_rc = snapshot.run.root_cycle_count + 1;
             (Some(next_rc), None, next_rc >= gate.max_attempts)
@@ -198,54 +227,24 @@ pub(super) fn evaluate_reject(
         patch.attempt = Some(new_attempt);
         patch.cycle_count = new_cycle_count;
         node_patches.push(patch);
-    } else if let Some(fail_id) = target_fail_id {
+    } else if let Some(ref resolved) = resolved_route {
         let target = crate::machine::verify::reset_fail_target_and_intermediates(
             snapshot,
             node,
-            fail_id,
+            resolved.fail_id,
             true,
             &mut watch_ids,
             &mut node_patches,
         )?;
-
-        if target.seq_order > node.seq_order {
-            if let Some(ref fallback_fail_id) = gate.fail {
-                // `fail_drift` targets placed after `node` (e.g. `rearchitect`): also reset
-                // `gate.fail` (`build`) and intermediate gates (`< node.seq_order`) to `Pending`.
-                let fb_node = crate::machine::graph::resolve_relative_gate_target(
-                    snapshot,
-                    node,
-                    fallback_fail_id.as_str(),
-                )
-                .ok_or_else(|| {
-                    AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        format!(
-                            "fail target '{fallback_fail_id}' not found in container of '{}'",
-                            node.node_id
-                        ),
-                    )
-                })?;
-                for prev in &snapshot.nodes {
-                    if prev.parent_id == fb_node.parent_id
-                        && prev.seq_order >= fb_node.seq_order
-                        && prev.seq_order < node.seq_order
-                        && prev.node_id != target.node_id
-                        && prev.node_id != node.node_id
-                    {
-                        crate::machine::tree::reset_subtree(
-                            snapshot,
-                            prev,
-                            NodeStatus::Pending,
-                            true,
-                            Some(&node.node_id),
-                            &mut watch_ids,
-                            &mut node_patches,
-                        );
-                    }
-                }
-            }
-        }
+        reset_reentry_before_anchor(
+            snapshot,
+            profile,
+            node,
+            resolved,
+            swarm_ctx,
+            &mut watch_ids,
+            &mut node_patches,
+        );
 
         if target.node_id != node.node_id {
             let mut cur_patch =

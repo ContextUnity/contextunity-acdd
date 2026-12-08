@@ -259,7 +259,7 @@ Workflow gates are configured via **`WorkflowDef` (`version: 2`)** YAML files (s
 - **Context & tools**: dynamic `context: [<domain>.<lens>]` slices and per-gate `tools` / `tools_add` / `tools_remove` allowlists.
 - **Proofs**: built-in `none`, `command`, `call`, or `review` (`contours:`), plus custom JSON Schemas under `proofs:`.
 - **Persistence (`save:`)**: `snapshot` checkpoints on leaf task gates (see [task snapshots](tasks.md#task-snapshots)), atomic `commit` receipts on delivery, `report` Markdown outputs, and terminal `archive` / `prune`.
-- **Routing & guards**: `pass` / `fail` / `fail_drift` edges, `need` dependencies, `independent_from` worker separation, and `when` predicates.
+- **Routing & guards**: `pass` and declarative `fail` (`<gate>` or ordered `{ <kind>: <gate> | { to, reset_context? } }`) edges, `need` dependencies, `independent_from` worker separation, and `when` predicates.
 - **SHA-256 pinning**: `<path>:<sha256_prefix>` (`>= 7` hex chars) locks parent/custom workflows and fails closed (`ACDD_WORKFLOW_SCHEMA_INVALID`) on unauthorized edits. See [ACDD Workflows Reference](workflows.md) for full schema details.
 
 ### Agent and model configuration

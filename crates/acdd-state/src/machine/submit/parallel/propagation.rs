@@ -12,6 +12,7 @@ use crate::machine::graph::{
     resolve_gate_def_in_snapshot,
 };
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation, SubmitInput};
+use crate::machine::swarm::SwarmEvalContext;
 use crate::machine::tree::{
     cancel_pending_recovery_siblings_if_terminal, effective_node_status, is_linear_container,
     is_terminal_eff,
@@ -40,6 +41,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     current_tree: &TreeOid,
     input: &SubmitInput,
     extra_completed: &[&'a str],
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
     watch_ids: &mut Vec<&'a str>,
     transition: &mut TransitionPlan,
 ) -> Result<PropagationOutcome, AcddError> {
@@ -134,6 +136,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                             obs,
                             profile.max_review_cycles,
                             &trailing,
+                            swarm_ctx,
                         )?;
                         return Ok(PropagationOutcome::Early(Box::new(eval)));
                     }

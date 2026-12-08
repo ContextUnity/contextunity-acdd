@@ -214,7 +214,7 @@ Workflows that opt into `code.edit_pulse` in gate `context:` also surface uncomm
 Before rejecting a review, post structured `findings` naming the affected code,
 defect, and concrete remediation, then reference that returned message ID in
 `rejection_findings.blackboard_message_id` on `acdd_submit(action="reject")` (with
-`kind: "defect"` for `fail:` or `"architectural_drift"` for `fail_drift:` context reset).
+`kind` matching the gate's `fail:` route map—e.g. `"defect"` or `"architectural_drift"` for `reset_context: true`).
 After claim, `ClaimResp.unresolved_findings` carries open findings while
 `ClaimResp.blackboard` carries active context (`decisions`, `blockers`, untargeted/current-gate
 messages); use `acdd_blackboard(action="read", ...)` (`limit` default `50`, max `100`)
