@@ -11,8 +11,8 @@ use crate::machine::schedule::{
     task_dependencies_satisfied, ScopeContention,
 };
 use crate::types::{
-    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, IsolationMode, NodeKind, NodeStatus,
-    NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -157,8 +157,10 @@ fn collect_active_mutating_leaves<'a>(
         return Ok(());
     }
     if branch.status == NodeStatus::InProgress
-        && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, branch)?.save
-            != crate::workflow::SavePolicy::None
+        && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, branch)?
+            .save
+            .post_action()
+            != crate::types::SaveAction::None
     {
         out.push(branch);
     }
@@ -286,28 +288,21 @@ pub fn admit_claim(
 
     // In-place single-active constraint: at most one task/gate may be in_progress
     // unless siblings are admitted under the same `mode: parallel` container.
-    if snapshot.run.isolation == IsolationMode::InPlace || node.isolation == IsolationMode::InPlace
+    if let Some(other) =
+        crate::machine::schedule::find_in_place_blocking_node(snapshot, Some(profile), node)
     {
-        if let Some(other) = snapshot.nodes.iter().find(|n| {
-            n.node_id != node.node_id
-                && Some(n.node_id.as_str()) != node.parent_id.as_deref()
-                && n.kind != NodeKind::Container
-                && n.status == NodeStatus::InProgress
-                && !crate::machine::submit::shares_parallel_ancestor(snapshot, profile, node, n)
-        }) {
-            return Err(AcddError::new(
-                ErrorCode::TaskAlreadyClaimed,
-                format!(
-                    "in_place isolation permits only one active node at a time ('{}' is currently in_progress)",
-                    other.node_id
-                ),
-            ));
-        }
+        return Err(AcddError::new(
+            ErrorCode::TaskAlreadyClaimed,
+            format!(
+                "in_place isolation permits only one active node at a time ('{}' is currently in_progress)",
+                other.node_id
+            ),
+        ));
     }
 
     if parent_is_parallel {
         let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
-        if my_gate.save != crate::workflow::SavePolicy::None {
+        if my_gate.save.post_action() != crate::types::SaveAction::None {
             let my_scope = container_scope(snapshot, node);
             let mut active_leaves = Vec::new();
             for &(branch_id, parent_node, _) in &parallel_ancestors {

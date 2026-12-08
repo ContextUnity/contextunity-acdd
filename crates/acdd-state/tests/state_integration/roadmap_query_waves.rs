@@ -2704,6 +2704,239 @@ fn seam_roadmap_query_waves_late_producer_checkout_sync() {
 }
 
 #[test]
+fn seam_next_recursive_ready_gates_in_nested_parallel_tasks() {
+    use acdd_state::harness::RunHarness;
+    use acdd_state::types::{IsolationMode, NodeStatus};
+
+    let tmp = make_temp_dir("next-nested-par");
+    let root = tmp.path();
+    let _ = init_git_repo(root, "main");
+    write_spec(
+        root,
+        "docs/milestones/AC-200-par.md",
+        "---\nid: AC-200\ntitle: Nested Parallel Next\nstatus: planned\n---\n### task: T-01\n```yaml\ntask_ref: T-01\nscope: [crates/a/**]\nacceptance_criteria: [ok]\n```\n### task: T-02\n```yaml\ntask_ref: T-02\nscope: [crates/b/**]\nacceptance_criteria: [ok]\n```\n",
+    );
+    let par_wf = write_profile(
+        root,
+        "par-next.yaml",
+        "version: 2\ninherit: none\nagents:\n  builder: { mode: subagent }\n  reviewer: { mode: subagent }\ncommands:\n  test: { command: \"true\", test_filter: \"--filter {test}\" }\n  build_check: { command: \"true\" }\n  verify_all: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: none\n          save: none\n          pass: review\n        - id: review\n          mode: parallel\n          pass: deliver\n          gates:\n            - id: impl_review\n              agent: reviewer\n              proof: none\n              save: readonly\n            - id: sub\n              mode: parallel\n              gates:\n                - id: arch_review\n                  agent: reviewer\n                  proof: none\n                  save: readonly\n                - id: sec_review\n                  agent: reviewer\n                  proof: none\n                  save: readonly\n        - id: deliver\n          agent: reviewer\n          proof: none\n          save: none\n          need: [review]\n  - id: verify\n    proof: none\n    save: none\n    need: [tasks.deliver]\n",
+    );
+    git_commit_all(root, "init nested parallel fixture");
+
+    let cfg = base_config(root);
+    let (_, provider) = build_provider_with_mock(&cfg.modules);
+    let rw = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
+    let ro = StateQueryEngine::open_read_only(cfg.clone(), provider.clone()).unwrap();
+    let started = start_run(
+        &rw,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-200-par.md".to_owned()),
+            run_name: Some(RunName::new("AC-200").unwrap()),
+            workflow: Some(par_wf),
+            worktree: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let run_id = started.run.run_id.as_str();
+    let query_next = |engine: &StateQueryEngine, rid: &str| match engine
+        .query(StateQuery::Next(NextReq {
+            run: Some(rid.to_owned()),
+            ..NextReq::default()
+        }))
+        .unwrap()
+    {
+        StateQueryOutput::Next(n) => n,
+        other => panic!("expected Next, got {other:?}"),
+    };
+
+    // 1. Initial Ready tasks expose their entry leaf gates.
+    let n0 = query_next(&ro, run_id);
+    assert_eq!(n0.ready_cursors, vec!["T-01.build", "T-02.build"]);
+    assert_eq!(n0.ready_gates.len(), 2);
+
+    // 2. Completing T-01.build puts T-01 InProgress and activates nested depth-2 parallel review.
+    submit_pass(&rw, run_id, "T-01.build", "b1");
+    let n1 = query_next(&ro, run_id);
+    assert_eq!(
+        n1.ready_cursors,
+        vec![
+            "T-01.review.impl_review",
+            "T-01.review.sub.arch_review",
+            "T-01.review.sub.sec_review",
+            "T-02.build",
+        ]
+    );
+    let gate_cursors: Vec<&str> = n1.ready_gates.iter().map(|g| g.cursor.as_str()).collect();
+    assert_eq!(gate_cursors, n1.ready_cursors);
+
+    // 3. Claiming one sibling leaves remaining Ready siblings visible, and concurrent sibling claim
+    //    in the same worktree succeeds without TASK_SCOPE_CONFLICT.
+    let c_impl = claim_node(
+        &rw,
+        run_id,
+        "T-01.review.impl_review",
+        "r1",
+        None,
+        false,
+        false,
+        None,
+    )
+    .expect("first readonly parallel sibling claim succeeds");
+    let n2 = query_next(&ro, run_id);
+    assert_eq!(
+        n2.ready_cursors,
+        vec![
+            "T-01.review.sub.arch_review",
+            "T-01.review.sub.sec_review",
+            "T-02.build",
+        ]
+    );
+    let c_arch = claim_node(
+        &rw,
+        run_id,
+        "T-01.review.sub.arch_review",
+        "r2",
+        None,
+        false,
+        false,
+        None,
+    )
+    .expect("concurrent readonly parallel sibling claim in same worktree must succeed");
+    assert_eq!(c_arch.worktree, c_impl.worktree);
+    let n3 = query_next(&ro, run_id);
+    assert_eq!(
+        n3.ready_cursors,
+        vec!["T-01.review.sub.sec_review", "T-02.build"]
+    );
+
+    // 4. Settled ancestor & InPlace isolation matrices via fast in-memory snapshots.
+    let base_snap = reader_for(&cfg)
+        .load_run_graph(&started.run.run_id)
+        .unwrap()
+        .unwrap();
+    for settled in [
+        NodeStatus::Cancelled,
+        NodeStatus::Completed,
+        NodeStatus::Escalated,
+    ] {
+        let mut settled_snap = base_snap.clone();
+        settled_snap
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id == "task:T-01:review.sub")
+            .unwrap()
+            .status = settled;
+        let harness = RunHarness::in_memory().unwrap();
+        harness.seed_run(&settled_snap).unwrap();
+        let next_settled = match acdd_state::usecases::queries::execute_query(
+            &cfg,
+            harness.reader(),
+            &provider,
+            StateQuery::Next(NextReq {
+                run: Some(run_id.to_owned()),
+                ..NextReq::default()
+            }),
+        )
+        .unwrap()
+        {
+            StateQueryOutput::Next(n) => n,
+            other => panic!("expected Next, got {other:?}"),
+        };
+        assert!(
+            !next_settled
+                .ready_cursors
+                .iter()
+                .any(|c| c.contains("review.sub.")),
+            "settled ancestor ({settled}) must exclude descendant ready gates: {:?}",
+            next_settled.ready_cursors
+        );
+    }
+
+    let mut ip_snap = base_snap;
+    ip_snap.run.isolation = IsolationMode::InPlace;
+    for n in &mut ip_snap.nodes {
+        n.isolation = IsolationMode::InPlace;
+    }
+    ip_snap
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_id == "root:verify")
+        .unwrap()
+        .status = NodeStatus::Ready;
+    // With T-01.review.impl_review InProgress in InPlace mode, parallel sibling sec_review stays
+    // ready while unrelated root:verify outside the parallel container is withheld.
+    let ip_harness = RunHarness::in_memory().unwrap();
+    ip_harness.seed_run(&ip_snap).unwrap();
+    let next_ip = match acdd_state::usecases::queries::execute_query(
+        &cfg,
+        ip_harness.reader(),
+        &provider,
+        StateQuery::Next(NextReq {
+            run: Some(run_id.to_owned()),
+            ..NextReq::default()
+        }),
+    )
+    .unwrap()
+    {
+        StateQueryOutput::Next(n) => n,
+        other => panic!("expected Next, got {other:?}"),
+    };
+    assert!(
+        next_ip
+            .ready_cursors
+            .iter()
+            .any(|c| c == "T-01.review.sub.sec_review"),
+        "in_place parallel sibling must remain ready: {:?}",
+        next_ip.ready_cursors
+    );
+    assert!(
+        !next_ip.ready_cursors.iter().any(|c| c == "verify"),
+        "in_place with active parallel gate must withhold unrelated non-parallel Ready gate: {:?}",
+        next_ip.ready_cursors
+    );
+
+    // Conversely, an active unrelated InProgress gate outside the parallel container withholds
+    // T-01.review.sub.sec_review under InPlace isolation.
+    for (nid, status) in [
+        ("task:T-01:review.impl_review", NodeStatus::Ready),
+        ("task:T-01:review.sub.arch_review", NodeStatus::Ready),
+        ("root:verify", NodeStatus::InProgress),
+    ] {
+        ip_snap
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id == nid)
+            .unwrap()
+            .status = status;
+    }
+    let ip_blocked_harness = RunHarness::in_memory().unwrap();
+    ip_blocked_harness.seed_run(&ip_snap).unwrap();
+    let next_ip_blocked = match acdd_state::usecases::queries::execute_query(
+        &cfg,
+        ip_blocked_harness.reader(),
+        &provider,
+        StateQuery::Next(NextReq {
+            run: Some(run_id.to_owned()),
+            ..NextReq::default()
+        }),
+    )
+    .unwrap()
+    {
+        StateQueryOutput::Next(n) => n,
+        other => panic!("expected Next, got {other:?}"),
+    };
+    assert!(
+        !next_ip_blocked
+            .ready_cursors
+            .iter()
+            .any(|c| c == "T-01.review.sub.sec_review"),
+        "in_place with unrelated InProgress gate must withhold non-parallel Ready gates: {:?}",
+        next_ip_blocked.ready_cursors
+    );
+}
+
+#[test]
 fn seam_roadmap_lazy_overlay_and_current_only_malformed_worktree_isolation() {
     let fx = MultiRunFixture::new("roadmap-lazy-overlay");
     let multi_root = &fx.root;

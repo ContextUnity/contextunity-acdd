@@ -73,9 +73,11 @@ pub(crate) fn contended_task_nodes<'a>(
     contention: ScopeContention,
 ) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
     let mine = super::graph::find_node(snapshot, excluding).ok();
+    let my_task_ref = mine.and_then(|m| m.task_ref.as_ref());
     snapshot.nodes.iter().filter(move |o| {
         o.is_shard_root()
             && o.node_id != excluding
+            && !(my_task_ref.is_some() && o.task_ref.as_ref() == my_task_ref)
             && match contention {
                 ScopeContention::ClaimedUnfinished => {
                     is_task_mutating_claimed_unfinished(snapshot, profile, o)
@@ -219,7 +221,7 @@ pub fn check_post_task_integration_barrier(
     Ok(())
 }
 
-fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
+pub(crate) fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> bool {
     let mut pid = node.parent_id.as_deref();
     while let Some(id) = pid {
         let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == id) else {
@@ -234,6 +236,28 @@ fn has_settled_ancestor(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> b
         pid = parent.parent_id.as_deref();
     }
     false
+}
+
+/// Return the first active non-container node blocking `node` under `in_place` single-active
+/// constraints (i.e. `InProgress` and not sharing a `mode: parallel` / `swarm` ancestor).
+pub(crate) fn find_in_place_blocking_node<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: Option<&MachineProfileInput>,
+    node: &GateNodeRecord,
+) -> Option<&'a GateNodeRecord> {
+    if snapshot.run.isolation != IsolationMode::InPlace && node.isolation != IsolationMode::InPlace
+    {
+        return None;
+    }
+    snapshot.nodes.iter().find(|n| {
+        n.node_id != node.node_id
+            && Some(n.node_id.as_str()) != node.parent_id.as_deref()
+            && n.kind != NodeKind::Container
+            && n.status == NodeStatus::InProgress
+            && !profile.is_some_and(|p| {
+                crate::machine::submit::shares_parallel_ancestor(snapshot, p, node, n)
+            })
+    })
 }
 
 /// Decode [`MachineProfileInput`] once from `run.profile_json` for scheduling/overlay queries.

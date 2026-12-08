@@ -793,3 +793,355 @@ fn verify_command_scope_and_mechanical_cycle_guard_matrix() {
     );
     assert!(uncertain.failure_transition.is_none());
 }
+
+#[test]
+fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
+    use acdd_core::GateMode;
+    use acdd_state::machine::inputs::{MachineFailRouting, MachineGateDef, MachineProofKind};
+    use acdd_state::workflow::schema::SaveOptions;
+    use acdd_state::workflow::SavePolicy;
+
+    let build_parallel_snap = |isolation: IsolationMode,
+                               review_max_conc: Option<usize>,
+                               mut_max_conc: Option<usize>| {
+        let (mut profile, _) = RunHarness::build_machine_sample_graph(isolation, false);
+        let review_par = MachineGateDef {
+            mode: GateMode::Parallel,
+            max_concurrency: review_max_conc,
+            pass: Some("mut_par".to_owned()),
+            children: vec![
+                MachineGateDef {
+                    agent: Some("independent_reviewer".to_owned()),
+                    proof: MachineProofKind::Review,
+                    contours: vec!["paths".to_owned()],
+                    save: SavePolicy::Readonly(SaveOptions::default()),
+                    ..MachineGateDef::minimal(g("impl_review"))
+                },
+                MachineGateDef {
+                    agent: Some("independent_reviewer".to_owned()),
+                    proof: MachineProofKind::Review,
+                    contours: vec!["claims".to_owned()],
+                    save: SavePolicy::Readonly(SaveOptions::default()),
+                    ..MachineGateDef::minimal(g("arch_review"))
+                },
+            ],
+            ..MachineGateDef::minimal(g("review"))
+        };
+        let mut_par = MachineGateDef {
+            mode: GateMode::Parallel,
+            max_concurrency: mut_max_conc,
+            pass: Some("deliver".to_owned()),
+            children: vec![
+                MachineGateDef {
+                    agent: Some("builder".to_owned()),
+                    save: SavePolicy::Commit(SaveOptions::default()),
+                    ..MachineGateDef::minimal(g("branch_a"))
+                },
+                MachineGateDef {
+                    agent: Some("builder".to_owned()),
+                    save: SavePolicy::Snapshot(SaveOptions::default()),
+                    ..MachineGateDef::minimal(g("branch_b"))
+                },
+            ],
+            ..MachineGateDef::minimal(g("mut_par"))
+        };
+        let build = MachineGateDef {
+            agent: Some("builder".to_owned()),
+            proof: MachineProofKind::Command,
+            command: Some("build_check".to_owned()),
+            pass: Some("review".to_owned()),
+            save: SavePolicy::None,
+            ..MachineGateDef::minimal(g("build"))
+        };
+        let deliver = MachineGateDef {
+            agent: Some("independent_reviewer".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("build".to_owned())),
+            save: SavePolicy::None,
+            ..MachineGateDef::minimal(g("deliver"))
+        };
+        profile.gates[0].swarm.as_mut().unwrap().gates = vec![build, review_par, mut_par, deliver];
+
+        let run_id = RunId::new("run-par-claim").unwrap();
+        let input = BuildGraphInput {
+            run_id: run_id.clone(),
+            run_name: RunName::new("AC-PAR").unwrap(),
+            collection: None,
+            workspace: "/repo".to_owned(),
+            spec_path: None,
+            is_ephemeral: true,
+            target_base: None,
+            target_base_commit: None,
+            branch: None,
+            worktree: (isolation == IsolationMode::Worktree)
+                .then(|| "/repo/.worktrees/AC-PAR".to_owned()),
+            trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            created_at: "2026-11-17T09:00:00.000Z".to_owned(),
+            spec: MachineSpecInput {
+                tasks: vec![
+                    make_task("T1", &["code"], &["crates/a/**"], &[], &run_id),
+                    make_task("T3", &["code"], &["crates/a/sub/**"], &[], &run_id),
+                ],
+                spec_digest: "ephemeral".to_owned(),
+            },
+        };
+        let mut snap = build_initial_run_graph(&profile, &input).unwrap();
+        // Advance T1 past `build` so `review` parallel container is active.
+        for (nid, status) in [
+            ("task:T1", NodeStatus::InProgress),
+            ("task:T1:build", NodeStatus::Completed),
+            ("task:T1:review", NodeStatus::Ready),
+            ("task:T1:review.impl_review", NodeStatus::Ready),
+            ("task:T1:review.arch_review", NodeStatus::Ready),
+        ] {
+            snap.nodes
+                .iter_mut()
+                .find(|n| n.node_id == nid)
+                .unwrap()
+                .status = status;
+        }
+        snap.nodes
+            .iter_mut()
+            .find(|n| n.node_id == "task:T1")
+            .unwrap()
+            .claim_revision = 1;
+        (profile, snap)
+    };
+
+    let obs = obs_with_tree(tree('a'));
+    let mk_claim = |cursor: NodeCursor, worker: &str, wt: &str| ClaimInput {
+        node_cursor: cursor,
+        worker_id: w(worker),
+        session_fingerprint: None,
+        worktree: wt.to_owned(),
+        branch: Some("task/T1".to_owned()),
+        baseline_commit: Some(commit('1')),
+        claim_tree: tree('a'),
+        span_id: "0011223344556677".to_owned(),
+        force: false,
+        steal_remote: false,
+        previous_local_pid_alive: None,
+    };
+
+    // 1. Worktree: SavePolicy::Readonly siblings inside the same `mode: parallel` container claim concurrently.
+    let (wt_profile, mut wt_snap) = build_parallel_snap(IsolationMode::Worktree, None, None);
+    let c_impl = admit_claim(
+        &wt_snap,
+        &wt_profile,
+        &obs,
+        &mk_claim(
+            NodeCursor::task(t("T1"), vec![g("review"), g("impl_review")]),
+            "rev-1",
+            "/repo/.worktrees/T1",
+        ),
+    )
+    .expect("first readonly parallel sibling claims cleanly");
+    apply_claim_in_memory(&mut wt_snap, &c_impl);
+
+    let sibling_matrix = [
+        (
+            "same_worktree_readonly_sibling",
+            NodeCursor::task(t("T1"), vec![g("review"), g("arch_review")]),
+            "rev-2",
+            "/repo/.worktrees/T1",
+            Ok(()),
+        ),
+        (
+            "distinct_task_readonly_same_worktree_blocked",
+            NodeCursor::task(t("T3"), vec![g("review"), g("impl_review")]),
+            "rev-3",
+            "/repo/.worktrees/T1",
+            Err(ErrorCode::TaskScopeConflict),
+        ),
+    ];
+    for (label, cursor, worker, wt, expected) in sibling_matrix {
+        let mut check_snap = wt_snap.clone();
+        if cursor.to_string().starts_with("T3") {
+            check_snap
+                .nodes
+                .iter_mut()
+                .find(|n| n.node_id == "task:T3:review.impl_review")
+                .unwrap()
+                .status = NodeStatus::Ready;
+        }
+        let res = admit_claim(
+            &check_snap,
+            &wt_profile,
+            &obs,
+            &mk_claim(cursor, worker, wt),
+        );
+        match expected {
+            Ok(()) => assert!(res.is_ok(), "{label}: unexpected err {:?}", res.err()),
+            Err(code) => assert_eq!(res.unwrap_err().code, code, "{label}"),
+        }
+    }
+
+    // 2. Mutating parallel siblings (`save: commit` / `save: snapshot`) with overlapping scopes
+    //    must still fail with TASK_SCOPE_CONFLICT in the same worktree, while distinct worktrees pass.
+    let (mut_profile, mut mut_snap) = build_parallel_snap(IsolationMode::Worktree, None, None);
+    for (nid, status) in [
+        ("task:T1:review", NodeStatus::Completed),
+        ("task:T1:review.impl_review", NodeStatus::Completed),
+        ("task:T1:review.arch_review", NodeStatus::Completed),
+        ("task:T1:mut_par", NodeStatus::Ready),
+        ("task:T1:mut_par.branch_a", NodeStatus::Ready),
+        ("task:T1:mut_par.branch_b", NodeStatus::Ready),
+    ] {
+        mut_snap
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id == nid)
+            .unwrap()
+            .status = status;
+    }
+    let c_mut_a = admit_claim(
+        &mut_snap,
+        &mut_profile,
+        &obs,
+        &mk_claim(
+            NodeCursor::task(t("T1"), vec![g("mut_par"), g("branch_a")]),
+            "mut-1",
+            "/repo/.worktrees/T1",
+        ),
+    )
+    .expect("first mutating branch claims cleanly");
+    apply_claim_in_memory(&mut mut_snap, &c_mut_a);
+    assert_eq!(
+        admit_claim(
+            &mut_snap,
+            &mut_profile,
+            &obs,
+            &mk_claim(
+                NodeCursor::task(t("T1"), vec![g("mut_par"), g("branch_b")]),
+                "mut-2",
+                "/repo/.worktrees/T1",
+            ),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::TaskScopeConflict
+    );
+    assert!(
+        admit_claim(
+            &mut_snap,
+            &mut_profile,
+            &obs,
+            &mk_claim(
+                NodeCursor::task(t("T1"), vec![g("mut_par"), g("branch_b")]),
+                "mut-2",
+                "/repo/.worktrees/T1-b",
+            ),
+        )
+        .is_ok(),
+        "mutating parallel sibling in distinct worktree must succeed"
+    );
+
+    // 3. `max_concurrency: 1` still rejects excess sibling claims with TaskAlreadyClaimed.
+    let (cap_profile, mut cap_snap) = build_parallel_snap(IsolationMode::Worktree, Some(1), None);
+    let c_cap = admit_claim(
+        &cap_snap,
+        &cap_profile,
+        &obs,
+        &mk_claim(
+            NodeCursor::task(t("T1"), vec![g("review"), g("impl_review")]),
+            "cap-1",
+            "/repo/.worktrees/T1",
+        ),
+    )
+    .unwrap();
+    apply_claim_in_memory(&mut cap_snap, &c_cap);
+    assert_eq!(
+        admit_claim(
+            &cap_snap,
+            &cap_profile,
+            &obs,
+            &mk_claim(
+                NodeCursor::task(t("T1"), vec![g("review"), g("arch_review")]),
+                "cap-2",
+                "/repo/.worktrees/T1",
+            ),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::TaskAlreadyClaimed
+    );
+
+    // 4. `InPlace`: parallel `SavePolicy::Readonly` siblings claim concurrently, while unrelated
+    //    gates outside the parallel container fail with TaskAlreadyClaimed.
+    let (mut ip_profile, mut ip_snap) = build_parallel_snap(IsolationMode::InPlace, None, None);
+    ip_profile
+        .gates
+        .insert(0, MachineGateDef::minimal(g("audit")));
+    ip_snap.nodes.insert(
+        0,
+        GateNodeRecord {
+            run_id: ip_snap.run.run_id.clone(),
+            node_id: "root:audit".to_owned(),
+            parent_id: None,
+            kind: NodeKind::Gate,
+            task_ref: None,
+            gate_id: "audit".to_owned(),
+            seq_order: 0,
+            status: NodeStatus::Ready,
+            node_version: 1,
+            isolation: IsolationMode::InPlace,
+            attempt: 0,
+            cycle_count: 0,
+            max_attempts: 1,
+            claim_revision: 0,
+            contract_revision: 1,
+            worker_id: None,
+            session_fingerprint: None,
+            branch: None,
+            worktree: None,
+            baseline_commit: None,
+            claim_tree: None,
+            accepted_tree: None,
+            accepted_definition_digest: None,
+            tags: Vec::new(),
+            invariants: Default::default(),
+            scope: Vec::new(),
+            extended_scope: Vec::new(),
+            active_span_id: None,
+            last_session_id: None,
+            reuse_count: 0,
+            last_context_tokens: None,
+        },
+    );
+    let c_ip_impl = admit_claim(
+        &ip_snap,
+        &ip_profile,
+        &obs,
+        &mk_claim(
+            NodeCursor::task(t("T1"), vec![g("review"), g("impl_review")]),
+            "ip-1",
+            "/repo",
+        ),
+    )
+    .unwrap();
+    apply_claim_in_memory(&mut ip_snap, &c_ip_impl);
+    assert!(
+        admit_claim(
+            &ip_snap,
+            &ip_profile,
+            &obs,
+            &mk_claim(
+                NodeCursor::task(t("T1"), vec![g("review"), g("arch_review")]),
+                "ip-2",
+                "/repo",
+            ),
+        )
+        .is_ok(),
+        "in_place readonly parallel sibling must claim concurrently"
+    );
+    assert_eq!(
+        admit_claim(
+            &ip_snap,
+            &ip_profile,
+            &obs,
+            &mk_claim(NodeCursor::root(vec![g("audit")]).unwrap(), "ip-3", "/repo"),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::TaskAlreadyClaimed
+    );
+}
