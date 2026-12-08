@@ -15,6 +15,7 @@ owners:
   - crates/acdd-state/src/workflow/schema/
   - crates/acdd-state/src/workflow/validate/
   - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/harness.rs
   - crates/acdd-state/src/types/
   - crates/acdd-state/src/usecases/submit/
   - crates/acdd-state/src/usecases/tests.rs
@@ -26,6 +27,7 @@ owners:
   - src/mcp/tools/
   - tests/acdd/
   - tests/mcp/harness_contract.rs
+  - tests/mcp/context/guide.rs
   - .acdd/workflows/default.yaml
   - docs/adr/0003-unified-profile-graph-and-state-machine.md
   - docs/milestones/README.md
@@ -132,12 +134,14 @@ scope:
   - crates/acdd-state/src/workflow/embedded/code.yaml
   - crates/acdd-state/src/workflow/embedded/documentation.yaml
   - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/harness.rs
   - crates/acdd-state/src/types/
   - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/usecases/tests.rs
   - crates/acdd-state/src/context/markdown.rs
   - crates/acdd-state/src/context/tiers.rs
   - crates/acdd-state/src/context/types.rs
+  - crates/acdd-state/src/context/tests.rs
   - crates/acdd-state/src/runner/waves.rs
   - crates/acdd-state/tests/state_integration/
   - src/cli/
@@ -145,6 +149,7 @@ scope:
   - src/mcp/tools/
   - tests/acdd/
   - tests/mcp/harness_contract.rs
+  - tests/mcp/context/guide.rs
   - .acdd/workflows/default.yaml
   - docs/adr/0003-unified-profile-graph-and-state-machine.md
   - docs/milestones/README.md
