@@ -138,7 +138,10 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    optional items when needed so omission notices are never silently dropped).
    When `limits.max_guidance_bytes < optional_target_cap`, `tier1_cap` bounds
    only Tier 1 while optional Tiers 2–6 may fill up to
-   `optional_target_cap <= response_hard_cap`.
+   `optional_target_cap <= response_hard_cap`. On task-scoped `proof: review`
+   gates with a Git worktree, Tier 1 also attaches bounded `ClaimResp.review_signals`
+   (`round_deltas`, `modified_existing_tests`, `foreign_scope_writes`, with
+   `*_omitted` overflow counts) rendered identically in CLI and MCP Markdown.
 2. **Tier 2 (`unresolved_findings` + failed trace tail)**: Container-sibling
    (`parent_id == node.parent_id`) rework findings and latest failed trace
    excerpt, cleared automatically once the rejecting node passes or the latest

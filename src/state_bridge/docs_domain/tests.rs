@@ -396,6 +396,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         inspect_cmd: "acdd show synthesize --run r1".to_owned(),
         context_reset_required: false,
         review_cycles: None,
+        review_signals: None,
         session_action: None,
         session_reason: None,
         contract: serde_json::json!({}),

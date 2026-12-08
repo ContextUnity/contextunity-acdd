@@ -88,6 +88,7 @@ pub(super) fn preflight_mandatory(
         inspect_cmd,
         context_reset_required: req.context_reset_required,
         review_cycles: req.review_cycles,
+        review_signals: req.review_signals.clone(),
         session_action: reuse_decision.as_ref().map(|d| d.action),
         session_reason: reuse_decision.map(|d| d.reason),
         contract,
@@ -103,6 +104,8 @@ pub(super) fn preflight_mandatory(
         omitted_proof_pointers: Vec::new(),
         total_bytes: 0,
     };
+
+    while settle_total_bytes(&mut resp) > tier1_cap && compact_one_review_signal(&mut resp) {}
 
     let tier1_bytes = settle_total_bytes(&mut resp);
     if tier1_bytes > tier1_cap {
@@ -194,6 +197,26 @@ pub(super) fn add_swarm_inputs_evidence(
     }
     push_unique_omitted(resp, "inputs");
     *running_bytes = estimate_json_bytes(resp);
+}
+
+fn compact_one_review_signal(resp: &mut ClaimResp) -> bool {
+    if let Some(ref mut signals) = resp.review_signals {
+        if signals.modified_existing_tests.pop().is_some() {
+            signals.modified_existing_tests_omitted += 1;
+        } else if signals.foreign_scope_writes.pop().is_some() {
+            signals.foreign_scope_writes_omitted += 1;
+        } else if signals.round_deltas.len() > 1 {
+            signals.round_deltas.remove(0);
+            signals.round_deltas_omitted += 1;
+        } else {
+            resp.review_signals = None;
+            push_unique_omitted(resp, "review_signals");
+        }
+        return true;
+    }
+    let before = resp.omitted_sections.len();
+    resp.omitted_sections.retain(|s| s != "review_signals");
+    resp.omitted_sections.len() != before
 }
 
 fn push_unique_omitted(resp: &mut ClaimResp, section: &str) {
@@ -338,6 +361,7 @@ fn reclaim_one_optional_item(resp: &mut ClaimResp, relevant_blackboard_total: us
         return true;
     }
     pop_contract_array_row(&mut resp.contract, "subtasks", "subtasks_omitted").is_some()
+        || compact_one_review_signal(resp)
 }
 
 /// Settle `resp.total_bytes` and unconditionally enforce `response_hard_cap` (plus any serialized

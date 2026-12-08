@@ -219,6 +219,7 @@ fn sample_claim_request(
         blackboard_items: Vec::new(),
         context_reset_required: false,
         review_cycles: None,
+        review_signals: None,
         response_max_bytes,
         hard_max_bytes: None,
         full_detail: response_max_bytes > 10_000,
