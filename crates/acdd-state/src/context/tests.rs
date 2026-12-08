@@ -1548,9 +1548,18 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
             created_at: "2026-01-01T00:00:00Z".to_owned(),
         }],
     };
-    assert_eq!(baseline_ref_for_node(&snap, &base.node).as_deref(), Some(t1.as_str()));
-    assert_eq!(baseline_ref_for_node(&snap, &review_node).as_deref(), Some(t1.as_str()));
-    assert_eq!(baseline_ref_for_node(&snap, &integration).as_deref(), Some(t1.as_str()));
+    assert_eq!(
+        baseline_ref_for_node(&snap, &base.node).as_deref(),
+        Some(t1.as_str())
+    );
+    assert_eq!(
+        baseline_ref_for_node(&snap, &review_node).as_deref(),
+        Some(t1.as_str())
+    );
+    assert_eq!(
+        baseline_ref_for_node(&snap, &integration).as_deref(),
+        Some(t1.as_str())
+    );
     assert_eq!(
         slices::extract_deferred_public_seams(&snap, &base.node),
         vec!["crate::open_seam".to_owned()]
@@ -1558,10 +1567,22 @@ fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
     assert!(slices::extract_deferred_public_seams(&snap, &integration).is_empty());
 
     // Zero claim falls back to parent_task.claim_tree; Worktree uses baseline_commit.
-    snap.claims = vec![mk_claim(1, "task:t1:build", 1, &zero, "2026-01-01T00:01:00Z")];
+    snap.claims = vec![mk_claim(
+        1,
+        "task:t1:build",
+        1,
+        &zero,
+        "2026-01-01T00:01:00Z",
+    )];
     snap.nodes[0].claim_tree = Some(t_parent.clone());
-    assert_eq!(baseline_ref_for_node(&snap, &base.node).as_deref(), Some(t_parent.as_str()));
+    assert_eq!(
+        baseline_ref_for_node(&snap, &base.node).as_deref(),
+        Some(t_parent.as_str())
+    );
     let mut wt_node = base.node.clone();
     wt_node.isolation = IsolationMode::Worktree;
-    assert_eq!(baseline_ref_for_node(&snap, &wt_node).as_deref(), Some(commit.as_str()));
+    assert_eq!(
+        baseline_ref_for_node(&snap, &wt_node).as_deref(),
+        Some(commit.as_str())
+    );
 }

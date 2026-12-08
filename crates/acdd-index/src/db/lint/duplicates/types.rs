@@ -50,8 +50,7 @@ pub(crate) struct ReuseHint {
 }
 
 /// Explicit candidate diff provenance for diff-aware lint checks.
-#[derive(Debug, Clone, Copy)]
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct LintDiffContext<'a> {
     pub diff_paths: &'a [String],
     pub baseline_ref: Option<&'a str>,

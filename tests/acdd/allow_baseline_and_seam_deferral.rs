@@ -68,10 +68,16 @@ fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>)
         page: &page,
     };
     match custom_allow {
-        Some(p) => session.reader().run_lint_with_diff(
-            &req,
-            Some(&db_lint::LintDiffContext { custom_allow_path: Some(p), ..Default::default() }),
-        ).unwrap(),
+        Some(p) => session
+            .reader()
+            .run_lint_with_diff(
+                &req,
+                Some(&db_lint::LintDiffContext {
+                    custom_allow_path: Some(p),
+                    ..Default::default()
+                }),
+            )
+            .unwrap(),
         None => session.reader().run_lint(&req).unwrap(),
     }
 }
@@ -105,7 +111,9 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
     ] {
         assert_eq!(
-            acdd_core::lint::LintAllowFile::parse_yaml(raw).unwrap_err().code,
+            acdd_core::lint::LintAllowFile::parse_yaml(raw)
+                .unwrap_err()
+                .code,
             ErrorCode::WorkflowSchemaInvalid
         );
     }
@@ -125,7 +133,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     // 1. Missing allow.yaml evaluates findings normally and captures initial adapter digest.
     let before_adapter = acdd_core::config::load_adapter(root, None).unwrap();
     let baseline_report = lint_all_dead_tails(root, &db_path, None);
-    assert_eq!(baseline_report["summary"]["errors"], 2, "{baseline_report:?}");
+    assert_eq!(
+        baseline_report["summary"]["errors"], 2,
+        "{baseline_report:?}"
+    );
 
     // 2. Operator regeneration via CLI `--write-allow` writes deterministic .acdd/lint/allow.yaml
     //    without breaking load_adapter or changing adapter.digest.
@@ -162,7 +173,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     // 3. Normal lint suppresses listed findings (and code.lint/run_lint never mutates allow.yaml).
     let allow_before_bytes = fs::read(root.join(DEFAULT_LINT_ALLOW_PATH)).unwrap();
     let suppressed_report = lint_all_dead_tails(root, &db_path, None);
-    assert_eq!(suppressed_report["summary"]["errors"], 0, "{suppressed_report:?}");
+    assert_eq!(
+        suppressed_report["summary"]["errors"], 0,
+        "{suppressed_report:?}"
+    );
     assert_eq!(suppressed_report["summary"]["suppressed"], 2);
 
     // 4. Line shifts in the same file still match the stable allow key.
@@ -184,10 +198,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     ws.delta(&["src/lib.rs"]);
     let added_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(added_report["summary"]["errors"], 1, "{added_report:?}");
-    assert_eq!(
-        added_report["items"][0]["symbol"],
-        "src.lib.new_unlisted"
-    );
+    assert_eq!(added_report["items"][0]["symbol"], "src.lib.new_unlisted");
 
     // 6. Removing a listed finding (plus the new one) never fails even while allow.yaml still lists it.
     fs::write(
@@ -211,8 +222,9 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "version: 1\nentries:\n  - rule_id: dead_tails.unused_public_api\n    path: src/lib.rs\n    line: 4\n",
     )
     .unwrap();
-    let bad_err = db_lint::allow::load_allow_file(root, Some(Path::new(".acdd/lint/bad_allow.yaml")))
-        .unwrap_err();
+    let bad_err =
+        db_lint::allow::load_allow_file(root, Some(Path::new(".acdd/lint/bad_allow.yaml")))
+            .unwrap_err();
     let bad_acdd = acdd_core::errors::AcddError::from_anyhow(&bad_err).unwrap();
     assert_eq!(bad_acdd.code, ErrorCode::WorkflowSchemaInvalid);
 
@@ -222,10 +234,11 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         let outside = root.parent().unwrap().join("outside_allow.yaml");
         fs::write(&outside, "version: 1\nentries: []\n").unwrap();
         std::os::unix::fs::symlink(&outside, root.join(".acdd/lint/link_allow.yaml")).unwrap();
-        assert!(
-            db_lint::allow::load_allow_file(root, Some(Path::new(".acdd/lint/link_allow.yaml")))
-                .is_err()
-        );
+        assert!(db_lint::allow::load_allow_file(
+            root,
+            Some(Path::new(".acdd/lint/link_allow.yaml"))
+        )
+        .is_err());
     }
 }
 
@@ -258,7 +271,9 @@ fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
         "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
     ] {
         assert_eq!(
-            acdd_core::lint::LintAllowFile::parse_yaml(raw).unwrap_err().code,
+            acdd_core::lint::LintAllowFile::parse_yaml(raw)
+                .unwrap_err()
+                .code,
             ErrorCode::WorkflowSchemaInvalid
         );
     }
@@ -417,7 +432,13 @@ scope: [src/lib.rs]
     let arch_w = WorkerId::new("arch-1").unwrap();
     let rev_w = WorkerId::new("rev-1").unwrap();
     let b_w = WorkerId::new("builder-1").unwrap();
-    claim_node(&engine, &rid, "blueprint_synthesis.synthesize", &arch_w, false);
+    claim_node(
+        &engine,
+        &rid,
+        "blueprint_synthesis.synthesize",
+        &arch_w,
+        false,
+    );
     engine
         .execute(StateCommand::Submit(Box::new(SubmitReq {
             run: Some(rid.clone()),
@@ -505,9 +526,18 @@ scope: [src/lib.rs]
         }))
         .unwrap_err();
     let msg = fail_err.to_string();
-    assert!(msg.contains("undeclared_extra"), "expected undeclared_extra violation: {msg}");
-    assert!(!msg.contains("declared_seam"), "declared_seam must be deferred: {msg}");
-    assert!(!msg.contains("DeclaredReexport"), "DeclaredReexport must be deferred: {msg}");
+    assert!(
+        msg.contains("undeclared_extra"),
+        "expected undeclared_extra violation: {msg}"
+    );
+    assert!(
+        !msg.contains("declared_seam"),
+        "declared_seam must be deferred: {msg}"
+    );
+    assert!(
+        !msg.contains("DeclaredReexport"),
+        "DeclaredReexport must be deferred: {msg}"
+    );
 
     // 2. Also verify empty changed_paths + deferred_public_seams still skips declared seams, and digest salt tracks seams + allow.yaml.
     let task_req = DomainCheckReq {
@@ -531,7 +561,11 @@ scope: [src/lib.rs]
         execution_digest_salt: salt_with_seams,
         ..
     } = providers
-        .observe_freshness("code.lint", &json!({"categories": ["dead_tails"]}), &task_req)
+        .observe_freshness(
+            "code.lint",
+            &json!({"categories": ["dead_tails"]}),
+            &task_req,
+        )
         .unwrap()
     else {
         panic!("expected freshness pass");
@@ -552,7 +586,10 @@ scope: [src/lib.rs]
     else {
         panic!("expected freshness pass");
     };
-    assert_ne!(salt_with_seams, salt_no_seams, "live digest must bind deferred_public_seams");
+    assert_ne!(
+        salt_with_seams, salt_no_seams,
+        "live digest must bind deferred_public_seams"
+    );
 
     // 3. Removing undeclared_extra lets t1.build verify & submit pass!
     fs::write(
@@ -573,7 +610,10 @@ scope: [src/lib.rs]
     else {
         panic!("expected VerifyResp");
     };
-    assert!(vresp.passed, "t1.build must pass once undeclared_extra is removed");
+    assert!(
+        vresp.passed,
+        "t1.build must pass once undeclared_extra is removed"
+    );
 
     engine
         .execute(StateCommand::Submit(Box::new(SubmitReq {

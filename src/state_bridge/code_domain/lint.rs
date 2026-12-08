@@ -91,8 +91,14 @@ fn compute_lint_live_digest(
     {
         file_hashes.insert("__adapter_architecture__".to_owned(), arch_digest);
     }
-    let allow_hash = checked_child(&req.worktree, Path::new(acdd_core::lint::DEFAULT_LINT_ALLOW_PATH))
-        .map_or_else(|_| "<invalid>".to_owned(), |p| hash_file_or_marker(&p, "<missing>"));
+    let allow_hash = checked_child(
+        &req.worktree,
+        Path::new(acdd_core::lint::DEFAULT_LINT_ALLOW_PATH),
+    )
+    .map_or_else(
+        |_| "<invalid>".to_owned(),
+        |p| hash_file_or_marker(&p, "<missing>"),
+    );
     file_hashes.insert("__lint_allow__".to_owned(), allow_hash);
     if !req.deferred_public_seams.is_empty() {
         if let Ok(d) = acdd_core::format::sha256_serde_json_hex(&req.deferred_public_seams) {
@@ -335,7 +341,9 @@ impl CodeDomainProvider {
             workspace_root: Some(&req.worktree),
             page: &page,
         };
-        let has_diff = !req.changed_paths.is_empty() || req.baseline_ref.is_some() || !req.deferred_public_seams.is_empty();
+        let has_diff = !req.changed_paths.is_empty()
+            || req.baseline_ref.is_some()
+            || !req.deferred_public_seams.is_empty();
         let diff_ctx = has_diff.then_some(db_lint::LintDiffContext {
             diff_paths: req.changed_paths.as_slice(),
             baseline_ref: req.baseline_ref.as_deref(),
