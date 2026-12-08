@@ -37,11 +37,11 @@ owners:
   - CHANGELOG.md
   - docs/milestones/AC-012-review-signals-and-blueprint-behavior-contract.md
 invariants:
-  - 'INV-REVIEW-SIGNALS: tasks.review context reports, for the candidate under review, the per-round production net LOC delta, existing test assertions removed or loosened by the diff, and changed paths declared in another task scope, computed by the same owners that measure budgets and scopes.'
+  - 'INV-REVIEW-SIGNALS: tasks.review context reports, for the candidate under review, the per-round production net LOC delta, existing test files modified by the diff with line churn (+added/-removed), and changed paths declared in another task scope, computed by the same owners that measure budgets and scopes.'
   - 'INV-BLUEPRINT-BEHAVIOR-CONTRACT: A blueprint task slice carries non-empty consumers, edge_cases, and reference_patterns, and blueprint_synthesis.review evidence carries a spec_audit verdict; submit fails closed when any is missing.'
   - 'INV-DECLARATIVE-FAIL-ROUTING: Gate rejection routing uses a declarative fail map keyed by schema-defined rejection kinds (supporting per-route target and explicit reset_context, ordered by barrier priority in mode: parallel) rather than hardcoded fail_drift/RejectionKind magic, validated statically against the gate proof schema.'
 acceptance_criteria:
-  - 'AC-01: GIVEN a task candidate that adds production code across two rejected rounds, deletes or weakens an assertion in an existing test file, and edits a path declared by another task, WHEN the reviewer claims tasks.review, THEN ClaimResp reports each round delta, each weakened assertion location, and each foreign-scope path within the claim Tier 1 budget.'
+  - 'AC-01: GIVEN a task candidate that adds production code across two rejected rounds, modifies an existing test file, and edits a path declared by another task, WHEN the reviewer claims tasks.review, THEN ClaimResp reports each round delta, each modified existing test file with (+added/-removed) line churn, and each foreign-scope path within the claim Tier 1 budget.'
   - 'AC-02: GIVEN a blueprint slice without consumers, edge_cases, or reference_patterns, or a blueprint review without spec_audit, WHEN submitted, THEN submit fails closed naming the missing field; a complete blueprint passes.'
   - 'AC-03: GIVEN a workflow gate with a declarative fail map (e.g. architecture -> { to: rearchitect, reset_context: true }, bugfix -> build) aligned with its proof schema, WHEN acdd validate runs or parallel/leaf review gates reject with different kinds, THEN schema mismatches fail closed at validate time and runtime/barrier routing deterministically follows the declared priority and reset_context policy.'
   - 'AC-04: GIVEN the completed milestone, WHEN acdd validate, acdd docs check, ./website/build.sh --check, and workspace tests run, THEN they pass and guidance that restated these checks shrinks to pointers.'
@@ -68,7 +68,7 @@ required_skills:
 
 ```yaml
 task_ref: review-signals-lens
-target: "Expose per-round net LOC deltas, weakened existing assertions, and foreign-scope writes in tasks.review context, reusing the submit budget measurement and the reserved-scope owner"
+target: "Expose per-round net LOC deltas, modified existing test files (+added/-removed), and foreign-scope writes in tasks.review context, reusing the submit budget measurement and the reserved-scope owner"
 contract_revision: 1
 depends_on: []
 tags:
