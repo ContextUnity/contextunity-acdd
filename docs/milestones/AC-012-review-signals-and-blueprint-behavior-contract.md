@@ -94,7 +94,7 @@ scope:
   - tests/acdd/claim_knapsack_and_sql_callers.rs
   - tests/acdd/spec_schemas/paths.rs
   - docs/reference/tasks.md
-status: completed
+status: cancelled
 subtasks:
   - subtask_ref: review-signals
     title: "Compute and render the three review signals inside the Tier 1 claim budget"
@@ -120,7 +120,7 @@ scope:
   - docs/reference/workflows.md
   - website/
   - CHANGELOG.md
-status: completed
+status: cancelled
 subtasks:
   - subtask_ref: schema-required-fields
     title: "Make the slice fields and spec_audit required in the embedded code workflow proof schemas"
@@ -170,7 +170,7 @@ scope:
   - docs/reference/
   - skills/acdd/
   - website/
-status: completed
+status: cancelled
 subtasks:
   - subtask_ref: declarative-fail-map-schema-and-validation
     title: "Support scalar fail: <gate> or ordered fail: { <kind>: <gate> | { to, reset_context? } } in GateDef and validate route keys against proof rejection schemas"
@@ -186,8 +186,7 @@ subtasks:
 task_ref: declarative-code-review-signals-lens
 target: "Move review_signals out of acdd-state core into CodeDomainProvider::provide_context as declarative context lens code.review_signals (declared in code.yaml), pass only domain-agnostic graph metadata via DomainContextReq, add .acdd/lint/rules.yaml enforcement, and document the lens contract in ADR 0004, docs, and website"
 contract_revision: 1
-depends_on:
-  - declarative-fail-routing
+depends_on: []
 tags:
   - default
 scope:
@@ -226,8 +225,7 @@ subtasks:
 task_ref: parallel-next-and-sibling-claim-fixes
 target: "Make acdd next recursively return Ready leaf gates inside nested mode: parallel containers and allow sibling gates within the same mode: parallel task container to claim concurrently without TASK_SCOPE_CONFLICT"
 contract_revision: 1
-depends_on:
-  - declarative-fail-routing
+depends_on: []
 tags:
   - default
 scope:
