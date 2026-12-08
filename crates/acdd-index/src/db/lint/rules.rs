@@ -252,6 +252,14 @@ pub fn enforced_invariant_ids(
             ids.insert(trimmed.to_owned());
         }
     }
+    if arch.design_depth.enabled {
+        if let Some(inv) = arch.design_depth.invariant.as_deref() {
+            let trimmed = inv.trim();
+            if !trimmed.is_empty() {
+                ids.insert(trimmed.to_owned());
+            }
+        }
+    }
     Ok(ids)
 }
 

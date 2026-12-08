@@ -4,6 +4,7 @@ pub mod allow;
 mod arch;
 mod cycles;
 mod dead_tails;
+mod design_depth;
 mod docs_lint;
 mod duplicates;
 pub mod edit_pulse;
@@ -109,7 +110,7 @@ pub fn run_lint_with_diff(
     };
 
     let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
-        arch::evaluate_arch_rules(
+        let covered = arch::evaluate_arch_rules(
             conn,
             &mut index,
             arch_cfg.as_ref(),
@@ -117,7 +118,14 @@ pub fn run_lint_with_diff(
             &scoped_doc_findings,
             request.workspace_root,
             &mut violations,
-        )?
+        )?;
+        design_depth::collect_design_depth_violations(
+            conn,
+            &mut index,
+            &arch_cfg.design_depth,
+            &mut violations,
+        )?;
+        covered
     } else {
         HashSet::new()
     };

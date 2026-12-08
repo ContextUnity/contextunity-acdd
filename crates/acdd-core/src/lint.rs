@@ -394,6 +394,92 @@ impl ComplexityLimits {
     }
 }
 
+/// Built-in design-depth lint thresholds and overrides evaluated under `LintCategory::Arch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DesignDepthConfig {
+    /// Enable built-in design-depth lint rules (`true` by default).
+    pub enabled: bool,
+    /// Diagnostic severity emitted for design-depth violations (`warn` by default).
+    pub severity: LintSeverity,
+    /// Optional invariant ID bound to design-depth checks in `enforced_invariant_ids`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invariant: Option<String>,
+    /// Optional rule IDs (full or short suffix) disabled from design-depth evaluation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_rules: Vec<String>,
+    /// Maximum symbol count in a single-module SCC before `arch.design_depth.tangle` triggers (default `7`).
+    pub tangle_max_members: usize,
+    /// Minimum externally called functions before `arch.design_depth.shallow_module` checks depth (default `7`).
+    pub shallow_module_min_external_fns: usize,
+    /// Maximum source files and subdirectories in one directory before `arch.design_depth.wide_directory` triggers (default `15`).
+    pub wide_directory_max_entries: usize,
+    /// Enable `arch.design_depth.field_leak` for cross-type `mutates` edges (`true` by default).
+    pub field_leak_enabled: bool,
+    /// Optional owner type names, qualnames, IDs, or path prefixes guarded by `field_leak` (empty = all non-test types).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_leak_guarded_types: Vec<String>,
+}
+
+impl Default for DesignDepthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            severity: LintSeverity::Warn,
+            invariant: None,
+            disabled_rules: Vec::new(),
+            tangle_max_members: 7,
+            shallow_module_min_external_fns: 7,
+            wide_directory_max_entries: 15,
+            field_leak_enabled: true,
+            field_leak_guarded_types: Vec::new(),
+        }
+    }
+}
+
+impl DesignDepthConfig {
+    /// Return `true` when every field matches [`DesignDepthConfig::default`].
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Return `true` when `rule_id` is active under this configuration.
+    pub fn is_rule_enabled(&self, rule_id: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if rule_id == "arch.design_depth.field_leak" && !self.field_leak_enabled {
+            return false;
+        }
+        let short = rule_id.strip_prefix("arch.design_depth.");
+        !self.disabled_rules.iter().any(|d| {
+            let trimmed = d.trim();
+            trimmed == rule_id
+                || short.is_some_and(|s| trimmed == s || trimmed == s.replace('_', "-"))
+        })
+    }
+
+    /// Validate that thresholds are positive and string bindings are non-empty.
+    pub fn validate(&self) -> Result<(), AcddError> {
+        if self.invariant.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            return Err(schema_invalid("architecture.design_depth.invariant must not be empty when specified"));
+        }
+        if self.disabled_rules.iter().any(|r| r.trim().is_empty()) {
+            return Err(schema_invalid("architecture.design_depth.disabled_rules entries must not be empty"));
+        }
+        if self.tangle_max_members == 0 {
+            return Err(schema_invalid("architecture.design_depth.tangle_max_members must be >= 1"));
+        }
+        if self.shallow_module_min_external_fns == 0 {
+            return Err(schema_invalid("architecture.design_depth.shallow_module_min_external_fns must be >= 1"));
+        }
+        if self.wide_directory_max_entries == 0 {
+            return Err(schema_invalid("architecture.design_depth.wide_directory_max_entries must be >= 1"));
+        }
+        Ok(())
+    }
+}
+
 /// Loaded lint configuration merged from `.acdd/lint/*.yaml` (configured via `lint_dirs:`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -410,6 +496,9 @@ pub struct ArchitectureConfig {
     /// Opt-in flag enabling `dead_tails.unused_public_api` checks (disabled by default for libraries).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unused_public_api: bool,
+    /// Built-in design-depth thresholds and overrides evaluated under `LintCategory::Arch`.
+    #[serde(default, skip_serializing_if = "DesignDepthConfig::is_default")]
+    pub design_depth: DesignDepthConfig,
 }
 
 impl ArchitectureConfig {
@@ -419,6 +508,7 @@ impl ArchitectureConfig {
             && self.rules.is_empty()
             && self.complexity.is_default()
             && !self.unused_public_api
+            && self.design_depth.is_default()
     }
 
     /// Return the deterministic set of declared zone names.
@@ -429,6 +519,7 @@ impl ArchitectureConfig {
     /// Validate all declared zones, glob patterns, complexity limits, rule ID uniqueness, and zone references.
     pub fn validate(&self) -> Result<(), AcddError> {
         self.complexity.validate()?;
+        self.design_depth.validate()?;
         for (zone_name, globs) in &self.zones {
             if zone_name.trim().is_empty() {
                 return Err(schema_invalid("architecture.zones name must not be empty"));
