@@ -728,4 +728,41 @@ fn validate_workspace_config_profile_and_spec_matrix() {
         serde_json::to_value(&non_empty_entry).unwrap(),
         serde_json::json!({"context": "http.endpoints", "with": {"url": "https://example.test"}})
     );
+
+    // (g) linked_workspaces[].lint validation contract matrix: accepts omitted/false/true,
+    //     rejects non-boolean lint and unknown sibling fields fail-closed.
+    let lw_val_dir = tempfile::tempdir().unwrap();
+    let lw_val_root = lw_val_dir.path();
+    for name in ["ws_omitted", "ws_false", "ws_true"] {
+        fs::create_dir_all(lw_val_root.join(name)).unwrap();
+    }
+    fs::write(
+        lw_val_root.join("acdd.yaml"),
+        "modules:\n  code: true\n  docs: true\n  state: false\nlinked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n  - name: ws_false\n    path: ws_false\n    lint: false\n  - name: ws_true\n    path: ws_true\n    lint: true\n",
+    )
+    .unwrap();
+    let lw_valid = validate_workspace(lw_val_root, None, None, &providers).unwrap();
+    assert!(lw_valid.valid, "{lw_valid:?}");
+    assert!(
+        lw_valid.diagnostics.iter().any(|d| {
+            d.code == "CONFIG_VALID" && d.message.contains("3 linked workspaces")
+        }),
+        "expected 3 linked workspaces in CONFIG_VALID diagnostic: {lw_valid:?}"
+    );
+    for bad_lw_yaml in [
+        "linked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n    lint: null\n",
+        "linked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n    lint: ~\n",
+        "linked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n    lint:\n",
+        "linked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n    lint: \"yes\"\n",
+        "linked_workspaces:\n  - name: ws_omitted\n    path: ws_omitted\n    lint: false\n    extra_field: 1\n",
+    ] {
+        fs::write(lw_val_root.join("acdd.yaml"), bad_lw_yaml).unwrap();
+        let invalid = validate_workspace(lw_val_root, None, None, &providers).unwrap();
+        assert!(!invalid.valid, "{bad_lw_yaml}");
+        assert_eq!(
+            invalid.diagnostics[0].code,
+            ErrorCode::WorkflowSchemaInvalid.as_str(),
+            "{bad_lw_yaml}: {invalid:?}"
+        );
+    }
 }

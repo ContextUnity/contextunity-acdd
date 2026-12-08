@@ -396,3 +396,264 @@ linked_workspaces:
 
     let _ = fs::remove_dir_all(&temp_base);
 }
+
+#[test]
+fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
+    use acdd_core::lint::{LintCategory, LintSeverity};
+    use acdd_index::db::{lint::LintRequest, symbols::SearchOptions};
+    use serde_json::{json, Value};
+
+    let ws_main = crate::common::Workspace::new();
+    let ws_default = crate::common::Workspace::new();
+    let ws_explicit_off = crate::common::Workspace::new();
+    let ws_opt_in = crate::common::Workspace::new();
+
+    let seed_violations = |ws: &crate::common::Workspace, prefix: &str, full_matrix: bool| {
+        ws.write("src/broken.py", "def\n");
+        ws.write(
+            "docs/guide.md",
+            &format!(
+                "# {prefix} Guide\nSee [`MissingSym`](../src/broken.py#L1-L2).\n\n```acdd-rule\nid: bad-rule\nkind: [unclosed\n```\n"
+            ),
+        );
+        if full_matrix {
+            let dup = "def dup_logic(x):\n    a = x + 1\n    b = a * 2\n    c = b - 3\n    d = c + 4\n    return d\n";
+            ws.write("src/dup_a.py", dup);
+            ws.write("src/dup_b.py", dup);
+            ws.write("src/dead.py", "def unused_helper():\n    return 99\n");
+            ws.write("src/cyc_a.py", "import cyc_b\ndef fa():\n    return cyc_b.fb()\n");
+            ws.write("src/cyc_b.py", "import cyc_a\ndef fb():\n    return cyc_a.fa()\n");
+            ws.write("src/callee.py", "def secret():\n    return 1\n");
+            ws.write(
+                "src/caller.py",
+                "from callee import secret\ndef call_it():\n    return secret()\n",
+            );
+        }
+    };
+
+    seed_violations(&ws_main, "Main", false);
+    seed_violations(&ws_default, "Default", true);
+    seed_violations(&ws_explicit_off, "ExplicitOff", false);
+    seed_violations(&ws_opt_in, "OptIn", true);
+
+    ws_default.write("src/api.py", "def linked_api_fn():\n    return 42\n");
+    ws_default.write(
+        "docs/rules.md",
+        "# Linked Rules\n## Linked Discovery\n> INV-LINKED-DISCOVERY: keep linked discovery active.\n```acdd-rule\nid: linked-arch-rule\ninvariant: INV-LINKED-DISCOVERY\nseverity: warn\nkind: forbid_dependency\nfrom: { zones: [\"caller_zone\"] }\nto: { zones: [\"callee_zone\"] }\n```\n",
+    );
+    ws_main.write(
+        ".acdd/lint/rules.yaml",
+        "zones:\n  caller_zone: [\"**/caller.py\"]\n  callee_zone: [\"**/callee.py\"]\nrules:\n  - id: FORBID-CALLER-CALLEE\n    severity: warn\n    kind: forbid_dependency\n    from: { zones: [\"caller_zone\"] }\n    to: { zones: [\"callee_zone\"] }\n",
+    );
+
+    let write_cfg = |default_lint: Option<bool>, opt_in_lint: bool| {
+        let default_line = match default_lint {
+            Some(v) => format!("    lint: {v}\n"),
+            None => String::new(),
+        };
+        ws_main.write(
+            "acdd.yaml",
+            &format!(
+                "roots: [src]\ndocs: [docs]\nlinked_workspaces:\n  - name: ws_default\n    path: {}\n{default_line}    roots: [src]\n    docs: [docs]\n  - name: ws_explicit_off\n    path: {}\n    lint: false\n    roots: [src]\n    docs: [docs]\n  - name: ws_opt_in\n    path: {}\n    lint: {opt_in_lint}\n    roots: [src]\n    docs: [docs]\n",
+                ws_default.root().display(),
+                ws_explicit_off.root().display(),
+                ws_opt_in.root().display()
+            ),
+        );
+    };
+    write_cfg(None, true);
+
+    let db_path = ws_main.path(".acdd/code-map.sqlite");
+    let server = Server::new(ws_main.root().to_path_buf(), db_path);
+
+    let page_100 = page(100);
+    let collect_paths = |res: &Value| -> Vec<String> {
+        res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // 1. Default (omitted) & lint: false suppress violations across all categories and explicit targets
+    //    while keeping get_doc, search_docs, code_map_*, and acdd-rule discovery intact.
+    let phase1 = server
+        .read(|conn| {
+            let all_lint = conn.run_lint(&LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })?;
+            let targeted_default_file = conn.run_lint(&LintRequest {
+                target: Some("[ws_default]/src/broken.py"),
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })?;
+            let targeted_explicit_off_file = conn.run_lint(&LintRequest {
+                target: Some("[ws_explicit_off]/src/broken.py"),
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })?;
+            let targeted_opt_in_file = conn.run_lint(&LintRequest {
+                target: Some("[ws_opt_in]/src/broken.py"),
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })?;
+            let targeted_root = conn.run_lint(&LintRequest {
+                target: Some("[ws_default]"),
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })?;
+            let doc = conn.get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))?;
+            let doc_search = conn.search_docs_with_options(
+                "Linked Discovery",
+                &reader::DocSearchOptions {
+                    doc_type: None,
+                    component: None,
+                    include_excerpt: false,
+                    page: &page(10),
+                },
+            )?;
+            let sym_search = conn.search_results_with_navigation(
+                ws_main.root(),
+                "linked_api_fn",
+                &SearchOptions {
+                    kind: None,
+                    path: None,
+                    include_docs: false,
+                    exact: true,
+                    classification: None,
+                    page: &page(10),
+                },
+                false,
+                false,
+            )?;
+            let enforced = conn.enforced_invariant_ids(&[])?;
+            Ok(json!({
+                "all_lint": all_lint,
+                "targeted_default_file_total": targeted_default_file["total"],
+                "targeted_explicit_off_file_total": targeted_explicit_off_file["total"],
+                "targeted_opt_in_file": targeted_opt_in_file,
+                "targeted_root_total": targeted_root["total"],
+                "doc": doc,
+                "doc_search": doc_search,
+                "sym_search": sym_search,
+                "enforced": enforced.into_iter().collect::<Vec<_>>(),
+            }))
+        })
+        .expect("phase 1 lint and discovery");
+
+    let paths1 = collect_paths(&phase1["all_lint"]);
+    assert!(
+        paths1.iter().any(|p| p.starts_with("src/") || p.starts_with("docs/")),
+        "expected primary workspace violations: {paths1:?}"
+    );
+    assert!(
+        paths1.iter().any(|p| p.starts_with("[ws_opt_in]/")),
+        "expected lint: true workspace violations: {paths1:?}"
+    );
+    assert!(
+        !paths1
+            .iter()
+            .any(|p| p.starts_with("[ws_default]/") || p.starts_with("[ws_explicit_off]/")),
+        "lint: false / omitted linked workspaces must emit zero violations: {paths1:?}"
+    );
+    let by_cat1 = phase1["all_lint"]["summary"]["by_category"]
+        .as_object()
+        .unwrap();
+    for cat in ["arch", "docs", "syntax", "duplicates", "dead_tails", "cycles"] {
+        assert!(
+            by_cat1.get(cat).and_then(Value::as_u64).unwrap_or(0) > 0,
+            "expected non-zero {cat} violations from primary + lint:true workspace: {by_cat1:?}"
+        );
+    }
+    assert_eq!(phase1["targeted_default_file_total"], 0);
+    assert_eq!(phase1["targeted_explicit_off_file_total"], 0);
+    assert_eq!(phase1["targeted_root_total"], 0);
+    let opt_in_target_paths = collect_paths(&phase1["targeted_opt_in_file"]);
+    assert!(
+        opt_in_target_paths
+            .iter()
+            .any(|p| p == "[ws_opt_in]/src/broken.py"),
+        "explicit target into lint:true workspace must emit its violation: {opt_in_target_paths:?}"
+    );
+    assert!(
+        phase1["doc"]["sections"]["total"].as_u64().unwrap_or(0) > 0,
+        "get_doc must still read lint:false linked doc: {}",
+        phase1["doc"]
+    );
+    assert!(
+        phase1["doc_search"]["sections"]["total"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "search_docs must still search lint:false linked doc"
+    );
+    assert!(
+        phase1["sym_search"]["nodes"]["total"].as_u64().unwrap_or(0) > 0,
+        "code_map_search must still find lint:false linked symbol"
+    );
+    let enforced = phase1["enforced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert!(
+        enforced.contains(&"INV-LINKED-DISCOVERY"),
+        "acdd-rule discovery must stay active for lint:false linked workspace: {enforced:?}"
+    );
+
+    // 2. Toggle lint flags in acdd.yaml -> adapter.digest triggers clean metadata update.
+    write_cfg(Some(true), false);
+    let phase2 = server
+        .read(|conn| {
+            conn.run_lint(&LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(LintCategory::ALL),
+                rule_ids: None,
+                minimum_severity: Some(LintSeverity::Warn),
+                architecture: None,
+                workspace_root: Some(ws_main.root()),
+                page: &page_100,
+            })
+            .map_err(Into::into)
+        })
+        .expect("phase 2 lint after toggle");
+    let paths2 = collect_paths(&phase2);
+    assert!(
+        paths2.iter().any(|p| p.starts_with("[ws_default]/")),
+        "toggling ws_default to lint:true must emit its violations: {paths2:?}"
+    );
+    assert!(
+        !paths2.iter().any(|p| p.starts_with("[ws_opt_in]/")),
+        "toggling ws_opt_in to lint:false must suppress its violations: {paths2:?}"
+    );
+}

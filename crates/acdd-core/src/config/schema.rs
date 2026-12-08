@@ -787,6 +787,15 @@ where
     }
 }
 
+fn deserialize_non_null_opt_bool<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    bool::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Deserialize, Default, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 /// Raw YAML configuration entry for one linked secondary workspace.
@@ -798,7 +807,11 @@ pub struct LinkedWorkspaceConfig {
     #[serde(default)]
     /// Optional flag to disable linking without deleting the config block.
     pub enabled: Option<bool>,
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_opt_bool"
+    )]
     /// Whether `acdd lint` emits violations originating in this linked workspace (default `false`).
     pub lint: Option<bool>,
     #[serde(default)]
