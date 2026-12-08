@@ -26,7 +26,7 @@ use crate::usecases::lifecycle::{
 };
 use crate::workflow::{GateDef, ResolvedWorkflow};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{NodeCursor, TreeOid, WorkerId};
+use acdd_core::ids::{NodeCursor, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::SpecStatus;
 
@@ -461,7 +461,7 @@ fn handle_next(
     };
     let schedule = compute_schedule(&graph, &obs)?;
 
-    let mut ready_cursors = collect_ready_cursors(&graph, &obs)?;
+    let mut ready_cursors = collect_ready_cursors_for_schedule(&graph, &obs, &schedule, true)?;
     if let Some(limit) = req.limit {
         ready_cursors.truncate(limit);
     }
@@ -628,26 +628,79 @@ pub(crate) fn collect_ready_cursors_with_fallback(
     include_fallback_tref: bool,
 ) -> Result<Vec<String>, AcddError> {
     let schedule = compute_schedule(graph, obs)?;
+    collect_ready_cursors_for_schedule(graph, obs, &schedule, include_fallback_tref)
+}
+
+fn collect_ready_cursors_for_schedule(
+    graph: &RunGraphSnapshot,
+    obs: &ValidatedObservations,
+    schedule: &crate::machine::schedule::ScheduleReport,
+    include_fallback_tref: bool,
+) -> Result<Vec<String>, AcddError> {
+    let profile = crate::machine::schedule::decode_machine_profile_from_run(&graph.run);
     let mut out = Vec::new();
     for nid in &schedule.ready_root_nodes {
         out.push(NodeCursor::from_node_id(nid)?.to_string());
     }
-    for tref in &schedule.ready_tasks {
-        if let Some(gate) = graph
+
+    let mut ready_task_refs: std::collections::BTreeSet<&TaskRef> =
+        schedule.ready_tasks.iter().collect();
+    if schedule.pre_task_satisfied {
+        for task_node in graph
             .nodes
             .iter()
-            .filter(|n| {
+            .filter(|n| n.is_shard_root() && n.status == NodeStatus::InProgress)
+        {
+            if let Some(ref tref) = task_node.task_ref {
+                if crate::machine::schedule::task_dependencies_satisfied(graph, tref, obs) {
+                    ready_task_refs.insert(tref);
+                }
+            }
+        }
+    }
+
+    let mut ready_task_gates: Vec<(u32, String)> = graph
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.kind == NodeKind::Gate
+                && n.status == NodeStatus::Ready
+                && n.task_ref
+                    .as_ref()
+                    .is_some_and(|tref| ready_task_refs.contains(tref))
+                && !crate::machine::schedule::has_settled_ancestor(graph, n)
+                && crate::machine::schedule::find_in_place_blocking_node(graph, profile.as_ref(), n)
+                    .is_none()
+        })
+        .map(|gate| {
+            Ok((
+                gate.seq_order,
+                NodeCursor::from_node_id(&gate.node_id)?.to_string(),
+            ))
+        })
+        .collect::<Result<Vec<_>, AcddError>>()?;
+
+    if include_fallback_tref {
+        for tref in &schedule.ready_tasks {
+            let has_any_ready_gate = graph.nodes.iter().any(|n| {
                 n.kind == NodeKind::Gate
                     && n.task_ref.as_ref() == Some(tref)
                     && n.status == NodeStatus::Ready
-            })
-            .min_by_key(|n| n.seq_order)
-        {
-            out.push(NodeCursor::from_node_id(&gate.node_id)?.to_string());
-        } else if include_fallback_tref {
-            out.push(tref.as_str().to_owned());
+            });
+            if !has_any_ready_gate {
+                let seq = graph
+                    .nodes
+                    .iter()
+                    .find(|n| n.is_shard_root() && n.task_ref.as_ref() == Some(tref))
+                    .map_or(u32::MAX, |n| n.seq_order);
+                ready_task_gates.push((seq, tref.as_str().to_owned()));
+            }
         }
     }
+
+    ready_task_gates
+        .sort_by(|(seq_a, cur_a), (seq_b, cur_b)| seq_a.cmp(seq_b).then_with(|| cur_a.cmp(cur_b)));
+    out.extend(ready_task_gates.into_iter().map(|(_, cur)| cur));
     Ok(out)
 }
 
