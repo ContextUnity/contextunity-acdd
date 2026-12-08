@@ -225,7 +225,7 @@ Built-in `ProofKind` values are:
 - `command`: Passing command verification (`exit_code == 0`, plus any attached `checks:` such as `code.seam`).
 - `call`: Domain provider action (`call: <domain>.<action>` with optional `with:`).
 - `review`: Independent review proof requiring `role` and non-empty `contours` (for example `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`).
-- Named catalog proof (`proof: blueprint` referencing `proofs.blueprint`) or inline JSON Schema (`proof: { scheme: ... }`).
+- Named catalog proof (`proof: blueprint` referencing `proofs.blueprint`, or `proof: blueprint_review` referencing `proofs.blueprint_review`) or inline JSON Schema (`proof: { scheme: ... }`). In the embedded `code` workflow, `proofs.blueprint` requires non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice alongside `layer`, `summary`, `exported_interfaces`, `negative_boundaries`, `incoming_seams`, and `outgoing_seams`, and `blueprint_synthesis.review` uses `proofs.blueprint_review` requiring `decision`, `summary`, `contours` (`claims`, `architecture`, `project_isolation`, `administration`), and `spec_audit: { verdict: pass }`.
 
 ### `DomainProvider` Extensions (`call`, `checks`, `context`, `tools_add`, `tools_remove`)
 Domain-agnostic `acdd-state` delegates domain behavior via `DomainProvider` (`crates/acdd-core/src/ports.rs`; see the [domain extensions guide](../architecture/domain-extensions.md)):

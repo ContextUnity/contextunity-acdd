@@ -738,6 +738,9 @@ gates:
                             "negative_boundaries": ["no shadow helpers"],
                             "canonical_owners": ["src/lib.rs::base"],
                             "mechanism_rules": ["stay within max_net_loc unless escalated"],
+                            "consumers": ["src/lib.rs::base — extend cleanly"],
+                            "edge_cases": ["net prod delta > max_net_loc -> fail closed"],
+                            "reference_patterns": ["src/lib.rs::base"],
                             "max_net_loc": 2,
                             "incoming_seams": [],
                             "outgoing_seams": []

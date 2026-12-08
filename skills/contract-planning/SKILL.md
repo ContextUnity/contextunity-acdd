@@ -44,6 +44,8 @@ Before a review repair, limit edits strictly to the unresolved findings; do not 
 4. Bind each `AC-*` and each catalog entry to its narrowest real production seam (`test-suite-rules`) and note the key failure/mutation case it must catch. Keep logic tests in-memory and reserve tempdirs/Git/subprocesses strictly for isolation seams.
 5. **No silent drops & pairwise composition**: Whenever a schema, AST, or config supports nesting or composition, every consumer (planner, validator, serializer, executor) must either handle/recurse on it or fail closed at validation time—never silently flatten or ignore non-empty fields. Pairwise-check every new feature against existing orthogonal modes (nesting × concurrency, caching × errors, dry-run/preview × execution), and require a 1:1 parity check whenever separate preview and execution paths exist.
 
+Workflows enforcing `proofs.blueprint` require non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice at submit time.
+
 ## 5. Blueprint Audit Rules (For Both Architect & Reviewer)
 
 Audit every spec and `blueprint_synthesis` slice along three axes — **strictly at the architectural seam level**:
@@ -51,6 +53,6 @@ Audit every spec and `blueprint_synthesis` slice along three axes — **strictly
 1. **Completeness**: Every `AC-*` maps 1:1 to bounded tasks, `verification_seam`s, and co-evolved doc scope; every affected consumer from an independently re-run census sits in some task's scope; every task carries a specific edge-case catalog and named reference patterns.
 2. **Correctness**: Chosen canonical owners actually own the claimed data/capability, failure modes fail closed, and operational bounds are stated cleanly (leave low-level flag syntax, internal helper names, and exact SQL to `build` + `tasks.review`).
 3. **Coherence**: Keep milestone invariants aligned 1:1 with accepted ADRs, `INV-SINGLE-OWNER`, crate DAG layers, `protected_paths`, and disjoint same-wave scopes.
-4. **Spec audit**: Review the spec itself, not only the blueprint. Return invariants or `AC-*` that encode mechanisms, wall-clock assertions, or producer-only tasks (rules 4–6 in section 3) to the spec author before approving the blueprint.
+4. **Spec audit**: Review the spec itself, not only the blueprint, and record the `spec_audit` verdict in `proofs.blueprint_review`. Return invariants or `AC-*` that encode mechanisms, wall-clock assertions, or producer-only tasks (rules 4–6 in section 3) to the spec author before approving the blueprint.
 
 Reviewers MUST NOT reject a clean architectural blueprint for omitting pseudocode or implementation recipes (helper signatures, flag ordering, exact queries, how a case is coded); verify those during `tasks.review`. Reviewers MUST reject a blueprint whose consumer census, edge-case catalog, or reference patterns are missing, generic, or contradicted by their own independent search: those define behavior, and gaps there resurface as post-build defects.

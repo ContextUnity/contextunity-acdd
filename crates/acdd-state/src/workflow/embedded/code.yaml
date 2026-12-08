@@ -79,6 +79,9 @@ proofs:
               - summary
               - exported_interfaces
               - negative_boundaries
+              - consumers
+              - edge_cases
+              - reference_patterns
               - incoming_seams
               - outgoing_seams
             properties:
@@ -104,16 +107,22 @@ proofs:
                   type: string
               consumers:
                 type: array
+                minItems: 1
                 items:
                   type: string
+                  minLength: 1
               edge_cases:
                 type: array
+                minItems: 1
                 items:
                   type: string
+                  minLength: 1
               reference_patterns:
                 type: array
+                minItems: 1
                 items:
                   type: string
+                  minLength: 1
               max_net_loc:
                 type: integer
                 minimum: 1
@@ -164,6 +173,32 @@ proofs:
                     specification:
                       type: string
 
+  blueprint_review:
+    description: "Independent blueprint review attestation with contour evidence and spec audit verdict"
+    schema:
+      type: object
+      required: [decision, summary, contours, spec_audit]
+      properties:
+        decision: { type: string, enum: [pass] }
+        summary: { type: string, minLength: 1 }
+        notes: { type: string }
+        contours:
+          type: object
+          minProperties: 1
+          required: [claims, architecture, project_isolation, administration]
+          properties:
+            claims: { type: object, required: [applicable, evidence], properties: { applicable: { type: boolean }, evidence: { type: string, minLength: 1 } } }
+            architecture: { type: object, required: [applicable, evidence], properties: { applicable: { type: boolean }, evidence: { type: string, minLength: 1 } } }
+            project_isolation: { type: object, required: [applicable, evidence], properties: { applicable: { type: boolean }, evidence: { type: string, minLength: 1 } } }
+            administration: { type: object, required: [applicable, evidence], properties: { applicable: { type: boolean }, evidence: { type: string, minLength: 1 } } }
+          additionalProperties: { type: object, required: [applicable, evidence], properties: { applicable: { type: boolean }, evidence: { type: string, minLength: 1 } } }
+        spec_audit:
+          type: object
+          required: [verdict]
+          properties:
+            verdict: { type: string, enum: [pass] }
+            notes: { type: string }
+
 agents:
   architect:
     mode: subagent
@@ -197,23 +232,14 @@ guidance:
   milestone.synthesis:
     description: "ARCHITECTURAL BLUEPRINT SYNTHESIS"
     criteria:
-      - "Audit canonical owners (`code_map_*`, `get_doc` / ADRs) first and map every spec `AC-*` in `ac_mapping` and `cited_invariants` at the architectural seam level."
-      - "Keep blueprints strictly at architectural seams — canonical owners, layer boundaries, `incoming_seams`/`outgoing_seams`, `negative_boundaries`, realistic `max_net_loc`, and behavioral `verification_seam`s. Do NOT write pseudocode, exact CLI flags, raw SQL queries, or line-by-line implementation recipes in blueprint prose; defer missing upstream capabilities in unrelated subsystems to a separate milestone or escalate instead of expanding task scope."
-      - "Verify disjoint same-wave write scopes, `protected_paths` exclusion, and required doc/ADR deltas, then post a concise architectural decision via `acdd_blackboard` (`topic: decisions`) and cite its ID in `blackboard_decision_id`."
-      - "Slice tasks vertically: land each new public producer with its first real production consumer in the same task, because per-task `dead_tails` forces producer-only tasks to wire consumers inside other tasks' scopes. Size `max_net_loc` from every touched producer and consumer surface and split instead of planning on overrides."
-      - "CONSUMER CENSUS: for every new or changed contract (type, function signature, enum variant, CLI flag, MCP field or tool, config key, DB column, file format, error code, rendered output), enumerate producers and consumers workspace-wide — `code_map_impact` (inbound, depth >= 2), `code_map_search`, `ast_grep_search`, and `search_docs` — across CLI, MCP, state bridge, formatters, embedded workflows, tests, docs, skills, examples, and website. Record each in the task slice `consumers` as `<path or symbol> — <how it changes or why unaffected>`, and put every affected consumer inside some task's `scope:`."
-      - "EDGE-CASE CATALOG: for each task, record in `edge_cases` the boundary conditions as `<condition> -> <expected observable outcome>`: empty, missing, malformed, legacy, and exact-limit or oversized inputs; UTF-8 boundaries; path confinement, symlinks, ignored or deleted files; missing, stale, locked, or concurrently rebuilt state; partial failure and error propagation; CLI vs MCP parity; pagination and continuation; cache keys and invalidation; test vs production code; cross-platform paths. State outcomes, not code; bind each case to the task's `verification_seam`."
-      - "DEPTH: split tasks by the knowledge each hides, not by execution order (read/process/render) or layer; give each module the narrowest interface hiding the most; weigh two designs per new module and record the rejected one in the decision; prefer designs that define edge cases out of existence (normalize once at the boundary) over handling them downstream."
-      - "REFERENCE PATTERNS: for each task, name in `reference_patterns` the existing sibling feature(s) it extends or mirrors (error codes and hints, rendering and byte budgets, pagination, fallback and fail-closed semantics, test harness and matrix) and follow their conventions; record every intentional deviation with its reason."
+      - "Audit canonical owners (`INV-SINGLE-OWNER`), crate/module layer boundaries, and ADRs/invariants first; map every `AC-*` in `ac_mapping` and `cited_invariants` at the architectural seam level without pseudocode, CLI flags, raw SQL, or code recipes."
+      - "Decompose tasks vertically by hidden knowledge (narrowest interface, normalizing edge cases at boundaries; weigh two designs in `blackboard_decision_id`), keeping `incoming_seams`/`outgoing_seams` consistent, same-wave `scope:` disjoint, `protected_paths` excluded, and realistic `max_net_loc` sized across all touched surfaces."
+      - "Satisfy `proofs.blueprint` (`consumers`, `edge_cases`, `reference_patterns` per `contract-planning`) and include every affected consumer in some task's `scope:`."
   milestone.blueprint_review:
     description: "INDEPENDENT BLUEPRINT REVIEW"
     criteria:
-      - "Audit architectural viability only: 1:1 `AC-*` coverage, canonical-owner reuse (`INV-SINGLE-OWNER`, zero duplicate parsers/resolvers/stores), crate DAG layers, `incoming_seams`/`outgoing_seams` consistency, disjoint same-wave scopes, `protected_paths`, realistic `max_net_loc`, and a valid `blackboard_decision_id`."
-      - "Reject blueprints that bundle `>= 2` independent `AC-*` subsystems into one task, set `max_net_loc > 500` without split justification, omit `code_map_impact` callers of changed signatures, or cite flat `.rs` files that are directory modules."
-      - "Reject temporal or layer-wise decomposition that spreads one piece of knowledge across tasks, pass-through layers, and interfaces wider than what they hide."
-      - "Reject blueprints that place a new public producer and its only production consumer in different waves, and specs whose invariants prescribe internal mechanisms or wall-clock test assertions instead of observable behavior."
-      - "Require a clean architectural plan WITHOUT pseudocode: do NOT demand implementation recipes (exact CLI flag ordering, internal helper signatures, raw SQL predicates, or how a case is coded). DO reject plans whose `consumers`, `edge_cases`, or `reference_patterns` are missing, generic, or incomplete: those are behavioral contracts, not recipes."
-      - "Verify the census independently: run `code_map_impact` / `code_map_search` / `search_docs` yourself for each changed contract, compare with the slice `consumers`, and reject any affected consumer missing from every task's `scope:`. Challenge `edge_cases` against the input, state, concurrency, parity, and pagination dimensions and against how the named `reference_patterns` already behave."
+      - "Audit canonical-owner reuse (`INV-SINGLE-OWNER`), layer boundaries, 1:1 `AC-*` coverage, DAG/seams, disjoint same-wave `scope:`, `protected_paths`, vertical slices, realistic `max_net_loc`, and `blackboard_decision_id` — never demand pseudocode or code recipes."
+      - "Run independent census/edge-case verification per `contract-planning` and record `spec_audit` in `proofs.blueprint_review`: reject missing affected `scope:`, generic slices, or specs encoding mechanisms or wall-clock assertions."
   task.code:
     description: "TASK BUILD & SEAM PROOF"
     criteria:
@@ -308,7 +334,7 @@ gates:
         pass: review
       - id: review
         agent: independent_reviewer
-        proof: review
+        proof: blueprint_review
         contours:
           - claims
           - architecture

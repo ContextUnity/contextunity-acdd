@@ -251,6 +251,29 @@ fn embedded_profiles_resolve_and_validate_matrix() {
             .any(|c| c.contains("duplicates") && c.contains("dead_tails")),
         GuidanceEntry::Text(t) => t.contains("duplicates") && t.contains("dead_tails"),
     });
+    let code_bp_rev = code_p
+        .gates
+        .iter()
+        .find(|g| g.id == "blueprint_synthesis")
+        .and_then(|g| g.gates.iter().find(|c| c.id == "review"))
+        .unwrap();
+    assert!(matches!(
+        &code_bp_rev.proof,
+        ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } if name == "blueprint_review"
+    ));
+    assert!(code_p.proofs.contains_key("blueprint_review"));
+    for key in ["milestone.synthesis", "milestone.blueprint_review"] {
+        let rendered = serde_json::to_string(&code_p.guidance[key]).unwrap();
+        assert!(
+            rendered.len() <= 1_000,
+            "{key} guidance must remain concise pointer (got {} bytes): {rendered}",
+            rendered.len()
+        );
+        assert!(
+            rendered.contains("contract-planning"),
+            "{key} must point to contract-planning: {rendered}"
+        );
+    }
     let code_tasks = code_p
         .gates
         .iter()
@@ -2609,5 +2632,395 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             .artifacts
             .iter()
             .any(|a| a.kind == acdd_state::types::ArtifactKind::Receipt));
+    }
+}
+
+#[test]
+fn blueprint_behavior_contract_matrix() {
+    let code_p = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
+    let mprof = to_machine_profile(&code_p, None).unwrap();
+    let tree_a = TreeOid::new("a".repeat(40)).unwrap();
+    let obs = ValidatedObservations {
+        current_tree: Some(tree_a.clone()),
+        container_tree: Some(tree_a.clone()),
+        now_utc: "2026-12-07T00:00:00.000Z".to_owned(),
+        ..ValidatedObservations::default()
+    };
+    let rid = RunId::new("run-bp-contract").unwrap();
+    let initial_snap = build_initial_run_graph(
+        &mprof,
+        &BuildGraphInput {
+            run_id: rid.clone(),
+            run_name: RunName::new("AC-BP").unwrap(),
+            collection: None,
+            workspace: "/repo".to_owned(),
+            spec_path: Some("docs/milestones/AC-BP.md".to_owned()),
+            is_ephemeral: false,
+            target_base: None,
+            target_base_commit: None,
+            branch: Some("main".to_owned()),
+            worktree: Some("/repo".to_owned()),
+            trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            created_at: obs.now_utc.clone(),
+            spec: MachineSpecInput {
+                tasks: vec![MachineTaskSpec {
+                    task_ref: acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    tags: vec!["default".to_owned()],
+                    scope: vec!["src/lib.rs".to_owned()],
+                    extended_scope: Vec::new(),
+                    invariants: Vec::new(),
+                    depends_on: Vec::new(),
+                    subtasks: Vec::new(),
+                }],
+                spec_digest: "deadbeef".to_owned(),
+            },
+        },
+    )
+    .unwrap();
+    let harness = RunHarness::in_memory().unwrap();
+    harness.seed_run(&initial_snap).unwrap();
+
+    let claim_node = |cursor: NodeCursor, worker: &str, span_id: &str| {
+        let snap = harness.reader().load_run_graph(&rid).unwrap().unwrap();
+        let ClaimDecision::Admit { claim, transition } = admit_claim(
+            &snap,
+            &mprof,
+            &obs,
+            &ClaimInput {
+                node_cursor: cursor,
+                worker_id: WorkerId::new(worker).unwrap(),
+                session_fingerprint: None,
+                worktree: "/repo".to_owned(),
+                branch: Some("main".to_owned()),
+                baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
+                claim_tree: tree_a.clone(),
+                span_id: span_id.to_owned(),
+                force: false,
+                steal_remote: false,
+                previous_local_pid_alive: None,
+            },
+        )
+        .unwrap() else {
+            panic!("expected claim admit");
+        };
+        let parent_patches: Vec<_> = transition
+            .node_patches
+            .iter()
+            .filter(|p| p.node_id != claim.node_id)
+            .cloned()
+            .collect();
+        let parent_versions: Vec<_> = parent_patches
+            .iter()
+            .filter_map(|p| {
+                snap.nodes
+                    .iter()
+                    .find(|n| n.node_id == p.node_id)
+                    .map(|n| NodeVersionExpectation {
+                        node_id: n.node_id.clone(),
+                        expected_version: n.node_version,
+                    })
+            })
+            .collect();
+        harness
+            .exec_tx(|tx| {
+                tx.admit_claim(&rid, &transition.preconditions, &claim)?;
+                if !parent_patches.is_empty() {
+                    tx.apply_transition_plan(
+                        &rid,
+                        &TransitionPlan {
+                            preconditions: StoragePreconditions {
+                                expected_run_generation: transition
+                                    .preconditions
+                                    .expected_run_generation
+                                    + 1,
+                                expected_node_versions: parent_versions,
+                                expected_claim_revision: None,
+                                expected_contract_revision: None,
+                                expected_worker_id: None,
+                                required_predecessor_trees: Vec::new(),
+                            },
+                            bump_run_generation: false,
+                            new_run_status: None,
+                            new_root_cycle_count: None,
+                            completed_at: None,
+                            node_patches: parent_patches,
+                            dependency_patches: Vec::new(),
+                            claim_patches: Vec::new(),
+                            new_artifacts: Vec::new(),
+                            new_blackboard: Vec::new(),
+                            blackboard_patches: Vec::new(),
+                            new_subtasks: Vec::new(),
+                            significant_transition: true,
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        claim.claim_revision
+    };
+
+    let syn_cur = NodeCursor::root(vec![
+        GateId::new("blueprint_synthesis").unwrap(),
+        GateId::new("synthesize").unwrap(),
+    ])
+    .unwrap();
+    let syn_rev = claim_node(syn_cur.clone(), "arch-1", "1000000000000001");
+    let syn_snap = harness.reader().load_run_graph(&rid).unwrap().unwrap();
+
+    let make_blueprint = |overrides: Vec<(&str, serde_json::Value)>, remove: &[&str]| {
+        let mut slice = serde_json::Map::from_iter([
+            ("layer".to_owned(), json!("state")),
+            ("summary".to_owned(), json!("Enforce schema")),
+            ("exported_interfaces".to_owned(), json!(["code.yaml"])),
+            ("negative_boundaries".to_owned(), json!(["no shims"])),
+            (
+                "consumers".to_owned(),
+                json!(["code.yaml — enforce required fields"]),
+            ),
+            (
+                "edge_cases".to_owned(),
+                json!(["missing consumers -> WorkflowSchemaInvalid"]),
+            ),
+            ("reference_patterns".to_owned(), json!(["proofs.blueprint"])),
+            ("incoming_seams".to_owned(), json!([])),
+            ("outgoing_seams".to_owned(), json!([])),
+        ]);
+        for key in remove {
+            slice.remove(*key);
+        }
+        for (k, v) in overrides {
+            slice.insert(k.to_owned(), v);
+        }
+        json!({
+            "cited_invariants": ["INV-BLUEPRINT-BEHAVIOR-CONTRACT"],
+            "cited_symbols": ["code.yaml"],
+            "global_negative_boundaries": ["no shims"],
+            "blackboard_decision_id": "1",
+            "tasks": { "T1": serde_json::Value::Object(slice) }
+        })
+    };
+
+    type InvalidBlueprintCase<'a> = (
+        &'a str,
+        Vec<(&'a str, serde_json::Value)>,
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let invalid_blueprint_cases: Vec<InvalidBlueprintCase<'_>> = vec![
+        ("missing_consumers", vec![], &["consumers"], &["consumers"]),
+        (
+            "missing_edge_cases",
+            vec![],
+            &["edge_cases"],
+            &["edge_cases"],
+        ),
+        (
+            "missing_reference_patterns",
+            vec![],
+            &["reference_patterns"],
+            &["reference_patterns"],
+        ),
+        (
+            "empty_consumers",
+            vec![("consumers", json!([]))],
+            &[],
+            &["consumers", "at least 1 items"],
+        ),
+        (
+            "empty_edge_cases",
+            vec![("edge_cases", json!([]))],
+            &[],
+            &["edge_cases", "at least 1 items"],
+        ),
+        (
+            "empty_reference_patterns",
+            vec![("reference_patterns", json!([]))],
+            &[],
+            &["reference_patterns", "at least 1 items"],
+        ),
+        (
+            "blank_item_consumers",
+            vec![("consumers", json!([""]))],
+            &[],
+            &["consumers[0]", "at least 1 characters"],
+        ),
+        (
+            "blank_item_edge_cases",
+            vec![("edge_cases", json!([""]))],
+            &[],
+            &["edge_cases[0]", "at least 1 characters"],
+        ),
+        (
+            "blank_item_reference_patterns",
+            vec![("reference_patterns", json!([""]))],
+            &[],
+            &["reference_patterns[0]", "at least 1 characters"],
+        ),
+    ];
+
+    for (label, overrides, remove, expected_fragments) in invalid_blueprint_cases {
+        let proof = make_blueprint(overrides, remove);
+        let err = evaluate_submit(
+            &syn_snap,
+            &mprof,
+            &obs,
+            &SubmitInput {
+                node_cursor: syn_cur.clone(),
+                action: SubmitAction::Pass,
+                worker_id: WorkerId::new("arch-1").unwrap(),
+                claim_revision: Some(syn_rev),
+                expected_execution_digest: None,
+                review_evidence: None,
+                rejection_findings: None,
+                custom_evidence: Some(proof),
+                verified_invariants: Vec::new(),
+                snapshot_commit: None,
+                summary: Some("invalid bp".to_owned()),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
+        for frag in expected_fragments {
+            assert!(
+                err.message.contains(frag),
+                "{label}: expected '{frag}' in '{}'",
+                err.message
+            );
+        }
+    }
+
+    let valid_bp = make_blueprint(vec![], &[]);
+    let SubmitEvaluation::Apply(syn_pass) = evaluate_submit(
+        &syn_snap,
+        &mprof,
+        &obs,
+        &SubmitInput {
+            node_cursor: syn_cur,
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new("arch-1").unwrap(),
+            claim_revision: Some(syn_rev),
+            expected_execution_digest: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence: Some(valid_bp),
+            verified_invariants: Vec::new(),
+            snapshot_commit: None,
+            summary: Some("valid bp".to_owned()),
+        },
+    )
+    .unwrap() else {
+        panic!("expected blueprint_synthesis.synthesize pass");
+    };
+    harness
+        .exec_tx(|tx| tx.apply_transition_plan(&rid, &syn_pass))
+        .unwrap();
+
+    let brev_cur = NodeCursor::root(vec![
+        GateId::new("blueprint_synthesis").unwrap(),
+        GateId::new("review").unwrap(),
+    ])
+    .unwrap();
+    let brev_rev = claim_node(brev_cur.clone(), "rev-1", "1000000000000002");
+    let brev_snap = harness.reader().load_run_graph(&rid).unwrap().unwrap();
+
+    let base_contours = || {
+        json!({
+            "claims": { "applicable": true, "evidence": "ACs mapped" },
+            "architecture": { "applicable": true, "evidence": "owners verified" },
+            "project_isolation": { "applicable": true, "evidence": "scopes disjoint" },
+            "administration": { "applicable": true, "evidence": "budgets realistic" }
+        })
+    };
+    let review_cases: Vec<(&str, serde_json::Value, Option<&str>)> = vec![
+        (
+            "missing_spec_audit",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": base_contours()
+            }),
+            Some("spec_audit"),
+        ),
+        (
+            "missing_spec_audit_verdict",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": base_contours(),
+                "spec_audit": {}
+            }),
+            Some("spec_audit.verdict"),
+        ),
+        (
+            "invalid_spec_audit_verdict",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": base_contours(),
+                "spec_audit": { "verdict": "fail" }
+            }),
+            Some("spec_audit.verdict"),
+        ),
+        (
+            "missing_contour_administration",
+            json!({
+                "decision": "pass",
+                "summary": "looks good",
+                "contours": {
+                    "claims": { "applicable": true, "evidence": "ok" },
+                    "architecture": { "applicable": true, "evidence": "ok" },
+                    "project_isolation": { "applicable": true, "evidence": "ok" }
+                },
+                "spec_audit": { "verdict": "pass" }
+            }),
+            Some("administration"),
+        ),
+        (
+            "valid_complete_blueprint_review",
+            json!({
+                "decision": "pass",
+                "summary": "blueprint and spec audited",
+                "contours": base_contours(),
+                "spec_audit": { "verdict": "pass", "notes": "observable ACs only" }
+            }),
+            None,
+        ),
+    ];
+
+    for (label, evidence, expected_err_frag) in review_cases {
+        let res = evaluate_submit(
+            &brev_snap,
+            &mprof,
+            &obs,
+            &SubmitInput {
+                node_cursor: brev_cur.clone(),
+                action: SubmitAction::Pass,
+                worker_id: WorkerId::new("rev-1").unwrap(),
+                claim_revision: Some(brev_rev),
+                expected_execution_digest: None,
+                review_evidence: None,
+                rejection_findings: None,
+                custom_evidence: Some(evidence),
+                verified_invariants: Vec::new(),
+                snapshot_commit: None,
+                summary: None,
+            },
+        );
+        match expected_err_frag {
+            Some(frag) => {
+                let err = res.unwrap_err();
+                assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
+                assert!(
+                    err.message.contains(frag),
+                    "{label}: expected '{frag}' in '{}'",
+                    err.message
+                );
+            }
+            None => assert!(
+                matches!(res, Ok(SubmitEvaluation::Apply(_))),
+                "{label}: {res:?}"
+            ),
+        }
     }
 }
