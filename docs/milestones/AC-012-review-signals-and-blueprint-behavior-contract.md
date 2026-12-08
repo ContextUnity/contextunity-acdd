@@ -76,9 +76,12 @@ tags:
 scope:
   - crates/acdd-state/src/context/
   - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/machine/schedule.rs
   - src/state_bridge/docs_domain/tests.rs
   - crates/acdd-state/tests/state_integration/usecases_queries_lifecycle.rs
+  - tests/acdd/claim_knapsack_and_sql_callers.rs
+  - tests/acdd/spec_schemas/paths.rs
   - docs/reference/tasks.md
 status: planned
 subtasks:
