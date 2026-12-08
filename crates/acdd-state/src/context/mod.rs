@@ -2,7 +2,6 @@
 
 pub mod budget;
 pub mod markdown;
-pub(crate) mod review_signals;
 pub(crate) mod slices;
 pub mod tiers;
 pub mod types;
@@ -18,12 +17,15 @@ pub use types::{ClaimContextRequest, ClaimResp};
 use self::slices::{
     collect_dependency_receipts, extract_slice_and_proof_pointers, read_spec_readonly,
 };
-use crate::types::{BlackboardListReq, BlackboardStatus};
+use crate::machine::schedule::{contended_task_nodes, ScopeContention::Reserved};
+use crate::machine::{container_scope, graph::find_shard_root};
+use crate::types::{BlackboardListReq, BlackboardStatus, ClaimOutcome, NodeKind};
 use crate::workflow::{ProofDef, ProofKind};
-use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::errors::AcddError;
 use acdd_core::format::estimate_json_bytes;
-use acdd_core::ids::NodeCursor;
-use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::fs::canonicalize_macos_var;
+use acdd_core::ids::{NodeCursor, TreeOid};
+use acdd_core::ports::{CompositeDomainProvider, DomainTaskScope};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::{Subtask, SubtaskStatus};
 
@@ -61,9 +63,9 @@ impl GateContextAssembler {
             profile.limits.diagnostic_inline_bytes,
         );
         let context_reset_required = is_context_reset_required(snapshot, node, gate);
-        let (pre_task_slice, dependency_receipts, blackboard_items, proof_pointers, review_signals) =
+        let (pre_task_slice, dependency_receipts, blackboard_items, proof_pointers) =
             if skip_enrichment {
-                (None, Vec::new(), Vec::new(), Vec::new(), None)
+                (None, Vec::new(), Vec::new(), Vec::new())
             } else {
                 let (slice, pointers) = extract_slice_and_proof_pointers(snapshot, node);
                 let receipts = collect_dependency_receipts(snapshot, node);
@@ -82,16 +84,46 @@ impl GateContextAssembler {
                 } else {
                     Vec::new()
                 };
-                let sig = review_signals::compute_review_signals(
-                    snapshot,
-                    node,
-                    gate,
-                    &worktree,
-                    &candidate_tree,
-                    &path_policy,
-                );
-                (slice, receipts, bb, pointers, sig)
+                (slice, receipts, bb, pointers)
             };
+        let shard_root = find_shard_root(snapshot, node);
+        let shard_baseline_ref = shard_root.and_then(baseline_ref_for_node);
+        let is_zero_tree = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
+        let worktree =
+            if node.worktree.is_none() && node.kind == NodeKind::Gate && node.task_ref.is_some() {
+                shard_root
+                    .and_then(|sr| sr.worktree.as_deref())
+                    .map(|wt| canonicalize_macos_var(std::path::Path::new(wt)))
+                    .unwrap_or(worktree)
+            } else {
+                worktree
+            };
+        let mut rejected_claims: Vec<_> = snapshot
+            .claims
+            .iter()
+            .filter(|c| {
+                c.node_id == node.node_id
+                    && c.outcome == ClaimOutcome::Rejected
+                    && !is_zero_tree(&c.claim_tree)
+            })
+            .collect();
+        rejected_claims.sort_by_key(|c| (&c.claimed_at, c.claim_revision));
+        let rejected_claim_trees = rejected_claims
+            .into_iter()
+            .map(|c| c.claim_tree.clone())
+            .collect();
+        let reserved_task_scopes = if let Some(root) = shard_root {
+            contended_task_nodes(snapshot, None, &root.node_id, None, Reserved)
+                .filter_map(|other| {
+                    Some(DomainTaskScope {
+                        task_ref: other.task_ref.clone()?,
+                        scope: container_scope(snapshot, other),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut live_subtasks: Vec<_> = snapshot
             .subtasks
             .iter()
@@ -119,6 +151,7 @@ impl GateContextAssembler {
             worker_id,
             worktree,
             candidate_tree,
+            candidate_object_dir: None,
             path_policy,
             unresolved_findings,
             failed_trace_log_tail,
@@ -131,7 +164,9 @@ impl GateContextAssembler {
                 node,
                 profile.limits.max_review_cycles,
             ),
-            review_signals,
+            shard_baseline_ref,
+            rejected_claim_trees,
+            reserved_task_scopes,
             response_max_bytes: config.response_policy.max_output_bytes.min(match detail {
                 acdd_core::response::Detail::Compact => CLAIM_DEFAULT_MAX_BYTES,
                 acdd_core::response::Detail::Full => CLAIM_FULL_MAX_BYTES,
@@ -171,17 +206,7 @@ impl GateContextAssembler {
         inputs: Option<&serde_json::Value>,
         envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
     ) -> Result<ClaimResp, AcddError> {
-        let res = Self::assemble_inner(req, provider, inputs, envelope_budget);
-        if req.review_signals.is_some()
-            && matches!(&res, Err(e) if e.code == ErrorCode::GuidanceBudgetExceeded)
-        {
-            let without = ClaimContextRequest {
-                review_signals: None,
-                ..req.clone()
-            };
-            return Self::assemble_inner(&without, provider, inputs, envelope_budget);
-        }
-        res
+        Self::assemble_inner(req, provider, inputs, envelope_budget)
     }
 
     fn assemble_inner(

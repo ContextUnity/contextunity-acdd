@@ -2055,6 +2055,7 @@ gates:
                             acdd_core::ports::ContextCapability::simple("symbols"),
                             acdd_core::ports::ContextCapability::simple("tests"),
                             acdd_core::ports::ContextCapability::simple("external_callers"),
+                            acdd_core::ports::ContextCapability::simple("review_signals"),
                         ],
                         ..acdd_core::ports::DomainCapabilities::default()
                     },

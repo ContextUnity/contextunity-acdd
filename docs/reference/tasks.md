@@ -138,10 +138,7 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    optional items when needed so omission notices are never silently dropped).
    When `limits.max_guidance_bytes < optional_target_cap`, `tier1_cap` bounds
    only Tier 1 while optional Tiers 2–6 may fill up to
-   `optional_target_cap <= response_hard_cap`. On task-scoped `proof: review`
-   gates with a Git worktree, Tier 1 also attaches bounded `ClaimResp.review_signals`
-   (`round_deltas`, `modified_existing_tests`, `foreign_scope_writes`, with
-   `*_omitted` overflow counts) rendered identically in CLI and MCP Markdown.
+   `optional_target_cap <= response_hard_cap`.
 2. **Tier 2 (`unresolved_findings` + failed trace tail)**: Container-sibling
    (`parent_id == node.parent_id`) rework findings and latest failed trace
    excerpt, cleared automatically once the rejecting node passes or the latest
@@ -162,11 +159,15 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    `Decisions` and `Blockers` before filling remaining slots with newest `Notes`;
    records omitted counts in `omitted_sections` whenever `shown < relevant_total`.
 6. **Tier 6 (`context_lenses`)**: `DomainProvider` lenses declared in `gate.context`
-   (`specs.<name>`, `paths.<name>`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`)
-   receive proportional per-lens budgets. Producers compact lens payloads upfront
+   (`specs.<name>`, `paths.<name>`, `docs.invariants`, `code.symbols`, `code.tests`, `code.external_callers`, `code.review_signals`)
+   receive proportional per-lens budgets using domain-agnostic graph metadata from
+   `DomainContextReq` (`baseline_ref`, `candidate_tree`, `rejected_claim_trees`, `reserved_task_scopes`).
+   Producers compact lens payloads upfront
    (`paths.instructions` omits heading TOC spam, `code.symbols` filters generated/derive
-   methods, `code.tests` deduplicates paths capped at top 8, and `code.external_callers`
-   caps at top 5 plus overflow count). Providers and Tier 6 fallback share compact JSON
+   methods, `code.tests` deduplicates paths capped at top 8, `code.external_callers`
+   caps at top 5 plus overflow count, and `code.review_signals` caps and trims
+   `round_deltas`, `modified_existing_tests`, and `foreign_scope_writes` with
+   `*_omitted` overflow counts within `max_bytes`). Providers and Tier 6 fallback share compact JSON
    accounting for complete and truncated envelopes, including array separators. Bounded 0-1
    knapsack selection preserves original candidate order across equal-score subsets. Empty
    lenses are skipped, and budget-exhausted lenses are recorded in `omitted_sections`.

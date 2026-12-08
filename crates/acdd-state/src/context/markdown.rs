@@ -894,16 +894,12 @@ fn render_context_lenses_markdown(out: &mut String, lenses: &Map<String, Value>)
                     out.push_str(&format!("- ... (+{overflow} more)\n"));
                 }
             }
-            other => {
-                out.push_str(&format!("\n### Context: `{other}`\n\n```json\n"));
-                out.push_str(&serde_json::to_string_pretty(val).unwrap_or_default());
-                out.push_str("\n```\n");
-            }
+            other => render_generic_context_lens(out, other, val),
         }
     }
 }
 
-fn fmt_md_path(raw: &str) -> String {
+fn fmt_md_code_span(raw: &str) -> String {
     let s = raw.replace('\r', "\\r").replace('\n', "\\n");
     let f = "`".repeat(s.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1);
     let p = s.starts_with('`') || s.ends_with('`') || (s.starts_with(' ') && s.ends_with(' '));
@@ -911,30 +907,52 @@ fn fmt_md_path(raw: &str) -> String {
     format!("{f}{pad}{s}{pad}{f}")
 }
 
-fn fmt_signal_row<T>(items: &[T], om: usize, suf: &str, f: impl Fn(&T) -> String) -> String {
-    let s = items.iter().map(f).collect::<Vec<_>>().join(", ");
-    match (s.is_empty(), om) {
-        (true, 0) => "none".to_owned(),
-        (true, n) => format!("(+{n} {suf})"),
-        (false, 0) => s,
-        (false, n) => format!("{s} (+{n} {suf})"),
+fn fmt_lens_key(k: &str) -> String {
+    if !k.is_empty()
+        && k.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        k.to_owned()
+    } else {
+        fmt_md_code_span(k)
     }
 }
 
-fn render_review_signals_markdown(out: &mut String, s: &super::types::ReviewSignals) {
-    let r = fmt_signal_row(&s.round_deltas, s.round_deltas_omitted, "earlier", |d| {
-        format!("R{}: {:+}", d.round, d.net_loc)
-    });
-    let (m_it, f_it) = (&s.modified_existing_tests, &s.foreign_scope_writes);
-    let m = fmt_signal_row(m_it, s.modified_existing_tests_omitted, "more", |t| {
-        format!("{} (+{}/-{})", fmt_md_path(&t.path), t.added, t.removed)
-    });
-    let f = fmt_signal_row(f_it, s.foreign_scope_writes_omitted, "more", |w| {
-        format!("{} (`{}`)", fmt_md_path(&w.path), w.task_ref)
-    });
-    out.push_str(&format!(
-        "\n## Review Signals\n\n- **Round Prod Net LOC**: {r}\n- **Modified Existing Tests**: {m}\n- **Foreign-Scope Writes**: {f}\n"
-    ));
+fn fmt_lens_val(val: &Value) -> String {
+    match val {
+        Value::String(s) if s.is_empty() => "\"\"".to_owned(),
+        Value::String(s) => fmt_md_code_span(s),
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(fmt_lens_val).collect::<Vec<_>>().join(", ")
+        ),
+        Value::Object(m) => format!(
+            "{{{}}}",
+            m.iter()
+                .map(|(k, v)| format!("{}: {}", fmt_lens_key(k), fmt_lens_val(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => other.to_string(),
+    }
+}
+
+fn render_generic_context_lens(out: &mut String, name: &str, val: &Value) {
+    out.push_str(&format!("\n### Context: `{}`\n\n", name.replace('`', "")));
+    let Some(obj) = val.as_object() else {
+        out.push_str(&format!("- {}\n", fmt_lens_val(val)));
+        return;
+    };
+    for (k, v) in obj {
+        let rendered = match v {
+            Value::Null => continue,
+            Value::Array(a) if a.is_empty() => continue,
+            Value::String(s) if s.is_empty() => continue,
+            Value::Array(a) => a.iter().map(fmt_lens_val).collect::<Vec<_>>().join(", "),
+            _ => fmt_lens_val(v),
+        };
+        out.push_str(&format!("- **{}**: {rendered}\n", fmt_lens_key(k)));
+    }
 }
 
 fn render_default_markdown(claim: &ClaimResp) -> String {
@@ -961,9 +979,6 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
             "- Review Cycles: `{}/{}` (cumulative rejections; reopen does not reset)\n",
             cycles.count, cycles.limit
         ));
-    }
-    if let Some(signals) = &claim.review_signals {
-        render_review_signals_markdown(&mut out, signals);
     }
     if claim.context_reset_required {
         out.push_str(

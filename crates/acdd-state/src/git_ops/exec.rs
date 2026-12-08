@@ -49,7 +49,18 @@ pub(super) fn run_git_checked(
     stdin_bytes: Option<&[u8]>,
     error_code: ErrorCode,
 ) -> Result<Output, AcddError> {
-    let output = run_git_raw(worktree, args, index_file, &[], stdin_bytes)?;
+    run_git_checked_with_env(worktree, args, index_file, &[], stdin_bytes, error_code)
+}
+
+pub(super) fn run_git_checked_with_env(
+    worktree: &Path,
+    args: &[&str],
+    index_file: Option<&Path>,
+    extra_env: &[(&str, &str)],
+    stdin_bytes: Option<&[u8]>,
+    error_code: ErrorCode,
+) -> Result<Output, AcddError> {
+    let output = run_git_raw(worktree, args, index_file, extra_env, stdin_bytes)?;
     if !output.status.success() {
         return Err(AcddError::new(
             error_code,

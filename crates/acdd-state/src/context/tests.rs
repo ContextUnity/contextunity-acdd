@@ -219,6 +219,7 @@ fn base_request() -> ClaimContextRequest {
         worker_id,
         worktree: PathBuf::from("/tmp/ws"),
         candidate_tree: tree,
+        candidate_object_dir: None,
         path_policy: WorkspacePathPolicy::default(),
         unresolved_findings: None,
         failed_trace_log_tail: None,
@@ -227,7 +228,9 @@ fn base_request() -> ClaimContextRequest {
         blackboard_items: Vec::new(),
         context_reset_required: false,
         review_cycles: None,
-        review_signals: None,
+        shard_baseline_ref: None,
+        rejected_claim_trees: Vec::new(),
+        reserved_task_scopes: Vec::new(),
         response_max_bytes: CLAIM_DEFAULT_MAX_BYTES,
         hard_max_bytes: None,
         full_detail: false,
@@ -1021,6 +1024,10 @@ fn profile_gates_claim_context_window_budget_matrix() {
                     "external_callers".to_owned(),
                     json!({"items": [{"symbol": "crate::foo", "path": "src/lib.rs", "caller_files": ["src/main.rs"]}]}),
                 ),
+                (
+                    "review_signals".to_owned(),
+                    json!({"round_deltas": [{"round": 1, "net_loc": 5}]}),
+                ),
             ]),
         })],
         BTreeMap::new(),
@@ -1294,263 +1301,109 @@ fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
 }
 
 #[test]
-fn review_signals_tier1_budget_and_markdown_matrix() {
-    use super::review_signals::compute_review_signals;
-    use super::types::{ForeignScopeWrite, ModifiedExistingTest, ReviewSignals, RoundLocDelta};
+fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
+    use acdd_core::ports::DomainTaskScope;
+    use std::sync::Mutex;
 
-    // 1. Non-review / zero-tree / non-git in-memory fixtures omit review_signals cleanly.
+    struct RecordingCodeProvider(Mutex<Vec<(String, DomainContextReq)>>);
+
+    impl DomainProvider for RecordingCodeProvider {
+        fn domain_id(&self) -> &str {
+            "code"
+        }
+
+        fn capabilities(&self) -> DomainCapabilities {
+            DomainCapabilities {
+                context: vec![ContextCapability::simple("review_signals")],
+                ..DomainCapabilities::default()
+            }
+        }
+
+        fn execute_action(
+            &self,
+            _action: &str,
+            _params: &Value,
+            _idempotency_key: &str,
+            _req: &DomainActionReq,
+        ) -> anyhow::Result<DomainActionResult> {
+            anyhow::bail!("unused")
+        }
+
+        fn run_check(
+            &self,
+            _check: &str,
+            _params: &Value,
+            _req: &DomainCheckReq,
+        ) -> anyhow::Result<DomainCheckOutcome> {
+            anyhow::bail!("unused")
+        }
+
+        fn provide_context(&self, lens: &str, req: &DomainContextReq) -> anyhow::Result<Value> {
+            self.0.lock().unwrap().push((lens.to_owned(), req.clone()));
+            Ok(json!({
+                "round_deltas": [{ "round": 1, "net_loc": 3 }],
+                "modified_existing_tests": [
+                    { "path": "tests/[probe](target).rs", "added": 2, "removed": 1 },
+                    { "path": "tests/`tick`.rs", "added": 1, "removed": 0 }
+                ],
+                "path": "tests/\r\n`edge`.rs"
+            }))
+        }
+    }
+
+    let recorded = Arc::new(RecordingCodeProvider(Mutex::new(Vec::new())));
+    let provider =
+        CompositeDomainProvider::with_module_flags(vec![recorded.clone()], BTreeMap::new())
+            .unwrap();
+
+    // 1. Undeclared lens never invokes provide_context.
+    let mut undeclared_req = base_request();
+    undeclared_req.gate.context.clear();
+    let undeclared_resp = build_claim_context(&undeclared_req, &provider).unwrap();
+    assert!(!undeclared_resp
+        .context_lenses
+        .contains_key("code.review_signals"));
+    assert!(recorded.0.lock().unwrap().is_empty());
+
+    // 2. Declared code.review_signals forwards shard-root baseline_ref fallback, candidate_tree,
+    //    chronological non-zero rejected_claim_trees, and reserved_task_scopes.
     let mut req = base_request();
-    let empty_provider = CompositeDomainProvider::default();
-    let snap = crate::types::RunGraphSnapshot {
-        run: req.run.clone(),
-        nodes: vec![req.node.clone()],
-        dependencies: Vec::new(),
-        subtasks: Vec::new(),
-        claims: Vec::new(),
-        traces: Vec::new(),
-        artifacts: Vec::new(),
-    };
-    assert!(compute_review_signals(
-        &snap,
-        &req.node,
-        &req.gate,
-        &req.worktree,
-        &req.candidate_tree,
-        &req.path_policy,
-    )
-    .is_none());
+    req.gate.id = "review".to_owned();
+    req.gate.context = vec!["code.review_signals".into()];
+    let tree_r1 = TreeOid::new("a".repeat(40)).unwrap();
+    let tree_r2 = TreeOid::new("b".repeat(40)).unwrap();
+    let shard_base = CommitOid::new("c".repeat(40)).unwrap();
+    req.shard_baseline_ref = Some(shard_base.to_string());
+    req.rejected_claim_trees = vec![tree_r1.clone()];
+    req.candidate_tree = tree_r2.clone();
+    req.reserved_task_scopes = vec![DomainTaskScope {
+        task_ref: TaskRef::new("t2").unwrap(),
+        scope: vec!["src/other.rs".to_owned()],
+    }];
 
-    // 2. Tier 1 budget compaction, tight boundary survival, Markdown parity, and envelope cap.
-    let big_signals = ReviewSignals {
-        round_deltas: vec![
-            RoundLocDelta {
-                round: 1,
-                net_loc: 25,
-            },
-            RoundLocDelta {
-                round: 2,
-                net_loc: -4,
-            },
-            RoundLocDelta {
-                round: 3,
-                net_loc: 7,
-            },
-        ],
-        round_deltas_omitted: 0,
-        modified_existing_tests: (1..=8)
-            .map(|i| ModifiedExistingTest {
-                path: format!("tests/case_{i}_test.rs"),
-                added: i,
-                removed: i + 1,
-            })
-            .collect(),
-        modified_existing_tests_omitted: 0,
-        foreign_scope_writes: (1..=8)
-            .map(|i| ForeignScopeWrite {
-                path: format!("src/other_{i}.rs"),
-                task_ref: TaskRef::new("other-task").unwrap(),
-            })
-            .collect(),
-        foreign_scope_writes_omitted: 0,
-    };
-    req.gate.context.clear();
-    req.review_signals = Some(big_signals.clone());
-    let full_resp = build_claim_context(&req, &empty_provider).unwrap();
-    let full_md = render_claim_prompt_markdown(&full_resp, None);
-    assert!(full_md.contains("## Review Signals"), "{full_md}");
-    assert!(full_md.contains("R1: +25, R2: -4"), "{full_md}");
-    assert!(
-        full_md.contains("`tests/case_1_test.rs` (+1/-2)"),
-        "{full_md}"
+    let resp = build_claim_context(&req, &provider).unwrap();
+    assert!(resp.context_lenses.contains_key("code.review_signals"));
+    let md = render_claim_prompt_markdown(&resp, None);
+    assert!(md.contains("code.review_signals"), "{md}");
+    assert!(md.contains("`tests/[probe](target).rs`"), "{md}");
+    assert!(md.contains("``tests/`tick`.rs``"), "{md}");
+    assert!(md.contains("``tests/\\r\\n`edge`.rs``"), "{md}");
+
+    let calls = recorded.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "review_signals");
+    assert_eq!(
+        calls[0].1.baseline_ref.as_deref(),
+        Some(shard_base.as_str())
     );
-    assert!(
-        full_md.contains("`src/other_1.rs` (`other-task`)"),
-        "{full_md}"
-    );
+    assert_eq!(calls[0].1.candidate_tree.as_ref(), Some(&tree_r2));
+    assert_eq!(calls[0].1.rejected_claim_trees, vec![tree_r1]);
+    assert_eq!(calls[0].1.reserved_task_scopes, req.reserved_task_scopes);
 
-    let bare_resp = build_claim_context(
-        &ClaimContextRequest {
-            review_signals: None,
-            ..req.clone()
-        },
-        &empty_provider,
-    )
-    .unwrap();
-    let bare_bytes = bare_resp.total_bytes;
-    let min_signals = ReviewSignals {
-        round_deltas: vec![big_signals.round_deltas[2].clone()],
-        round_deltas_omitted: 2,
-        modified_existing_tests: Vec::new(),
-        modified_existing_tests_omitted: 8,
-        foreign_scope_writes: Vec::new(),
-        foreign_scope_writes_omitted: 8,
-    };
-    let min_bytes = build_claim_context(
-        &ClaimContextRequest {
-            review_signals: Some(min_signals.clone()),
-            ..req.clone()
-        },
-        &empty_provider,
-    )
-    .unwrap()
-    .total_bytes;
-
-    // Exact minimum representation boundary preserves [latest_round] + overflow totals.
-    req.profile.limits.max_guidance_bytes = min_bytes;
-    let at_min = build_claim_context(&req, &empty_provider).unwrap();
-    assert_eq!(at_min.review_signals.as_ref(), Some(&min_signals));
-    assert_eq!(at_min.total_bytes, min_bytes);
-    let min_md = render_claim_prompt_markdown(&at_min, None);
-    assert!(min_md.contains("earlier)"), "{min_md}");
-    assert!(min_md.contains("(+8 more)"), "{min_md}");
-
-    // Below minimum representation, drops review_signals and preserves omission notice if it fits.
-    req.profile.limits.max_guidance_bytes = min_bytes - 1;
-    let dropped_with_notice = build_claim_context(&req, &empty_provider).unwrap();
-    assert!(dropped_with_notice.review_signals.is_none());
-    assert!(dropped_with_notice
-        .omitted_sections
-        .iter()
-        .any(|s| s == "review_signals"));
-
-    // At the bare Tier 1 boundary (0 slack), drops notice too so previously valid claims never regress.
-    req.profile.limits.max_guidance_bytes = bare_bytes;
-    let at_bare = build_claim_context(&req, &empty_provider).unwrap();
-    assert!(at_bare.review_signals.is_none());
-    assert!(at_bare.omitted_sections.is_empty());
-    assert_eq!(at_bare.total_bytes, bare_bytes);
-
-    // Tight serialized caller envelope reclaims review_signals to fit Markdown output cap.
-    req.profile.limits.max_guidance_bytes = CLAIM_DEFAULT_MAX_BYTES;
-    let bare_md_bytes = render_claim_prompt_markdown(&bare_resp, None).len();
-    let envelope = crate::usecases::ClaimEnvelopeBudget {
-        max_bytes: bare_md_bytes + 32,
-        measure: std::sync::Arc::new(|c| render_claim_prompt_markdown(c, None).len()),
-    };
-    let env_resp = GateContextAssembler::assemble_with_envelope_budget(
-        &req,
-        &empty_provider,
-        None,
-        Some(&envelope),
-    )
-    .unwrap();
-    assert!(env_resp.review_signals.is_none());
-    assert!(render_claim_prompt_markdown(&env_resp, None).len() <= envelope.max_bytes);
-
-    // Exact JSON and Markdown ClaimEnvelopeBudget caps with small swarm input (`inputs: 0`):
-    // adding review_signals must never fail admission of an equivalent signal-free claim.
-    let small_input = json!(0);
-    let bare_with_input = GateContextAssembler::assemble_with_envelope_budget(
-        &ClaimContextRequest {
-            review_signals: None,
-            ..req.clone()
-        },
-        &empty_provider,
-        Some(&small_input),
-        None,
-    )
-    .unwrap();
-    let one_round = ReviewSignals {
-        round_deltas: vec![RoundLocDelta {
-            round: 1,
-            net_loc: 5,
-        }],
-        ..ReviewSignals::default()
-    };
-    let req_with_one = ClaimContextRequest {
-        review_signals: Some(one_round),
-        ..req.clone()
-    };
-    let exact_json_cap = crate::usecases::ClaimEnvelopeBudget {
-        max_bytes: bare_with_input.total_bytes,
-        measure: std::sync::Arc::new(|c| {
-            serde_json::to_vec(c).map(|v| v.len()).unwrap_or(usize::MAX)
-        }),
-    };
-    let exact_json_resp = GateContextAssembler::assemble_with_envelope_budget(
-        &req_with_one,
-        &empty_provider,
-        Some(&small_input),
-        Some(&exact_json_cap),
-    )
-    .unwrap();
-    assert!(exact_json_resp.review_signals.is_none());
-    assert_eq!(exact_json_resp.inputs.as_ref(), Some(&small_input));
-    assert!(exact_json_resp.total_bytes <= exact_json_cap.max_bytes);
-
-    let exact_md_cap = crate::usecases::ClaimEnvelopeBudget {
-        max_bytes: render_claim_prompt_markdown(&bare_with_input, None).len(),
-        measure: std::sync::Arc::new(|c| render_claim_prompt_markdown(c, None).len()),
-    };
-    let exact_md_resp = GateContextAssembler::assemble_with_envelope_budget(
-        &req_with_one,
-        &empty_provider,
-        Some(&small_input),
-        Some(&exact_md_cap),
-    )
-    .unwrap();
-    assert!(exact_md_resp.review_signals.is_none());
-    assert_eq!(exact_md_resp.inputs.as_ref(), Some(&small_input));
-    assert!(render_claim_prompt_markdown(&exact_md_resp, None).len() <= exact_md_cap.max_bytes);
-
-    for (raw, expected) in [
-        (b"tests/a.rs".as_slice(), "tests/a.rs"),
-        (b"tests/trailing .rs", "tests/trailing .rs"),
-        (b"tests/trailing\r.rs", "tests/trailing\r.rs"),
-        ("tests/таб\ttest.rs".as_bytes(), "tests/таб\ttest.rs"),
-        (b"tests/raw_\xff_test.rs", "tests/raw_\\xff_test.rs"),
-        (
-            "tests/raw_\u{fffd}_test.rs".as_bytes(),
-            "tests/raw_\u{fffd}_test.rs",
-        ),
-        (b"tests/raw_\\xff_test.rs", "tests/raw_\\\\xff_test.rs"),
-    ] {
-        assert_eq!(super::review_signals::display_git_path(raw), expected);
-    }
-
-    // Markdown renderer escapes line breaks and fences embedded backticks in both signal rows.
-    req.review_signals = Some(ReviewSignals {
-        modified_existing_tests: [
-            "tests/a\nb.rs",
-            "tests/a b.rs",
-            "tests/a\rb.rs",
-            "tests/a`b.rs",
-            "`tests/a``b`",
-        ]
-        .into_iter()
-        .map(|p| ModifiedExistingTest {
-            path: p.to_owned(),
-            added: 1,
-            removed: 2,
-        })
-        .collect(),
-        foreign_scope_writes: ["src/a\nb.rs", "src/a b.rs", "src/a`b.rs", "`src/a``b`"]
-            .into_iter()
-            .map(|p| ForeignScopeWrite {
-                path: p.to_owned(),
-                task_ref: TaskRef::new("other-task").unwrap(),
-            })
-            .collect(),
-        ..ReviewSignals::default()
-    });
-    let safe_md =
-        render_claim_prompt_markdown(&build_claim_context(&req, &empty_provider).unwrap(), None);
-    for expected in [
-        "`tests/a\\nb.rs` (+1/-2)",
-        "`tests/a b.rs` (+1/-2)",
-        "`tests/a\\rb.rs` (+1/-2)",
-        "``tests/a`b.rs`` (+1/-2)",
-        "``` `tests/a``b` ``` (+1/-2)",
-        "`src/a\\nb.rs` (`other-task`)",
-        "`src/a b.rs` (`other-task`)",
-        "``src/a`b.rs`` (`other-task`)",
-        "``` `src/a``b` ``` (`other-task`)",
-    ] {
-        assert!(
-            safe_md.contains(expected),
-            "missing {expected} in:\n{safe_md}"
-        );
-    }
-    assert!(!safe_md.contains("`tests/a\nb.rs`"), "{safe_md}");
-    assert!(!safe_md.contains("`src/a\nb.rs`"), "{safe_md}");
+    // 3. Zero candidate_tree maps cleanly to candidate_tree: None.
+    drop(calls);
+    req.candidate_tree = TreeOid::new("0".repeat(40)).unwrap();
+    let _ = build_claim_context(&req, &provider).unwrap();
+    let calls = recorded.0.lock().unwrap();
+    assert_eq!(calls[1].1.candidate_tree, None);
 }

@@ -200,6 +200,7 @@ gates_patch:
                 - specs.memories
                 - code.symbols
                 - code.tests
+                - code.review_signals
             - id: arch_review
               agent: arch_reviewer
               proof: review
@@ -226,6 +227,7 @@ gates_patch:
                 - specs.memories
                 - code.symbols
                 - code.external_callers
+                - code.review_signals
   - id: tasks.build
     checks:
       - check: code.lint
