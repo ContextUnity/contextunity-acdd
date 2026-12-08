@@ -812,14 +812,14 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
             children: vec![
                 MachineGateDef {
                     agent: Some("independent_reviewer".to_owned()),
-                    proof: MachineProofKind::Review,
+                    proof: MachineProofKind::CustomSchema("review".to_owned()),
                     contours: vec!["paths".to_owned()],
                     save: SavePolicy::Readonly(SaveOptions::default()),
                     ..MachineGateDef::minimal(g("impl_review"))
                 },
                 MachineGateDef {
                     agent: Some("independent_reviewer".to_owned()),
-                    proof: MachineProofKind::Review,
+                    proof: MachineProofKind::CustomSchema("review".to_owned()),
                     contours: vec!["claims".to_owned()],
                     save: SavePolicy::Readonly(SaveOptions::default()),
                     ..MachineGateDef::minimal(g("arch_review"))

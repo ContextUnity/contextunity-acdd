@@ -900,7 +900,6 @@ gates:
                 worker_id: WorkerId::new(worker).unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence,
                 verified_invariants: Vec::new(),
@@ -1004,7 +1003,6 @@ gates:
             worker_id: WorkerId::new("w-c").unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::defect(),
                 summary: "branch c defect".to_owned(),
@@ -1037,7 +1035,6 @@ gates:
                 worker_id: WorkerId::new("w-b").unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
                     kind: RejectionKind::architectural_drift(),
                     summary: "branch b drift".to_owned(),
@@ -1198,7 +1195,6 @@ gates:
             worker_id: WorkerId::new("w-a").unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::defect(),
                 summary: "exhausted branch a".to_owned(),
@@ -1263,7 +1259,6 @@ fn parallel_barrier_declarative_priority_matrix() {
             worker_id: WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence,
             verified_invariants: Vec::new(),
@@ -1281,7 +1276,6 @@ fn parallel_barrier_declarative_priority_matrix() {
             worker_id: WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::new(kind).unwrap(),
                 summary: format!("{node} {kind}"),
@@ -1905,7 +1899,6 @@ gates:
             worker_id: WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -2019,7 +2012,6 @@ gates:
             worker_id: WorkerId::new("w-mixed").unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -2682,7 +2674,6 @@ fn swarm_pass_cmd(
             worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -2706,7 +2697,6 @@ fn swarm_reject_cmd(
             worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
-            review_evidence: None,
             rejection_findings: Some(acdd_state::types::RejectionFindings {
                 kind: acdd_state::types::RejectionKind::defect(),
                 summary: format!("reject {cursor}"),
@@ -3079,7 +3069,6 @@ gates:
                 worker_id: WorkerId::new(worker).unwrap(),
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -3784,7 +3773,6 @@ status: planned
                 action: SubmitAction::Pass,
                 claim_revision: None,
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(json!({
                     "tasks": {
@@ -4207,6 +4195,7 @@ gates:
     // 3. Lazy `swarm.supervisor`: 0 tokens (no blackboard wake) when healthy, wakes on reject.
     let sup_wf = r#"
 version: 2
+inherit: base
 contours:
   paths:
     description: Paths contour
@@ -4524,7 +4513,6 @@ gates:
             claim_revision: None,
             test_target: None,
             summary: Some("ok".to_owned()),
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(json!({
                 "shards": [
@@ -4671,7 +4659,6 @@ gates:
             claim_revision: None,
             test_target: None,
             summary: Some("disable g2".to_owned()),
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(json!({ "enable_g2": false })),
             verified_invariants: Vec::new(),
@@ -7922,7 +7909,6 @@ gates:
             claim_revision: Some(c_af.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -7967,7 +7953,6 @@ gates:
             claim_revision: Some(c_ac.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8105,7 +8090,6 @@ gates:
             claim_revision: Some(wt_af.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8147,7 +8131,6 @@ gates:
             claim_revision: Some(wt_ac.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8268,7 +8251,6 @@ gates:
             claim_revision: Some(c_base.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8318,7 +8300,6 @@ gates:
             claim_revision: Some(c_chk.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8372,7 +8353,6 @@ gates:
             claim_revision: Some(c_base2.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),
@@ -8415,7 +8395,6 @@ gates:
             claim_revision: Some(c_chk2.claim_revision),
             worktree: None,
             test_target: None,
-            review_evidence: None,
             custom_evidence: None,
             rejection_findings: None,
             verified_invariants: Vec::new(),

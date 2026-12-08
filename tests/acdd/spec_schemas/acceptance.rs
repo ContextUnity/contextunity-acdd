@@ -261,7 +261,6 @@ fn ac006_end_to_end_universal_specs_lenses_roadmap_deltas_and_memory() {
                 action: acdd_state::types::SubmitAction::Pass,
                 summary: Some("No initial memory edits needed".to_owned()),
                 test_target: None,
-                review_evidence: None,
                 custom_evidence: None,
                 rejection_findings: None,
                 verified_invariants: Vec::new(),
@@ -316,7 +315,6 @@ fn ac006_end_to_end_universal_specs_lenses_roadmap_deltas_and_memory() {
                 action: acdd_state::types::SubmitAction::Reject,
                 summary: Some("Rejected preflight review; route to memory_synthesis".to_owned()),
                 test_target: None,
-                review_evidence: None,
                 custom_evidence: None,
                 rejection_findings: Some(acdd_state::types::RejectionFindings {
                     kind: acdd_state::types::RejectionKind::defect(),
@@ -492,7 +490,6 @@ evidence:
                 action: acdd_state::types::SubmitAction::Pass,
                 summary: Some("Recorded billing memory rules".to_owned()),
                 test_target: None,
-                review_evidence: None,
                 custom_evidence: None,
                 rejection_findings: None,
                 verified_invariants: Vec::new(),
@@ -527,19 +524,10 @@ evidence:
                 action: acdd_state::types::SubmitAction::Pass,
                 summary: Some("Preflight review passed after memory synthesis".to_owned()),
                 test_target: None,
-                review_evidence: Some(acdd_state::types::ReviewEvidence {
-                    decision: acdd_state::types::SubmitAction::Pass,
-                    contours: BTreeMap::from([(
-                        "architecture".to_owned(),
-                        acdd_state::types::ReviewContourResult {
-                            applicable: true,
-                            evidence: "docs/memories/MEM-001-billing-rules.md recorded".to_owned(),
-                        },
-                    )]),
-                    summary: "Memory rule recorded".to_owned(),
-                    notes: None,
-                }),
-                custom_evidence: None,
+                custom_evidence: Some(super::super::support::pass_review_json(
+                    &["architecture"],
+                    "docs/memories/MEM-001-billing-rules.md recorded",
+                )),
                 rejection_findings: None,
                 verified_invariants: Vec::new(),
                 worktree: None,

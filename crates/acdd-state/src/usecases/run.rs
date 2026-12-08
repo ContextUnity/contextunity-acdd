@@ -590,7 +590,6 @@ pub(crate) fn execute_gate_node(
             worker_id,
             claim_revision: Some(claim_resp.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),

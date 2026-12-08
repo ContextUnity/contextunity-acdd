@@ -4,15 +4,12 @@ use super::parallel::{
     compute_reset_gate_id, finalize_parallel_barrier_failure, reset_reentry_before_anchor,
     resolve_fail_route,
 };
-use super::review_evidence::validate_review_evidence;
 use crate::machine::graph::build_preconditions;
-use crate::machine::inputs::{
-    MachineGateDef, MachineProfileInput, MachineProofKind, SubmitEvaluation, SubmitInput,
-};
+use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation, SubmitInput};
 use crate::machine::swarm::SwarmEvalContext;
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot, SubmitAction,
-    TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot, TransitionPlan,
+    ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -63,18 +60,6 @@ pub(super) fn evaluate_reject(
                 node.node_id
             ),
         ));
-    }
-    if let Some(ref rev) = input.review_evidence {
-        if !matches!(gate.proof, MachineProofKind::Review) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "unexpected review_evidence on '{}' with proof kind {:?}",
-                    node.node_id, gate.proof
-                ),
-            ));
-        }
-        validate_review_evidence(gate, rev, SubmitAction::Reject)?;
     }
 
     let latest_trace_row_id = snapshot

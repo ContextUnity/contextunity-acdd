@@ -1,15 +1,14 @@
-use super::support::{git_cmd, init_git_repo_on_branch, TestProvider};
+use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::WorkerId;
 use acdd_core::ports::{DomainCheckReq, FreshnessObservation};
-use acdd_state::types::{NodeStatus, ReviewContourResult, ReviewEvidence, RunStatus, SubmitAction};
+use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
 use contextunity_acdd::format::render_claim_markdown;
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::fs;
 
 fn init_lint_repo(ws: &Workspace, branch: &str) {
@@ -69,27 +68,6 @@ fn claim_node(
     *resp
 }
 
-fn pass_review_evidence(contours: &[&str], summary: &str) -> ReviewEvidence {
-    let map: BTreeMap<String, ReviewContourResult> = contours
-        .iter()
-        .map(|c| {
-            (
-                (*c).to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: summary.to_owned(),
-                },
-            )
-        })
-        .collect();
-    ReviewEvidence {
-        decision: SubmitAction::Pass,
-        contours: map,
-        summary: summary.to_owned(),
-        notes: None,
-    }
-}
-
 #[test]
 fn acdd_lint_gate_blocking_scoping_freshness_enforced_and_docs_profile() {
     // 1. Capability registration & schema validation.
@@ -126,7 +104,7 @@ specs:
         (
             ".acdd/workflows/default.yaml",
             r#"version: 2
-inherit: none
+inherit: base
 git:
   isolation: in_place
   worktrees: manual
@@ -413,7 +391,6 @@ scope: [src/core/scoped.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_build.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -444,7 +421,6 @@ scope: [src/core/scoped.rs]
             worker_id: w_build.clone(),
             claim_revision: Some(c_build.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -462,9 +438,8 @@ scope: [src/core/scoped.rs]
             worker_id: w_rev.clone(),
             claim_revision: Some(c_rev.claim_revision),
             test_target: None,
-            review_evidence: Some(pass_review_evidence(&["claims"], "clean")),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(pass_review_json(&["claims"], "clean")),
             verified_invariants: Vec::new(),
             summary: None,
             allow_main: false,
@@ -480,7 +455,6 @@ scope: [src/core/scoped.rs]
             worker_id: w_rev.clone(),
             claim_revision: Some(c_del.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -592,7 +566,6 @@ scope: [src/core/scoped.rs]
                 worker_id: w_rev.clone(),
                 claim_revision: Some(c_verify.claim_revision),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -639,7 +612,6 @@ scope: [src/core/scoped.rs]
             worker_id: w_rev.clone(),
             claim_revision: Some(c_verify.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -732,7 +704,6 @@ scope: [docs/architecture/guide.md]
             worker_id: arch,
             claim_revision: Some(c_syn.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(blueprint_proof),
             verified_invariants: Vec::new(),
@@ -751,12 +722,11 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r.clone(),
             claim_revision: Some(c_bp_rev.claim_revision),
             test_target: None,
-            review_evidence: Some(pass_review_evidence(
+            rejection_findings: None,
+            custom_evidence: Some(pass_review_json(
                 &["paths", "claims", "architecture", "administration"],
                 "blueprint approved",
             )),
-            rejection_findings: None,
-            custom_evidence: None,
             verified_invariants: Vec::new(),
             summary: None,
             allow_main: false,
@@ -783,7 +753,6 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_b.clone(),
             claim_revision: Some(c_d1.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -802,12 +771,11 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r.clone(),
             claim_revision: Some(c_d1_rev.claim_revision),
             test_target: None,
-            review_evidence: Some(pass_review_evidence(
+            rejection_findings: None,
+            custom_evidence: Some(pass_review_json(
                 &["paths", "claims", "architecture", "administration"],
                 "d1 verified",
             )),
-            rejection_findings: None,
-            custom_evidence: None,
             verified_invariants: Vec::new(),
             summary: None,
             allow_main: false,
@@ -824,7 +792,6 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r.clone(),
             claim_revision: Some(c_d1_del.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -854,7 +821,6 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r.clone(),
             claim_revision: Some(c_vdocs.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -873,12 +839,11 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r.clone(),
             claim_revision: Some(c_int.claim_revision),
             test_target: None,
-            review_evidence: Some(pass_review_evidence(
+            rejection_findings: None,
+            custom_evidence: Some(pass_review_json(
                 &["paths", "claims", "architecture", "administration"],
                 "integration docs clean",
             )),
-            rejection_findings: None,
-            custom_evidence: None,
             verified_invariants: Vec::new(),
             summary: None,
             allow_main: false,
@@ -895,7 +860,6 @@ scope: [docs/architecture/guide.md]
             worker_id: doc_r,
             claim_revision: Some(c_hand.claim_revision),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),

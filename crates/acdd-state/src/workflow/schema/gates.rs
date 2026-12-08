@@ -208,7 +208,7 @@ pub struct GateDef {
     /// Guidance slot references and/or inline entries.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guidance: Vec<GateGuidanceRef>,
-    /// Review contour names required on `proof: review`.
+    /// Contour keys required when the gate's proof schema declares `contours`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contours: Vec<String>,
     /// Explicit admitted write scope globs for this gate (e.g. `polish`).

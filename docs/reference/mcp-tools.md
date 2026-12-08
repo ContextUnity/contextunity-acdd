@@ -134,7 +134,7 @@ Every static capability runs over identical index and state engines on both surf
 | `acdd_state` | `acdd start\|status\|swarm\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
 | `acdd_claim` | `acdd claim` | Atomically claim a ready or active gate node and assemble its 6-tier `ClaimResp` envelope (`<= 10,000` bytes compact soft cap with `omitted_sections`, `32 KiB` with `detail="full"`). |
 | `acdd_verify` | `acdd verify` | Run gate shell `commands:`, `call:`, `checks:` (`code.seam`, `code.lint`, `docs.specs`, `spec.deltas_applied`), and write-scope barrier without advancing state. |
-| `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`review_evidence`, structured `findings`, commits, reports, archive/prune). |
+| `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`custom_evidence`, structured `findings`, commits, reports, archive/prune). |
 | `acdd_blackboard` | `acdd blackboard` | Read, post, or wait on scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing, `thread_id`, and monotonic `seq`. |
 
 In addition to the 17 built-in static tools above (with retired `code_map_tests`, `code_map_prove_removal`, `code_map_search`, and `search_docs` permanently reserved and redirecting callers to `code_map_query` / `acdd_search`), active `DomainProvider` plugins

@@ -463,7 +463,6 @@ pub(super) async fn acdd_submit(server: &Server, p: SubmitInput) -> CallToolResu
             worker_id: p.worker_id,
             claim_revision: p.claim_revision,
             test_target: p.test_target,
-            review_evidence: p.review_evidence,
             rejection_findings: p.rejection_findings,
             custom_evidence: p.custom_evidence,
             verified_invariants: p.verified_invariants,

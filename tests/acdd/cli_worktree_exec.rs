@@ -636,7 +636,7 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
     fs::write(
         root.join(".acdd/workflows/ev_wf.yaml"),
-        "version: 2\nagents:\n  architect: {}\n  reviewer: {}\ncontours:\n  arch:\n    description: Architecture\n    criteria: [Verify]\nproofs:\n  custom_rev_like:\n    schema:\n      type: object\n      required: [decision, summary, contours]\n      properties:\n        decision: { type: string }\n        summary: { type: string }\n        contours: { type: object }\ngates:\n  - id: bp\n    agent: architect\n    proof: custom_rev_like\n    pass: rev\n  - id: rev\n    agent: reviewer\n    proof: review\n    need: [bp]\n    contours: [arch]\n",
+        "version: 2\ninherit: base\nagents:\n  architect: {}\n  reviewer: {}\ncontours:\n  arch:\n    description: Architecture\n    criteria: [Verify]\nproofs:\n  custom_rev_like:\n    schema:\n      type: object\n      required: [decision, summary, contours]\n      properties:\n        decision: { type: string }\n        summary: { type: string }\n        contours: { type: object }\ngates:\n  - id: bp\n    agent: architect\n    proof: custom_rev_like\n    contours: [arch]\n    pass: rev\n  - id: rev\n    agent: reviewer\n    proof: review\n    need: [bp]\n    contours: [arch]\n",
     )
     .unwrap();
     git_cmd(&root, &["add", ".acdd/workflows/ev_wf.yaml"]);
@@ -687,7 +687,7 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     };
     assert!(ctx_full.full_detail);
 
-    // 2. Claim `bp`, submit CustomSchema JSON containing `decision`/`summary`/`contours` without being hijacked into ReviewEvidence.
+    // 2. Claim `bp`, submit CustomSchema JSON containing `decision`/`summary`/`contours` uniformly via custom_evidence.
     let _ = acdd_ok(
         &root,
         &[],
@@ -752,7 +752,7 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
         "looks good"
     );
 
-    // 4. Claim `rev` (`proof: review`) and pass malformed ReviewEvidence -> exact serde error (never swallowed as "requires --evidence").
+    // 4. Claim `rev` (`proof: review`) and pass invalid review schema -> exact schema error (never swallowed as "requires --evidence").
     let _ = acdd_ok(
         &root,
         &[],
@@ -777,8 +777,8 @@ fn cli_show_artifact_context_detail_and_submit_evidence_routing_matrix() {
     assert!(!bad_rev.status.success());
     let err_txt = String::from_utf8_lossy(&bad_rev.stderr);
     assert!(
-        err_txt.contains("invalid review evidence"),
-        "expected serde error, got: {err_txt}"
+        err_txt.contains("proof.review.contours is required"),
+        "expected schema error, got: {err_txt}"
     );
     assert!(!err_txt.contains("requires --evidence"), "{err_txt}");
 

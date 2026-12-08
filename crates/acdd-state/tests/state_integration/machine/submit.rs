@@ -1,12 +1,12 @@
 use super::helpers::*;
+use crate::state_integration::common::pass_review_json;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ids::NodeCursor;
 use acdd_state::machine::inputs::{MachineFailRoute, MachineFailRouting};
 use acdd_state::types::{
     ArtifactKind, BlackboardTopic, FindingItem, FindingSeverity, IsolationMode, NodeStatus,
-    RejectionFindings, RejectionKind, ReviewContourResult, ReviewEvidence, SubmitAction,
+    RejectionFindings, RejectionKind, SubmitAction,
 };
-use std::collections::BTreeMap;
 
 fn evaluate_submit_plan(
     snapshot: &acdd_state::types::RunGraphSnapshot,
@@ -62,7 +62,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
                 worker_id: w("builder-1"),
                 claim_revision: Some(1),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: Vec::new(),
@@ -117,7 +116,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("builder-1"),
             claim_revision: Some(1),
             expected_execution_digest: Some(v1.execution_digest),
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -149,27 +147,7 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
     )
     .unwrap();
     apply_claim_in_memory(&mut snap, &c_r_bad);
-    let rev_ev = ReviewEvidence {
-        decision: SubmitAction::Pass,
-        contours: BTreeMap::from([
-            (
-                "paths".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "ok".to_owned(),
-                },
-            ),
-            (
-                "claims".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "ok".to_owned(),
-                },
-            ),
-        ]),
-        summary: "ok".to_owned(),
-        notes: None,
-    };
+    let rev_ev = pass_review_json(&["paths", "claims"], "ok");
     assert_eq!(
         evaluate_submit_plan(
             &snap,
@@ -181,9 +159,8 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
                 worker_id: w("builder-1"),
                 claim_revision: Some(1),
                 expected_execution_digest: None,
-                review_evidence: Some(rev_ev.clone()),
                 rejection_findings: None,
-                custom_evidence: None,
+                custom_evidence: Some(rev_ev.clone()),
                 verified_invariants: Vec::new(),
                 snapshot_commit: None,
                 summary: None,
@@ -229,9 +206,8 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-2"),
             claim_revision: Some(2),
             expected_execution_digest: None,
-            review_evidence: Some(rev_ev.clone()),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(rev_ev.clone()),
             verified_invariants: Vec::new(),
             snapshot_commit: None,
             summary: None,
@@ -269,9 +245,8 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
                 worker_id: w("rev-2"),
                 claim_revision: Some(2),
                 expected_execution_digest: None,
-                review_evidence: Some(rev_ev.clone()),
                 rejection_findings: None,
-                custom_evidence: None,
+                custom_evidence: Some(rev_ev.clone()),
                 verified_invariants: Vec::new(),
                 snapshot_commit: None,
                 summary: None,
@@ -304,9 +279,8 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-2"),
             claim_revision: Some(2),
             expected_execution_digest: None,
-            review_evidence: Some(rev_ev.clone()),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(rev_ev.clone()),
             verified_invariants: Vec::new(),
             snapshot_commit: None,
             summary: None,
@@ -364,7 +338,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
                 worker_id: w("rev-2"),
                 claim_revision: None,
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
                     kind: RejectionKind::defect(),
                     summary: "needs fix".to_owned(),
@@ -457,9 +430,8 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-2"),
             claim_revision: None,
             expected_execution_digest: None,
-            review_evidence: Some(rev_ev),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(rev_ev),
             verified_invariants: Vec::new(),
             snapshot_commit: None,
             summary: None,
@@ -503,7 +475,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
                 worker_id: w("rev-2"),
                 claim_revision: Some(1),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: None,
                 verified_invariants: vec!["INV-1".to_owned()],
@@ -528,7 +499,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-2"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: vec!["INV-1".to_owned()],
@@ -710,7 +680,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-drift"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::architectural_drift(),
                 summary: "shadow resolver introduced".to_owned(),
@@ -801,7 +770,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("arch-1"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -872,7 +840,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-t2"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),
@@ -946,7 +913,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-drift-fb"),
             claim_revision: Some(2),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::architectural_drift(),
                 summary: "drift without rearchitect sibling".to_owned(),
@@ -1058,7 +1024,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-drift-fb"),
             claim_revision: Some(3),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::new("undeclared_kind").unwrap(),
                 summary: "undeclared".to_owned(),
@@ -1153,7 +1118,6 @@ fn submit_independence_immutable_need_drift_reject_escalation_and_receipt_closur
             worker_id: w("rev-fwd"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: Some(RejectionFindings {
                 kind: RejectionKind::new("architecture").unwrap(),
                 summary: "forward recovery".to_owned(),
@@ -1297,7 +1261,6 @@ gates:
                     worker_id: w("wb"),
                     claim_revision: None,
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: None,
                     custom_evidence: None,
                     verified_invariants: Vec::new(),
@@ -1323,7 +1286,6 @@ gates:
                     worker_id: w("wr"),
                     claim_revision: None,
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: Some(RejectionFindings {
                         kind: RejectionKind::new("architecture").unwrap(),
                         summary: "fwd".to_owned(),
@@ -1479,7 +1441,6 @@ gates:
                     worker_id: w(worker),
                     claim_revision: None,
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: None,
                     custom_evidence: None,
                     verified_invariants: Vec::new(),
@@ -1506,7 +1467,6 @@ gates:
                     worker_id: w("wr"),
                     claim_revision: None,
                     test_target: None,
-                    review_evidence: None,
                     rejection_findings: Some(RejectionFindings {
                         kind: RejectionKind::new("architecture").unwrap(),
                         summary: label.to_owned(),
@@ -1732,7 +1692,6 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
                 worker_id: w("arch-1"),
                 claim_revision: Some(1),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(payload.clone()),
                 verified_invariants: Vec::new(),
@@ -1786,34 +1745,6 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
         }
     }
 
-    // Mismatched review_evidence on CustomSchema gate fails closed.
-    let mismatch_rev = evaluate_submit_plan(
-        &snap,
-        &profile,
-        &obs_a,
-        &SubmitInput {
-            node_cursor: syn_cursor.clone(),
-            action: SubmitAction::Pass,
-            worker_id: w("arch-1"),
-            claim_revision: Some(1),
-            expected_execution_digest: None,
-            review_evidence: Some(ReviewEvidence {
-                decision: SubmitAction::Pass,
-                summary: "ok".to_owned(),
-                notes: None,
-                contours: BTreeMap::new(),
-            }),
-            rejection_findings: None,
-            custom_evidence: Some(json!({ "tasks": { "T1": {}, "T2": {} } })),
-            verified_invariants: Vec::new(),
-            snapshot_commit: None,
-            summary: None,
-        },
-    )
-    .unwrap_err();
-    assert_eq!(mismatch_rev.code, ErrorCode::WorkflowSchemaInvalid);
-
-    // Unexpected custom_evidence on a non-CustomSchema (review/command) gate fails closed.
     let syn_ok = evaluate_submit_plan(
         &snap,
         &profile,
@@ -1824,7 +1755,6 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
             worker_id: w("arch-1"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(json!({ "tasks": { "T1": {}, "T2": {} } })),
             verified_invariants: Vec::new(),
@@ -1865,6 +1795,79 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
     )
     .unwrap();
     apply_claim_in_memory(&mut snap, &rev_bp_claim);
+
+    // Mismatched / blank contour evidence on CustomSchema("review") fails closed naming the mismatch.
+    for (label, bad_evidence, expected_frag) in [
+        (
+            "missing_contour",
+            json!({
+                "decision": "pass",
+                "summary": "bp ok",
+                "contours": {
+                    "claims": { "applicable": true, "evidence": "clean" },
+                    "project_isolation": { "applicable": true, "evidence": "clean" }
+                }
+            }),
+            "administration",
+        ),
+        (
+            "extra_contour",
+            json!({
+                "decision": "pass",
+                "summary": "bp ok",
+                "contours": {
+                    "claims": { "applicable": true, "evidence": "clean" },
+                    "project_isolation": { "applicable": true, "evidence": "clean" },
+                    "administration": { "applicable": true, "evidence": "clean" },
+                    "extra": { "applicable": true, "evidence": "unexpected" }
+                }
+            }),
+            "extra",
+        ),
+        (
+            "blank_contour_evidence",
+            json!({
+                "decision": "pass",
+                "summary": "bp ok",
+                "contours": {
+                    "claims": { "applicable": true, "evidence": "clean" },
+                    "project_isolation": { "applicable": true, "evidence": "   " },
+                    "administration": { "applicable": true, "evidence": "clean" }
+                }
+            }),
+            "project_isolation",
+        ),
+    ] {
+        let contour_err = evaluate_submit_plan(
+            &snap,
+            &profile,
+            &obs_a,
+            &SubmitInput {
+                node_cursor: rev_cursor.clone(),
+                action: SubmitAction::Pass,
+                worker_id: w("rev-bp"),
+                claim_revision: Some(1),
+                expected_execution_digest: None,
+                rejection_findings: None,
+                custom_evidence: Some(bad_evidence),
+                verified_invariants: Vec::new(),
+                snapshot_commit: None,
+                summary: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            contour_err.code,
+            ErrorCode::WorkflowSchemaInvalid,
+            "{label}"
+        );
+        assert!(
+            contour_err.message.contains(expected_frag),
+            "{label}: expected '{expected_frag}' in '{}'",
+            contour_err.message
+        );
+    }
+
     let rev_bp_ok = evaluate_submit_plan(
         &snap,
         &profile,
@@ -1875,36 +1878,11 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
             worker_id: w("rev-bp"),
             claim_revision: Some(1),
             expected_execution_digest: None,
-            review_evidence: Some(ReviewEvidence {
-                decision: SubmitAction::Pass,
-                summary: "bp ok".to_owned(),
-                notes: None,
-                contours: BTreeMap::from([
-                    (
-                        "claims".to_owned(),
-                        ReviewContourResult {
-                            applicable: true,
-                            evidence: "clean".to_owned(),
-                        },
-                    ),
-                    (
-                        "project_isolation".to_owned(),
-                        ReviewContourResult {
-                            applicable: true,
-                            evidence: "clean".to_owned(),
-                        },
-                    ),
-                    (
-                        "administration".to_owned(),
-                        ReviewContourResult {
-                            applicable: true,
-                            evidence: "clean".to_owned(),
-                        },
-                    ),
-                ]),
-            }),
             rejection_findings: None,
-            custom_evidence: None,
+            custom_evidence: Some(pass_review_json(
+                &["claims", "project_isolation", "administration"],
+                "bp ok",
+            )),
             verified_invariants: Vec::new(),
             snapshot_commit: None,
             summary: None,
@@ -1973,7 +1951,6 @@ fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
             worker_id: w("b-1"),
             claim_revision: Some(1),
             expected_execution_digest: Some(build_v.execution_digest),
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(json!({"unexpected": true})),
             verified_invariants: Vec::new(),

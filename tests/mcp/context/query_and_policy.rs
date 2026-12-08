@@ -589,6 +589,20 @@ fn task_submit_format_preserves_optional_input_and_evidence_semantics() {
     }
     let unknown = json!({"node":"t1.build", "action":"pass", "worker_id":"format-contract", "format":"json", "unknown":true});
     assert!(serde_json::from_value::<SubmitInput>(unknown).is_err());
+    let legacy_review_ev = json!({
+        "node": "t1.review",
+        "action": "pass",
+        "worker_id": "rev-1",
+        "review_evidence": {
+            "decision": "pass",
+            "summary": "ok",
+            "contours": { "paths": { "applicable": true, "evidence": "ok" } }
+        }
+    });
+    assert!(
+        serde_json::from_value::<SubmitInput>(legacy_review_ev).is_err(),
+        "SubmitInput must reject legacy review_evidence via deny_unknown_fields"
+    );
 }
 
 #[test]

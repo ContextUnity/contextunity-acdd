@@ -316,7 +316,6 @@ fn memory_synthesis_gate_evidence_and_context_delivery_matrix() {
             action: SubmitAction::Pass,
             summary: Some("Recorded billing idempotency rule".to_owned()),
             test_target: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: None,
             verified_invariants: Vec::new(),

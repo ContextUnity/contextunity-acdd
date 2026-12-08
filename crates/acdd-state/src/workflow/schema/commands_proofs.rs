@@ -102,7 +102,7 @@ pub enum CommandDef {
     Pattern(Vec<PatternCommandEntry>),
 }
 
-/// Built-in closed proof kinds admitted in `v2` profiles.
+/// Built-in closed execution proof kinds admitted in `v2` profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProofKind {
@@ -112,8 +112,6 @@ pub enum ProofKind {
     Command,
     /// Domain provider `call: <domain>.<action>` proof.
     Call,
-    /// Independent cognitive review proof requiring `role` + non-empty `contours`.
-    Review,
 }
 
 impl ProofKind {
@@ -123,7 +121,6 @@ impl ProofKind {
             Self::None => "none",
             Self::Command => "command",
             Self::Call => "call",
-            Self::Review => "review",
         }
     }
 
@@ -132,7 +129,6 @@ impl ProofKind {
             "none" => Ok(Some(Self::None)),
             "command" => Ok(Some(Self::Command)),
             "call" => Ok(Some(Self::Call)),
-            "review" => Ok(Some(Self::Review)),
             "contract" => Err(
                 "legacy proof kind 'contract' is removed in v0.6.2 (author seam tests in build)",
             ),
@@ -144,7 +140,7 @@ impl ProofKind {
     }
 }
 
-/// Gate proof specification (`none`, `command`, `call`, `review`, catalog name, or `{ scheme }`).
+/// Gate proof specification (`none`, `command`, `call`, catalog name, or `{ scheme }`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProofDef {
     /// Built-in proof behavior (defaults to `ProofKind::None`).
@@ -244,21 +240,12 @@ impl<'de> Deserialize<'de> for ProofDef {
 }
 
 impl ProofDef {
-    /// Built-in default rejection kinds admitted by `proof: review`.
-    pub const REVIEW_REJECTION_KINDS: [&'static str; 2] = ["defect", "architectural_drift"];
-
     /// Collect the effective set of rejection kinds declared by this proof definition.
     pub fn effective_rejection_kinds(
         &self,
         catalog: &BTreeMap<String, ProofCatalogDef>,
     ) -> BTreeSet<String> {
         let kinds = match self {
-            Self::Kind(ProofKind::Review) => {
-                return Self::REVIEW_REJECTION_KINDS
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-            }
             Self::Kind(ProofKind::None | ProofKind::Command | ProofKind::Call) => {
                 return BTreeSet::new()
             }

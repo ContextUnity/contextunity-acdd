@@ -17,9 +17,8 @@ use acdd_state::machine::{
 use acdd_state::store::traits::StateBackend;
 use acdd_state::types::{
     CheckResultRecord, FindingItem, FindingSeverity, IsolationMode, NodeStatus,
-    NodeVersionExpectation, RejectionFindings, RejectionKind, ReviewContourResult, ReviewEvidence,
-    RunStatus, SaveAction, StoragePreconditions, SubmitAction, TransitionPlan,
-    ValidatedObservations, WorktreeLifecycle,
+    NodeVersionExpectation, RejectionFindings, RejectionKind, RunStatus, SaveAction,
+    StoragePreconditions, SubmitAction, TransitionPlan, ValidatedObservations, WorktreeLifecycle,
 };
 use acdd_state::usecases::lifecycle::to_machine_profile;
 use acdd_state::workflow::{inherit::*, schema::*, shell_template::*, validate::*, ResourceLimits};
@@ -822,13 +821,18 @@ fn profile_schema_and_legacy_rejection_matrix() {
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
+            "undeclared_proof_review_fails_closed",
+            "version: 2\ninherit: none\nagents:\n  rev:\n    mode: subagent\ncontours:\n  paths:\n    description: p\n    criteria: [c]\ngates:\n  - id: r\n    agent: rev\n    proof: review\n    contours: [paths]\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
             "review_with_command",
-            "version: 2\nagents:\n  rev:\n    mode: subagent\ncontours:\n  paths:\n    description: p\n    criteria: [c]\ncommands:\n  t: cargo test\ngates:\n  - id: r\n    agent: rev\n    command: t\n    proof: review\n    contours: [paths]\n",
+            "version: 2\ninherit: base\nagents:\n  rev:\n    mode: subagent\ncontours:\n  paths:\n    description: p\n    criteria: [c]\ncommands:\n  t: cargo test\ngates:\n  - id: r\n    agent: rev\n    command: t\n    proof: review\n    contours: [paths]\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
             "review_without_contours",
-            "version: 2\nagents:\n  rev:\n    mode: subagent\ngates:\n  - id: r\n    agent: rev\n    proof: review\n",
+            "version: 2\ninherit: base\nagents:\n  rev:\n    mode: subagent\ngates:\n  - id: r\n    agent: rev\n    proof: review\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -853,17 +857,17 @@ fn profile_schema_and_legacy_rejection_matrix() {
         ),
         (
             "fail_map_empty",
-            "version: 2\nagents: { r: { mode: inline } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail: {}\n",
+            "version: 2\ninherit: base\nagents: { r: { mode: inline } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail: {}\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
             "fail_map_duplicate_kind",
-            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: b\n      defect: b\n",
+            "version: 2\ninherit: base\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: b\n      defect: b\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
             "fail_map_undeclared_kind_for_review",
-            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      bogus_kind: b\n",
+            "version: 2\ninherit: base\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      bogus_kind: b\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -878,12 +882,12 @@ fn profile_schema_and_legacy_rejection_matrix() {
         ),
         (
             "fail_map_unknown_target",
-            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: missing\n",
+            "version: 2\ninherit: base\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: missing\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
             "fail_map_target_equals_pass",
-            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    pass: b\n    fail:\n      defect: b\n",
+            "version: 2\ninherit: base\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    pass: b\n    fail:\n      defect: b\n",
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
@@ -1089,7 +1093,7 @@ gates:
         .to_string()
         .contains("unknown field `fail_drift`"));
     let yaml_one_kind_wf = resolve_workflow_from_str_with_dirs(
-        "version: 2\ninherit: none\nagents: { w: { mode: inline } }\ncontours: { c: { description: d, criteria: [d] } }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: w\n          pass: review\n        - id: review\n          agent: w\n          proof: review\n          contours: [c]\n          fail:\n            architectural_drift:\n              to: rearchitect\n              reset_context: true\n        - id: rearchitect\n          agent: w\n          pass: build\n",
+        "version: 2\ninherit: base\nagents: { w: { mode: inline } }\ncontours: { c: { description: d, criteria: [d] } }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: w\n          pass: review\n        - id: review\n          agent: w\n          proof: review\n          contours: [c]\n          fail:\n            architectural_drift:\n              to: rearchitect\n              reset_context: true\n        - id: rearchitect\n          agent: w\n          pass: build\n",
         "explicit-one-kind",
         None,
         None,
@@ -1207,7 +1211,6 @@ gates:
                 worker_id: WorkerId::new("wr").unwrap(),
                 claim_revision: Some(1),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
                     kind: RejectionKind::new(kind_str).unwrap(),
                     summary: label.to_owned(),
@@ -2237,41 +2240,10 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             }
         })
     };
-    let doc_review_ev = ReviewEvidence {
-        decision: SubmitAction::Pass,
-        contours: BTreeMap::from([
-            (
-                "paths".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "in scope".to_owned(),
-                },
-            ),
-            (
-                "claims".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "all ACs met".to_owned(),
-                },
-            ),
-            (
-                "architecture".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "SSOT valid".to_owned(),
-                },
-            ),
-            (
-                "administration".to_owned(),
-                ReviewContourResult {
-                    applicable: true,
-                    evidence: "clean".to_owned(),
-                },
-            ),
-        ]),
-        summary: "approved".to_owned(),
-        notes: None,
-    };
+    let doc_review_ev = super::common::pass_review_json(
+        &["paths", "claims", "architecture", "administration"],
+        "approved",
+    );
     let lint_checks = |lint_ok: bool| {
         vec![
             CheckResultRecord {
@@ -2450,7 +2422,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
                        rev: u32,
                        action: SubmitAction,
                        expected_execution_digest: Option<String>,
-                       review_evidence: Option<ReviewEvidence>,
                        rejection_findings: Option<RejectionFindings>,
                        custom_evidence: Option<serde_json::Value>| {
         let input = SubmitInput {
@@ -2459,7 +2430,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             worker_id: WorkerId::new(worker).unwrap(),
             claim_revision: Some(rev),
             expected_execution_digest,
-            review_evidence,
             rejection_findings,
             custom_evidence,
             verified_invariants: Vec::new(),
@@ -2566,7 +2536,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             SubmitAction::Pass,
             None,
             None,
-            None,
             Some(make_blueprint_proof(t_ref.as_str())),
         );
         let c_brev = claim_step(&harness, &rid, &mprof, brev_cur.clone(), "rev-1");
@@ -2579,9 +2548,8 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             c_brev,
             SubmitAction::Pass,
             None,
+            None,
             Some(doc_review_ev.clone()),
-            None,
-            None,
         );
 
         // 2. tasks.build -> review (reject defect) -> build -> review (reject drift) -> rearchitect -> build -> review -> deliver
@@ -2611,7 +2579,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_b1),
             None,
             None,
-            None,
         );
         let c_r1 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
         submit_step(
@@ -2622,7 +2589,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             "doc-rev",
             c_r1,
             SubmitAction::Reject,
-            None,
             None,
             Some(reject(
                 RejectionKind::defect(),
@@ -2662,7 +2628,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_b2),
             None,
             None,
-            None,
         );
         let c_r2 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
         submit_step(
@@ -2673,7 +2638,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             "doc-rev",
             c_r2,
             SubmitAction::Reject,
-            None,
             None,
             Some(reject(
                 RejectionKind::architectural_drift(),
@@ -2704,7 +2668,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             None,
             None,
             None,
-            None,
         );
         let c_b3 = claim_step(&harness, &rid, &mprof, build_cur.clone(), "doc-builder");
         let d_b3 = verify_step(
@@ -2727,7 +2690,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_b3),
             None,
             None,
-            None,
         );
         let c_r3 = claim_step(&harness, &rid, &mprof, rev_cur.clone(), "doc-rev");
         submit_step(
@@ -2739,9 +2701,8 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             c_r3,
             SubmitAction::Pass,
             None,
+            None,
             Some(doc_review_ev.clone()),
-            None,
-            None,
         );
         let c_del = claim_step(&harness, &rid, &mprof, del_cur.clone(), "doc-rev");
         submit_step(
@@ -2752,7 +2713,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             "doc-rev",
             c_del,
             SubmitAction::Pass,
-            None,
             None,
             None,
             None,
@@ -2805,7 +2765,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_pol1),
             None,
             None,
-            None,
         );
         let c_vd2 = claim_step(&harness, &rid, &mprof, vd_cur.clone(), "mech");
         let d_vd2 = verify_step(
@@ -2828,7 +2787,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_vd2),
             None,
             None,
-            None,
         );
 
         let c_ir1 = claim_step(&harness, &rid, &mprof, irev_cur.clone(), "int-rev");
@@ -2840,7 +2798,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             "int-rev",
             c_ir1,
             SubmitAction::Reject,
-            None,
             None,
             Some(reject(
                 RejectionKind::defect(),
@@ -2880,7 +2837,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_pol2),
             None,
             None,
-            None,
         );
         let c_vd3 = claim_step(&harness, &rid, &mprof, vd_cur.clone(), "mech");
         let d_vd3 = verify_step(
@@ -2903,7 +2859,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             Some(d_vd3),
             None,
             None,
-            None,
         );
         let c_ir2 = claim_step(&harness, &rid, &mprof, irev_cur.clone(), "int-rev");
         submit_step(
@@ -2915,9 +2870,8 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             c_ir2,
             SubmitAction::Pass,
             None,
+            None,
             Some(doc_review_ev.clone()),
-            None,
-            None,
         );
         let c_ho = claim_step(&harness, &rid, &mprof, handoff_cur.clone(), "int-rev");
         submit_step(
@@ -2928,7 +2882,6 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             "int-rev",
             c_ho,
             SubmitAction::Pass,
-            None,
             None,
             None,
             None,
@@ -3179,7 +3132,6 @@ fn blueprint_behavior_contract_matrix() {
                 worker_id: WorkerId::new("arch-1").unwrap(),
                 claim_revision: Some(syn_rev),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(proof),
                 verified_invariants: Vec::new(),
@@ -3209,7 +3161,6 @@ fn blueprint_behavior_contract_matrix() {
             worker_id: WorkerId::new("arch-1").unwrap(),
             claim_revision: Some(syn_rev),
             expected_execution_digest: None,
-            review_evidence: None,
             rejection_findings: None,
             custom_evidence: Some(valid_bp),
             verified_invariants: Vec::new(),
@@ -3307,7 +3258,6 @@ fn blueprint_behavior_contract_matrix() {
                 worker_id: WorkerId::new("rev-1").unwrap(),
                 claim_revision: Some(brev_rev),
                 expected_execution_digest: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(evidence),
                 verified_invariants: Vec::new(),

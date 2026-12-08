@@ -71,4 +71,29 @@ contours:
     criteria:
       - "Verify schema integrity, commit tree parity, and durable receipt generation."
 
+proofs:
+  review:
+    description: "Independent structured review attestation across declared contours"
+    rejection_kinds:
+      - defect
+      - architectural_drift
+    schema:
+      type: object
+      required: [decision, summary, contours]
+      additionalProperties: false
+      properties:
+        decision: { type: string, enum: [pass] }
+        summary: { type: string, minLength: 1 }
+        notes: { type: string }
+        contours:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            type: object
+            required: [applicable, evidence]
+            additionalProperties: false
+            properties:
+              applicable: { type: boolean }
+              evidence: { type: string, minLength: 1 }
+
 gates: []

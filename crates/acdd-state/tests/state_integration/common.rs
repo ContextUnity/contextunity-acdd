@@ -485,6 +485,26 @@ pub fn verify_node(
     }
 }
 
+pub fn pass_review_json(contours: &[&str], summary: &str) -> Value {
+    let map: serde_json::Map<String, Value> = contours
+        .iter()
+        .map(|c| {
+            (
+                (*c).to_owned(),
+                json!({
+                    "applicable": true,
+                    "evidence": "verified"
+                }),
+            )
+        })
+        .collect();
+    json!({
+        "decision": "pass",
+        "contours": map,
+        "summary": summary,
+    })
+}
+
 pub fn pass_req(
     rid: &str,
     node: &str,
@@ -499,7 +519,6 @@ pub fn pass_req(
         worker_id: WorkerId::new(worker).unwrap(),
         claim_revision: rev,
         test_target: None,
-        review_evidence: None,
         rejection_findings: None,
         custom_evidence: None,
         verified_invariants: Vec::new(),

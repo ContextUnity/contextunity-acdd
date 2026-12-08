@@ -150,7 +150,7 @@ fn validate_proof_catalog(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
     for (name, def) in &profile.proofs {
         if matches!(
             name.as_str(),
-            "none" | "contract" | "command" | "call" | "review" | "seam_test" | "delivery"
+            "none" | "contract" | "command" | "call" | "seam_test" | "delivery"
         ) {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,

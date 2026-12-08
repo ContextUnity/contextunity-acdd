@@ -848,7 +848,6 @@ fn in_memory_run_lifecycle_claims_subtasks_scope_reopen_sync_and_clear_matrix() 
                 worker_id: w1.clone(),
                 claim_revision: Some(1),
                 test_target: None,
-                review_evidence: None,
                 rejection_findings: None,
                 custom_evidence: Some(serde_json::json!({
                     "tasks": {"first": {}, "second": {}, "third": {}, "final": {}}

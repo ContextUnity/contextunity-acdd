@@ -198,7 +198,7 @@ Each entry in `commands:` is one of:
 - `coordinator`: Optional agent bound to the container (`thread_id = <container_cursor>`) and `@coordinator` mentions.
 - `with`: Parameters passed strictly to `call:`/`check:` domain providers.
 - `pass`: Explicit sibling gate ID on success (defaults to next sibling gate if omitted).
-- `fail`: Declarative rejection/failure routing — either a scalar target sibling gate ID (`fail: build`, routing any rejection kind without context reset) or a non-empty priority-ordered route map `{ <kind>: <gate> | { to: <gate>, reset_context?: bool } }` whose keys must be declared in the gate's (or `mode: parallel` children's) proof `rejection_kinds` (`proof: review` defaults to `[defect, architectural_drift]`, while `proofs.<name>.rejection_kinds` or `proof: { scheme, rejection_kinds }` declares custom kinds). In `mode: parallel` barriers, the first matching route in YAML declaration order wins deterministically; routes with `reset_context: true` clear cached worker context (`ClaimResp.context_reset_required = true`) and rotate `ACDD_AGENT_SESSION_ID` / reset `last_session_id` on the resumed gate. Legacy `fail_drift:` is rejected fail-closed.
+- `fail`: Declarative rejection/failure routing — either a scalar target sibling gate ID (`fail: build`, routing any rejection kind without context reset) or a non-empty priority-ordered route map `{ <kind>: <gate> | { to: <gate>, reset_context?: bool } }` whose keys must be declared in the gate's (or `mode: parallel` children's) proof `rejection_kinds` (`base.yaml` declares `proofs.review` with `[defect, architectural_drift]`, while `proofs.<name>.rejection_kinds` or `proof: { scheme, rejection_kinds }` declares custom kinds). In `mode: parallel` barriers, the first matching route in YAML declaration order wins deterministically; routes with `reset_context: true` clear cached worker context (`ClaimResp.context_reset_required = true`) and rotate `ACDD_AGENT_SESSION_ID` / reset `last_session_id` on the resumed gate. Legacy `fail_drift:` is rejected fail-closed.
 - `when`: Pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*`, parsed and evaluated solely by `acdd_state::workflow::when::WhenExpr` and allowed on root, container, and shard gates. All referenced tags must appear in workflow `tags:` (or `"default"`).
 - `max_attempts`: Failure/rejection budget before escalation (default `3`, `>= 1`).
   `acdd reopen` resets this per-gate counter; the task-wide cumulative limit is
@@ -213,18 +213,21 @@ Each entry in `commands:` is one of:
 
 ### Predecessor Gate Proof Propagation (`predecessor_proofs`)
 When sequential gates in the same container (e.g., `recon -> analyze -> triage` in
-`audit`) emit typed `ArtifactKind::Proof` payloads (`proof: <schema>` or `proof: review`),
+`audit`) emit typed `ArtifactKind::Proof` payloads (`proof: <schema>`, e.g. `proof: review`),
 `GateContextAssembler` automatically injects completed predecessor sibling proofs into
 downstream `ClaimResp.pre_task_slice["predecessor_proofs"]` keyed by `gate_id`
 (ordered by `seq_order`, subject to Tier 3 response budgeting).
 
 ### Proofs (`proof:`)
-Built-in `ProofKind` values are:
+Built-in execution [`ProofKind`](../../crates/acdd-state/src/workflow/schema/commands_proofs.rs) values are strictly:
 - `none`: Default when omitted.
 - `command`: Passing command verification (`exit_code == 0`, plus any attached `checks:` such as `code.seam`).
 - `call`: Domain provider action (`call: <domain>.<action>` with optional `with:`).
-- `review`: Independent review proof requiring `role` and non-empty `contours` (for example `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`); admits `defect` and `architectural_drift` rejection kinds by default.
-- Named catalog proof (`proof: blueprint` referencing `proofs.blueprint`, or `proof: blueprint_review` referencing `proofs.blueprint_review`, with optional `rejection_kinds: [...]` declaring allowed keys for declarative `fail:` maps) or inline JSON Schema (`proof: { scheme: ..., rejection_kinds?: [...] }`). In the embedded `code` workflow, `proofs.blueprint` requires non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice alongside `layer`, `summary`, `exported_interfaces`, `negative_boundaries`, `incoming_seams`, and `outgoing_seams`, and `blueprint_synthesis.review` uses `proofs.blueprint_review` requiring `decision`, `summary`, `contours` (`claims`, `architecture`, `project_isolation`, `administration`), and `spec_audit: { verdict: pass }`.
+
+Structured review and approval verdicts are expressed declaratively via named catalog proofs (`proof: <id>` referencing `proofs.<id>`) or inline JSON Schemas (`proof: { scheme: ..., rejection_kinds?: [...] }`), validated against `custom_evidence` / `--evidence`:
+- `proofs.review` (defined in `base.yaml` and inherited by `code`, `documentation`, and `default.yaml`, admitting `rejection_kinds: [defect, architectural_drift]`): requires `decision: "pass"`, non-empty `summary`, optional `notes`, and `contours` keyed 1:1 to the gate's `contours:` (`{ applicable: bool, evidence: string }`). Workflows with `inherit: none` must declare `proofs.review` explicitly to use `proof: review`.
+- Any catalog or inline proof schema declaring `contours` enforces `agent`, non-empty `contours:` without `command:` at `acdd validate` time and 1:1 `gate.contours` key matching on `submit`.
+- In the embedded `code` workflow, `proofs.blueprint` requires non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice alongside `layer`, `summary`, `exported_interfaces`, `negative_boundaries`, `incoming_seams`, and `outgoing_seams`, and `blueprint_synthesis.review` uses `proofs.blueprint_review` requiring `decision`, `summary`, `contours` (`claims`, `architecture`, `project_isolation`, `administration`), and `spec_audit: { verdict: pass }`.
 
 ### `DomainProvider` Extensions (`call`, `checks`, `context`, `tools_add`, `tools_remove`)
 Domain-agnostic `acdd-state` delegates domain behavior via `DomainProvider` (`crates/acdd-core/src/ports.rs`; see the [domain extensions guide](../architecture/domain-extensions.md)):

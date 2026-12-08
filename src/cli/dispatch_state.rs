@@ -8,7 +8,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
 use acdd_spec::SubtaskStatus;
 use acdd_state::types::{
-    BlackboardStatus, BlackboardTopic, RejectionFindings, ReviewEvidence, RunStatus, SubmitAction,
+    BlackboardStatus, BlackboardTopic, RejectionFindings, RunStatus, SubmitAction,
 };
 use acdd_state::usecases::{
     ArtifactSelector, BlackboardPostReq, BlackboardReadReq, BlackboardWaitQueryReq,
@@ -17,7 +17,7 @@ use acdd_state::usecases::{
     SnapshotReq, StartReq, StateCommand, StateCommandOutput, StateQuery, StatusReq, SubmitReq,
     SubtaskReq, SwarmClaimReq, SwarmPulseReq, SwarmWaitReq, SyncReq, VerifyReq,
 };
-use acdd_state::workflow::{ProofDef, ProofKind};
+use acdd_state::workflow::ProofDef;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -178,7 +178,6 @@ fn render_cli_state_output<T: serde::Serialize>(
     Ok((val, md))
 }
 
-const REVIEW_EVIDENCE_HINT: &str = r#"hint: review --evidence requires {"decision":"pass"|"reject","contours":{"<contour>":{"applicable":true,"evidence":"..."}},"summary":"..."} (optional "notes")"#;
 const REJECTION_FINDINGS_HINT: &str = r#"hint: --findings requires {"summary":"...","items":[{"severity":"critical"|"high"|"medium"|"low","message":"...","remediation":"..."}]} (optional "kind":"<rejection_kind>" defaulting to "defect", "blackboard_message_id":<id>, item "path")"#;
 const BLACKBOARD_TOPICS_HINT: &str = "draft, notes, findings, blockers, decisions, deferred";
 const BLACKBOARD_STATUSES_HINT: &str = "open, acknowledged, resolved, carried_over";
@@ -540,7 +539,6 @@ pub(super) fn dispatch(
                 ))
             })?;
             let worker_id = WorkerId::new(&worker)?;
-            let mut review_evidence: Option<ReviewEvidence> = None;
             let mut custom_evidence: Option<Value> = None;
             let mut evidence_is_custom: Option<bool> = None;
             let mut submit_run: Option<String> = None;
@@ -555,15 +553,6 @@ pub(super) fn dispatch(
                     .resolve_gate_proof(effective_run.as_deref(), &node)?;
                 submit_run = effective_run;
                 match proof_def {
-                    ProofDef::Kind(ProofKind::Review) => {
-                        let re =
-                            serde_json::from_value::<ReviewEvidence>(parsed).map_err(|err| {
-                                state_err_invalid(format!(
-                                    "invalid review evidence: {err}\n{REVIEW_EVIDENCE_HINT}"
-                                ))
-                            })?;
-                        review_evidence = Some(re);
-                    }
                     ProofDef::Scheme { .. }
                     | ProofDef::Named(_)
                     | ProofDef::ResolvedNamed { .. } => {
@@ -597,7 +586,6 @@ pub(super) fn dispatch(
                     worker_id,
                     claim_revision,
                     test_target: test,
-                    review_evidence,
                     rejection_findings,
                     custom_evidence,
                     verified_invariants: invariants,

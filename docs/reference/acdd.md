@@ -102,7 +102,8 @@ gate uses one primary proof/execution contract:
 
 - **Agent / review / delivery gate** (`agent: <agent_id>`): Claimed via `acdd claim`
   / `acdd_claim` and completed via `acdd submit` / `acdd_submit`. Review gates
-  declare `proof: review` and non-empty `contours:`; delivery/handoff gates
+  declare `proof: review` (inherited from `base.yaml`'s `proofs.review` catalog
+  schema) and non-empty `contours:`; delivery/handoff gates
   declare `save: commit` or `save: handoff` (or `none` in `in_place`).
 - **Command gate** (`command: <command_id>`, optionally paired with an `agent:`):
   Executed via `acdd verify` / `acdd_verify` (or headless `acdd run`) against the

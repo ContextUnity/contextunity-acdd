@@ -365,6 +365,30 @@ impl RunHarness {
             .properties
             .insert("tasks".to_owned(), SchemaDef::object());
         bp_schema.required = vec!["tasks".to_owned()];
+        let review_schema: SchemaDef = serde_json::from_value(serde_json::json!({
+            "type": "object",
+            "required": ["decision", "summary", "contours"],
+            "additionalProperties": false,
+            "properties": {
+                "decision": { "type": "string", "enum": ["pass"] },
+                "summary": { "type": "string", "minLength": 1 },
+                "notes": { "type": "string" },
+                "contours": {
+                    "type": "object",
+                    "minProperties": 1,
+                    "additionalProperties": {
+                        "type": "object",
+                        "required": ["applicable", "evidence"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "applicable": { "type": "boolean" },
+                            "evidence": { "type": "string", "minLength": 1 }
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("valid canonical review schema");
 
         let synthesize = MachineGateDef {
             agent: Some("architect".to_owned()),
@@ -374,7 +398,7 @@ impl RunHarness {
         };
         let bp_review = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
-            proof: MachineProofKind::Review,
+            proof: MachineProofKind::CustomSchema("review".to_owned()),
             contours: vec![
                 "claims".to_owned(),
                 "project_isolation".to_owned(),
@@ -403,7 +427,7 @@ impl RunHarness {
         };
         let task_review = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
-            proof: MachineProofKind::Review,
+            proof: MachineProofKind::CustomSchema("review".to_owned()),
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("build")],
             need: vec![selector("build")],
@@ -451,7 +475,7 @@ impl RunHarness {
         };
         let integration_review = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
-            proof: MachineProofKind::Review,
+            proof: MachineProofKind::CustomSchema("review".to_owned()),
             contours: vec!["paths".to_owned(), "claims".to_owned()],
             independent_from: vec![selector("polish"), selector("tasks.build")],
             need: vec![selector("verify")],
@@ -496,7 +520,10 @@ impl RunHarness {
             default_save: SaveAction::Commit,
             protected_paths: vec!["Cargo.toml".to_owned(), "build.rs".to_owned()],
             tags: BTreeSet::from(["code".to_owned(), "docs".to_owned(), "urgent".to_owned()]),
-            proof_schemas: BTreeMap::from([("blueprint".to_owned(), bp_schema)]),
+            proof_schemas: BTreeMap::from([
+                ("blueprint".to_owned(), bp_schema),
+                ("review".to_owned(), review_schema),
+            ]),
             max_review_cycles: 3,
             gates: vec![
                 blueprint_synthesis,

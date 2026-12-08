@@ -162,14 +162,14 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 
 | Field | Applies to | Summary |
 | --- | --- | --- |
-| `proof` | Any gate | Validation mode: `"none"`, `"command"`, `"call"`, `"review"`, `"<catalog_id>"`, or `{ scheme }`. |
+| `proof` | Any gate | Execution primitive (`"none"`, `"command"`, `"call"`), catalog schema (`"<catalog_id>"`, including `base.yaml`'s `"review"`), or inline `{ scheme }`. |
 | `need` | Any gate | Sibling/predecessor cursors that must complete with matching `accepted_tree`. |
 | `independent_from` | Review / deliver | Gate cursors (e.g. `[build]`, `[polish, "tasks.build"]`) whose `worker_id` cannot match this claimer. |
 | `max_attempts` | Any gate | Retry ceiling before escalation (default `3`); `reopen` resets it. |
 | `limits.max_review_cycles` | Workflow `limits:` | Cumulative rejected build/review cycles per task before escalation (default `3`); `reopen` never resets it. |
 | `save` | Any gate | Persistence variant (`"none"`, `"readonly"`, `"snapshot"`, `"commit"`, or `"handoff"`). |
 
-- **`proof:` values**: `"review"` requires `agent` and non-empty `contours`; `{ scheme: <JSON Schema> }` validates custom JSON proof payloads inline.
+- **`proof:` values**: `none | command | call` are built-in execution primitives; `"review"` resolves to `base.yaml`'s declarative `proofs.review` catalog schema (`agent` + non-empty `contours` + `rejection_kinds: [defect, architectural_drift]`), and `{ scheme: <JSON Schema> }` validates custom JSON proof payloads inline.
 - **`save:` variants**:
   - `none` / `readonly` / `commit` accept `{ immutable?, report? }` (`none` executes lock-free under SQLite `BEGIN IMMEDIATE` CAS; `commit` creates an atomic `Acdd-Claim` commit and records a terminal receipt).
   - `snapshot` creates refs under `refs/acdd/snapshots/<run_id>/<task_ref>/r<claim_revision>` without moving `HEAD` (leaf task/shard gates only).
