@@ -159,7 +159,7 @@ subtasks:
 - Budget approvals above `2x` stay procedural: the coordinator presents a critical assessment and recommendation, and the operator decides. Authenticated operator approval is out of scope.
 - The cumulative rejection-cycle limit defaults to `3` and is configurable per workflow.
 - Reviewer model-family diversity is not required.
-- Ships in `v0.8.2` as critical engine fixes; review signals and the blueprint behavior contract move to [AC-012](../AC-012-review-signals-and-blueprint-behavior-contract.md).
+- Ships in `v0.8.2` as critical engine fixes; review signals and the blueprint behavior contract move to [AC-012](AC-012-review-signals-and-blueprint-behavior-contract.md).
 
 ## Negative boundaries
 
