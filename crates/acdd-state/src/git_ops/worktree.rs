@@ -134,6 +134,25 @@ pub fn create_task_worktree(
     create_managed_worktree(req, copy_source)
 }
 
+pub(crate) fn ensure_managed_worktree_target_available(
+    primary: &Path,
+    worktree_path: &Path,
+) -> Result<PathBuf, AcddError> {
+    let raw_target = if worktree_path.is_absolute() {
+        worktree_path.to_path_buf()
+    } else {
+        primary.join(worktree_path)
+    };
+    let target_wt = canonicalize_macos_var(&raw_target);
+    if target_wt.exists() || target_wt.symlink_metadata().is_ok() {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            format!("worktree path '{}' already exists", target_wt.display()),
+        ));
+    }
+    Ok(target_wt)
+}
+
 pub(crate) fn create_managed_worktree(
     req: &CreateWorktreeReq,
     copy_source: Option<&Path>,
@@ -175,18 +194,7 @@ pub(crate) fn create_managed_worktree(
         ErrorCode::ExternalGitDrift,
     )?;
 
-    let raw_target = if req.worktree_path.is_absolute() {
-        req.worktree_path.clone()
-    } else {
-        primary.join(&req.worktree_path)
-    };
-    let target_wt = canonicalize_macos_var(&raw_target);
-    if target_wt.exists() {
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("worktree path '{}' already exists", target_wt.display()),
-        ));
-    }
+    let target_wt = ensure_managed_worktree_target_available(&primary, &req.worktree_path)?;
 
     let parent = target_wt.parent().ok_or_else(|| {
         AcddError::new(

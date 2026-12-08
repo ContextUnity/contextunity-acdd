@@ -25,7 +25,7 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 - `capabilities(&self) -> DomainCapabilities` (`actions: Vec<ActionCapability>`, `checks: Vec<CheckCapability>`, `context_lenses: BTreeSet<String>`, `tools: Vec<DomainToolDef>`)
 - `execute_action(&self, action: &str, params: &Value, idempotency_key: &str, req: &DomainActionReq) -> Result<DomainActionResult>` (with optional `lookup_action_result` for crash recovery when `supports_result_lookup: true`)
 - `run_check(&self, check: &str, params: &Value, req: &DomainCheckReq) -> Result<DomainCheckOutcome>`
-- `provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>`
+- `provide_context(&self, lens: &str, req: &DomainContextReq) -> Result<Value>` (receiving strictly domain-agnostic graph metadata in [`DomainContextReq`](../../crates/acdd-core/src/ports.rs): `admitted_scope`, `max_bytes`, `path_policy`, shard-root `baseline_ref` fallback, `candidate_tree`, `rejected_claim_trees`, `reserved_task_scopes` via [`DomainTaskScope`](../../crates/acdd-core/src/ports.rs), `lens_globs`, `citation_text`, and validated `with:` `params`)
 - `call_tool(&self, tool: &str, args: &Value, req: &DomainToolReq) -> Result<DomainToolOutput>` (`Markdown(String)` | `Json(Value)`)
 
 ### 2. Fail-Closed Capability Dispatch (`CompositeDomainProvider`)
@@ -37,8 +37,9 @@ Hardcoding AST seam checks, documentation link checks, or language-specific heur
 
 ### 3. Host Providers and Thin Shim-Crate Extensions
 
-- **Host providers ([`src/state_bridge/services.rs`](../../src/state_bridge/services.rs))**: `build_domain_providers` registers `CodeDomainProvider` (`domain_id = "code"`: `code.seam`, `code.lint`, `code.signature_scope`, `code.symbols`, `code.tests`, `code.external_callers`), `DocsDomainProvider` (`domain_id = "docs"`: `docs.links`, `docs.specs`, `docs.invariants`, `docs.workspace_config`, `paths.<name>`, `specs.<collection>`), and `SpecDomainProvider` (`domain_id = "spec"`: `spec.deltas_applied`), all with `tools: []`.
+- **Host providers ([`src/state_bridge/services.rs`](../../src/state_bridge/services.rs))**: `build_domain_providers` registers `CodeDomainProvider` (`domain_id = "code"`: `code.seam`, `code.lint`, `code.signature_scope`, `code.symbols`, `code.tests`, `code.external_callers`, `code.edit_pulse`, `code.review_signals`), `DocsDomainProvider` (`domain_id = "docs"`: `docs.links`, `docs.specs`, `docs.invariants`, `docs.workspace_config`, `paths.<name>`, `specs.<collection>`), and `SpecDomainProvider` (`domain_id = "spec"`: `spec.deltas_applied`), all with `tools: []`.
   - Replacing legacy default-blocking signature-scope heuristics, `code.external_callers` surfaces modified-signature callers non-blockingly via `ClaimResp.context_lenses`, while `code.signature_scope` remains available as an opt-in `checks:` rule.
+  - Domain-specific claim context signals (`code.review_signals`, `code.edit_pulse`, `code.external_callers`, `docs.invariants`) are declared on gates via `context: [<domain>.<lens>]` and computed strictly inside the owning `DomainProvider::provide_context` using only domain-agnostic graph metadata in `DomainContextReq`; `acdd-state` core context assembly never hardcodes code/test/review signal logic.
 - **External thin shim-crates (`crates/acdd-domain-<name>`)**: New verification domains live in thin shim-crates depending solely on `acdd-core` plus an existing Rust ecosystem library (never `acdd-state` or `acdd-index`), wired once in `src/state_bridge/services.rs` and gated by `modules.domains.<name>` in `acdd.yaml`. See the practical [domain extensions guide](../architecture/domain-extensions.md).
 
 ## Consequences

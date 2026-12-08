@@ -607,8 +607,14 @@ pub(super) fn apply_tier6_context_lenses(
                 .or_else(|| req.run.target_base.clone())
                 .or_else(|| baseline_ref_for_node(&req.node))
         } else {
-            baseline_ref_for_node(&req.node)
+            req.shard_baseline_ref
+                .clone()
+                .or_else(|| baseline_ref_for_node(&req.node))
+                .or_else(|| req.run.target_base_commit.as_ref().map(|c| c.to_string()))
+                .or_else(|| req.run.target_base.clone())
         };
+        let is_zero_tree = req.candidate_tree.as_str().bytes().all(|b| b == b'0');
+        let candidate_tree = (!is_zero_tree).then(|| req.candidate_tree.clone());
         let ctx_ref = ContextRef::parse(qualified_lens)?;
         let cap = provider.context_capability(&ctx_ref)?;
         let scope_mode = cap.map(|c| c.scope_mode).unwrap_or_default();
@@ -641,6 +647,10 @@ pub(super) fn apply_tier6_context_lenses(
             max_bytes: lens_budget,
             path_policy: req.path_policy.clone(),
             baseline_ref,
+            candidate_tree,
+            candidate_object_dir: req.candidate_object_dir.clone(),
+            rejected_claim_trees: req.rejected_claim_trees.clone(),
+            reserved_task_scopes: req.reserved_task_scopes.clone(),
             lens_globs,
             citation_text: citation_text.clone(),
             params: entry.with.clone(),

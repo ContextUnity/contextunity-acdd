@@ -626,3 +626,29 @@ rules:
     from: *read_surfaces
     ast_pattern: "atomic_write($P, $C, $F)"
     message: *read_surface_message
+
+  - id: ARCH-STATE-CONTEXT-NO-GIT-OR-REVIEW-SIGNALS
+    invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES
+    severity: error
+    kind: forbid_dependency
+    from: &ctx_from { paths: ["crates/acdd-state/src/context/**"], exclude_paths: ["**/tests.rs", "**/tests/**"], languages: ["rust"] }
+    to:
+      paths: ["crates/acdd-core/src/git.rs", "crates/acdd-state/src/git_ops/**", "crates/acdd-state/src/usecases/submit/budget.rs"]
+      external_symbols: ["acdd_core::git", "git_command", "ensure_git_repo", "git_diff_z", "compute_scoped_prod_net_loc", "is_test_path"]
+    message: &ctx_msg "crates/acdd-state/src/context/** must stay domain-agnostic and delegate code/test/review signal computation to DomainProvider::provide_context"
+
+  - { id: ARCH-STATE-CONTEXT-NO-REVIEW-SIGNAL-SYMBOLS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: forbid_dependency, from: *ctx_from, to: { symbols: ["ReviewSignals", "compute_review_signals", "is_test_path", "ProofKind::Review"] }, message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-HARDCODED-REVIEW-SIGNALS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"code.review_signals\"", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-REVIEW-SIGNALS-KEY, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"review_signals\"", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-REVIEW-SIGNALS-STRUCT, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "struct ReviewSignals", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-PUB-REVIEW-SIGNALS-STRUCT, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "pub struct ReviewSignals", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-CRATE-REVIEW-SIGNALS-STRUCT, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "pub(crate) struct ReviewSignals", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-SUPER-REVIEW-SIGNALS-STRUCT, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "pub(super) struct ReviewSignals", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-COMPUTE-REVIEW-SIGNALS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "compute_review_signals", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-PROOF-KIND-REVIEW, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "ProofKind::Review", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-PROOF-KIND-REVIEW-QUALIFIED, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "crate::workflow::ProofKind::Review", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-MATCHES-PROOF-DEF-REVIEW, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "matches!($$$A, $$$B(ProofKind::Review) $$$C)", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-MATCHES-PROOF-DEF-REVIEW-QUALIFIED, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "matches!($$$A, $$$B(crate::workflow::ProofKind::Review) $$$C)", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-MATCHES-PROOF-KIND-REVIEW, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "matches!($$$A, $$$B ProofKind::Review $$$C)", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-MATCHES-PROOF-KIND-REVIEW-QUALIFIED, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "matches!($$$A, $$$B crate::workflow::ProofKind::Review $$$C)", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-IS-TEST-PATH, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "is_test_path", message: *ctx_msg }

@@ -4,12 +4,13 @@
 
 use crate::context::slices::read_spec_readonly;
 use crate::context::{GateContextAssembler, SnapshotContextInput};
+use crate::git_ops::snapshot::preview_scope_tree;
 use crate::machine::compute_schedule;
 use crate::observability::render_prometheus_text;
 use crate::store::traits::StateReader;
 use crate::types::{
-    ArtifactKind, GateNodeRecord, ListRunsReq, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus,
-    SubtaskRecord, ValidatedObservations,
+    ArtifactKind, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus,
+    RunGraphSnapshot, RunStatus, SubtaskRecord, ValidatedObservations, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::collect_external_satisfied_deps;
@@ -21,14 +22,18 @@ use crate::usecases::dto::{
 use crate::usecases::lifecycle::{
     auto_select_context_cursor, build_path_policy, compute_unintegrated_tasks,
     ensure_blackboard_enabled, ensure_state_enabled, parse_cursor_for_snapshot,
-    parse_profile_from_run, primary_workspace_root, resolve_active_run, resolve_node_worktree,
+    parse_profile_from_run, primary_workspace_root, resolve_active_run,
+    resolve_bound_node_worktree, resolve_node_worktree, resolve_repo_layout_optional,
     resolve_run_optional,
 };
-use crate::workflow::{GateDef, ResolvedWorkflow};
+use crate::workflow::{GateDef, ResolvedWorkflow, SavePolicy};
+use acdd_core::config::WORKTREES_DIR;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::fs::{canonicalize_macos_var, ScopedTempDir};
 use acdd_core::ids::{NodeCursor, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::SpecStatus;
+use std::path::Path;
 
 /// Execute a read-only [`StateQuery`] over `reader` without opening any write handles.
 pub fn execute_query(
@@ -350,24 +355,93 @@ fn build_node_context_request(
     claim_revision: u32,
     worker_id: WorkerId,
     detail: acdd_core::response::Detail,
-) -> Result<Option<crate::context::ClaimContextRequest>, AcddError> {
+) -> Result<Option<(crate::context::ClaimContextRequest, Option<ScopedTempDir>)>, AcddError> {
     let profile = parse_profile_from_run(&graph.run)?;
     let Some(gate_def) = find_profile_gate_def_for_node(graph, &profile, node) else {
         return Ok(None);
     };
-    let worktree = resolve_node_worktree(config, &graph.run, node, None);
-    let candidate_tree = node
-        .claim_tree
-        .clone()
-        .or_else(|| node.accepted_tree.clone())
-        .unwrap_or_else(|| TreeOid::new("0".repeat(40)).expect("40 zeros valid"));
     let primary = primary_workspace_root(config);
-    let path_policy = build_path_policy(config, reader, &[], Some(&graph.run), Some(&worktree))?;
-    GateContextAssembler::build_request_from_snapshot(SnapshotContextInput {
+    let zero_tree = || TreeOid::new("0".repeat(40)).expect("40 zeros valid");
+    let mut candidate_node = node.clone();
+    let (worktree, path_policy, candidate_tree, temp_dir) = if node.status == NodeStatus::Ready {
+        let pri = resolve_repo_layout_optional(&primary)?;
+        let parent = (node.kind == NodeKind::Gate && node.task_ref.is_some())
+            .then(|| crate::machine::graph::find_shard_root(graph, node))
+            .flatten();
+        let bound = node
+            .worktree
+            .as_deref()
+            .or_else(|| parent.and_then(|p| p.worktree.as_deref()));
+        let (wt, pending_base) = if let Some(w) = bound {
+            (canonicalize_macos_var(Path::new(w)), None)
+        } else if let Some(tref) = (pri.is_some()
+            && gate_def.save != SavePolicy::None
+            && graph.run.isolation == IsolationMode::Worktree
+            && profile.git.worktrees == WorktreeLifecycle::Managed)
+            .then(|| parent.and_then(|p| p.task_ref.as_ref()))
+            .flatten()
+        {
+            let wt_rel = primary
+                .join(WORKTREES_DIR)
+                .join(format!("{}-{tref}", graph.run.run_name));
+            let wt = crate::git_ops::worktree::ensure_managed_worktree_target_available(
+                &primary, &wt_rel,
+            )?;
+            let base = graph
+                .run
+                .branch
+                .as_deref()
+                .or(graph.run.target_base.as_deref())
+                .unwrap_or("HEAD");
+            (wt, Some(base))
+        } else {
+            (resolve_node_worktree(config, &graph.run, node, None), None)
+        };
+        let policy = build_path_policy(config, reader, &[], Some(&graph.run), Some(&wt))?;
+        let git_cwd = pending_base.map_or(&wt, |_| &primary);
+        let layout = if *git_cwd == primary {
+            pri
+        } else {
+            resolve_repo_layout_optional(git_cwd)?
+        };
+        let (t, base, dir) = match layout.filter(|_| gate_def.save != SavePolicy::None) {
+            Some(l) => {
+                let copy_src = graph
+                    .run
+                    .worktree
+                    .as_deref()
+                    .map_or_else(|| primary.clone(), |p| canonicalize_macos_var(Path::new(p)));
+                let (t, c, d) = preview_scope_tree(
+                    git_cwd,
+                    &l.git_common_dir.join("objects"),
+                    &copy_src,
+                    graph.run.spec_path.as_deref(),
+                    pending_base,
+                    &policy,
+                )?;
+                (t, c, Some(d))
+            }
+            None => (zero_tree(), None, None),
+        };
+        candidate_node.worktree = Some(wt.to_string_lossy().into_owned());
+        candidate_node.baseline_commit = base;
+        candidate_node.claim_tree = Some(t.clone());
+        (wt, policy, t, dir)
+    } else {
+        let wt = resolve_bound_node_worktree(config, graph, node, None)?;
+        let policy = build_path_policy(config, reader, &[], Some(&graph.run), Some(&wt))?;
+        let t = node
+            .claim_tree
+            .clone()
+            .or_else(|| node.accepted_tree.clone())
+            .unwrap_or_else(zero_tree);
+        (wt, policy, t, None)
+    };
+    let mut ctx_req = GateContextAssembler::build_request_from_snapshot(SnapshotContextInput {
         config,
         reader,
         snapshot: graph,
-        node,
+        node: &candidate_node,
         gate: &gate_def,
         profile: &profile,
         claim_revision,
@@ -377,8 +451,9 @@ fn build_node_context_request(
         path_policy,
         primary: &primary,
         detail,
-    })
-    .map(Some)
+    })?;
+    ctx_req.candidate_object_dir = temp_dir.as_ref().map(|d| d.path().join("objects"));
+    Ok(Some((ctx_req, temp_dir)))
 }
 
 fn build_show_context_preview(
@@ -393,7 +468,7 @@ fn build_show_context_preview(
         .worker_id
         .clone()
         .unwrap_or_else(|| WorkerId::new("preview").expect("valid WorkerId"));
-    let Some(ctx_req) = build_node_context_request(
+    let Some((ctx_req, _temp_object_dir)) = build_node_context_request(
         config,
         reader,
         graph,
@@ -586,7 +661,7 @@ fn handle_context(
         .clone()
         .or_else(|| node.worker_id.clone())
         .unwrap_or_else(|| WorkerId::new("context").expect("valid WorkerId"));
-    let ctx_req = build_node_context_request(
+    let (ctx_req, _temp_object_dir) = build_node_context_request(
         config,
         reader,
         &graph,

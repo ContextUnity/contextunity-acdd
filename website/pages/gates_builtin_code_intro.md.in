@@ -31,7 +31,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Receives `pre_task_slice`, `unresolved_findings` + `failed_trace_log_tail` (on rework), `dependency_receipts`, `docs.*` lenses, `code.symbols` (scoped + repo-wide `repo_rrf`), `code.tests`, and `code.external_callers`.
    - Must pass `build_check`, `code.seam`, and `code.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
 4. **`tasks[<id>].review`** (`independent_reviewer`, `independent_from: [build]`):
-   - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses.
+   - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses (including `code.review_signals` for per-round LOC deltas, existing test churn, and foreign-scope writes).
    - Routes rejections via declarative `fail:` (`defect` to `build`; `architectural_drift` with `reset_context: true` to `rearchitect`).
 5. **`tasks[<id>].deliver`** (`independent_reviewer`, `need: [build, review]`):
    - Verifies `candidate_tree` OID parity and creates the atomic `Acdd-Claim` commit plus durable receipt.

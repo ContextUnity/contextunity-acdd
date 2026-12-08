@@ -1,5 +1,5 @@
 use crate::errors::{AcddError, ErrorCode};
-use crate::ids::{GateId, NodeCursor, RunId, WorkerId};
+use crate::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::path_policy::WorkspacePathPolicy;
 use crate::schema::{AdditionalPropertiesDef, SchemaDef};
 use anyhow::Result;
@@ -312,6 +312,17 @@ pub enum FreshnessObservation {
     },
 }
 
+/// Reserved scope metadata of a sibling task node passed to context lenses.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DomainTaskScope {
+    /// Sibling task reference owning this reserved scope.
+    pub task_ref: TaskRef,
+    /// Combined admitted scope (`scope ∪ extended_scope`) of the sibling task.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scope: Vec<String>,
+}
+
 /// Request context passed to `DomainProvider::provide_context`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -338,6 +349,18 @@ pub struct DomainContextReq {
     /// Optional commit or tree OID representing claim-time baseline (`HEAD` when absent).
     #[serde(default)]
     pub baseline_ref: Option<String>,
+    /// Optional active candidate tree OID for the claimed/inspected node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_tree: Option<TreeOid>,
+    /// Optional temporary object directory holding read-only preview objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_object_dir: Option<PathBuf>,
+    /// Chronological non-zero tree OIDs from prior rejected claims on the active node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_claim_trees: Vec<TreeOid>,
+    /// Reserved scopes of other non-terminal tasks in the run graph.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved_task_scopes: Vec<DomainTaskScope>,
     /// Resolved path globs for `paths.<name>` or `docs.invariants` (`paths.docs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lens_globs: Vec<String>,
@@ -1291,6 +1314,10 @@ mod tests {
             max_bytes: 4096,
             path_policy: WorkspacePathPolicy::default(),
             baseline_ref: None,
+            candidate_tree: None,
+            candidate_object_dir: None,
+            rejected_claim_trees: Vec::new(),
+            reserved_task_scopes: Vec::new(),
             lens_globs: Vec::new(),
             citation_text: None,
             params: Value::Null,
@@ -1582,6 +1609,10 @@ mod tests {
             max_bytes: 4096,
             path_policy: WorkspacePathPolicy::default(),
             baseline_ref: None,
+            candidate_tree: None,
+            candidate_object_dir: None,
+            rejected_claim_trees: Vec::new(),
+            reserved_task_scopes: Vec::new(),
             lens_globs: vec![],
             citation_text: None,
             params: valid_params.clone(),

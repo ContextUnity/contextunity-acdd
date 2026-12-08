@@ -6,6 +6,7 @@ mod archive;
 mod budget;
 mod freshness;
 
+pub use budget::{compute_scoped_prod_net_loc, git_diff_z, is_test_path, parse_numstat};
 pub(crate) use freshness::save_none_verify_paths;
 mod post_save;
 

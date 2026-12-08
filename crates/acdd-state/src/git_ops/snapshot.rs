@@ -1,7 +1,8 @@
 //! Temporary `GIT_INDEX_FILE` scoped trees, candidate hashing, and diffing.
 
 use super::exec::{
-    collect_included_z_paths, create_scoped_temp_dir, run_git_checked, run_git_stdout,
+    collect_included_z_paths, create_scoped_temp_dir, run_git_checked, run_git_checked_with_env,
+    run_git_stdout,
 };
 use crate::types::IsolationMode;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -25,6 +26,7 @@ pub struct TemporaryGitIndex {
     pub index_path: PathBuf,
     /// Worktree root bound to this temporary index.
     pub worktree: PathBuf,
+    object_dir: Option<(String, String)>,
 }
 
 impl Drop for TemporaryGitIndex {
@@ -39,6 +41,7 @@ impl TemporaryGitIndex {
         Self {
             index_path: index_path.into(),
             worktree: worktree.into(),
+            object_dir: None,
         }
     }
 
@@ -48,65 +51,64 @@ impl TemporaryGitIndex {
         Ok((Self::new(worktree.to_path_buf(), index_path), dir))
     }
 
+    fn with_object_dir(mut self, obj_dir: &Path, real_objects: &Path) -> Self {
+        self.object_dir = Some((
+            obj_dir.to_string_lossy().into_owned(),
+            format_git_alternate_object_dir(real_objects),
+        ));
+        self
+    }
+
+    fn git_checked(
+        &self,
+        args: &[&str],
+        stdin_bytes: Option<&[u8]>,
+    ) -> Result<std::process::Output, AcddError> {
+        let env = self.object_dir.as_ref().map(|(o, a)| {
+            [
+                ("GIT_OBJECT_DIRECTORY", o.as_str()),
+                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", a.as_str()),
+            ]
+        });
+        run_git_checked_with_env(
+            &self.worktree,
+            args,
+            Some(&self.index_path),
+            env.as_ref().map_or(&[][..], |e| &e[..]),
+            stdin_bytes,
+            ErrorCode::ExternalGitDrift,
+        )
+    }
+
     /// Populate this temporary index from `tree_or_head` (`git read-tree`).
     pub fn read_tree(&self, tree_or_head: &str) -> Result<(), AcddError> {
         if let Some(parent) = self.index_path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!(
-                        "failed to prepare temporary index directory '{}': {err}",
-                        parent.display()
-                    ),
-                )
-            })?;
+            fs::create_dir_all(parent).map_err(|e| snapshot_path_error(parent.display(), e))?;
         }
         // Git rejects a 0-byte existing file in GIT_INDEX_FILE; ensure clean start.
-        if let Ok(meta) = fs::symlink_metadata(&self.index_path) {
-            if meta.len() == 0 {
-                let _ = fs::remove_file(&self.index_path);
-            }
+        if fs::symlink_metadata(&self.index_path).is_ok_and(|m| m.len() == 0) {
+            let _ = fs::remove_file(&self.index_path);
         }
-        let args: Vec<&str> = if tree_or_head == "--empty" {
-            vec!["read-tree", "--empty"]
+        let args = if tree_or_head == "--empty" {
+            ["read-tree", "--empty"]
         } else {
-            vec!["read-tree", tree_or_head]
+            ["read-tree", tree_or_head]
         };
-        run_git_checked(
-            &self.worktree,
-            &args,
-            Some(&self.index_path),
-            None,
-            ErrorCode::ExternalGitDrift,
-        )?;
-        Ok(())
+        self.git_checked(&args, None).map(|_| ())
     }
 
     /// Write the current temporary index contents to a Git tree object (`git write-tree`).
     pub fn write_tree(&self) -> Result<TreeOid, AcddError> {
-        let oid = run_git_stdout(
-            &self.worktree,
-            &["write-tree"],
-            Some(&self.index_path),
-            ErrorCode::ExternalGitDrift,
-        )?;
-        TreeOid::new(oid).map_err(AcddError::from)
+        let out = self.git_checked(&["write-tree"], None)?;
+        TreeOid::new(String::from_utf8_lossy(&out.stdout).trim()).map_err(AcddError::from)
     }
 
     fn update_paths(&self, prefix_args: &[&str], paths: &[String]) -> Result<(), AcddError> {
         for chunk in paths.chunks(200) {
             let mut args: Vec<String> = prefix_args.iter().map(|s| (*s).to_owned()).collect();
-            for path in chunk {
-                args.push(format!(":(literal){path}"));
-            }
+            args.extend(chunk.iter().map(|p| format!(":(literal){p}")));
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            run_git_checked(
-                &self.worktree,
-                &arg_refs,
-                Some(&self.index_path),
-                None,
-                ErrorCode::ExternalGitDrift,
-            )?;
+            self.git_checked(&arg_refs, None)?;
         }
         Ok(())
     }
@@ -164,6 +166,23 @@ pub(super) fn list_untracked_entries(worktree: &Path) -> Result<Vec<String>, Acd
     Ok(paths)
 }
 
+fn candidate_drift(path: &str, reason: &str) -> AcddError {
+    AcddError::new(
+        ErrorCode::ExternalGitDrift,
+        format!("candidate '{path}': {reason}"),
+    )
+}
+
+fn check_blob_size(path: &str, size: u64, policy: &WorkspacePathPolicy) -> Result<(), AcddError> {
+    if let Some(limit) = policy.max_snapshot_file_bytes.filter(|&l| size > l) {
+        return Err(candidate_drift(
+            path,
+            &format!("file exceeds {limit} byte snapshot/commit limit"),
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn guard_candidate_path(
     worktree: &Path,
     rel_path: &str,
@@ -171,12 +190,7 @@ pub(super) fn guard_candidate_path(
     path_policy: &WorkspacePathPolicy,
 ) -> Result<(), AcddError> {
     let relative = Path::new(rel_path);
-    let invalid = |reason: &str| {
-        AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!("candidate '{rel_path}': {reason}"),
-        )
-    };
+    let invalid = |msg| candidate_drift(rel_path, msg);
     if index_mode == Some("160000") {
         return Err(invalid("submodule gitlink is not permitted"));
     }
@@ -205,13 +219,7 @@ pub(super) fn guard_candidate_path(
         return Ok(());
     };
     checked_child(worktree, relative).map_err(|err| snapshot_path_error(rel_path, err))?;
-    if let Some(limit) = path_policy.max_snapshot_file_bytes {
-        if metadata.len() > limit {
-            return Err(invalid(&format!(
-                "file exceeds {limit} byte snapshot/commit limit"
-            )));
-        }
-    }
+    check_blob_size(rel_path, metadata.len(), path_policy)?;
     if !path_policy.is_binary_extension_allowed(rel_path) {
         let mut file = open_confined(worktree, relative, OpenOptions::new().read(true))
             .map_err(|err| snapshot_path_error(rel_path, err))?;
@@ -249,6 +257,15 @@ pub fn current_scope_tree(
     worktree: &Path,
     scope: Option<&[String]>,
     path_policy: &WorkspacePathPolicy,
+) -> Result<TreeOid, AcddError> {
+    current_scope_tree_in(worktree, scope, path_policy, None)
+}
+
+fn current_scope_tree_in(
+    worktree: &Path,
+    scope: Option<&[String]>,
+    path_policy: &WorkspacePathPolicy,
+    object_dir: Option<(&Path, &Path)>,
 ) -> Result<TreeOid, AcddError> {
     let staged = list_stage_entries(worktree, None)?;
     let untracked = list_untracked_entries(worktree)?;
@@ -300,10 +317,171 @@ pub fn current_scope_tree(
         }
     }
 
-    let (temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
+    let (mut temp_index, _dir) = TemporaryGitIndex::create_temp(worktree)?;
+    if let Some((o, a)) = object_dir {
+        temp_index = temp_index.with_object_dir(o, a);
+    }
     temp_index.read_tree("--empty")?;
     temp_index.stage_paths(&existing_paths)?;
     temp_index.write_tree()
+}
+
+/// Format a single path for `GIT_ALTERNATE_OBJECT_DIRECTORIES` per `git(1)` quoting rules.
+pub(crate) fn format_git_alternate_object_dir(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if raw.contains([if cfg!(windows) { ';' } else { ':' }, '"']) {
+        format!("\"{}\"", raw.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        raw.into_owned()
+    }
+}
+
+fn sniff_pending_base_binaries(
+    idx: &TemporaryGitIndex,
+    blobs: &[(String, String)],
+) -> Result<(), AcddError> {
+    if blobs.is_empty() {
+        return Ok(());
+    }
+    let stdin: Vec<u8> = blobs
+        .iter()
+        .flat_map(|(oid, _)| oid.bytes().chain(std::iter::once(b'\n')))
+        .collect();
+    let out = idx.git_checked(&["cat-file", "--batch"], Some(&stdin))?;
+    let mut pos = 0usize;
+    for (_, path) in blobs {
+        let data = out.stdout[pos..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .and_then(|nl| {
+                let sz = std::str::from_utf8(&out.stdout[pos..pos + nl])
+                    .ok()?
+                    .rsplit(' ')
+                    .next()?
+                    .parse::<usize>()
+                    .ok()?;
+                pos += nl + 1;
+                let end = pos.checked_add(sz).filter(|&e| e <= out.stdout.len())?;
+                let slice = &out.stdout[pos..pos + sz.min(BINARY_SNIFF_BYTES)];
+                pos = (end + 1).min(out.stdout.len());
+                Some(slice)
+            })
+            .ok_or_else(|| candidate_drift(path, "invalid git cat-file stream"))?;
+        if data.contains(&0) {
+            return Err(candidate_drift(path, "binary file contains NUL bytes"));
+        }
+    }
+    Ok(())
+}
+
+/// Compute a read-only candidate snapshot preview in `git_cwd` using an isolated temporary
+/// `GIT_OBJECT_DIRECTORY` (`temp_dir/objects`) without writing into `real_objects`.
+pub fn preview_scope_tree(
+    git_cwd: &Path,
+    real_objects: &Path,
+    copy_src: &Path,
+    spec_path: Option<&str>,
+    pending_base: Option<&str>,
+    path_policy: &WorkspacePathPolicy,
+) -> Result<(TreeOid, Option<CommitOid>, ScopedTempDir), AcddError> {
+    let temp_dir = create_scoped_temp_dir("acdd-preview-obj")?;
+    let obj_dir = temp_dir.path().join("objects");
+    fs::create_dir_all(&obj_dir).map_err(|e| snapshot_path_error(obj_dir.display(), e))?;
+    let (tree, baseline) = if let Some(base) = pending_base {
+        let oid = run_git_stdout(
+            git_cwd,
+            &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+            None,
+            ErrorCode::ExternalGitDrift,
+        )?;
+        let commit = CommitOid::new(oid)?;
+        let idx = TemporaryGitIndex::new(git_cwd, temp_dir.path().join("index"))
+            .with_object_dir(&obj_dir, real_objects);
+        let tree_ref = format!("{}^{{tree}}", commit.as_str());
+        idx.read_tree(&tree_ref)?;
+        let tree_list = idx.git_checked(&["ls-tree", "-r", "-l", "-z", &tree_ref], None)?;
+        let spec_copy = match spec_path
+            .and_then(normalize_rel_path)
+            .filter(|n| path_policy.is_candidate_included(n))
+        {
+            Some(n) => match fs::symlink_metadata(copy_src.join(&n)) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(AcddError::new(
+                        ErrorCode::ExternalGitDrift,
+                        format!("refusing to copy symlink '{n}' into managed worktree"),
+                    ))
+                }
+                Ok(m) if m.is_file() => Some(n),
+                Ok(_) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(snapshot_path_error(&n, e)),
+            },
+            None => None,
+        };
+        let mut excl = Vec::new();
+        let mut sniff_blobs = Vec::new();
+        for rec in tree_list
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+        {
+            let Some(tab) = rec.iter().position(|&b| b == b'\t') else {
+                continue;
+            };
+            let mut parts = std::str::from_utf8(&rec[..tab])
+                .unwrap_or("")
+                .split_whitespace();
+            let (Some(mode), Some(_kind), Some(oid), Some(size_s)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let raw = &rec[tab + 1..];
+            match std::str::from_utf8(raw).ok().and_then(normalize_rel_path) {
+                Some(n) if path_policy.is_candidate_included(&n) => {
+                    if mode == "160000" {
+                        return Err(candidate_drift(&n, "submodule gitlink is not permitted"));
+                    }
+                    if mode.starts_with("100") && spec_copy.as_deref() != Some(n.as_str()) {
+                        let size = size_s.parse::<u64>().unwrap_or(0);
+                        check_blob_size(&n, size, path_policy)?;
+                        if size > 0 && !path_policy.is_binary_extension_allowed(&n) {
+                            sniff_blobs.push((oid.to_owned(), n));
+                        }
+                    }
+                }
+                _ => {
+                    excl.extend_from_slice(b":(literal)");
+                    excl.extend_from_slice(raw);
+                    excl.push(0);
+                }
+            }
+        }
+        sniff_pending_base_binaries(&idx, &sniff_blobs)?;
+        if !excl.is_empty() {
+            let rm_args = [
+                "rm",
+                "--cached",
+                "--quiet",
+                "--ignore-unmatch",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ];
+            idx.git_checked(&rm_args, Some(&excl))?;
+        }
+        if let Some(norm) = spec_copy {
+            guard_candidate_path(copy_src, &norm, None, path_policy)?;
+            let wt_arg = format!("--work-tree={}", copy_src.display());
+            idx.update_paths(&[&wt_arg, "add", "-f", "--"], &[norm])?;
+        }
+        (idx.write_tree()?, Some(commit))
+    } else {
+        (
+            current_scope_tree_in(git_cwd, None, path_policy, Some((&obj_dir, real_objects)))?,
+            super::commit::current_head_commit(git_cwd).ok(),
+        )
+    };
+    Ok((tree, baseline, temp_dir))
 }
 
 pub(crate) fn snapshot_prefix(run: &RunId, task: Option<&TaskRef>) -> String {

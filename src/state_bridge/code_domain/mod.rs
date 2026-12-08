@@ -3,6 +3,9 @@
 mod common;
 mod context;
 mod lint;
+mod review_signals;
+#[cfg(test)]
+mod review_signals_tests;
 mod seam;
 mod signature_scope;
 
@@ -57,6 +60,7 @@ impl DomainProvider for CodeDomainProvider {
                 },
                 ContextCapability::simple("external_callers"),
                 ContextCapability::simple("edit_pulse"),
+                ContextCapability::simple("review_signals"),
             ],
             supports_collection_context: false,
             tools: Vec::new(),
@@ -129,6 +133,7 @@ impl DomainProvider for CodeDomainProvider {
             "tests" => self.provide_tests(req),
             "external_callers" => self.provide_external_callers(req),
             "edit_pulse" => self.provide_edit_pulse(req),
+            "review_signals" => self.provide_review_signals(req),
             _ => Err(AcddError::new(
                 ErrorCode::DomainCapabilityUnavailable,
                 format!("unknown code context lens 'code.{lens}'"),
@@ -838,6 +843,10 @@ mod tests {
                     max_bytes: crate::state_bridge::common::TEST_LARGE_CONTEXT_MAX_BYTES,
                     path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
                     baseline_ref: None,
+                    candidate_tree: None,
+                    candidate_object_dir: None,
+                    rejected_claim_trees: Vec::new(),
+                    reserved_task_scopes: Vec::new(),
                     lens_globs: Vec::new(),
                     citation_text: None,
                     params: serde_json::Value::Null,

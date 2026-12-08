@@ -58,6 +58,7 @@ fn full_providers() -> CompositeDomainProvider {
                     input_schema: SchemaDef::object(),
                 },
                 ContextCapability::simple("external_callers"),
+                ContextCapability::simple("review_signals"),
             ],
             ..DomainCapabilities::default()
         },

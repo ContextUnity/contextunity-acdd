@@ -96,6 +96,7 @@ impl TestProvider {
                         input_schema: SchemaDef::object(),
                     },
                     ContextCapability::simple("external_callers"),
+                    ContextCapability::simple("review_signals"),
                 ],
                 supports_collection_context: false,
                 tools: vec![],

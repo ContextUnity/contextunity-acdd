@@ -6,11 +6,100 @@ use crate::types::{
 };
 use crate::usecases::config::StateEngineConfig;
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::git::run_git_raw;
+use acdd_core::ids::TreeOid;
+use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::post_save::list_all_blackboard_items;
-use crate::context::review_signals::compute_scoped_prod_net_loc;
+
+/// Run `git diff --no-ext-diff --no-renames -z <sub> <from> <to>` with optional alternate objects.
+pub fn git_diff_z(
+    wt: &Path,
+    sub: &str,
+    from: &str,
+    to: &str,
+    alt_object_dir: Option<&Path>,
+) -> Result<Vec<u8>, AcddError> {
+    let args = [
+        "-c",
+        "core.quotePath=false",
+        "diff",
+        "--no-ext-diff",
+        "--no-renames",
+        "-z",
+        sub,
+        from,
+        to,
+    ];
+    let alt = alt_object_dir.map(crate::git_ops::snapshot::format_git_alternate_object_dir);
+    let env: Vec<_> = alt
+        .as_deref()
+        .map(|s| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", s))
+        .into_iter()
+        .collect();
+    let out = run_git_raw(wt, &args, None, &env, None)
+        .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+    if !out.status.success() {
+        return Err(AcddError::new(
+            ErrorCode::ExternalGitDrift,
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(out.stdout)
+}
+
+/// Parse NUL-delimited `git diff --numstat -z` records into `(added, removed, raw_path)` tuples.
+pub fn parse_numstat(numstat: &[u8]) -> impl Iterator<Item = (i64, i64, &[u8])> {
+    numstat.split(|&b| b == 0).filter_map(|rec| {
+        let mut p = rec.splitn(3, |&b| b == b'\t');
+        let (a, d, path) = (p.next()?, p.next()?, p.next()?);
+        let col = |b: &[u8]| {
+            if b == b"-" {
+                Some(0)
+            } else {
+                std::str::from_utf8(b).ok()?.parse().ok()
+            }
+        };
+        Some((col(a)?, col(d)?, path))
+    })
+}
+
+/// Compute scoped production net LOC (`added - deleted`, excluding test paths) between `baseline` and `current`.
+pub fn compute_scoped_prod_net_loc(
+    wt: &Path,
+    baseline: &str,
+    current: &TreeOid,
+    scope: &[String],
+    policy: &WorkspacePathPolicy,
+    alt_object_dir: Option<&Path>,
+) -> Result<i64, AcddError> {
+    let raw = git_diff_z(wt, "--numstat", baseline, current.as_str(), alt_object_dir)?;
+    Ok(parse_numstat(&raw)
+        .filter_map(|(add, del, pb)| {
+            let rel = normalize_rel_path(&String::from_utf8_lossy(pb))?;
+            let in_scope = scope.is_empty() || policy.is_scope_admitted(&rel, scope);
+            (policy.is_candidate_included(&rel) && in_scope && !is_test_path(&rel))
+                .then_some(add - del)
+        })
+        .sum())
+}
+
+/// Return `true` when `rel` follows a known repository test path convention.
+pub fn is_test_path(rel: &str) -> bool {
+    let low = rel.to_ascii_lowercase();
+    let f = low.rsplit('/').next().unwrap_or(&low);
+    low.split('/')
+        .any(|s| matches!(s, "test" | "tests" | "__tests__"))
+        || matches!(f, "tests.rs" | "test.rs")
+        || f.starts_with("test_")
+        || f.contains(".test.")
+        || f.contains(".spec.")
+        || "_test.rs,_tests.rs,_test.go,_test.py,_spec.rb"
+            .split(',')
+            .any(|s| f.ends_with(s))
+}
 
 pub(super) fn enforce_blueprint_max_net_loc(
     config: &StateEngineConfig,
@@ -64,6 +153,7 @@ pub(super) fn enforce_blueprint_max_net_loc(
         &effective_tree,
         &admitted_scope,
         policy,
+        None,
     )?;
     if net_loc <= max_net_loc {
         return Ok(());
