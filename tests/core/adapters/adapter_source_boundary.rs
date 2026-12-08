@@ -104,7 +104,12 @@ fn only_acdd_yaml_is_auto_discovered_as_adapter() {
     assert_ne!(lw_true.digest, lw_omitted.digest);
     assert_ne!(lw_true.digest, lw_false.digest);
 
-    for bad_lint in ["    lint: null\n", "    lint: ~\n", "    lint:\n", "    lint: \"yes\"\n"] {
+    for bad_lint in [
+        "    lint: null\n",
+        "    lint: ~\n",
+        "    lint:\n",
+        "    lint: \"yes\"\n",
+    ] {
         workspace.write("acdd.yaml", &lw_cfg(bad_lint));
         let err = scanner::load_adapter(workspace.root(), None).unwrap_err();
         assert_eq!(

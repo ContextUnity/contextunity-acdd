@@ -461,20 +461,34 @@ impl DesignDepthConfig {
 
     /// Validate that thresholds are positive and string bindings are non-empty.
     pub fn validate(&self) -> Result<(), AcddError> {
-        if self.invariant.as_deref().is_some_and(|v| v.trim().is_empty()) {
-            return Err(schema_invalid("architecture.design_depth.invariant must not be empty when specified"));
+        if self
+            .invariant
+            .as_deref()
+            .is_some_and(|v| v.trim().is_empty())
+        {
+            return Err(schema_invalid(
+                "architecture.design_depth.invariant must not be empty when specified",
+            ));
         }
         if self.disabled_rules.iter().any(|r| r.trim().is_empty()) {
-            return Err(schema_invalid("architecture.design_depth.disabled_rules entries must not be empty"));
+            return Err(schema_invalid(
+                "architecture.design_depth.disabled_rules entries must not be empty",
+            ));
         }
         if self.tangle_max_members == 0 {
-            return Err(schema_invalid("architecture.design_depth.tangle_max_members must be >= 1"));
+            return Err(schema_invalid(
+                "architecture.design_depth.tangle_max_members must be >= 1",
+            ));
         }
         if self.shallow_module_min_external_fns == 0 {
-            return Err(schema_invalid("architecture.design_depth.shallow_module_min_external_fns must be >= 1"));
+            return Err(schema_invalid(
+                "architecture.design_depth.shallow_module_min_external_fns must be >= 1",
+            ));
         }
         if self.wide_directory_max_entries == 0 {
-            return Err(schema_invalid("architecture.design_depth.wide_directory_max_entries must be >= 1"));
+            return Err(schema_invalid(
+                "architecture.design_depth.wide_directory_max_entries must be >= 1",
+            ));
         }
         Ok(())
     }
@@ -569,10 +583,14 @@ pub const DEFAULT_LINT_ALLOW_PATH: &str = ".acdd/lint/allow.yaml";
 /// Filename excluded from `load_lint_architecture` rule merging inside `lint_dirs`.
 pub const LINT_ALLOW_FILE_NAME: &str = "allow.yaml";
 
-const fn default_allow_version() -> u32 { LintAllowFile::VERSION }
+const fn default_allow_version() -> u32 {
+    LintAllowFile::VERSION
+}
 
 /// Line-independent stable key for a single accepted lint finding in `.acdd/lint/allow.yaml`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct LintAllowEntry {
     pub rule_id: String,
@@ -585,18 +603,45 @@ pub struct LintAllowEntry {
 
 impl LintAllowEntry {
     /// Construct a normalized allow-baseline entry excluding line numbers.
-    pub fn from_parts(rule_id: &str, path: &str, symbol: Option<&str>, target: Option<&str>) -> Self {
-        let trim_opt = |v: Option<&str>| v.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    pub fn from_parts(
+        rule_id: &str,
+        path: &str,
+        symbol: Option<&str>,
+        target: Option<&str>,
+    ) -> Self {
+        let trim_opt = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
         let p = path.trim();
-        Self { rule_id: rule_id.trim().to_owned(), path: normalize_rel_path(p).unwrap_or_else(|| p.to_owned()), symbol: trim_opt(symbol), target: trim_opt(target) }
+        Self {
+            rule_id: rule_id.trim().to_owned(),
+            path: normalize_rel_path(p).unwrap_or_else(|| p.to_owned()),
+            symbol: trim_opt(symbol),
+            target: trim_opt(target),
+        }
     }
 
     /// Validate entry fields fail-closed.
     pub fn validate(&self) -> Result<(), AcddError> {
-        if self.rule_id.trim().is_empty() { return Err(schema_invalid("lint allow entry 'rule_id' must not be empty")); }
-        if normalize_rel_path(&self.path).is_none() { return Err(schema_invalid(format!("lint allow entry 'path' must be normalized relative, got '{}'", self.path))); }
-        if self.symbol.as_deref().is_some_and(|s| s.trim().is_empty()) || self.target.as_deref().is_some_and(|s| s.trim().is_empty()) {
-            return Err(schema_invalid("lint allow entry 'symbol'/'target' must not be empty"));
+        if self.rule_id.trim().is_empty() {
+            return Err(schema_invalid(
+                "lint allow entry 'rule_id' must not be empty",
+            ));
+        }
+        if normalize_rel_path(&self.path).is_none() {
+            return Err(schema_invalid(format!(
+                "lint allow entry 'path' must be normalized relative, got '{}'",
+                self.path
+            )));
+        }
+        if self.symbol.as_deref().is_some_and(|s| s.trim().is_empty())
+            || self.target.as_deref().is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(schema_invalid(
+                "lint allow entry 'symbol'/'target' must not be empty",
+            ));
         }
         Ok(())
     }
@@ -613,7 +658,12 @@ pub struct LintAllowFile {
 }
 
 impl Default for LintAllowFile {
-    fn default() -> Self { Self { version: Self::VERSION, entries: Vec::new() } }
+    fn default() -> Self {
+        Self {
+            version: Self::VERSION,
+            entries: Vec::new(),
+        }
+    }
 }
 
 impl LintAllowFile {
@@ -621,34 +671,55 @@ impl LintAllowFile {
 
     /// Construct a normalized, deterministically sorted allow baseline from raw entries.
     pub fn from_entries(mut entries: Vec<LintAllowEntry>) -> Self {
-        for e in &mut entries { *e = LintAllowEntry::from_parts(&e.rule_id, &e.path, e.symbol.as_deref(), e.target.as_deref()); }
+        for e in &mut entries {
+            *e = LintAllowEntry::from_parts(
+                &e.rule_id,
+                &e.path,
+                e.symbol.as_deref(),
+                e.target.as_deref(),
+            );
+        }
         entries.sort();
         entries.dedup();
-        Self { version: Self::VERSION, entries }
+        Self {
+            version: Self::VERSION,
+            entries,
+        }
     }
 
     /// Parse and strictly validate a YAML allow-baseline payload.
     pub fn parse_yaml(yaml: &str) -> Result<Self, AcddError> {
-        let parsed: Self = serde_yaml::from_str(yaml).map_err(|err| schema_invalid(format!("invalid lint allow file: {err}")))?;
+        let parsed: Self = serde_yaml::from_str(yaml)
+            .map_err(|err| schema_invalid(format!("invalid lint allow file: {err}")))?;
         parsed.validate()?;
         Ok(Self::from_entries(parsed.entries))
     }
 
     /// Validate schema version and every entry fail-closed.
     pub fn validate(&self) -> Result<(), AcddError> {
-        if self.version != Self::VERSION { return Err(schema_invalid(format!("unsupported lint allow file version {}; expected {}", self.version, Self::VERSION))); }
+        if self.version != Self::VERSION {
+            return Err(schema_invalid(format!(
+                "unsupported lint allow file version {}; expected {}",
+                self.version,
+                Self::VERSION
+            )));
+        }
         self.entries.iter().try_for_each(LintAllowEntry::validate)
     }
 
     /// Serialize to deterministic YAML after normalizing and sorting entries.
     pub fn to_yaml(&self) -> Result<String, AcddError> {
         self.validate()?;
-        serde_yaml::to_string(&Self::from_entries(self.entries.clone())).map_err(|err| schema_invalid(format!("failed to serialize lint allow file: {err}")))
+        serde_yaml::to_string(&Self::from_entries(self.entries.clone()))
+            .map_err(|err| schema_invalid(format!("failed to serialize lint allow file: {err}")))
     }
 }
 
 fn seg_norm_eq(a: &str, b: &str) -> bool {
-    a == b || (a.contains(['-', '_']) && b.contains(['-', '_']) && a.replace('-', "_") == b.replace('-', "_"))
+    a == b
+        || (a.contains(['-', '_'])
+            && b.contains(['-', '_'])
+            && a.replace('-', "_") == b.replace('-', "_"))
 }
 
 fn segs_eq(a: &[&str], b: &[&str]) -> bool {
@@ -657,30 +728,71 @@ fn segs_eq(a: &[&str], b: &[&str]) -> bool {
 
 /// Parse valid, non-wildcard blueprint `outgoing_seams` contract refs into path segments.
 pub fn parse_deferred_seams(raw_seams: &[String]) -> Vec<Vec<&str>> {
-    raw_seams.iter().filter_map(|raw| {
-        let t = raw.trim();
-        if t.is_empty() || t.contains(|c: char| c.is_whitespace() || "*?{}()/\\".contains(c)) { return None; }
-        let segs: Vec<&str> = t.split("::").flat_map(|p| p.split('.')).collect();
-        let bad = segs.len() < 2
-            || segs.iter().any(|s| s.is_empty() || !s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
-            || segs.iter().all(|s| matches!(*s, "crate" | "crates" | "src" | "lib" | "mod" | "self" | "super" | "main"));
-        (!bad).then_some(segs)
-    }).collect()
+    raw_seams
+        .iter()
+        .filter_map(|raw| {
+            let t = raw.trim();
+            if t.is_empty() || t.contains(|c: char| c.is_whitespace() || "*?{}()/\\".contains(c)) {
+                return None;
+            }
+            let segs: Vec<&str> = t.split("::").flat_map(|p| p.split('.')).collect();
+            let bad = segs.len() < 2
+                || segs.iter().any(|s| {
+                    s.is_empty()
+                        || !s
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                })
+                || segs.iter().all(|s| {
+                    matches!(
+                        *s,
+                        "crate" | "crates" | "src" | "lib" | "mod" | "self" | "super" | "main"
+                    )
+                });
+            (!bad).then_some(segs)
+        })
+        .collect()
 }
 
 /// Match an indexed symbol/export qualname against a parsed `outgoing_seams` segment slice.
 pub fn qualname_matches_seam(qn: &str, pkg_ident: Option<&str>, seam: &[&str]) -> bool {
     let nsegs: Vec<&str> = qn.split('.').filter(|s| !s.is_empty()).collect();
-    if nsegs.is_empty() || seam.is_empty() { return false; }
-    if segs_eq(seam, &nsegs) { return true; }
-    let after_src = nsegs.iter().position(|&s| s == "src").map(|i| &nsegs[i + 1..]);
-    let after_lib = after_src.and_then(|r| r.first().filter(|&&s| matches!(s, "lib" | "main")).map(|_| &r[1..]))
-        .or_else(|| nsegs.first().filter(|&&s| matches!(s, "lib" | "main")).map(|_| &nsegs[1..]));
-    let local = |r: &[&str]| !r.is_empty() && (after_src.is_some_and(|s| segs_eq(r, s)) || after_lib.is_some_and(|s| segs_eq(r, s)));
-    if seam[0] == "crate" { return local(&seam[1..]); }
+    if nsegs.is_empty() || seam.is_empty() {
+        return false;
+    }
+    if segs_eq(seam, &nsegs) {
+        return true;
+    }
+    let after_src = nsegs
+        .iter()
+        .position(|&s| s == "src")
+        .map(|i| &nsegs[i + 1..]);
+    let after_lib = after_src
+        .and_then(|r| {
+            r.first()
+                .filter(|&&s| matches!(s, "lib" | "main"))
+                .map(|_| &r[1..])
+        })
+        .or_else(|| {
+            nsegs
+                .first()
+                .filter(|&&s| matches!(s, "lib" | "main"))
+                .map(|_| &nsegs[1..])
+        });
+    let local = |r: &[&str]| {
+        !r.is_empty()
+            && (after_src.is_some_and(|s| segs_eq(r, s))
+                || after_lib.is_some_and(|s| segs_eq(r, s)))
+    };
+    if seam[0] == "crate" {
+        return local(&seam[1..]);
+    }
     let cdir = (nsegs.len() >= 2 && nsegs[0] == "crates").then_some(nsegs[1]);
     let cident = pkg_ident.or(cdir);
-    (seam[0] == "crates" && seam.len() >= 3 && cdir.is_some_and(|d| seg_norm_eq(d, seam[1])) && local(&seam[2..]))
+    (seam[0] == "crates"
+        && seam.len() >= 3
+        && cdir.is_some_and(|d| seg_norm_eq(d, seam[1]))
+        && local(&seam[2..]))
         || (cident.is_some_and(|c| seg_norm_eq(c, seam[0])) && local(&seam[1..]))
         || (seam[0] != "crates" && local(seam))
 }

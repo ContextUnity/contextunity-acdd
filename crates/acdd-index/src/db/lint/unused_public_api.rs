@@ -1,10 +1,10 @@
 use super::dead_tails::DeadTailsNode;
 use super::types::{is_test_context_path, LintScope, LintViolation};
+use super::unused_public_api_emit::{emit_export_violations, emit_item_violations, ModuleExport};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use crate::typed_facts::decode_facts;
-use acdd_core::lint::{LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -19,18 +19,6 @@ struct StoredExportBinding {
     module: Option<String>,
     #[serde(default)]
     star: bool,
-}
-
-struct ModuleExport {
-    module_hash: i64,
-    module_qualname: String,
-    mod_path: String,
-    name: String,
-    target_expr: String,
-    star: bool,
-    line: usize,
-    target_paths: HashSet<String>,
-    target_hashes: HashSet<i64>,
 }
 
 struct ReexportEdge {
@@ -1124,123 +1112,45 @@ fn mark_signature_reachable_types(
     Ok(())
 }
 
-fn push_violation(
-    violations: &mut Vec<LintViolation>,
-    path: String,
-    line: usize,
-    message: String,
-    symbol: String,
-    suggestion: &str,
-) {
-    violations.push(LintViolation {
-        category: LintCategory::DeadTails,
-        rule_id: "dead_tails.unused_public_api".to_owned(),
-        severity: LintSeverity::Error,
-        path,
-        line: Some(line),
-        message,
-        invariant: Some("INV-SURFACE-COMPATIBILITY".to_owned()),
-        rule_source: None,
-        symbol: Some(symbol),
-        target: None,
-        suggestion: Some(suggestion.to_owned()),
-    });
-}
-
-fn emit_export_violations(
-    scope: &LintScope,
-    exports: &[ModuleExport],
-    live_exports: &[bool],
-    violations: &mut Vec<LintViolation>,
-) {
-    for (idx, exp) in exports.iter().enumerate() {
-        if live_exports[idx] || !scope.in_scope(&exp.mod_path) {
-            continue;
-        }
-        let msg = if exp.star {
-            format!(
-                "unused or test-only glob `pub use {}` in '{}'",
-                exp.target_expr, exp.module_qualname
-            )
-        } else {
-            format!(
-                "unused or test-only `pub use` re-export '{}' in '{}'",
-                exp.name, exp.module_qualname
-            )
-        };
-        push_violation(
-            violations,
-            exp.mod_path.clone(),
-            exp.line,
-            msg,
-            format!("{}.{}", exp.module_qualname, exp.name),
-            "Remove unused `pub use` or narrow visibility to `pub(crate)` / `#[cfg(test)]`.",
-        );
-    }
-}
-
-fn emit_item_violations(
-    scope: &LintScope,
-    nodes: &HashMap<i64, DeadTailsNode>,
+fn mark_deferred_public_seams(
+    ctx: &ExportResolutionCtx<'_>,
     enum_qualnames: &HashSet<&str>,
     build_script_files: &HashSet<String>,
-    live_nodes: &HashSet<i64>,
-    violations: &mut Vec<LintViolation>,
+    deferred_public_seams: &[String],
+    state: &mut LiveExportState,
+    live_nodes: &mut HashSet<i64>,
 ) {
-    let mut live_qualnames: HashSet<&str> = live_nodes
-        .iter()
-        .filter_map(|h| nodes.get(h).map(|n| n.qualname.as_str()))
-        .collect();
-    for h in live_nodes {
-        if let Some(node) = nodes
-            .get(h)
-            .filter(|n| n.kind == NodeKind::Constant.as_str())
-        {
-            if let Some((parent_qn, _)) = node.qualname.rsplit_once('.') {
-                if enum_qualnames.contains(parent_qn) {
-                    live_qualnames.insert(parent_qn);
-                }
-            }
-        }
-    }
-    for node in nodes.values() {
-        if !should_track_public_item(node, enum_qualnames, build_script_files)
-            || live_nodes.contains(&node.hash)
-            || live_qualnames.contains(node.qualname.as_str())
-            || !scope.in_scope(&node.path)
-        {
-            continue;
-        }
-        push_violation(
-            violations,
-            node.path.clone(),
-            node.line.max(1) as usize,
-            format!(
-                "public {} '{}' lacks non-test cross-module production callers",
-                node.kind, node.qualname
-            ),
-            node.qualname.clone(),
-            "Narrow to private/`pub(crate)`/`#[cfg(test)]` or delete unused compatibility item.",
-        );
-    }
-}
-
-fn mark_deferred_public_seams(ctx: &ExportResolutionCtx<'_>, enum_qualnames: &HashSet<&str>, build_script_files: &HashSet<String>, deferred_public_seams: &[String], state: &mut LiveExportState, live_nodes: &mut HashSet<i64>) {
     let seams = acdd_core::lint::parse_deferred_seams(deferred_public_seams);
-    if seams.is_empty() { return; }
+    if seams.is_empty() {
+        return;
+    }
     let matches_any = |qn: &str, p: &str| {
-        let pkg = ctx.dep_registry.and_then(|r| r.rust_package_for_path(p)).map(|(_, n)| n);
-        seams.iter().any(|s| acdd_core::lint::qualname_matches_seam(qn, pkg, s))
+        let pkg = ctx
+            .dep_registry
+            .and_then(|r| r.rust_package_for_path(p))
+            .map(|(_, n)| n);
+        seams
+            .iter()
+            .any(|s| acdd_core::lint::qualname_matches_seam(qn, pkg, s))
     };
     for (idx, exp) in ctx.exports.iter().enumerate() {
-        if !exp.star && !state.live_exports[idx] && matches_any(&format!("{}.{}", exp.module_qualname, exp.name), &exp.mod_path) {
+        if !exp.star
+            && !state.live_exports[idx]
+            && matches_any(
+                &format!("{}.{}", exp.module_qualname, exp.name),
+                &exp.mod_path,
+            )
+        {
             state.live_exports[idx] = true;
             state.live_targets_by_export[idx].extend(exp.target_hashes.iter().copied());
             live_nodes.extend(exp.target_hashes.iter().copied());
         }
     }
     for node in ctx.nodes.values() {
-        if !live_nodes.contains(&node.hash) && should_track_public_item(node, enum_qualnames, build_script_files) && matches_any(&node.qualname, &node.path) {
+        if !live_nodes.contains(&node.hash)
+            && should_track_public_item(node, enum_qualnames, build_script_files)
+            && matches_any(&node.qualname, &node.path)
+        {
             live_nodes.insert(node.hash);
         }
     }
@@ -1311,8 +1221,20 @@ pub(super) fn collect_unused_public_api_violations(
             .push(idx);
     }
 
-    let mut ev = collect_edge_evidence(conn, nodes, &qual_to_hashes, &export_lookup, &local_facts_data.module_import_aliases)?;
-    expand_reexport_targets(&ev.reexport_edges, &exports_by_module, nodes, &qual_to_hashes, &mut exports);
+    let mut ev = collect_edge_evidence(
+        conn,
+        nodes,
+        &qual_to_hashes,
+        &export_lookup,
+        &local_facts_data.module_import_aliases,
+    )?;
+    expand_reexport_targets(
+        &ev.reexport_edges,
+        &exports_by_module,
+        nodes,
+        &qual_to_hashes,
+        &mut exports,
+    );
     let metas: Vec<ExportMeta<'_>> = exports
         .iter()
         .map(|exp| {
@@ -1345,11 +1267,32 @@ pub(super) fn collect_unused_public_api_violations(
         dep_registry: dep_registry.as_ref(),
     };
     mark_live_exports(&ctx, &ev, &mut state);
-    apply_unresolved_dependencies(conn, &ctx, &local_facts_data.mixed_prod_refs, &ev.consumer_imported_names, &mut state, &mut ev.live_nodes)?;
-    mark_deferred_public_seams(&ctx, &enum_qualnames, &build_script_files, deferred_public_seams, &mut state, &mut ev.live_nodes);
+    apply_unresolved_dependencies(
+        conn,
+        &ctx,
+        &local_facts_data.mixed_prod_refs,
+        &ev.consumer_imported_names,
+        &mut state,
+        &mut ev.live_nodes,
+    )?;
+    mark_deferred_public_seams(
+        &ctx,
+        &enum_qualnames,
+        &build_script_files,
+        deferred_public_seams,
+        &mut state,
+        &mut ev.live_nodes,
+    );
     propagate_live_reexports(&ctx, &ev.reexport_edges, &mut state, &mut ev.live_nodes);
     mark_signature_reachable_types(conn, nodes, &ev.same_file_refs, &mut ev.live_nodes)?;
     emit_export_violations(scope, &exports, &state.live_exports, violations);
-    emit_item_violations(scope, nodes, &enum_qualnames, &build_script_files, &ev.live_nodes, violations);
+    emit_item_violations(
+        scope,
+        nodes,
+        &enum_qualnames,
+        &ev.live_nodes,
+        |node| should_track_public_item(node, &enum_qualnames, &build_script_files),
+        violations,
+    );
     Ok(())
 }

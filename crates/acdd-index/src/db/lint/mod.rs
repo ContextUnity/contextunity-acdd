@@ -12,6 +12,7 @@ mod rules;
 mod syntax;
 mod types;
 mod unused_public_api;
+mod unused_public_api_emit;
 
 use super::paging;
 use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, LintCategory, LintSeverity};
@@ -190,9 +191,16 @@ pub fn run_lint_with_diff(
 
     let bypass_allow = diff.is_some_and(|d| d.bypass_allow);
     let custom_allow_path = diff.and_then(|d| d.custom_allow_path);
-    let suppressed = if bypass_allow { 0 } else {
-        request.workspace_root.and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose()).transpose()?
-            .map_or(0, |allow_file| allow::filter_violations(&mut violations, &allow_file))
+    let suppressed = if bypass_allow {
+        0
+    } else {
+        request
+            .workspace_root
+            .and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose())
+            .transpose()?
+            .map_or(0, |allow_file| {
+                allow::filter_violations(&mut violations, &allow_file)
+            })
     };
 
     let mut errors = 0usize;
@@ -240,7 +248,9 @@ pub fn run_lint_with_diff(
         "next_offset": page["next_offset"],
         "generation": page["generation"],
     });
-    if suppressed > 0 { response["summary"]["suppressed"] = json!(suppressed); }
+    if suppressed > 0 {
+        response["summary"]["suppressed"] = json!(suppressed);
+    }
     if !diff_reuse_hints.is_empty() {
         response["diff_reuse_hints"] = json!(diff_reuse_hints);
     }

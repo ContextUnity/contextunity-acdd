@@ -102,9 +102,9 @@ Changing workflow, state, or output formatting settings does **not** trigger a c
 - **Rebuilds the code index**: `roots`, `docs`, `ignore`, `sensitive`, `limits`, `linked_workspaces`, `owners`, `aliases`, `lint_dirs` (and `.acdd/lint/*.yaml` contents), and `adapter_version`.
 - **Never rebuilds the code index**: `specs` (and its `workflow`, `prefixes`, `digits`, `roadmap`), `specs_dirs`, `workflows_dirs`, `roadmap`, `state_db`, `retain_traces`, `modules`, `preset`, `response`, and `debug`.
 
-### Architectural zones, rules, and complexity limits (`lint_dirs:` & `.acdd/lint/*.yaml`)
+### Architectural zones, rules, design-depth, and complexity limits (`lint_dirs:` & `.acdd/lint/*.yaml`)
 
-Architectural zones, static `ArchRuleSpec` boundary rules, `unused_public_api`, and `ComplexityLimits` live in external YAML files under `lint_dirs:` (default `[".acdd/lint"]`, loaded and merged deterministically with fail-closed duplicate-zone/rule/scalar checks; inline `architecture:` in `acdd.yaml` is rejected by strict schema validation):
+Architectural zones, static `ArchRuleSpec` boundary rules, `unused_public_api`, `ComplexityLimits`, and `DesignDepthConfig` live in external YAML files under `lint_dirs:` (default `[".acdd/lint"]`, loaded and merged deterministically with fail-closed duplicate-zone/rule/scalar checks; inline `architecture:` in `acdd.yaml` is rejected by strict schema validation):
 
 ```yaml
 # .acdd/lint/architecture.yaml
@@ -112,6 +112,16 @@ unused_public_api: true
 complexity:
   severity: warn
   invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+design_depth:
+  enabled: true
+  severity: warn
+  invariant: INV-DESIGN-DEPTH-LINTS
+  tangle_max_members: 7
+  shallow_module_min_external_fns: 7
+  wide_directory_max_entries: 15
+  field_leak_enabled: true
+  field_leak_guarded_types: []
+  disabled_rules: []
 zones:
   core: ["crates/acdd-core/src/**"]
   state: ["crates/acdd-state/src/**"]
@@ -133,6 +143,8 @@ rules:
 - **`zones`**: named path-glob sets reusable across `.acdd/lint/*.yaml` rules and fenced `acdd-rule` blocks inside `docs/**` (zone names referenced in docs are validated during indexing and lint).
 - **`rules`**: list of lint rules (`allow_only_dependencies`, `forbid_dependency`, `single_owner`, `boundary_entry`, `ast_pattern`, `forbid_cycles`, `must_implement`, `doc_integrity`).
 - **`complexity`**: `ComplexityLimits` (`severity: warn`, optional `invariant: null`, optional positive `max_file_prod_lines`, optional positive `max_cognitive_complexity`). AST `cognitive_complexity` and `max_nesting_depth` are recorded in `node.details` telemetry; `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded` (when `max_file_prod_lines` is set), and `syntax.cognitive_complexity_exceeded` (when `max_cognitive_complexity` is set) use `complexity.severity` and bind to `invariant` so `enforced_invariant_ids` marks it `[ENFORCED]`.
+- **`design_depth`**: `DesignDepthConfig` (`enabled: true`, `severity: warn`, optional `invariant: null`, `disabled_rules: []`, `tangle_max_members: 7`, `shallow_module_min_external_fns: 7`, `wide_directory_max_entries: 15`, `field_leak_enabled: true`, `field_leak_guarded_types: []`). Evaluates built-in language-agnostic `arch.design_depth.tangle`, `arch.design_depth.shallow_module`, `arch.design_depth.wide_directory`, and `mutates`-backed `arch.design_depth.field_leak` under `LintCategory::Arch` over indexed SQLite graph facts and path dictionaries.
+- **`.acdd/lint/allow.yaml` (`LintAllowFile`)**: operator-managed baseline file (`version: 1`, `entries: [{ rule_id, path, symbol?, target? }]`) regenerated via `acdd lint --categories all --write-allow` (or `--allow-file <PATH>`). Excluded from `load_lint_architecture` rule merging and `adapter.digest` so baseline updates never trigger index rebuilds.
 
 ## Cold-build memory budget
 

@@ -52,7 +52,10 @@ pub(super) fn collect_design_depth_violations(
 }
 
 fn is_source_language(lang: &str) -> bool {
-    !matches!(lang, "markdown" | "toml" | "yaml" | "json" | "text" | "plaintext")
+    !matches!(
+        lang,
+        "markdown" | "toml" | "yaml" | "json" | "text" | "plaintext"
+    )
 }
 
 fn is_node_excluded(index: &LintIndexData, node: &super::types::IndexedNode) -> bool {
@@ -151,7 +154,10 @@ fn collect_tangles(
             continue;
         }
         let rep = members[0];
-        let labels: Vec<String> = members.iter().map(|n| format!("{} ({})", n.name, n.path)).collect();
+        let labels: Vec<String> = members
+            .iter()
+            .map(|n| format!("{} ({})", n.name, n.path))
+            .collect();
         push_violation(
             violations,
             cfg,
@@ -197,7 +203,12 @@ fn collect_shallow_modules(
                 && index.file_language(&n.path).is_some_and(is_source_language)
         })
         .collect();
-    modules.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)).then_with(|| a.id.cmp(&b.id)));
+    modules.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.line.cmp(&b.line))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     for module in modules {
         let mut subtree = HashSet::new();
@@ -277,7 +288,10 @@ fn collect_wide_directory(
             } else {
                 format!("{name}/")
             };
-            dir_entries.entry(parent.to_owned()).or_default().insert(entry);
+            dir_entries
+                .entry(parent.to_owned())
+                .or_default()
+                .insert(entry);
             cur = parent;
             first = false;
         }
@@ -286,7 +300,10 @@ fn collect_wide_directory(
         } else {
             format!("{cur}/")
         };
-        dir_entries.entry(String::new()).or_default().insert(root_entry);
+        dir_entries
+            .entry(String::new())
+            .or_default()
+            .insert(root_entry);
     }
 
     for (dir, entries) in dir_entries {
@@ -299,7 +316,12 @@ fn collect_wide_directory(
             violations,
             cfg,
             RULE_WIDE_DIRECTORY,
-            (display_dir.to_owned(), None, Some(display_dir.to_owned()), None),
+            (
+                display_dir.to_owned(),
+                None,
+                Some(display_dir.to_owned()),
+                None,
+            ),
             format!(
                 "wide directory '{}' has {} source entries (max {}): [{}]",
                 display_dir,
@@ -341,7 +363,8 @@ fn collect_field_leaks(
         if edge.kind != "mutates" || !index.scope.in_scope(&edge.path) {
             continue;
         }
-        let (Some(caller), Some(field)) = (nodes.get(&edge.src_hash), nodes.get(&edge.dst_hash)) else {
+        let (Some(caller), Some(field)) = (nodes.get(&edge.src_hash), nodes.get(&edge.dst_hash))
+        else {
             continue;
         };
         let Some(&owner_hash) = field_owner.get(&field.hash) else {
@@ -350,7 +373,10 @@ fn collect_field_leaks(
         let Some(owner) = nodes.get(&owner_hash) else {
             continue;
         };
-        if is_node_excluded(index, caller) || is_node_excluded(index, field) || is_node_excluded(index, owner) {
+        if is_node_excluded(index, caller)
+            || is_node_excluded(index, field)
+            || is_node_excluded(index, owner)
+        {
             continue;
         }
         let receiver_base = caller

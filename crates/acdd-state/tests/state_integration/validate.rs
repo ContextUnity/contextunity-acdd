@@ -744,9 +744,10 @@ fn validate_workspace_config_profile_and_spec_matrix() {
     let lw_valid = validate_workspace(lw_val_root, None, None, &providers).unwrap();
     assert!(lw_valid.valid, "{lw_valid:?}");
     assert!(
-        lw_valid.diagnostics.iter().any(|d| {
-            d.code == "CONFIG_VALID" && d.message.contains("3 linked workspaces")
-        }),
+        lw_valid
+            .diagnostics
+            .iter()
+            .any(|d| { d.code == "CONFIG_VALID" && d.message.contains("3 linked workspaces") }),
         "expected 3 linked workspaces in CONFIG_VALID diagnostic: {lw_valid:?}"
     );
     for bad_lw_yaml in [

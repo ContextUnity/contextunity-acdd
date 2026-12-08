@@ -164,9 +164,10 @@ fn design_depth_lints_matrix() {
     .unwrap();
     let clean_items = clean_res["items"].as_array().unwrap();
     assert!(
-        !clean_items
-            .iter()
-            .any(|v| v["rule_id"].as_str().unwrap_or("").starts_with("arch.design_depth.")),
+        !clean_items.iter().any(|v| v["rule_id"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("arch.design_depth.")),
         "clean fixture should have 0 design-depth findings, got: {clean_items:?}"
     );
 
@@ -237,11 +238,11 @@ fn design_depth_lints_matrix() {
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
-    let rule_ids: BTreeSet<&str> = items
-        .iter()
-        .filter_map(|v| v["rule_id"].as_str())
-        .collect();
-    assert!(rule_ids.contains("arch.design_depth.tangle"), "missing tangle: {items:?}");
+    let rule_ids: BTreeSet<&str> = items.iter().filter_map(|v| v["rule_id"].as_str()).collect();
+    assert!(
+        rule_ids.contains("arch.design_depth.tangle"),
+        "missing tangle: {items:?}"
+    );
     assert!(
         rule_ids.contains("arch.design_depth.shallow_module"),
         "missing shallow_module: {items:?}"
@@ -252,19 +253,21 @@ fn design_depth_lints_matrix() {
     );
     assert!(
         !items.iter().any(|v| {
-            v["rule_id"] == "arch.design_depth.tangle"
-                && v["path"] == "app/small_rec.py"
+            v["rule_id"] == "arch.design_depth.tangle" && v["path"] == "app/small_rec.py"
         }),
         "2-symbol intra-module cycle should not trigger tangle: {items:?}"
     );
     assert!(
-        !items.iter().any(|v| v["rule_id"] == "arch.design_depth.field_leak"),
+        !items
+            .iter()
+            .any(|v| v["rule_id"] == "arch.design_depth.field_leak"),
         "own-method / class-init mutates must not trigger field_leak: {items:?}"
     );
 
     // 3. Disablement by short id + threshold override + allow-baseline suppression.
     let mut disabled_cfg = arch_cfg.clone();
-    disabled_cfg.design_depth.disabled_rules = vec!["shallow-module".to_owned(), "tangle".to_owned()];
+    disabled_cfg.design_depth.disabled_rules =
+        vec!["shallow-module".to_owned(), "tangle".to_owned()];
     disabled_cfg.design_depth.wide_directory_max_entries = 16;
     disabled_cfg.design_depth.field_leak_enabled = false;
     let disabled_res = run_lint(
@@ -295,7 +298,9 @@ fn design_depth_lints_matrix() {
             )
         })
         .collect();
-    let allow_yaml = LintAllowFile::from_entries(allow_entries).to_yaml().unwrap();
+    let allow_yaml = LintAllowFile::from_entries(allow_entries)
+        .to_yaml()
+        .unwrap();
     ws.write(".acdd/lint/allow.yaml", &allow_yaml);
     let baselined_res = run_lint(
         &conn,
@@ -348,7 +353,10 @@ fn design_depth_lints_matrix() {
         invariant: Some("   ".to_owned()),
         ..Default::default()
     };
-    assert_eq!(invalid_inv.validate().unwrap_err().code, ErrorCode::WorkflowSchemaInvalid);
+    assert_eq!(
+        invalid_inv.validate().unwrap_err().code,
+        ErrorCode::WorkflowSchemaInvalid
+    );
     let _ = enforced_invariant_ids(&conn, &[]);
     drop(conn);
 
@@ -378,7 +386,11 @@ fn design_depth_lints_matrix() {
         )
         .unwrap();
     let conf_id: i64 = rw_conn
-        .query_row("SELECT evidence_id FROM coverage_evidence LIMIT 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT evidence_id FROM coverage_evidence LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     rw_conn
         .execute(
@@ -410,6 +422,10 @@ fn design_depth_lints_matrix() {
     )
     .unwrap();
     let leaks = leak_res["items"].as_array().unwrap();
-    assert_eq!(leaks.len(), 1, "expected only external caller field_leak: {leaks:?}");
+    assert_eq!(
+        leaks.len(),
+        1,
+        "expected only external caller field_leak: {leaks:?}"
+    );
     assert_eq!(leaks[0]["line"], 7);
 }

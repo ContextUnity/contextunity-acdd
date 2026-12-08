@@ -426,7 +426,10 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             allow_file,
         } => {
             if let Some(mut live_paths) = live_edit {
-                anyhow::ensure!(!write_allow && allow_file.is_none(), "--write-allow and --allow-file cannot be combined with --live-edit");
+                anyhow::ensure!(
+                    !write_allow && allow_file.is_none(),
+                    "--write-allow and --allow-file cannot be combined with --live-edit"
+                );
                 if let Some(t) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     live_paths.insert(0, t.to_owned());
                 }
@@ -498,30 +501,59 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             };
             match (write_allow, allow_file.as_deref()) {
                 (true, custom_path) => {
-                    let (rel_path, norm) = db_lint::allow::resolve_confined_allow_rel(ctx.root, custom_path)?;
+                    let (rel_path, norm) =
+                        db_lint::allow::resolve_confined_allow_rel(ctx.root, custom_path)?;
                     let mut all_violations = Vec::new();
                     let mut next_offset = Some(0usize);
                     let mut scan_gen = generation;
                     while let Some(off) = next_offset {
-                        let p = QueryOptions::resolve(&ResponsePolicy::default(), Some(100), off, None, scan_gen.take())?;
-                        let req_page = db_lint::LintRequest { page: &p, ..lint_req };
-                        let diff = db_lint::LintDiffContext { bypass_allow: true, custom_allow_path: custom_path, ..Default::default() };
+                        let p = QueryOptions::resolve(
+                            &ResponsePolicy::default(),
+                            Some(100),
+                            off,
+                            None,
+                            scan_gen.take(),
+                        )?;
+                        let req_page = db_lint::LintRequest {
+                            page: &p,
+                            ..lint_req
+                        };
+                        let diff = db_lint::LintDiffContext {
+                            bypass_allow: true,
+                            custom_allow_path: custom_path,
+                            ..Default::default()
+                        };
                         let resp = reader.run_lint_with_diff(&req_page, Some(&diff))?;
-                        scan_gen = resp.get("generation").and_then(Value::as_str).map(str::to_owned);
+                        scan_gen = resp
+                            .get("generation")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         if let Some(items) = resp.get("items").and_then(Value::as_array) {
                             all_violations.extend(items.iter().cloned());
                         }
-                        next_offset = resp.get("next_offset").and_then(Value::as_u64).map(|n| n as usize);
+                        next_offset = resp
+                            .get("next_offset")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize);
                     }
-                    let allow_obj = db_lint::allow::allow_file_from_violation_values(&all_violations);
-                    crate::state_bridge::code_domain::write_lint_allow_file(ctx.root, &rel_path, &allow_obj)?;
-                    let diff = db_lint::LintDiffContext { custom_allow_path: custom_path, ..Default::default() };
+                    let allow_obj =
+                        db_lint::allow::allow_file_from_violation_values(&all_violations);
+                    crate::state_bridge::code_domain::write_lint_allow_file(
+                        ctx.root, &rel_path, &allow_obj,
+                    )?;
+                    let diff = db_lint::LintDiffContext {
+                        custom_allow_path: custom_path,
+                        ..Default::default()
+                    };
                     let mut resp = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
                     resp["allow_baseline"] = json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
                     resp
                 }
                 (false, Some(p)) => {
-                    let diff = db_lint::LintDiffContext { custom_allow_path: Some(p), ..Default::default() };
+                    let diff = db_lint::LintDiffContext {
+                        custom_allow_path: Some(p),
+                        ..Default::default()
+                    };
                     reader.run_lint_with_diff(&lint_req, Some(&diff))?
                 }
                 (false, None) => reader.run_lint(&lint_req)?,

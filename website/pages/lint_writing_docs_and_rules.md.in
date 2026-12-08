@@ -185,7 +185,20 @@ acdd lint --categories all
 # Scope to one directory or file, filter by category/rule/severity
 acdd lint src/billing/ --categories arch,duplicates,dead_tails --severity error
 acdd lint --rule INV-NO-RAW-GIT
+
+# Regenerate the operator-managed allow-file baseline (.acdd/lint/allow.yaml)
+acdd lint --categories all --write-allow
 ```
+
+### Design-depth lints & allow-file baselines
+
+`acdd lint` includes built-in language-agnostic design-depth checks under `arch`:
+- `arch.design_depth.tangle`: cross-module or >7-member symbol SCCs.
+- `arch.design_depth.shallow_module`: modules exposing >7 externally called functions without hiding more than they show.
+- `arch.design_depth.wide_directory`: directories with >15 source entries.
+- `arch.design_depth.field_leak`: cross-type `mutates` accesses to guarded fields.
+
+Tune thresholds or disable individual rules in `.acdd/lint/*.yaml` under `design_depth:`, and use `.acdd/lint/allow.yaml` (updated explicitly via `--write-allow` or overridden with `--allow-file`) to suppress accepted legacy findings while failing on new ones.
 
 ### MCP usage (`code_map_lint`)
 Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, and pagination (`limit`, `offset`, `generation`).

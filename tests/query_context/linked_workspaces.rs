@@ -421,8 +421,14 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
             ws.write("src/dup_a.py", dup);
             ws.write("src/dup_b.py", dup);
             ws.write("src/dead.py", "def unused_helper():\n    return 99\n");
-            ws.write("src/cyc_a.py", "import cyc_b\ndef fa():\n    return cyc_b.fb()\n");
-            ws.write("src/cyc_b.py", "import cyc_a\ndef fb():\n    return cyc_a.fa()\n");
+            ws.write(
+                "src/cyc_a.py",
+                "import cyc_b\ndef fa():\n    return cyc_b.fb()\n",
+            );
+            ws.write(
+                "src/cyc_b.py",
+                "import cyc_a\ndef fb():\n    return cyc_a.fa()\n",
+            );
             ws.write("src/callee.py", "def secret():\n    return 1\n");
             ws.write(
                 "src/caller.py",
@@ -571,7 +577,9 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
 
     let paths1 = collect_paths(&phase1["all_lint"]);
     assert!(
-        paths1.iter().any(|p| p.starts_with("src/") || p.starts_with("docs/")),
+        paths1
+            .iter()
+            .any(|p| p.starts_with("src/") || p.starts_with("docs/")),
         "expected primary workspace violations: {paths1:?}"
     );
     assert!(
@@ -587,7 +595,14 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     let by_cat1 = phase1["all_lint"]["summary"]["by_category"]
         .as_object()
         .unwrap();
-    for cat in ["arch", "docs", "syntax", "duplicates", "dead_tails", "cycles"] {
+    for cat in [
+        "arch",
+        "docs",
+        "syntax",
+        "duplicates",
+        "dead_tails",
+        "cycles",
+    ] {
         assert!(
             by_cat1.get(cat).and_then(Value::as_u64).unwrap_or(0) > 0,
             "expected non-zero {cat} violations from primary + lint:true workspace: {by_cat1:?}"

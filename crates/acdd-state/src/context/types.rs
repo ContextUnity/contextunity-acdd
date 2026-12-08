@@ -190,21 +190,48 @@ pub(crate) fn baseline_ref_from_node_record(node: &GateNodeRecord) -> Option<Str
 }
 
 /// Canonical git baseline reference (`earliest task GateClaimRecord.claim_tree` -> `parent_task.claim_tree` -> `node.claim_tree` for `in_place`, `baseline_commit` for `worktree`).
-pub(crate) fn baseline_ref_for_node(snapshot: &RunGraphSnapshot, node: &GateNodeRecord) -> Option<String> {
+pub(crate) fn baseline_ref_for_node(
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+) -> Option<String> {
     if node.isolation == crate::types::IsolationMode::Worktree {
         return baseline_ref_from_node_record(node);
     }
-    let parent_task = node.parent_id.as_deref().and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid));
-    let earliest = snapshot.claims.iter().enumerate().filter(|(_, c)| {
-        !c.claim_tree.as_str().bytes().all(|b| b == b'0')
-            && (c.node_id == node.node_id || node.task_ref.as_ref().is_some_and(|tr| {
-                snapshot.nodes.iter().any(|n| n.node_id == c.node_id && n.task_ref.as_ref() == Some(tr))
-            }))
-    }).min_by(|(ia, a), (ib, b)| {
-        (a.claimed_at.as_str(), a.claim_revision, a.claim_id.unwrap_or(i64::MAX), *ia)
-            .cmp(&(b.claimed_at.as_str(), b.claim_revision, b.claim_id.unwrap_or(i64::MAX), *ib))
-    }).map(|(_, c)| c.claim_tree.to_string());
-    earliest.or_else(|| parent_task.and_then(|p| non_zero_tree_ref(p.claim_tree.as_ref())))
+    let parent_task = node
+        .parent_id
+        .as_deref()
+        .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid));
+    let earliest = snapshot
+        .claims
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            !c.claim_tree.as_str().bytes().all(|b| b == b'0')
+                && (c.node_id == node.node_id
+                    || node.task_ref.as_ref().is_some_and(|tr| {
+                        snapshot
+                            .nodes
+                            .iter()
+                            .any(|n| n.node_id == c.node_id && n.task_ref.as_ref() == Some(tr))
+                    }))
+        })
+        .min_by(|(ia, a), (ib, b)| {
+            (
+                a.claimed_at.as_str(),
+                a.claim_revision,
+                a.claim_id.unwrap_or(i64::MAX),
+                *ia,
+            )
+                .cmp(&(
+                    b.claimed_at.as_str(),
+                    b.claim_revision,
+                    b.claim_id.unwrap_or(i64::MAX),
+                    *ib,
+                ))
+        })
+        .map(|(_, c)| c.claim_tree.to_string());
+    earliest
+        .or_else(|| parent_task.and_then(|p| non_zero_tree_ref(p.claim_tree.as_ref())))
         .or_else(|| baseline_ref_from_node_record(node))
 }
 
