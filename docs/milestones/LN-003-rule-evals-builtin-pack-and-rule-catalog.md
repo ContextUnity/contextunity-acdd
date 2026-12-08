@@ -30,11 +30,13 @@ invariants:
   - 'INV-BUILTIN-RULE-PACK: Language-agnostic rules (pass-through functions, per-function complexity ratchet, test-only parameters in production signatures, and the LN-002 design-depth lints) ship embedded in the binary with default thresholds; a repository disables or tunes each by id in .acdd/lint, and embedded rules carry the same ids, fixtures, and documentation as repository rules.'
   - 'INV-DIFF-SCOPED-LINT: acdd lint --staged | --changed | --base <ref> reports only findings located in the selected change set, using the same baseline owner as gate lint, and exits non-zero only on error-severity findings.'
   - 'INV-RULE-CATALOG: Every active rule (embedded or repository) is listable with id, kind, severity, selectors, invariant, origin, and fix text; each finding prints its rule fix text; acdd docs check fails on an acdd-rule block or INV reference that names a missing rule id or zone, and on an error-severity rule whose invariant has no documentation section.'
+  - 'INV-NON-FRAGILE-DEAD-TAILS: dead_tails resolves framework subclass/protocol entrypoints and test_context_paths declaratively via .acdd/frameworks/ manifests across all languages, treats explicit package exports (EdgeKind::Exports / package manifest entrypoints) and referenced_symbols from status: planned specs as live contracts/planned_seams, and classifies property/setter/inline-lambda callables accurately.'
 acceptance_criteria:
   - 'AC-01: GIVEN rules with example fixtures, WHEN acdd lint eval runs, THEN every rule reports matched/mismatched outcomes per fixture and the command exits 1 on any mismatch; GIVEN a rule whose selector matches no indexed file, WHEN acdd validate runs, THEN it warns naming the rule.'
   - 'AC-02: GIVEN a workspace without .acdd/lint, WHEN acdd lint runs on fixtures with a pass-through function, a function whose complexity grew past its baseline, and a production parameter only ever passed from tests, THEN the embedded rules report each; GIVEN .acdd/lint disabling one embedded id, THEN that rule is silent.'
   - 'AC-03: GIVEN staged, unstaged, and committed changes, WHEN acdd lint runs with --staged, --changed, and --base, THEN each reports only findings inside its change set and exits 0 when only warnings remain.'
   - 'AC-04: GIVEN repository and embedded rules, WHEN acdd lint --list-rules and acdd guide lint run, THEN both list every active rule with origin and fix text in Markdown and JSON; WHEN docs reference a missing rule id or an error rule lacks an invariant section, THEN acdd docs check fails; the website rules page is generated from the same catalog.'
+  - 'AC-05: GIVEN fixtures with declarative subclass_entrypoints and test_context_paths in .acdd/frameworks/, explicit package exports (EdgeKind::Exports / package manifest entrypoints), a symbol referenced only by a status: planned milestone, and @property/setter/inline lambda, WHEN acdd lint --categories dead_tails runs, THEN none of them are flagged as dead_tails while unreferenced private helpers still fail.'
 required_skills:
   - acdd
   - contract-planning
@@ -80,7 +82,7 @@ status: planned
 
 ```yaml
 task_ref: builtin-universal-rule-pack
-target: "Embed a language-agnostic rule pack (pass-through functions, per-function complexity ratchet over stored cognitive complexity, test-only production parameters, LN-002 design-depth lints) with default thresholds, overridable or disabled by id in .acdd/lint"
+target: "Embed a language-agnostic rule pack (pass-through functions, per-function complexity ratchet over stored cognitive complexity, test-only production parameters, LN-002 design-depth lints with generated-file/stub exclusion for wide_directory and shallow_module) with default thresholds, overridable or disabled by id in .acdd/lint"
 contract_revision: 1
 depends_on:
   - rule-evals-and-rule-hygiene
@@ -118,6 +120,28 @@ status: planned
 
 - **Wave**: `1` (disjoint from `builtin-universal-rule-pack` except `crates/acdd-index/src/db/lint/`, split by submodule) | **Budget**: `~300` net prod LOC.
 
+### task: dead-tails-public-contract-and-planned-seams
+
+```yaml
+task_ref: dead-tails-public-contract-and-planned-seams
+target: "Make dead_tails language-universal and non-fragile: add declarative subclass_entrypoints and test_context_paths to .acdd/frameworks/ manifests, treat EdgeKind::Exports/package-manifest entrypoints and planned-spec referenced_symbols as live/planned_seams, and classify @property/setter/inline-lambda callables accurately"
+contract_revision: 1
+depends_on:
+  - rule-evals-and-rule-hygiene
+tags:
+  - default
+scope:
+  - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/db/lint/dead_tails.rs
+  - crates/acdd-index/src/scanner/
+  - tests/query_context/
+  - tests/languages/
+  - docs/reference/framework-manifests.md
+status: planned
+```
+
+- **Wave**: `1` | **Budget**: `~350` net prod LOC.
+
 ### task: rule-catalog-and-docs
 
 ```yaml
@@ -127,6 +151,7 @@ contract_revision: 1
 depends_on:
   - builtin-universal-rule-pack
   - diff-scoped-lint
+  - dead-tails-public-contract-and-planned-seams
 tags:
   - default
   - docs

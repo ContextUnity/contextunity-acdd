@@ -17,5 +17,4 @@ The `docs/plans/` directory holds design documents, architectural proposals, res
 
 ## Active plans
 
-- [Design-Depth Lint Baseline Remediation, Field-Leak Fidelity, and ScopedTempDir Relocation Plan](design-depth-remediation.md) (`doc_type: plan`, `status: planned`): staged burn-down of the 98 `.acdd/lint/allow.yaml` baseline entries, deferred `arch.design_depth.field_leak` indexer fidelity, and `LN-001` `ScopedTempDir` `#[cfg(test)]` relocation.
 - [Research Study: Declarative Tree-sitter Queries (.scm) for Language Onboarding](declarative-tree-sitter-queries-study.md) (`doc_type: plan`, `status: planned`).
