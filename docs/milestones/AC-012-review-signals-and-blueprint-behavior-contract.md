@@ -94,7 +94,7 @@ scope:
   - tests/acdd/claim_knapsack_and_sql_callers.rs
   - tests/acdd/spec_schemas/paths.rs
   - docs/reference/tasks.md
-status: planned
+status: completed
 subtasks:
   - subtask_ref: review-signals
     title: "Compute and render the three review signals inside the Tier 1 claim budget"
@@ -120,7 +120,7 @@ scope:
   - docs/reference/workflows.md
   - website/
   - CHANGELOG.md
-status: planned
+status: completed
 subtasks:
   - subtask_ref: schema-required-fields
     title: "Make the slice fields and spec_audit required in the embedded code workflow proof schemas"
@@ -170,7 +170,7 @@ scope:
   - docs/reference/
   - skills/acdd/
   - website/
-status: planned
+status: completed
 subtasks:
   - subtask_ref: declarative-fail-map-schema-and-validation
     title: "Support scalar fail: <gate> or ordered fail: { <kind>: <gate> | { to, reset_context? } } in GateDef and validate route keys against proof rejection schemas"
