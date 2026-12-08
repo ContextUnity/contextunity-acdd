@@ -404,8 +404,12 @@ pub(crate) fn handle_verify_with_failure_return(
         changed_paths: lint_changed_paths,
         test_target: req.test_target.clone(),
         path_policy: policy.clone(),
-        baseline_ref: crate::context::baseline_ref_for_node(node),
+        baseline_ref: crate::context::baseline_ref_for_node(&loaded.snapshot, node),
         node_tags: node.tags.clone(),
+        deferred_public_seams: crate::context::slices::extract_deferred_public_seams(
+            &loaded.snapshot,
+            node,
+        ),
     };
     let (mut check_results, index_generation, live_files_digest) =
         run_gate_checks(provider, &gate_def, &check_req)?;

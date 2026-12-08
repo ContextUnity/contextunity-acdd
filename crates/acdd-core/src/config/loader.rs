@@ -251,6 +251,13 @@ fn load_lint_architecture(
     let mut unused_api_owner: Option<String> = None;
 
     for file in files {
+        if Path::new(&file.rel_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            == Some(crate::lint::LINT_ALLOW_FILE_NAME)
+        {
+            continue;
+        }
         let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
             config_schema_err(format!(
                 "lint file '{}' is not valid UTF-8: {err}",

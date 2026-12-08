@@ -297,6 +297,7 @@ scope: [src/core/scoped.rs]
         path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
         baseline_ref: None,
         node_tags: vec![],
+        deferred_public_seams: vec![],
     };
     let FreshnessObservation::Passed {
         index_generation: Some(_),
@@ -1040,6 +1041,7 @@ pub fn free_from_a(v: u32) -> u32 {
             path_policy: exposure_policy.clone(),
             baseline_ref: Some("HEAD".to_owned()),
             node_tags: vec![],
+            deferred_public_seams: vec![],
         };
         let outcome = providers
             .run_check(

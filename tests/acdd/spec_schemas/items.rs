@@ -843,6 +843,7 @@ fn docs_specs_parameterized_required_and_freshness_matrix() {
         path_policy: WorkspacePathPolicy::default(),
         baseline_ref: None,
         node_tags: Vec::new(),
+        deferred_public_seams: Vec::new(),
     };
 
     // 1. Unknown spec selector fails closed.

@@ -51,9 +51,13 @@ pub(crate) struct ReuseHint {
 
 /// Explicit candidate diff provenance for diff-aware lint checks.
 #[derive(Debug, Clone, Copy)]
+#[derive(Default)]
 pub struct LintDiffContext<'a> {
     pub diff_paths: &'a [String],
     pub baseline_ref: Option<&'a str>,
+    pub deferred_public_seams: &'a [String],
+    pub custom_allow_path: Option<&'a std::path::Path>,
+    pub bypass_allow: bool,
 }
 
 /// Live in-memory file overlay injected into canonical symbol duplicate scanning.

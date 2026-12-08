@@ -266,6 +266,9 @@ pub struct DomainCheckReq {
     /// Effective task/node tags for domain checks (e.g. `["docs"]`).
     #[serde(default)]
     pub node_tags: Vec<String>,
+    /// Blueprint `outgoing_seams` contract references declared for this task (empty on run-level gates).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deferred_public_seams: Vec<String>,
 }
 
 /// Fail-closed check verdict (`Passed | Failed`, never `NotApplicable`).
@@ -1209,6 +1212,7 @@ mod tests {
             path_policy: WorkspacePathPolicy::default(),
             baseline_ref: None,
             node_tags: vec![],
+            deferred_public_seams: vec![],
         }
     }
 

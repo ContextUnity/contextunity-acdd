@@ -333,8 +333,12 @@ pub(super) fn observe_existing_trace_freshness(
         changed_paths: live_changed_paths,
         test_target: effective_test_target.map(ToOwned::to_owned),
         path_policy: policy.clone(),
-        baseline_ref: crate::context::baseline_ref_for_node(node),
+        baseline_ref: crate::context::baseline_ref_for_node(snapshot, node),
         node_tags: node.tags.clone(),
+        deferred_public_seams: crate::context::slices::extract_deferred_public_seams(
+            snapshot,
+            node,
+        ),
     };
     let mut live_index_gens = Vec::new();
     let mut live_salts = Vec::new();

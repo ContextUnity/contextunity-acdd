@@ -34,6 +34,7 @@ fn make_check_req(root: &Path, scope: Vec<String>) -> DomainCheckReq {
         path_policy: WorkspacePathPolicy::default(),
         baseline_ref: None,
         node_tags: Vec::new(),
+        deferred_public_seams: Vec::new(),
     }
 }
 

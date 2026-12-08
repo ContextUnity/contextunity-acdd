@@ -1407,3 +1407,161 @@ fn domain_context_req_forwards_graph_metadata_and_shard_baseline_fallback() {
     let calls = recorded.0.lock().unwrap();
     assert_eq!(calls[1].1.candidate_tree, None);
 }
+
+#[test]
+fn baseline_ref_and_deferred_public_seams_in_memory_matrix() {
+    use crate::types::{ArtifactKind, GateArtifactRecord, GateClaimRecord};
+    let mut base = base_request();
+    base.node.isolation = IsolationMode::InPlace;
+    base.node.node_id = "task:t1:build".to_owned();
+    base.node.parent_id = Some("task:t1".to_owned());
+    let zero = TreeOid::new("0".repeat(40)).unwrap();
+    let t1 = TreeOid::new("1".repeat(40)).unwrap();
+    let t2 = TreeOid::new("2".repeat(40)).unwrap();
+    let t_parent = TreeOid::new("3".repeat(40)).unwrap();
+    let commit = CommitOid::new("4".repeat(40)).unwrap();
+    base.node.claim_tree = Some(t2.clone());
+    base.node.baseline_commit = Some(commit.clone());
+
+    let task_container = GateNodeRecord {
+        node_id: "task:t1".to_owned(),
+        parent_id: None,
+        kind: NodeKind::Container,
+        gate_id: "__task__".to_owned(),
+        claim_tree: None,
+        ..base.node.clone()
+    };
+    let review_node = GateNodeRecord {
+        node_id: "task:t1:review".to_owned(),
+        gate_id: "review".to_owned(),
+        ..base.node.clone()
+    };
+    let t2_open = GateNodeRecord {
+        node_id: "task:t2".to_owned(),
+        parent_id: None,
+        kind: NodeKind::Container,
+        task_ref: Some(TaskRef::new("t2").unwrap()),
+        gate_id: "__task__".to_owned(),
+        status: NodeStatus::Ready,
+        ..base.node.clone()
+    };
+    let t3_done = GateNodeRecord {
+        node_id: "task:t3".to_owned(),
+        parent_id: None,
+        kind: NodeKind::Container,
+        task_ref: Some(TaskRef::new("t3").unwrap()),
+        gate_id: "__task__".to_owned(),
+        status: NodeStatus::Completed,
+        ..base.node.clone()
+    };
+    let pre_gate = GateNodeRecord {
+        node_id: "root:blueprint_synthesis.synthesize".to_owned(),
+        parent_id: Some("root:blueprint_synthesis".to_owned()),
+        task_ref: None,
+        gate_id: "synthesize".to_owned(),
+        seq_order: 0,
+        status: NodeStatus::Completed,
+        ..base.node.clone()
+    };
+    let pre_cont = GateNodeRecord {
+        node_id: "root:blueprint_synthesis".to_owned(),
+        parent_id: None,
+        kind: NodeKind::Container,
+        task_ref: None,
+        gate_id: "blueprint_synthesis".to_owned(),
+        seq_order: 0,
+        status: NodeStatus::Completed,
+        ..base.node.clone()
+    };
+    let tasks_cont = GateNodeRecord {
+        node_id: "tasks#0".to_owned(),
+        parent_id: None,
+        kind: NodeKind::Container,
+        task_ref: None,
+        gate_id: "tasks".to_owned(),
+        seq_order: 1,
+        ..base.node.clone()
+    };
+    let integration = GateNodeRecord {
+        node_id: "root:integration_review".to_owned(),
+        parent_id: None,
+        task_ref: None,
+        gate_id: "integration_review".to_owned(),
+        ..base.node.clone()
+    };
+    let mk_claim = |id, nid: &str, rev, tree: &TreeOid, at: &str| GateClaimRecord {
+        claim_id: Some(id),
+        run_id: base.run.run_id.clone(),
+        node_id: nid.to_owned(),
+        claim_revision: rev,
+        worker_id: base.worker_id.clone(),
+        session_fingerprint: None,
+        worktree: "/tmp/ws".to_owned(),
+        span_id: "0123456789abcdef".to_owned(),
+        claim_tree: tree.clone(),
+        claimed_at: at.to_owned(),
+        ended_at: None,
+        outcome: ClaimOutcome::Active,
+    };
+
+    let mut snap = crate::types::RunGraphSnapshot {
+        run: base.run.clone(),
+        nodes: vec![
+            task_container.clone(),
+            base.node.clone(),
+            review_node.clone(),
+            t2_open,
+            t3_done,
+            pre_gate,
+            pre_cont,
+            tasks_cont,
+            integration.clone(),
+        ],
+        dependencies: Vec::new(),
+        subtasks: Vec::new(),
+        claims: vec![
+            mk_claim(2, "task:t1:build", 2, &t2, "2026-01-01T00:02:00Z"),
+            mk_claim(1, "task:t1:build", 1, &t1, "2026-01-01T00:01:00Z"),
+            mk_claim(3, "task:t1:review", 1, &t2, "2026-01-01T00:03:00Z"),
+            mk_claim(4, "root:integration_review", 1, &t1, "2026-01-01T00:04:00Z"),
+            mk_claim(5, "root:integration_review", 2, &t2, "2026-01-01T00:05:00Z"),
+        ],
+        traces: Vec::new(),
+        artifacts: vec![GateArtifactRecord {
+            snapshot_commit: None,
+            run_id: base.run.run_id.clone(),
+            node_id: "root:blueprint_synthesis.synthesize".to_owned(),
+            claim_revision: 1,
+            kind: ArtifactKind::Proof,
+            payload_json: json!({
+                "tasks": {
+                    "t1": {
+                        "outgoing_seams": [
+                            { "target_task": "t2", "contract_type": "shared_type", "contract_ref": "crate::open_seam", "specification": "ok" },
+                            { "target_task": "t3", "contract_type": "shared_type", "contract_ref": "crate::done_seam", "specification": "done" },
+                            { "target_task": "t2", "contract_type": "shared_type", "contract_ref": "  ", "specification": "blank" }
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        }],
+    };
+    assert_eq!(baseline_ref_for_node(&snap, &base.node).as_deref(), Some(t1.as_str()));
+    assert_eq!(baseline_ref_for_node(&snap, &review_node).as_deref(), Some(t1.as_str()));
+    assert_eq!(baseline_ref_for_node(&snap, &integration).as_deref(), Some(t1.as_str()));
+    assert_eq!(
+        slices::extract_deferred_public_seams(&snap, &base.node),
+        vec!["crate::open_seam".to_owned()]
+    );
+    assert!(slices::extract_deferred_public_seams(&snap, &integration).is_empty());
+
+    // Zero claim falls back to parent_task.claim_tree; Worktree uses baseline_commit.
+    snap.claims = vec![mk_claim(1, "task:t1:build", 1, &zero, "2026-01-01T00:01:00Z")];
+    snap.nodes[0].claim_tree = Some(t_parent.clone());
+    assert_eq!(baseline_ref_for_node(&snap, &base.node).as_deref(), Some(t_parent.as_str()));
+    let mut wt_node = base.node.clone();
+    wt_node.isolation = IsolationMode::Worktree;
+    assert_eq!(baseline_ref_for_node(&snap, &wt_node).as_deref(), Some(commit.as_str()));
+}

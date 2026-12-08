@@ -676,6 +676,12 @@ pub enum Command {
         /// Strictly read-only live post-edit advisory pulse for 1+ workspace-relative paths.
         #[arg(long = "live-edit", num_args = 1..)]
         live_edit: Option<Vec<String>>,
+        /// Operator-only: regenerate `.acdd/lint/allow.yaml` (or `--allow-file`) from current lint findings.
+        #[arg(long = "write-allow", alias = "regenerate-allow")]
+        write_allow: bool,
+        /// Optional workspace-relative allow-baseline file path (default `.acdd/lint/allow.yaml`).
+        #[arg(long = "allow-file")]
+        allow_file: Option<PathBuf>,
     },
     /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | validate | lifecycle | gates | subtasks | code`).
     Guide {

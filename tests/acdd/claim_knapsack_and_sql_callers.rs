@@ -600,6 +600,7 @@ fn sql_table_external_callers_and_signature_scope_seam_matrix() {
                     path_policy: WorkspacePathPolicy::default(),
                     baseline_ref: None,
                     node_tags: vec![],
+                    deferred_public_seams: vec![],
                 },
             )
             .unwrap()

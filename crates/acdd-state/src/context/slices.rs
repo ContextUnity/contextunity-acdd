@@ -198,6 +198,31 @@ pub(crate) fn extract_pre_task_slice(
     slice_for_task_from_proof(&val, task_ref)
 }
 
+/// Extract declared `outgoing_seams` contract refs for a non-terminal task gate (empty on run-level gates or completed targets).
+pub(crate) fn extract_deferred_public_seams(graph: &RunGraphSnapshot, node: &GateNodeRecord) -> Vec<String> {
+    let Some(tref) = (node.kind == NodeKind::Gate).then_some(node.task_ref.as_ref()).flatten() else {
+        return Vec::new();
+    };
+    let Some(seams) = extract_pre_task_slice(graph, tref.as_str())
+        .and_then(|s| s.get("outgoing_seams")?.as_array().cloned())
+    else {
+        return Vec::new();
+    };
+    let mut refs = std::collections::BTreeSet::new();
+    for seam in seams {
+        let Some(cref) = seam.get("contract_ref").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let done = seam.get("target_task").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).is_some_and(|tr| {
+            graph.nodes.iter().any(|n| n.is_shard_root() && n.task_ref.as_ref().map(|t| t.as_str()) == Some(tr) && n.status == NodeStatus::Completed)
+        });
+        if !done {
+            refs.insert(cref.to_owned());
+        }
+    }
+    refs.into_iter().collect()
+}
+
 fn completed_predecessor_proof_entries<'a>(
     graph: &'a RunGraphSnapshot,
     node: &GateNodeRecord,

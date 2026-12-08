@@ -754,6 +754,7 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         path_policy: WorkspacePathPolicy::default(),
         baseline_ref: None,
         node_tags: vec![],
+        deferred_public_seams: vec![],
     };
     let d0 = providers_code
         .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)

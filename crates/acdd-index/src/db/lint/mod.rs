@@ -1,5 +1,6 @@
 //! Unified language-agnostic architectural, graph hygiene, syntax, and documentation lint engine.
 
+pub mod allow;
 mod arch;
 mod cycles;
 mod dead_tails;
@@ -148,11 +149,13 @@ pub fn run_lint_with_diff(
         )?;
     }
     if categories.contains(&LintCategory::DeadTails) {
+        let deferred_public_seams = diff.map_or(&[][..], |d| d.deferred_public_seams);
         dead_tails::collect_dead_tails_violations(
             conn,
             &index.scope,
             request.workspace_root,
             arch_cfg.unused_public_api,
+            deferred_public_seams,
             &mut violations,
         )?;
     }
@@ -176,6 +179,13 @@ pub fn run_lint_with_diff(
             .then_with(|| a.category.cmp(&b.category))
     });
     violations.dedup();
+
+    let bypass_allow = diff.is_some_and(|d| d.bypass_allow);
+    let custom_allow_path = diff.and_then(|d| d.custom_allow_path);
+    let suppressed = if bypass_allow { 0 } else {
+        request.workspace_root.and_then(|r| allow::load_allow_file(r, custom_allow_path).transpose()).transpose()?
+            .map_or(0, |allow_file| allow::filter_violations(&mut violations, &allow_file))
+    };
 
     let mut errors = 0usize;
     let mut warnings = 0usize;
@@ -222,6 +232,7 @@ pub fn run_lint_with_diff(
         "next_offset": page["next_offset"],
         "generation": page["generation"],
     });
+    if suppressed > 0 { response["summary"]["suppressed"] = json!(suppressed); }
     if !diff_reuse_hints.is_empty() {
         response["diff_reuse_hints"] = json!(diff_reuse_hints);
     }
