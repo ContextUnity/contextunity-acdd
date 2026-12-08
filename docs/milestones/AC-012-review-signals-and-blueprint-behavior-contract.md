@@ -194,12 +194,18 @@ scope:
   - crates/acdd-core/src/ports.rs
   - crates/acdd-state/src/context/
   - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/src/usecases/submit/mod.rs
   - crates/acdd-state/src/workflow/embedded/code.yaml
   - src/state_bridge/code_domain/
   - src/state_bridge/docs_domain/
   - crates/acdd-state/tests/state_integration/usecases_queries_lifecycle.rs
+  - crates/acdd-state/tests/state_integration/profile.rs
+  - crates/acdd-state/tests/state_integration/validate.rs
+  - crates/acdd-state/tests/state_integration/usecases_e2e.rs
   - tests/acdd/
+  - tests/mcp/harness_contract.rs
   - .acdd/lint/rules.yaml
+  - .acdd/workflows/default.yaml
   - docs/adr/0004-domain-provider-spi-and-plugin-tools.md
   - docs/reference/workflows.md
   - docs/reference/tasks.md
@@ -228,7 +234,7 @@ scope:
   - crates/acdd-state/src/usecases/queries.rs
   - crates/acdd-state/src/machine/schedule.rs
   - crates/acdd-state/src/machine/claim.rs
-  - crates/acdd-state/tests/state_integration/machine/claim.rs
+  - crates/acdd-state/tests/state_integration/machine/schedule_claim_verify.rs
   - crates/acdd-state/tests/state_integration/roadmap_query_waves.rs
 status: planned
 subtasks:
