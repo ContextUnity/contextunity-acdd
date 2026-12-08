@@ -13,13 +13,18 @@ owners:
   - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/lint/
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/usecases/
   - crates/acdd-state/src/validate.rs
   - crates/acdd-state/tests/state_integration/validate.rs
-  - src/state_bridge/code_domain/lint.rs
+  - src/state_bridge/code_domain/
+  - src/state_bridge/docs_domain/tests.rs
+  - src/cli/
+  - src/mcp/
   - .acdd/lint/
   - tests/core/
   - tests/query_context/
   - tests/acdd/
+  - tests/mcp/harness_contract.rs
   - docs/reference/
   - docs/architecture/modularity.md
   - website/
@@ -29,10 +34,10 @@ invariants:
   - 'INV-DESIGN-DEPTH-LINTS: tangle, shallow-module, field-leak, and wide-directory are computed from indexed graph and layout facts (no new parser), report the members, modules, and sites a reader needs to fix them holistically (with a compact text picture of the shape, capped within the lint output budget), and ship as built-in language-agnostic rules with default thresholds that .acdd/lint can tune or disable by id.'
   - 'INV-ALLOW-BASELINE: An allow file records accepted existing findings by stable key; lint fails only on findings absent from it, and regenerating it is an explicit operator command, never an automatic gate side effect.'
   - 'INV-SEAM-DEFERRED-PUBLIC-API: On task build/review, unused_public_api exempts only public items the blueprint slice declares in outgoing_seams for a later task; integration_review and run_tests evaluate them without exemption.'
-  - 'INV-STABLE-INPLACE-RATCHET-BASELINE: In-place runs compare the file-size ratchet against the tree captured at the task first claim, so re-claims that recapture claim_tree never raise an oversized file allowance.'
+  - 'INV-STABLE-INPLACE-RATCHET-BASELINE: In-place runs compare the file-size ratchet against the tree captured at the task first claim (resolved from the earliest GateClaimRecord.claim_tree across the task gates, with parent_task.claim_tree as fallback), so re-claims that recapture claim_tree never raise an oversized file allowance.'
   - 'INV-LINKED-WORKSPACE-LINT-OPT-IN: linked_workspaces[].lint defaults to false so linked workspaces remain indexed for docs/code queries and acdd-rule discovery without emitting lint violations unless explicitly opted in with lint: true.'
 acceptance_criteria:
-  - 'AC-01: GIVEN fixtures with a cross-module symbol cycle, a module whose externally used functions exceed the threshold while hiding no more than it shows, a struct field written or borrowed outside its owner, and a directory with more source members than the threshold, WHEN acdd lint runs, THEN each lint reports exactly its fixture with members and sites, and the clean fixture reports nothing.'
+  - 'AC-01: GIVEN fixtures with a cross-module symbol cycle (tangle), a module whose externally used functions exceed the threshold while hiding no more than it shows (shallow-module), a directory with more source members than the threshold (wide-directory), and an indexed cross-type field mutates edge (field-leak seam; full cross-type write/borrow/index/method-call extraction deferred to a follow-up indexer milestone), WHEN acdd lint runs, THEN each lint reports exactly its fixture with members and sites, and the clean fixture reports nothing.'
   - 'AC-02: GIVEN an allow file listing existing findings, WHEN a change adds a new finding of any rule kind, THEN lint fails only on the new finding; removing a listed finding never fails.'
   - 'AC-03: GIVEN a blueprint slice declaring a public symbol in outgoing_seams, WHEN the producer task build runs code.lint with dead_tails, THEN unused_public_api skips that symbol, still reports undeclared unused public symbols, and integration_review reports the declared symbol if it has no production caller.'
   - 'AC-04: GIVEN acdd.yaml with linked_workspaces entries where lint is omitted/false vs true, WHEN acdd lint runs, THEN diagnostics originating in lint: false linked workspaces are suppressed while indexing (get_doc, acdd_search, code_map_*, acdd-rule discovery) stays intact, and diagnostics from lint: true linked workspaces are emitted.'
@@ -76,16 +81,29 @@ tags:
 scope:
   - crates/acdd-core/src/lint.rs
   - crates/acdd-core/src/ports.rs
+  - crates/acdd-core/src/config/loader.rs
+  - crates/acdd-index/src/db/lint/allow.rs
   - crates/acdd-index/src/db/lint/mod.rs
+  - crates/acdd-index/src/db/lint/dead_tails.rs
   - crates/acdd-index/src/db/lint/unused_public_api.rs
+  - crates/acdd-index/src/db/lint/duplicates/types.rs
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/submit/freshness.rs
   - src/state_bridge/code_domain/lint.rs
+  - src/state_bridge/code_domain/mod.rs
+  - src/state_bridge/docs_domain/tests.rs
+  - src/cli/args.rs
+  - src/cli/dispatch_code.rs
+  - src/mcp/tools/code_tools.rs
   - tests/acdd/
-  - docs/reference/
+  - tests/mcp/harness_contract.rs
+  - docs/reference/cli.md
+  - docs/reference/tasks.md
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~250` net prod LOC.
+- **Wave**: `0` | **Budget**: `~350` net prod LOC.
 
 ### task: linked-workspaces-lint-flag
 
@@ -100,7 +118,6 @@ scope:
   - crates/acdd-core/src/config/schema.rs
   - crates/acdd-core/src/config/linked.rs
   - crates/acdd-index/src/db/lint/types.rs
-  - crates/acdd-index/src/db/lint/mod.rs
   - crates/acdd-state/src/validate.rs
   - crates/acdd-state/tests/state_integration/validate.rs
   - tests/core/
@@ -124,6 +141,7 @@ tags:
 scope:
   - crates/acdd-index/src/db/lint/
   - crates/acdd-core/src/lint.rs
+  - crates/acdd-core/src/config/loader.rs
   - .acdd/lint/
   - tests/query_context/
   - docs/architecture/modularity.md
