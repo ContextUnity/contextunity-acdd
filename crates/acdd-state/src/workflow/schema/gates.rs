@@ -216,6 +216,10 @@ pub struct GateDef {
     pub scope: Vec<String>,
     /// Mutually exclusive persistence policy (`none | readonly | snapshot | commit | handoff`).
     pub save: SavePolicy,
+    /// True when `in_place` isolation neutralized `save: commit` -> `readonly`
+    /// (Git commit is suppressed, while the gate still mutates workspace files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mutates_workspace: bool,
     /// Maximum failure/rejection attempts before escalation (`>= 1`, default `3`).
     pub max_attempts: u32,
     /// Gate selectors whose claiming worker must differ from this gate's worker.
@@ -254,6 +258,7 @@ impl PartialEq for GateDef {
             && self.contours == other.contours
             && self.scope == other.scope
             && self.save == other.save
+            && self.mutates_workspace == other.mutates_workspace
             && self.max_attempts == other.max_attempts
             && self.independent_from == other.independent_from
             && self.need == other.need
@@ -286,6 +291,7 @@ impl Default for GateDef {
             contours: Vec::new(),
             scope: Vec::new(),
             save: SavePolicy::default(),
+            mutates_workspace: false,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
             independent_from: Vec::new(),
             need: Vec::new(),

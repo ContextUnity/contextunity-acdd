@@ -156,6 +156,10 @@ pub struct MachineGateDef {
     pub max_attempts: u32,
     /// Gate persistence policy (`none | readonly | snapshot | commit | handoff`).
     pub save: SavePolicy,
+    /// True when `in_place` isolation neutralized `save: commit` -> `readonly`
+    /// (Git commit is suppressed, while the gate still mutates workspace files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mutates_workspace: bool,
     /// Optional explicit scope globs (for root gates such as `polish`).
     pub scope: Vec<String>,
     /// Optional boolean `when:` tag expression.
@@ -191,6 +195,7 @@ impl MachineGateDef {
             fail: None,
             max_attempts: 3,
             save: SavePolicy::default(),
+            mutates_workspace: false,
             scope: Vec::new(),
             when: None,
             children: Vec::new(),
@@ -224,6 +229,11 @@ pub struct MachineProfileInput {
 }
 
 impl MachineGateDef {
+    /// Return `true` when this gate may mutate workspace files (either `save` persists a
+    /// snapshot/commit/handoff-commit, or `save: commit` was neutralized under `in_place`).
+    pub fn is_workspace_mutating(&self) -> bool {
+        self.save.post_action() != SaveAction::None || self.mutates_workspace
+    }
     /// Return `true` when this gate is a leaf `swarm:` container (`sw.gates.is_empty()`).
     pub fn is_leaf_swarm(&self) -> bool {
         self.swarm.as_ref().is_some_and(|sw| sw.gates.is_empty())
@@ -884,6 +894,7 @@ fn convert_gate_def(
         }),
         max_attempts: gate.max_attempts.max(1),
         save: gate.save.clone(),
+        mutates_workspace: gate.mutates_workspace,
         scope: expanded_scope,
         when: gate.when.clone(),
         children,

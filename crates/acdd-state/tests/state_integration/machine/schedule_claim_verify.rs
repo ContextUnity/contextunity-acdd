@@ -1144,4 +1144,64 @@ fn parallel_task_sibling_claim_scope_and_concurrency_matrix() {
         .code,
         ErrorCode::TaskAlreadyClaimed
     );
+
+    // 5. `InPlace` commit-neutralized branches (`SavePolicy::Readonly` + `mutates_workspace: true`)
+    //    must still enforce `TaskScopeConflict` on overlapping parallel siblings.
+    let (mut ip_mut_profile, mut ip_mut_snap) =
+        build_parallel_snap(IsolationMode::InPlace, None, None);
+    let mut_par_gate = ip_mut_profile.gates[0]
+        .swarm
+        .as_mut()
+        .unwrap()
+        .gates
+        .iter_mut()
+        .find(|gate| gate.id.as_str() == "mut_par")
+        .unwrap();
+    for child in &mut mut_par_gate.children {
+        child.save = SavePolicy::Readonly(SaveOptions::default());
+        child.mutates_workspace = true;
+    }
+    for (nid, status) in [
+        ("task:T1:build", NodeStatus::Completed),
+        ("task:T1:review", NodeStatus::Completed),
+        ("task:T1:review.impl_review", NodeStatus::Completed),
+        ("task:T1:review.arch_review", NodeStatus::Completed),
+        ("task:T1:mut_par", NodeStatus::Ready),
+        ("task:T1:mut_par.branch_a", NodeStatus::Ready),
+        ("task:T1:mut_par.branch_b", NodeStatus::Ready),
+    ] {
+        ip_mut_snap
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_id == nid)
+            .unwrap()
+            .status = status;
+    }
+    let c_ip_mut_a = admit_claim(
+        &ip_mut_snap,
+        &ip_mut_profile,
+        &obs,
+        &mk_claim(
+            NodeCursor::task(t("T1"), vec![g("mut_par"), g("branch_a")]),
+            "ip-mut-1",
+            "/repo",
+        ),
+    )
+    .expect("first in_place commit-neutralized branch claims cleanly");
+    apply_claim_in_memory(&mut ip_mut_snap, &c_ip_mut_a);
+    assert_eq!(
+        admit_claim(
+            &ip_mut_snap,
+            &ip_mut_profile,
+            &obs,
+            &mk_claim(
+                NodeCursor::task(t("T1"), vec![g("mut_par"), g("branch_b")]),
+                "ip-mut-2",
+                "/repo",
+            ),
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::TaskScopeConflict
+    );
 }

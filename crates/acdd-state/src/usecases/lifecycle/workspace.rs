@@ -495,6 +495,7 @@ fn neutralize_gate_commit(gate: &mut GateDef) {
     match &mut gate.save {
         crate::workflow::SavePolicy::Commit(opts) => {
             gate.save = crate::workflow::SavePolicy::Readonly(opts.clone());
+            gate.mutates_workspace = true;
         }
         crate::workflow::SavePolicy::Handoff(h) => {
             h.commit_scope = false;

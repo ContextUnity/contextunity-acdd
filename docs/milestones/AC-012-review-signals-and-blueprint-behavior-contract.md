@@ -2,7 +2,7 @@
 id: AC-012-review-signals-and-blueprint-behavior-contract
 title: "Review signals in tasks.review context and an enforced blueprint behavior contract (consumers, edge cases, reference patterns, spec audit)"
 doc_type: contract
-status: planned
+status: active
 depends_on:
   - AC-011-governance-enforcement-and-review-loop-integrity
 guidance:
@@ -76,7 +76,110 @@ required_skills:
 
 ## Tasks in this milestone
 
-<!-- Wave 0/1 tasks (review-signals-lens, blueprint-behavior-contract, declarative-fail-routing) were already delivered onto ac012-wave01-base (commits bf53c5bd, 6a280d1f, 7ebdb5ac) and will be restored as status: completed before handoff. -->
+### task: review-signals-lens
+
+```yaml
+task_ref: review-signals-lens
+target: "Expose per-round net LOC deltas, modified existing test files (+added/-removed), and foreign-scope writes in tasks.review context, reusing the submit budget measurement and the reserved-scope owner"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/context/
+  - crates/acdd-state/src/usecases/submit/budget.rs
+  - crates/acdd-state/src/usecases/submit/mod.rs
+  - crates/acdd-state/src/machine/schedule.rs
+  - src/state_bridge/docs_domain/tests.rs
+  - crates/acdd-state/tests/state_integration/usecases_queries_lifecycle.rs
+  - tests/acdd/claim_knapsack_and_sql_callers.rs
+  - tests/acdd/spec_schemas/paths.rs
+  - docs/reference/tasks.md
+status: completed
+subtasks:
+  - subtask_ref: review-signals
+    title: "Compute and render the three review signals inside the Tier 1 claim budget"
+```
+
+- **Wave**: `0` | **Budget**: `~150` net prod LOC.
+
+### task: blueprint-behavior-contract
+
+```yaml
+task_ref: blueprint-behavior-contract
+target: "Require consumers, edge_cases, and reference_patterns in blueprint task slices and a spec_audit verdict in blueprint review evidence, then shrink the guidance that restates them"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/tests/state_integration/profile.rs
+  - crates/acdd-state/tests/state_integration/usecases_e2e.rs
+  - tests/acdd/verification_and_git.rs
+  - skills/
+  - docs/reference/workflows.md
+  - website/
+  - CHANGELOG.md
+status: completed
+subtasks:
+  - subtask_ref: schema-required-fields
+    title: "Make the slice fields and spec_audit required in the embedded code workflow proof schemas"
+  - subtask_ref: guidance-shrink
+    title: "Keep blueprint_synthesis focused on canonical owners, layer boundaries, DAG, scopes, and budgets; replace restatements with pointers and reconcile docs and website"
+```
+
+- **Wave**: `0` (disjoint from `review-signals-lens` except `crates/acdd-state/tests/state_integration/`, split by matrix file) | **Budget**: `~80` net prod LOC.
+
+### task: declarative-fail-routing
+
+```yaml
+task_ref: declarative-fail-routing
+target: "Replace hardcoded fail_drift and two-variant RejectionKind magic with a declarative fail route map keyed by proof-schema rejection kinds (with explicit target gate, optional reset_context, and priority order for mode: parallel barriers)"
+contract_revision: 1
+depends_on:
+  - blueprint-behavior-contract
+  - review-signals-lens
+tags:
+  - default
+scope:
+  - crates/acdd-state/src/workflow/schema/
+  - crates/acdd-state/src/workflow/validate/
+  - crates/acdd-state/src/workflow/inherit.rs
+  - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/workflow/embedded/documentation.yaml
+  - crates/acdd-state/src/machine/
+  - crates/acdd-state/src/harness.rs
+  - crates/acdd-state/src/types/
+  - crates/acdd-state/src/usecases/submit/mod.rs
+  - crates/acdd-state/src/usecases/tests.rs
+  - crates/acdd-state/src/context/markdown.rs
+  - crates/acdd-state/src/context/tiers.rs
+  - crates/acdd-state/src/context/types.rs
+  - crates/acdd-state/src/context/tests.rs
+  - crates/acdd-state/src/runner/waves.rs
+  - crates/acdd-state/tests/state_integration/
+  - src/cli/
+  - src/engine/guide.rs
+  - src/mcp/tools/
+  - tests/acdd/
+  - tests/mcp/harness_contract.rs
+  - tests/mcp/context/guide.rs
+  - .acdd/workflows/default.yaml
+  - docs/adr/0003-unified-profile-graph-and-state-machine.md
+  - docs/milestones/README.md
+  - docs/reference/
+  - skills/acdd/
+  - website/
+status: completed
+subtasks:
+  - subtask_ref: declarative-fail-map-schema-and-validation
+    title: "Support scalar fail: <gate> or ordered fail: { <kind>: <gate> | { to, reset_context? } } in GateDef and validate route keys against proof rejection schemas"
+  - subtask_ref: runtime-and-barrier-route-dispatch
+    title: "Route leaf and mode: parallel barrier rejections via the declared fail map and priority order, retiring hardcoded fail_drift/RejectionKind magic in code.yaml and .acdd/workflows/default.yaml"
+```
+
+- **Wave**: `1` | **Budget**: `~250` net prod LOC.
 
 ### task: declarative-code-review-signals-lens
 
@@ -84,7 +187,8 @@ required_skills:
 task_ref: declarative-code-review-signals-lens
 target: "Move review_signals out of acdd-state core into CodeDomainProvider::provide_context as declarative context lens code.review_signals (declared in code.yaml), pass only domain-agnostic graph metadata via DomainContextReq, add .acdd/lint/rules.yaml enforcement, and document the lens contract in ADR 0004, docs, and website"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - declarative-fail-routing
 tags:
   - default
 scope:
@@ -124,7 +228,8 @@ subtasks:
 task_ref: parallel-next-and-sibling-claim-fixes
 target: "Make acdd next recursively return Ready leaf gates inside nested mode: parallel containers and allow sibling gates within the same mode: parallel task container to claim concurrently without TASK_SCOPE_CONFLICT"
 contract_revision: 1
-depends_on: []
+depends_on:
+  - declarative-fail-routing
 tags:
   - default
 scope:

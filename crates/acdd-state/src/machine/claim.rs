@@ -158,9 +158,7 @@ fn collect_active_mutating_leaves<'a>(
     }
     if branch.status == NodeStatus::InProgress
         && crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, branch)?
-            .save
-            .post_action()
-            != crate::types::SaveAction::None
+            .is_workspace_mutating()
     {
         out.push(branch);
     }
@@ -302,7 +300,7 @@ pub fn admit_claim(
 
     if parent_is_parallel {
         let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
-        if my_gate.save.post_action() != crate::types::SaveAction::None {
+        if my_gate.is_workspace_mutating() {
             let my_scope = container_scope(snapshot, node);
             let mut active_leaves = Vec::new();
             for &(branch_id, parent_node, _) in &parallel_ancestors {
