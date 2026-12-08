@@ -80,6 +80,39 @@ fn only_acdd_yaml_is_auto_discovered_as_adapter() {
     assert!(current.roots.contains(&workspace.path("manuals")));
     assert!(current.ignored_names.contains("custom-excluded"));
     assert_ne!(current.digest, default.digest);
+
+    // Toggling linked_workspaces[].lint defaults false, respects true, and updates adapter.digest.
+    let linked_dep = Workspace::new();
+    let lw_cfg = |lint_line: &str| {
+        format!(
+            "roots: [.]\nlinked_workspaces:\n  - name: dep\n    path: {}\n{lint_line}",
+            linked_dep.root().display()
+        )
+    };
+    workspace.write("acdd.yaml", &lw_cfg(""));
+    let lw_omitted = scanner::load_adapter(workspace.root(), None).unwrap();
+    assert_eq!(lw_omitted.linked_workspaces.len(), 1);
+    assert!(!lw_omitted.linked_workspaces[0].lint);
+
+    workspace.write("acdd.yaml", &lw_cfg("    lint: false\n"));
+    let lw_false = scanner::load_adapter(workspace.root(), None).unwrap();
+    assert!(!lw_false.linked_workspaces[0].lint);
+
+    workspace.write("acdd.yaml", &lw_cfg("    lint: true\n"));
+    let lw_true = scanner::load_adapter(workspace.root(), None).unwrap();
+    assert!(lw_true.linked_workspaces[0].lint);
+    assert_ne!(lw_true.digest, lw_omitted.digest);
+    assert_ne!(lw_true.digest, lw_false.digest);
+
+    for bad_lint in ["    lint: null\n", "    lint: ~\n", "    lint:\n", "    lint: \"yes\"\n"] {
+        workspace.write("acdd.yaml", &lw_cfg(bad_lint));
+        let err = scanner::load_adapter(workspace.root(), None).unwrap_err();
+        assert_eq!(
+            err.code,
+            acdd_core::errors::ErrorCode::WorkflowSchemaInvalid,
+            "{bad_lint}: {err}"
+        );
+    }
 }
 
 #[test]
