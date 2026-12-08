@@ -6,7 +6,7 @@ use crate::types::{
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::{GateDef, ResolvedWorkflow};
-use acdd_core::ids::{NodeCursor, RunId, TreeOid, WorkerId};
+use acdd_core::ids::{NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_spec::{Receipt, SpecDocument, Subtask};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,8 @@ pub struct ClaimContextRequest {
     pub context_reset_required: bool,
     /// Cumulative rejected build/review cycles of the owning task (task gates only).
     pub review_cycles: Option<ReviewCycles>,
+    /// Tier 1 review signals computed for task review gates (`None` on non-review or non-git fixtures).
+    pub review_signals: Option<ReviewSignals>,
     /// Target response byte ceiling (`10,000` compact soft ceiling, `32,768` full ceiling, or explicit test cap).
     pub response_max_bytes: usize,
     /// Optional hard response envelope byte cap (`ResponsePolicy.max_output_bytes` when `response_max_bytes` is a soft ceiling).
@@ -124,6 +126,9 @@ pub struct ClaimResp {
     /// Cumulative rejected build/review cycles of the owning task against `limits.max_review_cycles`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_cycles: Option<ReviewCycles>,
+    /// Tier 1 review signals for task review gates (round deltas, modified existing tests, foreign-scope writes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_signals: Option<ReviewSignals>,
     /// Agent session reuse decision (`fresh` or `reuse`) evaluated from `AgentReusePolicy`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_action: Option<crate::runner::waves::SessionAction>,
@@ -165,19 +170,69 @@ pub struct ClaimResp {
     pub total_bytes: usize,
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
+/// Per-round scoped production net LOC delta computed by `usecases::submit::budget`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoundLocDelta {
+    /// 1-based review round index across distinct consecutive candidate trees.
+    pub round: u32,
+    /// Scoped production net LOC (`added - deleted`, excluding test paths).
+    pub net_loc: i64,
+}
+
+/// Modified or deleted existing test file with line churn counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModifiedExistingTest {
+    /// Repository-relative path of the modified or deleted existing test file.
+    pub path: String,
+    /// Lines added in this existing test file (`0` for binary or deleted files).
+    pub added: u32,
+    /// Lines removed in this existing test file (`0` for binary files).
+    pub removed: u32,
+}
+
+/// Changed path matching another non-terminal task's reserved scope (`ScopeContention::Reserved`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignScopeWrite {
+    /// Repository-relative changed path.
+    pub path: String,
+    /// Non-terminal task whose `scope ∪ extended_scope` admits `path`.
+    pub task_ref: TaskRef,
+}
+
+/// Tier 1 review signals surfaced on `tasks.review` claims (`INV-REVIEW-SIGNALS`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReviewSignals {
+    /// Per-round scoped production net LOC deltas (`baseline -> round 1 -> ... -> current`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub round_deltas: Vec<RoundLocDelta>,
+    /// Number of older round deltas omitted when capped for Tier 1 budget.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub round_deltas_omitted: usize,
+    /// Existing test files modified or deleted compared to task baseline (excluding newly added test files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modified_existing_tests: Vec<ModifiedExistingTest>,
+    /// Number of modified existing tests omitted when capped for Tier 1 budget.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub modified_existing_tests_omitted: usize,
+    /// Changed paths overlapping another non-terminal task's reserved scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreign_scope_writes: Vec<ForeignScopeWrite>,
+    /// Number of foreign-scope writes omitted when capped for Tier 1 budget.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub foreign_scope_writes_omitted: usize,
+}
+
 /// Canonical git baseline reference (`claim_tree` for `in_place`, `baseline_commit` for `worktree`).
 pub(crate) fn baseline_ref_for_node(node: &GateNodeRecord) -> Option<String> {
+    let primary = node.baseline_commit.as_ref().map(ToString::to_string);
+    let secondary = node.claim_tree.as_ref().map(ToString::to_string);
     match node.isolation {
-        crate::types::IsolationMode::InPlace => node
-            .claim_tree
-            .as_ref()
-            .map(|t| t.to_string())
-            .or_else(|| node.baseline_commit.as_ref().map(|c| c.to_string())),
-        crate::types::IsolationMode::Worktree => node
-            .baseline_commit
-            .as_ref()
-            .map(|c| c.to_string())
-            .or_else(|| node.claim_tree.as_ref().map(|t| t.to_string())),
+        crate::types::IsolationMode::InPlace => secondary.or(primary),
+        crate::types::IsolationMode::Worktree => primary.or(secondary),
     }
 }
 

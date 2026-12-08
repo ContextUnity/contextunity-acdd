@@ -64,50 +64,58 @@ pub(crate) enum ScopeContention {
     Reserved,
 }
 
+/// Yield shard roots contended by `excluding` under `contention`.
+pub(crate) fn contended_task_nodes<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    profile: Option<&'a MachineProfileInput>,
+    excluding: &'a str,
+    worktree: Option<&'a str>,
+    contention: ScopeContention,
+) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
+    let mine = super::graph::find_node(snapshot, excluding).ok();
+    snapshot.nodes.iter().filter(move |o| {
+        o.is_shard_root()
+            && o.node_id != excluding
+            && match contention {
+                ScopeContention::ClaimedUnfinished => {
+                    is_task_mutating_claimed_unfinished(snapshot, profile, o)
+                        && !mine.is_some_and(|m| {
+                            super::scope::tasks_have_distinct_worktrees(snapshot, m, worktree, o)
+                        })
+                }
+                ScopeContention::Reserved => {
+                    !matches!(o.status, NodeStatus::Completed | NodeStatus::Cancelled)
+                }
+            }
+    })
+}
+
 /// Reject `candidate_scope` if it overlaps another task selected by `contention`.
 pub(crate) fn check_task_scope_overlap(
     snapshot: &RunGraphSnapshot,
     profile: Option<&MachineProfileInput>,
-    excluding_task_id: &str,
+    excluding: &str,
     candidate_worktree: Option<&str>,
     candidate_scope: &[String],
     conflict_prefix: &str,
     contention: ScopeContention,
 ) -> Result<(), AcddError> {
-    let my_task = crate::machine::graph::find_node(snapshot, excluding_task_id).ok();
-    for other in &snapshot.nodes {
-        if !other.is_shard_root() || other.node_id == excluding_task_id {
-            continue;
-        }
-        let (contended, label, hint) = match contention {
-            ScopeContention::ClaimedUnfinished => (
-                is_task_mutating_claimed_unfinished(snapshot, profile, other)
-                    && !my_task.is_some_and(|mine| {
-                        crate::machine::scope::tasks_have_distinct_worktrees(
-                            snapshot,
-                            mine,
-                            candidate_worktree,
-                            other,
-                        )
-                    }),
-                "already-claimed unfinished",
-                None,
-            ),
-            ScopeContention::Reserved => (
-                !matches!(other.status, NodeStatus::Completed | NodeStatus::Cancelled),
-                "the reserved scope of non-terminal",
-                Some("extend only into paths no other open task declares, or escalate the task boundary"),
-            ),
-        };
-        if contended && scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
+    let hint = matches!(contention, ScopeContention::Reserved).then_some(
+        "extend only into paths no other open task declares, or escalate the task boundary",
+    );
+    let label = if hint.is_some() {
+        "the reserved scope of non-terminal"
+    } else {
+        "already-claimed unfinished"
+    };
+    for other in contended_task_nodes(snapshot, profile, excluding, candidate_worktree, contention)
+    {
+        if scopes_overlap(candidate_scope, &container_scope(snapshot, other)) {
             let err = AcddError::new(
                 ErrorCode::TaskScopeConflict,
                 format!("{conflict_prefix} {label} task '{}'", other.node_id),
             );
-            return Err(match hint {
-                Some(h) => err.with_hint(h),
-                None => err,
-            });
+            return Err(hint.map_or(err.clone(), |h| err.with_hint(h)));
         }
     }
     Ok(())

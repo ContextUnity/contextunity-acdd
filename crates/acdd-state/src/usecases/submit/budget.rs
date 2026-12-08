@@ -6,13 +6,11 @@ use crate::types::{
 };
 use crate::usecases::config::StateEngineConfig;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::git::git_command;
-use acdd_core::ids::TreeOid;
-use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::post_save::list_all_blackboard_items;
+use crate::context::review_signals::compute_scoped_prod_net_loc;
 
 pub(super) fn enforce_blueprint_max_net_loc(
     config: &StateEngineConfig,
@@ -89,98 +87,6 @@ pub(super) fn enforce_blueprint_max_net_loc(
         )),
         Some(_) => Ok(()),
     }
-}
-
-fn compute_scoped_prod_net_loc(
-    worktree: &Path,
-    baseline_commit: &str,
-    current_tree: &TreeOid,
-    admitted_scope: &[String],
-    policy: &WorkspacePathPolicy,
-) -> Result<i64, AcddError> {
-    let output = git_command(
-        worktree,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--numstat",
-            "-z",
-            "--no-renames",
-            baseline_commit,
-            current_tree.as_str(),
-        ],
-    )
-    .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(AcddError::new(
-            ErrorCode::ExternalGitDrift,
-            format!(
-                "git diff --numstat {} {} failed in '{}': {stderr}",
-                baseline_commit,
-                current_tree,
-                worktree.display()
-            ),
-        ));
-    }
-    let mut net_loc: i64 = 0;
-    for raw_record in output.stdout.split(|b| *b == 0) {
-        if raw_record.is_empty() {
-            continue;
-        }
-        let record = String::from_utf8_lossy(raw_record);
-        let mut parts = record.splitn(3, '\t');
-        let (Some(added_raw), Some(deleted_raw), Some(path_raw)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if added_raw == "-" || deleted_raw == "-" {
-            continue;
-        }
-        let Ok(added) = added_raw.parse::<i64>() else {
-            continue;
-        };
-        let Ok(deleted) = deleted_raw.parse::<i64>() else {
-            continue;
-        };
-        let Some(rel) = normalize_rel_path(path_raw) else {
-            continue;
-        };
-        if !policy.is_candidate_included(&rel) {
-            continue;
-        }
-        if !admitted_scope.is_empty() && !policy.is_scope_admitted(&rel, admitted_scope) {
-            continue;
-        }
-        if is_test_path(&rel) {
-            continue;
-        }
-        net_loc += added - deleted;
-    }
-    Ok(net_loc)
-}
-
-fn is_test_path(rel: &str) -> bool {
-    let lower = rel.to_ascii_lowercase();
-    if lower
-        .split('/')
-        .any(|seg| matches!(seg, "test" | "tests" | "__tests__"))
-    {
-        return true;
-    }
-    let file_name = lower.rsplit('/').next().unwrap_or(lower.as_str());
-    file_name == "tests.rs"
-        || file_name == "test.rs"
-        || file_name.starts_with("test_")
-        || file_name.ends_with("_test.rs")
-        || file_name.ends_with("_tests.rs")
-        || file_name.ends_with("_test.go")
-        || file_name.ends_with("_test.py")
-        || file_name.ends_with("_spec.rb")
-        || file_name.contains(".test.")
-        || file_name.contains(".spec.")
 }
 
 /// Whether `author` is the claiming worker of `node` (any revision) or the gate role itself.

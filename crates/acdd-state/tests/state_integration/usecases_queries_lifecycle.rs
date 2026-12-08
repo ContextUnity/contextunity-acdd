@@ -3824,3 +3824,447 @@ fn build_path_policy_trace_pruning_and_checkout_config_invariants() {
         ]))
     );
 }
+
+#[test]
+fn seam_review_signals_multi_round_diff_and_foreign_scope_matrix() {
+    use acdd_state::context::render_claim_prompt_markdown;
+    use acdd_state::context::types::ModifiedExistingTest;
+    use acdd_state::types::{
+        FindingItem, FindingSeverity, RejectionFindings, RejectionKind, ReviewContourResult,
+        ReviewEvidence, SubmitAction,
+    };
+    use acdd_state::usecases::dto::SubmitReq;
+
+    let tmp = make_temp_dir("review-signals");
+    let repo = tmp.path();
+    let _head = init_git_repo(repo, "main");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(repo.join("tests")).unwrap();
+    fs::create_dir_all(repo.join("docs/milestones")).unwrap();
+    fs::write(repo.join("src/a.rs"), "pub fn a() -> i32 {\n    1\n}\n").unwrap();
+    fs::write(
+        repo.join("src/shared.rs"),
+        "pub fn s() -> i32 {\n    0\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.join("src/done.rs"), "pub fn d() -> i32 {\n    0\n}\n").unwrap();
+    fs::write(
+        repo.join("src/extended.rs"),
+        "pub fn ext() -> i32 {\n    0\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("tests/existing_test.rs"),
+        "#[test]\nfn check_vals() {\n    let x = 1;\n    assert_eq!(x, 1);\n    let y = 2;\n    assert_eq!(y, 2);\n    let z = 3;\n    assert_eq!(z, 3);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("tests/deleted_test.rs"),
+        "#[test]\nfn gone() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    fs::write(repo.join("tests/test_binary.bin"), [0u8, 1, 2, 3]).unwrap();
+    fs::write(
+        repo.join("tests/таб\ttest.rs"),
+        "#[test]\nfn utf8_tab() {\n    let v = 1;\n    assert_eq!(v, 1);\n    assert_eq!(v + 1, 2);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("tests/case[1].rs"),
+        "#[test]\nfn bracket_case() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        repo.join("tests/case1.rs"),
+        "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
+    )
+    .unwrap();
+    for name in ["z1_test.rs", "z2_test.rs", "z3_test.rs"] {
+        fs::write(repo.join("tests").join(name), "#[test]\nfn z() {}\n").unwrap();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(
+            repo.join(OsStr::from_bytes(b"tests/raw_\xff_test.rs")),
+            "#[test]\nfn raw_byte() {\n    assert_eq!(1, 1);\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("tests/raw_\u{fffd}_test.rs"),
+            "#[test]\nfn repl_char() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n",
+        )
+        .unwrap();
+    }
+    git_ok(repo, &["config", "diff.noprefix", "true"]);
+    let profile = write_profile(
+        repo,
+        "review-signals.yaml",
+        r#"
+version: 2
+inherit: none
+git: { isolation: worktree, worktrees: managed }
+agents:
+  builder: { mode: subagent }
+  independent_reviewer: { mode: subagent }
+contours:
+  claims: { description: "ok", criteria: ["ok"] }
+gates:
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      gates:
+        - id: build
+          agent: builder
+          proof: none
+          save: snapshot
+          pass: review
+        - id: review
+          agent: independent_reviewer
+          proof: review
+          contours: [claims]
+          independent_from: [build]
+          need: [build]
+          save:
+            readonly: { immutable: true }
+          pass: deliver
+          fail: build
+        - id: deliver
+          agent: independent_reviewer
+          need: [build, review]
+          proof: none
+          save: commit
+"#,
+    );
+    let spec = "docs/milestones/AC-RS.md";
+    fs::write(
+        repo.join(spec),
+        r#"---
+id: AC-RS
+title: Review Signals
+status: planned
+---
+### task: t3
+```yaml
+task_ref: t3
+scope: [src/done.rs]
+```
+### task: t1
+```yaml
+task_ref: t1
+scope: [src/a.rs, src/shared.rs, src/done.rs, tests/existing_test.rs, tests/new_test.rs]
+```
+### task: t2
+```yaml
+task_ref: t2
+scope: [src/shared.rs]
+```
+"#,
+    )
+    .unwrap();
+    git_ok(repo, &["add", "src", "tests", "docs"]);
+    git_ok(repo, &["commit", "-m", "seed baseline"]);
+    let cfg = base_config(repo);
+    let (_, provider) = build_provider_with_mock(&cfg.modules);
+    let engine = StateEngine::open(cfg.clone(), provider.clone()).unwrap();
+    let rid = start_run(
+        &engine,
+        StartReq {
+            spec_path: Some(spec.to_owned()),
+            workflow: Some(profile),
+            ..StartReq::default()
+        },
+    )
+    .unwrap()
+    .run
+    .run_id
+    .to_string();
+
+    // Complete t3 so its scope is terminal and excluded per ScopeContention::Reserved.
+    claim_node(&engine, &rid, "t3.build", "b3", None, false, false, None).unwrap();
+    submit_req(&engine, pass_req(&rid, "t3.build", "b3", None, false)).unwrap();
+    let r3 = claim_node(&engine, &rid, "t3.review", "rev3", None, false, false, None).unwrap();
+    assert!(r3.review_signals.is_some());
+    let mut pass_r3 = pass_req(&rid, "t3.review", "rev3", None, false);
+    pass_r3.review_evidence = Some(ReviewEvidence {
+        decision: SubmitAction::Pass,
+        contours: [(
+            "claims".to_owned(),
+            ReviewContourResult {
+                applicable: true,
+                evidence: "ok".to_owned(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        summary: "ok".to_owned(),
+        notes: None,
+    });
+    submit_req(&engine, pass_r3).unwrap();
+    claim_node(
+        &engine,
+        &rid,
+        "t3.deliver",
+        "rev3",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    submit_req(&engine, pass_req(&rid, "t3.deliver", "rev3", None, false)).unwrap();
+
+    // Extend t2's reserved scope before t1 writes src/extended.rs (Lazy scope mode).
+    engine
+        .execute(StateCommand::ExtendScope(ExtendScopeReq {
+            run: Some(rid.clone()),
+            node: "t2".to_owned(),
+            paths: vec!["src/extended.rs".to_owned()],
+            reason: "t2 extended scope".to_owned(),
+            worker_id: None,
+        }))
+        .unwrap();
+
+    // Round 1 on t1: +5 prod LOC, modify/delete/binary existing tests + brand-new test (excluded), foreign declared + extended writes.
+    let b1 = claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+    assert!(
+        b1.review_signals.is_none(),
+        "non-review gate must omit review_signals"
+    );
+    let wt = std::path::PathBuf::from(&b1.worktree);
+    git_ok(&wt, &["config", "diff.noprefix", "true"]);
+    fs::write(
+        wt.join("src/a.rs"),
+        "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("src/shared.rs"),
+        "pub fn s() -> i32 {\n    0\n}\npub fn s2() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("src/done.rs"),
+        "pub fn d() -> i32 {\n    0\n}\npub fn d2() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("src/extended.rs"),
+        "pub fn ext() -> i32 {\n    0\n}\npub fn ext2() -> i32 { 1 }\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("tests/new_test.rs"),
+        "#[test]\nfn brand_new() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("tests/existing_test.rs"),
+        "#[test]\nfn check_vals() {\n    let x = 1;\n    let y = 2;\n    // assert_eq!(y, 2);\n    let z = 3;\n    assert!(z > 0);\n}\n",
+    )
+    .unwrap();
+    fs::remove_file(wt.join("tests/deleted_test.rs")).unwrap();
+    fs::write(wt.join("tests/test_binary.bin"), [0u8, 1, 2, 3, 4]).unwrap();
+    fs::write(
+        wt.join("tests/таб\ttest.rs"),
+        "#[test]\nfn utf8_tab() {\n    let v = 1;\n    if false {\n    assert_eq!(v, 1);\n    }\n    debug_assert_eq!(v + 1, 2);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("tests/case[1].rs"),
+        "#[test]\nfn bracket_case() {\n    let keep = 1;\n    assert_eq!(keep, 1);\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        wt.join("tests/case1.rs"),
+        "#[test]\nfn plain_case() {\n    assert_eq!(1, 1);\n}\n",
+    )
+    .unwrap();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        fs::remove_file(wt.join(OsStr::from_bytes(b"tests/raw_\xff_test.rs"))).unwrap();
+        fs::write(
+            wt.join("tests/raw_\u{fffd}_test.rs"),
+            "#[test]\nfn repl_char() {\n}\n",
+        )
+        .unwrap();
+    }
+    submit_req(&engine, pass_req(&rid, "t1.build", "b1", None, false)).unwrap();
+
+    let rev1 = claim_node(&engine, &rid, "t1.review", "rev1", None, false, false, None).unwrap();
+    assert!(rev1.total_bytes <= 10_000, "Tier 1 must fit default budget");
+    let sig1 = rev1
+        .review_signals
+        .as_ref()
+        .expect("review_signals on t1.review");
+    assert_eq!(sig1.round_deltas.len(), 1);
+    assert_eq!(sig1.round_deltas[0].round, 1);
+    assert_eq!(sig1.round_deltas[0].net_loc, 5);
+    assert_eq!(sig1.modified_existing_tests_omitted, 0);
+    let mut expected_tests = vec![
+        ModifiedExistingTest {
+            path: "tests/case1.rs".to_owned(),
+            added: 0,
+            removed: 1,
+        },
+        ModifiedExistingTest {
+            path: "tests/case[1].rs".to_owned(),
+            added: 2,
+            removed: 1,
+        },
+        ModifiedExistingTest {
+            path: "tests/deleted_test.rs".to_owned(),
+            added: 0,
+            removed: 4,
+        },
+        ModifiedExistingTest {
+            path: "tests/existing_test.rs".to_owned(),
+            added: 2,
+            removed: 3,
+        },
+    ];
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        expected_tests.push(ModifiedExistingTest {
+            path: "tests/raw_\\xff_test.rs".to_owned(),
+            added: 0,
+            removed: 4,
+        });
+        expected_tests.push(ModifiedExistingTest {
+            path: "tests/raw_\u{fffd}_test.rs".to_owned(),
+            added: 0,
+            removed: 2,
+        });
+    }
+    expected_tests.push(ModifiedExistingTest {
+        path: "tests/test_binary.bin".to_owned(),
+        added: 0,
+        removed: 0,
+    });
+    expected_tests.push(ModifiedExistingTest {
+        path: "tests/таб\ttest.rs".to_owned(),
+        added: 3,
+        removed: 1,
+    });
+    assert_eq!(sig1.modified_existing_tests, expected_tests);
+    assert!(
+        !sig1
+            .modified_existing_tests
+            .iter()
+            .any(|t| t.path == "tests/new_test.rs"),
+        "newly added test file must be excluded"
+    );
+    assert_eq!(sig1.foreign_scope_writes.len(), 2);
+    assert_eq!(sig1.foreign_scope_writes[0].path, "src/extended.rs");
+    assert_eq!(sig1.foreign_scope_writes[0].task_ref.as_str(), "t2");
+    assert_eq!(sig1.foreign_scope_writes[1].path, "src/shared.rs");
+    assert_eq!(sig1.foreign_scope_writes[1].task_ref.as_str(), "t2");
+
+    let md1 = render_claim_prompt_markdown(&rev1, None);
+    assert!(md1.contains("R1: +5"), "{md1}");
+    assert!(md1.contains("`tests/existing_test.rs` (+2/-3)"), "{md1}");
+    assert!(md1.contains("`tests/deleted_test.rs` (+0/-4)"), "{md1}");
+    assert!(md1.contains("`tests/test_binary.bin` (+0/-0)"), "{md1}");
+    assert!(md1.contains("`tests/таб\ttest.rs` (+3/-1)"), "{md1}");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        assert!(md1.contains("`tests/raw_\\xff_test.rs` (+0/-4)"), "{md1}");
+        assert!(
+            md1.contains("`tests/raw_\u{fffd}_test.rs` (+0/-2)"),
+            "{md1}"
+        );
+    }
+    assert!(md1.contains("`src/extended.rs` (`t2`)"), "{md1}");
+    assert!(md1.contains("`src/shared.rs` (`t2`)"), "{md1}");
+
+    let StateQueryOutput::Context(ctx1) = query_with(
+        &cfg,
+        &provider,
+        StateQuery::Context(ContextReq {
+            run: Some(rid.clone()),
+            node: Some("t1.review".to_owned()),
+            worker_id: Some(WorkerId::new("rev1").unwrap()),
+            detail: Some(acdd_core::response::Detail::Compact),
+        }),
+    )
+    .unwrap() else {
+        panic!("expected Context");
+    };
+    assert_eq!(ctx1.review_signals.as_ref(), Some(sig1));
+
+    let reject_req = |rev| SubmitReq {
+        run: Some(rid.clone()),
+        node: "t1.review".to_owned(),
+        action: SubmitAction::Reject,
+        worker_id: WorkerId::new("rev1").unwrap(),
+        claim_revision: Some(rev),
+        test_target: None,
+        review_evidence: None,
+        rejection_findings: Some(RejectionFindings {
+            kind: RejectionKind::Defect,
+            summary: "fix signals".to_owned(),
+            blackboard_message_id: None,
+            items: vec![FindingItem {
+                severity: FindingSeverity::High,
+                path: Some("src/a.rs".to_owned()),
+                message: "bad".to_owned(),
+                remediation: "fix".to_owned(),
+            }],
+        }),
+        custom_evidence: None,
+        verified_invariants: Vec::new(),
+        summary: None,
+        allow_main: false,
+        worktree: None,
+    };
+    submit_req(&engine, reject_req(rev1.claim_revision)).unwrap();
+
+    // Round 2: identical candidate_tree dedup.
+    claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+    submit_req(&engine, pass_req(&rid, "t1.build", "b1", None, false)).unwrap();
+    let rev2 = claim_node(&engine, &rid, "t1.review", "rev1", None, false, false, None).unwrap();
+    assert_eq!(rev2.review_signals.as_ref().unwrap().round_deltas.len(), 1);
+    submit_req(&engine, reject_req(rev2.claim_revision)).unwrap();
+
+    // Round 3: +2 prod LOC -> reports distinct R1 (+5) and R2 (+2), and >8 modified tests truncate with omission count.
+    claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+    fs::write(
+        wt.join("src/a.rs"),
+        "pub fn a() -> i32 {\n    1\n}\npub fn a1() -> i32 {\n    2\n}\npub fn a2() -> i32 {\n    3\n",
+    )
+    .unwrap();
+    for name in ["z1_test.rs", "z2_test.rs", "z3_test.rs"] {
+        fs::write(
+            wt.join("tests").join(name),
+            "#[test]\nfn z() {\n    assert!(true);\n}\n",
+        )
+        .unwrap();
+    }
+    submit_req(&engine, pass_req(&rid, "t1.build", "b1", None, false)).unwrap();
+    let rev3 = claim_node(&engine, &rid, "t1.review", "rev1", None, false, false, None).unwrap();
+    let sig3 = rev3.review_signals.as_ref().unwrap();
+    assert_eq!(sig3.round_deltas.len(), 2);
+    assert_eq!(
+        (sig3.round_deltas[0].round, sig3.round_deltas[0].net_loc),
+        (1, 5)
+    );
+    assert_eq!(
+        (sig3.round_deltas[1].round, sig3.round_deltas[1].net_loc),
+        (2, 2)
+    );
+    assert_eq!(sig3.modified_existing_tests.len(), 8);
+    let expected_omitted = if cfg!(all(unix, not(target_os = "macos"))) {
+        3
+    } else {
+        1
+    };
+    assert_eq!(sig3.modified_existing_tests_omitted, expected_omitted);
+    let md3 = render_claim_prompt_markdown(&rev3, None);
+    assert!(
+        md3.contains(&format!("(+{expected_omitted} more)")),
+        "{md3}"
+    );
+}

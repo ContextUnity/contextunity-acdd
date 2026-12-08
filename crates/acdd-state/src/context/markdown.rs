@@ -903,6 +903,40 @@ fn render_context_lenses_markdown(out: &mut String, lenses: &Map<String, Value>)
     }
 }
 
+fn fmt_md_path(raw: &str) -> String {
+    let s = raw.replace('\r', "\\r").replace('\n', "\\n");
+    let f = "`".repeat(s.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1);
+    let p = s.starts_with('`') || s.ends_with('`') || (s.starts_with(' ') && s.ends_with(' '));
+    let pad = ["", " "][usize::from(p && s.contains(|c| c != ' '))];
+    format!("{f}{pad}{s}{pad}{f}")
+}
+
+fn fmt_signal_row<T>(items: &[T], om: usize, suf: &str, f: impl Fn(&T) -> String) -> String {
+    let s = items.iter().map(f).collect::<Vec<_>>().join(", ");
+    match (s.is_empty(), om) {
+        (true, 0) => "none".to_owned(),
+        (true, n) => format!("(+{n} {suf})"),
+        (false, 0) => s,
+        (false, n) => format!("{s} (+{n} {suf})"),
+    }
+}
+
+fn render_review_signals_markdown(out: &mut String, s: &super::types::ReviewSignals) {
+    let r = fmt_signal_row(&s.round_deltas, s.round_deltas_omitted, "earlier", |d| {
+        format!("R{}: {:+}", d.round, d.net_loc)
+    });
+    let (m_it, f_it) = (&s.modified_existing_tests, &s.foreign_scope_writes);
+    let m = fmt_signal_row(m_it, s.modified_existing_tests_omitted, "more", |t| {
+        format!("{} (+{}/-{})", fmt_md_path(&t.path), t.added, t.removed)
+    });
+    let f = fmt_signal_row(f_it, s.foreign_scope_writes_omitted, "more", |w| {
+        format!("{} (`{}`)", fmt_md_path(&w.path), w.task_ref)
+    });
+    out.push_str(&format!(
+        "\n## Review Signals\n\n- **Round Prod Net LOC**: {r}\n- **Modified Existing Tests**: {m}\n- **Foreign-Scope Writes**: {f}\n"
+    ));
+}
+
 fn render_default_markdown(claim: &ClaimResp) -> String {
     let mut out = format!(
         "# Gate Claim: `{}`\n\n\
@@ -927,6 +961,9 @@ fn render_default_markdown(claim: &ClaimResp) -> String {
             "- Review Cycles: `{}/{}` (cumulative rejections; reopen does not reset)\n",
             cycles.count, cycles.limit
         ));
+    }
+    if let Some(signals) = &claim.review_signals {
+        render_review_signals_markdown(&mut out, signals);
     }
     if claim.context_reset_required {
         out.push_str(

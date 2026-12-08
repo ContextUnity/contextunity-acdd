@@ -2,6 +2,7 @@
 
 pub mod budget;
 pub mod markdown;
+pub(crate) mod review_signals;
 pub(crate) mod slices;
 pub mod tiers;
 pub mod types;
@@ -19,7 +20,7 @@ use self::slices::{
 };
 use crate::types::{BlackboardListReq, BlackboardStatus};
 use crate::workflow::{ProofDef, ProofKind};
-use acdd_core::errors::AcddError;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::ids::NodeCursor;
 use acdd_core::ports::CompositeDomainProvider;
@@ -60,9 +61,9 @@ impl GateContextAssembler {
             profile.limits.diagnostic_inline_bytes,
         );
         let context_reset_required = is_context_reset_required(snapshot, node, gate);
-        let (pre_task_slice, dependency_receipts, blackboard_items, proof_pointers) =
+        let (pre_task_slice, dependency_receipts, blackboard_items, proof_pointers, review_signals) =
             if skip_enrichment {
-                (None, Vec::new(), Vec::new(), Vec::new())
+                (None, Vec::new(), Vec::new(), Vec::new(), None)
             } else {
                 let (slice, pointers) = extract_slice_and_proof_pointers(snapshot, node);
                 let receipts = collect_dependency_receipts(snapshot, node);
@@ -81,7 +82,15 @@ impl GateContextAssembler {
                 } else {
                     Vec::new()
                 };
-                (slice, receipts, bb, pointers)
+                let sig = review_signals::compute_review_signals(
+                    snapshot,
+                    node,
+                    gate,
+                    &worktree,
+                    &candidate_tree,
+                    &path_policy,
+                );
+                (slice, receipts, bb, pointers, sig)
             };
         let mut live_subtasks: Vec<_> = snapshot
             .subtasks
@@ -122,6 +131,7 @@ impl GateContextAssembler {
                 node,
                 profile.limits.max_review_cycles,
             ),
+            review_signals,
             response_max_bytes: config.response_policy.max_output_bytes.min(match detail {
                 acdd_core::response::Detail::Compact => CLAIM_DEFAULT_MAX_BYTES,
                 acdd_core::response::Detail::Full => CLAIM_FULL_MAX_BYTES,
@@ -156,6 +166,25 @@ impl GateContextAssembler {
 
     /// Assemble `ClaimResp` while also enforcing an optional serialized caller envelope budget.
     pub fn assemble_with_envelope_budget(
+        req: &ClaimContextRequest,
+        provider: &CompositeDomainProvider,
+        inputs: Option<&serde_json::Value>,
+        envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
+    ) -> Result<ClaimResp, AcddError> {
+        let res = Self::assemble_inner(req, provider, inputs, envelope_budget);
+        if req.review_signals.is_some()
+            && matches!(&res, Err(e) if e.code == ErrorCode::GuidanceBudgetExceeded)
+        {
+            let without = ClaimContextRequest {
+                review_signals: None,
+                ..req.clone()
+            };
+            return Self::assemble_inner(&without, provider, inputs, envelope_budget);
+        }
+        res
+    }
+
+    fn assemble_inner(
         req: &ClaimContextRequest,
         provider: &CompositeDomainProvider,
         inputs: Option<&serde_json::Value>,
