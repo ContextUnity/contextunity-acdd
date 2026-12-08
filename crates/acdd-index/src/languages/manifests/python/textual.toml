@@ -1,0 +1,5 @@
+[[syntax_rules]]
+id = "on"
+language = "python"
+activation = [{ kind = "package", name = "textual" }]
+operation = { kind = "decorated_registration", modules = ["textual"], constructor = "on", member = "on", name_keyword = "name", provider = "textual", imported_decorator = true, category = "event_handler" }

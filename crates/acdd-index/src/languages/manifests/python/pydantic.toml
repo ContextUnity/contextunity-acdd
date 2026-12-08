@@ -2,3 +2,21 @@
 bases = ["pydantic.BaseModel", "pydantic.main.BaseModel"]
 provider = "pydantic.BaseModel"
 members = ["model_validate", "model_validate_json", "model_dump", "model_dump_json", "model_copy", "model_construct", "model_json_schema"]
+
+[[syntax_rules]]
+id = "model-validator"
+language = "python"
+activation = [{ kind = "package", name = "pydantic" }]
+operation = { kind = "decorated_registration", modules = ["pydantic"], constructor = "model_validator", member = "model_validator", name_keyword = "name", provider = "pydantic", imported_decorator = true, category = "event_handler" }
+
+[[syntax_rules]]
+id = "field-validator"
+language = "python"
+activation = [{ kind = "package", name = "pydantic" }]
+operation = { kind = "decorated_registration", modules = ["pydantic"], constructor = "field_validator", member = "field_validator", name_keyword = "name", provider = "pydantic", imported_decorator = true, category = "event_handler" }
+
+[[syntax_rules]]
+id = "computed-field"
+language = "python"
+activation = [{ kind = "package", name = "pydantic" }]
+operation = { kind = "decorated_registration", modules = ["pydantic"], constructor = "computed_field", member = "computed_field", name_keyword = "name", provider = "pydantic", imported_decorator = true, category = "event_handler" }

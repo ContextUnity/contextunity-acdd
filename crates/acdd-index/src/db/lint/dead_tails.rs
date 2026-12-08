@@ -261,18 +261,27 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
         let mut stmt = conn.prepare(&format!(
             "SELECT src_hash, kind, dst_hash
              FROM edges
-             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{contains}')",
+             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{contains}', '{handles}', 'routes_to', 'dispatches', 'listens_to')",
             calls = EdgeKind::Calls.as_str(),
             refs = EdgeKind::References.as_str(),
             possible = EdgeKind::PossibleCalls.as_str(),
             impls = EdgeKind::Implements.as_str(),
             contains = EdgeKind::Contains.as_str(),
+            handles = EdgeKind::Handles.as_str(),
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let src: i64 = row.get(0)?;
             let kind_str: String = row.get(1)?;
             let dst: i64 = row.get(2)?;
+            if matches!(kind_str.as_str(), "routes_to" | "dispatches" | "listens_to") && src != dst {
+                if let Some(src_node) = nodes.get(&src) {
+                    if !src_node.is_test_ctx && nodes.contains_key(&dst) {
+                        non_callable_prod_targets.insert(dst);
+                    }
+                }
+                continue;
+            }
             match EdgeKind::parse(&kind_str) {
                 Some(EdgeKind::Contains) => {
                     if let Some(parent) = nodes.get(&src) {
@@ -289,6 +298,25 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
                 Some(EdgeKind::Implements) => {
                     implements_connected.insert(src);
                     implements_connected.insert(dst);
+                }
+                Some(EdgeKind::Handles) if src != dst => {
+                    if let Some(src_node) = nodes.get(&src) {
+                        if !src_node.is_test_ctx
+                            && nodes.contains_key(&dst)
+                            && matches!(
+                                NodeKind::parse(&src_node.kind),
+                                Some(
+                                    NodeKind::MainRegistration
+                                        | NodeKind::Route
+                                        | NodeKind::ToolRegistration
+                                        | NodeKind::CliCommandRegistration
+                                        | NodeKind::EventHandlerRegistration
+                                )
+                            )
+                        {
+                            non_callable_prod_targets.insert(dst);
+                        }
+                    }
                 }
                 Some(
                     edge_kind @ (EdgeKind::Calls | EdgeKind::References | EdgeKind::PossibleCalls),
@@ -493,6 +521,19 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             let Ok(typed) = decode_facts(&blob) else {
                 continue;
             };
+            for node in &typed.facts.nodes {
+                if node
+                    .detail_get(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some()
+                {
+                    if let Some(dt_node) = nodes_by_id.get(node.id.as_str()) {
+                        if !dt_node.is_test_ctx && candidates.contains(&dt_node.hash) {
+                            roots.insert(dt_node.hash);
+                        }
+                    }
+                }
+            }
             let test_nodes = path_test_nodes
                 .get(path.as_str())
                 .map(Vec::as_slice)

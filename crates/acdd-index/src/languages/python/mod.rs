@@ -947,6 +947,15 @@ impl LanguageProfile for Python {
     ) -> SymbolMetadata {
         metadata_from_ancestors(node, node.kind(), None, source, name, file)
     }
+    fn entrypoint_role(
+        &self,
+        node: Syntax<'_>,
+        _source: &str,
+        name: &str,
+        _file: &FileContext,
+    ) -> Option<&'static str> {
+        decorated_registration::protocol_entrypoint_role(node, name)
+    }
     fn test_role(
         &self,
         node: Syntax<'_>,
@@ -1054,29 +1063,7 @@ impl LanguageProfile for Python {
         {
             return;
         }
-        if !ctx.owner.starts_with("module:") {
-            let module_id = facts
-                .nodes
-                .first()
-                .filter(|node| node.kind == crate::models::tags::NodeKind::Module)
-                .map(|node| node.id.clone())
-                .or_else(|| {
-                    facts
-                        .nodes
-                        .iter()
-                        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
-                        .map(|node| node.id.clone())
-                });
-            if let Some(module_id) = module_id {
-                let module_ctx = SyntaxContext {
-                    owner: &module_id,
-                    ..*ctx
-                };
-                decorated_registration::module_assignment(&module_ctx, facts);
-            }
-        } else {
-            decorated_registration::module_assignment(ctx, facts);
-        }
+        decorated_registration::module_assignment(ctx, facts);
     }
     fn typed_scope_projections(&self) -> bool {
         true

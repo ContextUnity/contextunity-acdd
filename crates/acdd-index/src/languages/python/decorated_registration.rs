@@ -1,11 +1,38 @@
 use super::lexical::lexical_binding_owner;
 use super::syntax_operations;
 use crate::ast::relations;
-use crate::ast::syntax::{text, Syntax};
+use crate::ast::syntax::{scope_bindings, text, Syntax};
 use crate::languages::manifests::syntax::{RegistrationCategory, SyntaxOperation, SyntaxRule};
 use crate::languages::types::SyntaxContext;
 use crate::models::{Edge, Facts, Node};
 use serde_json::json;
+
+fn decorator_binds_at_module(decorator: tree_sitter::Node<'_>, source: &str, receiver: &str) -> bool {
+    if lexical_binding_owner(decorator, source, receiver)
+        .is_some_and(|owner| owner.kind() == "module")
+    {
+        return true;
+    }
+    let mut parent = decorator.parent();
+    while let Some(node) = parent {
+        if node.kind() == "function_definition" {
+            return false;
+        }
+        if node.kind() == "class_definition" {
+            if scope_bindings(node, source)
+                .all
+                .iter()
+                .any(|bound| bound == receiver)
+            {
+                return false;
+            }
+            return lexical_binding_owner(node, source, receiver)
+                .is_some_and(|owner| owner.kind() == "module");
+        }
+        parent = node.parent();
+    }
+    false
+}
 
 fn literal_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     if node.kind() != "string" {
@@ -53,8 +80,7 @@ fn extract_decorator_candidate(
         || !receiver
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        || !lexical_binding_owner(decorator, ctx.source, receiver)
-            .is_some_and(|owner| owner.kind() == "module")
+        || !decorator_binds_at_module(decorator, ctx.source, receiver)
     {
         return None;
     }
@@ -112,9 +138,69 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     }
 }
 
+pub(super) fn protocol_entrypoint_role(node: Syntax<'_>, name: &str) -> Option<&'static str> {
+    if node.kind() != "function_definition" {
+        return None;
+    }
+    let mut parent = node.parent();
+    let owner = loop {
+        let Some(p) = parent else {
+            break None;
+        };
+        match p.kind() {
+            "class_definition" => break Some("class"),
+            "module" => break Some("module"),
+            "function_definition" | "lambda" => break None,
+            _ => parent = p.parent(),
+        }
+    }?;
+    let is_protocol = match owner {
+        "class" => matches!(
+            name,
+            "__str__"
+                | "__repr__"
+                | "__enter__"
+                | "__exit__"
+                | "__aenter__"
+                | "__aexit__"
+                | "__post_init__"
+                | "__getattr__"
+                | "__getattribute__"
+                | "__setattr__"
+                | "__delattr__"
+                | "__getitem__"
+                | "__setitem__"
+                | "__delitem__"
+                | "__contains__"
+                | "__iter__"
+                | "__next__"
+                | "__aiter__"
+                | "__anext__"
+                | "__len__"
+                | "__bool__"
+                | "__eq__"
+                | "__ne__"
+                | "__lt__"
+                | "__le__"
+                | "__gt__"
+                | "__ge__"
+                | "__hash__"
+                | "__call__"
+                | "__class_getitem__"
+                | "__init_subclass__"
+                | "__set_name__"
+                | "__init__"
+                | "__new__"
+                | "__del__"
+        ),
+        "module" => matches!(name, "__getattr__" | "__dir__"),
+        _ => false,
+    };
+    is_protocol.then_some("python_protocol")
+}
+
 pub(super) fn module_assignment(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if ctx.kind() != "assignment"
-        || !ctx.owner.starts_with("module:")
         || !ctx.ancestor(2).is_some_and(|node| node.kind() == "module")
     {
         return;
@@ -261,21 +347,16 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
         .nodes
         .iter()
         .filter(|node| {
-            node.kind == crate::models::tags::NodeKind::Function && node.detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS).is_array()
+            matches!(
+                node.kind,
+                crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+            ) && node
+                .detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS)
+                .is_array()
         })
         .cloned()
         .collect();
     for function in functions {
-        if facts.edges.iter().any(|edge| {
-            edge.dst == function.id
-                && edge.kind == "contains"
-                && facts
-                    .nodes
-                    .iter()
-                    .any(|node| node.id == edge.src && node.kind == crate::models::tags::NodeKind::Class)
-        }) {
-            continue;
-        }
         let Some(candidates) = function.detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS).as_array() else {
             continue;
         };
