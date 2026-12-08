@@ -67,3 +67,16 @@ evidence:
   - AR-005-typed-graph-core-linker-traits-and-idiomatic-cleanup
   - docs/adr/0015-retrospective-memory-and-diff-aware-context.md
 ```
+
+### rule: preserve-authorizer-and-boundary-test-strength
+```yaml
+scope:
+  - tests/**
+  - crates/**/tests/**
+  - skills/close-review-findings/SKILL.md
+statement: 'Never delete or weaken security/authorizer probes during facade refactors (migrate them at equal or stronger strength), and include .. traversal, outside-root, and line-range boundary rows.'
+status: active
+evidence:
+  - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - skills/close-review-findings/SKILL.md
+```
