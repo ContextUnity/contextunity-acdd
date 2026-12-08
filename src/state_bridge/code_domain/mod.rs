@@ -10,7 +10,7 @@ mod seam;
 mod signature_scope;
 
 pub use common::CodeDomainProvider;
-pub(crate) use lint::ensure_fresh_worktree_index;
+pub(crate) use lint::{ensure_fresh_worktree_index, write_lint_allow_file};
 
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
@@ -261,6 +261,7 @@ mod tests {
             path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
             baseline_ref: None,
             node_tags: vec![],
+            deferred_public_seams: vec![],
         };
         let cases = [
             (
@@ -510,6 +511,7 @@ mod tests {
                     path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
                     baseline_ref: None,
                     node_tags: vec![],
+                    deferred_public_seams: vec![],
                 },
             )
             .unwrap();
@@ -530,6 +532,7 @@ mod tests {
             path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
             baseline_ref: None,
             node_tags: vec![],
+            deferred_public_seams: vec![],
         };
         let sig_pass = provider
             .run_check(
@@ -810,6 +813,7 @@ mod tests {
             path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
             baseline_ref: None,
             node_tags: vec![],
+            deferred_public_seams: vec![],
         };
         let obs_before_del = provider
             .observe_freshness("signature_scope", &serde_json::Value::Null, &del_req)

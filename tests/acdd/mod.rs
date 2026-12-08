@@ -1,3 +1,4 @@
+mod allow_baseline_and_seam_deferral;
 mod blackboard;
 mod claim_knapsack_and_sql_callers;
 mod cli_worktree_exec;

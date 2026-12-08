@@ -87,7 +87,9 @@ impl GateContextAssembler {
                 (slice, receipts, bb, pointers)
             };
         let shard_root = find_shard_root(snapshot, node);
-        let shard_baseline_ref = shard_root.and_then(baseline_ref_for_node);
+        let shard_baseline_ref = shard_root
+            .and_then(|sr| baseline_ref_for_node(snapshot, sr))
+            .or_else(|| baseline_ref_for_node(snapshot, node));
         let is_zero_tree = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
         let worktree =
             if node.worktree.is_none() && node.kind == NodeKind::Gate && node.task_ref.is_some() {

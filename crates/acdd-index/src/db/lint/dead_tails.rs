@@ -842,6 +842,7 @@ pub(super) fn collect_dead_tails_violations(
     scope: &LintScope,
     workspace_root: Option<&std::path::Path>,
     include_unused_public_api: bool,
+    deferred_public_seams: &[String],
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let sql_scope = scope.exact_prefix().unwrap_or("");
@@ -905,6 +906,7 @@ pub(super) fn collect_dead_tails_violations(
             scope,
             workspace_root,
             &report.nodes,
+            deferred_public_seams,
             violations,
         )?;
     }

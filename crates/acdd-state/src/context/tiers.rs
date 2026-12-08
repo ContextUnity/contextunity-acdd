@@ -4,7 +4,7 @@ use super::budget::{
     is_pre_task_root_in_profile, pack_json_lens, record_omitted_section, MAX_BLACKBOARD_CHARS,
     MAX_BLACKBOARD_ITEMS, MIN_LENS_BUDGET_BYTES,
 };
-use super::types::{baseline_ref_for_node, ClaimContextRequest, ClaimResp};
+use super::types::{baseline_ref_from_node_record, ClaimContextRequest, ClaimResp};
 use crate::types::{
     ArtifactKind, BlackboardRecord, BlackboardStatus, BlackboardTopic, ClaimOutcome,
     GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, RejectionFindings, RunGraphSnapshot,
@@ -605,11 +605,12 @@ pub(super) fn apply_tier6_context_lenses(
                 .as_ref()
                 .map(|c| c.to_string())
                 .or_else(|| req.run.target_base.clone())
-                .or_else(|| baseline_ref_for_node(&req.node))
+                .or_else(|| req.shard_baseline_ref.clone())
+                .or_else(|| baseline_ref_from_node_record(&req.node))
         } else {
             req.shard_baseline_ref
                 .clone()
-                .or_else(|| baseline_ref_for_node(&req.node))
+                .or_else(|| baseline_ref_from_node_record(&req.node))
                 .or_else(|| req.run.target_base_commit.as_ref().map(|c| c.to_string()))
                 .or_else(|| req.run.target_base.clone())
         };

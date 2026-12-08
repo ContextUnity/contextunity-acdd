@@ -75,6 +75,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
         baseline_ref: None,
         node_tags: vec![],
+        deferred_public_seams: vec![],
     };
     assert_check_matches_freshness(&provider, "links", "docs_live=", &check_req);
 

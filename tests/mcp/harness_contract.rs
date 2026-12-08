@@ -793,6 +793,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
         path_policy: Default::default(),
         baseline_ref: None,
         node_tags: vec![],
+        deferred_public_seams: vec![],
     };
     let custom_providers = build_domain_providers(
         workspace.root(),

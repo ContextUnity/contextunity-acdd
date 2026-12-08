@@ -127,11 +127,15 @@ acdd lint crates/acdd-state --categories arch,docs --severity warn
 acdd lint --rule INV-CORE-LEAF --format json
 acdd lint --categories all --limit 50 --offset 0
 acdd lint --live-edit src/lib.rs
+acdd lint --categories all --write-allow
+acdd lint --allow-file .acdd/lint/allow.yaml
 ```
 
 `acdd lint [TARGET]` runs the unified language-agnostic lint engine over `.acdd/code-map.sqlite` (matching MCP `code_map_lint`):
 - `--live-edit <PATH>...`: strictly read-only, non-blocking post-edit advisory pulse (`evaluate_edit_pulse`) designed for `PostToolUse` hooks. Uses `open_strict_readonly_snapshot` with primary-worktree or RAM-only fallback (zero SQLite writes, blocking locks, or rebuilds), silently skips missing/deleted/ignored/symlink-escaping paths, emits **zero stdout bytes with exit `0`** when clean, and emits `<= 6` priority-sorted advisory lines with exit `0` when triggered (`--format json` returns the full `EditPulseReport`).
 - `--categories`: comma-separated `arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`, or `all` (omitted defaults to `arch,syntax,docs`). `syntax` evaluates stored parser diagnostics (`syntax.parse`), `syntax.fact_budget_exceeded`, and `syntax.intra_crate_type_homonym` (using `.acdd/lint/*.yaml` `complexity.severity`, while `cognitive_complexity` and `max_nesting_depth` are recorded as `node.details` telemetry); `cycles` inspects multi-node non-test/non-archive module `imports` SCCs (enforceable as errors via `forbid_cycles` rules); `duplicates` inspects AST-statement clones (with Type-2 local-identifier normalization and test exclusion by default); `dead_tails` computes workspace-wide production liveness and reports `dead_tails.phantom_tested`, `dead_tails.unreachable`, `dead_tails.dangling_call` (`error`), and—when `.acdd/lint/*.yaml` `unused_public_api: true` is enabled—`dead_tails.unused_public_api` (`error` on unused/test-only `pub use` re-exports and internal `pub` items lacking non-test cross-module production callers).
+- `--write-allow` (alias `--regenerate-allow`): operator-only command that evaluates all matching lint findings without baseline filtering and atomically writes `.acdd/lint/allow.yaml` (or `--allow-file`) keyed by line-independent `(rule_id, path, symbol, target)`. Normal `acdd lint`, MCP `code_map_lint`, and `code.lint` gate runs remain strictly read-only against the allow file, suppressing listed findings while failing on new ones and allowing removed findings without error. `allow.yaml` is excluded from `load_lint_architecture` rule merging and `adapter.digest`, so baseline regeneration never invalidates `.acdd/code-map.sqlite`.
+- `--allow-file <PATH>`: optional workspace-confined path overriding `.acdd/lint/allow.yaml` (rejecting parent traversal and symlinks).
 - `--rule <ID>`: repeat or pass comma-separated rule/invariant IDs to filter evaluated diagnostics.
 - `--severity <warn|error>`: minimum diagnostic severity threshold.
 - `--limit`, `--offset`, `--generation`, `--detail <compact|full>`: standard generational paging matching `code_map_lint`.
