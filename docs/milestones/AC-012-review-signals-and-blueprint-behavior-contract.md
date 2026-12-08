@@ -10,13 +10,25 @@ guidance:
 owners:
   - crates/acdd-state/src/context/
   - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/workflow/embedded/documentation.yaml
+  - crates/acdd-state/src/workflow/inherit.rs
   - crates/acdd-state/src/workflow/schema/
   - crates/acdd-state/src/workflow/validate/
   - crates/acdd-state/src/machine/
   - crates/acdd-state/src/types/
   - crates/acdd-state/src/usecases/submit/
+  - crates/acdd-state/src/usecases/tests.rs
+  - crates/acdd-state/src/runner/waves.rs
   - crates/acdd-state/tests/state_integration/
+  - src/state_bridge/docs_domain/tests.rs
+  - src/cli/
+  - src/engine/guide.rs
+  - src/mcp/tools/
+  - tests/acdd/
+  - tests/mcp/harness_contract.rs
   - .acdd/workflows/default.yaml
+  - docs/adr/0003-unified-profile-graph-and-state-machine.md
+  - docs/milestones/README.md
   - docs/reference/
   - skills/
   - website/
@@ -62,7 +74,9 @@ tags:
 scope:
   - crates/acdd-state/src/context/
   - crates/acdd-state/src/usecases/submit/budget.rs
-  - crates/acdd-state/tests/state_integration/
+  - crates/acdd-state/src/machine/schedule.rs
+  - src/state_bridge/docs_domain/tests.rs
+  - crates/acdd-state/tests/state_integration/usecases_queries_lifecycle.rs
   - docs/reference/tasks.md
 status: planned
 subtasks:
@@ -83,8 +97,9 @@ tags:
   - default
 scope:
   - crates/acdd-state/src/workflow/embedded/code.yaml
-  - crates/acdd-state/src/usecases/submit/
-  - crates/acdd-state/tests/state_integration/
+  - crates/acdd-state/tests/state_integration/profile.rs
+  - crates/acdd-state/tests/state_integration/usecases_e2e.rs
+  - tests/acdd/verification_and_git.rs
   - skills/
   - docs/reference/workflows.md
   - website/
@@ -107,17 +122,35 @@ target: "Replace hardcoded fail_drift and two-variant RejectionKind magic with a
 contract_revision: 1
 depends_on:
   - blueprint-behavior-contract
+  - review-signals-lens
 tags:
   - default
 scope:
   - crates/acdd-state/src/workflow/schema/
   - crates/acdd-state/src/workflow/validate/
+  - crates/acdd-state/src/workflow/inherit.rs
   - crates/acdd-state/src/workflow/embedded/code.yaml
+  - crates/acdd-state/src/workflow/embedded/documentation.yaml
   - crates/acdd-state/src/machine/
   - crates/acdd-state/src/types/
+  - crates/acdd-state/src/usecases/submit/mod.rs
+  - crates/acdd-state/src/usecases/tests.rs
+  - crates/acdd-state/src/context/markdown.rs
+  - crates/acdd-state/src/context/tiers.rs
+  - crates/acdd-state/src/context/types.rs
+  - crates/acdd-state/src/runner/waves.rs
   - crates/acdd-state/tests/state_integration/
+  - src/cli/
+  - src/engine/guide.rs
+  - src/mcp/tools/
+  - tests/acdd/
+  - tests/mcp/harness_contract.rs
   - .acdd/workflows/default.yaml
-  - docs/reference/workflows.md
+  - docs/adr/0003-unified-profile-graph-and-state-machine.md
+  - docs/milestones/README.md
+  - docs/reference/
+  - skills/acdd/
+  - website/
 status: planned
 subtasks:
   - subtask_ref: declarative-fail-map-schema-and-validation
