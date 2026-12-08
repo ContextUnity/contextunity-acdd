@@ -1,14 +1,17 @@
 //! Consolidated parallel barrier failure reset and escalation handling.
 
 use super::helpers::{
-    build_findings_artifact, node_has_barrier_pending, parse_findings_artifact,
+    build_findings_artifact, compute_reset_gate_id, node_has_barrier_pending,
+    parse_findings_artifact, reset_reentry_before_anchor, resolve_fail_route,
     subtree_activation_limit, StoredFindingsArtifact,
 };
 use crate::machine::graph::{
     active_claim_for_node, build_preconditions, resolve_gate_def_in_snapshot,
-    resolve_relative_gate_target,
 };
-use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation};
+use crate::machine::inputs::{
+    MachineFailRouting, MachineGateDef, MachineProfileInput, SubmitEvaluation,
+};
+use crate::machine::swarm::SwarmEvalContext;
 use crate::machine::tree::is_precompleted_skip;
 use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
@@ -190,6 +193,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
     obs: &ValidatedObservations,
     max_review_cycles: u32,
     completed_trailing: &[&str],
+    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
     let mut branches: Vec<(
         &GateNodeRecord,
@@ -224,7 +228,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
             Some(current_gate),
             StoredFindingsArtifact {
                 findings: rej.clone(),
-                reset_worker_context: rej.kind == RejectionKind::ArchitecturalDrift,
+                reset_worker_context: false,
                 reset_gate_id: None,
                 barrier_pending: false,
             },
@@ -232,14 +236,10 @@ pub(crate) fn finalize_parallel_barrier_failure(
     }
     branches.sort_by_key(|(n, _, _)| n.seq_order);
 
-    let mut consolidated_kind = RejectionKind::Defect;
     let mut summaries = Vec::with_capacity(branches.len());
     let mut items = Vec::new();
     let mut blackboard_message_id = None;
     for (branch_node, _, stored) in &branches {
-        if stored.findings.kind == RejectionKind::ArchitecturalDrift {
-            consolidated_kind = RejectionKind::ArchitecturalDrift;
-        }
         summaries.push(format!(
             "[{}] {}",
             branch_node.gate_id, stored.findings.summary
@@ -250,43 +250,50 @@ pub(crate) fn finalize_parallel_barrier_failure(
         }
     }
 
-    let mut fail_candidates: Vec<(Option<&str>, &GateNodeRecord)> = Vec::new();
-    if consolidated_kind == RejectionKind::ArchitecturalDrift {
-        fail_candidates.push((parent_gate.fail_drift.as_deref(), parent_node));
-        fail_candidates.push((parent_gate.fail.as_deref(), parent_node));
-        for (cn, cg, stored) in &branches {
-            if stored.findings.kind == RejectionKind::ArchitecturalDrift {
-                if let Some(cg) = cg {
-                    fail_candidates.push((cg.fail_drift.as_deref(), *cn));
-                }
-            }
+    let mut consolidated_kind = branches
+        .first()
+        .map(|(_, _, stored)| stored.findings.kind.clone())
+        .unwrap_or_else(RejectionKind::defect);
+    let chosen = match &parent_gate.fail {
+        Some(routing @ MachineFailRouting::Routes(routes)) => routes
+            .iter()
+            .find(|r| branches.iter().any(|(_, _, s)| s.findings.kind == r.kind))
+            .map(|r| (parent_node, routing, r.kind.clone()))
+            .or_else(|| {
+                (!branches.is_empty()).then(|| (parent_node, routing, consolidated_kind.clone()))
+            }),
+        Some(routing @ MachineFailRouting::Scalar(_)) => {
+            (!branches.is_empty()).then(|| (parent_node, routing, consolidated_kind.clone()))
         }
-        for (cn, cg, _) in &branches {
-            if let Some(cg) = cg {
-                fail_candidates.push((cg.fail_drift.as_deref(), *cn));
-            }
+        None => {
+            let mut candidates: Vec<_> = branches
+                .iter()
+                .filter_map(|(cn, cg, s)| {
+                    let r = cg.and_then(|g| g.fail.as_ref())?;
+                    let (_, rc) = r.resolve(&s.findings.kind)?;
+                    Some((*cn, r, s.findings.kind.clone(), rc))
+                })
+                .collect();
+            candidates.sort_by_key(|(_, _, _, rc)| !*rc);
+            candidates
+                .into_iter()
+                .next()
+                .map(|(cn, r, k, _)| (cn, r, k))
         }
-        for (cn, cg, _) in &branches {
-            if let Some(cg) = cg {
-                fail_candidates.push((cg.fail.as_deref(), *cn));
-            }
-        }
-        fail_candidates.push((current_gate.fail_drift.as_deref(), current_node));
-        fail_candidates.push((current_gate.fail.as_deref(), current_node));
-    } else {
-        fail_candidates.push((parent_gate.fail.as_deref(), parent_node));
-        for (cn, cg, _) in &branches {
-            if let Some(cg) = cg {
-                fail_candidates.push((cg.fail.as_deref(), *cn));
-            }
-        }
-        fail_candidates.push((current_gate.fail.as_deref(), current_node));
-    }
-    let resolved_fail = fail_candidates.into_iter().find_map(|(opt_id, anchor)| {
-        let fid = opt_id?;
-        resolve_relative_gate_target(snapshot, anchor, fid).map(|t| (fid, t))
-    });
-    let target_fail_id = resolved_fail.map(|(fid, _)| fid);
+    };
+    let resolved_fail = chosen
+        .map(|(anchor, routing, kind)| {
+            consolidated_kind = kind;
+            resolve_fail_route(
+                snapshot,
+                profile,
+                anchor,
+                routing,
+                &consolidated_kind,
+                swarm_ctx,
+            )
+        })
+        .transpose()?;
 
     let consolidated_findings = RejectionFindings {
         kind: consolidated_kind,
@@ -294,14 +301,28 @@ pub(crate) fn finalize_parallel_barrier_failure(
         blackboard_message_id,
         items,
     };
-    let reset_gate_id = (consolidated_kind == RejectionKind::ArchitecturalDrift)
-        .then_some(target_fail_id)
-        .flatten();
+    let reset_anchor = resolved_fail
+        .as_ref()
+        .filter(|r| r.target.parent_id.as_deref() != Some(parent_node.node_id.as_str()))
+        .and_then(|r| {
+            std::iter::successors(Some(parent_node), |cur| {
+                cur.parent_id
+                    .as_deref()
+                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
+            })
+            .find(|anc| anc.parent_id == r.target.parent_id)
+        })
+        .unwrap_or(parent_node);
+    let reset_worker_context = resolved_fail.as_ref().is_some_and(|r| r.reset_context);
+    let reset_gate_id = resolved_fail
+        .as_ref()
+        .and_then(|r| compute_reset_gate_id(snapshot, profile, reset_anchor, r, swarm_ctx));
     let consolidated_artifact = build_findings_artifact(
         &snapshot.run.run_id,
         &parent_node.node_id,
         parent_node.claim_revision,
         &consolidated_findings,
+        reset_worker_context,
         reset_gate_id,
         Some(false),
         None,
@@ -402,8 +423,8 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 );
             }
         }
-    } else if let Some((fail_id, fail_target)) = resolved_fail {
-        if fail_target.parent_id.as_deref() == Some(parent_node.node_id.as_str()) {
+    } else if let Some(ref resolved) = resolved_fail {
+        if resolved.target.parent_id.as_deref() == Some(parent_node.node_id.as_str()) {
             reset_parallel_children_and_parent(
                 snapshot,
                 profile,
@@ -413,27 +434,29 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 new_parent_cycle,
                 NodeStatus::Ready,
                 false,
-                Some(&fail_target.node_id),
+                Some(&resolved.target.node_id),
                 None,
                 &mut watch_ids,
                 &mut node_patches,
             );
         } else {
-            let mid_anchor = std::iter::successors(Some(parent_node), |cur| {
-                cur.parent_id
-                    .as_deref()
-                    .and_then(|pid| snapshot.nodes.iter().find(|n| n.node_id == pid))
-            })
-            .find(|anc| anc.parent_id == fail_target.parent_id)
-            .unwrap_or(parent_node);
             let _ = crate::machine::verify::reset_fail_target_and_intermediates(
                 snapshot,
-                mid_anchor,
-                fail_id,
+                reset_anchor,
+                resolved.fail_id,
                 true,
                 &mut watch_ids,
                 &mut node_patches,
             )?;
+            reset_reentry_before_anchor(
+                snapshot,
+                profile,
+                reset_anchor,
+                resolved,
+                swarm_ctx,
+                &mut watch_ids,
+                &mut node_patches,
+            );
             reset_parallel_children_and_parent(
                 snapshot,
                 profile,

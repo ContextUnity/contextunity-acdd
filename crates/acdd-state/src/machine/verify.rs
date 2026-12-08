@@ -134,19 +134,19 @@ pub fn evaluate_verify(
 
     let preconditions = build_preconditions(snapshot, &[node.node_id.as_str()], Some(node));
 
-    let failure_transition = if let Err(ref err) = outcome {
-        if gate.agent.is_none()
-            && gate.fail.is_some()
-            && err.code != ErrorCode::MutatingActionUncertainOutcome
+    let failure_transition = match (
+        &outcome,
+        gate.agent.as_ref(),
+        gate.fail.as_ref().and_then(|f| f.default_target()),
+    ) {
+        (Err(err), None, Some(fail_id))
+            if err.code != ErrorCode::MutatingActionUncertainOutcome =>
         {
             Some(build_mechanical_failure_transition(
-                snapshot, node, gate, obs,
+                snapshot, node, gate, fail_id, obs,
             )?)
-        } else {
-            None
         }
-    } else {
-        None
+        _ => None,
     };
 
     Ok(VerifyEvaluation {
@@ -379,6 +379,10 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
     node_patches: &mut Vec<NodeStatusPatch>,
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let target = crate::machine::graph::resolve_relative_gate_target(snapshot, node, fail_id)
+        .filter(|t| {
+            !super::tree::is_precompleted_skip(snapshot, node_patches, t)
+                && t.status != NodeStatus::Cancelled
+        })
         .ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -424,15 +428,9 @@ fn build_mechanical_failure_transition(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
     gate: &MachineGateDef,
+    fail_id: &str,
     obs: &ValidatedObservations,
 ) -> Result<TransitionPlan, AcddError> {
-    let fail_id = gate.fail.as_deref().ok_or_else(|| {
-        AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("gate '{}' missing fail target", node.node_id),
-        )
-    })?;
-
     let is_top_level_root = node.parent_id.is_none();
     let (new_root_cycle_count, new_node_cycle_count, exceeded) = if is_top_level_root {
         let next_cycle = snapshot.run.root_cycle_count + 1;

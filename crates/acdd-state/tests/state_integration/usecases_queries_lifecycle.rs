@@ -4204,7 +4204,7 @@ scope: [src/shared.rs]
         test_target: None,
         review_evidence: None,
         rejection_findings: Some(RejectionFindings {
-            kind: RejectionKind::Defect,
+            kind: RejectionKind::defect(),
             summary: "fix signals".to_owned(),
             blackboard_message_id: None,
             items: vec![FindingItem {

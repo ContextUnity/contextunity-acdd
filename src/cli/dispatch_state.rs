@@ -179,7 +179,7 @@ fn render_cli_state_output<T: serde::Serialize>(
 }
 
 const REVIEW_EVIDENCE_HINT: &str = r#"hint: review --evidence requires {"decision":"pass"|"reject","contours":{"<contour>":{"applicable":true,"evidence":"..."}},"summary":"..."} (optional "notes")"#;
-const REJECTION_FINDINGS_HINT: &str = r#"hint: --findings requires {"summary":"...","items":[{"severity":"critical"|"high"|"medium"|"low","message":"...","remediation":"..."}]} (optional "kind":"defect"|"architectural_drift", "blackboard_message_id":<id>, item "path")"#;
+const REJECTION_FINDINGS_HINT: &str = r#"hint: --findings requires {"summary":"...","items":[{"severity":"critical"|"high"|"medium"|"low","message":"...","remediation":"..."}]} (optional "kind":"<rejection_kind>" defaulting to "defect", "blackboard_message_id":<id>, item "path")"#;
 const BLACKBOARD_TOPICS_HINT: &str = "draft, notes, findings, blockers, decisions, deferred";
 const BLACKBOARD_STATUSES_HINT: &str = "open, acknowledged, resolved, carried_over";
 

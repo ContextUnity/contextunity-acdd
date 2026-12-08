@@ -1,11 +1,12 @@
 //! Command slots, proof contracts, guidance entries, contours, checks, and context lenses.
 
+use crate::types::RejectionKind;
 use acdd_core::schema::SchemaDef;
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Configuration of test-target filtering (`test_filter:`) on a command definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -148,10 +149,12 @@ impl ProofKind {
 pub enum ProofDef {
     /// Built-in proof behavior (defaults to `ProofKind::None`).
     Kind(ProofKind),
-    /// Inline recursive JSON schema (`proof: { scheme: ... }`).
+    /// Inline recursive JSON schema (`proof: { scheme: ..., rejection_kinds?: [...] }`).
     Scheme {
         /// Evidence schema validated against `--evidence`.
         scheme: Box<SchemaDef>,
+        /// Optional rejection kinds emitted by gates using this inline proof.
+        rejection_kinds: Vec<RejectionKind>,
     },
     /// Reference to a named schema in `profile.proofs`.
     Named(String),
@@ -178,10 +181,17 @@ impl Serialize for ProofDef {
         match self {
             Self::Kind(k) => serializer.serialize_str(k.as_str()),
             Self::Named(name) | Self::ResolvedNamed { name, .. } => serializer.serialize_str(name),
-            Self::Scheme { scheme } => {
+            Self::Scheme {
+                scheme,
+                rejection_kinds,
+            } => {
                 use serde::ser::SerializeMap;
-                let mut map = serializer.serialize_map(Some(1))?;
+                let len = if rejection_kinds.is_empty() { 1 } else { 2 };
+                let mut map = serializer.serialize_map(Some(len))?;
                 map.serialize_entry("scheme", scheme)?;
+                if !rejection_kinds.is_empty() {
+                    map.serialize_entry("rejection_kinds", rejection_kinds)?;
+                }
                 map.end()
             }
         }
@@ -197,6 +207,8 @@ impl<'de> Deserialize<'de> for ProofDef {
         #[serde(deny_unknown_fields)]
         struct SchemeRepr {
             scheme: Box<SchemaDef>,
+            #[serde(default)]
+            rejection_kinds: Vec<RejectionKind>,
         }
 
         #[derive(Deserialize)]
@@ -220,8 +232,45 @@ impl<'de> Deserialize<'de> for ProofDef {
                     Err(msg) => Err(de::Error::custom(msg)),
                 }
             }
-            Repr::Scheme(SchemeRepr { scheme }) => Ok(Self::Scheme { scheme }),
+            Repr::Scheme(SchemeRepr {
+                scheme,
+                rejection_kinds,
+            }) => Ok(Self::Scheme {
+                scheme,
+                rejection_kinds,
+            }),
         }
+    }
+}
+
+impl ProofDef {
+    /// Built-in default rejection kinds admitted by `proof: review`.
+    pub const REVIEW_REJECTION_KINDS: [&'static str; 2] = ["defect", "architectural_drift"];
+
+    /// Collect the effective set of rejection kinds declared by this proof definition.
+    pub fn effective_rejection_kinds(
+        &self,
+        catalog: &BTreeMap<String, ProofCatalogDef>,
+    ) -> BTreeSet<String> {
+        let kinds = match self {
+            Self::Kind(ProofKind::Review) => {
+                return Self::REVIEW_REJECTION_KINDS
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+            }
+            Self::Kind(ProofKind::None | ProofKind::Command | ProofKind::Call) => {
+                return BTreeSet::new()
+            }
+            Self::Named(name) | Self::ResolvedNamed { name, .. } => catalog
+                .get(name)
+                .map(|e| e.rejection_kinds.as_slice())
+                .unwrap_or(&[]),
+            Self::Scheme {
+                rejection_kinds, ..
+            } => rejection_kinds.as_slice(),
+        };
+        kinds.iter().map(|k| k.as_str().to_owned()).collect()
     }
 }
 
@@ -234,6 +283,9 @@ pub struct ProofCatalogDef {
     pub description: Option<String>,
     /// Evidence schema definition.
     pub schema: SchemaDef,
+    /// Optional rejection kinds declared by this proof schema for `fail:` map validation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejection_kinds: Vec<RejectionKind>,
 }
 
 /// Guidance slot content in `profile.guidance`.

@@ -55,7 +55,7 @@ fn latest_container_findings<'a>(
     (container_node_ids, latest_findings)
 }
 
-/// Return whether prior `architectural_drift` findings require discarding cached builder context.
+/// Return whether a prior rejection route with `reset_context: true` requires discarding cached worker context.
 pub(crate) fn is_context_reset_required(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,

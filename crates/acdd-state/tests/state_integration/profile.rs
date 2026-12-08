@@ -292,8 +292,19 @@ fn embedded_profiles_resolve_and_validate_matrix() {
         Some("deliver")
     );
     assert_eq!(
-        code_review.fail_drift.as_ref().map(|g| g.as_str()),
-        Some("rearchitect")
+        code_review.fail,
+        Some(FailRouting::Routes(vec![
+            FailRouteEntry {
+                kind: RejectionKind::architectural_drift(),
+                to: GateId::new("rearchitect").unwrap(),
+                reset_context: true,
+            },
+            FailRouteEntry {
+                kind: RejectionKind::defect(),
+                to: GateId::new("build").unwrap(),
+                reset_context: false,
+            },
+        ]))
     );
     assert_eq!(code_build.checks.len(), 2);
     assert_eq!(code_build.checks[0].check, "code.seam");
@@ -840,6 +851,46 @@ fn profile_schema_and_legacy_rejection_matrix() {
             ErrorCode::WorkflowSchemaInvalid,
         ),
         (
+            "fail_map_empty",
+            "version: 2\nagents: { r: { mode: inline } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail: {}\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_duplicate_kind",
+            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: b\n      defect: b\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_undeclared_kind_for_review",
+            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      bogus_kind: b\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_on_proof_none",
+            "version: 2\ngates:\n  - id: b\n  - id: a\n    proof: none\n    fail:\n      defect: b\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_custom_proof_without_rejection_kinds",
+            "version: 2\nagents: { r: { mode: inline } }\nproofs:\n  custom:\n    schema: { type: object }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: custom\n    fail:\n      architecture: b\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_unknown_target",
+            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    fail:\n      defect: missing\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_target_equals_pass",
+            "version: 2\nagents: { r: { mode: inline } }\ncontours: { paths: { description: p } }\ngates:\n  - id: b\n  - id: a\n    agent: r\n    proof: review\n    contours: [paths]\n    pass: b\n    fail:\n      defect: b\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
+            "fail_map_parallel_child_missing_kind",
+            "version: 2\nagents: { r: { mode: inline } }\nproofs:\n  custom:\n    rejection_kinds: [bugfix]\n    schema: { type: object }\ngates:\n  - id: b\n  - id: par\n    mode: parallel\n    fail:\n      architecture: b\n    gates:\n      - id: c1\n        agent: r\n        proof: custom\n",
+            ErrorCode::WorkflowSchemaInvalid,
+        ),
+        (
             "gates_merge_removed",
             "version: 2\ninherit: code\ngates_merge: patch\n",
             ErrorCode::WorkflowSchemaInvalid,
@@ -956,6 +1007,262 @@ fn profile_schema_and_legacy_rejection_matrix() {
         to_machine_profile(&tuned, None).unwrap().max_review_cycles,
         5
     );
+
+    // Declarative fail map with custom proof rejection_kinds preserves YAML priority order and validates
+    // both on leaf gates and mode: parallel barrier containers.
+    let custom_fail_yaml = r#"version: 2
+inherit: none
+agents:
+  r: { mode: inline }
+proofs:
+  custom_rev:
+    rejection_kinds: [architecture, bugfix]
+    schema: { type: object }
+gates:
+  - id: build
+  - id: review
+    mode: parallel
+    fail:
+      bugfix: build
+      architecture:
+        to: rearchitect
+        reset_context: true
+    gates:
+      - id: c1
+        agent: r
+        proof: custom_rev
+  - id: rearchitect
+    pass: build
+  - id: done
+"#;
+    let custom_wf = resolve_workflow_from_str_with_dirs(
+        custom_fail_yaml,
+        "custom-fail",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    validate_workflow(&custom_wf, &opts).unwrap();
+    assert_eq!(
+        custom_wf.gates[1].fail,
+        Some(FailRouting::Routes(vec![
+            FailRouteEntry {
+                kind: RejectionKind::new("bugfix").unwrap(),
+                to: GateId::new("build").unwrap(),
+                reset_context: false,
+            },
+            FailRouteEntry {
+                kind: RejectionKind::new("architecture").unwrap(),
+                to: GateId::new("rearchitect").unwrap(),
+                reset_context: true,
+            },
+        ]))
+    );
+    let roundtrip =
+        ResolvedWorkflow::from_persisted_json(&custom_wf.to_canonical_json().unwrap()).unwrap();
+    assert_eq!(roundtrip.gates[1].fail, custom_wf.gates[1].fail);
+
+    // Legacy `fail_drift` in persisted `profile_json` must fail closed; new YAML explicit one-kind
+    // maps reject undeclared `defect` fail-closed.
+    let legacy_drift_only = serde_json::json!({
+        "version": 2,
+        "workflow_id": "code",
+        "agents": { "w": { "mode": "inline" } },
+        "gates": [{
+            "id": "tasks",
+            "swarm": {
+                "over": "spec.tasks",
+                "gates": [
+                    { "id": "build", "agent": "w", "pass": "review" },
+                    { "id": "review", "agent": "w", "fail_drift": "rearchitect", "max_attempts": 3 },
+                    { "id": "rearchitect", "agent": "w", "pass": "build" }
+                ]
+            }
+        }]
+    })
+    .to_string();
+    assert!(ResolvedWorkflow::from_persisted_json(&legacy_drift_only)
+        .unwrap_err()
+        .to_string()
+        .contains("unknown field `fail_drift`"));
+    let yaml_one_kind_wf = resolve_workflow_from_str_with_dirs(
+        "version: 2\ninherit: none\nagents: { w: { mode: inline } }\ncontours: { c: { description: d, criteria: [d] } }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: w\n          pass: review\n        - id: review\n          agent: w\n          proof: review\n          contours: [c]\n          fail:\n            architectural_drift:\n              to: rearchitect\n              reset_context: true\n        - id: rearchitect\n          agent: w\n          pass: build\n",
+        "explicit-one-kind",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    validate_workflow(&yaml_one_kind_wf, &opts).unwrap();
+    let yaml_one_kind_machine = to_machine_profile(&yaml_one_kind_wf, None).unwrap();
+
+    for (label, profile_in, kind_str, expect_ok, expect_ready_node) in [
+        (
+            "new_yaml_one_kind_map_rejects_defect_fail_closed",
+            &yaml_one_kind_machine,
+            "defect",
+            false,
+            "",
+        ),
+        (
+            "new_yaml_one_kind_map_routes_architectural_drift",
+            &yaml_one_kind_machine,
+            "architectural_drift",
+            true,
+            "task:T1:rearchitect",
+        ),
+    ] {
+        let rid = RunId::new("run-legacy-drift").unwrap();
+        let mut snap = build_initial_run_graph(
+            profile_in,
+            &BuildGraphInput {
+                run_id: rid.clone(),
+                run_name: RunName::new("AC-LEG").unwrap(),
+                collection: Some("milestones".to_owned()),
+                workspace: "/repo".to_owned(),
+                spec_path: Some("docs/milestones/AC-LEG.md".to_owned()),
+                is_ephemeral: false,
+                target_base: Some("main".to_owned()),
+                target_base_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
+                branch: Some("run/AC-LEG".to_owned()),
+                worktree: Some("/repo/.worktrees/AC-LEG".to_owned()),
+                trace_id: "0123456789abcdef0123456789abcdef".to_owned(),
+                created_at: "2026-11-17T09:00:00.000Z".to_owned(),
+                spec: MachineSpecInput {
+                    tasks: vec![MachineTaskSpec {
+                        task_ref: acdd_core::ids::TaskRef::new("T1").unwrap(),
+                        tags: vec!["default".to_owned()],
+                        scope: vec!["crates/**".to_owned()],
+                        extended_scope: Vec::new(),
+                        invariants: Vec::new(),
+                        depends_on: Vec::new(),
+                        subtasks: Vec::new(),
+                    }],
+                    spec_digest: "leg".to_owned(),
+                },
+            },
+        )
+        .unwrap();
+        snap.nodes
+            .iter_mut()
+            .find(|n| n.node_id == "task:T1:build")
+            .unwrap()
+            .status = NodeStatus::Completed;
+        snap.nodes
+            .iter_mut()
+            .find(|n| n.node_id == "task:T1:review")
+            .unwrap()
+            .status = NodeStatus::Ready;
+        let obs = ValidatedObservations {
+            current_tree: Some(TreeOid::new("a".repeat(40)).unwrap()),
+            now_utc: "2026-11-17T10:00:00.000Z".to_owned(),
+            ..Default::default()
+        };
+        let c_rev = admit_claim(
+            &snap,
+            profile_in,
+            &obs,
+            &ClaimInput {
+                node_cursor: NodeCursor::task(
+                    acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    vec![GateId::new("review").unwrap()],
+                ),
+                worker_id: WorkerId::new("wr").unwrap(),
+                session_fingerprint: None,
+                worktree: "/repo/.worktrees/T1".to_owned(),
+                branch: Some("task/T1".to_owned()),
+                baseline_commit: Some(CommitOid::new("1".repeat(40)).unwrap()),
+                claim_tree: TreeOid::new("a".repeat(40)).unwrap(),
+                span_id: "1000000000000302".to_owned(),
+                force: false,
+                steal_remote: false,
+                previous_local_pid_alive: None,
+            },
+        )
+        .unwrap();
+        let ClaimDecision::Admit { claim, transition } = c_rev else {
+            panic!("{label}: expected Admit");
+        };
+        let h = RunHarness::in_memory().unwrap();
+        h.seed_run(&snap).unwrap();
+        acdd_state::store::traits::exec_tx_with(&h, |tx| {
+            tx.admit_claim(&rid, &transition.preconditions, &claim)
+        })
+        .unwrap();
+        let snap = h.reader().load_run_graph(&rid).unwrap().unwrap();
+        let res = evaluate_submit(
+            &snap,
+            profile_in,
+            &obs,
+            &SubmitInput {
+                node_cursor: NodeCursor::task(
+                    acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    vec![GateId::new("review").unwrap()],
+                ),
+                action: SubmitAction::Reject,
+                worker_id: WorkerId::new("wr").unwrap(),
+                claim_revision: Some(1),
+                expected_execution_digest: None,
+                review_evidence: None,
+                rejection_findings: Some(RejectionFindings {
+                    kind: RejectionKind::new(kind_str).unwrap(),
+                    summary: label.to_owned(),
+                    blackboard_message_id: None,
+                    items: vec![FindingItem {
+                        severity: FindingSeverity::Medium,
+                        path: None,
+                        message: "msg".to_owned(),
+                        remediation: "fix".to_owned(),
+                    }],
+                }),
+                custom_evidence: None,
+                verified_invariants: Vec::new(),
+                snapshot_commit: None,
+                summary: None,
+            },
+        );
+        if expect_ok {
+            let SubmitEvaluation::Apply(plan) = res.unwrap_or_else(|e| panic!("{label}: {e}"))
+            else {
+                panic!("{label}: expected Apply");
+            };
+            let ready_patch = plan
+                .node_patches
+                .iter()
+                .find(|p| p.node_id == expect_ready_node)
+                .unwrap();
+            assert_eq!(ready_patch.new_status, NodeStatus::Ready, "{label}");
+            if kind_str == "defect" {
+                assert_eq!(ready_patch.attempt, Some(1), "{label}");
+                assert_eq!(ready_patch.cycle_count, None, "{label}");
+                assert!(
+                    !plan
+                        .node_patches
+                        .iter()
+                        .any(|p| p.node_id == "task:T1:rearchitect"),
+                    "{label}: defect retry must not activate rearchitect"
+                );
+            } else {
+                let art =
+                    serde_json::from_str::<serde_json::Value>(&plan.new_artifacts[0].payload_json)
+                        .unwrap();
+                assert_eq!(
+                    art["reset_worker_context"],
+                    serde_json::json!(true),
+                    "{label}"
+                );
+            }
+        } else {
+            assert_eq!(
+                res.unwrap_err().code,
+                ErrorCode::WorkflowSchemaInvalid,
+                "{label}"
+            );
+        }
+    }
 
     let cases = [
         ("default", "save: {action}\ngates:\n  - id: root", false),
@@ -2317,7 +2624,7 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             None,
             None,
             Some(reject(
-                RejectionKind::Defect,
+                RejectionKind::defect(),
                 "Missing anchor",
                 "docs/AGENTS.md",
             )),
@@ -2368,7 +2675,7 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             None,
             None,
             Some(reject(
-                RejectionKind::ArchitecturalDrift,
+                RejectionKind::architectural_drift(),
                 "Duplicate INV-*",
                 "docs/AGENTS.md",
             )),
@@ -2535,7 +2842,7 @@ fn embedded_documentation_profile_in_memory_lifecycle_and_routing() {
             None,
             None,
             Some(reject(
-                RejectionKind::Defect,
+                RejectionKind::defect(),
                 "Polish cross-link",
                 "README.md",
             )),

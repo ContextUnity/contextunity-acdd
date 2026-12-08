@@ -177,8 +177,11 @@ gates_patch:
           need:
             - build
           pass: deliver
-          fail: build
-          fail_drift: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
           gates:
             - id: impl_review
               agent: impl_reviewer

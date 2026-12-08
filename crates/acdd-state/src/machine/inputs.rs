@@ -1,10 +1,11 @@
 //! Pure input and output models consumed and produced by the `acdd_state::machine` core.
 
 use crate::types::{
-    GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, RejectionFindings, ReviewEvidence,
-    RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction, TaskDependencyRecord,
-    TransitionPlan, WorktreeLifecycle,
+    GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, RejectionFindings, RejectionKind,
+    ReviewEvidence, RunGraphSnapshot, SaveAction, StoragePreconditions, SubmitAction,
+    TaskDependencyRecord, TransitionPlan, WorktreeLifecycle,
 };
+use crate::workflow::schema::FailRouting;
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::SpecConfig;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -60,6 +61,66 @@ pub struct MachineCheckDef {
     pub params: Value,
 }
 
+/// Single priority-ordered rejection route target in [`MachineFailRouting`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineFailRoute {
+    /// Rejection kind matched by this route.
+    pub kind: RejectionKind,
+    /// Target sibling gate ID activated on match.
+    pub to: String,
+    /// When `true`, resets cached worker context for the resumed gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset_context: bool,
+}
+
+/// Pure declarative rejection routing policy consumed by the state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineFailRouting {
+    /// Compact scalar fallback (`fail: <gate>`) routing any rejection kind without context reset.
+    Scalar(String),
+    /// Priority-ordered declarative route list (`fail: { <kind>: ... }`).
+    Routes(Vec<MachineFailRoute>),
+}
+
+impl MachineFailRouting {
+    /// Resolve `(target_gate_id, reset_context)` for `kind`, returning `None` if an explicit
+    /// route map does not declare `kind`.
+    pub fn resolve(&self, kind: &RejectionKind) -> Option<(&str, bool)> {
+        match self {
+            Self::Scalar(target) => Some((target.as_str(), false)),
+            Self::Routes(routes) => routes
+                .iter()
+                .find(|r| &r.kind == kind)
+                .map(|r| (r.to.as_str(), r.reset_context)),
+        }
+    }
+
+    /// Return the default failure target for mechanical (`proof: command` / `call`) failures.
+    pub fn default_target(&self) -> Option<&str> {
+        match self {
+            Self::Scalar(target) => Some(target.as_str()),
+            Self::Routes(routes) => routes
+                .iter()
+                .find(|r| r.kind.as_str() == "defect")
+                .or(routes.last())
+                .map(|r| r.to.as_str()),
+        }
+    }
+
+    /// Iterate over every sibling gate ID targeted by this routing policy.
+    pub fn targets(&self) -> Vec<&str> {
+        match self {
+            Self::Scalar(target) => vec![target.as_str()],
+            Self::Routes(routes) => routes.iter().map(|r| r.to.as_str()).collect(),
+        }
+    }
+
+    /// Return `true` when any declared route with `reset_context: true` targets `gate_id`.
+    pub fn resets_target(&self, gate_id: &str) -> bool {
+        matches!(self, Self::Routes(routes) if routes.iter().any(|r| r.reset_context && r.to == gate_id))
+    }
+}
+
 /// Pure gate definition used by the state machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineGateDef {
@@ -91,10 +152,8 @@ pub struct MachineGateDef {
     pub need: Vec<acdd_core::ids::GateSelector>,
     /// Optional successor gate ID on `pass`.
     pub pass: Option<String>,
-    /// Optional target gate ID on `reject` / mechanical failure.
-    pub fail: Option<String>,
-    /// Optional target gate ID on `architectural_drift` rejection.
-    pub fail_drift: Option<String>,
+    /// Optional declarative rejection/failure routing.
+    pub fail: Option<MachineFailRouting>,
     /// Maximum attempts or cycles allowed before transitioning to `Escalated` (`>= 1`).
     pub max_attempts: u32,
     /// Gate persistence policy (`none | readonly | snapshot | commit | handoff`).
@@ -132,7 +191,6 @@ impl MachineGateDef {
             need: Vec::new(),
             pass: None,
             fail: None,
-            fail_drift: None,
             max_attempts: 3,
             save: SavePolicy::default(),
             scope: Vec::new(),
@@ -748,7 +806,7 @@ fn convert_gate_def(
         ProofDef::Named(name) | ProofDef::ResolvedNamed { name, .. } => {
             MachineProofKind::CustomSchema(name.clone())
         }
-        ProofDef::Scheme { scheme } => {
+        ProofDef::Scheme { scheme, .. } => {
             let dig = acdd_core::format::canonical_json_sha256(
                 &serde_json::to_value(scheme.as_ref())
                     .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?,
@@ -816,8 +874,19 @@ fn convert_gate_def(
         independent_from: gate.independent_from.clone(),
         need: gate.need.clone(),
         pass: gate.pass.as_ref().map(|g| g.as_str().to_owned()),
-        fail: gate.fail.as_ref().map(|g| g.as_str().to_owned()),
-        fail_drift: gate.fail_drift.as_ref().map(|g| g.as_str().to_owned()),
+        fail: gate.fail.as_ref().map(|routing| match routing {
+            FailRouting::Scalar(id) => MachineFailRouting::Scalar(id.as_str().to_owned()),
+            FailRouting::Routes(entries) => MachineFailRouting::Routes(
+                entries
+                    .iter()
+                    .map(|e| MachineFailRoute {
+                        kind: e.kind.clone(),
+                        to: e.to.as_str().to_owned(),
+                        reset_context: e.reset_context,
+                    })
+                    .collect(),
+            ),
+        }),
         max_attempts: gate.max_attempts.max(1),
         save: gate.save.clone(),
         scope: expanded_scope,

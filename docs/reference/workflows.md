@@ -191,15 +191,14 @@ Each entry in `commands:` is one of:
 
 ## Gates, Conditional `when:`, `pass:` / `fail:` Routing, and `DomainProvider`
 
-### Gate Fields, Execution Modes, & Routing (`mode`, `swarm`, `when`, `pass`, `fail`, `fail_drift`, `need`, `independent_from`)
+### Gate Fields, Execution Modes, & Routing (`mode`, `swarm`, `when`, `pass`, `fail`, `need`, `independent_from`)
 - `agent`: Agent ID from `agents:` (`architect`, `builder`, `independent_reviewer`, `coordinator`, etc.).
 - `mode`: Container execution mode (`linear` default sequential, or `parallel` opening admitted `gates[]` simultaneously up to `max_concurrency` and joining at one consolidated rejection barrier).
 - `swarm`: Dynamic sharding executor (`swarm: { over, gates, max_concurrency?, supervisor? }`). `swarm.over` evaluates left-to-right across `spec.<field>`, `input.<field>`, `<gate_id>.<field>`, pipe fallback chains (`spec.tasks | blueprint.tasks`), YAML lists, `{ count: N }`, or `{ items, args }` to the first non-empty collection and binds typed payloads into `ClaimResp.inputs`. Optional lazy `swarm.supervisor: { agent, wake_on, interval_seconds?, max_interventions? }` stays at `0` tokens while shards progress cleanly and closes automatically on `settled`.
 - `coordinator`: Optional agent bound to the container (`thread_id = <container_cursor>`) and `@coordinator` mentions.
 - `with`: Parameters passed strictly to `call:`/`check:` domain providers.
 - `pass`: Explicit sibling gate ID on success (defaults to next sibling gate if omitted).
-- `fail`: Target sibling gate ID on `defect` reject/failure.
-- `fail_drift`: Optional target sibling gate ID (e.g. `rearchitect`) on `architectural_drift` rejections, clearing cached builder context and rotating runner `ACDD_AGENT_SESSION_ID` / resetting `last_session_id`.
+- `fail`: Declarative rejection/failure routing — either a scalar target sibling gate ID (`fail: build`, routing any rejection kind without context reset) or a non-empty priority-ordered route map `{ <kind>: <gate> | { to: <gate>, reset_context?: bool } }` whose keys must be declared in the gate's (or `mode: parallel` children's) proof `rejection_kinds` (`proof: review` defaults to `[defect, architectural_drift]`, while `proofs.<name>.rejection_kinds` or `proof: { scheme, rejection_kinds }` declares custom kinds). In `mode: parallel` barriers, the first matching route in YAML declaration order wins deterministically; routes with `reset_context: true` clear cached worker context (`ClaimResp.context_reset_required = true`) and rotate `ACDD_AGENT_SESSION_ID` / reset `last_session_id` on the resumed gate. Legacy `fail_drift:` is rejected fail-closed.
 - `when`: Pure boolean expression (`!`, `&`, `+`, `|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*`, parsed and evaluated solely by `acdd_state::workflow::when::WhenExpr` and allowed on root, container, and shard gates. All referenced tags must appear in workflow `tags:` (or `"default"`).
 - `max_attempts`: Failure/rejection budget before escalation (default `3`, `>= 1`).
   `acdd reopen` resets this per-gate counter; the task-wide cumulative limit is
@@ -224,8 +223,8 @@ Built-in `ProofKind` values are:
 - `none`: Default when omitted.
 - `command`: Passing command verification (`exit_code == 0`, plus any attached `checks:` such as `code.seam`).
 - `call`: Domain provider action (`call: <domain>.<action>` with optional `with:`).
-- `review`: Independent review proof requiring `role` and non-empty `contours` (for example `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`).
-- Named catalog proof (`proof: blueprint` referencing `proofs.blueprint`, or `proof: blueprint_review` referencing `proofs.blueprint_review`) or inline JSON Schema (`proof: { scheme: ... }`). In the embedded `code` workflow, `proofs.blueprint` requires non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice alongside `layer`, `summary`, `exported_interfaces`, `negative_boundaries`, `incoming_seams`, and `outgoing_seams`, and `blueprint_synthesis.review` uses `proofs.blueprint_review` requiring `decision`, `summary`, `contours` (`claims`, `architecture`, `project_isolation`, `administration`), and `spec_audit: { verdict: pass }`.
+- `review`: Independent review proof requiring `role` and non-empty `contours` (for example `paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`); admits `defect` and `architectural_drift` rejection kinds by default.
+- Named catalog proof (`proof: blueprint` referencing `proofs.blueprint`, or `proof: blueprint_review` referencing `proofs.blueprint_review`, with optional `rejection_kinds: [...]` declaring allowed keys for declarative `fail:` maps) or inline JSON Schema (`proof: { scheme: ..., rejection_kinds?: [...] }`). In the embedded `code` workflow, `proofs.blueprint` requires non-empty `consumers`, `edge_cases`, and `reference_patterns` on every task slice alongside `layer`, `summary`, `exported_interfaces`, `negative_boundaries`, `incoming_seams`, and `outgoing_seams`, and `blueprint_synthesis.review` uses `proofs.blueprint_review` requiring `decision`, `summary`, `contours` (`claims`, `architecture`, `project_isolation`, `administration`), and `spec_audit: { verdict: pass }`.
 
 ### `DomainProvider` Extensions (`call`, `checks`, `context`, `tools_add`, `tools_remove`)
 Domain-agnostic `acdd-state` delegates domain behavior via `DomainProvider` (`crates/acdd-core/src/ports.rs`; see the [domain extensions guide](../architecture/domain-extensions.md)):

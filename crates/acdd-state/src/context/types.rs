@@ -48,7 +48,7 @@ pub struct ClaimContextRequest {
     pub dependency_receipts: Vec<Receipt>,
     /// Relevant blackboard messages (capped to 6 x 220 chars per `ADR-0006`).
     pub blackboard_items: Vec<BlackboardRecord>,
-    /// True when prior `architectural_drift` findings require discarding cached builder context.
+    /// True when a prior rejection route with `reset_context: true` requires discarding cached worker context.
     pub context_reset_required: bool,
     /// Cumulative rejected build/review cycles of the owning task (task gates only).
     pub review_cycles: Option<ReviewCycles>,
@@ -120,7 +120,7 @@ pub struct ClaimResp {
     pub candidate_tree: TreeOid,
     /// Suggested inspection command (`acdd show <node_cursor> --run <run_id>`).
     pub inspect_cmd: String,
-    /// True when prior `architectural_drift` findings require discarding cached builder context.
+    /// True when a prior rejection route with `reset_context: true` requires discarding cached worker context.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub context_reset_required: bool,
     /// Cumulative rejected build/review cycles of the owning task against `limits.max_review_cycles`.

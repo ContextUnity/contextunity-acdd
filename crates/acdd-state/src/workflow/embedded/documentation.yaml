@@ -179,8 +179,11 @@ gates:
           context: [paths.instructions, paths.adrs, docs.invariants, code.symbols]
           save: { readonly: { immutable: true } }
           pass: deliver
-          fail: build
-          fail_drift: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
         - id: deliver
           agent: independent_reviewer
           independent_from: [build]

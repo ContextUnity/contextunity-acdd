@@ -2,6 +2,7 @@
 
 use acdd_core::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -278,22 +279,73 @@ pub struct FindingItem {
     pub remediation: String,
 }
 
-/// Classification of a gate rejection finding.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RejectionKind {
-    /// Localized implementation or verification defect fixed by returning to the target gate.
-    #[default]
-    Defect,
-    /// Structural/architectural mismatch requiring re-architecture and a fresh builder context.
-    ArchitecturalDrift,
+/// Validated non-empty identifier classifying a gate rejection finding (defaults to `"defect"`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct RejectionKind(String);
+
+impl RejectionKind {
+    /// Construct and validate a rejection kind (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`).
+    pub fn new(raw: impl Into<String>) -> Result<Self, AcddError> {
+        let s = raw.into();
+        acdd_core::ids::validate_standard_ident(&s, "rejection_kind")
+            .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
+        Ok(Self(s))
+    }
+
+    /// Return the default `"defect"` rejection kind.
+    pub fn defect() -> Self {
+        Self("defect".to_owned())
+    }
+
+    /// Return `"architectural_drift"` for tests and fixtures.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn architectural_drift() -> Self {
+        Self("architectural_drift".to_owned())
+    }
+
+    /// Return the validated rejection kind as a string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Default for RejectionKind {
+    fn default() -> Self {
+        Self::defect()
+    }
+}
+
+impl fmt::Display for RejectionKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl FromStr for RejectionKind {
+    type Err = AcddError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for RejectionKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::new(raw).map_err(de::Error::custom)
+    }
 }
 
 /// Structured findings payload required for `submit --action reject`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RejectionFindings {
-    /// Classification of the rejection (`defect` by default, or `architectural_drift`).
+    /// Classification of the rejection (defaults to `"defect"`).
     #[serde(default)]
     pub kind: RejectionKind,
     /// Concise summary of why the gate was rejected.

@@ -528,7 +528,7 @@ fn build_contract_value(req: &ClaimContextRequest) -> Value {
     obj.insert("gate_id".to_owned(), json!(req.gate.id));
     obj.insert("proof".to_owned(), json!(req.gate.proof));
     let proof_schema = match &req.gate.proof {
-        ProofDef::Scheme { scheme } => Some(scheme.as_ref()),
+        ProofDef::Scheme { scheme, .. } => Some(scheme.as_ref()),
         ProofDef::ResolvedNamed { schema, .. } => Some(schema.as_ref()),
         ProofDef::Named(name) => req.profile.proofs.get(name).map(|p| &p.schema),
         _ => None,

@@ -5,9 +5,10 @@ use super::refs::{
     ensure_domain_enabled, validate_gate_context_entry, validate_gate_scope,
     validate_report_path_template, validate_tool_name,
 };
-use crate::types::SaveAction;
+use crate::types::{RejectionKind, SaveAction};
 use crate::workflow::schema::{
-    CommandDef, GateDef, GateGuidanceRef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy,
+    CommandDef, FailRouting, GateDef, GateGuidanceRef, ProofDef, ProofKind, ResolvedWorkflow,
+    SavePolicy,
 };
 use crate::workflow::when::WhenExpr;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -211,45 +212,88 @@ pub(super) fn validate_gate_container(
     Ok(())
 }
 
+pub(super) fn validate_unique_rejection_kinds(
+    kinds: &[RejectionKind],
+    ctx: &str,
+) -> Result<(), AcddError> {
+    let mut seen = BTreeSet::new();
+    for kind in kinds {
+        if !seen.insert(kind.as_str()) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}: duplicate rejection_kinds entry '{kind}'"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn collect_effective_rejection_kinds(
+    profile: &ResolvedWorkflow,
+    gate: &GateDef,
+    include_children: bool,
+    out: &mut BTreeSet<String>,
+) {
+    out.extend(gate.proof.effective_rejection_kinds(&profile.proofs));
+    if include_children {
+        for child in &gate.gates {
+            collect_effective_rejection_kinds(profile, child, true, out);
+        }
+        if let Some(ref sw) = gate.swarm {
+            for child in &sw.gates {
+                collect_effective_rejection_kinds(profile, child, true, out);
+            }
+        }
+    }
+}
+
 fn validate_gate_transitions(
+    profile: &ResolvedWorkflow,
     gate: &GateDef,
     ctx: &str,
     sibling_ids: &BTreeSet<String>,
 ) -> Result<(), AcddError> {
+    let err = |msg: String| AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg);
+    let check_targets = |label: &str, targets: &[&GateId]| -> Result<(), AcddError> {
+        for &target in targets {
+            if target.as_str() == gate.id {
+                return Err(err(format!("{ctx}: '{label}:' cannot point to itself")));
+            }
+            if !sibling_ids.contains(target.as_str()) {
+                return Err(err(format!(
+                    "{ctx}: '{label}:' references unknown sibling gate '{target}'"
+                )));
+            }
+        }
+        Ok(())
+    };
     if let Some(pass_target) = &gate.pass {
-        if pass_target.as_str() == gate.id {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: 'pass:' cannot point to itself"),
-            ));
-        }
-        if !sibling_ids.contains(pass_target.as_str()) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: 'pass:' references unknown sibling gate '{pass_target}'"),
-            ));
-        }
+        check_targets("pass", &[pass_target])?;
     }
-    for (label, target_opt) in [("fail", &gate.fail), ("fail_drift", &gate.fail_drift)] {
-        if let Some(fail_target) = target_opt {
-            if fail_target.as_str() == gate.id {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{ctx}: '{label}:' cannot point to itself"),
-                ));
-            }
-            if !sibling_ids.contains(fail_target.as_str()) {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("{ctx}: '{label}:' references unknown sibling gate '{fail_target}'"),
-                ));
-            }
+    if let Some(fail_routing) = &gate.fail {
+        let targets = fail_routing.target_gates();
+        check_targets("fail", &targets)?;
+        if targets.iter().any(|t| gate.pass.as_ref() == Some(*t)) {
+            return Err(err(format!(
+                "{ctx}: 'pass:' and 'fail:' cannot target the same gate"
+            )));
         }
-        if gate.pass.is_some() && gate.pass.as_ref() == target_opt.as_ref() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("{ctx}: 'pass:' and '{label}:' cannot target the same gate"),
-            ));
+        if let FailRouting::Routes(entries) = fail_routing {
+            let mut declared_kinds = BTreeSet::new();
+            collect_effective_rejection_kinds(
+                profile,
+                gate,
+                gate.mode == GateMode::Parallel,
+                &mut declared_kinds,
+            );
+            for entry in entries {
+                if !declared_kinds.contains(entry.kind.as_str()) {
+                    return Err(err(format!(
+                        "{ctx}: fail route key '{}' is not declared in proof rejection_kinds (declared: {:?})",
+                        entry.kind, declared_kinds
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -293,7 +337,8 @@ fn validate_single_gate(
         validate_report_path_template(&ctx, tpl, &profile.protected_paths)?;
     }
 
-    validate_gate_transitions(gate, &ctx, sibling_ids)?;
+    validate_gate_proof(profile, gate, &ctx)?;
+    validate_gate_transitions(profile, gate, &ctx, sibling_ids)?;
 
     if gate.mode == GateMode::Parallel && !is_container {
         return Err(AcddError::new(
@@ -421,7 +466,6 @@ fn validate_single_gate(
         validate_tool_name(tool, &profile.modules, opts.acdd_modules, providers, &ctx)?;
     }
 
-    validate_gate_proof(profile, gate, &ctx)?;
     Ok(())
 }
 
@@ -526,8 +570,12 @@ fn validate_gate_proof(
                 ));
             }
         }
-        ProofDef::Scheme { scheme } => {
+        ProofDef::Scheme {
+            scheme,
+            rejection_kinds,
+        } => {
             scheme.validate_schema(&format!("{ctx}.proof.scheme"))?;
+            validate_unique_rejection_kinds(rejection_kinds, &format!("{ctx}.proof.scheme"))?;
             if gate.call.is_none() && gate.agent.is_none() {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,

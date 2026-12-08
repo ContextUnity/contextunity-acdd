@@ -95,7 +95,7 @@ fn evaluate_agent_reuse(
         return fresh("reuse policy is on_reject and node has no prior rejection".to_owned());
     }
     if context_reset_required {
-        return fresh("architectural_drift context reset required".to_owned());
+        return fresh("context reset required by rejection route".to_owned());
     }
     let Some(prior_session) = last_session_id.map(str::trim).filter(|s| !s.is_empty()) else {
         return fresh("no prior session_id recorded".to_owned());

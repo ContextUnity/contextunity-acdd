@@ -2,8 +2,8 @@
 
 use crate::machine::graph::build_initial_run_graph;
 use crate::machine::inputs::{
-    BuildGraphInput, MachineGateDef, MachineGitPolicy, MachineProfileInput, MachineProofKind,
-    MachineSpecInput, MachineSubtaskInput, MachineTaskDep, MachineTaskSpec,
+    BuildGraphInput, MachineFailRouting, MachineGateDef, MachineGitPolicy, MachineProfileInput,
+    MachineProofKind, MachineSpecInput, MachineSubtaskInput, MachineTaskDep, MachineTaskSpec,
 };
 use crate::store::memory::MemoryStateBackend;
 use crate::store::sqlite::migrations::SqliteMeta;
@@ -381,7 +381,7 @@ impl RunHarness {
                 "administration".to_owned(),
             ],
             independent_from: vec![selector("synthesize")],
-            fail: Some("synthesize".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("synthesize".to_owned())),
             save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
@@ -408,7 +408,7 @@ impl RunHarness {
             independent_from: vec![selector("build")],
             need: vec![selector("build")],
             pass: Some("deliver".to_owned()),
-            fail: Some("build".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("build".to_owned())),
             save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
@@ -427,7 +427,7 @@ impl RunHarness {
             agent: Some("independent_reviewer".to_owned()),
             independent_from: vec![selector("build")],
             need: vec![selector("build"), selector("review")],
-            fail: Some("build".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("build".to_owned())),
             save: deliver_save,
             ..MachineGateDef::minimal(gate_id("deliver"))
         };
@@ -436,7 +436,7 @@ impl RunHarness {
             proof: MachineProofKind::Command,
             command: Some("verify_all".to_owned()),
             pass: Some("integration_review".to_owned()),
-            fail: Some("polish".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("polish".to_owned())),
             max_attempts: 3,
             ..MachineGateDef::minimal(gate_id("verify"))
         };
@@ -456,7 +456,7 @@ impl RunHarness {
             independent_from: vec![selector("polish"), selector("tasks.build")],
             need: vec![selector("verify")],
             pass: Some("handoff".to_owned()),
-            fail: Some("polish".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("polish".to_owned())),
             save: SavePolicy::Readonly(SaveOptions {
                 immutable: true,
                 ..Default::default()
@@ -466,7 +466,7 @@ impl RunHarness {
         let handoff = MachineGateDef {
             agent: Some("independent_reviewer".to_owned()),
             need: vec![selector("verify"), selector("integration_review")],
-            fail: Some("polish".to_owned()),
+            fail: Some(MachineFailRouting::Scalar("polish".to_owned())),
             save: SavePolicy::Handoff(HandoffSaveConfig {
                 immutable: true,
                 archive: true,

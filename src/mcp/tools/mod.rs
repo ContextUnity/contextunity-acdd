@@ -39,7 +39,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Submit `pass` or `reject` for a claimed gate node. Passing verifies trace freshness (`execution_digest`, `candidate_tree`), `independent_from`, `immutable`, and `need:`; `reject` requires structured `rejection_findings` (`kind`: `defect | architectural_drift`). For large JSON proofs (> 8 KiB) prefer CLI `acdd submit ... --evidence @.acdd/tmp/<name>.json` with exact unquoted `task_ref` keys."
+        description = "Submit `pass` or `reject` for a claimed gate node. Passing verifies trace freshness (`execution_digest`, `candidate_tree`), `independent_from`, `immutable`, and `need:`; `reject` requires structured `rejection_findings` (optional `kind`, defaulting to `defect`, routed via the gate's `fail:` policy). For large JSON proofs (> 8 KiB) prefer CLI `acdd submit ... --evidence @.acdd/tmp/<name>.json` with exact unquoted `task_ref` keys."
     )]
     async fn acdd_submit(&self, Parameters(p): Parameters<SubmitInput>) -> CallToolResult {
         state_tools::acdd_submit(self, p).await

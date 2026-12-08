@@ -1001,9 +1001,6 @@ fn raw_to_working_gate(raw: RawGateDef) -> Result<WorkingGate, AcddError> {
     if let PatchField::Set(v) = raw.fail {
         gate.fail = Some(v);
     }
-    if let PatchField::Set(v) = raw.fail_drift {
-        gate.fail_drift = Some(v);
-    }
 
     if gate.id.is_empty() {
         return Err(AcddError::new(
@@ -1327,8 +1324,6 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
     }
     raw.pass.apply_to_option(&mut g.pass, Clone::clone);
     raw.fail.apply_to_option(&mut g.fail, Clone::clone);
-    raw.fail_drift
-        .apply_to_option(&mut g.fail_drift, Clone::clone);
 
     Ok(())
 }

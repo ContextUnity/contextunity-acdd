@@ -798,6 +798,10 @@ inherit: none
 agents:
   worker:
     mode: subagent
+proofs:
+  par_review:
+    rejection_kinds: [architectural_drift, defect]
+    schema: { type: object }
 gates:
   - id: build
     agent: worker
@@ -807,19 +811,23 @@ gates:
   - id: checks
     mode: parallel
     max_concurrency: 2
-    fail: build
+    fail:
+      architectural_drift:
+        to: build
+        reset_context: true
+      defect: build
     gates:
       - id: a
         agent: worker
-        proof: none
+        proof: par_review
         save: none
       - id: b
         agent: worker
-        proof: none
+        proof: par_review
         save: none
       - id: c
         agent: worker
-        proof: none
+        proof: par_review
         save: none
     pass: done
   - id: done
@@ -883,22 +891,26 @@ gates:
             detail: Detail::Compact,
         })
     };
+    let submit_pass_with_evidence =
+        |run_id: &str, node: &str, worker: &str, custom_evidence: Option<serde_json::Value>| {
+            StateCommand::Submit(Box::new(SubmitReq {
+                run: Some(run_id.to_owned()),
+                node: node.to_owned(),
+                action: SubmitAction::Pass,
+                worker_id: WorkerId::new(worker).unwrap(),
+                claim_revision: None,
+                test_target: None,
+                review_evidence: None,
+                rejection_findings: None,
+                custom_evidence,
+                verified_invariants: Vec::new(),
+                summary: Some("passed".to_owned()),
+                allow_main: false,
+                worktree: None,
+            }))
+        };
     let submit_pass = |run_id: &str, node: &str, worker: &str| {
-        StateCommand::Submit(Box::new(SubmitReq {
-            run: Some(run_id.to_owned()),
-            node: node.to_owned(),
-            action: SubmitAction::Pass,
-            worker_id: WorkerId::new(worker).unwrap(),
-            claim_revision: None,
-            test_target: None,
-            review_evidence: None,
-            rejection_findings: None,
-            custom_evidence: None,
-            verified_invariants: Vec::new(),
-            summary: Some("passed".to_owned()),
-            allow_main: false,
-            worktree: None,
-        }))
+        submit_pass_with_evidence(run_id, node, worker, None)
     };
     let ready_cursors = |run_id: &acdd_core::ids::RunId| -> Vec<String> {
         let snap = h.reader().load_run_graph(run_id).unwrap().unwrap();
@@ -972,8 +984,12 @@ gates:
     }
 
     // `a` passes -> `c` is promoted from `Pending` to `Ready` and claimed.
-    h2.execute(&cfg, &provider, submit_pass(&run2_str, "checks.a", "w-a"))
-        .unwrap();
+    h2.execute(
+        &cfg,
+        &provider,
+        submit_pass_with_evidence(&run2_str, "checks.a", "w-a", Some(serde_json::json!({}))),
+    )
+    .unwrap();
     h2.execute(&cfg, &provider, claim_req(&run2_str, "checks.c", "w-c"))
         .unwrap();
 
@@ -990,7 +1006,7 @@ gates:
             test_target: None,
             review_evidence: None,
             rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::Defect,
+                kind: RejectionKind::defect(),
                 summary: "branch c defect".to_owned(),
                 blackboard_message_id: None,
                 items: vec![FindingItem {
@@ -1023,7 +1039,7 @@ gates:
                 test_target: None,
                 review_evidence: None,
                 rejection_findings: Some(RejectionFindings {
-                    kind: RejectionKind::ArchitecturalDrift,
+                    kind: RejectionKind::architectural_drift(),
                     summary: "branch b drift".to_owned(),
                     blackboard_message_id: None,
                     items: vec![FindingItem {
@@ -1121,13 +1137,21 @@ gates:
     for (cursor, worker) in [("checks.a", "w-a2"), ("checks.b", "w-b2")] {
         h2.execute(&cfg, &provider, claim_req(&run2_str, cursor, worker))
             .unwrap();
-        h2.execute(&cfg, &provider, submit_pass(&run2_str, cursor, worker))
-            .unwrap();
+        h2.execute(
+            &cfg,
+            &provider,
+            submit_pass_with_evidence(&run2_str, cursor, worker, Some(serde_json::json!({}))),
+        )
+        .unwrap();
     }
     h2.execute(&cfg, &provider, claim_req(&run2_str, "checks.c", "w-c2"))
         .unwrap();
-    h2.execute(&cfg, &provider, submit_pass(&run2_str, "checks.c", "w-c2"))
-        .unwrap();
+    h2.execute(
+        &cfg,
+        &provider,
+        submit_pass_with_evidence(&run2_str, "checks.c", "w-c2", Some(serde_json::json!({}))),
+    )
+    .unwrap();
     let done_claim = match h2
         .execute(&cfg, &provider, claim_req(&run2_str, "done", "w-done"))
         .unwrap()
@@ -1176,7 +1200,7 @@ gates:
             test_target: None,
             review_evidence: None,
             rejection_findings: Some(RejectionFindings {
-                kind: RejectionKind::Defect,
+                kind: RejectionKind::defect(),
                 summary: "exhausted branch a".to_owned(),
                 blackboard_message_id: None,
                 items: vec![FindingItem {
@@ -1210,6 +1234,524 @@ gates:
     assert_eq!(status_of("root:checks.a"), NodeStatus::Escalated);
     assert_eq!(status_of("root:checks.b"), NodeStatus::Completed);
     assert_eq!(status_of("root:checks.c"), NodeStatus::Cancelled);
+}
+
+#[test]
+fn parallel_barrier_declarative_priority_matrix() {
+    use acdd_core::errors::AcddError;
+    use acdd_core::ids::WorkerId;
+    use acdd_core::ports::CompositeDomainProvider;
+    use acdd_state::harness::RunHarness;
+    use acdd_state::types::{
+        ArtifactKind, ClaimOutcome, FindingItem, FindingSeverity, NodeStatus, RejectionFindings,
+        RejectionKind, SubmitAction,
+    };
+    use acdd_state::usecases::dto::{StartReq, StateCommand, StateCommandOutput, SubmitReq};
+    use acdd_state::usecases::StateEngineConfig;
+    use std::collections::BTreeMap;
+
+    fn pass_cmd(
+        run: &str,
+        node: &str,
+        worker: &str,
+        custom_evidence: Option<serde_json::Value>,
+    ) -> StateCommand {
+        StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run.to_owned()),
+            node: node.to_owned(),
+            action: SubmitAction::Pass,
+            worker_id: WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: None,
+            custom_evidence,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        }))
+    }
+
+    fn reject_cmd(run: &str, node: &str, worker: &str, kind: &str) -> StateCommand {
+        StateCommand::Submit(Box::new(SubmitReq {
+            run: Some(run.to_owned()),
+            node: node.to_owned(),
+            action: SubmitAction::Reject,
+            worker_id: WorkerId::new(worker).unwrap(),
+            claim_revision: None,
+            test_target: None,
+            review_evidence: None,
+            rejection_findings: Some(RejectionFindings {
+                kind: RejectionKind::new(kind).unwrap(),
+                summary: format!("{node} {kind}"),
+                blackboard_message_id: None,
+                items: vec![FindingItem {
+                    severity: FindingSeverity::High,
+                    path: None,
+                    message: "msg".to_owned(),
+                    remediation: "fix".to_owned(),
+                }],
+            }),
+            custom_evidence: None,
+            verified_invariants: Vec::new(),
+            summary: None,
+            allow_main: false,
+            worktree: None,
+        }))
+    }
+
+    fn start_and_claim_checks(
+        root: &Path,
+        cfg: &StateEngineConfig,
+        provider: &CompositeDomainProvider,
+        label: &str,
+        wf_rel: String,
+        wf: &str,
+        inputs: Option<serde_json::Value>,
+    ) -> (RunHarness, RunId, String) {
+        fs::write(root.join(&wf_rel), wf).unwrap();
+        let h = RunHarness::in_memory().unwrap();
+        let run_id = match h
+            .execute(
+                cfg,
+                provider,
+                StateCommand::Start(StartReq {
+                    workflow: Some(wf_rel),
+                    goal: Some(label.to_owned()),
+                    in_place: true,
+                    inputs,
+                    ..Default::default()
+                }),
+            )
+            .unwrap()
+        {
+            StateCommandOutput::Start(s) => s.run.run_id,
+            other => panic!("{label}: expected Start: {other:?}"),
+        };
+        let rstr = run_id.to_string();
+        h.execute(cfg, provider, swarm_claim_cmd(&rstr, Some("build"), "wb"))
+            .unwrap();
+        h.execute(cfg, provider, pass_cmd(&rstr, "build", "wb", None))
+            .unwrap();
+        for (br, w) in [("checks.a", "wa"), ("checks.b", "wc")] {
+            h.execute(cfg, provider, swarm_claim_cmd(&rstr, Some(br), w))
+                .unwrap();
+        }
+        (h, run_id, rstr)
+    }
+
+    fn assert_rejected_submit_unchanged(
+        h: &RunHarness,
+        run_id: &RunId,
+        label: &str,
+        err: AcddError,
+    ) {
+        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}");
+        let unchanged = h.reader().load_run_graph(run_id).unwrap().unwrap();
+        let node_a = unchanged
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "root:checks.a")
+            .unwrap();
+        assert_eq!(node_a.status, NodeStatus::InProgress, "{label}");
+        assert_eq!(node_a.attempt, 0, "{label}");
+        assert!(
+            unchanged
+                .claims
+                .iter()
+                .any(|c| c.node_id == "root:checks.a" && c.outcome == ClaimOutcome::Active),
+            "{label}: active claim must remain intact"
+        );
+        assert!(
+            !unchanged
+                .artifacts
+                .iter()
+                .any(|a| a.kind == ArtifactKind::Findings),
+            "{label}: invalid reject must not persist findings"
+        );
+    }
+
+    let tmp = ScopedTempDir::create("acdd-swarm-par-priority").expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    let cfg = super::support::base_engine_config(&root);
+    let provider = CompositeDomainProvider::default();
+    fs::create_dir_all(root.join(".acdd/workflows")).unwrap();
+
+    // Matrix: (label, yaml_fail_block, first_reject_branch, first_kind, second_reject_branch, second_kind, expected_winning_kind, expected_ready_node, expected_reset)
+    let cases = [
+        (
+            "arch_first_bugfix_then_arch",
+            "      architecture:\n        to: rearchitect\n        reset_context: true\n      bugfix: build",
+            "checks.a",
+            "bugfix",
+            "checks.b",
+            "architecture",
+            "architecture",
+            "root:rearchitect",
+            true,
+        ),
+        (
+            "arch_first_arch_then_bugfix",
+            "      architecture:\n        to: rearchitect\n        reset_context: true\n      bugfix: build",
+            "checks.b",
+            "architecture",
+            "checks.a",
+            "bugfix",
+            "architecture",
+            "root:rearchitect",
+            true,
+        ),
+        (
+            "bugfix_first_bugfix_then_arch",
+            "      bugfix: build\n      architecture:\n        to: rearchitect\n        reset_context: true",
+            "checks.a",
+            "bugfix",
+            "checks.b",
+            "architecture",
+            "bugfix",
+            "root:build",
+            false,
+        ),
+        (
+            "bugfix_first_arch_then_bugfix",
+            "      bugfix: build\n      architecture:\n        to: rearchitect\n        reset_context: true",
+            "checks.b",
+            "architecture",
+            "checks.a",
+            "bugfix",
+            "bugfix",
+            "root:build",
+            false,
+        ),
+    ];
+
+    for (
+        label,
+        fail_block,
+        first_branch,
+        first_kind,
+        second_branch,
+        second_kind,
+        expected_kind,
+        expected_ready_node,
+        expected_reset,
+    ) in cases
+    {
+        let wf_rel = format!(".acdd/workflows/{label}.yaml");
+        let wf = format!(
+            r#"version: 2
+inherit: none
+agents:
+  worker: {{ mode: subagent }}
+proofs:
+  custom_par:
+    rejection_kinds: [architecture, bugfix]
+    schema: {{ type: object }}
+gates:
+  - id: build
+    agent: worker
+    proof: none
+    save: none
+    pass: checks
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    fail:
+{fail_block}
+    gates:
+      - id: a
+        agent: worker
+        proof: custom_par
+        save: none
+      - id: b
+        agent: worker
+        proof: custom_par
+        save: none
+    pass: done
+  - id: rearchitect
+    agent: worker
+    proof: none
+    save: none
+    pass: build
+  - id: done
+    proof: none
+    save: none
+"#
+        );
+        let (h, run_id, rstr) =
+            start_and_claim_checks(&root, &cfg, &provider, label, wf_rel, &wf, None);
+        let workers = BTreeMap::from([("checks.a", "wa"), ("checks.b", "wc")]);
+        for (br, k) in [(first_branch, first_kind), (second_branch, second_kind)] {
+            h.execute(&cfg, &provider, reject_cmd(&rstr, br, workers[br], k))
+                .unwrap();
+        }
+
+        let snap = h.reader().load_run_graph(&run_id).unwrap().unwrap();
+        assert_eq!(
+            snap.nodes
+                .iter()
+                .find(|n| n.node_id == expected_ready_node)
+                .unwrap()
+                .status,
+            NodeStatus::Ready,
+            "{label}: expected {expected_ready_node} to become Ready"
+        );
+        let art = snap
+            .artifacts
+            .iter()
+            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
+        assert_eq!(val["kind"], expected_kind, "{label}");
+        assert_eq!(val["reset_worker_context"], expected_reset, "{label}");
+        if expected_reset {
+            assert_eq!(val["reset_gate_id"], "build", "{label}");
+        } else {
+            assert!(val["reset_gate_id"].is_null(), "{label}");
+        }
+    }
+
+    // Mixed parent/child fail configurations: parent barrier policy governs unconditionally,
+    // failing closed on undeclared kinds before parking without mutating claims, attempts, or artifacts.
+    let mixed_cases = [
+        (
+            "mixed_parent_map_child_scalar",
+            "      bugfix: build",
+            "        fail: b",
+            true,
+        ),
+        (
+            "mixed_parent_scalar_child_map",
+            "    fail: build",
+            "        fail:\n          bugfix:\n            to: b\n            reset_context: true",
+            false,
+        ),
+    ];
+    for (label, parent_fail, child_a_fail, reject_unknown_kind) in mixed_cases {
+        let wf_rel = format!(".acdd/workflows/{label}.yaml");
+        let parent_fail_block = if parent_fail.trim_start().starts_with("fail:") {
+            parent_fail.to_owned()
+        } else {
+            format!("    fail:\n{parent_fail}")
+        };
+        let wf = format!(
+            r#"version: 2
+inherit: none
+agents:
+  worker: {{ mode: subagent }}
+proofs:
+  custom_par:
+    rejection_kinds: [bugfix]
+    schema: {{ type: object }}
+gates:
+  - id: build
+    agent: worker
+    proof: none
+    save: none
+    pass: checks
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+{parent_fail_block}
+    gates:
+      - id: a
+        agent: worker
+        proof: custom_par
+        save: none
+{child_a_fail}
+      - id: b
+        agent: worker
+        proof: custom_par
+        save: none
+    pass: done
+  - id: done
+    proof: none
+    save: none
+"#
+        );
+        let (h, run_id, rstr) =
+            start_and_claim_checks(&root, &cfg, &provider, label, wf_rel, &wf, None);
+
+        if reject_unknown_kind {
+            let err = h
+                .execute(
+                    &cfg,
+                    &provider,
+                    reject_cmd(&rstr, "checks.a", "wa", "unknown_kind"),
+                )
+                .unwrap_err();
+            assert_rejected_submit_unchanged(&h, &run_id, label, err);
+        }
+
+        h.execute(
+            &cfg,
+            &provider,
+            reject_cmd(&rstr, "checks.a", "wa", "bugfix"),
+        )
+        .unwrap();
+        h.execute(
+            &cfg,
+            &provider,
+            pass_cmd(&rstr, "checks.b", "wc", Some(json!({}))),
+        )
+        .unwrap();
+
+        let snap = h.reader().load_run_graph(&run_id).unwrap().unwrap();
+        assert_eq!(
+            snap.nodes
+                .iter()
+                .find(|n| n.node_id == "root:build")
+                .unwrap()
+                .status,
+            NodeStatus::Ready,
+            "{label}: parent fail route must activate build"
+        );
+        assert_eq!(
+            snap.nodes
+                .iter()
+                .find(|n| n.node_id == "root:checks.b")
+                .unwrap()
+                .status,
+            NodeStatus::Pending,
+            "{label}: child b must reset with barrier"
+        );
+        let art = snap
+            .artifacts
+            .iter()
+            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
+        assert_eq!(val["kind"], "bugfix", "{label}");
+        assert_eq!(val["reset_worker_context"], false, "{label}");
+        assert!(val["reset_gate_id"].is_null(), "{label}");
+    }
+
+    // #1008 parallel barrier `when:`-excluded recovery targets: fallback with claim reset and no-fallback atomicity.
+    for (label, has_fallback) in [
+        ("when_parallel_fallback", true),
+        ("when_parallel_no_fallback", false),
+    ] {
+        let wf_rel = format!(".acdd/workflows/{label}.yaml");
+        let fallback_line = if has_fallback {
+            "      bugfix: build\n"
+        } else {
+            ""
+        };
+        let wf = format!(
+            r#"version: 2
+inherit: none
+agents:
+  worker: {{ mode: subagent, reuse: on_reject }}
+proofs:
+  custom_par:
+    rejection_kinds: [architecture, bugfix]
+    schema: {{ type: object }}
+gates:
+  - id: build
+    agent: worker
+    proof: none
+    save: none
+    pass: checks
+  - id: checks
+    mode: parallel
+    max_concurrency: 2
+    fail:
+      architecture:
+        to: retry
+        reset_context: true
+{fallback_line}    gates:
+      - id: a
+        agent: worker
+        proof: custom_par
+        save: none
+      - id: b
+        agent: worker
+        proof: custom_par
+        save: none
+    pass: done
+  - id: retry
+    agent: worker
+    when: input.enabled
+    proof: none
+    save: none
+    pass: done
+  - id: done
+    proof: none
+    save: none
+"#
+        );
+        let (h, run_id, rstr) = start_and_claim_checks(
+            &root,
+            &cfg,
+            &provider,
+            label,
+            wf_rel,
+            &wf,
+            Some(json!({ "enabled": false })),
+        );
+        let rej_res = h.execute(
+            &cfg,
+            &provider,
+            reject_cmd(&rstr, "checks.a", "wa", "architecture"),
+        );
+        if !has_fallback {
+            let err = rej_res.expect_err(&format!(
+                "{label}: no-fallback must fail closed before parking"
+            ));
+            assert_rejected_submit_unchanged(&h, &run_id, label, err);
+            continue;
+        }
+        rej_res.unwrap();
+        h.execute(
+            &cfg,
+            &provider,
+            pass_cmd(&rstr, "checks.b", "wc", Some(json!({}))),
+        )
+        .unwrap();
+        let snap = h.reader().load_run_graph(&run_id).unwrap().unwrap();
+        assert_eq!(
+            snap.nodes
+                .iter()
+                .find(|n| n.node_id == "root:build")
+                .unwrap()
+                .status,
+            NodeStatus::Ready,
+            "{label}: fallback must activate build"
+        );
+        assert_eq!(
+            snap.nodes
+                .iter()
+                .find(|n| n.node_id == "root:done")
+                .unwrap()
+                .status,
+            NodeStatus::Pending,
+            "{label}: done must stay Pending"
+        );
+        let art = snap
+            .artifacts
+            .iter()
+            .rfind(|a| a.node_id == "root:checks" && a.kind == ArtifactKind::Findings)
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&art.payload_json).unwrap();
+        assert_eq!(val["reset_worker_context"], true, "{label}");
+        assert_eq!(val["reset_gate_id"], "build", "{label}");
+        let b_claim = match h
+            .execute(
+                &cfg,
+                &provider,
+                swarm_claim_cmd(&rstr, Some("build"), "wb2"),
+            )
+            .unwrap()
+        {
+            StateCommandOutput::Claim(c) => c,
+            other => panic!("{label}: expected Claim: {other:?}"),
+        };
+        assert!(
+            b_claim.context_reset_required,
+            "{label}: fallback build claim must require context reset"
+        );
+    }
 }
 
 #[test]
@@ -2166,7 +2708,7 @@ fn swarm_reject_cmd(
             test_target: None,
             review_evidence: None,
             rejection_findings: Some(acdd_state::types::RejectionFindings {
-                kind: acdd_state::types::RejectionKind::Defect,
+                kind: acdd_state::types::RejectionKind::defect(),
                 summary: format!("reject {cursor}"),
                 blackboard_message_id: None,
                 items: vec![acdd_state::types::FindingItem {
@@ -4308,7 +4850,7 @@ fn wave3_r4_defect_regressions_matrix() {
     let (tmp, cfg, provider) = setup_swarm_test_repo("wave3-r4-regressions");
     let root = tmp.path();
 
-    // #1: Leaf `swarm:` with container `pass:`/`fail:`/`fail_drift:` (AC-005 Example 2 pattern).
+    // #1: Leaf `swarm:` with container `pass:`/`fail:` (AC-005 Example 2 pattern).
     std::fs::write(
         root.join("docs/milestones/AC-995.md"),
         "---\nid: AC-995\ntitle: Leaf Swarm\nstatus: active\n---\n",
@@ -4330,7 +4872,6 @@ gates:
     save: none
     max_attempts: 3
     fail: init
-    fail_drift: init
     pass: triage
     swarm:
       over:

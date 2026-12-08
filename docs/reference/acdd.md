@@ -164,11 +164,13 @@ groups that only repeat an already-reported whole-symbol **`exact`** or
 - **Independent Worker Enforcement (`independent_from`)**: Claim and submission
   verify that `worker_id` differs from the accepted worker of each named
   predecessor gate (`TASK_REVIEW_NOT_INDEPENDENT`).
-- **Forward & Rejection Routing (`pass`, `fail`, `fail_drift`)**: Passing advances sequentially
-  or to `pass:`. Rejecting (`--action reject`) or failing routes along `fail:` (on `defect`)
-  or `fail_drift:` (on `architectural_drift`, e.g., `rearchitect` -> `build` triggering builder
-  context reset) with mandatory structured `RejectionFindings`. Agents with `reuse: on_reject`
-  instruct the runner/coordinator to return findings to the prior worker on `defect` rejections.
+- **Forward & Rejection Routing (`pass`, `fail`)**: Passing advances sequentially
+  or to `pass:`. Rejecting (`--action reject`) or failing routes along `fail:`
+  (scalar `<gate>` or priority-ordered `{ <kind>: <gate> | { to, reset_context? } }`
+  map validated against proof `rejection_kinds`, e.g., `architectural_drift -> rearchitect`
+  with `reset_context: true` -> `build` triggering worker context reset) with
+  mandatory structured `RejectionFindings`. Agents with `reuse: on_reject`
+  instruct the runner/coordinator to return findings to the prior worker on non-reset rejections.
 - **Conditional `when:` & Retry Budgets (`max_attempts`)**: Root, container,
   and shard gates support boolean `when:` expressions (`tags`, `spec.*`, `input.*`,
   `<gate_id>.*`, `item.*`, `event.*`, `diff.*`). Explicit
@@ -235,7 +237,7 @@ Phase 1: Pre-Task Root Container (`blueprint_synthesis`)
           ▼  (fans out per-task blueprint slices; unlocks `tasks` swarm wave)
 Phase 2: Per-Task Swarm Container (`swarm: { over: spec.tasks }`, executed in topological waves)
   └─ build (agent: builder, command: build_check, proof: command, save: snapshot)
-        └─► review (agent: independent_reviewer, proof: review, 6 contours, save: readonly, fail -> build, fail_drift -> rearchitect)
+        └─► review (agent: independent_reviewer, proof: review, 6 contours, save: readonly, fail.defect -> build, fail.architectural_drift -> rearchitect)
               └─► deliver (agent: independent_reviewer, need [build, review], save: commit)
         (rearchitect: agent: architect, pass -> build with builder context reset)
           │

@@ -317,7 +317,8 @@ fn guide_content_and_surfaces_matrix() {
                 for term in [
                     "pass",
                     "fail",
-                    "fail_drift",
+                    "reset_context",
+                    "rejection_kinds",
                     "max_attempts",
                     "escalated",
                     "independent_from",

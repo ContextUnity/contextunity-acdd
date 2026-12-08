@@ -140,8 +140,7 @@ Each key under `commands:` accepts one of four forms (or `null` to clear an inhe
 | `when` | Any gate | Boolean expression (`!`, `&`, `+`, `\|`, parentheses) over `tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, and `diff.*` (allowed on root, container, and shard gates). |
 | `use` | Gate | Expands a named template from `gate_templates`. |
 | `pass` | Gate | Next sibling gate ID on pass (defaults to next sibling in YAML order). |
-| `fail` | Review / command | Target sibling gate ID on `defect` rejection or command failure. |
-| `fail_drift` | Review gate | Target sibling gate ID (e.g. `rearchitect`) on `architectural_drift` (`context_reset_required: true`). |
+| `fail` | Review / command / parallel | Target sibling gate ID or priority-ordered `{ <kind>: <gate> \| { to, reset_context? } }` map validated against proof `rejection_kinds`. |
 
 ### 5.2 Execution, checks & context
 

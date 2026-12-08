@@ -257,7 +257,7 @@ guidance:
       - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope; reject a parallel parser/resolver/walker/heuristic outright instead of patching it."
       - "Verify every `AC` 1:1, each slice `consumers` entry updated, each `edge_cases` entry handled and tested, `reference_patterns` followed, net LOC within the numeric budget, and `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`; report missed cases or consumers as `blueprint_gap` findings."
       - "Reject weakened existing assertions, writes into other tasks' `scope:`, test-only branches behind one live entry, N+1 loops, `>= 5`-line clones, single-use micro-helpers, and disk/subprocess tests for pure logic."
-      - "Route localized bugs as `kind: defect` (`fail: build`) and duplicate mechanisms or structural violations as `kind: architectural_drift` (`fail_drift: rearchitect`)."
+      - "Route localized bugs as `kind: defect` (`fail.defect: build`) and duplicate mechanisms or structural violations as `kind: architectural_drift` (`fail.architectural_drift -> rearchitect`)."
   task.rearchitect:
     description: "ARCHITECTURAL RECOVERY AFTER DRIFT"
     criteria:
@@ -422,8 +422,11 @@ gates:
             readonly:
               immutable: true
           pass: deliver
-          fail: build
-          fail_drift: rearchitect
+          fail:
+            architectural_drift:
+              to: rearchitect
+              reset_context: true
+            defect: build
 
         - id: deliver
           agent: independent_reviewer
