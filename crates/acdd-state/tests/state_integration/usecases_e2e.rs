@@ -1485,6 +1485,9 @@ gates:
                 "outgoing_seams": [],
                 "canonical_owners": ["src/lib.rs::base"],
                 "mechanism_rules": ["keep net prod delta <= 2 lines"],
+                "consumers": ["src/lib.rs::base — extend cleanly"],
+                "edge_cases": ["net prod delta > 2 -> fail closed"],
+                "reference_patterns": ["src/lib.rs::base"],
                 "max_net_loc": 2
             }
         }
@@ -1625,6 +1628,9 @@ gates:
                 "outgoing_seams": [],
                 "canonical_owners": ["src/lib.rs::base"],
                 "mechanism_rules": ["count auto-admitted prod files"],
+                "consumers": ["src/lib.rs::base — count auto-admitted files"],
+                "edge_cases": ["auto-admitted file exceeds max_net_loc -> fail closed"],
+                "reference_patterns": ["src/lib.rs::base"],
                 "max_net_loc": 2
             }
         }
