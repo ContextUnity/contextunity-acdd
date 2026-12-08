@@ -16,7 +16,7 @@ use super::schema::{
 };
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::{checked_child, safe_relative};
-use crate::lint::{ArchRuleSpec, ArchitectureConfig, ComplexityLimits};
+use crate::lint::{ArchRuleSpec, ArchitectureConfig, ComplexityLimits, DesignDepthConfig};
 use crate::response::ResponsePolicy;
 use crate::schema::SchemaDef;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
@@ -63,6 +63,8 @@ struct LintFileConfig {
     complexity: Option<ComplexityLimits>,
     #[serde(default)]
     unused_public_api: Option<bool>,
+    #[serde(default)]
+    design_depth: Option<DesignDepthConfig>,
 }
 
 fn parse_external_spec_yaml(
@@ -120,6 +122,7 @@ pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> std::result::Resul
         rules: Vec::new(),
         complexity: parsed.complexity.unwrap_or_default(),
         unused_public_api: parsed.unused_public_api.unwrap_or(false),
+        design_depth: parsed.design_depth.unwrap_or_default(),
     };
     tmp.validate()?;
     let mut seen_ids = BTreeSet::new();
@@ -249,6 +252,7 @@ fn load_lint_architecture(
     let mut seen_rule_ids = BTreeSet::new();
     let mut complexity_owner: Option<String> = None;
     let mut unused_api_owner: Option<String> = None;
+    let mut design_depth_owner: Option<String> = None;
 
     for file in files {
         if Path::new(&file.rel_path)
@@ -304,6 +308,16 @@ fn load_lint_architecture(
             }
             unused_api_owner = Some(file.rel_path.clone());
             merged.unused_public_api = unused_public_api;
+        }
+        if let Some(design_depth) = parsed.design_depth {
+            if let Some(ref prev) = design_depth_owner {
+                return Err(config_schema_err(format!(
+                    "conflicting 'design_depth' setting in '{}' (already declared in '{prev}')",
+                    file.rel_path
+                )));
+            }
+            design_depth_owner = Some(file.rel_path.clone());
+            merged.design_depth = design_depth;
         }
     }
 
