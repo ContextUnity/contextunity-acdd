@@ -356,6 +356,8 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
         })
         .cloned()
         .collect();
+    let mut seen_ids: std::collections::HashSet<String> =
+        facts.nodes.iter().map(|node| node.id.clone()).collect();
     for function in functions {
         let Some(candidates) = function.detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS).as_array() else {
             continue;
@@ -422,6 +424,9 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             let Some(registration_kind_tag) = crate::models::tags::NodeKind::parse(registration_kind) else {
                 continue;
             };
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
             facts.pending_flow_nodes.push(facts.nodes.len());
             facts.nodes.push(Node {
     native_semantic: None,

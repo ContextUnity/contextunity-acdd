@@ -225,3 +225,36 @@ fn starlette_and_fastapi_pack_relations_are_exact() {
     workspace.delta(&["consumer.py"]);
     observe(true);
 }
+
+#[test]
+fn overlapping_decorated_registration_packs_do_not_collide_on_node_hash() {
+    let workspace = fixture_workspace(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='pydantic-overlap'\ndependencies=['pydantic>=2']\n",
+        ),
+        (
+            ".acdd/frameworks/custom.toml",
+            "[[syntax_rules]]\nid = \"pydantic-model-validator\"\nlanguage = \"python\"\nactivation = [{ kind = \"package\", name = \"pydantic\" }]\noperation = { kind = \"decorated_registration\", modules = [\"pydantic\"], constructor = \"model_validator\", member = \"model_validator\", name_keyword = \"mode\", provider = \"custom\", imported_decorator = true, category = \"event_handler\" }\n",
+        ),
+        (
+            "models.py",
+            "from pydantic import BaseModel, model_validator, model_validator as mv\n\nclass Item(BaseModel):\n    name: str\n\n    @model_validator(mode=\"after\")\n    def check_name(self):\n        return self\n\n    @mv(mode=\"after\")\n    def check_alias(self):\n        return self\n",
+        ),
+    ]);
+    workspace.build();
+
+    let conn = workspace.open();
+    let registrations = query_strings(
+        &conn,
+        "SELECT id FROM nodes WHERE kind = 'event_handler_registration' ORDER BY id",
+        [],
+    );
+    assert_eq!(
+        registrations,
+        vec![
+            "event_handler_registration:models.py:10:check_alias",
+            "event_handler_registration:models.py:6:check_name",
+        ]
+    );
+}
