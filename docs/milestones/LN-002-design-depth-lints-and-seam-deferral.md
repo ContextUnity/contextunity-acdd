@@ -1,6 +1,6 @@
 ---
 id: LN-002-design-depth-lints-and-seam-deferral
-title: "Design-depth lints (tangle, shallow-module, field-leak, wide-directory), allow-file baselines, and outgoing-seam deferral for unused_public_api"
+title: "Design-depth lints (tangle, shallow-module, field-leak, wide-directory), allow-file baselines, outgoing-seam deferral, and opt-in linked-workspace linting"
 doc_type: contract
 status: planned
 depends_on:
@@ -10,10 +10,14 @@ guidance:
 owners:
   - crates/acdd-core/src/lint.rs
   - crates/acdd-core/src/ports.rs
+  - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/lint/
   - crates/acdd-state/src/context/
+  - crates/acdd-state/src/validate.rs
+  - crates/acdd-state/tests/state_integration/validate.rs
   - src/state_bridge/code_domain/lint.rs
   - .acdd/lint/
+  - tests/core/
   - tests/query_context/
   - tests/acdd/
   - docs/reference/
@@ -26,10 +30,12 @@ invariants:
   - 'INV-ALLOW-BASELINE: An allow file records accepted existing findings by stable key; lint fails only on findings absent from it, and regenerating it is an explicit operator command, never an automatic gate side effect.'
   - 'INV-SEAM-DEFERRED-PUBLIC-API: On task build/review, unused_public_api exempts only public items the blueprint slice declares in outgoing_seams for a later task; integration_review and run_tests evaluate them without exemption.'
   - 'INV-STABLE-INPLACE-RATCHET-BASELINE: In-place runs compare the file-size ratchet against the tree captured at the task first claim, so re-claims that recapture claim_tree never raise an oversized file allowance.'
+  - 'INV-LINKED-WORKSPACE-LINT-OPT-IN: linked_workspaces[].lint defaults to false so linked workspaces remain indexed for docs/code queries and acdd-rule discovery without emitting lint violations unless explicitly opted in with lint: true.'
 acceptance_criteria:
   - 'AC-01: GIVEN fixtures with a cross-module symbol cycle, a module whose externally used functions exceed the threshold while hiding no more than it shows, a struct field written or borrowed outside its owner, and a directory with more source members than the threshold, WHEN acdd lint runs, THEN each lint reports exactly its fixture with members and sites, and the clean fixture reports nothing.'
   - 'AC-02: GIVEN an allow file listing existing findings, WHEN a change adds a new finding of any rule kind, THEN lint fails only on the new finding; removing a listed finding never fails.'
   - 'AC-03: GIVEN a blueprint slice declaring a public symbol in outgoing_seams, WHEN the producer task build runs code.lint with dead_tails, THEN unused_public_api skips that symbol, still reports undeclared unused public symbols, and integration_review reports the declared symbol if it has no production caller.'
+  - 'AC-04: GIVEN acdd.yaml with linked_workspaces entries where lint is omitted/false vs true, WHEN acdd lint runs, THEN diagnostics originating in lint: false linked workspaces are suppressed while indexing (get_doc, acdd_search, code_map_*, acdd-rule discovery) stays intact, and diagnostics from lint: true linked workspaces are emitted.'
 required_skills:
   - acdd
   - contract-planning
@@ -41,7 +47,7 @@ required_skills:
 
 ## Goal & Non-goals
 
-**Goal.** Adopt the structural checks from [`deslop-please`](https://github.com/deterministic-machines/deslop-please) (after *A Philosophy of Software Design*: deep modules, narrow interfaces) on top of the existing ACDD code map, add an allow-file baseline so new rules can turn on without a big-bang cleanup, and stop per-task `unused_public_api` from forcing producer tasks to wire consumers early.
+**Goal.** Adopt the structural checks from [`deslop-please`](https://github.com/deterministic-machines/deslop-please) (after *A Philosophy of Software Design*: deep modules, narrow interfaces) on top of the existing ACDD code map, add an allow-file baseline so new rules can turn on without a big-bang cleanup, stop per-task `unused_public_api` from forcing producer tasks to wire consumers early, and make linked-workspace linting opt-in via `linked_workspaces[].lint` (default `false`).
 
 | Lint | Signal | ACDD source |
 |---|---|---|
@@ -80,6 +86,30 @@ status: planned
 ```
 
 - **Wave**: `0` | **Budget**: `~250` net prod LOC.
+
+### task: linked-workspaces-lint-flag
+
+```yaml
+task_ref: linked-workspaces-lint-flag
+target: "Add optional linked_workspaces[].lint (default false) in acdd.yaml and suppress acdd lint diagnostics from non-opted-in linked workspaces while preserving full indexing and acdd-rule discovery"
+contract_revision: 1
+depends_on: []
+tags:
+  - default
+scope:
+  - crates/acdd-core/src/config/schema.rs
+  - crates/acdd-core/src/config/linked.rs
+  - crates/acdd-index/src/db/lint/types.rs
+  - crates/acdd-index/src/db/lint/mod.rs
+  - crates/acdd-state/src/validate.rs
+  - crates/acdd-state/tests/state_integration/validate.rs
+  - tests/core/
+  - tests/query_context/
+  - docs/reference/configuration.md
+status: planned
+```
+
+- **Wave**: `0` | **Budget**: `~100` net prod LOC.
 
 ### task: design-depth-lints
 

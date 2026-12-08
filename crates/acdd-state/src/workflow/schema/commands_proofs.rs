@@ -124,18 +124,12 @@ impl ProofKind {
         }
     }
 
-    fn from_name(raw: &str) -> Result<Option<Self>, &'static str> {
+    fn from_name(raw: &str) -> Option<Self> {
         match raw {
-            "none" => Ok(Some(Self::None)),
-            "command" => Ok(Some(Self::Command)),
-            "call" => Ok(Some(Self::Call)),
-            "contract" => Err(
-                "legacy proof kind 'contract' is removed in v0.6.2 (author seam tests in build)",
-            ),
-            "seam_test" | "delivery" => {
-                Err("legacy proof kinds 'seam_test' and 'delivery' are removed in v2 profiles")
-            }
-            _ => Ok(None),
+            "none" => Some(Self::None),
+            "command" => Some(Self::Command),
+            "call" => Some(Self::Call),
+            _ => None,
         }
     }
 }
@@ -223,9 +217,8 @@ impl<'de> Deserialize<'de> for ProofDef {
                     return Err(de::Error::custom("proof name cannot be empty"));
                 }
                 match ProofKind::from_name(name) {
-                    Ok(Some(kind)) => Ok(Self::Kind(kind)),
-                    Ok(None) => Ok(Self::Named(name.to_owned())),
-                    Err(msg) => Err(de::Error::custom(msg)),
+                    Some(kind) => Ok(Self::Kind(kind)),
+                    None => Ok(Self::Named(name.to_owned())),
                 }
             }
             Repr::Scheme(SchemeRepr {

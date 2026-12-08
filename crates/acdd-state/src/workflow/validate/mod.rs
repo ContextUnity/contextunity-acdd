@@ -148,13 +148,10 @@ fn validate_paths_map(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
 
 fn validate_proof_catalog(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
     for (name, def) in &profile.proofs {
-        if matches!(
-            name.as_str(),
-            "none" | "contract" | "command" | "call" | "seam_test" | "delivery"
-        ) {
+        if matches!(name.as_str(), "none" | "command" | "call") {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                format!("proof catalog entry '{name}' uses a reserved or legacy proof name"),
+                format!("proof catalog entry '{name}' uses a reserved built-in proof name"),
             ));
         }
         def.schema
