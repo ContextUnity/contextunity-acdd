@@ -101,6 +101,8 @@ fn rule(
         ast_pattern: None,
         include_tests: false,
         message: Some(id.into()),
+        fix: None,
+        examples: None,
     }
 }
 

@@ -129,6 +129,8 @@ acdd lint --categories all --limit 50 --offset 0
 acdd lint --live-edit src/lib.rs
 acdd lint --categories all --write-allow
 acdd lint --allow-file .acdd/lint/allow.yaml
+acdd lint eval
+acdd lint eval --rule ARCH-CORE-PURE-NO-IO --format json
 ```
 
 `acdd lint [TARGET]` runs the unified language-agnostic lint engine over `.acdd/code-map.sqlite` (matching MCP `code_map_lint`):
@@ -137,6 +139,7 @@ acdd lint --allow-file .acdd/lint/allow.yaml
 - `--write-allow` (alias `--regenerate-allow`): operator-only command that evaluates all matching lint findings without baseline filtering and atomically writes `.acdd/lint/allow.yaml` (or `--allow-file`) keyed by line-independent `(rule_id, path, symbol, target)`. Normal `acdd lint`, MCP `code_map_lint`, and `code.lint` gate runs remain strictly read-only against the allow file, suppressing listed findings while failing on new ones and allowing removed findings without error. `allow.yaml` is excluded from `load_lint_architecture` rule merging and `adapter.digest`, so baseline regeneration never invalidates `.acdd/code-map.sqlite`.
 - `--allow-file <PATH>`: optional workspace-confined path overriding `.acdd/lint/allow.yaml` (rejecting parent traversal and symlinks).
 - `--rule <ID>`: repeat or pass comma-separated rule/invariant IDs to filter evaluated diagnostics.
+- `eval` (`acdd lint eval [--rule <ID>]`): evaluates per-rule `examples` (`fail`, `pass`, `skip`) fixtures strictly in memory via SQLite `:memory:` without mutating `.acdd/code-map.sqlite`, reporting per-fixture outcomes and exiting `1` on any mismatch.
 - `--severity <warn|error>`: minimum diagnostic severity threshold.
 - `--limit`, `--offset`, `--generation`, `--detail <compact|full>`: standard generational paging matching `code_map_lint`.
 - Exits non-zero when `summary.errors > 0`.

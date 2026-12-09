@@ -36,6 +36,7 @@ fn push_violation(
         symbol: Some(symbol),
         target: None,
         suggestion: Some(suggestion.to_owned()),
+        fix: None,
     });
 }
 

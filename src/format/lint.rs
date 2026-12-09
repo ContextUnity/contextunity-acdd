@@ -2,6 +2,9 @@ use super::core::{escape_text, inline_code, line_number, text_field, u64_field};
 use serde_json::Value;
 
 pub(super) fn render(value: &Value, title: &str) -> String {
+    if value.get("mode").and_then(Value::as_str) == Some("lint_eval") {
+        return render_eval(value, title);
+    }
     if value.get("checked_paths").is_some() && value.get("lines").is_some() {
         return value
             .get("lines")
@@ -96,6 +99,9 @@ pub(super) fn render(value: &Value, title: &str) -> String {
             if let Some(sug) = text_field(item, "suggestion") {
                 out.push_str(&format!("  - **Suggestion:** {}\n", escape_text(sug)));
             }
+            if let Some(fix) = text_field(item, "fix") {
+                out.push_str(&format!("  - **Fix:** {}\n", escape_text(fix)));
+            }
         }
     }
 
@@ -109,6 +115,46 @@ pub(super) fn render(value: &Value, title: &str) -> String {
     }
     if value.get("byte_limited") == Some(&Value::Bool(true)) {
         out.push_str("- **Budget:** truncated to response byte budget; narrow target/rules or page with `offset`.\n");
+    }
+    out
+}
+
+fn render_eval(value: &Value, title: &str) -> String {
+    let mut out = format!("# {} (eval)\n\n", escape_text(title));
+    if let Some(summary) = value.get("summary") {
+        let rules = u64_field(summary, "rules_evaluated").unwrap_or(0);
+        let skipped = u64_field(summary, "rules_without_examples").unwrap_or(0);
+        let total = u64_field(summary, "fixtures_total").unwrap_or(0);
+        let passed = u64_field(summary, "fixtures_passed").unwrap_or(0);
+        let errors = u64_field(summary, "errors").unwrap_or(0);
+        out.push_str(&format!(
+            "- **Summary:** `{passed}/{total}` fixture(s) passed, `{errors}` failed (`{rules}` rule(s) evaluated, `{skipped}` without examples)\n\n"
+        ));
+    }
+    let items = value
+        .get("items")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    for item in items {
+        let passed = item.get("passed").and_then(Value::as_bool).unwrap_or(false);
+        let status = if passed { "PASS" } else { "FAIL" };
+        let rule_id = text_field(item, "rule_id").unwrap_or("unknown");
+        let expected = text_field(item, "expected").unwrap_or("?");
+        let actual = text_field(item, "actual").unwrap_or("?");
+        let name = text_field(item, "name").unwrap_or("");
+        let label = if name.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", escape_text(name))
+        };
+        out.push_str(&format!(
+            "- **[{status}]** {}{label} — expected `{expected}`, actual `{actual}`\n",
+            inline_code(rule_id)
+        ));
+        if let Some(detail) = text_field(item, "detail") {
+            out.push_str(&format!("  - {}\n", escape_text(detail)));
+        }
     }
     out
 }

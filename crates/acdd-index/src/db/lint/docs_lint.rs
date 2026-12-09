@@ -773,6 +773,7 @@ fn push_finding_violation(
         symbol: f.symbol.clone(),
         target: f.target.clone(),
         suggestion: None,
+        fix: rule.and_then(|r| r.spec.fix.clone()),
     });
 }
 

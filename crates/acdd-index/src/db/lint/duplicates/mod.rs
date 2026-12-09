@@ -209,6 +209,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
             symbol: Some(rep.name.clone()),
             target: None,
             suggestion: Some(suggestion),
+            fix: None,
         });
     }
     let mut diff_reuse_hints = Vec::new();
@@ -235,6 +236,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 "Consider reusing '{}' ({}:{}) instead of re-implementing.",
                 hint.owner_name, hint.owner_path, hint.owner_line
             )),
+            fix: None,
         });
     }
     Ok(diff_reuse_hints)

@@ -649,7 +649,11 @@ pub enum Command {
         include_excerpt: bool,
     },
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
+    #[command(args_conflicts_with_subcommands = true)]
     Lint {
+        /// Optional lint subcommand (`eval`).
+        #[command(subcommand)]
+        subcommand: Option<LintCommand>,
         /// Optional workspace-relative file, directory, or glob target (omit for full workspace).
         target: Option<String>,
         /// Lint categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`, or `all`).
@@ -706,6 +710,17 @@ pub enum Command {
         /// Program and arguments to execute (pass after `--`).
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+}
+
+/// Subcommands under `acdd lint`.
+#[derive(Subcommand, Debug)]
+pub enum LintCommand {
+    /// Evaluate per-rule fail/pass/skip example fixtures strictly in memory.
+    Eval {
+        /// Filter evaluation to specific rule or invariant IDs.
+        #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
+        rule: Option<Vec<String>>,
     },
 }
 

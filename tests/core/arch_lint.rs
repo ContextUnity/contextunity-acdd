@@ -739,6 +739,8 @@ doc_type: architecture
         depth: None,
         include_tests: false,
         message: None,
+        fix: None,
+        examples: None,
     });
     let zone_res = run_lint(
         &conn,
@@ -2553,4 +2555,174 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
                 && v["path"] == "src/clean_with_tests.rs"),
         "trailing #[cfg(test)] lines must not trigger syntax.file_prod_lines_exceeded: {items:?}"
     );
+}
+
+#[test]
+fn rule_evals_fix_rendering_and_unmatched_selector_warnings_matrix() {
+    let arch_yaml = r#"
+zones:
+  core: ["crates/core/src/**"]
+  app: ["src/**"]
+  empty_zone: ["crates/does-not-exist/**"]
+rules:
+  - id: TEST-NO-FS
+    severity: error
+    kind: forbid_dependency
+    from: { zones: ["core"] }
+    to: { external_symbols: ["std::fs"] }
+    fix: "Route filesystem reads through the storage port."
+    examples:
+      fail:
+        - name: uses_fs
+          path: "crates/core/src/lib.rs"
+          code: |
+            use std::fs;
+            pub fn bad() { let _ = fs::read_to_string("a"); }
+      pass:
+        - name: pure_fn
+          path: "crates/core/src/lib.rs"
+          code: |
+            pub fn good(x: usize) -> usize { x + 1 }
+      skip:
+        - name: app_allowed
+          path: "src/main.rs"
+          code: |
+            use std::fs;
+            pub fn allowed() { let _ = fs::read_to_string("a"); }
+  - id: TEST-AST-BAN
+    severity: error
+    kind: ast_pattern
+    from: { zones: ["core"], languages: ["rust"] }
+    ast_pattern: "std::env::var($K)"
+    examples:
+      fail:
+        - path: "crates/core/src/env.rs"
+          code: 'pub fn bad() { let _ = std::env::var("HOME"); }'
+      pass:
+        - path: "crates/core/src/env.rs"
+          code: 'pub fn good() -> usize { 42 }'
+      skip:
+        - name: test_path_excluded
+          path: "crates/core/tests/env.rs"
+          code: 'pub fn test_allowed() { let _ = std::env::var("HOME"); }'
+  - id: TEST-DOC-INTEGRITY
+    severity: error
+    kind: doc_integrity
+    from: { paths: ["docs/**"] }
+    examples:
+      fail:
+        - path: "docs/architecture/arch.md"
+          code: |
+            # Arch
+            > - INV-UNENFORCED-EVAL: rule without executable backing.
+      pass:
+        - path: "docs/architecture/arch.md"
+          code: |
+            # Arch
+            Plain prose without invariant declarations.
+  - id: TEST-UNMATCHED
+    severity: warn
+    kind: forbid_dependency
+    from: { zones: ["empty_zone"] }
+    to: { external_symbols: ["walkdir"] }
+"#;
+    let arch: acdd_core::lint::ArchitectureConfig = serde_yaml::from_str(arch_yaml).unwrap();
+    arch.validate().unwrap();
+
+    // 1. In-memory rule evals pass when fail/pass/skip fixtures match expectations.
+    let eval_ok = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
+        reader: None,
+        architecture: Some(&arch),
+        rule_ids: None,
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(eval_ok["summary"]["rules_evaluated"], 3);
+    assert_eq!(eval_ok["summary"]["rules_without_examples"], 1);
+    assert_eq!(eval_ok["summary"]["fixtures_total"], 8);
+    assert_eq!(eval_ok["summary"]["fixtures_passed"], 8, "{eval_ok:#}");
+    assert_eq!(eval_ok["summary"]["errors"], 0);
+
+    // 2. Mismatched fixtures report per-fixture detail and increment summary.errors.
+    let mut mismatch_arch = arch.clone();
+    mismatch_arch.rules[1].examples = Some(acdd_core::lint::RuleExamples {
+        fail: vec![acdd_core::lint::RuleExampleFixture {
+            name: Some("false_negative".to_owned()),
+            path: Some("crates/core/src/env.rs".to_owned()),
+            code: Some("pub fn clean() -> usize { 1 }".to_owned()),
+            files: vec![],
+        }],
+        pass: vec![acdd_core::lint::RuleExampleFixture {
+            name: Some("false_positive".to_owned()),
+            path: Some("crates/core/src/env.rs".to_owned()),
+            code: Some("pub fn dirty() { let _ = std::env::var(\"X\"); }".to_owned()),
+            files: vec![],
+        }],
+        skip: vec![],
+    });
+    let eval_bad = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
+        reader: None,
+        architecture: Some(&mismatch_arch),
+        rule_ids: Some(&["TEST-AST-BAN".to_owned()]),
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(eval_bad["summary"]["errors"], 2);
+    let bad_items = eval_bad["items"].as_array().unwrap();
+    assert!(bad_items
+        .iter()
+        .all(|i| i["passed"] == false && i["detail"].is_string()));
+
+    // 3. LintViolation.fix propagation + unmatched-selector warnings against an indexed workspace.
+    let ws = Workspace::new();
+    ws.write(
+        "crates/core/src/lib.rs",
+        "use std::fs;\npub fn bad() { let _ = fs::read_to_string(\"a\"); }\n",
+    );
+    ws.write(
+        "crates/core/src/env.rs",
+        "pub fn bad_env() { let _ = std::env::var(\"HOME\"); }\n",
+    );
+    ws.write("src/main.rs", "pub fn main() {}\n");
+    ws.write("docs/architecture/arch.md", "# Arch\n");
+    ws.build();
+    let conn = ws.open();
+    let lint_res = run_lint(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&arch),
+            workspace_root: Some(ws.root()),
+            page: &page(50, 0, None),
+        },
+    )
+    .unwrap();
+    let items = lint_res["items"].as_array().unwrap();
+    let fs_item = items.iter().find(|v| v["rule_id"] == "TEST-NO-FS").unwrap();
+    assert_eq!(
+        fs_item["fix"],
+        "Route filesystem reads through the storage port."
+    );
+    let ast_item = items
+        .iter()
+        .find(|v| v["rule_id"] == "TEST-AST-BAN")
+        .unwrap();
+    assert!(ast_item.get("fix").is_none());
+
+    let reader =
+        acdd_index::db::CodeMapReader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root())
+            .unwrap();
+    let warnings =
+        acdd_index::db::lint::collect_unmatched_rule_selector_warnings(&reader, &arch).unwrap();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "expected only TEST-UNMATCHED: {warnings:?}"
+    );
+    assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR");
+    assert_eq!(warnings[0]["rule_id"], "TEST-UNMATCHED");
 }

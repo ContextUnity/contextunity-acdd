@@ -120,6 +120,7 @@ fn doc_rule_violation(
         symbol: None,
         target: None,
         suggestion: None,
+        fix: None,
     }
 }
 
@@ -220,11 +221,84 @@ pub(super) fn load_all_rules(
                 suggestion: Some(format!(
                     "Reference zone '{zone}' in an acdd.yaml or acdd-rule rule, or remove the unused zone."
                 )),
+                fix: None,
             });
         }
     }
 
     Ok(RuleLoadResult { rules, violations })
+}
+
+/// Emit validation warnings for any loaded architecture rule whose selectors match zero indexed files.
+pub fn collect_unmatched_rule_selector_warnings(
+    reader: &crate::db::CodeMapReader,
+    arch: &ArchitectureConfig,
+) -> Result<Vec<Value>> {
+    let conn = reader.conn();
+    let loaded = load_all_rules(conn, arch)?;
+    let mut files: Vec<(String, Option<String>)> = Vec::new();
+    let mut stmt = conn.prepare("SELECT path, language FROM files ORDER BY path")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        files.push((row.get(0)?, row.get(1)?));
+    }
+    let matches_globs = |globs: &[String]| -> bool {
+        let sel = ZoneSelector {
+            paths: globs.to_vec(),
+            ..Default::default()
+        };
+        files.iter().any(|(p, _)| sel.matches_path(p, &arch.zones))
+    };
+    let mut warnings = Vec::new();
+    for rule in &loaded.rules {
+        let mut unmatched = Vec::new();
+        for (label, sel_opt) in [
+            ("from", rule.spec.from.as_ref()),
+            ("to", rule.spec.to.as_ref()),
+        ] {
+            if let Some(sel) = sel_opt {
+                if (sel.has_path_scope() || !sel.languages.is_empty())
+                    && !files
+                        .iter()
+                        .any(|(p, l)| selector_matches_file(sel, p, &arch.zones, l.as_deref()))
+                {
+                    unmatched.push(label);
+                }
+            }
+        }
+        if !rule.spec.zones.is_empty() {
+            let sel = ZoneSelector {
+                zones: rule.spec.zones.clone(),
+                ..Default::default()
+            };
+            if !files.iter().any(|(p, _)| sel.matches_path(p, &arch.zones)) {
+                unmatched.push("zones");
+            }
+        }
+        for (label, globs) in [
+            ("owner_paths", &rule.spec.owner_paths),
+            ("entrypoints", &rule.spec.entrypoints),
+        ] {
+            if !globs.is_empty() && !matches_globs(globs) {
+                unmatched.push(label);
+            }
+        }
+        if !unmatched.is_empty() {
+            warnings.push(serde_json::json!({
+                "code": "UNMATCHED_RULE_SELECTOR",
+                "path": rule.source.path,
+                "line": rule.source.line,
+                "rule_id": rule.spec.id,
+                "selectors": unmatched,
+                "message": format!(
+                    "lint rule '{}' selector(s) ({}) matched 0 indexed files",
+                    rule.spec.id,
+                    unmatched.join(", ")
+                ),
+            }));
+        }
+    }
+    Ok(warnings)
 }
 
 /// Returns all invariant IDs backed by `acdd.yaml` `architecture.rules`, indexed `acdd-rule` blocks, or `architecture.complexity.invariant`.

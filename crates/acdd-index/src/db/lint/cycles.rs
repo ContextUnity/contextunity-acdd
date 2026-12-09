@@ -72,6 +72,7 @@ pub(super) fn collect_cycle_violations(
             suggestion: Some(
                 "Use code_map_query with operation 'slice' to inspect cycle boundaries.".to_owned(),
             ),
+            fix: None,
         });
     }
     Ok(())

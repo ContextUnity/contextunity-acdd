@@ -146,6 +146,7 @@ fn collect_parse_violations(
             symbol: None,
             target: None,
             suggestion: None,
+            fix: None,
         });
     }
     Ok(())
@@ -172,6 +173,7 @@ fn push_syntax(
         symbol: Some(loc.2.to_owned()),
         target: None,
         suggestion: suggestion.map(str::to_owned),
+        fix: None,
     });
 }
 

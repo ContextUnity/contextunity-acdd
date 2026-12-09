@@ -8,6 +8,7 @@ mod design_depth;
 mod docs_lint;
 mod duplicates;
 pub mod edit_pulse;
+pub mod eval;
 mod rules;
 mod syntax;
 mod types;
@@ -31,12 +32,13 @@ pub(crate) use duplicates::{
     DuplicateScanRequest,
 };
 pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
-pub use rules::enforced_invariant_ids;
+pub use eval::{eval_rules, RuleEvalRequest};
+pub use rules::{collect_unmatched_rule_selector_warnings, enforced_invariant_ids};
 pub(crate) use rules::{
     load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
 };
 pub use syntax::syntax_paged;
-use types::{LintIndexData, LintScope, LintViolation};
+use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
 /// Request parameters for [`run_lint`].
 pub struct LintRequest<'a> {
@@ -117,7 +119,7 @@ pub fn run_lint_with_diff(
             arch_cfg.as_ref(),
             &active_rules,
             &scoped_doc_findings,
-            request.workspace_root,
+            ArchSourceProvider::Disk(request.workspace_root),
             &mut violations,
         )?;
         design_depth::collect_design_depth_violations(
