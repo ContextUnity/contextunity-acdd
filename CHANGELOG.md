@@ -28,6 +28,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Handoff `repack: by_task` untagged commits**: Commits without an `Acdd-Claim`/`Acdd-Integrated` task key (manual `chore(acdd)`, `acdd(polish)`, run-spec sync) no longer stay as separate commits; interior ones fold into the preceding task group and trailing ones collapse into one polish commit with final-tree equivalence preserved.
+
 - **Parallel `acdd next` & sibling claim scope checks (`AC-012`)**: Updated `handle_next` to return all Ready leaf gates recursively inside nested `mode: parallel` containers, allowed non-mutating `save: readonly` / `save: none` parallel siblings to claim concurrently without `TASK_SCOPE_CONFLICT`, and preserved `TASK_SCOPE_CONFLICT` for overlapping workspace-mutating branches (including `in_place` runs where `save: commit` is commit-neutralized).
 
 ## [0.8.2] - 2026-12-03
