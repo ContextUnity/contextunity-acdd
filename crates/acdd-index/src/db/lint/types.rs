@@ -44,6 +44,34 @@ pub struct LintViolation {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+}
+
+/// Source provider for architecture rule evaluation (`Disk` for live lint, `InMemory` for evals).
+#[derive(Clone, Copy)]
+pub(super) enum ArchSourceProvider<'a> {
+    Disk(Option<&'a std::path::Path>),
+    InMemory(&'a BTreeMap<String, String>),
+}
+
+impl ArchSourceProvider<'_> {
+    pub(super) fn read_source<'a>(
+        &'a self,
+        conn: &Connection,
+        cache: &mut crate::db::source::VerifiedSourceCache,
+        path: &str,
+    ) -> Result<std::borrow::Cow<'a, str>> {
+        match self {
+            Self::InMemory(map) => Ok(std::borrow::Cow::Borrowed(
+                map.get(path)
+                    .map(String::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("missing in-memory source for '{path}'"))?,
+            )),
+            Self::Disk(Some(root)) => Ok(std::borrow::Cow::Owned(cache.read(conn, root, path)?)),
+            Self::Disk(None) => unreachable!(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

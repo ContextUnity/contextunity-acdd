@@ -107,6 +107,7 @@ fn push_violation(
         symbol,
         target,
         suggestion: Some(suggestion.to_owned()),
+        fix: None,
     });
 }
 

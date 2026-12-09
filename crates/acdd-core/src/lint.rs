@@ -251,6 +251,125 @@ pub struct ArchRuleSpec {
     pub ast_pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub examples: Option<RuleExamples>,
+}
+
+/// Single virtual file inside a [`RuleExampleFixture`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleExampleFile {
+    pub path: String,
+    pub code: String,
+}
+
+/// Expected fail/pass/skip fixture for evaluating an [`ArchRuleSpec`] in memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleExampleFixture {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RuleExampleFile>,
+}
+
+impl RuleExampleFixture {
+    /// Resolve either single-file (`path` + `code`) or multi-file (`files`) fixture entries.
+    pub fn resolved_files(&self) -> Vec<(&str, &str)> {
+        if let (Some(path), Some(code)) = (self.path.as_deref(), self.code.as_deref()) {
+            vec![(path, code)]
+        } else {
+            self.files
+                .iter()
+                .map(|f| (f.path.as_str(), f.code.as_str()))
+                .collect()
+        }
+    }
+
+    fn validate(&self, ctx: &str) -> Result<(), AcddError> {
+        if self.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+            return Err(schema_invalid(format!("{ctx}.name must not be empty")));
+        }
+        let has_single = self.path.is_some() || self.code.is_some();
+        let has_multi = !self.files.is_empty();
+        if has_single && has_multi {
+            return Err(schema_invalid(format!(
+                "{ctx} must specify either (path, code) or files, not both"
+            )));
+        }
+        if !has_single && !has_multi {
+            return Err(schema_invalid(format!(
+                "{ctx} must specify (path, code) or non-empty files"
+            )));
+        }
+        if has_single && (self.path.is_none() || self.code.is_none()) {
+            return Err(schema_invalid(format!(
+                "{ctx} must specify both 'path' and 'code'"
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        for (idx, (raw_path, code)) in self.resolved_files().into_iter().enumerate() {
+            let Some(norm) = normalize_rel_path(raw_path) else {
+                return Err(schema_invalid(format!(
+                    "{ctx} file[{idx}] has invalid workspace-relative path '{raw_path}'"
+                )));
+            };
+            if code.trim().is_empty() {
+                return Err(schema_invalid(format!(
+                    "{ctx} file[{idx}] ('{norm}') code must not be empty"
+                )));
+            }
+            if !seen.insert(norm.clone()) {
+                return Err(schema_invalid(format!(
+                    "{ctx} contains duplicate file path '{norm}'"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Per-rule fail/pass/skip example fixtures evaluated by `acdd lint eval`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleExamples {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fail: Vec<RuleExampleFixture>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass: Vec<RuleExampleFixture>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<RuleExampleFixture>,
+}
+
+impl RuleExamples {
+    /// Return `true` when no `fail`, `pass`, or `skip` fixtures are configured.
+    pub fn is_empty(&self) -> bool {
+        self.fail.is_empty() && self.pass.is_empty() && self.skip.is_empty()
+    }
+
+    fn validate(&self, ctx: &str) -> Result<(), AcddError> {
+        if self.is_empty() {
+            return Err(schema_invalid(format!(
+                "{ctx} must contain at least one fail, pass, or skip fixture"
+            )));
+        }
+        for (bucket, list) in [
+            ("fail", &self.fail),
+            ("pass", &self.pass),
+            ("skip", &self.skip),
+        ] {
+            for (idx, fixture) in list.iter().enumerate() {
+                fixture.validate(&format!("{ctx}.{bucket}[{idx}]"))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl ArchRuleSpec {
@@ -260,12 +379,19 @@ impl ArchRuleSpec {
             return Err(schema_invalid("arch rule 'id' must not be empty"));
         }
         let rule_ctx = format!("rule '{}'", self.id);
-        for (field, opt) in [("invariant", &self.invariant), ("message", &self.message)] {
+        for (field, opt) in [
+            ("invariant", &self.invariant),
+            ("message", &self.message),
+            ("fix", &self.fix),
+        ] {
             if opt.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 return Err(schema_invalid(format!(
                     "{rule_ctx}.{field} must not be empty when specified"
                 )));
             }
+        }
+        if let Some(examples) = &self.examples {
+            examples.validate(&format!("{rule_ctx}.examples"))?;
         }
         if let Some(from) = &self.from {
             from.validate(known_zones, &format!("{rule_ctx}.from"))?;
@@ -1081,6 +1207,63 @@ rules:
                 expect_ok,
                 "{label}"
             );
+        }
+    }
+
+    #[test]
+    fn arch_rule_fix_and_examples_validation_matrix() {
+        let valid = r#"
+zones:
+  core: ["crates/acdd-core/src/**"]
+rules:
+  - id: ARCH-EX
+    kind: ast_pattern
+    from: { zones: ["core"], languages: ["rust"] }
+    ast_pattern: "std::fs::read_to_string($P)"
+    fix: "Use acdd_core::fs::read_confined_utf8."
+    examples:
+      fail:
+        - name: direct_read
+          path: "crates/acdd-core/src/bad.rs"
+          code: 'pub fn f() { let _ = std::fs::read_to_string("a"); }'
+      pass:
+        - files:
+            - path: "crates/acdd-core/src/good.rs"
+              code: 'pub fn g() -> usize { 1 }'
+      skip:
+        - path: "src/cli/other.rs"
+          code: 'pub fn h() { let _ = std::fs::read_to_string("a"); }'
+"#;
+        let cfg: ArchitectureConfig = serde_yaml::from_str(valid).unwrap();
+        assert!(cfg.validate().is_ok());
+
+        let invalid_cases = [
+            ("empty_fix", "fix: \"   \""),
+            ("empty_examples", "examples: {}"),
+            ("empty_fixture", "examples:\n      fail: [{}]"),
+            ("path_without_code", "examples:\n      pass:\n        - path: \"src/a.rs\""),
+            (
+                "both_single_and_files",
+                "examples:\n      fail:\n        - path: \"src/a.rs\"\n          code: \"fn a() {}\"\n          files:\n            - path: \"src/b.rs\"\n              code: \"fn b() {}\"",
+            ),
+            (
+                "traversal_path",
+                "examples:\n      fail:\n        - path: \"../escape.rs\"\n          code: \"fn a() {}\"",
+            ),
+            (
+                "empty_code",
+                "examples:\n      pass:\n        - path: \"src/a.rs\"\n          code: \"   \"",
+            ),
+            (
+                "duplicate_files",
+                "examples:\n      pass:\n        - files:\n            - path: \"src/a.rs\"\n              code: \"fn a() {}\"\n            - path: \"./src/a.rs\"\n              code: \"fn b() {}\"",
+            ),
+        ];
+        for (label, snippet) in invalid_cases {
+            let yaml = format!("rules:\n  - id: R1\n    kind: doc_integrity\n    {snippet}\n");
+            let parsed: ArchitectureConfig = serde_yaml::from_str(&yaml).unwrap();
+            let err = parsed.validate().expect_err(label);
+            assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
         }
     }
 }

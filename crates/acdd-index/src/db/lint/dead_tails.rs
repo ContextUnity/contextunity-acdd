@@ -919,6 +919,7 @@ pub(super) fn collect_dead_tails_violations(
                 symbol: Some(node.qualname.clone()),
                 target: None,
                 suggestion: None,
+                fix: None,
             });
         }
     }
@@ -939,6 +940,7 @@ pub(super) fn collect_dead_tails_violations(
             symbol: Some(d.symbol),
             target: None,
             suggestion: None,
+            fix: None,
         });
     }
 

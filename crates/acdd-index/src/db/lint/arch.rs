@@ -4,8 +4,8 @@ use super::rules::{
     selector_matches_node, LoadedRule,
 };
 use super::types::{
-    is_archived_path, is_type_declaration, ExternalOccurrence, IndexedEdge, IndexedNode,
-    LintIndexData, LintViolation,
+    is_archived_path, is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge,
+    IndexedNode, LintIndexData, LintViolation,
 };
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher};
 use crate::ast::SEARCH_MATCH_HORIZON;
@@ -20,7 +20,6 @@ use anyhow::{bail, Result};
 use petgraph::graphmap::DiGraphMap;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 
 pub(super) fn evaluate_arch_rules(
     conn: &Connection,
@@ -28,7 +27,7 @@ pub(super) fn evaluate_arch_rules(
     arch: &ArchitectureConfig,
     rules: &[&LoadedRule],
     doc_findings: &[DocIntegrityFinding],
-    workspace_root: Option<&Path>,
+    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<HashSet<(String, usize, String)>> {
     let mut doc_integrity_covered = HashSet::new();
@@ -117,7 +116,7 @@ pub(super) fn evaluate_arch_rules(
         index,
         arch,
         &ast_rules,
-        workspace_root,
+        sources,
         &mut source_cache,
         violations,
     )?;
@@ -149,6 +148,7 @@ fn push_arch_violation(
         symbol,
         target,
         suggestion: None,
+        fix: loaded.spec.fix.clone(),
     });
 }
 
@@ -1139,30 +1139,28 @@ fn eval_ast_patterns_batched(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
     ast_rules: &[&LoadedRule],
-    workspace_root: Option<&Path>,
+    sources: ArchSourceProvider<'_>,
     source_cache: &mut VerifiedSourceCache,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let match_limit = SEARCH_MATCH_HORIZON;
-    let timeout = std::time::Duration::from_secs(2);
+    let (match_limit, timeout) = (SEARCH_MATCH_HORIZON, std::time::Duration::from_secs(2));
     if ast_rules.is_empty() {
         return Ok(());
     }
-    let Some(root) = workspace_root else {
+    if matches!(sources, ArchSourceProvider::Disk(None)) {
         bail!(
             "ast_pattern rule '{}' requires workspace_root for digest-verified source reads",
             ast_rules[0].spec.id
         );
-    };
+    }
 
     let candidates: Vec<AstPatternFileCandidate<'_>> = index
         .files
         .iter()
         .filter_map(|(path, info)| {
-            if is_archived_path(path) || !index.scope.in_scope(path) {
-                return None;
-            }
-            let lang = info.language.as_deref()?;
+            let lang = (!is_archived_path(path) && index.scope.in_scope(path))
+                .then_some(info.language.as_deref())
+                .flatten()?;
             Some(AstPatternFileCandidate {
                 path: path.as_str(),
                 lang,
@@ -1178,11 +1176,7 @@ fn eval_ast_patterns_batched(
         match_limit,
         timeout,
         true,
-        |path| {
-            Ok(std::borrow::Cow::Owned(
-                source_cache.read(conn, root, path)?,
-            ))
-        },
+        |path| sources.read_source(conn, source_cache, path),
         |path, line| index.is_test_location(path, line),
         |loaded, path, line, matched_text| {
             let msg = format!("forbidden AST pattern match `{matched_text}`");

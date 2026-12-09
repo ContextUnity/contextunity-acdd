@@ -1306,4 +1306,65 @@ mod tests {
             other => panic!("expected QueryCommand::Run, got {other:?}"),
         }
     }
+
+    #[test]
+    fn cli_lint_eval_and_fix_formatting_contract() {
+        let eval_cli = Cli::try_parse_from(["acdd", "lint", "eval", "--rule", "R1,R2"]).unwrap();
+        match eval_cli.command {
+            Some(super::Command::Lint {
+                subcommand: Some(crate::cli::args::LintCommand::Eval { rule }),
+                target,
+                ..
+            }) => {
+                assert_eq!(target, None);
+                assert_eq!(rule, Some(vec!["R1".to_owned(), "R2".to_owned()]));
+            }
+            other => panic!("expected LintCommand::Eval, got {other:?}"),
+        }
+        let target_cli = Cli::try_parse_from(["acdd", "lint", "src/cli"]).unwrap();
+        match target_cli.command {
+            Some(super::Command::Lint {
+                subcommand: None,
+                target,
+                ..
+            }) => assert_eq!(target.as_deref(), Some("src/cli")),
+            other => panic!("expected lint target, got {other:?}"),
+        }
+
+        let lint_val = serde_json::json!({
+            "mode": "lint",
+            "target": "",
+            "categories": ["arch"],
+            "minimum_severity": "warn",
+            "summary": { "total": 2, "errors": 1, "warnings": 1, "rules_evaluated": 2 },
+            "items": [
+                {
+                    "severity": "error",
+                    "category": "arch",
+                    "rule_id": "R1",
+                    "path": "src/a.rs",
+                    "line": 1,
+                    "message": "bad",
+                    "fix": "Use canonical helper."
+                },
+                {
+                    "severity": "warn",
+                    "category": "arch",
+                    "rule_id": "R2",
+                    "path": "src/b.rs",
+                    "line": 2,
+                    "message": "warn only"
+                }
+            ]
+        });
+        let md = crate::format::render_for_operation(
+            &lint_val,
+            crate::format::OutputFormat::Markdown,
+            "code_map_lint",
+            None,
+            crate::format::OperationKind::Navigation,
+        );
+        assert!(md.contains("  - **Fix:** Use canonical helper."));
+        assert_eq!(md.matches("**Fix:**").count(), 1);
+    }
 }

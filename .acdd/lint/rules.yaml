@@ -14,6 +14,22 @@ rules:
         - "crates/acdd-core/src/config/refs.rs"
       external_symbols: ["std::fs", "std::process", "std::net", "std::env"]
     message: "Pure acdd-core leaf contracts must stay free of filesystem, process, network, and env I/O"
+    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git.rs, lock.rs, or sys.rs."
+    examples:
+      fail:
+        - path: "crates/acdd-core/src/lint.rs"
+          code: |
+            use std::fs;
+            pub fn bad() { let _ = fs::read_to_string("a"); }
+      pass:
+        - path: "crates/acdd-core/src/lint.rs"
+          code: |
+            pub fn good(s: &str) -> usize { s.len() }
+      skip:
+        - path: "crates/acdd-core/src/fs.rs"
+          code: |
+            use std::fs;
+            pub fn allowed() { let _ = fs::read_to_string("a"); }
 
   - id: ARCH-BRIDGE-SPEC-PURE
     severity: error
@@ -33,6 +49,27 @@ rules:
     to:
       zones: [bridge_docs, bridge_spec]
     message: "bridge_code must not import sibling bridge_docs or bridge_spec modules"
+    fix: "Route shared state-bridge helpers through src/state_bridge/common.rs instead of importing bridge_docs or bridge_spec."
+    examples:
+      fail:
+        - files:
+            - path: "src/state_bridge/code_domain/sample.rs"
+              code: |
+                use crate::state_bridge::docs_domain::helper;
+                pub fn bad() { helper(); }
+            - path: "src/state_bridge/docs_domain/mod.rs"
+              code: |
+                pub fn helper() {}
+      pass:
+        - files:
+            - path: "src/state_bridge/code_domain/sample.rs"
+              code: |
+                pub fn good() -> usize { 1 }
+      skip:
+        - files:
+            - path: "src/state_bridge/docs_domain/sample.rs"
+              code: |
+                pub fn unrelated() -> usize { 2 }
 
   - id: ARCH-BRIDGE-DOCS-ISOLATION
     severity: error
@@ -54,6 +91,22 @@ rules:
       - "src/state_bridge/docs_domain/walk.rs"
       - "src/state_bridge/common.rs"
     message: "walkdir traversal is confined to canonical scanner, docs_check, docs_domain/walk, and state_bridge/common owners"
+    fix: "Delegate directory traversal to acdd_index::scanner or src/state_bridge/common.rs instead of calling walkdir directly."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            use walkdir::WalkDir;
+            pub fn bad() { let _ = WalkDir::new("."); }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            use walkdir::WalkDir;
+            pub fn allowed() { let _ = WalkDir::new("."); }
 
   - id: ARCH-WALK-SINGLE-OWNER
     invariant: INV-CANONICAL-WALK-OWNER
@@ -76,6 +129,20 @@ rules:
       languages: ["rust"]
     ast_pattern: "$S.trim_start_matches(\"./\")"
     message: "Normalize workspace-relative paths through acdd_core::path_policy (normalize_rel_path, normalize_rel_path_or_root) instead of hand-rolled \"./\" trimming"
+    fix: "Call acdd_core::path_policy::normalize_rel_path or normalize_rel_path_or_root instead of .trim_start_matches(\"./\")."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad(s: &str) -> &str { s.trim_start_matches("./") }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good(s: &str) -> &str { s.trim() }
+      skip:
+        - path: "crates/acdd-core/src/path_policy.rs"
+          code: |
+            pub fn allowed(s: &str) -> &str { s.trim_start_matches("./") }
 
   - id: ARCH-INDEX-SPEC-ENTRY
     severity: error
@@ -125,6 +192,20 @@ rules:
       languages: ["rust"]
     ast_pattern: "std::fs::read_to_string($P)"
     message: "Use acdd_core::fs::open_confined or read_confined_utf8 instead of raw std::fs::read_to_string"
+    fix: "Replace std::fs::read_to_string(...) with acdd_core::fs::read_confined_utf8(root, rel_path)."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn bad() { let _ = std::fs::read_to_string("a"); }
+      pass:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn good() -> usize { 1 }
+      skip:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn outside_zone() { let _ = std::fs::read_to_string("a"); }
 
   - id: ARCH-INDEX-CONFINED-MANIFEST-READ-SHORT
     severity: error

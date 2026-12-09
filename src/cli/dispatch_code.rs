@@ -1,4 +1,4 @@
-use super::args::{AstCommand, Command, DocsCommand, QueryCommand};
+use super::args::{AstCommand, Command, DocsCommand, LintCommand, QueryCommand};
 use super::paths;
 use crate::format::OutputFormat;
 use acdd_core::config::Adapter;
@@ -413,6 +413,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             }
         }
         Command::Lint {
+            subcommand,
             target,
             categories,
             rule,
@@ -425,6 +426,26 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             write_allow,
             allow_file,
         } => {
+            if let Some(LintCommand::Eval {
+                rule: eval_rules_filter,
+            }) = subcommand
+            {
+                require_subsystem(ctx.adapter, SubsystemId::Code)?;
+                let rule_ids: Option<Vec<String>> = eval_rules_filter.map(|list| {
+                    list.into_iter()
+                        .map(|r| r.trim().to_owned())
+                        .filter(|r| !r.is_empty())
+                        .collect()
+                });
+                let snapshot = ctx.services.open_strict_readonly_codemap();
+                let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
+                    reader: snapshot.as_ref().map(|s| s.reader()),
+                    architecture: Some(&ctx.adapter.architecture),
+                    rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
+                    link_fn: acdd_index::linker::link_compact_with_typed_registry,
+                })?;
+                return Ok((val, None));
+            }
             if let Some(mut live_paths) = live_edit {
                 anyhow::ensure!(
                     !write_allow && allow_file.is_none(),
