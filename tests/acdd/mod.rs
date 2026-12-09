@@ -2,6 +2,7 @@ mod allow_baseline_and_seam_deferral;
 mod blackboard;
 mod claim_knapsack_and_sql_callers;
 mod cli_worktree_exec;
+mod diff_scoped_lint;
 mod fixtures_matrix;
 mod lifecycle_and_state;
 mod lint_gate_and_docs_profile;

@@ -51,14 +51,29 @@ pub(crate) fn format_duplicate_suggestion(
     format!("Consolidate duplicate '{name}' into a single shared helper.")
 }
 
-fn format_reuse_hint_message(hint: &ReuseHint) -> String {
+fn package_root_of(path: &str) -> &str {
+    if let Some(rest) = path.strip_prefix("crates/") {
+        if let Some(end) = rest.find('/') {
+            return &path[.."crates/".len() + end];
+        }
+        return path;
+    }
+    path.split('/').next().unwrap_or("")
+}
+
+fn format_reuse_hint_message(hint: &ReuseHint, cross_package: bool) -> String {
     let sig_note = if hint.owner_signature.is_empty() {
         String::new()
     } else {
         format!(" — `{}`", hint.owner_signature)
     };
+    let label = if cross_package {
+        "cross-package reuse_hint"
+    } else {
+        "reuse_hint"
+    };
     format!(
-        "reuse_hint ({:.0}% similar): '{}' overlaps canonical owner '{}' at {}:{} ({} inbound callers){sig_note}",
+        "{label} ({:.0}% similar): '{}' overlaps canonical owner '{}' at {}:{} ({} inbound callers){sig_note}",
         hint.similarity * 100.0,
         hint.probe_name,
         hint.owner_name,
@@ -134,6 +149,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
     scope: &LintScope,
     diff: Option<&LintDiffContext<'_>>,
     workspace_root: Option<&Path>,
+    reuse_hints_only: bool,
     violations: &mut Vec<LintViolation>,
 ) -> Result<Vec<String>> {
     let sql_scope = scope.exact_prefix().unwrap_or("");
@@ -158,69 +174,87 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         ),
         None => HashSet::new(),
     };
-    for g in &report.groups {
-        let rep = &report.candidates[g.rep_idx];
-        let loc_paths: Vec<&str> = g
-            .locations
-            .iter()
-            .map(|l| report.candidates[l.candidate_idx].path.as_str())
-            .collect();
-        let any_in_scope = loc_paths.iter().any(|p| scope.in_scope(p));
-        if !any_in_scope {
-            continue;
-        }
-        let first_loc = g
-            .locations
-            .iter()
-            .copied()
-            .find(|l| scope.in_scope(&report.candidates[l.candidate_idx].path))
-            .or_else(|| g.locations.first().copied())
-            .unwrap_or(DuplicateLocation {
-                candidate_idx: g.rep_idx,
-                line: rep.line,
-                end_line: rep.end_line,
-            });
-        let first_path = &report.candidates[first_loc.candidate_idx].path;
-        let suggestion = format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
-        let has_changed_member = explicit_diff.is_some()
-            && g.locations
+    if !reuse_hints_only {
+        for g in &report.groups {
+            let rep = &report.candidates[g.rep_idx];
+            let loc_paths: Vec<&str> = g
+                .locations
                 .iter()
-                .any(|l| changed_members.contains(&l.candidate_idx));
-        let severity = if has_changed_member && matches!(g.match_type, "exact" | "similar") {
-            LintSeverity::Error
-        } else {
-            LintSeverity::Warn
-        };
-        violations.push(LintViolation {
-            category: LintCategory::Duplicates,
-            rule_id: format!("duplicates.{}", g.match_type),
-            severity,
-            path: first_path.clone(),
-            line: Some(first_loc.line),
-            message: format!(
-                "{} duplicate of '{}' ({} lines across {} locations)",
-                g.match_type,
-                rep.name,
-                g.line_count,
-                g.locations.len()
-            ),
-            invariant: None,
-            rule_source: None,
-            symbol: Some(rep.name.clone()),
-            target: None,
-            suggestion: Some(suggestion),
-            fix: None,
-        });
+                .map(|l| report.candidates[l.candidate_idx].path.as_str())
+                .collect();
+            let any_in_scope = loc_paths.iter().any(|p| scope.in_scope(p));
+            if !any_in_scope {
+                continue;
+            }
+            let first_loc = g
+                .locations
+                .iter()
+                .copied()
+                .find(|l| scope.in_scope(&report.candidates[l.candidate_idx].path))
+                .or_else(|| g.locations.first().copied())
+                .unwrap_or(DuplicateLocation {
+                    candidate_idx: g.rep_idx,
+                    line: rep.line,
+                    end_line: rep.end_line,
+                });
+            let first_path = &report.candidates[first_loc.candidate_idx].path;
+            let suggestion =
+                format_duplicate_suggestion(&rep.name, &report.candidates, &g.locations);
+            let has_changed_member = explicit_diff.is_some()
+                && g.locations
+                    .iter()
+                    .any(|l| changed_members.contains(&l.candidate_idx));
+            let severity = if has_changed_member && matches!(g.match_type, "exact" | "similar") {
+                LintSeverity::Error
+            } else {
+                LintSeverity::Warn
+            };
+            violations.push(LintViolation {
+                category: LintCategory::Duplicates,
+                rule_id: format!("duplicates.{}", g.match_type),
+                severity,
+                path: first_path.clone(),
+                line: Some(first_loc.line),
+                message: format!(
+                    "{} duplicate of '{}' ({} lines across {} locations)",
+                    g.match_type,
+                    rep.name,
+                    g.line_count,
+                    g.locations.len()
+                ),
+                invariant: None,
+                rule_source: None,
+                symbol: Some(rep.name.clone()),
+                target: None,
+                suggestion: Some(suggestion),
+                fix: None,
+            });
+        }
     }
     let mut diff_reuse_hints = Vec::new();
     for hint in &report.reuse_hints {
-        let message = format_reuse_hint_message(hint);
+        let cross_package = package_root_of(&hint.probe_path) != package_root_of(&hint.owner_path);
+        let message = format_reuse_hint_message(hint, cross_package);
         if explicit_diff.is_some() {
             diff_reuse_hints.push(format!(
                 "[xray.reuse_hint] {}:{}: {message}",
                 hint.probe_path, hint.probe_line
             ));
         }
+        let suggestion = if cross_package {
+            format!(
+                "Consider reusing '{}' from '{}' ({}:{}) instead of duplicating across packages.",
+                hint.owner_name,
+                package_root_of(&hint.owner_path),
+                hint.owner_path,
+                hint.owner_line
+            )
+        } else {
+            format!(
+                "Consider reusing '{}' ({}:{}) instead of re-implementing.",
+                hint.owner_name, hint.owner_path, hint.owner_line
+            )
+        };
         violations.push(LintViolation {
             category: LintCategory::Duplicates,
             rule_id: "duplicates.reuse_hint".to_owned(),
@@ -232,11 +266,8 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
             rule_source: None,
             symbol: Some(hint.probe_name.clone()),
             target: Some(hint.owner_path.clone()),
-            suggestion: Some(format!(
-                "Consider reusing '{}' ({}:{}) instead of re-implementing.",
-                hint.owner_name, hint.owner_path, hint.owner_line
-            )),
-            fix: None,
+            suggestion: Some(suggestion.clone()),
+            fix: Some(suggestion),
         });
     }
     Ok(diff_reuse_hints)
