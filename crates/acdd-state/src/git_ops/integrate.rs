@@ -773,8 +773,7 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
             (new_oid, 1)
         }
         HandoffRepackMode::ByTask => {
-            let mut groups: Vec<(TreeOid, Vec<String>)> = Vec::new();
-            let mut prev_task: Option<String> = None;
+            let mut entries: Vec<(TreeOid, String)> = Vec::new();
             for oid in &commits {
                 let msg = run_git_stdout(
                     &req.worktree,
@@ -791,22 +790,31 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
                     )?
                     .trim(),
                 )?;
-                let task_key = extract_task_key_from_message(&msg);
-                if task_key.is_some() && task_key == prev_task {
-                    if let Some((last_tree, msgs)) = groups.last_mut() {
+                entries.push((tree, msg));
+            }
+            let keys: Vec<_> = entries
+                .iter()
+                .map(|(_, m)| extract_task_key_from_message(m))
+                .collect();
+            let mut groups: Vec<(TreeOid, Vec<String>)> = Vec::new();
+            for ((tree, msg), starts) in entries.into_iter().zip(by_task_group_starts(&keys)) {
+                match groups.last_mut() {
+                    Some((last_tree, msgs)) if !starts => {
                         *last_tree = tree;
                         msgs.push(msg);
                     }
-                } else {
-                    prev_task = task_key;
-                    groups.push((tree, vec![msg]));
+                    _ => groups.push((tree, vec![msg])),
                 }
             }
             let mut parent = req.base_commit.clone();
             let group_count = groups.len();
             for (group_tree, msgs) in groups {
                 let full_msg = append_missing_trailers(
-                    msgs.last().map(String::as_str).unwrap_or_default(),
+                    msgs.iter()
+                        .rfind(|m| extract_task_key_from_message(m).is_some())
+                        .or(msgs.last())
+                        .map(String::as_str)
+                        .unwrap_or_default(),
                     &msgs,
                 );
                 parent = commit_tree_with_parent(
@@ -875,6 +883,26 @@ fn append_missing_trailers(base_msg: &str, messages: &[String]) -> String {
         }
     }
     out
+}
+
+/// Marks which commits open a new `by_task` group: a changed task key starts a group, untagged
+/// commits before/between tagged ones fold into the neighbouring task group, and untagged commits
+/// after the last tagged commit collapse into one trailing polish group.
+fn by_task_group_starts(keys: &[Option<String>]) -> Vec<bool> {
+    let last_tagged = keys.iter().rposition(Option::is_some);
+    let trailing_start = last_tagged.map_or(0, |l| l + 1);
+    let mut prev: Option<&String> = None;
+    keys.iter()
+        .enumerate()
+        .map(|(i, key)| {
+            if i >= trailing_start {
+                return i == trailing_start;
+            }
+            let started = key.as_ref().is_some_and(|k| prev.is_some_and(|p| p != k));
+            prev = key.as_ref().or(prev);
+            started
+        })
+        .collect()
 }
 
 fn extract_task_key_from_message(msg: &str) -> Option<String> {

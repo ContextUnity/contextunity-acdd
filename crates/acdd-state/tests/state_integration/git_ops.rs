@@ -1820,3 +1820,39 @@ fn failpoint_crash_recovery_matrix() {
         assert!(repo.join("docs/milestones/archive/AC-FP.md").is_file());
     }
 }
+
+#[test]
+fn repack_by_task_folds_untagged_commits_matrix() {
+    let tmp = TempDir::new().expect("tempdir");
+    let repo = tmp.path();
+    let base = init_test_repo(repo);
+    // (file, message): tagged tasks A/B, interior untagged sync, trailing untagged chores.
+    let commits = [
+        ("a1", "feat: a1\n\nAcdd-Integrated: run/A"),
+        ("sync", "chore(acdd): sync run spec"),
+        ("b1", "feat: b1\n\nAcdd-Integrated: run/B"),
+        ("c1", "chore(acdd): manual"),
+        ("c2", "acdd(polish): final"),
+    ];
+    for (file, msg) in commits {
+        fs::write(repo.join(file), file).expect("write");
+        git_ok(repo, &["add", file]);
+        git_ok(repo, &["commit", "-m", msg]);
+    }
+    let tree_before = git_ok(repo, &["rev-parse", "HEAD^{tree}"]);
+    let resp = repack_run_worktree(&RepackWorktreeReq {
+        worktree: repo.to_path_buf(),
+        base_commit: base.clone(),
+        mode: acdd_state::workflow::schema::HandoffRepackMode::ByTask,
+        allow_main: true,
+        squash_message: None,
+    })
+    .expect("repack by_task");
+    assert_eq!(resp.commit_count, 3);
+    assert_eq!(git_ok(repo, &["rev-parse", "HEAD^{tree}"]), tree_before);
+    let subjects = git_ok(
+        repo,
+        &["log", "--reverse", "--format=%s", &format!("{base}..HEAD")],
+    );
+    assert_eq!(subjects, "feat: a1\nfeat: b1\nacdd(polish): final");
+}
