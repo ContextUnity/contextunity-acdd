@@ -37,7 +37,7 @@ required_skills:
 
 # LS-005: Cross-type `field_leak` indexer fidelity and design-depth baseline remediation
 
-Promotes the post-`LN-002` remediation plan into an execution milestone immediately after [LN-003](LN-003-rule-evals-builtin-pack-and-rule-catalog.md) (closing `v0.9.0` before `v0.10.0`): first complete cross-type `EdgeKind::Mutates` extraction in `crates/acdd-index`, then burn down all `allow.yaml` baseline entries, structural warnings, and `LN-001` `ScopedTempDir` carry-overs across the workspace.
+Promotes the post-`LN-002` remediation plan into an execution milestone immediately after [LN-003](archive/LN-003-rule-evals-builtin-pack-and-rule-catalog.md) (closing `v0.9.0` before `v0.10.0`): first complete cross-type `EdgeKind::Mutates` extraction in `crates/acdd-index`, then burn down all `allow.yaml` baseline entries, structural warnings, and `LN-001` `ScopedTempDir` carry-overs across the workspace.
 
 ## Tasks in this milestone
 
