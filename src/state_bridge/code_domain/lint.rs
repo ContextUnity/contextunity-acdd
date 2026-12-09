@@ -438,6 +438,48 @@ impl CodeDomainProvider {
     }
 }
 
+/// Resolve changed workspace-relative paths and baseline ref for `acdd lint --staged | --changed | --base <ref>`.
+pub(crate) fn resolve_cli_lint_diff(
+    worktree: &Path,
+    staged: bool,
+    changed: bool,
+    base: Option<&str>,
+) -> Result<Option<(Vec<String>, Option<String>)>> {
+    match (staged, changed, base) {
+        (false, false, None) => Ok(None),
+        (true, false, None) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
+            let paths = super::super::common::collect_staged_diff_paths(worktree);
+            Ok(Some((paths.into_iter().collect(), head)))
+        }
+        (false, true, None) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let head = acdd_core::git::git_head_oid(worktree)?.map(|_| "HEAD".to_owned());
+            let mut paths = super::super::common::collect_active_diff_paths(worktree, None);
+            if head.is_none() {
+                paths.extend(super::super::common::collect_staged_diff_paths(worktree));
+            }
+            Ok(Some((paths.into_iter().collect(), head)))
+        }
+        (false, false, Some(base_ref)) => {
+            acdd_core::git::ensure_git_repo(worktree)?;
+            let trimmed = base_ref.trim();
+            anyhow::ensure!(
+                !trimmed.is_empty() && !trimmed.starts_with('-'),
+                "invalid --base ref '{base_ref}'"
+            );
+            acdd_core::git::resolve_git_tree_or_commit(worktree, trimmed)?;
+            let paths = super::super::common::collect_active_diff_paths(worktree, Some(trimmed));
+            Ok(Some((
+                paths.into_iter().collect(),
+                Some(trimmed.to_owned()),
+            )))
+        }
+        _ => anyhow::bail!("--staged, --changed, and --base are mutually exclusive"),
+    }
+}
+
 /// Atomically persist an operator-regenerated `.acdd/lint/allow.yaml` baseline file.
 pub(crate) fn write_lint_allow_file(
     root: &Path,

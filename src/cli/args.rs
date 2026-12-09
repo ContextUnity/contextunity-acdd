@@ -680,6 +680,15 @@ pub enum Command {
         /// Strictly read-only live post-edit advisory pulse for 1+ workspace-relative paths.
         #[arg(long = "live-edit", num_args = 1..)]
         live_edit: Option<Vec<String>>,
+        /// Lint only staged changes (`git diff --cached`).
+        #[arg(long, conflicts_with_all = ["changed", "base", "live_edit", "write_allow"])]
+        staged: bool,
+        /// Lint only working-tree changes against `HEAD` (including untracked files).
+        #[arg(long, conflicts_with_all = ["staged", "base", "live_edit", "write_allow"])]
+        changed: bool,
+        /// Lint only changes against the given Git revision or ref.
+        #[arg(long, value_name = "REF", conflicts_with_all = ["staged", "changed", "live_edit", "write_allow"])]
+        base: Option<String>,
         /// Operator-only: regenerate `.acdd/lint/allow.yaml` (or `--allow-file`) from current lint findings.
         #[arg(long = "write-allow", alias = "regenerate-allow")]
         write_allow: bool,

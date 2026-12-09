@@ -453,29 +453,19 @@ pub(super) fn collect_git_diff_paths(
     })
 }
 
-fn collect_git_diff_paths_raw(
+fn is_non_meta_rel(norm: &str) -> bool {
+    !norm.starts_with(".git/") && !norm.starts_with(".acdd/")
+}
+
+fn collect_nul_git_paths_raw(
     worktree: &Path,
-    baseline: &str,
-    diff_filter: &str,
+    args: &[&str],
     predicate: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    if baseline.starts_with('-')
-        || (!worktree.join(".git").exists() && git_common_dir(worktree).is_err())
-    {
+    if !worktree.join(".git").exists() && git_common_dir(worktree).is_err() {
         return Vec::new();
     }
-    let Ok(out) = git_command(
-        worktree,
-        &[
-            "diff",
-            "--name-only",
-            diff_filter,
-            "--no-renames",
-            "-z",
-            baseline,
-            "--",
-        ],
-    ) else {
+    let Ok(out) = git_command(worktree, args) else {
         return Vec::new();
     };
     if !out.status.success() {
@@ -493,6 +483,49 @@ fn collect_git_diff_paths_raw(
     paths.into_iter().collect()
 }
 
+fn collect_git_diff_paths_raw(
+    worktree: &Path,
+    baseline: &str,
+    diff_filter: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if baseline.starts_with('-') {
+        return Vec::new();
+    }
+    collect_nul_git_paths_raw(
+        worktree,
+        &[
+            "diff",
+            "--name-only",
+            diff_filter,
+            "--no-renames",
+            "-z",
+            baseline,
+            "--",
+        ],
+        predicate,
+    )
+}
+
+/// Collect workspace-relative staged changes (`--cached`) against `HEAD`.
+pub(super) fn collect_staged_diff_paths(worktree: &Path) -> BTreeSet<String> {
+    collect_nul_git_paths_raw(
+        worktree,
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--diff-filter=ACMR",
+            "--no-renames",
+            "-z",
+            "--",
+        ],
+        is_non_meta_rel,
+    )
+    .into_iter()
+    .collect()
+}
+
 /// Collect workspace-relative tracked changes against `baseline_ref` (or `HEAD`) plus untracked
 /// non-ignored files in `worktree`. Works uniformly for code, docs, workflows, and instructions.
 pub(super) fn collect_active_diff_paths(
@@ -501,28 +534,14 @@ pub(super) fn collect_active_diff_paths(
 ) -> BTreeSet<String> {
     let baseline = effective_baseline_ref(baseline_ref);
     let mut paths: BTreeSet<String> =
-        collect_git_diff_paths_raw(worktree, baseline, "--diff-filter=ACMR", |norm| {
-            !norm.starts_with(".git/") && !norm.starts_with(".acdd/")
-        })
-        .into_iter()
-        .collect();
-    if worktree.join(".git").exists() || git_common_dir(worktree).is_ok() {
-        if let Ok(out) = git_command(
-            worktree,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-        ) {
-            if out.status.success() {
-                for raw in out.stdout.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-                    let rel = String::from_utf8_lossy(raw);
-                    if let Some(norm) = normalize_rel_path(&rel) {
-                        if !norm.starts_with(".git/") && !norm.starts_with(".acdd/") {
-                            paths.insert(norm);
-                        }
-                    }
-                }
-            }
-        }
-    }
+        collect_git_diff_paths_raw(worktree, baseline, "--diff-filter=ACMR", is_non_meta_rel)
+            .into_iter()
+            .collect();
+    paths.extend(collect_nul_git_paths_raw(
+        worktree,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+        is_non_meta_rel,
+    ));
     paths
 }
 

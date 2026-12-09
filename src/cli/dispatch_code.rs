@@ -423,6 +423,9 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             detail,
             generation,
             live_edit,
+            staged,
+            changed,
+            base,
             write_allow,
             allow_file,
         } => {
@@ -500,6 +503,34 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     .filter(|r| !r.is_empty())
                     .collect()
             });
+            let resolved_diff = crate::state_bridge::code_domain::resolve_cli_lint_diff(
+                ctx.root,
+                staged,
+                changed,
+                base.as_deref(),
+            )?;
+            if resolved_diff.as_ref().is_some_and(|(p, _)| p.is_empty()) {
+                let cats = parsed_categories
+                    .as_deref()
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or(&LintCategory::DEFAULT_VERIFY);
+                let by_category: serde_json::Map<String, Value> = cats
+                    .iter()
+                    .map(|c| (c.as_str().to_owned(), json!(0)))
+                    .collect();
+                let min_sev = minimum_severity.unwrap_or(LintSeverity::Warn);
+                return Ok((
+                    json!({
+                        "mode": "lint",
+                        "target": target.as_deref().map(str::trim).unwrap_or(""),
+                        "categories": cats.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+                        "minimum_severity": min_sev.as_str(),
+                        "summary": { "total": 0, "errors": 0, "warnings": 0, "rules_evaluated": 0, "by_category": Value::Object(by_category) },
+                        "items": [], "total": 0, "offset": 0, "limit": page.limit, "has_more": false, "next_offset": null, "generation": "",
+                    }),
+                    None,
+                ));
+            }
             crate::state_bridge::code_domain::ensure_fresh_worktree_index(
                 ctx.root,
                 ctx.db,
@@ -512,7 +543,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             let reader = session.reader();
             let lint_req = db_lint::LintRequest {
                 target: target.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                paths: None,
+                paths: resolved_diff.as_ref().map(|(p, _)| p.as_slice()),
                 categories: parsed_categories.as_deref(),
                 rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
                 minimum_severity,
@@ -570,14 +601,21 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     resp["allow_baseline"] = json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
                     resp
                 }
-                (false, Some(p)) => {
-                    let diff = db_lint::LintDiffContext {
-                        custom_allow_path: Some(p),
-                        ..Default::default()
-                    };
-                    reader.run_lint_with_diff(&lint_req, Some(&diff))?
+                (false, custom_path) => {
+                    if resolved_diff.is_some() || custom_path.is_some() {
+                        let diff = db_lint::LintDiffContext {
+                            diff_paths: resolved_diff
+                                .as_ref()
+                                .map_or(&[][..], |(p, _)| p.as_slice()),
+                            baseline_ref: resolved_diff.as_ref().and_then(|(_, b)| b.as_deref()),
+                            custom_allow_path: custom_path,
+                            ..Default::default()
+                        };
+                        reader.run_lint_with_diff(&lint_req, Some(&diff))?
+                    } else {
+                        reader.run_lint(&lint_req)?
+                    }
                 }
-                (false, None) => reader.run_lint(&lint_req)?,
             }
         }
         _ => unreachable!("non-code command routed to dispatch_code"),

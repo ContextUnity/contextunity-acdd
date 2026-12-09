@@ -1,0 +1,272 @@
+use super::support::{git_cmd, init_git_repo_on_branch};
+use crate::common::Workspace;
+use serde_json::Value;
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn run_acdd(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_acdd"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .expect("run acdd binary")
+}
+
+fn parse_lint_json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "invalid lint JSON ({e}): stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+fn item_paths(val: &Value) -> Vec<String> {
+    val["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["path"].as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn cli_diff_scoped_lint_staged_changed_base_weakened_assertion_and_cross_crate_reuse_hint() {
+    let ws = Workspace::new();
+    init_git_repo_on_branch(ws.root(), "main");
+
+    ws.write(
+        "acdd.yaml",
+        "roots: [.]\nmodules:\n  code: true\n  docs: true\n",
+    );
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        r#"rules:
+  - id: ARCH-NO-UNWRAP
+    kind: ast_pattern
+    severity: error
+    from:
+      paths: ["src/**"]
+      languages: ["rust"]
+    ast_pattern: "$EXPR.unwrap()"
+    message: "Avoid .unwrap() in production code"
+    fix: "Use ? or unwrap_or instead of .unwrap()."
+"#,
+    );
+    // Pre-existing violation in baseline that must stay out of diff-scoped runs.
+    ws.write(
+        "src/existing.rs",
+        "pub fn legacy(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    ws.write(
+        "src/staged.rs",
+        "pub fn ok_staged(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
+    );
+    ws.write(
+        "src/unstaged.rs",
+        "pub fn ok_unstaged(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
+    );
+    ws.write(
+        "src/deleted.rs",
+        "pub fn to_delete(x: Option<i32>) -> i32 { x.unwrap_or(0) }\n",
+    );
+    ws.write(
+        "crates/core_pkg/src/helper.rs",
+        r#"pub fn compute_score(a: i32, b: i32) -> i32 {
+    let x1 = a + 1;
+    let x2 = b + 2;
+    let x3 = x1 * 3;
+    let x4 = x2 * 4;
+    let x5 = x3 + x4;
+    let x6 = x5 - 7;
+    let x7 = x6 * 2;
+    x7 + 1
+}
+"#,
+    );
+    ws.write(
+        "crates/core_pkg/src/lib.rs",
+        "pub mod helper;\npub fn run_score(a: i32, b: i32) -> i32 { helper::compute_score(a, b) }\n",
+    );
+    ws.write(
+        "tests/unit_test.rs",
+        r#"#[test]
+fn checks_math() {
+    let sum = 2 + 2;
+    assert_eq!(sum, 4);
+    assert_ne!(sum, 5);
+}
+"#,
+    );
+    git_cmd(ws.root(), &["add", "."]);
+    git_cmd(ws.root(), &["commit", "-m", "baseline"]);
+    let base_oid = git_cmd(ws.root(), &["rev-parse", "HEAD"]);
+
+    // Second commit for --base testing.
+    ws.write(
+        "src/committed.rs",
+        "pub fn committed_bad(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    git_cmd(ws.root(), &["add", "src/committed.rs"]);
+    git_cmd(ws.root(), &["commit", "-m", "committed change"]);
+
+    let build = run_acdd(ws.root(), &["build"]);
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    // 1. Mutually exclusive flags fail closed.
+    for args in [
+        &["lint", "--staged", "--changed"][..],
+        &["lint", "--staged", "--base", "HEAD"][..],
+        &["lint", "--changed", "--base", "HEAD"][..],
+    ] {
+        let bad = run_acdd(ws.root(), args);
+        assert!(
+            !bad.status.success(),
+            "expected mutual exclusion failure for {args:?}"
+        );
+    }
+
+    // 2. Empty diff -> 0 findings and exit 0.
+    for args in [
+        &["--format", "json", "lint", "--staged"][..],
+        &["--format", "json", "lint", "--changed"][..],
+        &["--format", "json", "lint", "--base", "HEAD"][..],
+    ] {
+        let empty = run_acdd(ws.root(), args);
+        assert!(
+            empty.status.success(),
+            "empty diff {args:?} failed: {}",
+            String::from_utf8_lossy(&empty.stderr)
+        );
+        let val = parse_lint_json(&empty);
+        assert_eq!(val["summary"]["total"], 0);
+        assert_eq!(val["summary"]["errors"], 0);
+    }
+
+    // 3. Stage a violation + delete a file, leave another violation unstaged.
+    ws.write(
+        "src/staged.rs",
+        "pub fn bad_staged(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+    git_cmd(ws.root(), &["rm", "src/deleted.rs"]);
+    git_cmd(ws.root(), &["add", "src/staged.rs"]);
+    ws.write(
+        "src/unstaged.rs",
+        "pub fn bad_unstaged(x: Option<i32>) -> i32 { x.unwrap() }\n",
+    );
+
+    let staged_out = run_acdd(ws.root(), &["--format", "json", "lint", "--staged"]);
+    assert!(
+        !staged_out.status.success(),
+        "expected non-zero exit for staged error"
+    );
+    let staged_json = parse_lint_json(&staged_out);
+    let staged_paths = item_paths(&staged_json);
+    assert_eq!(staged_paths, vec!["src/staged.rs".to_owned()]);
+
+    let changed_out = run_acdd(ws.root(), &["--format", "json", "lint", "--changed"]);
+    assert!(
+        !changed_out.status.success(),
+        "expected non-zero exit for changed error"
+    );
+    let changed_paths = item_paths(&parse_lint_json(&changed_out));
+    assert!(changed_paths.contains(&"src/staged.rs".to_owned()));
+    assert!(changed_paths.contains(&"src/unstaged.rs".to_owned()));
+    assert!(!changed_paths.contains(&"src/existing.rs".to_owned()));
+    assert!(!changed_paths.contains(&"src/committed.rs".to_owned()));
+
+    let base_out = run_acdd(
+        ws.root(),
+        &["--format", "json", "lint", "--base", &base_oid],
+    );
+    assert!(
+        !base_out.status.success(),
+        "expected non-zero exit for base error"
+    );
+    let base_paths = item_paths(&parse_lint_json(&base_out));
+    assert!(base_paths.contains(&"src/committed.rs".to_owned()));
+    assert!(base_paths.contains(&"src/staged.rs".to_owned()));
+    assert!(base_paths.contains(&"src/unstaged.rs".to_owned()));
+    assert!(!base_paths.contains(&"src/existing.rs".to_owned()));
+
+    // 4. Reset code errors and test warning-only diff: weakened assertion + cross-crate reuse hint.
+    git_cmd(
+        ws.root(),
+        &[
+            "checkout",
+            "HEAD",
+            "--",
+            "src/staged.rs",
+            "src/unstaged.rs",
+            "src/deleted.rs",
+        ],
+    );
+    // Relax assert_eq! -> assert! in test file, and remove assert! from non-test file.
+    ws.write(
+        "tests/unit_test.rs",
+        r#"#[test]
+fn checks_math() {
+    let sum = 2 + 2;
+    assert!(sum > 0);
+    assert_ne!(sum, 5);
+}
+"#,
+    );
+    ws.write(
+        "src/app_helper.rs",
+        r#"pub fn calc_metric(a: i32, b: i32) -> i32 {
+    let x1 = a + 1;
+    let x2 = b + 2;
+    let x3 = x1 * 3;
+    let x4 = x2 * 4;
+    let x5 = x3 + x4;
+    let y6 = x5.wrapping_abs();
+    let y7 = y6.saturating_add(9);
+    y7 - 3
+}
+"#,
+    );
+    // Non-test file with assert! removed is ignored by weakened_assertion.
+    ws.write(
+        "src/unstaged.rs",
+        "pub fn ok_unstaged(x: Option<i32>) -> i32 { assert!(x.is_some()); x.unwrap_or(0) }\n",
+    );
+
+    let warn_only = run_acdd(ws.root(), &["--format", "json", "lint", "--changed"]);
+    assert!(
+        warn_only.status.success(),
+        "warning-only diff must exit 0, stderr={}",
+        String::from_utf8_lossy(&warn_only.stderr)
+    );
+    let warn_json = parse_lint_json(&warn_only);
+    assert_eq!(warn_json["summary"]["errors"], 0);
+    let items = warn_json["items"].as_array().expect("items array");
+    assert!(
+        items.iter().any(|i| {
+            i["rule_id"] == "syntax.weakened_assertion" && i["path"] == "tests/unit_test.rs"
+        }),
+        "expected syntax.weakened_assertion on tests/unit_test.rs, got: {warn_json}"
+    );
+    assert!(
+        !items.iter().any(|i| {
+            i["rule_id"] == "syntax.weakened_assertion" && i["path"] == "src/unstaged.rs"
+        }),
+        "non-test file must not trigger syntax.weakened_assertion"
+    );
+    assert!(
+        items.iter().any(|i| {
+            i["rule_id"] == "duplicates.reuse_hint"
+                && i["path"] == "src/app_helper.rs"
+                && i["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("cross-package reuse_hint"))
+                && i["fix"].as_str().is_some()
+        }),
+        "expected cross-package duplicates.reuse_hint on src/app_helper.rs, got: {warn_json}"
+    );
+}
