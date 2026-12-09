@@ -267,10 +267,7 @@ pub(super) fn has_class_registration_import() -> bool {
     })
 }
 
-pub(super) fn extract_class_method_registrations(
-    facts: &mut Facts,
-    lexical: &RouteContext,
-) {
+pub(super) fn extract_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
     PREPARED_SYNTAX_CONTEXT.with(|context| {
         let context = context.borrow();
         let Some(context) = context.as_ref() else { return };
@@ -981,10 +978,7 @@ pub(super) fn record_model_factory(ctx: &SyntaxContext<'_, '_>) {
     {
         return;
     }
-    if !ctx
-        .ancestor(2)
-        .is_some_and(|node| node.kind() == "module")
-    {
+    if !ctx.ancestor(2).is_some_and(|node| node.kind() == "module") {
         return;
     }
     let Some(left) = ctx
@@ -1037,14 +1031,20 @@ pub(super) fn record_model_attribute(
         .ancestor(1)
         .filter(|node| node.kind() == "expression_statement")
         .and_then(|_| ctx.ancestor(2).filter(|node| node.kind() == "block"))
-        .and_then(|_| ctx.ancestor(3).filter(|node| node.kind() == "class_definition"))
+        .and_then(|_| {
+            ctx.ancestor(3)
+                .filter(|node| node.kind() == "class_definition")
+        })
     else {
         return;
     };
     let parent_class = ctx
         .ancestor(4)
         .filter(|node| node.kind() == "block")
-        .and_then(|_| ctx.ancestor(5).filter(|node| node.kind() == "class_definition"));
+        .and_then(|_| {
+            ctx.ancestor(5)
+                .filter(|node| node.kind() == "class_definition")
+        });
     let (owner, container) = if let Some(parent) = parent_class {
         let Some(owner) = symbols.get(&parent.id()) else {
             return;
@@ -1434,37 +1434,37 @@ pub(super) fn is_receiver_registration(
 fn test_python_context() -> Arc<LanguageContext> {
     let mut context = LanguageContext::default();
     context.syntax_rules = vec![
-            SyntaxRule {
-                pack: "django".into(),
-                id: "django.named_route.reverse".into(),
-                language: "python".into(),
-                package_family: None,
-                activation: Vec::new(),
-                display: Default::default(),
-                operation: SyntaxOperation::NamedRouteCall {
-                    module: "django.urls".into(),
-                    export: "reverse".into(),
-                    argument: 0,
-                    expression_prefix: "django.route_name.".into(),
-                },
+        SyntaxRule {
+            pack: "django".into(),
+            id: "django.named_route.reverse".into(),
+            language: "python".into(),
+            package_family: None,
+            activation: Vec::new(),
+            display: Default::default(),
+            operation: SyntaxOperation::NamedRouteCall {
+                module: "django.urls".into(),
+                export: "reverse".into(),
+                argument: 0,
+                expression_prefix: "django.route_name.".into(),
             },
-            SyntaxRule {
-                pack: "drf".into(),
-                id: "drf.router.register".into(),
-                language: "python".into(),
-                package_family: None,
-                activation: Vec::new(),
-                display: Default::default(),
-                operation: SyntaxOperation::ReceiverRegistration {
-                    module: "rest_framework.routers".into(),
-                    constructors: vec!["DefaultRouter".into()],
-                    member: "register".into(),
-                    path_argument: 0,
-                    handler_argument: 1,
-                    name_keyword: "basename".into(),
-                },
+        },
+        SyntaxRule {
+            pack: "drf".into(),
+            id: "drf.router.register".into(),
+            language: "python".into(),
+            package_family: None,
+            activation: Vec::new(),
+            display: Default::default(),
+            operation: SyntaxOperation::ReceiverRegistration {
+                module: "rest_framework.routers".into(),
+                constructors: vec!["DefaultRouter".into()],
+                member: "register".into(),
+                path_argument: 0,
+                handler_argument: 1,
+                name_keyword: "basename".into(),
             },
-        ];
+        },
+    ];
     context.prepare_named_member_rules();
     Arc::new(context)
 }

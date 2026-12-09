@@ -109,6 +109,32 @@ fn collect_package_json_dependencies(root: &serde_json::Value, out: &mut Vec<Str
     collect_json_sections(root, &PACKAGE_JSON_DEPENDENCY_SECTIONS, out);
 }
 
+fn collect_package_exports_entrypoints(
+    value: &serde_json::Value,
+    prefix: &str,
+    out: &mut Vec<ParsedEntrypoint>,
+) {
+    match value {
+        serde_json::Value::String(target) => out.push(ParsedEntrypoint {
+            name: prefix.to_owned(),
+            target: target.clone(),
+            python: false,
+        }),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_package_exports_entrypoints(item, prefix, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, val) in map {
+                let next = format!("{prefix}:{key}");
+                collect_package_exports_entrypoints(val, &next, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn parse_package_json(content: &str, parsed: &mut ParsedManifest) {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(content) else {
         return;
@@ -122,6 +148,16 @@ fn parse_package_json(content: &str, parsed: &mut ParsedManifest) {
             target: target.to_owned(),
             python: false,
         });
+    }
+    if let Some(target) = root.get("module").and_then(serde_json::Value::as_str) {
+        parsed.entrypoints.push(ParsedEntrypoint {
+            name: "module".to_owned(),
+            target: target.to_owned(),
+            python: false,
+        });
+    }
+    if let Some(exports) = root.get("exports") {
+        collect_package_exports_entrypoints(exports, "exports", &mut parsed.entrypoints);
     }
     match root.get("bin") {
         Some(serde_json::Value::String(target)) => parsed.entrypoints.push(ParsedEntrypoint {

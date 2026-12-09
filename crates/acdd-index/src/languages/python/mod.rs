@@ -151,65 +151,9 @@ pub(crate) fn collect_logging_factories(
 pub(crate) mod dependencies;
 pub(crate) mod value_flow;
 
-use common::{direct_module_assignment, type_alias};
+use common::{collect_python_ancestor_info, direct_module_assignment, type_alias};
 pub(crate) use common::{kind, language};
 pub(crate) use lexical::lexical_binding_owner;
-
-fn class_method_owner_from_ancestors<'a>(ancestors: &[Syntax<'a>]) -> Option<Syntax<'a>> {
-    let mut idx = ancestors.len();
-    if idx > 0 && ancestors[idx - 1].kind() == "decorated_definition" {
-        idx -= 1;
-    }
-    if idx < 2 || ancestors[idx - 1].kind() != "block" {
-        return None;
-    }
-    let owner = ancestors[idx - 2];
-    (owner.kind() == "class_definition").then_some(owner)
-}
-
-fn collect_python_ancestor_info<'a>(
-    parents: impl Iterator<Item = Syntax<'a>>,
-) -> (Option<Syntax<'a>>, Option<Syntax<'a>>, bool, bool) {
-    let mut decorated_parent = None;
-    let mut class_owner = None;
-    let mut conditional = false;
-    let mut is_conditional_member = false;
-    let mut in_module_scope = false;
-    let mut stage = 0u8;
-    for (idx, parent) in parents.enumerate() {
-        let pkind = parent.kind();
-        if idx == 0 && pkind == "decorated_definition" {
-            decorated_parent = Some(parent);
-            continue;
-        }
-        if stage == 0 {
-            stage = if pkind == "block" { 1 } else { 2 };
-        } else if stage == 1 {
-            if pkind == "class_definition" {
-                class_owner = Some(parent);
-            }
-            stage = 2;
-        }
-        match pkind {
-            "class_definition" => {
-                is_conditional_member = conditional;
-                break;
-            }
-            "function_definition" | "lambda" => break,
-            "module" => {
-                in_module_scope = true;
-                break;
-            }
-            "if_statement" | "elif_clause" | "else_clause" | "for_statement"
-            | "while_statement" | "try_statement" | "except_clause" | "finally_clause"
-            | "with_statement" | "match_statement" | "case_clause" => {
-                conditional = true;
-            }
-            _ => {}
-        }
-    }
-    (decorated_parent, class_owner, is_conditional_member, in_module_scope)
-}
 
 fn metadata_from_ancestors(
     node: Syntax<'_>,
@@ -365,7 +309,11 @@ fn is_inside_type_checking(
                     || clean == "typing.TYPE_CHECKING"
                     || clean == "typing_extensions.TYPE_CHECKING"
                     || clean.ends_with(".TYPE_CHECKING")
-                    || is_type_checking_alias(&state.type_checking_aliases, parent.start_byte(), clean)
+                    || is_type_checking_alias(
+                        &state.type_checking_aliases,
+                        parent.start_byte(),
+                        clean,
+                    )
                 {
                     return Some(true);
                 }
@@ -549,6 +497,14 @@ impl LanguageProfile for Python {
             } else {
                 direct_module_assignment(node).then_some("variable")
             }
+        } else if node.kind() == "function_definition" {
+            let mut parents = std::iter::successors(node.parent(), |n| n.parent());
+            let (decorated_parent, class_owner, _, _) = collect_python_ancestor_info(&mut parents);
+            Some(common::python_callable_kind(
+                decorated_parent,
+                class_owner,
+                source,
+            ))
         } else {
             self.symbol(node)
         }
@@ -577,11 +533,13 @@ impl LanguageProfile for Python {
             }
             "type_alias_statement" => type_alias(node, source).then_some("type"),
             "function_definition" => {
-                if class_method_owner_from_ancestors(ancestors).is_some() {
-                    Some("method")
-                } else {
-                    Some("function")
-                }
+                let (decorated_parent, class_owner, _, _) =
+                    collect_python_ancestor_info(ancestors.iter().rev().copied());
+                Some(common::python_callable_kind(
+                    decorated_parent,
+                    class_owner,
+                    source,
+                ))
             }
             _ => kind(node_kind),
         }
@@ -642,8 +600,7 @@ impl LanguageProfile for Python {
             ctx.import(facts, expression, alias, module);
             if is_type_only {
                 if let Some(reference) = facts.references.last_mut() {
-                    reference.receiver_hint =
-                        Some(crate::models::ReceiverHint::TypeOnlyImport);
+                    reference.receiver_hint = Some(crate::models::ReceiverHint::TypeOnlyImport);
                 }
             }
         };
@@ -913,7 +870,8 @@ impl LanguageProfile for Python {
         syntax::doc_comment(node, source)
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
-        matches!(name, "self" | "cls") && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
+        matches!(name, "self" | "cls")
+            && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == name
     }
     fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::ValueFlowFacts {
         value_flow::extract(node, source)
@@ -963,8 +921,7 @@ impl LanguageProfile for Python {
         path: &str,
         _file: &FileContext,
     ) -> Option<&'static str> {
-        if !crate::models::is_test(path)
-            || !matches!(node.kind(), "function_definition" | "lambda")
+        if !crate::models::is_test(path) || !matches!(node.kind(), "function_definition" | "lambda")
         {
             return None;
         }
@@ -1057,9 +1014,7 @@ impl LanguageProfile for Python {
                 .node
                 .child_by_field_name("left")
                 .is_some_and(|left| left.kind() == "identifier")
-            || !ctx
-                .ancestor(2)
-                .is_some_and(|node| node.kind() == "module")
+            || !ctx.ancestor(2).is_some_and(|node| node.kind() == "module")
         {
             return;
         }
@@ -1331,7 +1286,14 @@ pub(crate) fn builtin_member(receiver: &str, member: &str) -> bool {
             builtin_member("bytes", member)
                 || matches!(
                     member,
-                    "append" | "clear" | "copy" | "extend" | "insert" | "pop" | "remove" | "reverse"
+                    "append"
+                        | "clear"
+                        | "copy"
+                        | "extend"
+                        | "insert"
+                        | "pop"
+                        | "remove"
+                        | "reverse"
                 )
         }
         "list" => matches!(

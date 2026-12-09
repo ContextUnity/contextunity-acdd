@@ -1,8 +1,8 @@
 use super::template_loaders;
-pub(crate) use template_loaders::{BindingWriteCollector, BindingWrites};
 use crate::ast::syntax::{field, scope_bindings, text, ScopeBindings};
 use crate::models::Facts;
 use std::collections::{HashMap, HashSet};
+pub(crate) use template_loaders::{BindingWriteCollector, BindingWrites};
 use tree_sitter::Node as Syntax;
 
 pub(crate) fn lexical_type_parameters(scope: Syntax<'_>, source: &str) -> Vec<String> {
@@ -179,9 +179,14 @@ impl MainGuardTracker {
                 continue;
             };
             if definitions.0 == 1 && definitions.2 {
-                node.set_detail(crate::models::details::NodeDetailKey::ENTRYPOINT_DIRECT_MODULE, serde_json::json!(true));
+                node.set_detail(
+                    crate::models::details::NodeDetailKey::ENTRYPOINT_DIRECT_MODULE,
+                    serde_json::json!(true),
+                );
             }
-            if node.detail_get(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE).is_some()
+            if node
+                .detail_get(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE)
+                .is_some()
                 || !definitions.2
                 || rebound.contains(node.name.as_str())
                 || imported.contains(node.name.as_str())
@@ -193,7 +198,10 @@ impl MainGuardTracker {
                 continue;
             };
             if calls.0 == 1 && definitions.0 == 1 && definitions.1 < calls.1 {
-                node.set_detail(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE, serde_json::json!("main"));
+                node.set_detail(
+                    crate::models::details::NodeDetailKey::ENTRYPOINT_BASE,
+                    serde_json::json!("main"),
+                );
             }
         }
     }

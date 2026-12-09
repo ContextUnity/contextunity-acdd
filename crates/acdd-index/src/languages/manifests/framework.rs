@@ -36,6 +36,12 @@ pub struct FrameworkManifest {
     pub(crate) semantic_rules: Vec<super::SemanticRule>,
     #[serde(default)]
     pub(crate) syntax_rules: Vec<super::syntax::SyntaxRule>,
+    /// Base class, interface, or protocol names whose subclasses' methods are live entrypoints.
+    #[serde(default)]
+    pub subclass_entrypoints: Vec<String>,
+    /// Relative path prefixes or segments treated as test contexts by dead_tails.
+    #[serde(default)]
+    pub test_context_paths: Vec<String>,
 }
 
 /// External members supplied by a known base class.
@@ -426,6 +432,14 @@ impl FrameworkManifest {
                     .collect()
             },
             di_calls: merge_typed_rules(self.di_calls, &bundled.di_calls, DiCallRule::identity),
+            subclass_entrypoints: merge_unique_strings(
+                self.subclass_entrypoints,
+                &bundled.subclass_entrypoints,
+            ),
+            test_context_paths: merge_unique_strings(
+                self.test_context_paths,
+                &bundled.test_context_paths,
+            ),
         }
     }
 
@@ -499,6 +513,8 @@ impl FrameworkManifest {
         for rule in &self.di_calls {
             validate_callee(&rule.callee)?;
         }
+        validate_string_list(&self.subclass_entrypoints, "subclass_entrypoints")?;
+        validate_string_list(&self.test_context_paths, "test_context_paths")?;
         Ok(())
     }
 
@@ -525,6 +541,26 @@ impl FrameworkManifest {
         manifest.name = name;
         Ok(manifest)
     }
+}
+
+fn merge_unique_strings(local: Vec<String>, bundled: &[String]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    local
+        .into_iter()
+        .chain(bundled.iter().cloned())
+        .filter(|value| seen.insert(value.clone()))
+        .collect()
+}
+
+fn validate_string_list(values: &[String], field: &str) -> Result<()> {
+    anyhow::ensure!(values.len() <= 256, "{field} exceeds 256 entries");
+    for value in values {
+        anyhow::ensure!(
+            !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control),
+            "{field} entries must be non-empty strings within 256 bytes"
+        );
+    }
+    Ok(())
 }
 
 fn validate_route_metadata(methods: Option<&str>, prefixes: &[RoutePrefixRule]) -> Result<()> {

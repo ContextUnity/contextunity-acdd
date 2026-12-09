@@ -1,7 +1,12 @@
 use crate::ast::syntax::{field, text};
 use tree_sitter::Node as Syntax;
 
-fn is_safe_logging_identifier(node: Syntax<'_>, source: &str, setters: &[&str], name: &str) -> bool {
+fn is_safe_logging_identifier(
+    node: Syntax<'_>,
+    source: &str,
+    setters: &[&str],
+    name: &str,
+) -> bool {
     let mut value = node;
     let mut factory_changed = setters.contains(&name);
     while let Some(parent) = value.parent().filter(|parent| {
@@ -16,11 +21,14 @@ fn is_safe_logging_identifier(node: Syntax<'_>, source: &str, setters: &[&str], 
             field(value, source, "attribute"),
             Some("CRITICAL" | "ERROR" | "WARNING" | "INFO" | "DEBUG" | "NOTSET")
         )
-        && value.parent().is_some_and(|parent| {
-            matches!(parent.kind(), "argument_list" | "keyword_argument")
-        });
+        && value
+            .parent()
+            .is_some_and(|parent| matches!(parent.kind(), "argument_list" | "keyword_argument"));
     let type_annotation = value.kind() == "attribute"
-        && matches!(field(value, source, "attribute"), Some("Logger" | "LoggerAdapter"))
+        && matches!(
+            field(value, source, "attribute"),
+            Some("Logger" | "LoggerAdapter")
+        )
         && is_in_type_annotation(value);
     level_constant
         || type_annotation

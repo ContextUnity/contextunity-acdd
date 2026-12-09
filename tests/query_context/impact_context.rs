@@ -1053,7 +1053,7 @@ class GreeterServicer:
         ("run_cli", "cli_command"),
     ] {
         let ep: Option<String> = conn.query_row(
-            "SELECT json_extract(details, '$.entrypoint') FROM nodes WHERE name = ?1 AND kind IN ('function', 'method') LIMIT 1",
+            "SELECT json_extract(details, '$.entrypoint') FROM nodes WHERE name = ?1 AND kind IN ('function', 'method', 'property') LIMIT 1",
             [name],
             |row| row.get(0),
         )?;

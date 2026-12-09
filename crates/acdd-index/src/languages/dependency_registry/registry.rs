@@ -48,6 +48,17 @@ pub(crate) struct ManifestEntrypoint {
     pub python: bool,
 }
 
+impl ManifestEntrypoint {
+    pub(crate) fn relative_path<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if self.scope.is_empty() {
+            Some(path)
+        } else {
+            path.strip_prefix(&self.scope)
+                .and_then(|rest| rest.strip_prefix('/'))
+        }
+    }
+}
+
 #[derive(Default)]
 /// Workspace dependency manifests, module prefixes, and compiled framework rule contexts.
 pub struct DependencyRegistry {

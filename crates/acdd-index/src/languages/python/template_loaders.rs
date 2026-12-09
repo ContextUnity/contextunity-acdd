@@ -702,10 +702,10 @@ fn extract_configured(
             {
                 return None;
             }
-            let module = facts
-                .nodes
-                .iter()
-                .find(|node| node.kind == crate::models::tags::NodeKind::Module && node.language == crate::models::tags::LanguageId::Python)?;
+            let module = facts.nodes.iter().find(|node| {
+                node.kind == crate::models::tags::NodeKind::Module
+                    && node.language == crate::models::tags::LanguageId::Python
+            })?;
             static_path(
                 single_argument(loader)?,
                 root,
@@ -723,11 +723,10 @@ fn extract_configured(
         return;
     }
     drop(roots);
-    let Some(module) = facts
-        .nodes
-        .iter()
-        .find(|node| node.kind == crate::models::tags::NodeKind::Module && node.language == crate::models::tags::LanguageId::Python)
-    else {
+    let Some(module) = facts.nodes.iter().find(|node| {
+        node.kind == crate::models::tags::NodeKind::Module
+            && node.language == crate::models::tags::LanguageId::Python
+    }) else {
         return;
     };
     facts.pending_flow_nodes.push(facts.nodes.len());

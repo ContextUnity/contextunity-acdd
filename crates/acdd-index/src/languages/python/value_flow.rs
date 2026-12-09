@@ -52,10 +52,7 @@ impl AliasWrites {
     }
     pub(crate) fn enter_with_kind(&mut self, node: Node<'_>, kind: &str, source: &str) {
         let active = self.active.last().unwrap_or(true)
-            && !matches!(
-                kind,
-                "function_definition" | "class_definition" | "lambda"
-            );
+            && !matches!(kind, "function_definition" | "class_definition" | "lambda");
         self.active.push(active);
         if !active {
             return;
@@ -700,9 +697,9 @@ fn value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
         return literal;
     }
     match node.kind() {
-        "parenthesized_expression" => node
-            .named_child(0)
-            .map_or(ValueExpr::Unknown, |inner| value_depth(inner, source, depth + 1)),
+        "parenthesized_expression" => node.named_child(0).map_or(ValueExpr::Unknown, |inner| {
+            value_depth(inner, source, depth + 1)
+        }),
         "identifier" => ValueExpr::Alias {
             name: text(node, source).to_owned(),
         },
@@ -1061,18 +1058,16 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             if let Some(TypeExpr::Applied { base, args }) =
                 type_node.map(|ty| annotation(ty, self.source))
             {
-                if matches!(
-                    base.as_str(),
-                    "list" | "List" | "Sequence" | "Iterable"
-                ) && args.len() == 1
+                if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
+                    && args.len() == 1
                 {
-                    self.core.facts_mut().push_collection_element(
-                        CollectionElementFact {
+                    self.core
+                        .facts_mut()
+                        .push_collection_element(CollectionElementFact {
                             name: text(left, self.source).to_owned(),
                             position: position(node),
                             element_type: args[0].clone(),
-                        },
-                    );
+                        });
                 }
             }
         }
@@ -1128,9 +1123,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             for _ in 0..3 {
                 let Some(parent) = cur else { break };
                 if parent.kind() == "with_statement" {
-                    is_async = text(parent, self.source)
-                        .trim_start()
-                        .starts_with("async ");
+                    is_async = text(parent, self.source).trim_start().starts_with("async ");
                     break;
                 }
                 cur = parent.parent();
@@ -1143,7 +1136,11 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 .map_or(ValueExpr::Unknown, |expr| {
                     receiver_call(
                         value(expr, self.source),
-                        if async_with { "__aenter__" } else { "__enter__" },
+                        if async_with {
+                            "__aenter__"
+                        } else {
+                            "__enter__"
+                        },
                         expr,
                     )
                 })
@@ -1184,8 +1181,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                         node.child_by_field_name("body"),
                     ) {
                         (Some(iterable), Some(body))
-                            if left.kind() == "identifier"
-                                && iterable.kind() == "identifier" =>
+                            if left.kind() == "identifier" && iterable.kind() == "identifier" =>
                         {
                             ValueExpr::LoopElement {
                                 iterable: text(iterable, self.source).to_owned(),
@@ -1247,18 +1243,15 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             self.record_enter_summary(node, lexical_scope);
         }
 
-        let nested_scope = matches!(
-            kind,
-            "function_definition" | "class_definition" | "lambda"
-        );
+        let nested_scope = matches!(kind, "function_definition" | "class_definition" | "lambda");
         if !self.local_scope
             && !self.class_scope
             && matches!(kind, "assignment" | "type_alias_statement")
             && super::common::type_alias(node, self.source)
         {
-            self.core.scope_state_mut().push(
-                ScopeFrameFlags::new().with_branch_conditional(conditional),
-            );
+            self.core
+                .scope_state_mut()
+                .push(ScopeFrameFlags::new().with_branch_conditional(conditional));
             return;
         }
         if collect_facts
@@ -1272,7 +1265,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         if (collect_facts && nested_scope) || (!collect_facts && !self.collect_summary) {
             self.core.scope_state_mut().push(
                 ScopeFrameFlags::new()
-                    .with_active(collect_facts && self.collect_summary && self.collect_return_summary)
+                    .with_active(
+                        collect_facts && self.collect_summary && self.collect_return_summary,
+                    )
                     .with_branch_conditional(conditional),
             );
             return;
@@ -1518,16 +1513,15 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     callback_params = extract_python_callback_params(ty, source);
                     if let Some(name) = param_name {
                         if let TypeExpr::Applied { base, args } = &parsed {
-                            if matches!(
-                                base.as_str(),
-                                "list" | "List" | "Sequence" | "Iterable"
-                            ) && args.len() == 1
+                            if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
+                                && args.len() == 1
                             {
-                                core.facts_mut().push_collection_element(CollectionElementFact {
-                                    name: name.to_owned(),
-                                    position: crate::languages::types::source_start(node),
-                                    element_type: args[0].clone(),
-                                });
+                                core.facts_mut()
+                                    .push_collection_element(CollectionElementFact {
+                                        name: name.to_owned(),
+                                        position: crate::languages::types::source_start(node),
+                                        element_type: args[0].clone(),
+                                    });
                             }
                         }
                     }

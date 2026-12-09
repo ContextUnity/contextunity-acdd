@@ -91,6 +91,9 @@ Key extraction capabilities:
   - `macro_type_to_table` (`rust`): links typed SQL macros (such as `sqlx::query_as!`) to target SQL tables via `queries_table`.
 - **JS/TS `argument_factories`**: maps literal-argument factory calls (`document.createElement('input').value`) to concrete DOM receiver types (`index` `0..=3`, `<= 32` literals).
 - **Route composition**: supports `receiver_names`, router `prefixes` (e.g. class decorators or `Mount`), `include` mounts, `methods_keyword`, `name_keyword`, and `registration_guard` (`argument < 32`, `handler_argument != path_argument`).
+- **Dead-tails reachability (`subclass_entrypoints`, `test_context_paths`)**:
+  - `subclass_entrypoints`: list of base class, interface, or protocol names whose subclasses' methods are treated as live entrypoints by `dead_tails` (merged across bundled and local packs, and suppressed when a local pack sets `enabled = false`).
+  - `test_context_paths`: list of relative path prefixes, segments, or filename wildcard patterns treated as test contexts by `dead_tails` (merged and disabled per pack alongside `subclass_entrypoints`).
 
 Example — custom route decorator with a class-level mount prefix:
 
