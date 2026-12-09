@@ -95,6 +95,7 @@ closed_lint_enum! {
         MustImplement => "must_implement",
         DocIntegrity => "doc_integrity",
         AstPattern => "ast_pattern",
+        Builtin => "builtin",
     }
 }
 
@@ -438,11 +439,14 @@ impl ArchRuleSpec {
                     return Err(schema_invalid(format!("{rule_ctx} (ast_pattern) requires 'from' selector and non-empty 'ast_pattern'")));
                 }
             }
-            ArchRuleKind::ForbidCycles | ArchRuleKind::DocIntegrity => {}
+            ArchRuleKind::ForbidCycles | ArchRuleKind::DocIntegrity | ArchRuleKind::Builtin => {}
         }
         Ok(())
     }
 }
+
+/// Default per-function cognitive complexity ratchet threshold (`syntax.cognitive_complexity_exceeded`).
+pub const DEFAULT_COGNITIVE_COMPLEXITY_LIMIT: usize = 20;
 
 /// Syntax invariant settings evaluated under `LintCategory::Syntax` (`syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded`, and `syntax.cognitive_complexity_exceeded`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -453,13 +457,16 @@ pub struct ComplexityLimits {
     /// Optional invariant ID bound to syntax checks in `enforced_invariant_ids`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariant: Option<String>,
+    /// Optional rule IDs (full or short suffix) disabled from syntax evaluation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_rules: Vec<String>,
     /// Optional maximum non-test production end line per file (`syntax.file_prod_lines_exceeded`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_prod_lines: Option<usize>,
     /// Optional hard-error Git-baseline ratchet ceiling for production end line per file (`syntax.file_prod_lines_exceeded`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_file_prod_lines_error: Option<usize>,
-    /// Optional maximum callable cognitive complexity (`syntax.cognitive_complexity_exceeded`).
+    /// Optional maximum callable cognitive complexity (`syntax.cognitive_complexity_exceeded`; defaults to 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cognitive_complexity: Option<usize>,
 }
@@ -469,6 +476,7 @@ impl Default for ComplexityLimits {
         Self {
             severity: LintSeverity::Warn,
             invariant: None,
+            disabled_rules: Vec::new(),
             max_file_prod_lines: None,
             max_file_prod_lines_error: None,
             max_cognitive_complexity: None,
@@ -482,6 +490,16 @@ impl ComplexityLimits {
         *self == Self::default()
     }
 
+    /// Return `true` when `syntax.cognitive_complexity_exceeded` is enabled under this configuration.
+    pub fn is_cognitive_complexity_enabled(&self) -> bool {
+        !self.disabled_rules.iter().any(|d| {
+            let trimmed = d.trim();
+            trimmed == "syntax.cognitive_complexity_exceeded"
+                || trimmed == "cognitive_complexity_exceeded"
+                || trimmed == "cognitive-complexity-exceeded"
+        })
+    }
+
     /// Validate that any complexity invariant binding is non-empty and numeric thresholds are positive.
     pub fn validate(&self) -> Result<(), AcddError> {
         if self
@@ -493,6 +511,10 @@ impl ComplexityLimits {
                 "architecture.complexity.invariant must not be empty when specified",
             ));
         }
+        validate_non_empty_strings(
+            &self.disabled_rules,
+            "architecture.complexity.disabled_rules",
+        )?;
         if self.max_file_prod_lines == Some(0) {
             return Err(schema_invalid(
                 "architecture.complexity.max_file_prod_lines must be >= 1 when specified",
@@ -545,6 +567,8 @@ pub struct DesignDepthConfig {
     /// Optional owner type names, qualnames, IDs, or path prefixes guarded by `field_leak` (empty = all non-test types).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub field_leak_guarded_types: Vec<String>,
+    /// Maximum line span for a single-call forwarding function before `arch.design_depth.pass_through` triggers (default `5`).
+    pub pass_through_max_lines: usize,
 }
 
 impl Default for DesignDepthConfig {
@@ -559,6 +583,7 @@ impl Default for DesignDepthConfig {
             wide_directory_max_entries: 15,
             field_leak_enabled: true,
             field_leak_guarded_types: Vec::new(),
+            pass_through_max_lines: 5,
         }
     }
 }
@@ -616,6 +641,11 @@ impl DesignDepthConfig {
                 "architecture.design_depth.wide_directory_max_entries must be >= 1",
             ));
         }
+        if self.pass_through_max_lines == 0 {
+            return Err(schema_invalid(
+                "architecture.design_depth.pass_through_max_lines must be >= 1",
+            ));
+        }
         Ok(())
     }
 }
@@ -639,6 +669,9 @@ pub struct ArchitectureConfig {
     /// Built-in design-depth thresholds and overrides evaluated under `LintCategory::Arch`.
     #[serde(default, skip_serializing_if = "DesignDepthConfig::is_default")]
     pub design_depth: DesignDepthConfig,
+    /// Optional embedded universal rule IDs disabled at the repository level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_rules: Vec<String>,
 }
 
 impl ArchitectureConfig {
@@ -649,6 +682,21 @@ impl ArchitectureConfig {
             && self.complexity.is_default()
             && !self.unused_public_api
             && self.design_depth.is_default()
+            && self.disabled_rules.is_empty()
+    }
+
+    /// Return `true` when an embedded universal rule `rule_id` is enabled under this configuration.
+    pub fn is_builtin_rule_enabled(&self, rule_id: &str) -> bool {
+        if self.disabled_rules.iter().any(|d| d.trim() == rule_id) {
+            return false;
+        }
+        if rule_id.starts_with("arch.design_depth.") {
+            return self.design_depth.is_rule_enabled(rule_id);
+        }
+        if rule_id == "syntax.cognitive_complexity_exceeded" {
+            return self.complexity.is_cognitive_complexity_enabled();
+        }
+        true
     }
 
     /// Return the deterministic set of declared zone names.
@@ -660,6 +708,7 @@ impl ArchitectureConfig {
     pub fn validate(&self) -> Result<(), AcddError> {
         self.complexity.validate()?;
         self.design_depth.validate()?;
+        validate_non_empty_strings(&self.disabled_rules, "architecture.disabled_rules")?;
         for (zone_name, globs) in &self.zones {
             if zone_name.trim().is_empty() {
                 return Err(schema_invalid("architecture.zones name must not be empty"));
@@ -1023,7 +1072,11 @@ mod tests {
         for &sev in LintSeverity::ALL {
             assert_eq!(sev.as_str().parse::<LintSeverity>().unwrap(), sev);
         }
-        assert_eq!(ArchRuleKind::ALL.len(), 8);
+        assert_eq!(ArchRuleKind::ALL.len(), 9);
+        assert_eq!(
+            "builtin".parse::<ArchRuleKind>().unwrap(),
+            ArchRuleKind::Builtin
+        );
         for &k in ArchRuleKind::ALL {
             assert_eq!(k.as_str().parse::<ArchRuleKind>().unwrap(), k);
         }

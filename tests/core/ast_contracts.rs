@@ -6,7 +6,7 @@ use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
 
 #[test]
 fn architecture_complexity_limits_contract_and_locked_rule_kinds() {
-    assert_eq!(ArchRuleKind::ALL.len(), 8);
+    assert_eq!(ArchRuleKind::ALL.len(), 9);
 
     let default_cfg = ArchitectureConfig::default();
     assert!(default_cfg.is_empty());

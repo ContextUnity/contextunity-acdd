@@ -100,8 +100,25 @@ pub(super) fn collect_syntax_violations(
         baseline_ref,
         violations,
     )?;
-    collect_cognitive_complexity_violations(conn, index, complexity, violations)?;
+    collect_cognitive_complexity_violations(
+        conn,
+        index,
+        complexity,
+        workspace_root,
+        baseline_ref,
+        violations,
+    )?;
     Ok(())
+}
+
+/// Evaluate `syntax.cognitive_complexity_exceeded` for in-memory rule evals.
+pub(crate) fn evaluate_builtin_complexity_rule(
+    conn: &Connection,
+    index: &LintIndexData,
+    complexity: &ComplexityLimits,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    collect_cognitive_complexity_violations(conn, index, complexity, None, None, violations)
 }
 
 fn collect_parse_violations(
@@ -360,6 +377,36 @@ fn collect_type_homonym_violations(
     Ok(())
 }
 
+fn load_git_baseline_blobs<F>(
+    workspace_root: Option<&Path>,
+    baseline_ref: Option<&str>,
+    paths: &[&str],
+    mut on_source: F,
+) where
+    F: FnMut(&str, Option<&str>),
+{
+    let Some(root) = workspace_root else {
+        return;
+    };
+    if paths.is_empty() || acdd_core::git::ensure_git_repo(root).is_err() {
+        return;
+    }
+    let bref = baseline_ref.unwrap_or("HEAD");
+    let unborn_head = bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
+    if unborn_head {
+        for &path in paths {
+            on_source(path, None);
+        }
+        return;
+    }
+    let specs: Vec<(&str, &str)> = paths.iter().map(|&p| (bref, p)).collect();
+    if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) {
+        for (&path, blob_res) in paths.iter().zip(blobs) {
+            on_source(path, blob_res.ok().flatten().as_deref());
+        }
+    }
+}
+
 fn collect_file_prod_lines_violations(
     conn: &Connection,
     index: &LintIndexData,
@@ -399,43 +446,27 @@ fn collect_file_prod_lines_violations(
 
     // Lazy Git-baseline ratchet: only inspect Git blobs for files exceeding `max_file_prod_lines_error`.
     let mut baseline_max_end: BTreeMap<String, Option<usize>> = BTreeMap::new();
-    if let (Some(err_limit), Some(root)) = (complexity.max_file_prod_lines_error, workspace_root) {
+    if let Some(err_limit) = complexity.max_file_prod_lines_error {
         let over_err: Vec<&str> = max_end_by_path
             .iter()
             .filter_map(|(path, &max_end)| (max_end > err_limit).then_some(path.as_str()))
             .collect();
-        if !over_err.is_empty() && acdd_core::git::ensure_git_repo(root).is_ok() {
-            let bref = baseline_ref.unwrap_or("HEAD");
-            let unborn_head =
-                bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
-            if unborn_head {
-                for path in over_err {
-                    baseline_max_end.insert(path.to_owned(), None);
-                }
-            } else {
-                let specs: Vec<(&str, &str)> = over_err.iter().map(|&p| (bref, p)).collect();
-                if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) {
-                    for (path, blob_res) in over_err.into_iter().zip(blobs) {
-                        let base_end = blob_res.ok().flatten().and_then(|source| {
-                            let lang = crate::languages::for_path(Path::new(path))?;
-                            let typed = crate::ast::extract_typed(path, lang.id(), &source).ok()?;
-                            typed
-                                .facts
-                                .nodes
-                                .iter()
-                                .filter(|n| {
-                                    !n.is_test
-                                        && !n.generated
-                                        && !matches!(n.kind.as_str(), "module" | "file")
-                                })
-                                .map(|n| n.end_line)
-                                .max()
-                        });
-                        baseline_max_end.insert(path.to_owned(), base_end);
-                    }
-                }
-            }
-        }
+        load_git_baseline_blobs(workspace_root, baseline_ref, &over_err, |path, src| {
+            let base_end = src.and_then(|source| {
+                let lang = crate::languages::for_path(Path::new(path))?;
+                let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?;
+                typed
+                    .facts
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        !n.is_test && !n.generated && !matches!(n.kind.as_str(), "module" | "file")
+                    })
+                    .map(|n| n.end_line)
+                    .max()
+            });
+            baseline_max_end.insert(path.to_owned(), base_end);
+        });
     }
 
     let inv = complexity.invariant.as_deref();
@@ -477,40 +508,102 @@ fn collect_file_prod_lines_violations(
     Ok(())
 }
 
+pub(crate) const RULE_COGNITIVE_COMPLEXITY: &str = "syntax.cognitive_complexity_exceeded";
+
+fn load_baseline_cognitive_scores(
+    root: &Path,
+    baseline_ref: Option<&str>,
+    over_limit: &[(String, String, usize, usize)],
+) -> BTreeMap<(String, String), usize> {
+    let mut baseline_scores = BTreeMap::new();
+    let mut unique_paths: Vec<&str> = over_limit.iter().map(|(_, p, _, _)| p.as_str()).collect();
+    unique_paths.sort_unstable();
+    unique_paths.dedup();
+    load_git_baseline_blobs(Some(root), baseline_ref, &unique_paths, |path, src| {
+        let Some(source) = src else { return };
+        let Some(lang) = crate::languages::for_path(Path::new(path)) else {
+            return;
+        };
+        let Ok(typed) = crate::ast::extract_typed(path, lang.id(), source) else {
+            return;
+        };
+        for node in &typed.facts.nodes {
+            if let Some(score) = node
+                .details
+                .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+            {
+                baseline_scores.insert((path.to_owned(), node.qualname.clone()), score);
+            }
+        }
+    });
+    baseline_scores
+}
+
 fn collect_cognitive_complexity_violations(
     conn: &Connection,
     index: &LintIndexData,
     complexity: &ComplexityLimits,
+    workspace_root: Option<&Path>,
+    baseline_ref: Option<&str>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let Some(limit) = complexity.max_cognitive_complexity else {
+    if !complexity.is_cognitive_complexity_enabled() {
         return Ok(());
-    };
-    let inv = complexity.invariant.as_deref();
+    }
+    let limit = complexity
+        .max_cognitive_complexity
+        .unwrap_or(acdd_core::lint::DEFAULT_COGNITIVE_COMPLEXITY_LIMIT);
+    let mut over_limit = Vec::new();
     for_each_prod_node_with_detail_key(
         conn,
         index,
         NodeDetailKey::COGNITIVE_COMPLEXITY,
         |qualname, path, line, details| {
-            if let Some(score) = details
+            let score = details
                 .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
                 .and_then(Value::as_u64)
                 .map(|v| v as usize)
-            {
-                if score > limit {
-                    push_syntax(
-                        violations,
-                        "syntax.cognitive_complexity_exceeded",
-                        complexity.severity,
-                        (path, line, qualname),
-                        format!(
-                            "callable '{qualname}' has cognitive complexity {score} (limit {limit})"
-                        ),
-                        inv,
-                        Some("Decompose deeply nested control flow into cohesive domain helpers."),
-                    );
-                }
+                .unwrap_or(0);
+            if score > limit {
+                over_limit.push((qualname.to_owned(), path.to_owned(), line, score));
             }
         },
-    )
+    )?;
+    if over_limit.is_empty() {
+        return Ok(());
+    }
+
+    let git_root = workspace_root.filter(|r| acdd_core::git::ensure_git_repo(r).is_ok());
+    let baseline_scores = git_root
+        .map(|root| load_baseline_cognitive_scores(root, baseline_ref, &over_limit))
+        .unwrap_or_default();
+
+    let inv = complexity.invariant.as_deref();
+    for (qualname, path, line, score) in over_limit {
+        let message = if git_root.is_some() {
+            match baseline_scores.get(&(path.clone(), qualname.clone())).copied() {
+                Some(base) if score <= base => continue,
+                Some(base) => format!(
+                    "callable '{qualname}' has cognitive complexity {score} (limit {limit}, baseline {base})"
+                ),
+                None => format!(
+                    "callable '{qualname}' has cognitive complexity {score} (limit {limit}, new)"
+                ),
+            }
+        } else {
+            format!("callable '{qualname}' has cognitive complexity {score} (limit {limit})")
+        };
+        push_syntax(
+            violations,
+            RULE_COGNITIVE_COMPLEXITY,
+            complexity.severity,
+            (&path, line, &qualname),
+            message,
+            inv,
+            Some("Decompose deeply nested control flow into cohesive domain helpers."),
+        );
+    }
+    Ok(())
 }

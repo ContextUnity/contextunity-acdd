@@ -290,7 +290,17 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
     assert!(full_ov["lint_zones"]["core_zone"].is_array());
     assert_eq!(
         full_ov["active_rules"],
-        serde_json::json!(["ARCH-CORE-NO-IO", "ARCH-PY-PURE"])
+        serde_json::json!([
+            "ARCH-CORE-NO-IO",
+            "ARCH-PY-PURE",
+            "arch.design_depth.tangle",
+            "arch.design_depth.shallow_module",
+            "arch.design_depth.wide_directory",
+            "arch.design_depth.field_leak",
+            "arch.design_depth.pass_through",
+            "arch.design_depth.test_only_param",
+            "syntax.cognitive_complexity_exceeded"
+        ])
     );
 
     // Empty directory scope returns empty zones and active_rules (no synthetic probe).

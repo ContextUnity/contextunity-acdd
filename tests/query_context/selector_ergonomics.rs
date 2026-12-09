@@ -429,3 +429,225 @@ fn design_depth_lints_matrix() {
     );
     assert_eq!(leaks[0]["line"], 7);
 }
+
+#[test]
+fn builtin_universal_rule_pack_matrix() {
+    use acdd_core::config::load_adapter;
+    use acdd_core::lint::{ArchitectureConfig, LintCategory};
+    use acdd_index::db::lint::{eval_rules, run_lint, LintRequest, RuleEvalRequest};
+
+    // 1. Workspace without .acdd/lint: embedded pass_through, test_only_param, and
+    //    cognitive_complexity_exceeded run with defaults, while generated/stub files
+    //    are excluded from wide_directory and shallow_module.
+    let ws = Workspace::new();
+    ws.write(
+        "app/service.py",
+        "def inner(x):\n    return x + 1\n\n\
+         def wrapper(x):\n    return inner(x)\n\n\
+         def compute(x, test_hook=None):\n    return x * 2\n\n\
+         def shared(x, hook=None):\n    return x + 3\n\n\
+         def prod_caller():\n    return compute(1) + shared(2, hook=lambda: 0)\n",
+    );
+    ws.write(
+        "tests/test_service.py",
+        "from app.service import compute, shared\n\n\
+         def test_compute():\n    return compute(1, test_hook=lambda: 9)\n\n\
+         def test_shared():\n    return shared(2, hook=lambda: 1)\n",
+    );
+    // Generated directory (16 generated files -> excluded from wide_directory)
+    for i in 0..16 {
+        ws.write(
+            format!("generated/g_{i:02}.py"),
+            "# @generated DO NOT EDIT\ndef g():\n    return 1\n",
+        );
+    }
+    // Stub file with 8 declarations -> excluded from shallow_module & wide_directory
+    let mut stub_src = String::new();
+    for i in 0..8 {
+        stub_src.push_str(&format!("def stub_{i}() -> int: ...\n"));
+    }
+    ws.write("app/stubs.pyi", &stub_src);
+    ws.build();
+    let conn = ws.open();
+
+    let default_res = run_lint(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch, LintCategory::Syntax]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+    )
+    .unwrap();
+    let items = default_res["items"].as_array().unwrap();
+    let rule_ids: Vec<&str> = items.iter().filter_map(|v| v["rule_id"].as_str()).collect();
+    assert!(
+        rule_ids.contains(&"arch.design_depth.pass_through"),
+        "expected pass_through without .acdd/lint: {items:?}"
+    );
+    assert!(
+        rule_ids.contains(&"arch.design_depth.test_only_param"),
+        "expected test_only_param without .acdd/lint: {items:?}"
+    );
+    // shared's `hook` is passed in both prod and tests -> must NOT be flagged
+    assert!(
+        !items.iter().any(|v| {
+            v["rule_id"] == "arch.design_depth.test_only_param" && v["target"] == "hook"
+        }),
+        "shared parameter passed in prod+test must not be flagged: {items:?}"
+    );
+    // Generated dir & stub file must not trigger wide_directory or shallow_module
+    assert!(
+        !rule_ids.contains(&"arch.design_depth.wide_directory"),
+        "generated/stub files must be excluded from wide_directory: {items:?}"
+    );
+    assert!(
+        !rule_ids.contains(&"arch.design_depth.shallow_module"),
+        "stub file must be excluded from shallow_module: {items:?}"
+    );
+
+    // 2. Disabling one embedded rule id in .acdd/lint silences it while others stay active.
+    ws.write("acdd.yaml", "preset: index\nlint_dirs:\n  - .acdd/lint\n");
+    ws.write(
+        ".acdd/lint/rules.yaml",
+        "disabled_rules:\n  - arch.design_depth.pass_through\n",
+    );
+    let loaded = load_adapter(ws.root(), None).unwrap();
+    let disabled_res = run_lint(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch, LintCategory::Syntax]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&loaded.architecture),
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+    )
+    .unwrap();
+    let disabled_ids: Vec<&str> = disabled_res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["rule_id"].as_str())
+        .collect();
+    assert!(
+        !disabled_ids.contains(&"arch.design_depth.pass_through"),
+        "disabled embedded rule must be silent: {disabled_ids:?}"
+    );
+    assert!(
+        disabled_ids.contains(&"arch.design_depth.test_only_param"),
+        "other embedded rules must remain active: {disabled_ids:?}"
+    );
+
+    // 3. Per-function cognitive complexity Git-baseline ratchet:
+    //    unchanged over-limit function in HEAD does not fail; increased complexity reports.
+    let git_ws = Workspace::new();
+    let mut nested_v1 = String::from("def heavy(items):\n    total = 0\n");
+    for i in 0..7 {
+        let indent = "    ".repeat(i + 1);
+        nested_v1.push_str(&format!("{indent}if items:\n"));
+    }
+    nested_v1.push_str(&format!(
+        "{}total += 1\n    return total\n",
+        "    ".repeat(8)
+    ));
+    git_ws.write("app/heavy.py", &nested_v1);
+    let run_git = |args: &[&str]| {
+        let out = acdd_core::git::git_command(git_ws.root(), args).unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git(&["config", "commit.gpgsign", "false"]);
+    run_git(&["add", "app/heavy.py"]);
+    run_git(&["commit", "-m", "baseline"]);
+    git_ws.build();
+    let git_conn = git_ws.open();
+    let unchanged_res = run_lint(
+        &git_conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Syntax]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&ArchitectureConfig::default()),
+            workspace_root: Some(git_ws.root()),
+            page: &options(50),
+        },
+    )
+    .unwrap();
+    assert!(
+        !unchanged_res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "syntax.cognitive_complexity_exceeded"),
+        "unchanged baseline complexity must not fail ratchet: {unchanged_res:?}"
+    );
+    drop(git_conn);
+
+    // Increase complexity past baseline -> ratchet must report.
+    let mut nested_v2 = String::from("def heavy(items):\n    total = 0\n");
+    for i in 0..8 {
+        let indent = "    ".repeat(i + 1);
+        nested_v2.push_str(&format!("{indent}if items:\n"));
+    }
+    nested_v2.push_str(&format!(
+        "{}total += 1\n    return total\n",
+        "    ".repeat(9)
+    ));
+    git_ws.write("app/heavy.py", &nested_v2);
+    git_ws.build();
+    let git_conn2 = git_ws.open();
+    let regressed_res = run_lint(
+        &git_conn2,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Syntax]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&ArchitectureConfig::default()),
+            workspace_root: Some(git_ws.root()),
+            page: &options(50),
+        },
+    )
+    .unwrap();
+    assert!(
+        regressed_res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["rule_id"] == "syntax.cognitive_complexity_exceeded"),
+        "increased complexity past baseline must fail ratchet: {regressed_res:?}"
+    );
+
+    // 4. Embedded universal rule fixtures pass `eval_rules`.
+    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let eval_res = eval_rules(&RuleEvalRequest {
+        reader: Some(&reader),
+        architecture: Some(&ArchitectureConfig::default()),
+        rule_ids: None,
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(
+        eval_res["summary"]["errors"], 0,
+        "all embedded rule fixtures must pass: {eval_res:?}"
+    );
+    assert!(eval_res["summary"]["rules_evaluated"].as_u64().unwrap() >= 7);
+}
