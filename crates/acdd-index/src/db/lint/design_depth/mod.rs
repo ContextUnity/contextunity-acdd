@@ -1,36 +1,126 @@
 //! Built-in language-agnostic design-depth lint evaluators over indexed graph facts.
 
-use super::types::{LintIndexData, LintViolation};
+pub(crate) mod common;
+pub(crate) mod universal;
+pub(crate) use common::{
+    RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE, RULE_TEST_ONLY_PARAM,
+    RULE_WIDE_DIRECTORY,
+};
+
+use super::rules::LoadedRule;
+use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::cycles::kosaraju_cycle_sccs;
-use acdd_core::lint::{DesignDepthConfig, LintCategory};
+use acdd_core::lint::{ArchitectureConfig, DesignDepthConfig};
 use anyhow::Result;
+use common::{is_node_excluded, is_source_language, push_violation};
 use petgraph::graphmap::DiGraphMap;
 use rusqlite::Connection;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-
-pub(super) const RULE_TANGLE: &str = "arch.design_depth.tangle";
-pub(super) const RULE_SHALLOW_MODULE: &str = "arch.design_depth.shallow_module";
-pub(super) const RULE_WIDE_DIRECTORY: &str = "arch.design_depth.wide_directory";
-pub(super) const RULE_FIELD_LEAK: &str = "arch.design_depth.field_leak";
 
 const PREVIEW_CAP: usize = 8;
 const DIR_PREVIEW_CAP: usize = 12;
 
-pub(super) fn collect_design_depth_violations(
+fn is_generated_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.starts_with("generated/")
+        || lower.contains("/generated/")
+        || lower.contains(".generated.")
+        || lower.contains(".gen.")
+        || lower.ends_with("_pb2.py")
+        || lower.ends_with("_pb2_grpc.py")
+        || lower.ends_with(".pb.go")
+        || lower.ends_with(".pb.rs")
+        || lower.ends_with(".g.dart")
+        || lower.ends_with(".designer.cs")
+}
+
+struct GeneratedStubExclusions {
+    generated_files: HashSet<String>,
+    real_def_files: HashSet<String>,
+    stub_node_hashes: HashSet<i64>,
+}
+
+fn load_generated_and_stub_exclusions(conn: &Connection) -> GeneratedStubExclusions {
+    let mut generated_files = HashSet::new();
+    let mut real_def_files = HashSet::new();
+    let mut stub_node_hashes = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT path FROM files WHERE generated != 0") {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(row)) = rows.next() {
+                if let Ok(path) = row.get::<_, String>(0) {
+                    generated_files.insert(path);
+                }
+            }
+        }
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT n.node_hash, p.path, n.kind, n.generated, n.details FROM nodes n JOIN path_dictionary p ON p.path_id = n.path_id",
+    ) else {
+        return GeneratedStubExclusions { generated_files, real_def_files, stub_node_hashes };
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return GeneratedStubExclusions {
+            generated_files,
+            real_def_files,
+            stub_node_hashes,
+        };
+    };
+    while let Ok(Some(row)) = rows.next() {
+        let (Ok(hash), Ok(path), Ok(kind), Ok(gen), Ok(details_raw)) = (
+            row.get::<_, i64>(0),
+            row.get::<_, String>(1),
+            row.get::<_, String>(2),
+            row.get::<_, i64>(3),
+            row.get::<_, String>(4),
+        ) else {
+            continue;
+        };
+        let is_stub = details_raw.contains("\"is_stub\"")
+            && serde_json::from_str::<Value>(&details_raw)
+                .ok()
+                .and_then(|v| v.get("is_stub")?.as_bool())
+                .unwrap_or(false);
+        if is_stub {
+            stub_node_hashes.insert(hash);
+        } else if gen == 0 && !matches!(kind.as_str(), "module" | "file" | "import") {
+            real_def_files.insert(path);
+        }
+    }
+    GeneratedStubExclusions {
+        generated_files,
+        real_def_files,
+        stub_node_hashes,
+    }
+}
+
+fn run_design_depth_selection(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &DesignDepthConfig,
+    only_rule: Option<&str>,
+    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    if !cfg.enabled {
+    let want = |id: &str| cfg.is_rule_enabled(id) && only_rule.is_none_or(|r| r == id);
+    let need_wide = want(RULE_WIDE_DIRECTORY);
+    let need_shallow = want(RULE_SHALLOW_MODULE);
+    let need_graph = need_shallow
+        || want(RULE_TANGLE)
+        || want(RULE_FIELD_LEAK)
+        || (only_rule.is_some() && (want(RULE_PASS_THROUGH) || want(RULE_TEST_ONLY_PARAM)));
+    if !need_wide && !need_graph {
         return Ok(());
     }
-    if cfg.is_rule_enabled(RULE_WIDE_DIRECTORY) {
-        collect_wide_directory(index, cfg, violations);
+    let exclusions = (need_wide || need_shallow).then(|| load_generated_and_stub_exclusions(conn));
+    if need_wide {
+        collect_wide_directory(
+            index,
+            exclusions.as_ref().expect("exclusions"),
+            cfg,
+            violations,
+        );
     }
-    let need_graph = cfg.is_rule_enabled(RULE_TANGLE)
-        || cfg.is_rule_enabled(RULE_SHALLOW_MODULE)
-        || cfg.is_rule_enabled(RULE_FIELD_LEAK);
     if !need_graph {
         return Ok(());
     }
@@ -39,30 +129,82 @@ pub(super) fn collect_design_depth_violations(
     let nodes = index.nodes.as_ref().expect("nodes initialized");
     let edges = index.edges.as_deref().expect("edges initialized");
 
-    if cfg.is_rule_enabled(RULE_TANGLE) {
+    if want(RULE_TANGLE) {
         collect_tangles(index, nodes, edges, cfg, violations);
     }
-    if cfg.is_rule_enabled(RULE_SHALLOW_MODULE) {
-        collect_shallow_modules(index, nodes, edges, cfg, violations);
+    if need_shallow {
+        collect_shallow_modules(
+            index,
+            nodes,
+            edges,
+            exclusions.as_ref().expect("exclusions"),
+            cfg,
+            violations,
+        );
     }
-    if cfg.is_rule_enabled(RULE_FIELD_LEAK) {
+    if want(RULE_FIELD_LEAK) {
         collect_field_leaks(index, nodes, edges, cfg, violations);
+    }
+    if only_rule.is_some() && want(RULE_PASS_THROUGH) {
+        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
+    }
+    if only_rule.is_some() && want(RULE_TEST_ONLY_PARAM) {
+        universal::collect_test_only_param_violations(
+            conn, index, nodes, edges, cfg, sources, violations,
+        );
     }
     Ok(())
 }
 
-fn is_source_language(lang: &str) -> bool {
-    !matches!(
-        lang,
-        "markdown" | "toml" | "yaml" | "json" | "text" | "plaintext"
+pub(super) fn collect_design_depth_violations(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    cfg: &DesignDepthConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    run_design_depth_selection(
+        conn,
+        index,
+        cfg,
+        None,
+        ArchSourceProvider::Disk(None),
+        violations,
     )
 }
 
-fn is_node_excluded(index: &LintIndexData, node: &super::types::IndexedNode) -> bool {
-    node.is_test
-        || node.generated
-        || index.is_test_location(&node.path, node.line)
-        || index.scope.is_excluded_linked_workspace(&node.path)
+/// Evaluate embedded `ArchRuleKind::Builtin` rules from `arch::evaluate_arch_rules`.
+pub(super) fn evaluate_builtin_rules(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    arch: &ArchitectureConfig,
+    rules: &[&LoadedRule],
+    sources: ArchSourceProvider<'_>,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let in_memory = matches!(sources, ArchSourceProvider::InMemory(_));
+    for loaded in rules {
+        let id = loaded.spec.id.as_str();
+        if id == super::syntax::RULE_COGNITIVE_COMPLEXITY {
+            if in_memory {
+                super::syntax::evaluate_builtin_complexity_rule(
+                    conn,
+                    index,
+                    &arch.complexity,
+                    violations,
+                )?;
+            }
+        } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
+            run_design_depth_selection(
+                conn,
+                index,
+                &arch.design_depth,
+                Some(id),
+                sources,
+                violations,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn edge_nodes<'a>(
@@ -84,31 +226,6 @@ fn format_preview(items: &[String], cap: usize) -> String {
     } else {
         shown.join(", ")
     }
-}
-
-fn push_violation(
-    violations: &mut Vec<LintViolation>,
-    cfg: &DesignDepthConfig,
-    rule_id: &str,
-    loc: (String, Option<usize>, Option<String>, Option<String>),
-    message: String,
-    suggestion: &str,
-) {
-    let (path, line, symbol, target) = loc;
-    violations.push(LintViolation {
-        category: LintCategory::Arch,
-        rule_id: rule_id.to_owned(),
-        severity: cfg.severity,
-        path,
-        line,
-        message,
-        invariant: cfg.invariant.clone(),
-        rule_source: None,
-        symbol,
-        target,
-        suggestion: Some(suggestion.to_owned()),
-        fix: None,
-    });
 }
 
 fn collect_tangles(
@@ -175,10 +292,21 @@ fn collect_tangles(
     }
 }
 
+fn is_shallow_member_excluded(
+    index: &LintIndexData,
+    exclusions: &GeneratedStubExclusions,
+    member: &super::types::IndexedNode,
+) -> bool {
+    is_node_excluded(index, member)
+        || exclusions.stub_node_hashes.contains(&member.hash)
+        || !matches!(member.kind.as_str(), "function" | "method")
+}
+
 fn collect_shallow_modules(
     index: &LintIndexData,
     nodes: &HashMap<i64, super::types::IndexedNode>,
     edges: &[super::types::IndexedEdge],
+    exclusions: &GeneratedStubExclusions,
     cfg: &DesignDepthConfig,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -200,6 +328,9 @@ fn collect_shallow_modules(
         .filter(|n| {
             matches!(n.kind.as_str(), "module" | "namespace")
                 && !is_node_excluded(index, n)
+                && !is_generated_path(&n.path)
+                && !exclusions.generated_files.contains(&n.path)
+                && exclusions.real_def_files.contains(&n.path)
                 && index.scope.in_scope(&n.path)
                 && index.file_language(&n.path).is_some_and(is_source_language)
         })
@@ -234,7 +365,7 @@ fn collect_shallow_modules(
             let Some(member) = nodes.get(&member_hash) else {
                 continue;
             };
-            if !matches!(member.kind.as_str(), "function" | "method") {
+            if is_shallow_member_excluded(index, exclusions, member) {
                 continue;
             }
             let is_shown = inbound_calls
@@ -269,6 +400,7 @@ fn collect_shallow_modules(
 
 fn collect_wide_directory(
     index: &LintIndexData,
+    exclusions: &GeneratedStubExclusions,
     cfg: &DesignDepthConfig,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -277,6 +409,9 @@ fn collect_wide_directory(
         if file.is_test
             || index.is_file_test(path)
             || index.scope.is_excluded_linked_workspace(path)
+            || is_generated_path(path)
+            || exclusions.generated_files.contains(path)
+            || !exclusions.real_def_files.contains(path)
             || !file.language.as_deref().is_some_and(is_source_language)
         {
             continue;

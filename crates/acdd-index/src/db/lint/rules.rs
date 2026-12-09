@@ -3,7 +3,7 @@ use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::models::details::NodeDetailKey;
 use acdd_core::lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintCategory,
-    LintSeverity, ZoneSelector,
+    LintSeverity, RuleExampleFile, RuleExampleFixture, RuleExamples, ZoneSelector,
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -183,6 +183,8 @@ pub(super) fn load_all_rules(
         rules.push(LoadedRule { spec, source });
     }
 
+    append_embedded_rules(arch, &mut seen_ids, &mut rules);
+
     let mut referenced_zones: BTreeSet<&str> = BTreeSet::new();
     for loaded in &rules {
         for zone in &loaded.spec.zones {
@@ -335,6 +337,160 @@ pub fn enforced_invariant_ids(
         }
     }
     Ok(ids)
+}
+
+fn append_embedded_rules(
+    arch: &ArchitectureConfig,
+    seen_ids: &mut BTreeMap<String, RuleSource>,
+    rules: &mut Vec<LoadedRule>,
+) {
+    for spec in embedded_universal_rules(arch) {
+        if !seen_ids.contains_key(&spec.id) && arch.is_builtin_rule_enabled(&spec.id) {
+            let source = RuleSource { path: "<embedded>".to_owned(), line: 1 };
+            seen_ids.insert(spec.id.clone(), source.clone());
+            rules.push(LoadedRule { spec, source });
+        }
+    }
+}
+
+fn fixture_file(path: &str, code: &str) -> RuleExampleFile {
+    RuleExampleFile { path: path.to_owned(), code: code.to_owned() }
+}
+
+fn multi_fixture(name: &str, files: Vec<RuleExampleFile>) -> RuleExampleFixture {
+    RuleExampleFixture { name: Some(name.to_owned()), path: None, code: None, files }
+}
+
+fn single_fixture(name: &str, path: &str, code: &str) -> RuleExampleFixture {
+    RuleExampleFixture { name: Some(name.to_owned()), path: Some(path.to_owned()), code: Some(code.to_owned()), files: Vec::new() }
+}
+
+fn builtin_rule(
+    id: &str,
+    severity: LintSeverity,
+    invariant: &str,
+    message: &str,
+    fix: &str,
+    [fail, pass, skip]: [Vec<RuleExampleFixture>; 3],
+) -> ArchRuleSpec {
+    ArchRuleSpec {
+        id: id.to_owned(),
+        invariant: Some(invariant.to_owned()),
+        severity,
+        kind: ArchRuleKind::Builtin,
+        from: None,
+        to: None,
+        owner_paths: Vec::new(),
+        entrypoints: Vec::new(),
+        zones: Vec::new(),
+        depth: None,
+        edge_kinds: Vec::new(),
+        confidences: Vec::new(),
+        include_tests: false,
+        ast_pattern: None,
+        message: Some(message.to_owned()),
+        fix: Some(fix.to_owned()),
+        examples: Some(RuleExamples { fail, pass, skip }),
+    }
+}
+
+pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
+    let dd_sev = arch.design_depth.severity;
+    let dd_inv = arch.design_depth.invariant.as_deref().unwrap_or("INV-DESIGN-DEPTH-LINTS");
+    let pack_inv = "INV-BUILTIN-RULE-PACK";
+    let cc_inv = arch.complexity.invariant.as_deref().unwrap_or(pack_inv);
+
+    let shallow_fail_mod: String = (0..8).map(|i| format!("def api_{i}():\n    return {i}\n")).collect();
+    let shallow_calls: String = (0..8).map(|i| format!("    t += api_{i}()\n")).collect();
+    let shallow_imports: String = (0..8).map(|i| format!("api_{i}")).collect::<Vec<_>>().join(", ");
+    let shallow_caller = format!("from app.shallow import {shallow_imports}\ndef use_all():\n    t = 0\n{shallow_calls}    return t\n");
+    let wide_fail: Vec<_> = (0..16).map(|i| fixture_file(&format!("wide/f_{i:02}.py"), "def f():\n    return 1\n")).collect();
+    let wide_skip: Vec<_> = (0..16).map(|i| fixture_file(&format!("wide_docs/doc_{i:02}.md"), "# Note\n")).collect();
+    let mut deep_nest = String::from("def complex_fn(items):\n    total = 0\n");
+    for i in 0..7 {
+        deep_nest.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+    }
+    deep_nest.push_str(&format!("{}total += 1\n    return total\n", "    ".repeat(8)));
+
+    vec![
+        builtin_rule(
+            super::design_depth::RULE_TANGLE, dd_sev, dd_inv,
+            "Cross-module dependency cycle or oversized intra-module SCC detected.",
+            "Break circular module dependencies or extract shared abstractions into a lower layer.",
+            [vec![multi_fixture("cross_module_cycle", vec![
+                fixture_file("app/a.py", "from app.b import ping_b\ndef ping_a():\n    return ping_b()\n"),
+                fixture_file("app/b.py", "from app.a import ping_a\ndef ping_b():\n    return ping_a()\n"),
+            ])],
+            vec![multi_fixture("acyclic_modules", vec![
+                fixture_file("app/a.py", "from app.b import helper\ndef entry():\n    return helper()\n"),
+                fixture_file("app/b.py", "def helper():\n    return 1\n"),
+            ])],
+            vec![multi_fixture("test_cycle_ignored", vec![
+                fixture_file("tests/test_a.py", "from tests.test_b import tb\ndef ta():\n    return tb()\n"),
+                fixture_file("tests/test_b.py", "from tests.test_a import ta\ndef tb():\n    return ta()\n"),
+            ])]],
+        ),
+        builtin_rule(
+            super::design_depth::RULE_SHALLOW_MODULE, dd_sev, dd_inv,
+            "Module exposes many externally called functions relative to hidden helpers.",
+            "Deepen the module behind a narrower facade or merge pass-through helpers.",
+            [vec![multi_fixture("many_external_fns", vec![
+                fixture_file("app/shallow.py", &shallow_fail_mod),
+                fixture_file("app/consumer.py", &shallow_caller),
+            ])],
+            vec![multi_fixture("deep_module", vec![
+                fixture_file("app/deep.py", "def entry():\n    return _h1() + _h2()\ndef _h1():\n    return 1\ndef _h2():\n    return 2\n"),
+                fixture_file("app/caller.py", "from app.deep import entry\ndef run():\n    return entry()\n"),
+            ])],
+            vec![single_fixture("stub_file_excluded", "app/stubs.pyi", &shallow_fail_mod)]],
+        ),
+        builtin_rule(
+            super::design_depth::RULE_WIDE_DIRECTORY, dd_sev, dd_inv,
+            "Directory contains too many non-generated, non-stub source entries.",
+            "Group related files into cohesive subdirectories.",
+            [vec![multi_fixture("sixteen_source_files", wide_fail)],
+            vec![single_fixture("two_files", "app/one.py", "def one():\n    return 1\n")],
+            vec![multi_fixture("non_source_docs_excluded", wide_skip)]],
+        ),
+        builtin_rule(
+            super::design_depth::RULE_FIELD_LEAK, dd_sev, dd_inv,
+            "Type field is mutated directly from outside its owning type.",
+            "Encapsulate field mutations inside methods on the owning type.",
+            [Vec::new(),
+            vec![single_fixture("own_method_mutation", "app/account.py", "class Account:\n    balance = 0\n    def deposit(self, n):\n        self.balance += n\n")],
+            vec![single_fixture("test_mutation_ignored", "tests/test_account.py", "def test_acc(acc):\n    acc.balance = 10\n")]],
+        ),
+        builtin_rule(
+            super::design_depth::RULE_PASS_THROUGH, dd_sev, pack_inv,
+            "Production callable forwards parameters in a single delegation call without adding logic.",
+            "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.",
+            [vec![single_fixture("single_call_wrapper", "app/wrap.py", "def inner(x):\n    return x + 1\ndef wrapper(x):\n    return inner(x)\n")],
+            vec![single_fixture("cohesive_orchestrator", "app/work.py", "def a(x):\n    return x + 1\ndef b(x):\n    return x * 2\ndef combine(x):\n    return a(x) + b(x)\n")],
+            vec![single_fixture("test_wrapper_ignored", "tests/test_wrap.py", "def inner(x):\n    return x\ndef test_wrapper(x):\n    return inner(x)\n")]],
+        ),
+        builtin_rule(
+            super::design_depth::RULE_TEST_ONLY_PARAM, dd_sev, pack_inv,
+            "Production callable parameter is only ever passed from test callers.",
+            "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait.",
+            [vec![multi_fixture("test_only_kwarg", vec![
+                fixture_file("app/calc.py", "def compute(x, test_hook=None):\n    return x + 1\ndef prod():\n    return compute(1)\n"),
+                fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, test_hook=lambda: 0)\n"),
+            ])],
+            vec![multi_fixture("shared_prod_and_test_kwarg", vec![
+                fixture_file("app/calc.py", "def compute(x, hook=None):\n    return x + 1\ndef prod():\n    return compute(1, hook=lambda: 1)\n"),
+                fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, hook=lambda: 0)\n"),
+            ])],
+            vec![single_fixture("test_helper_ignored", "tests/test_helper.py", "def helper(x, flag=False):\n    return x\n")]],
+        ),
+        builtin_rule(
+            super::syntax::RULE_COGNITIVE_COMPLEXITY, arch.complexity.severity, cc_inv,
+            "Production callable cognitive complexity exceeds the configured ratchet limit.",
+            "Decompose deeply nested control flow into cohesive domain helpers.",
+            [vec![single_fixture("deeply_nested_fn", "app/nested.py", &deep_nest)],
+            vec![single_fixture("simple_fn", "app/simple.py", "def simple(x):\n    return x + 1\n")],
+            vec![single_fixture("test_nested_ignored", "tests/test_nested.py", &deep_nest)]],
+        ),
+    ]
 }
 
 pub(super) fn rule_invariant_id(spec: &ArchRuleSpec) -> Option<String> {

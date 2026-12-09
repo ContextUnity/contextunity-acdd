@@ -65,6 +65,8 @@ struct LintFileConfig {
     unused_public_api: Option<bool>,
     #[serde(default)]
     design_depth: Option<DesignDepthConfig>,
+    #[serde(default)]
+    disabled_rules: Vec<String>,
 }
 
 fn parse_external_spec_yaml(
@@ -123,6 +125,7 @@ pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> std::result::Resul
         complexity: parsed.complexity.unwrap_or_default(),
         unused_public_api: parsed.unused_public_api.unwrap_or(false),
         design_depth: parsed.design_depth.unwrap_or_default(),
+        disabled_rules: parsed.disabled_rules,
     };
     tmp.validate()?;
     let mut seen_ids = BTreeSet::new();
@@ -318,6 +321,14 @@ fn load_lint_architecture(
             }
             design_depth_owner = Some(file.rel_path.clone());
             merged.design_depth = design_depth;
+        }
+        for id in parsed.disabled_rules {
+            if id.starts_with("arch.design_depth.") {
+                merged.design_depth.disabled_rules.push(id.clone());
+            } else if id == "syntax.cognitive_complexity_exceeded" {
+                merged.complexity.disabled_rules.push(id.clone());
+            }
+            merged.disabled_rules.push(id);
         }
     }
 
