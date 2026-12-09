@@ -13,6 +13,7 @@ const TOPICS: &[(&str, Option<&str>)] = &[
     ("validate", None),
     ("code", Some("code")),
     ("ast", Some("code")),
+    ("lint", Some("code")),
     ("docs", Some("docs")),
     ("lifecycle", Some("state")),
     ("acdd", Some("state")),
@@ -297,6 +298,21 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "examples": ["fn $NAME($$$ARGS) {}", "client.fetch($ARG)", "@$DEC\ndef $NAME($$$ARGS):", "<div id=\"$ID\">$$$CHILDREN</div>"],
             "diagnostics": "Unsupported fragments and invalid syntax return a structured diagnostic with language, error span, actionable hint, and profile examples."
         })),
+        "lint" => {
+            let db_path = acdd_core::config::resolve_code_db_path(root, None);
+            let reader = db_path
+                .is_file()
+                .then(|| acdd_index::db::CodeMapReader::open(&db_path, root).ok())
+                .flatten();
+            let catalog = acdd_index::db::lint::rule_catalog(
+                reader.as_ref(),
+                Some(&adapter.architecture),
+                None,
+                None,
+                None,
+            )?;
+            Ok(serde_json::to_value(&catalog)?)
+        }
         "validate" => {
             let scan = scanner::scan_with_adapter(root, adapter)?;
             Ok(json!({
@@ -308,7 +324,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             }))
         }
         _ => bail!(
-            "unknown guide topic; expected init,adapter,docs,acdd,query,ast,validate,lifecycle,gates,subtasks,code"
+            "unknown guide topic; expected init,adapter,docs,acdd,query,ast,lint,validate,lifecycle,gates,subtasks,code"
         ),
     }
 }

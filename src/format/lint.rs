@@ -2,6 +2,9 @@ use super::core::{escape_text, inline_code, line_number, text_field, u64_field};
 use serde_json::Value;
 
 pub(super) fn render(value: &Value, title: &str) -> String {
+    if value.get("mode").and_then(Value::as_str) == Some("rule_catalog") {
+        return render_catalog(value, title);
+    }
     if value.get("mode").and_then(Value::as_str) == Some("lint_eval") {
         return render_eval(value, title);
     }
@@ -115,6 +118,63 @@ pub(super) fn render(value: &Value, title: &str) -> String {
     }
     if value.get("byte_limited") == Some(&Value::Bool(true)) {
         out.push_str("- **Budget:** truncated to response byte budget; narrow target/rules or page with `offset`.\n");
+    }
+    out
+}
+
+fn render_catalog(value: &Value, title: &str) -> String {
+    let mut out = format!("# {}\n\n## Summary\n\n", escape_text(title));
+    let total = u64_field(value, "total").unwrap_or(0);
+    let repo = u64_field(value, "repository_count").unwrap_or(0);
+    let embedded = u64_field(value, "embedded_count").unwrap_or(0);
+    out.push_str(&format!(
+        "- **Total:** `{total}` (`{repo}` repository, `{embedded}` embedded)\n"
+    ));
+    if let Some(disabled) = value.get("disabled_rules").and_then(Value::as_array) {
+        let ids: Vec<String> = disabled
+            .iter()
+            .filter_map(Value::as_str)
+            .map(inline_code)
+            .collect();
+        if !ids.is_empty() {
+            out.push_str(&format!("- **Disabled:** {}\n", ids.join(", ")));
+        }
+    }
+    out.push_str("\n## Rules\n\n");
+    let rules = value
+        .get("rules")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if rules.is_empty() {
+        out.push_str("No active rules.\n");
+        return out;
+    }
+    for r in rules {
+        let id = text_field(r, "id").unwrap_or("unknown");
+        let origin = text_field(r, "origin").unwrap_or("unknown");
+        let cat = text_field(r, "category").unwrap_or("arch");
+        let kind = text_field(r, "kind").unwrap_or("unknown");
+        let sev = text_field(r, "severity").unwrap_or("error");
+        let src = text_field(r, "source").unwrap_or("");
+        out.push_str(&format!(
+            "- {} ({} / {}, origin: {}, severity: {}, source: {})\n",
+            inline_code(id),
+            inline_code(cat),
+            inline_code(kind),
+            inline_code(origin),
+            inline_code(sev),
+            inline_code(src),
+        ));
+        if let Some(inv) = text_field(r, "invariant") {
+            out.push_str(&format!("  - **Invariant:** {}\n", inline_code(inv)));
+        }
+        if let Some(desc) = text_field(r, "description") {
+            out.push_str(&format!("  - **Description:** {}\n", escape_text(desc)));
+        }
+        if let Some(fix) = text_field(r, "fix") {
+            out.push_str(&format!("  - **Fix:** {}\n", escape_text(fix)));
+        }
     }
     out
 }

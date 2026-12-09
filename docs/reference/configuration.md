@@ -109,9 +109,11 @@ Architectural zones, static `ArchRuleSpec` boundary rules, `unused_public_api`, 
 ```yaml
 # .acdd/lint/architecture.yaml
 unused_public_api: true
+disabled_rules: []
 complexity:
   severity: warn
   invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+  disabled_rules: []
 design_depth:
   enabled: true
   severity: warn
@@ -121,6 +123,7 @@ design_depth:
   wide_directory_max_entries: 15
   field_leak_enabled: true
   field_leak_guarded_types: []
+  pass_through_max_lines: 5
   disabled_rules: []
 zones:
   core: ["crates/acdd-core/src/**"]
@@ -142,8 +145,9 @@ rules:
 - **`unused_public_api`**: defaults to `false` (library-friendly) and enables `dead_tails.unused_public_api` when set to `true` (enabled in this repository's `.acdd/lint/`).
 - **`zones`**: named path-glob sets reusable across `.acdd/lint/*.yaml` rules and fenced `acdd-rule` blocks inside `docs/**` (zone names referenced in docs are validated during indexing and lint).
 - **`rules`**: list of lint rules (`allow_only_dependencies`, `forbid_dependency`, `single_owner`, `boundary_entry`, `ast_pattern`, `forbid_cycles`, `must_implement`, `doc_integrity`). Rules may declare optional `fix:` guidance (rendered alongside each finding) and `examples:` (`fail`, `pass`, `skip` virtual fixtures evaluated in memory by `acdd lint eval`). `acdd validate` emits an `UNMATCHED_RULE_SELECTOR` warning when a rule's file/zone selector matches zero indexed files.
-- **`complexity`**: `ComplexityLimits` (`severity: warn`, optional `invariant: null`, optional positive `max_file_prod_lines`, optional positive `max_cognitive_complexity`). AST `cognitive_complexity` and `max_nesting_depth` are recorded in `node.details` telemetry; `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded` (when `max_file_prod_lines` is set), and `syntax.cognitive_complexity_exceeded` (when `max_cognitive_complexity` is set) use `complexity.severity` and bind to `invariant` so `enforced_invariant_ids` marks it `[ENFORCED]`.
-- **`design_depth`**: `DesignDepthConfig` (`enabled: true`, `severity: warn`, optional `invariant: null`, `disabled_rules: []`, `tangle_max_members: 7`, `shallow_module_min_external_fns: 7`, `wide_directory_max_entries: 15`, `field_leak_enabled: true`, `field_leak_guarded_types: []`). Evaluates built-in language-agnostic `arch.design_depth.tangle`, `arch.design_depth.shallow_module`, `arch.design_depth.wide_directory`, and `mutates`-backed `arch.design_depth.field_leak` under `LintCategory::Arch` over indexed SQLite graph facts and path dictionaries.
+- **`disabled_rules`**: top-level list of embedded universal rule IDs disabled across the repository (in addition to `complexity.disabled_rules` and `design_depth.disabled_rules`).
+- **`complexity`**: `ComplexityLimits` (`severity: warn`, optional `invariant: null`, `disabled_rules: []`, optional positive `max_file_prod_lines`, optional `max_file_prod_lines_error`, optional positive `max_cognitive_complexity` defaulting to `20`). AST `cognitive_complexity` and `max_nesting_depth` are recorded in `node.details` telemetry; `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded` (when `max_file_prod_lines` is set), and `syntax.cognitive_complexity_exceeded` (enabled by default unless disabled in `disabled_rules`) use `complexity.severity` and bind to `invariant` so `enforced_invariant_ids` marks it `[ENFORCED]`.
+- **`design_depth`**: `DesignDepthConfig` (`enabled: true`, `severity: warn`, optional `invariant: null`, `disabled_rules: []`, `tangle_max_members: 7`, `shallow_module_min_external_fns: 7`, `wide_directory_max_entries: 15`, `field_leak_enabled: true`, `field_leak_guarded_types: []`, `pass_through_max_lines: 5`). Evaluates built-in language-agnostic `arch.design_depth.tangle`, `arch.design_depth.shallow_module`, `arch.design_depth.wide_directory`, `mutates`-backed `arch.design_depth.field_leak`, `arch.design_depth.pass_through`, and `arch.design_depth.test_only_param` under `LintCategory::Arch` over indexed SQLite graph facts and path dictionaries.
 - **`.acdd/lint/allow.yaml` (`LintAllowFile`)**: operator-managed baseline file (`version: 1`, `entries: [{ rule_id, path, symbol?, target? }]`) regenerated via `acdd lint --categories all --write-allow` (or `--allow-file <PATH>`). Excluded from `load_lint_architecture` rule merging and `adapter.digest` so baseline updates never trigger index rebuilds.
 
 ## Cold-build memory budget

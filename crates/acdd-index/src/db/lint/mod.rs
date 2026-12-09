@@ -25,6 +25,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 pub(crate) use dead_tails::{collect_dead_tails, DeadTailsNode};
+pub use docs_lint::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
 pub use duplicates::LintDiffContext;
 pub(crate) use duplicates::{
@@ -33,7 +34,7 @@ pub(crate) use duplicates::{
 };
 pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use eval::{eval_rules, RuleEvalRequest};
-pub use rules::{collect_unmatched_rule_selector_warnings, enforced_invariant_ids};
+pub use rules::{collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog};
 pub(crate) use rules::{
     load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
 };

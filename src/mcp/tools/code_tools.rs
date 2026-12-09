@@ -705,6 +705,16 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                         .filter(|r| !r.is_empty())
                         .collect()
                 });
+                if p.list_rules {
+                    let catalog = acdd_index::db::lint::rule_catalog(
+                        Some(c),
+                        Some(&adapter.architecture),
+                        p.categories.as_deref(),
+                        rule_ids.as_deref().filter(|r| !r.is_empty()),
+                        p.severity,
+                    )?;
+                    return Ok(serde_json::to_value(&catalog)?);
+                }
                 let req = acdd_index::db::lint::LintRequest {
                     target,
                     paths: None,

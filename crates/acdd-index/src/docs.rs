@@ -81,7 +81,39 @@ struct ScannedSectionEvents {
     symbol_claims: Vec<Value>,
     arch_rules: Vec<Value>,
     arch_rule_errors: Vec<Value>,
+    rule_refs: Vec<Value>,
     fenced_line_ranges: Vec<(usize, usize)>,
+}
+
+fn is_rule_id_ref(token: &str) -> bool {
+    if let Some(rest) = token.strip_prefix("ARCH-") {
+        return !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    }
+    const DOTTED_PREFIXES: &[&str] = &[
+        "arch.design_depth.",
+        "syntax.",
+        "dead_tails.",
+        "duplicates.",
+        "cycles.",
+    ];
+    const FILE_EXTS: &[&str] = &[
+        ".rs", ".py", ".ts", ".js", ".md", ".yaml", ".yml", ".json", ".toml", ".sh", ".html",
+        ".css", ".txt", ".sqlite",
+    ];
+    if FILE_EXTS.iter().any(|ext| token.ends_with(ext)) {
+        return false;
+    }
+    DOTTED_PREFIXES.iter().any(|prefix| {
+        token.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+    })
 }
 
 struct DocSectionEntryInput<'a> {
@@ -112,6 +144,7 @@ fn scan_section_events(
     let mut symbol_claims: Vec<Value> = Vec::new();
     let mut arch_rules: Vec<Value> = Vec::new();
     let mut arch_rule_errors: Vec<Value> = Vec::new();
+    let mut rule_refs: Vec<Value> = Vec::new();
     let mut fenced_line_ranges: Vec<(usize, usize)> = Vec::new();
     let mut active_fenced_block: Option<(usize, usize, bool, String)> = None;
     let mut quote = String::new();
@@ -187,12 +220,17 @@ fn scan_section_events(
                 }
             }
             Event::Code(value) => {
+                let line = line_at(range.start);
+                let trimmed = value.trim();
+                if is_rule_id_ref(trimmed) {
+                    rule_refs.push(json!({"id": trimmed, "line": line}));
+                }
                 let name = value.trim_end_matches("()").trim();
                 if is_symbol_token(name) {
                     symbols.push(name.to_owned());
                     let mut claim = json!({
                         "name":name,
-                        "line":line_at(range.start),
+                        "line":line,
                         "explicit_path":active_link.as_ref().is_some_and(|link| link.explicit_path),
                         "label_count":1,
                     });
@@ -241,6 +279,7 @@ fn scan_section_events(
         symbol_claims,
         arch_rules,
         arch_rule_errors,
+        rule_refs,
         fenced_line_ranges,
     }
 }
@@ -270,6 +309,7 @@ fn build_doc_section_entry(
         symbol_claims,
         arch_rules,
         arch_rule_errors,
+        rule_refs,
         fenced_line_ranges,
     } = scan_section_events(
         state.path,
@@ -338,6 +378,9 @@ fn build_doc_section_entry(
     }
     if !arch_rule_errors.is_empty() {
         details["arch_rule_errors"] = json!(arch_rule_errors);
+    }
+    if !rule_refs.is_empty() {
+        details["rule_refs"] = json!(rule_refs);
     }
     (doc, details)
 }

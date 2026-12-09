@@ -695,8 +695,11 @@ pub enum Command {
         /// Optional workspace-relative allow-baseline file path (default `.acdd/lint/allow.yaml`).
         #[arg(long = "allow-file")]
         allow_file: Option<PathBuf>,
+        /// List active repository and embedded lint rules with origin and fix text.
+        #[arg(long = "list-rules", conflicts_with_all = ["live_edit", "staged", "changed", "base", "write_allow", "allow_file"])]
+        list_rules: bool,
     },
-    /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | validate | lifecycle | gates | subtasks | code`).
+    /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | lint | validate | lifecycle | gates | subtasks | code`).
     Guide {
         /// Topic name (defaults to `query`).
         #[arg(default_value = "query")]

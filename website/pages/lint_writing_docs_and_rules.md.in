@@ -75,6 +75,8 @@ zones:
     - "src/api/**"
 ```
 
+Every rule in `.acdd/lint/*.yaml` or `acdd-rule` may also declare optional `fix:` remediation guidance and `examples:` (`fail`, `pass`, `skip` virtual fixtures verified in memory via `acdd lint eval [--rule <ID>]`).
+
 ### The 8 `ArchRuleKind` primitives
 
 #### 1. `allow_only_dependencies`
@@ -186,6 +188,14 @@ acdd lint --categories all
 acdd lint src/billing/ --categories arch,duplicates,dead_tails --severity error
 acdd lint --rule INV-NO-RAW-GIT
 
+# Diff-scoped pre-commit / branch checks (supports --staged, --changed, --base <REF>)
+acdd lint --staged
+acdd lint --base main
+
+# List active repository + embedded rules or run per-rule fixture evals in memory
+acdd lint --list-rules
+acdd lint eval
+
 # Regenerate the operator-managed allow-file baseline (.acdd/lint/allow.yaml)
 acdd lint --categories all --write-allow
 ```
@@ -195,13 +205,15 @@ acdd lint --categories all --write-allow
 `acdd lint` includes built-in language-agnostic design-depth checks under `arch`:
 - `arch.design_depth.tangle`: cross-module or >7-member symbol SCCs.
 - `arch.design_depth.shallow_module`: modules exposing >7 externally called functions without hiding more than they show.
-- `arch.design_depth.wide_directory`: directories with >15 source entries.
+- `arch.design_depth.wide_directory`: directories with >15 non-generated, non-stub source entries.
 - `arch.design_depth.field_leak`: cross-type `mutates` accesses to guarded fields.
+- `arch.design_depth.pass_through`: short single-call forwarding wrappers (`<= 5` lines by default).
+- `arch.design_depth.test_only_param`: production callable parameters passed only by test callers.
 
-Tune thresholds or disable individual rules in `.acdd/lint/*.yaml` under `design_depth:`, and use `.acdd/lint/allow.yaml` (updated explicitly via `--write-allow` or overridden with `--allow-file`) to suppress accepted legacy findings while failing on new ones.
+Tune thresholds or disable individual rules in `.acdd/lint/*.yaml` under `design_depth:` (or top-level `disabled_rules:`), and use `.acdd/lint/allow.yaml` (updated explicitly via `--write-allow` or overridden with `--allow-file`) to suppress accepted legacy findings while failing on new ones.
 
 ### MCP usage (`code_map_lint`)
-Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, and pagination (`limit`, `offset`, `generation`).
+Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, and pagination (`limit`, `offset`, `generation`).
 
 ### Enforcing lint automatically in workflow gates
 Attach `code.lint` to any `build` or `verify` gate inside `.acdd/workflows/default.yaml`:

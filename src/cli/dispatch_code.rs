@@ -428,6 +428,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             base,
             write_allow,
             allow_file,
+            list_rules,
         } => {
             if let Some(LintCommand::Eval {
                 rule: eval_rules_filter,
@@ -489,6 +490,33 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 .filter(|s| !s.is_empty())
                 .map(str::parse::<LintSeverity>)
                 .transpose()?;
+            let rule_ids: Option<Vec<String>> = rule.map(|list| {
+                list.into_iter()
+                    .map(|r| r.trim().to_owned())
+                    .filter(|r| !r.is_empty())
+                    .collect()
+            });
+            if list_rules {
+                let snapshot = ctx.services.open_strict_readonly_codemap();
+                let catalog = db_lint::rule_catalog(
+                    snapshot.as_ref().map(|s| s.reader()),
+                    Some(&ctx.adapter.architecture),
+                    parsed_categories.as_deref(),
+                    rule_ids.as_deref().filter(|r| !r.is_empty()),
+                    minimum_severity,
+                )?;
+                let val = serde_json::to_value(&catalog)?;
+                let rendered = (ctx.output_format != OutputFormat::Json).then(|| {
+                    crate::format::render_for_operation(
+                        &val,
+                        ctx.output_format,
+                        "code_map_lint",
+                        None,
+                        crate::format::OperationKind::Navigation,
+                    )
+                });
+                return Ok((val, rendered));
+            }
             let parsed_detail = parse_cli_detail(detail.as_deref())?;
             let page = QueryOptions::resolve(
                 &ctx.adapter.response,
@@ -497,12 +525,6 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 parsed_detail,
                 generation.clone(),
             )?;
-            let rule_ids: Option<Vec<String>> = rule.map(|list| {
-                list.into_iter()
-                    .map(|r| r.trim().to_owned())
-                    .filter(|r| !r.is_empty())
-                    .collect()
-            });
             let resolved_diff = crate::state_bridge::code_domain::resolve_cli_lint_diff(
                 ctx.root,
                 staged,

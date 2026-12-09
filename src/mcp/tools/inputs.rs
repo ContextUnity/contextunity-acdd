@@ -711,6 +711,9 @@ pub struct Lint {
     pub rules: Option<Vec<String>>,
     /// Optional minimum severity threshold (`warn` or `error`).
     pub severity: Option<LintSeverity>,
+    /// List active repository and embedded lint rules with origin and fix guidance instead of running lint.
+    #[serde(default)]
+    pub list_rules: bool,
     #[serde(flatten)]
     /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,
@@ -728,7 +731,7 @@ impl Lint {
 /// Built-in ACDD topic guide and workspace config scaffolding parameters.
 pub struct Guide {
     #[serde(default)]
-    /// Optional topic: query (default), lifecycle, acdd, gates, subtasks, code, docs, ast, adapter, init, or validate. The query index advertises enabled topics; known disabled topics return empty guidance.
+    /// Optional topic: query (default), lifecycle, acdd, gates, subtasks, code, docs, ast, lint, adapter, init, or validate. The query index advertises enabled topics; known disabled topics return empty guidance.
     pub topic: Option<String>,
     #[serde(default)]
     /// Overwrite existing scaffolded files when `topic == "init"`.

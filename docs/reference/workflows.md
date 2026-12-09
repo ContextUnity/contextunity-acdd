@@ -260,6 +260,8 @@ Every gate declares its exact context lenses in `context:` (either as a string s
 4. **Indexed `code-map.sqlite` doc edges** (`documents`, `references_doc`, `cites_doc`, `governs`, `governed_by` linking the document to any path or symbol in `admitted_scope`).
 5. **Global fallback rules** (`scope: ["**"]` or unlinked repo-wide documents — lowest priority, dropped first under budget pressure).
 
+> - INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES: `acdd-state` core context assembly and `DomainContextReq` remain domain-agnostic, deriving context lenses without hardcoding code, test, or review-signal symbols.
+
 ### Repository Memory, `memory_synthesis`, and Retrospective Pipeline
 
 - **Embedded `memory_synthesis` template**: Built-in `code.yaml` and `documentation.yaml` ship an opt-in `gate_templates.memory_synthesis` single-role gate template (`use: memory_synthesis`, `scope: [specs.memory]`) that synthesizes durable lessons from run blackboard notes/findings/decisions into `spec: memory` documents across any collection using the `memory` base. Downstream gates receive relevant memory rules automatically via `context: [specs.memories]` (or `specs.memory`) ranked by the 5-tier diff-aware policy above.
