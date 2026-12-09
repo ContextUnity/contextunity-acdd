@@ -215,7 +215,92 @@ fn push_route_origins(
     }
 }
 
+#[derive(Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct StoredExportName {
+    pub(crate) name: String,
+    pub(crate) local: Option<String>,
+    pub(crate) star: bool,
+    pub(crate) type_only: bool,
+}
+
 impl DependencyRegistry {
+    pub(crate) fn parse_node_bases_and_exports(
+        details_raw: &str,
+    ) -> (Option<String>, Vec<StoredExportName>) {
+        if !details_raw.contains("\"bases\"") && !details_raw.contains("\"exports\"") {
+            return (None, Vec::new());
+        }
+        #[derive(Default, serde::Deserialize)]
+        #[serde(default)]
+        struct Meta {
+            bases: Option<String>,
+            exports: Vec<StoredExportName>,
+        }
+        serde_json::from_str::<Meta>(details_raw)
+            .map(|m| (m.bases, m.exports))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn symbol_name_matches(candidate: &str, target: &str) -> bool {
+        let suffix_match = |a: &str, b: &str| {
+            a == b
+                || a.strip_suffix(b)
+                    .is_some_and(|p| p.ends_with('.') || p.ends_with("::"))
+        };
+        suffix_match(candidate, target) || suffix_match(target, candidate)
+    }
+
+    /// Collects enabled `(subclass_entrypoints, test_context_paths)` across bundled and local framework manifests.
+    pub(crate) fn dead_tails_manifest_rules(
+        &self,
+        workspace: &str,
+    ) -> (std::collections::HashSet<String>, Vec<String>) {
+        let mut subclasses = std::collections::HashSet::new();
+        let mut test_paths = Vec::new();
+        for name in self.effective_manifest_names(workspace) {
+            let Some(manifest) = self
+                .framework_manifests
+                .get(&(workspace.to_owned(), name.to_owned()))
+                .or_else(|| self.standard_framework_manifests.get(name))
+            else {
+                continue;
+            };
+            if !manifest.enabled {
+                continue;
+            }
+            subclasses.extend(manifest.subclass_entrypoints.iter().cloned());
+            for pattern in &manifest.test_context_paths {
+                if !test_paths.contains(pattern) {
+                    test_paths.push(pattern.clone());
+                }
+            }
+        }
+        (subclasses, test_paths)
+    }
+
+    pub(crate) fn matches_test_context_path(path: &str, patterns: &[String]) -> bool {
+        patterns.iter().any(|raw| {
+            let Some(pat) =
+                acdd_core::path_policy::normalize_rel_path(raw.trim().trim_matches('/'))
+            else {
+                return false;
+            };
+            if let Some((prefix, suffix)) = pat.split_once('*') {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                return [name, path].into_iter().any(|c| {
+                    c.len() >= prefix.len() + suffix.len()
+                        && c.starts_with(prefix)
+                        && c.ends_with(suffix)
+                });
+            }
+            path == pat
+                || path.starts_with(&format!("{pat}/"))
+                || path.contains(&format!("/{pat}/"))
+                || path.ends_with(&format!("/{pat}"))
+        })
+    }
+
     /// Loads the built-in framework rules without requiring dependency manifests.
     pub(crate) fn bundled_framework_rules() -> Self {
         let mut registry = Self::default();

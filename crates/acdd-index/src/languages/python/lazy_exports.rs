@@ -514,7 +514,9 @@ pub(super) fn extract<'tree>(
         for clause in clauses {
             let Some(names) = clause
                 .child_by_field_name("condition")
-                .and_then(|condition| export_names(condition, state.parameter, source, &state.sets))
+                .and_then(|condition| {
+                    export_names(condition, state.parameter, source, &state.sets)
+                })
             else {
                 return Vec::new();
             };

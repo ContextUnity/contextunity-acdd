@@ -12,7 +12,7 @@ pub use collect::is_dependency_manifest_filename;
 pub use framework_packs::named_binding_scope;
 pub(crate) use framework_packs::{
     active_component_module_additions, component_environment_config_path,
-    component_export_matches_provider, named_binding_project,
+    component_export_matches_provider, named_binding_project, StoredExportName,
 };
 pub use registry::DependencyRegistry;
 #[cfg(test)]

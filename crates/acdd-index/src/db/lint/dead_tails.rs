@@ -1,5 +1,7 @@
 use super::types::{is_test_context_path, LintScope, LintViolation};
+use crate::db::cycles::is_archived_path;
 use crate::db::reader::selectors as reader;
+use crate::languages::dependency_registry::{DependencyRegistry, StoredExportName};
 use crate::models::{
     details::NodeDetailFlags,
     tags::{CoverageStatus, EdgeKind, NodeKind},
@@ -7,9 +9,11 @@ use crate::models::{
 use crate::semantic::types::ValueExpr;
 use crate::typed_facts::{decode_facts, FlowState};
 use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::path::Path;
 
 pub(crate) struct DeadTailsNode {
     pub(crate) hash: i64,
@@ -29,6 +33,8 @@ pub(crate) struct DeadTailsNode {
     pub(crate) has_impl_trait: bool,
     pub(crate) has_trait_default: bool,
     pub(crate) has_tool_decorator: bool,
+    bases_raw: Option<String>,
+    exports_raw: Vec<StoredExportName>,
 }
 
 pub(crate) struct DanglingCall {
@@ -105,7 +111,7 @@ fn normalize_rust_mod_decl_qualname(qualname: &str, path: &str) -> Option<String
         .map(|(head, tail)| format!("{head}.{tail}"))
 }
 
-fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
+fn load_dead_tails_nodes(conn: &Connection, test_context_paths: &[String]) -> Result<LoadedNodes> {
     let mut nodes: HashMap<i64, DeadTailsNode> = HashMap::new();
     let mut cfg_test_mods: HashSet<String> = HashSet::new();
     let mut non_test_mod_decls: HashSet<String> = HashSet::new();
@@ -185,8 +191,11 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let is_test_ctx = base_test
             || has_cfg_test
             || is_test_context_path(&path)
+            || DependencyRegistry::matches_test_context_path(&path, test_context_paths)
             || qualname.contains(".tests.")
             || qualname.ends_with(".tests");
+        let (bases_raw, exports_raw) =
+            DependencyRegistry::parse_node_bases_and_exports(&details_raw);
 
         nodes.insert(
             hash,
@@ -208,6 +217,8 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
                 has_impl_trait,
                 has_trait_default,
                 has_tool_decorator: has_tool,
+                bases_raw,
+                exports_raw,
             },
         );
     }
@@ -242,15 +253,193 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
     })
 }
 
-fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
+fn seed_subclass_entrypoints(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    contains_children: &HashMap<i64, Vec<i64>>,
+    inherit_edges: &[(i64, i64)],
+    subclass_entrypoints: &HashSet<String>,
+    candidates: &HashSet<i64>,
+    roots: &mut HashSet<i64>,
+) {
+    if subclass_entrypoints.is_empty() {
+        return;
+    }
+    let matches_ep = |name: &str| {
+        subclass_entrypoints
+            .iter()
+            .any(|ep| DependencyRegistry::symbol_name_matches(name, ep))
+    };
+    let mut active: HashSet<i64> = HashSet::new();
+    for (&h, n) in nodes {
+        let Some(raw) = n.bases_raw.as_deref() else {
+            continue;
+        };
+        let trimmed = raw.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ' '));
+        if trimmed
+            .split(',')
+            .filter_map(|p| p.split(['[', ':']).next())
+            .any(|b| !b.trim().is_empty() && matches_ep(b.trim()))
+        {
+            active.insert(h);
+        }
+    }
+    for &(src, dst) in inherit_edges {
+        if nodes
+            .get(&dst)
+            .is_some_and(|d| matches_ep(&d.name) || matches_ep(&d.qualname))
+        {
+            active.insert(src);
+        }
+    }
+    while inherit_edges.iter().fold(false, |ch, &(s, d)| {
+        ch | (active.contains(&d) && active.insert(s))
+    }) {}
+    for cls in active {
+        if let Some(children) = contains_children.get(&cls) {
+            roots.extend(children.iter().filter(|c| candidates.contains(c)));
+        }
+    }
+}
+
+fn seed_manifest_entrypoints(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    dep_registry: &DependencyRegistry,
+    candidates: &HashSet<i64>,
+    roots: &mut HashSet<i64>,
+) {
+    if dep_registry.manifest_entrypoints().is_empty() {
+        return;
+    }
+    let mut by_path: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
+    for node in nodes.values() {
+        by_path.entry(node.path.as_str()).or_default().push(node);
+    }
+    for entry in dep_registry.manifest_entrypoints() {
+        if let Some((mod_part, callable)) = entry.target.split_once(':') {
+            let mod_path = mod_part.replace('.', "/");
+            for (&path, pnodes) in &by_path {
+                let Some(rel) = entry.relative_path(path) else {
+                    continue;
+                };
+                let stem = rel
+                    .strip_prefix("src/")
+                    .unwrap_or(rel)
+                    .rsplit_once('.')
+                    .map_or(rel, |(s, _)| s);
+                if stem == mod_path || stem == format!("{mod_path}/__init__") {
+                    roots.extend(
+                        pnodes
+                            .iter()
+                            .filter(|n| candidates.contains(&n.hash) && n.name == callable)
+                            .map(|n| n.hash),
+                    );
+                }
+            }
+            continue;
+        }
+        let Some(target_rel) = normalize_rel_path(entry.target.trim()) else {
+            continue;
+        };
+        let full = if entry.scope.is_empty() {
+            target_rel
+        } else {
+            format!("{}/{target_rel}", entry.scope)
+        };
+        let Some(pnodes) = by_path.get(full.as_str()) else {
+            continue;
+        };
+        let mut names = HashSet::new();
+        let (mut has_exports, mut has_star) = (false, false);
+        for n in pnodes {
+            if n.kind != NodeKind::Module.as_str() {
+                continue;
+            }
+            for e in &n.exports_raw {
+                has_exports = true;
+                if e.type_only {
+                    continue;
+                }
+                has_star |= e.star;
+                if let Some(l) = e.local.as_deref() {
+                    names.insert(l);
+                }
+                if !e.name.is_empty() {
+                    names.insert(e.name.as_str());
+                }
+            }
+        }
+        for n in pnodes {
+            if candidates.contains(&n.hash)
+                && ((!has_exports && n.is_public)
+                    || (has_exports
+                        && ((has_star && n.is_public) || names.contains(n.name.as_str()))))
+            {
+                roots.insert(n.hash);
+            }
+        }
+    }
+}
+
+fn seed_planned_seams(
+    conn: &Connection,
+    nodes: &HashMap<i64, DeadTailsNode>,
+    doc_edges: &[(i64, i64)],
+    candidates: &HashSet<i64>,
+    roots: &mut HashSet<i64>,
+) -> Result<()> {
+    let mut planned_syms = HashSet::new();
+    let mut planned_docs = HashSet::new();
+    let mut stmt = conn.prepare(
+        "SELECT d.path, d.referenced_symbols, n.node_hash FROM doc_sections d JOIN nodes n ON n.id = d.doc_id WHERE json_extract(n.details, '$.status') = 'planned'",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if !is_archived_path(&row.get::<_, String>(0)?) {
+            planned_docs.insert(row.get::<_, i64>(2)?);
+            if let Ok(refs) = serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?) {
+                planned_syms.extend(refs.into_iter().filter(|s| !s.is_empty()));
+            }
+        }
+    }
+    for &(src, dst) in doc_edges {
+        if planned_docs.contains(&src) && candidates.contains(&dst) {
+            roots.insert(dst);
+        }
+    }
+    if !planned_syms.is_empty() {
+        for &c in candidates {
+            if let Some(n) = nodes.get(&c) {
+                if planned_syms.iter().any(|s| {
+                    n.id == *s
+                        || DependencyRegistry::symbol_name_matches(&n.name, s)
+                        || DependencyRegistry::symbol_name_matches(&n.qualname, s)
+                }) {
+                    roots.insert(c);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn load_dead_tails_graph(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+) -> Result<DeadTailsGraph> {
+    let dep_registry = workspace_root
+        .map(|root| DependencyRegistry::collect(Some(root)))
+        .unwrap_or_else(DependencyRegistry::bundled_framework_rules);
+    let (subclass_entrypoints, test_context_paths) = dep_registry.dead_tails_manifest_rules("");
     let LoadedNodes {
         nodes,
         node_names,
         module_names,
-    } = load_dead_tails_nodes(conn)?;
+    } = load_dead_tails_nodes(conn, &test_context_paths)?;
 
     let mut fwd_set: HashMap<i64, HashSet<i64>> = HashMap::new();
     let mut contains_children: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut inherit_edges: Vec<(i64, i64)> = Vec::new();
+    let mut doc_edges: Vec<(i64, i64)> = Vec::new();
     let mut trait_members: HashSet<i64> = HashSet::new();
     let mut implements_connected: HashSet<i64> = HashSet::new();
     let mut non_test_ref_targets: HashSet<i64> = HashSet::new();
@@ -261,20 +450,28 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
         let mut stmt = conn.prepare(&format!(
             "SELECT src_hash, kind, dst_hash
              FROM edges
-             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{contains}', '{handles}', 'routes_to', 'dispatches', 'listens_to')",
+             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', 'routes_to', 'dispatches', 'listens_to', 'exports')",
             calls = EdgeKind::Calls.as_str(),
             refs = EdgeKind::References.as_str(),
             possible = EdgeKind::PossibleCalls.as_str(),
             impls = EdgeKind::Implements.as_str(),
+            inherits = EdgeKind::Inherits.as_str(),
+            bases = EdgeKind::Bases.as_str(),
             contains = EdgeKind::Contains.as_str(),
             handles = EdgeKind::Handles.as_str(),
+            ref_doc = EdgeKind::ReferencesDoc.as_str(),
+            docs = EdgeKind::Documents.as_str(),
+            gov = EdgeKind::Governs.as_str(),
         ))?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let src: i64 = row.get(0)?;
             let kind_str: String = row.get(1)?;
             let dst: i64 = row.get(2)?;
-            if matches!(kind_str.as_str(), "routes_to" | "dispatches" | "listens_to") && src != dst
+            if matches!(
+                kind_str.as_str(),
+                "routes_to" | "dispatches" | "listens_to" | "exports"
+            ) && src != dst
             {
                 if let Some(src_node) = nodes.get(&src) {
                     if !src_node.is_test_ctx && nodes.contains_key(&dst) {
@@ -296,7 +493,14 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
                         contains_children.entry(src).or_default().push(dst);
                     }
                 }
+                Some(EdgeKind::Inherits | EdgeKind::Bases) => {
+                    inherit_edges.push((src, dst));
+                }
+                Some(EdgeKind::ReferencesDoc | EdgeKind::Documents | EdgeKind::Governs) => {
+                    doc_edges.push((src, dst));
+                }
                 Some(EdgeKind::Implements) => {
+                    inherit_edges.push((src, dst));
                     implements_connected.insert(src);
                     implements_connected.insert(dst);
                 }
@@ -349,7 +553,12 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
     let mut candidates = HashSet::new();
     let mut roots = HashSet::new();
     for node in nodes.values() {
-        if !is_callable_kind(&node.kind) || node.generated || node.is_test_ctx {
+        if !is_callable_kind(&node.kind)
+            || node.generated
+            || node.is_test_ctx
+            || node.name.is_empty()
+            || node.name == "<lambda>"
+        {
             continue;
         }
         candidates.insert(node.hash);
@@ -367,6 +576,17 @@ fn load_dead_tails_graph(conn: &Connection) -> Result<DeadTailsGraph> {
             roots.insert(node.hash);
         }
     }
+
+    seed_planned_seams(conn, &nodes, &doc_edges, &candidates, &mut roots)?;
+    seed_subclass_entrypoints(
+        &nodes,
+        &contains_children,
+        &inherit_edges,
+        &subclass_entrypoints,
+        &candidates,
+        &mut roots,
+    );
+    seed_manifest_entrypoints(&nodes, &dep_registry, &candidates, &mut roots);
 
     propagate_nested_contains(&nodes, &contains_children, &candidates, &mut fwd_set);
     wire_indexed_callbacks_and_unresolved_receivers(
@@ -822,8 +1042,16 @@ fn collect_dangling_calls(
 }
 
 pub(crate) fn collect_dead_tails(conn: &Connection, scope: &str) -> Result<DeadTailsReport> {
+    collect_dead_tails_with_root(conn, scope, None)
+}
+
+pub(crate) fn collect_dead_tails_with_root(
+    conn: &Connection,
+    scope: &str,
+    workspace_root: Option<&Path>,
+) -> Result<DeadTailsReport> {
     let (lower, upper) = reader::path_bounds(scope);
-    let graph = load_dead_tails_graph(conn)?;
+    let graph = load_dead_tails_graph(conn, workspace_root)?;
     let prod_live = compute_prod_live(&graph);
     let dead: HashSet<i64> = graph
         .candidates
@@ -888,7 +1116,7 @@ pub(super) fn collect_dead_tails_violations(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let sql_scope = scope.exact_prefix().unwrap_or("");
-    let report = collect_dead_tails(conn, sql_scope)?;
+    let report = collect_dead_tails_with_root(conn, sql_scope, workspace_root)?;
 
     for (rule_id, label, items) in [
         (

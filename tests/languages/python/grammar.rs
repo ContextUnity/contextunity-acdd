@@ -81,3 +81,63 @@ def standalone_helper(x: int) -> int:
         }
     });
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn test_python_property_setter_and_inline_lambda_classification() {
+    use acdd_index::models::tags::NodeKind;
+
+    let source = r#"
+from functools import cached_property
+
+class Config:
+    def __init__(self):
+        self._port = 8080
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    @port.setter
+    def port(self, value: int) -> None:
+        self._port = value
+
+    @cached_property
+    def label(self) -> str:
+        return "cfg"
+
+    def _private_helper(self) -> int:
+        items = [1, 2, 3]
+        return sum(map(lambda x: x + 1, items))
+
+def _standalone_helper() -> int:
+    fn = lambda y: y * 2
+    return fn(2)
+"#;
+    let facts = ExtractorHarness::for_lang("python")
+        .at_path("config.py")
+        .extract(source);
+
+    let props: Vec<&str> = facts
+        .nodes
+        .iter()
+        .filter(|n| n.kind == NodeKind::Property)
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(props, vec!["port", "port", "label"]);
+
+    let callables: Vec<(&str, NodeKind)> = facts
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.kind, NodeKind::Function | NodeKind::Method))
+        .map(|n| (n.name.as_str(), n.kind))
+        .collect();
+    assert!(callables.contains(&("_private_helper", NodeKind::Method)));
+    assert!(callables.contains(&("_standalone_helper", NodeKind::Function)));
+    assert!(
+        !callables
+            .iter()
+            .any(|(name, _)| *name == "port" || *name == "label"),
+        "properties must not be classified as callable functions/methods: {callables:?}"
+    );
+}

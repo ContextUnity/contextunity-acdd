@@ -7,7 +7,11 @@ use crate::languages::types::SyntaxContext;
 use crate::models::{Edge, Facts, Node};
 use serde_json::json;
 
-fn decorator_binds_at_module(decorator: tree_sitter::Node<'_>, source: &str, receiver: &str) -> bool {
+fn decorator_binds_at_module(
+    decorator: tree_sitter::Node<'_>,
+    source: &str,
+    receiver: &str,
+) -> bool {
     if lexical_binding_owner(decorator, source, receiver)
         .is_some_and(|owner| owner.kind() == "module")
     {
@@ -100,7 +104,11 @@ fn extract_decorator_candidate(
                 name = argument
                     .child_by_field_name("value")
                     .and_then(|node| literal_name(node, ctx.source));
-                name_status = if name.is_some() { "explicit" } else { "dynamic" };
+                name_status = if name.is_some() {
+                    "explicit"
+                } else {
+                    "dynamic"
+                };
             }
         }
     }
@@ -133,7 +141,10 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     });
     if !candidates.is_empty() {
         if let Some(function) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-            function.set_detail(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS, json!(candidates));
+            function.set_detail(
+                crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS,
+                json!(candidates),
+            );
         }
     }
 }
@@ -200,9 +211,7 @@ pub(super) fn protocol_entrypoint_role(node: Syntax<'_>, name: &str) -> Option<&
 }
 
 pub(super) fn module_assignment(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    if ctx.kind() != "assignment"
-        || !ctx.ancestor(2).is_some_and(|node| node.kind() == "module")
-    {
+    if ctx.kind() != "assignment" || !ctx.ancestor(2).is_some_and(|node| node.kind() == "module") {
         return;
     }
     let Some(left) = ctx
@@ -226,7 +235,9 @@ pub(super) fn module_assignment(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) 
         .map(|m| m.id.clone())
         .unwrap_or_else(|| ctx.owner.to_owned());
     if let Some(module) = facts.nodes.iter_mut().find(|node| node.id == module_id) {
-        let events = module.detail_entry_mut(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS).as_array_mut();
+        let events = module
+            .detail_entry_mut(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS)
+            .as_array_mut();
         if let Some(events) = events {
             events.push(json!({"name":name,"callee":callee,"line":ctx.line()}));
         } else {
@@ -280,7 +291,11 @@ fn imported_constructor(
         .nodes
         .iter()
         .find(|node| node.id == module_id)
-        .and_then(|module| module.detail_entry(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS).as_array())
+        .and_then(|module| {
+            module
+                .detail_entry(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS)
+                .as_array()
+        })
         .is_some_and(|events| {
             events.iter().any(|event| {
                 event["name"] == alias
@@ -299,7 +314,10 @@ fn confirmed_instance(
     modules: &[String],
     constructor: &str,
 ) -> bool {
-    let Some(events) = module.detail_entry(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS).as_array() else {
+    let Some(events) = module
+        .detail_entry(crate::models::details::NodeDetailKey::ASSIGNMENT_EVENTS)
+        .as_array()
+    else {
         return false;
     };
     let mut bindings = events.iter().filter(|event| {
@@ -349,7 +367,9 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
         .filter(|node| {
             matches!(
                 node.kind,
-                crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+                crate::models::tags::NodeKind::Function
+                    | crate::models::tags::NodeKind::Method
+                    | crate::models::tags::NodeKind::Property
             ) && node
                 .detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS)
                 .is_array()
@@ -359,7 +379,10 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
     let mut seen_ids: std::collections::HashSet<String> =
         facts.nodes.iter().map(|node| node.id.clone()).collect();
     for function in functions {
-        let Some(candidates) = function.detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS).as_array() else {
+        let Some(candidates) = function
+            .detail_entry(crate::models::details::NodeDetailKey::DECORATED_REGISTRATIONS)
+            .as_array()
+        else {
             continue;
         };
         for candidate in candidates {
@@ -417,11 +440,10 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             } else {
                 registration_kind
             };
-            let id = format!(
-                "{id_prefix}:{}:{line}:{}",
-                function.path, function.name
-            );
-            let Some(registration_kind_tag) = crate::models::tags::NodeKind::parse(registration_kind) else {
+            let id = format!("{id_prefix}:{}:{line}:{}", function.path, function.name);
+            let Some(registration_kind_tag) =
+                crate::models::tags::NodeKind::parse(registration_kind)
+            else {
                 continue;
             };
             if !seen_ids.insert(id.clone()) {
