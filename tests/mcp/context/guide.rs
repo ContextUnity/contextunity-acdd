@@ -659,3 +659,132 @@ fn guide_content_and_surfaces_matrix() {
 
     harness.finish().expect("guide cleanup");
 }
+
+#[test]
+fn rule_catalog_and_docs_check_matrix() {
+    let (workspace, harness) = McpTestHarness::indexed_workspace(&[
+        ("src/lib.rs", "pub fn catalog_seed() {}\n"),
+        (
+            "docs/guide.md",
+            "---\ntitle: Catalog Guide\ndoc_type: guide\n---\n# Catalog Guide\n\n> - INV-TEST-LOCAL: Local test invariant.\n",
+        ),
+    ]);
+    let mut harness = harness.expect("indexed catalog workspace");
+
+    // 1. Embedded-only catalog across CLI --list-rules, CLI/MCP guide lint, and MCP code_map_lint(list_rules=true)
+    let cli_list = run_cli_json(&workspace, &["lint", "--list-rules"]);
+    assert!(
+        cli_list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_list.stderr)
+    );
+    let cli_val: Value = serde_json::from_slice(&cli_list.stdout).unwrap();
+    assert_eq!(cli_val["mode"], "rule_catalog");
+    assert_eq!(cli_val["repository_count"], 0);
+    assert!(cli_val["embedded_count"].as_u64().unwrap_or(0) >= 15);
+    let mut mcp_list = harness
+        .payload("code_map_lint", json!({"list_rules": true}))
+        .expect("mcp code_map_lint list_rules");
+    if let Some(obj) = mcp_list.as_object_mut() {
+        obj.remove("freshness");
+    }
+    assert_eq!(mcp_list, cli_val);
+    let guide_val = harness
+        .payload("acdd_guide", json!({"topic": "lint"}))
+        .expect("mcp acdd_guide lint");
+    assert_eq!(guide_val, cli_val);
+    let cli_guide = run_cli_json(&workspace, &["guide", "lint"]);
+    assert!(cli_guide.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cli_guide.stdout).unwrap(),
+        cli_val
+    );
+
+    let rules = cli_val["rules"].as_array().expect("rules array");
+    for required_id in [
+        "arch.design_depth.pass_through",
+        "syntax.weakened_assertion",
+        "dead_tails.unreachable",
+    ] {
+        let entry = rules
+            .iter()
+            .find(|r| r["id"] == required_id)
+            .unwrap_or_else(|| panic!("missing catalog rule {required_id}"));
+        assert_eq!(entry["origin"], "embedded");
+        assert!(entry["fix"].as_str().is_some_and(|s| !s.trim().is_empty()));
+    }
+
+    let cli_md = run_cli(&workspace, &["lint", "--list-rules"]);
+    assert!(cli_md.status.success());
+    let md_text = String::from_utf8(cli_md.stdout).unwrap();
+    assert!(md_text.contains("arch.design_depth.pass_through") && md_text.contains("embedded"));
+    let guide_md = run_cli(&workspace, &["guide", "lint"]);
+    assert!(guide_md.status.success());
+    let guide_md_text = String::from_utf8(guide_md.stdout).unwrap();
+    assert!(guide_md_text.contains("arch.design_depth.pass_through"));
+
+    // 2. Repository rule + disabled embedded rule
+    workspace.write(
+        "acdd.yaml",
+        "roots: [src]\ndocs: [docs]\nlint_dirs: [.acdd/lint]\n",
+    );
+    workspace.write(
+        ".acdd/lint/rules.yaml",
+        "zones:\n  core:\n    - \"src/**\"\ndisabled_rules:\n  - arch.design_depth.pass_through\nrules:\n  - id: ARCH-LOCAL-SAMPLE\n    invariant: INV-TEST-LOCAL\n    severity: error\n    kind: ast_pattern\n    from:\n      zones: [core]\n    ast_pattern: \"todo!()\"\n    fix: \"Remove todo!()\"\n",
+    );
+    let updated_val: Value =
+        serde_json::from_slice(&run_cli_json(&workspace, &["lint", "--list-rules"]).stdout)
+            .unwrap();
+    let updated_rules = updated_val["rules"].as_array().unwrap();
+    let repo_rule = updated_rules
+        .iter()
+        .find(|r| r["id"] == "ARCH-LOCAL-SAMPLE")
+        .expect("repo rule in catalog");
+    assert_eq!(repo_rule["origin"], "repository");
+    assert_eq!(repo_rule["fix"], "Remove todo!()");
+    assert!(!updated_rules
+        .iter()
+        .any(|r| r["id"] == "arch.design_depth.pass_through"));
+    assert!(updated_val["disabled_rules"]
+        .as_array()
+        .is_some_and(|d| d.contains(&json!("arch.design_depth.pass_through"))));
+    assert!(updated_rules
+        .iter()
+        .any(|r| r["id"] == "arch.design_depth.test_only_param"));
+
+    // 3. acdd docs check verification matrix
+    let ok_check = run_cli(&workspace, &["docs", "check"]);
+    assert!(
+        ok_check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_check.stderr)
+    );
+
+    // Missing invariant section for error rule
+    workspace.write(
+        "docs/guide.md",
+        "---\ntitle: Catalog Guide\ndoc_type: guide\n---\n# Catalog Guide\nNo invariant here.\n",
+    );
+    let missing_inv = run_cli(&workspace, &["docs", "check"]);
+    assert!(!missing_inv.status.success());
+    let missing_inv_err = String::from_utf8_lossy(&missing_inv.stderr);
+    assert!(
+        missing_inv_err.contains("ARCH-LOCAL-SAMPLE") && missing_inv_err.contains("INV-TEST-LOCAL"),
+        "expected missing invariant error, got: {missing_inv_err}"
+    );
+
+    // Unknown zone in acdd-rule + missing rule id reference
+    workspace.write(
+        "docs/guide.md",
+        "---\ntitle: Catalog Guide\ndoc_type: guide\n---\n# Catalog Guide\n\n> - INV-TEST-LOCAL: Local test invariant.\n\nSee `ARCH-MISSING-RULE`.\n\n```acdd-rule\nid: ARCH-BAD-ZONE\nkind: forbid_dependency\nfrom:\n  zones: [ghost_zone]\nto:\n  zones: [core]\n```\n",
+    );
+    let bad_doc = run_cli(&workspace, &["docs", "check"]);
+    assert!(!bad_doc.status.success());
+    let bad_doc_err = String::from_utf8_lossy(&bad_doc.stderr);
+    assert!(
+        bad_doc_err.contains("ARCH-MISSING-RULE") && bad_doc_err.contains("ghost_zone"),
+        "expected missing rule and unknown zone errors, got: {bad_doc_err}"
+    );
+
+    harness.finish().expect("catalog cleanup");
+}

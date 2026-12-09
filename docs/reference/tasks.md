@@ -177,6 +177,8 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    for unindexed targets uses the same quote-aware SQL identifier keys as graph linking.
    `code.signature_scope` checks callable signatures only.
 
+> - INV-NO-HARDCODED-REVIEW-PROOF-KIND: `acdd-state` execution and machine transitions stay decoupled from hardcoded `Review` proof kinds or review-signal structs, relying on declarative workflow gate definitions.
+
 ---
 
 ## Task snapshots

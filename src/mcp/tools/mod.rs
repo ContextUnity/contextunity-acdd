@@ -109,7 +109,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Run unified architectural, graph hygiene, syntax, and documentation lint rules across the workspace or a target path/glob. Default categories: arch, syntax, docs."
+        description = "Run unified architectural, graph hygiene, syntax, and documentation lint rules across the workspace or a target path/glob, or pass `list_rules=true` to list the active rule catalog with origin and fix text. Default categories: arch, syntax, docs."
     )]
     async fn code_map_lint(&self, Parameters(p): Parameters<Lint>) -> CallToolResult {
         code_tools::code_map_lint(self, p).await
