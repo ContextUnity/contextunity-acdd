@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-10
+
 ### Added
 
 - **Rule Evals, Embedded Universal Rule Pack, Diff-Scoped Lint & Unified Rule Catalog (`LN-003`)**: Added per-rule `fix:` guidance and `examples:` (`fail`/`pass`/`skip`) fixtures with in-memory `acdd lint eval`, embedded language-agnostic rules (`arch.design_depth.pass_through`, `arch.design_depth.test_only_param`, `syntax.cognitive_complexity_exceeded`, plus refined LN-002 design-depth exclusions), `--staged`/`--changed`/`--base` diff-scoped lint with `syntax.weakened_assertion` and `duplicates.reuse_hint`, declarative `FrameworkManifest` `subclass_entrypoints`/`test_context_paths` + `EdgeKind::Exports`/`planned_seams` dead-tails hardening, and a single canonical rule catalog exposed via `acdd lint --list-rules`, `acdd guide lint`, MCP `code_map_lint(list_rules=true)`, `acdd docs check` rule/invariant validation, and generated website rules docs.
@@ -18,6 +20,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **Unified swarm gates, `swarm:` executor, extended `when:`, operational `acdd swarm`, & peer blackboard (`AC-005`)**: Added first-class `swarm: { over, gates, max_concurrency?, supervisor? }` dynamic sharding, `mode: linear | parallel` containers with consolidated rejection barriers, `GateDef.coordinator` groups, `ClaimResp.inputs` propagation, extended boolean `when:` predicates (`tags`, `spec.*`, `input.*`, `<gate_id>.*`, `item.*`, `event.*`, `diff.*`) across root/container/shard gates, lock-free `save: none` SQLite CAS execution, operational `acdd swarm claim | pulse | wait` (`acdd_state` `swarm_claim | swarm_pulse | swarm_wait`) with `DomainProvider::swarm_health`, and `@mention` / `thread_id` / monotonic `seq` / zero-token `acdd blackboard --action wait` (`acdd_blackboard(action="wait")`) backed by SQLite `v5` migrations.
 
 ### Changed
+
+- **File-size warning threshold and domain-seam splits**: Raised the repository `max_file_prod_lines` warning threshold from `800` to `1000` (the `1200` error ceiling is unchanged) and added `INV-SPLIT-ALONG-DOMAIN-SEAMS`: a change that touches an oversized file or an overly complex callable splits it along domain seams, never by line count. Agent guidance in `AGENTS.md`, `skills/`, and `.acdd/workflows/default.yaml` follows it, and `skills/` no longer reference repository-specific invariants.
+- **Lint reference documentation**: Documented every built-in lint rule id, `code_map_lint` parameters, rule/selector/`examples:` fields, Git-baseline ratchets, and `disabled_rules` matching, and corrected the `docs`, `duplicates`, and `cycles` category descriptions in `README.md` and on the website.
 
 - **Execution-only `ProofKind` & declarative `proofs.review` (`AC-012`)**: Retired `ProofKind::Review`, `ReviewEvidence`, `review_evidence`, and `weakened_assertions` with zero legacy shims; expressed structured review verdicts declaratively via `proofs.review` (`CustomSchema`) in `base.yaml`, `code.yaml`, `documentation.yaml`, and `.acdd/workflows/default.yaml`, unified CLI/MCP `custom_evidence` submission, and enforced execution-only `ProofKind` in `.acdd/lint/rules.yaml`.
 - **Declarative `fail:` rejection routing (`AC-012`)**: Replaced hardcoded `fail_drift` and `RejectionKind` dispatch with scalar or priority-ordered `fail: { <kind>: <gate> | { to, reset_context? } }` maps validated statically against proof `rejection_kinds`, deterministic barrier resolution in `mode: parallel`, and explicit `reset_context` session rotation.
@@ -470,7 +475,11 @@ Initial public release of the pure-Rust `contextunity-forge-mcp` MCP server and 
 
 - **Initial Native Rust Forge Engine**: Released the standalone `contextunity-forge-mcp` MCP server and CLI featuring Tree-sitter AST indexing (`.forge/code-map.sqlite`), single-shot digest-verified symbol reads (`forge_read`), `ast_grep_search`, living documentation indexing, deterministic Merkle commitments, and SQLite task/milestone lifecycle management.
 
-[Unreleased]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.8.2...v0.9.0
+[0.8.2]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.8.1...v0.8.2
+[0.8.1]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/ContextUnity/contextunity-acdd/compare/v0.6.1...v0.6.2

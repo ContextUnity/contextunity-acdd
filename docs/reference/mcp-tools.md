@@ -360,12 +360,47 @@ Missing-table or missing-column SQL errors retain the SQLite error and append a 
 
 `code_map_lint` (CLI: `acdd lint`) evaluates up to six categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`), defaulting to `["arch", "syntax", "docs"]`:
 
-- **`acdd-rule` blocks**: Fenced ` ```acdd-rule ` YAML blocks inside non-archive Markdown docs declare machine-enforced rules (`id`, `invariant?`, `severity?`, `kind`, `from?`, `to?`, `owner_paths?`, `entrypoints?`, `zones?`, `depth?`, `edge_kinds?`, `confidences?`, `include_tests?`, `ast_pattern?`, `message?`) validated against `.acdd/lint/*.yaml` `zones`.
-- **Eight `ArchRuleKind` primitives**: `forbid_dependency`, `allow_only_dependencies`, `single_owner`, `forbid_cycles`, `boundary_entry`, `must_implement`, `doc_integrity`, and `ast_pattern`.
-- **`syntax` checks**: Evaluates stored Tree-sitter parser diagnostics (`syntax.parse`), `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, and `syntax.cognitive_complexity_exceeded` (default threshold `20`, configurable via `.acdd/lint/*.yaml` `complexity.max_cognitive_complexity`, `complexity.severity`, and `complexity.invariant`, while AST `cognitive_complexity` and `max_nesting_depth` remain available in `node.details`).
-- **`duplicates`, `cycles`, and `dead_tails` checks**: `duplicates` hashes Type-2 normalized AST-statement fingerprint windows (`exact`, `block`, `similar`, excluding tests by default); `cycles` reports multi-node non-test/non-archive module/file `imports` SCCs (`cycles.scc`, distinct from call recursion and enforceable at `error` via `forbid_cycles`); `dead_tails` computes workspace-wide production liveness (treating `EdgeKind::Exports`, framework `subclass_entrypoints`/`test_context_paths`, and `status: planned` spec `referenced_symbols` as live/planned seams) and reports `dead_tails.phantom_tested`, `dead_tails.unreachable`, `dead_tails.dangling_call` (`error`), and—when `.acdd/lint/*.yaml` `unused_public_api: true` is configured—`dead_tails.unused_public_api` (`error` on unused/test-only `pub use` re-exports and internal `pub` items lacking non-test cross-module production callers).
-- **`docs` checks**: Surfaces stored Markdown/frontmatter/rule errors, stale or multi-match symbol claims on indexed code files (`docs.stale_symbol_range`), duplicate non-contract `INV-*` declarations, and orphan invariants lacking a verified `governs` link or `acdd-rule` (plus `docs.unused_arch_zone` warnings for unreferenced zones; broken doc links are surfaced by `code_map_analyze`). Archived paths (`*/archive/*`) are excluded.
+- **Parameters**: `target` (aliases `path`, `file_path`; file, directory, or glob), `categories`, `rules` (exact rule IDs; repository rules named after an invariant, such as `INV-CORE-LEAF`, match by their `id`), `severity` (minimum `warn` (default) or `error`), `list_rules`, and standard paging (`limit`, `offset`, `generation`, `detail`, `worktree`, `format`). Diff-scoped lint (`--staged`/`--changed`/`--base`), `--live-edit`, `--write-allow`/`--allow-file`, and `acdd lint eval` are CLI-only; see [`acdd lint`](cli.md#unified-architectural-and-documentation-lint-acdd-lint).
+- **`acdd-rule` blocks**: Fenced ` ```acdd-rule ` YAML blocks inside non-archive Markdown docs declare machine-enforced rules (`id`, `invariant?`, `severity?` (default `error`), `kind`, `from?`, `to?`, `owner_paths?`, `entrypoints?`, `zones?`, `depth?`, `edge_kinds?`, `confidences?`, `include_tests?`, `ast_pattern?`, `message?`, `fix?`, `examples?`) validated against `.acdd/lint/*.yaml` `zones`. The schema is the same `ArchRuleSpec` used in `.acdd/lint/*.yaml` `rules:` ([configuration](configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml)).
+- **Eight `ArchRuleKind` primitives**: `forbid_dependency`, `allow_only_dependencies`, `single_owner`, `forbid_cycles`, `boundary_entry`, `must_implement`, `doc_integrity`, and `ast_pattern`. A `doc_integrity` rule re-reports the `docs` findings on its `from` paths under its own rule ID in the `arch` category with the rule's `severity` and `fix` (orphan invariants and stale symbol ranges take the rule severity; other findings keep at least their default severity).
+- **Allow baseline**: every run filters findings listed in `.acdd/lint/allow.yaml` (`rule_id`, `path`, optional `symbol`/`target`; line-independent) and reports the suppressed count; only CLI `--write-allow` regenerates the file.
 - **Rule catalog (`list_rules: true`)**: Returns the canonical catalog of active repository and embedded rules with `origin`, `category`, `kind`, `severity`, `invariant`, `selectors`, and `fix` text (matching `acdd lint --list-rules` and `acdd_guide(topic="lint")`).
+
+### Built-in lint rule IDs
+
+Embedded rules appear in the rule catalog with `origin: embedded`; disable them through `.acdd/lint/*.yaml` `disabled_rules`, `design_depth.disabled_rules`, or `complexity.disabled_rules` ([configuration](configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml)).
+
+| Category | Rule ID | Default severity | Reports | Tuning |
+| --- | --- | --- | --- | --- |
+| `arch` | `arch.design_depth.tangle` | `warn` | Cross-module dependency cycle or intra-module SCC larger than the member limit | `design_depth.tangle_max_members` (`7`) |
+| `arch` | `arch.design_depth.shallow_module` | `warn` | Module exposing many externally called functions relative to hidden helpers (generated files and thin stubs excluded) | `design_depth.shallow_module_min_external_fns` (`7`) |
+| `arch` | `arch.design_depth.wide_directory` | `warn` | Directory with too many non-generated, non-stub source files and subdirectories | `design_depth.wide_directory_max_entries` (`15`) |
+| `arch` | `arch.design_depth.field_leak` | `warn` | Type field mutated (`mutates` edge) from outside its owning type | `design_depth.field_leak_enabled`, `field_leak_guarded_types` |
+| `arch` | `arch.design_depth.pass_through` | `warn` | Production callable forwarding its parameters in one delegation call without logic | `design_depth.pass_through_max_lines` (`5`) |
+| `arch` | `arch.design_depth.test_only_param` | `warn` | Production callable parameter passed only from test callers | `design_depth.disabled_rules` |
+| `syntax` | `syntax.parse` | `error` | Stored Tree-sitter parse error in an admitted source file | — |
+| `syntax` | `syntax.fact_budget_exceeded` | `complexity.severity` | Callable exceeding the ValueFlow extraction fact budget | `complexity.severity` |
+| `syntax` | `syntax.intra_crate_type_homonym` | `complexity.severity` | Duplicate nominal type name inside one crate/package | `complexity.severity` |
+| `syntax` | `syntax.file_prod_lines_exceeded` | `complexity.severity`; `error` for the ratchet | File whose last non-test production line exceeds `max_file_prod_lines`; above `max_file_prod_lines_error` it is an `error` only when the file is new or grew versus the Git baseline | `complexity.max_file_prod_lines`, `max_file_prod_lines_error` (unset = off) |
+| `syntax` | `syntax.cognitive_complexity_exceeded` | `complexity.severity` | Production callable above the cognitive complexity limit; in a Git repository only new callables or scores that rose versus the Git baseline are reported | `complexity.max_cognitive_complexity` (`20`) |
+| `syntax` | `syntax.weakened_assertion` | `warn` | Diff-scoped only: changed test file removed, relaxed, or skipped assertions versus the diff baseline | — |
+| `duplicates` | `duplicates.<match_type>` (`exact`, `block`, or `similar`) | `warn`; `error` for `exact`/`similar` groups containing a callable changed in the diff scope | Type-2 normalized AST-statement clones of at least `5` lines (tests excluded), reported under the group's match type; the rule catalog lists this family as `duplicates.ast_clone` | — |
+| `duplicates` | `duplicates.reuse_hint` | `warn` | Ranked semantic overlap with an existing canonical owner (also emitted in diff-scoped runs that omit `--categories`) | — |
+| `dead_tails` | `dead_tails.unreachable` | `warn` | Production callable unreachable from entrypoints, exports, framework `subclass_entrypoints`/`test_context_paths`, or `status: planned` spec `referenced_symbols` | — |
+| `dead_tails` | `dead_tails.phantom_tested` | `warn` | Production callable reachable only from tests | — |
+| `dead_tails` | `dead_tails.dangling_call` | `error` | Unresolved internal reference or call | — |
+| `dead_tails` | `dead_tails.unused_public_api` | `error` | Unused or test-only `pub use` re-export or internal `pub` item without a non-test cross-module production caller | Opt-in `unused_public_api: true`; task gates defer blueprint `outgoing_seams` |
+| `cycles` | `cycles.scc` | `warn` | Multi-node non-test, non-archive module/file `imports` SCC (distinct from call recursion; enforce at `error` with a `forbid_cycles` rule) | — |
+| `docs` | `docs.stored_error` | `error` | Indexing error stored for a non-archive Markdown/MDX document (for example invalid frontmatter) | — |
+| `docs` | `docs.broken_symbol_claim` | `error` | Code claim that resolves to no indexed declaration in its target file | — |
+| `docs` | `docs.stale_symbol_range` | `warn` | Symbol claim whose `#L<start>-L<end>` range no longer matches the indexed declaration, or matches several | — |
+| `docs` | `docs.duplicate_invariant` | `error` | Non-contract `INV-*` ID declared in more than one document | — |
+| `docs` | `docs.orphan_invariant` | `warn` | Invariant without a verified `governs` link or enforcing `acdd-rule` | — |
+| `docs` | `docs.invalid_arch_rule` | `error` | `acdd-rule` block that fails `ArchRuleSpec` validation | — |
+| `docs` | `docs.duplicate_rule_id` | `error` | `acdd-rule` ID already declared by another rule | — |
+| `docs` | `docs.unused_arch_zone` | `warn` | Declared zone referenced by no rule's `zones`, `from.zones`, or `to.zones` | — |
+
+The `docs` category excludes archived paths (`*/archive/*`) and does not check Markdown links or heading anchors; run `acdd docs check`, the `docs.links` gate check, or `code_map_analyze` on a document for broken links. AST `cognitive_complexity` and `max_nesting_depth` remain available in `node.details` for every callable.
 
 ## Documentation queries
 

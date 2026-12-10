@@ -123,7 +123,7 @@ guidance:
       - "Use closed `enum`s, validated newtypes, `From`/`TryFrom`, `&dyn Trait`, and non-generic inner fns (no mirror `Mcp*` structs or magic strings)."
       - "Borrow `&str`/`&Path`/`Cow<'_, str>` and intern repeated symbols (`Arc<str>`, `CompactTag`); hash via `acdd_core::format::sha256_serde_json` and bind codecs with `struct_codecs!`."
       - "Batch Git/SQLite/spec reads (`git cat-file --batch`, single `ls-tree`, preloaded `BTreeMap`); prove `Ok(None) => slow_path` non-fallbacks and benchmark hot paths on `--release`."
-      - "Run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs before editing; reuse adjacent owners/DTO fields; split >600-800 LOC modules; guard UTF-8 `is_char_boundary` and empty scopes."
+      - "Run `code_map_impact`/`ast_grep_search` across `archive`/`sync`/`restore`/examples/docs before editing; reuse adjacent owners/DTO fields; when touching a file >1000 LOC or a callable with cognitive complexity >20, split it along domain seams (`INV-SPLIT-ALONG-DOMAIN-SEAMS`), never by line count; guard UTF-8 `is_char_boundary` and empty scopes."
       - "Never add language-name checks in universal `linker/` or `db/lint/` or write parallel walkers/parsers/lexers: extend the canonical upstream owner or escalate."
       - "Reuse owners: `code_domain/{common,signature_scope,seam}.rs` (signatures, callers, seam files), `symbols/test_discovery.rs` (covering tests); move host owners down, never copy."
       - "Route all Spec consumers through one `acdd-spec` resolver and cover all 3 precedence cases (path-inferred, matching `spec:`, cross-dir `spec:` override)."

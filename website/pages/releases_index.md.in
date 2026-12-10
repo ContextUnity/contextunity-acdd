@@ -2,8 +2,8 @@
 
 ContextUnity ACDD publishes two release channels:
 
-- **Stable (`latest`)** — tagged releases on `main` (currently `v0.8.2`), installed by default with `install.sh`.
-- **Nightly (`--nightly`)** — rolling pre-releases published automatically on every green push to `dev`, staging the upcoming 2-digit minor release (`v0.9`).
+- **Stable (`latest`)** — tagged releases on `main` (currently `v0.9.0`), installed by default with `install.sh`.
+- **Nightly (`--nightly`)** — rolling pre-releases published automatically on every green push to `dev`, staging the upcoming `v0.9.1` patch and the `v0.10` minor release.
 
 Features available on `dev` ahead of the latest stable release are marked with <span class="badge-nightly">nightly</span> throughout this documentation.
 

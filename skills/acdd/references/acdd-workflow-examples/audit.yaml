@@ -178,7 +178,7 @@ contours:
     criteria:
       - "Confirm an unbroken source-to-sink path missing effective sanitization or confinement."
   architecture:
-    description: "Verify canonical owner reuse (INV-SINGLE-OWNER), layer boundaries, and absence of shadow subsystems or duplicate logic."
+    description: "Verify canonical single-owner reuse, layer boundaries, and absence of shadow subsystems or duplicate logic."
     criteria:
       - "Confirm findings cite real architectural violations or clone/dead-tail regressions."
   concurrency:

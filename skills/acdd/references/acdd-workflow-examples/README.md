@@ -10,7 +10,7 @@ These templates provide ready-to-copy standalone and `inherit: audit` workflows 
 | [`memory_optimize.yaml`](memory_optimize.yaml) | `inherit: base` · `worktree`, `save: commit` | Consolidates unprocessed declarative retrospectives (`docs/memories/.retro/<workflow>/`) into flat Git-tracked `docs/memories/<domain>.md` + `docs/memories/instructions-and-skills.md` under independent review. |
 | [`security-sast.workflow.yaml`](security-sast.workflow.yaml) | `inherit: audit` · `gates_patch:` | OWASP injection, authz, path-traversal, and secret-sink source-to-sink taint audit emitting JSON at `.acdd/reports/{run_name}-sast.json`. |
 | [`pr-code-review.workflow.yaml`](pr-code-review.workflow.yaml) | `inherit: audit` · `gates_patch:` | Pre-merge PR review checking correctness, concurrency/locks, test seams, duplicates, and dead tails emitting Markdown at `.acdd/reports/{run_name}-review.md`. |
-| [`architecture-hygiene.workflow.yaml`](architecture-hygiene.workflow.yaml) | `inherit: audit` · `gates_patch:` | Whole-repo architecture audit (`INV-SINGLE-OWNER`, dependency cycles, symbol clones, and phantom-tested dead tails) emitting Markdown at `.acdd/reports/{run_name}-hygiene.md`. |
+| [`architecture-hygiene.workflow.yaml`](architecture-hygiene.workflow.yaml) | `inherit: audit` · `gates_patch:` | Whole-repo architecture audit (single-owner duplication, dependency cycles, symbol clones, and phantom-tested dead tails) emitting Markdown at `.acdd/reports/{run_name}-hygiene.md`. |
 
 Validate standalone templates directly, and copy `audit.yaml` alongside any `inherit: audit` template into `.acdd/workflows/` before validating or running `inherit: audit` overlays:
 
