@@ -13,10 +13,8 @@ canonical repo docs into 4 top-level sections:
 
 from __future__ import annotations
 
-import json
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 SITE_DIR = Path(__file__).resolve().parent
@@ -320,54 +318,6 @@ def strip_first_h1(body: str) -> str:
     return body
 
 
-def resolve_acdd_binary() -> str:
-    for candidate in (
-        WORKTREE_ROOT / "target" / "release" / "acdd",
-        WORKTREE_ROOT / "target" / "debug" / "acdd",
-    ):
-        if candidate.is_file():
-            return str(candidate)
-    which = shutil.which("acdd")
-    if which:
-        return which
-    raise RuntimeError("acdd binary not found in target/release, target/debug, or PATH")
-
-
-def emit_rule_catalog_page() -> None:
-    acdd_bin = resolve_acdd_binary()
-    proc = subprocess.run(
-        [acdd_bin, "-C", str(WORKTREE_ROOT), "lint", "--list-rules", "--format", "json"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    catalog = json.loads(proc.stdout)
-    total = catalog.get("total", 0)
-    repo_count = catalog.get("repository_count", 0)
-    embedded_count = catalog.get("embedded_count", 0)
-    lines = [
-        "# Rule Catalog",
-        "",
-        "Generated from the canonical rule catalog (`acdd lint --list-rules --format json`).",
-        "",
-        f"- **Total active rules:** `{total}` (`{repo_count}` repository, `{embedded_count}` embedded)",
-        "",
-        "| Rule ID | Origin | Category | Kind | Severity | Invariant | Fix |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
-    ]
-    for rule in catalog.get("rules", []):
-        rid = f"`{rule['id']}`"
-        origin = f"`{rule['origin']}`"
-        cat = f"`{rule['category']}`"
-        kind = f"`{rule['kind']}`"
-        sev = f"`{rule['severity']}`"
-        inv = f"`{rule['invariant']}`" if rule.get("invariant") else "-"
-        fix = (rule.get("fix") or rule.get("description") or "-").replace("|", "\\|").replace("\n", " ")
-        lines.append(f"| {rid} | {origin} | {cat} | {kind} | {sev} | {inv} | {fix} |")
-    body = escape_zola_shortcodes("\n".join(lines) + "\n")
-    write_doc("lint/rules.md", title="Rule Catalog", weight=20, is_section=False, body=body)
-
-
 def main() -> None:
     if OUT_DOCS.exists():
         shutil.rmtree(OUT_DOCS)
@@ -430,7 +380,6 @@ def main() -> None:
         weight=10,
         title="Writing Docs & Linter Rules",
     )
-    emit_rule_catalog_page()
 
     # 4. ACDD Workflows
     emit_from_curated("gates_workflows_index.md.in", "workflows/_index.md", weight=40, title="ACDD Workflows", is_section=True)

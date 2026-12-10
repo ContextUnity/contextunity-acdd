@@ -221,11 +221,11 @@ impl fmt::Display for SelectorError {
             Self::NotFound {
                 selector,
                 suggestions,
-            } if suggestions.is_empty() => write!(formatter, "selector not found: {selector}; use code_map_search to find an indexed symbol id, code_map_overview to inspect indexed paths, or get_doc for Markdown files. File paths are passed without a file: prefix"),
+            } if suggestions.is_empty() => write!(formatter, "selector not found: {selector}; use acdd_search (CLI `acdd search`) to find an indexed symbol id, code_map_overview to inspect indexed paths, or get_doc for Markdown files. File paths are passed without a file: prefix"),
             Self::NotFound {
                 selector,
                 suggestions,
-            } => write!(formatter, "selector not found: {selector}; indexed path suggestions: {}; use a workspace-relative directory or a code_map_search node id", serde_json::to_string(suggestions).map_err(|_| fmt::Error)?),
+            } => write!(formatter, "selector not found: {selector}; indexed path suggestions: {}; use a workspace-relative directory or an acdd_search node id", serde_json::to_string(suggestions).map_err(|_| fmt::Error)?),
             Self::Ambiguous {
                 selector,
                 candidates,

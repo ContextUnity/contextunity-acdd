@@ -173,7 +173,7 @@ pub(crate) fn select_detail_with_path(
     if trimmed.is_empty() {
         return Err(SelectorError::InvalidSyntax {
             selector: selector.to_owned(),
-            reason: "use an exact node id or code_map_search to find symbols".into(),
+            reason: "use an exact node id or acdd_search to find symbols".into(),
         }
         .into());
     }
