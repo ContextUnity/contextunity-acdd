@@ -724,7 +724,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     // 4. `.acdd/lint/rules.yaml` enforces `ARCH-HOST-SQLITE-CONFINED` (including `state_sqlite`
-    //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `load_adapter` + `run_lint`.
+    //    zone) and `ARCH-HOST-PARSER-FREE` at error severity, verified via `load_adapter` + `run_lint_with_diff`.
     let adapter = acdd_core::config::load_adapter(manifest_dir, None)
         .expect("load_adapter must parse .acdd/lint/{rules,zones}.yaml");
     let find_rule = |id: &str| {
@@ -786,7 +786,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         );
     }
 
-    // Seam proof: `run_lint` with the repository `ArchitectureConfig` fails closed on
+    // Seam proof: `run_lint_with_diff` with the repository `ArchitectureConfig` fails closed on
     // `rusqlite`, `SqliteStateReader` (`state_sqlite`), `tree_sitter`, and `pulldown_cmark` in `src/**`.
     let ws = crate::common::Workspace::new();
     ws.write(
@@ -836,7 +836,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         },
         None,
     )
-    .expect("run_lint");
+    .expect("run_lint_with_diff");
     let items = lint_resp["items"].as_array().unwrap();
     let has_violation = |rule_id: &str, needle: &str| {
         items.iter().any(|it| {

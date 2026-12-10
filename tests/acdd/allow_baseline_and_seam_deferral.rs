@@ -170,7 +170,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         "allow.yaml must not enter adapter.digest or trigger cold index rebuilds"
     );
 
-    // 3. Normal lint suppresses listed findings (and code.lint/run_lint never mutates allow.yaml).
+    // 3. Normal lint suppresses listed findings (and code.lint/run_lint_with_diff never mutates allow.yaml).
     let allow_before_bytes = fs::read(root.join(DEFAULT_LINT_ALLOW_PATH)).unwrap();
     let suppressed_report = lint_all_dead_tails(root, &db_path, None);
     assert_eq!(

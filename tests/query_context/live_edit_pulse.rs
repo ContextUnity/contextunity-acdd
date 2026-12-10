@@ -1288,7 +1288,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
 
     // F1 selector parity: discriminating default-excluded edge kind (`mutates`),
     // enclosing-symbol external selector, and explicit confidence filter across
-    // persisted run_lint and live SQLite/RAM evaluate_edit_pulse.
+    // persisted run_lint_with_diff and live SQLite/RAM evaluate_edit_pulse.
     let parity_ws = Workspace::with_files(&[
         ("src/lib.rs", "pub mod owner;\npub mod ext_sel;\n"),
         ("src/owner.rs", "pub fn target(x: i32) -> i32 { x + 1 }\n"),

@@ -68,7 +68,7 @@ scope:
   - crates/acdd-index/src/db/traversal/**
 symbols:
   - collect_changed_symbol_seeds
-  - run_lint
+  - run_lint_with_diff
 statement: Preserve module lexical scope across value_flow_phase splits (--test linker + import_provenance), evaluate doc_integrity on unfiltered loaded_rules before --rule filtering, and return empty seeds on snapshot overflow without scanning sibling tracked files.
 status: active
 evidence:
@@ -84,7 +84,7 @@ scope:
   - crates/acdd-index/src/db/lint/**
   - tests/acdd/**
 symbols:
-  - run_lint
+  - run_lint_with_diff
 statement: 'single_owner misses #[cfg(test)] external imports because test externals are unindexed; use ast_pattern with explicit to.zones and prove every lint rule fires via a positive/negative seam test.'
 status: active
 evidence:
