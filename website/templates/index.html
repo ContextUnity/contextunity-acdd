@@ -672,37 +672,43 @@ rules:
     <div class="split-2col">
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Available now in Nightly</h3>
+          <h3>Next patch · v0.9.1</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Installable today via <code>install.sh --nightly</code>:</p>
+        <p class="release-col-sub">Lint debt remediation, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as it lands:</p>
         <ul class="release-list">
-          <li><strong>Three-system architecture</strong> — dedicated <code>acdd-spec</code> crate, stateless <code>spec</code> preset, and <code>.acdd/workflows/</code> layout.</li>
-          <li><strong>Lean 18-tool MCP surface</strong> — consolidated query operations, read-only architecture analyzers, and tighter inline context budgets.</li>
-          <li><strong>External lint rules &amp; repository memory</strong> — modular <code>.acdd/lint/</code> zone configs, multi-spec runs, and retrospective memory distillation.</li>
-          <li><strong>Diff-aware context &amp; Diff X-Ray</strong> — hunk-exact memory ranking, asymmetric diff clone detection, file-size ceilings, and lazy worktree scopes.</li>
-          <li><strong>Rust framework packs &amp; CLI parity</strong> — declarative <code>rmcp</code>/<code>axum</code>/<code>actix</code>/<code>clap</code> packs and unified <code>acdd read</code> / <code>search</code> flags.</li>
+          <li><strong>File-domain analysis</strong> — oversized files split into domain clusters (multi-domain vs. oversized callables) with a concrete split plan.</li>
+          <li><strong>Absolute complexity ceiling</strong> — cognitive-complexity debt reported regardless of the Git baseline, then lowered in stages to the limit.</li>
+          <li><strong>Cross-type <code>field_leak</code> fidelity</strong> — real encapsulation breaks across Rust, Python, and TypeScript.</li>
+          <li><strong>Zero-baseline lint</strong> — empty <code>allow.yaml</code>, domain-seam file splits, and a repaired rule catalog.</li>
         </ul>
       </div>
 
       <div class="panel panel-flex">
         <div class="release-col-head">
-          <h3>Planned to complete v{{ config.extra.next_minor }}</h3>
+          <h3>Planned for v{{ config.extra.next_minor }}</h3>
           <span class="badge-planned">next · v{{ config.extra.next_minor }}</span>
         </div>
-        <p class="release-col-sub">Remaining milestones before cutting <code>v{{ config.extra.next_minor }}.0</code> to <code>main</code>:</p>
+        <p class="release-col-sub">Milestones before cutting <code>v{{ config.extra.next_minor }}.0</code> to <code>main</code>:</p>
         <div class="planned-stack">
           <article class="planned-card">
-            <h4>Mode-Aware Reads &amp; &lt;25ms Live-Edit Pulse</h4>
+            <h4>Live Gate Board UI &amp; GenAI Telemetry</h4>
             <p>
-              Tailored pre-edit shields per read mode, caller-weighted symbol search ranking, and a strictly read-only <code>acdd lint --live-edit</code> hook with zero SQLite write locks.
+              Explicit <code>acdd mcp</code> split from a read-only <code>acdd serve</code> with a Live Gate Board, Architecture Map, Prometheus metrics, and OTLP <code>gen_ai.usage.*</code>.
             </p>
           </article>
 
           <article class="planned-card">
-            <h4>Unified Swarm Mode &amp; Agent Session Reuse</h4>
+            <h4>Zero-Daemon Timers, Approvals &amp; Child Runs</h4>
             <p>
-              One unified linear/parallel/swarm gate engine, bounded agent session reuse policies, lock-free read-only CAS, and zero-token blackboard mentions.
+              Manual approvals that sleep at zero tokens, claim lease TTLs, durable timers driven by one-shot <code>acdd tick</code>, and pause-and-call child runs.
+            </p>
+          </article>
+
+          <article class="planned-card">
+            <h4>ACP Multi-Harness Connector</h4>
+            <p>
+              <code>acdd run</code> drives any ACP-compatible harness per agent with auto-injected <code>acdd mcp</code> and fail-closed scope guardrails.
             </p>
           </article>
         </div>
@@ -712,11 +718,10 @@ rules:
     <div class="future-strip">
       <span class="future-strip-label">Beyond v{{ config.extra.next_minor }}</span>
       <div class="future-items">
-        <span>Host SQLite isolation</span>
-        <span>Live Gate Board Web UI &amp; OTLP telemetry</span>
-        <span>Zero-daemon timers &amp; approvals</span>
-        <span>ACP multi-harness connector</span>
         <span>Authenticated HTTP MCP &amp; plugins</span>
+        <span>Interactive Web UI steering</span>
+        <span>HMAC webhook ingress</span>
+        <span>Ecosystem domain crates</span>
       </div>
     </div>
   </div>

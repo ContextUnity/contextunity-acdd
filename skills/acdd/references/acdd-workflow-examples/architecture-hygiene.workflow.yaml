@@ -6,7 +6,7 @@ guidance:
     description: "GRAPH HYGIENE, CYCLES & SINGLE-OWNER AUDIT"
     criteria:
       - "Inspect code_map_overview(aspects=[\"counts\", \"components\", \"cycles\"]) to spot module cycles and layer violations."
-      - "Audit duplicate helpers (`duplicates`), unreferenced dead code (`dead_tails`), and canonical helper ownership (`INV-SINGLE-OWNER`) across subsystems."
+      - "Audit duplicate helpers (`duplicates`), unreferenced dead code (`dead_tails`), and canonical single-owner helper ownership across subsystems."
 
 gates_patch:
   - id: recon

@@ -163,7 +163,7 @@ Requires matching types/declarations in `from` to implement or inherit `to`:
 ```
 
 #### 8. `doc_integrity`
-Enforces strict documentation checks (`broken_doc_link`, `broken_symbol_claim`, `orphan_invariant`, `duplicate_invariant`) on matching doc paths:
+Re-reports the `docs` findings (`docs.stored_error`, `docs.broken_symbol_claim`, `docs.stale_symbol_range`, `docs.duplicate_invariant`, `docs.orphan_invariant`) on matching doc paths under the rule's own ID, severity, and `fix` (Markdown links and anchors are checked by `acdd docs check`, not by lint):
 ```yaml
 - id: ARCH-DOCS-STRICT
   severity: error

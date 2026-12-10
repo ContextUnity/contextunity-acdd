@@ -5,10 +5,10 @@
 | Category | What it checks | Enabled in |
 | --- | --- | --- |
 | **`arch`** | All 8 `ArchRuleKind` primitives from `.acdd/lint/*.yaml` (`lint_dirs:`), Markdown `acdd-rule` blocks, and built-in design-depth checks (`arch.design_depth.tangle`, `shallow_module`, `wide_directory`, `field_leak`, `pass_through`, `test_only_param`) | Default (`verify`) & Full |
-| **`docs`** | Frontmatter, broken Markdown links/anchors, unresolved symbol claims, stale symbol ranges, duplicate `INV-*`, orphan invariants, invalid `acdd-rule` YAML | Default (`verify`) & Full |
+| **`docs`** | Stored frontmatter/indexing errors (`docs.stored_error`), broken symbol claims (`docs.broken_symbol_claim`), stale symbol ranges (`docs.stale_symbol_range`), duplicate and orphan `INV-*` (`docs.duplicate_invariant`, `docs.orphan_invariant`), invalid or duplicate `acdd-rule` blocks (`docs.invalid_arch_rule`, `docs.duplicate_rule_id`), and unused zones (`docs.unused_arch_zone`); Markdown links and anchors are checked by `acdd docs check` | Default (`verify`) & Full |
 | **`syntax`** | Tree-sitter parse errors (`syntax.parse`), fact-budget caps, intra-crate type homonyms, cognitive complexity (`syntax.cognitive_complexity_exceeded`, default `20`), file-monolith ratchets (`max_file_prod_lines` / `max_file_prod_lines_error`), and diff-scoped `syntax.weakened_assertion` | Default (`verify`) & Full |
-| **`duplicates`** | Asymmetric Probe-vs-Workspace AST statement clones (`>= 0.80` promoted to Error on newly introduced diff clones) + graph-ranked `0.45..0.80` `reuse_hints` | `tasks.build` & Full (`--categories all`) |
+| **`duplicates`** | Asymmetric Probe-vs-Workspace AST statement clones of 5+ lines (`duplicates.<match_type>`: `exact`, `block`, `similar`; `exact`/`similar` groups touching a changed callable are promoted to Error in diff-scoped runs) + graph-ranked `0.45..0.80` `reuse_hints` | `tasks.build` & Full (`--categories all`) |
 | **`dead_tails`** | Unreachable symbols (`dead_tails.unreachable`), phantom-tested helpers (`dead_tails.phantom_tested`), unresolved calls (`dead_tails.dangling_call`), and opt-in `dead_tails.unused_public_api` | Full (`--categories all`) |
-| **`cycles`** | Strongly connected call and import cycles (`cycles.scc`) | Full (`--categories all`) |
+| **`cycles`** | Multi-module import cycles (`cycles.scc`) | Full (`--categories all`) |
 
 Next: read **[Writing Docs, Linter Rules & Using `acdd lint`](/docs/lint/writing-docs-and-rules/)** for step-by-step instructions and complete rule examples, or browse the generated **[Rule Catalog](/docs/lint/rules/)**.

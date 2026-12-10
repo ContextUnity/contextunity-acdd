@@ -1,15 +1,39 @@
-# Upcoming Release: `v0.9`
+# Upcoming Releases: `v0.9.1` & `v0.10`
 
-The **`v0.9`** release line builds on the shipped `v0.8.x` three-system architecture with mode-aware reads, the unified swarm gate engine, host SQLite isolation, live observability, zero-daemon approvals, and the ACP multi-harness connector.
+`v0.9.0` shipped mode-aware reads, the unified swarm gate engine, host SQLite isolation, design-depth lints, and the rule catalog. The `v0.9.1` patch pays down the lint debt those rules report; the `v0.10` release line adds live observability, zero-daemon approvals, and the ACP multi-harness connector.
 
-- **Current stable**: `v0.8.2` (`main`)
+- **Current stable**: `v0.9.0` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
 
 ---
 
-## Shipped in `v0.8.0`
+## Shipped in `v0.9.0`
 
 Installed by default with `install.sh`:
+
+### Review Signals & Blueprint Behavior Contract (`AC-012`)
+- Reviewers see per-round net LOC deltas, weakened assertions, and foreign-scope writes; blueprints require consumers, edge cases, reference patterns, and a spec audit.
+- `ProofKind` is execution-only; review verdicts are declarative `proofs.review` schemas, and `fail:` maps route rejections.
+
+### Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)
+- Built-in language-agnostic `tangle`, `shallow_module`, `field_leak`, `wide_directory`, `pass_through`, `test_only_param`, and cognitive-complexity ratchet rules with allow-file baselines.
+- Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog for CLI, guide, docs check, and the website.
+
+### Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)
+- Unifies `code_map_search` and `search_docs` into `acdd_search` (reducing static MCP tools `18 -> 17`) and adds federated `acdd search` (`code`, `docs`, `rules`, `config`, `all`).
+- Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), routes `delta` through strict read-only snapshot admission, and adds a 60s-TTL per-server read dedup cache.
+- Adds `inbound_callers` search ranking and directory zone/memory summaries to `code_map_overview`.
+- Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `code.edit_pulse` in `acdd context`.
+
+### Unified Swarm Mode & Agent Session Reuse (`AC-005`)
+- Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel` + `swarm:` engine model.
+- Renames `roles:` to `agents:` with structured `agents.<name>.reuse` policies (`never | on_reject | always`, `max_reuses`, `max_context_tokens`).
+- Adds lock-free `save: none` SQLite CAS, grouped `save: handoff`, `@mention` + `thread_id` zero-token blackboard waits, and full post-build-delivery gate transition audits.
+
+### Host SQLite Isolation & `WorkspaceServices` (`AR-007`)
+- Confines SQLite and Tree-sitter inside `crates/acdd-index` behind one unified host facade.
+
+## Shipped in `v0.8.0`
 
 ### 1. Three-System Architecture & `acdd-spec` (`AR-006`)
 - Extracted `crates/acdd-spec` for pure declarative spec parsing, drafting, validation, and static roadmap DAGs.
@@ -54,30 +78,19 @@ Installed by default with `install.sh`:
 - `acdd_read` and `acdd read` never write files: `output_file` / `--output-file` are removed; use `detail="full"` (48 KiB) with `next_start_line` / `next_path_index` continuations.
 - Reads of `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` return `SENSITIVE_FILE` by default on CLI and MCP.
 
-## Planned for `v0.9`
+## Planned for `v0.9.1`: Lint Debt Remediation
 
-These milestones make up the `v0.9` release line before cutting `v0.9.0` to `main`:
+### File-Domain Analysis & Complexity Ceiling (`LN-004`)
+- Clusters each oversized file into domain clusters (discounting facade hubs) and classifies it as `multi_domain` (with a split plan) or `oversized_callables` (simplify instead of split).
+- Adds an absolute cognitive-complexity ceiling reported regardless of the Git baseline.
 
-### Review Signals & Blueprint Behavior Contract (`AC-012`)
-- Reviewers see per-round net LOC deltas, weakened assertions, and foreign-scope writes; blueprints require consumers, edge cases, reference patterns, and a spec audit.
+### `field_leak` Fidelity & Design-Depth Remediation (`LS-005`)
+- Emits cross-type `Mutates` edges so `field_leak` sees real encapsulation breaks, empties `.acdd/lint/allow.yaml`, splits oversized files along domain seams, and repairs rule-catalog drift.
 
-### Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)
-- Built-in language-agnostic `tangle`, `shallow-module`, `field-leak`, `wide-directory`, pass-through, and complexity-ratchet rules with allow-file baselines.
-- Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog for CLI, guide, docs check, and the website.
+### Staged Cognitive-Complexity Remediation (`LS-006`)
+- Lowers the complexity ceiling `60 -> 40 -> 20` with behavior-preserving decompositions until no production callable exceeds the limit.
 
-### Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)
-- Unifies `code_map_search` and `search_docs` into `acdd_search` (reducing static MCP tools `18 -> 17`) and adds federated `acdd search` (`code`, `docs`, `rules`, `config`, `all`).
-- Specializes `acdd_read` pre-edit shields per `ReadMode` (`outline`, `snippet`, `lines`, `search`, `delta`), routes `delta` through strict read-only snapshot admission, and adds a 60s-TTL per-server read dedup cache.
-- Adds `inbound_callers` search ranking and directory zone/memory summaries to `code_map_overview`.
-- Introduces strictly read-only `acdd lint --live-edit <path>` (`<= 25ms`, `PostToolUse` hook, zero SQLite write locks) and `code.edit_pulse` in `acdd context`.
-
-### Unified Swarm Mode & Agent Session Reuse (`AC-005`)
-- Replaces `- tasks:` blocks with one orthogonal `mode: linear | parallel` + `swarm:` engine model.
-- Renames `roles:` to `agents:` with structured `agents.<name>.reuse` policies (`never | on_reject | always`, `max_reuses`, `max_context_tokens`).
-- Adds lock-free `save: none` SQLite CAS, grouped `save: handoff`, `@mention` + `thread_id` zero-token blackboard waits, and full post-build-delivery gate transition audits.
-
-### Host SQLite Isolation & `WorkspaceServices` (`AR-007`)
-- Confines SQLite and Tree-sitter inside `crates/acdd-index` behind one unified host facade.
+## Planned for `v0.10`
 
 ### Live Gate Board UI & GenAI Telemetry (`AC-007`)
 - Separates explicit `acdd mcp` from read-only `acdd serve` (`--webui` Live Gate Board + Architecture Map, Prometheus `/metrics`, OTLP `gen_ai.usage.*`).
@@ -90,6 +103,6 @@ These milestones make up the `v0.9` release line before cutting `v0.9.0` to `mai
 
 ---
 
-## Beyond `v0.9`
+## Beyond `v0.10`
 
 - **Authenticated HTTP MCP & Plugins (`AC-009`)** — Streamable HTTP MCP, interactive Web UI steering, Bearer + HMAC webhook ingress, multi-project hub, and pluggable `crates/acdd-domain-*` verification crates.

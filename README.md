@@ -77,12 +77,14 @@ acdd start docs/milestones/AC-001-jwt-rotation.md --worktree
 
 | Category | Scope | What It Enforces |
 | --- | --- | --- |
-| **`arch`** | Default | 8 boundary primitives: `allow_only_dependencies`, `forbid_dependency`, `single_owner`, `boundary_entry`, `ast_pattern`, `forbid_cycles`, `must_implement`, `doc_integrity` |
-| **`docs`** | Default | Frontmatter validity, relative Markdown links & `#heading` anchors, verified code-symbol claims, duplicate `INV-*` IDs, and orphan invariants |
-| **`syntax`** | Default | Tree-sitter parse diagnostics across all admitted source files (`syntax.parse`) |
-| **`duplicates`** | `--categories all` | Exact and structural function/method clones (`level: symbol`) and duplicate files (`level: file`) |
-| **`dead_tails`** | `--categories all` | Unreachable production code (`unreachable`), test-only helpers (`phantom_tested`), and unresolved internal calls (`dangling_call`) |
-| **`cycles`** | `--categories all` | Strongly connected call and import cycles across modules (`cycles.scc`) |
+| **`arch`** | Default | 8 boundary primitives (`allow_only_dependencies`, `forbid_dependency`, `single_owner`, `boundary_entry`, `ast_pattern`, `forbid_cycles`, `must_implement`, `doc_integrity`) plus embedded design-depth checks (`arch.design_depth.tangle`, `shallow_module`, `wide_directory`, `field_leak`, `pass_through`, `test_only_param`) |
+| **`docs`** | Default | Stored frontmatter/indexing errors, broken or stale code-symbol claims, duplicate and orphan `INV-*` invariants, invalid or duplicate `acdd-rule` blocks, and unused zones (Markdown links and anchors are checked by `acdd docs check`) |
+| **`syntax`** | Default | Tree-sitter parse errors (`syntax.parse`), fact budgets, intra-crate type homonyms, cognitive complexity and file-size Git-baseline ratchets, and diff-scoped `syntax.weakened_assertion` |
+| **`duplicates`** | `--categories all` | Type-2 normalized AST-statement clones of 5+ lines (`duplicates.<match_type>`: `exact`, `block`, `similar`) and ranked `duplicates.reuse_hint` suggestions |
+| **`dead_tails`** | `--categories all` | Unreachable production code (`unreachable`), test-only helpers (`phantom_tested`), unresolved internal calls (`dangling_call`), and opt-in `unused_public_api` |
+| **`cycles`** | `--categories all` | Multi-module import cycles (`cycles.scc`) |
+
+Run `acdd lint --list-rules` for the active catalog with `fix` guidance, `acdd lint eval` to check rule `examples:` fixtures in memory, `acdd lint --staged|--changed|--base <REF>` for diff-scoped runs, and `acdd lint --categories all --write-allow` to regenerate the `.acdd/lint/allow.yaml` baseline. See [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint), [built-in lint rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids), and [lint configuration](docs/reference/configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml).
 
 Pair prose invariants with machine-checked `acdd-rule` blocks so rules stay co-located with architectural docs and surface with `[ENFORCED]` inside agent gate prompts:
 
@@ -148,10 +150,15 @@ Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** Â
 
 ---
 
-## Roadmap (`v0.9` Next)
+## Roadmap (`v0.9.1` / `v0.10` Next)
 
-Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next release](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.8.2` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
+Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next release](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.9.0` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
 
+- **Shipped in `v0.9.0`**:
+  - **Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)**: Built-in `tangle`, `shallow_module`, `field_leak`, `wide_directory`, `pass_through`, and complexity-ratchet rules with allow-file baselines, per-rule `acdd lint eval` fixtures, diff-scoped `acdd lint --staged|--changed|--base`, and one rule catalog.
+  - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, unified `acdd_search` (17 static MCP tools), `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
+  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel` + `swarm:` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
+  - **Review Signals, Declarative Fail Routing & Host SQLite Isolation (`AC-012`, `AR-007`)**: Execution-only `ProofKind` with declarative `proofs.review`, `fail:` rejection maps, and SQLite/Tree-sitter confined to `crates/acdd-index` behind `WorkspaceServices`.
 - **Shipped in `v0.8.2`**:
   - **Governance Enforcement (`AC-011`)**: Numeric latest-wins budget approvals, a cumulative review-cycle limit that survives `reopen`, reserved task scopes for `extend-scope`, and the run worktree spec as the single source for task worktrees.
   - **Canonical Owner Lint Rules (`LN-001`)**: One owner each for directory walks, path normalization, temp directories, and `tempfile`, enforced at `error`.
@@ -161,10 +168,11 @@ Strategic direction and active specifications are tracked in **[`ROADMAP.md`](RO
   - **Lean 18-Tool MCP Surface (`UX-004`)**: Consolidated `code_map_query`, read-only `code_map_analyze` modes (`diff_impact`, `boundary`, `hotspots`, `cochange`), and tighter inline budgets (`<= 10 KB` `acdd_claim`, `<= 9 KB` `acdd_read`).
   - **Universal Specs, Repository Memory & Diff-Aware Ranking (`AC-006`, `ADR 0015`)**: Declarative `specs:` schemas, `.acdd/specs/retrospective.yaml`, `memory_optimize` consolidation, and hunk-exact 5-tier `specs.*` ranking over `git diff -U0`.
   - **Lazy Worktree Scope, Diff Clones & CLI Parity**: Auto-admitted non-protected worktree edits (`ScopeMode::Lazy`), asymmetric diff-clone promotion + `reuse_hints`, Diff X-Ray, and Rust framework packs (`rmcp`, `axum`, `actix`, `clap`).
-- **Planned for `v0.9.0`**:
-  - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
-  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel` + `swarm:` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
-  - **Local Observability & Reactive Core (`AR-007`, `AC-007`, `AC-008`)**: Host SQLite isolation, Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
+- **Planned for `v0.9.1`**:
+  - **Lint Debt Remediation (`LN-004`, `LS-005`, `LS-006`)**: File-domain cohesion analysis, an absolute cognitive-complexity ceiling, cross-type `field_leak` fidelity, an empty allow baseline, and staged complexity remediation.
+- **Planned for `v0.10.0`**:
+  - **Local Observability & Reactive Core (`AC-007`, `AC-008`)**: Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
+  - **ACP Multi-Harness Connector (`AC-010`)**: `acdd run` drives any ACP-compatible harness per agent.
 - **Future**:
   - **Authenticated Ingress (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, and HMAC webhooks.
 
