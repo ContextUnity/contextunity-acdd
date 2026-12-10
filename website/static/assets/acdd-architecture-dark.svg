@@ -1,122 +1,96 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460" viewBox="0 0 1200 460" fill="none" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" fill="none" role="img" aria-labelledby="title desc">
   <title id="title">ContextUnity ACDD — Meta-Harness Architecture</title>
-  <desc id="desc">AI coding agents and CI connect over stdio MCP, 5 companion skills, and CLI into the single pure-Rust acdd binary (Gate State Machine, Tree-sitter Code Graph, Architectural Linter) and customizable verified gate pipelines.</desc>
+  <desc id="desc">Any AI coding agent or CI connects over MCP, CLI, and 5 companion skills to one local acdd binary with three engines (gate state machine, code and docs graph, design linter), driven by your own YAML workflows and spec schemas.</desc>
 
-  <!-- Twilight Dusk Slate Canvas -->
-  <rect x="1" y="1" width="1198" height="458" rx="18" fill="#1b1f29" stroke="#31394b" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1198" height="498" rx="18" fill="#1b1f29" stroke="#31394b" stroke-width="1.5"/>
 
-  <!-- TIER 1: Existing Harnesses & CI -->
-  <text x="600" y="24" text-anchor="middle" font-family="Inter, -apple-system, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5" fill="#9ba7bf">YOUR EXISTING AI CODING AGENTS &amp; CI</text>
+  <!-- TIER 1: any agent or CI -->
+  <text x="600" y="30" text-anchor="middle" font-family="Inter, -apple-system, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5" fill="#9ba7bf">ANY AI CODING AGENT OR CI</text>
 
-  <!-- 5 Client Pills: x = 62, 282, 502, 722, 942 (w=196, gap=24) -->
-  <g font-family="Inter, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#f3f5fa">
-    <rect x="62" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <circle cx="96" cy="53" r="4" fill="#eb9a52"/>
-    <text x="168" y="58" text-anchor="middle">Claude</text>
-
-    <rect x="282" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <circle cx="322" cy="53" r="4" fill="#58cc99"/>
-    <text x="388" y="58" text-anchor="middle">Codex</text>
-
-    <rect x="502" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <circle cx="540" cy="53" r="4" fill="#7eb0ea"/>
-    <text x="608" y="58" text-anchor="middle">Antigravity</text>
-
-    <rect x="722" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <circle cx="776" cy="53" r="4" fill="#b69bec"/>
-    <text x="826" y="58" text-anchor="middle">Cursor</text>
-
-    <rect x="942" y="34" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <circle cx="976" cy="53" r="4" fill="#eb9a52"/>
-    <text x="1048" y="58" text-anchor="middle">CLI &amp; CI</text>
+  <g font-family="Inter, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#f3f5fa" text-anchor="middle">
+    <rect x="62" y="42" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
+    <text x="160" y="66">Claude Code</text>
+    <rect x="282" y="42" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
+    <text x="380" y="66">Codex</text>
+    <rect x="502" y="42" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
+    <text x="600" y="66">Antigravity</text>
+    <rect x="722" y="42" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
+    <text x="820" y="66">Cursor</text>
+    <rect x="942" y="42" width="196" height="38" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
+    <text x="1040" y="66">CLI &amp; CI</text>
   </g>
 
-  <!-- Connector Bus -->
   <g stroke="#3d475d" stroke-width="1.5">
-    <line x1="160" y1="72" x2="160" y2="84"/>
-    <line x1="380" y1="72" x2="380" y2="84"/>
-    <line x1="600" y1="72" x2="600" y2="132"/>
-    <line x1="820" y1="72" x2="820" y2="84"/>
-    <line x1="1040" y1="72" x2="1040" y2="84"/>
-    <line x1="160" y1="84" x2="1040" y2="84"/>
+    <line x1="160" y1="80" x2="160" y2="92"/>
+    <line x1="380" y1="80" x2="380" y2="92"/>
+    <line x1="600" y1="80" x2="600" y2="100"/>
+    <line x1="820" y1="80" x2="820" y2="92"/>
+    <line x1="1040" y1="80" x2="1040" y2="92"/>
+    <line x1="160" y1="92" x2="1040" y2="92"/>
+    <line x1="600" y1="130" x2="600" y2="142"/>
   </g>
-  <polygon points="595,125 605,125 600,132" fill="#eb9a52"/>
+  <polygon points="595,142 605,142 600,149" fill="#eb9a52"/>
 
-  <!-- Protocol Pill -->
-  <rect x="265" y="92" width="670" height="30" rx="15" fill="#161a24" stroke="#eb9a52" stroke-opacity="0.55" stroke-width="1.2"/>
-  <text x="600" y="111" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#e1e6f0">stdio MCP (17 tools)  ·  5 Companion Skills  ·  Flat acdd CLI</text>
+  <rect x="420" y="100" width="360" height="30" rx="15" fill="#161a24" stroke="#eb9a52" stroke-opacity="0.55" stroke-width="1.2"/>
+  <text x="600" y="120" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#e1e6f0">MCP  ·  CLI  ·  5 agent skills</text>
 
-  <!-- TIER 2: Core Meta-Harness -->
-  <rect x="40" y="132" width="1120" height="206" rx="16" fill="#212633" stroke="#384256" stroke-width="1.4"/>
-  <circle cx="66" cy="154" r="4.5" fill="#eb9a52"/>
-  <text x="80" y="159" font-family="Inter, -apple-system, sans-serif" font-size="13" font-weight="700" letter-spacing="0.8" fill="#f3f5fa">CONTEXTUNITY ACDD</text>
-  <text x="236" y="159" font-family="JetBrains Mono, ui-monospace, monospace" font-size="12" fill="#9ba7bf">Augmented Context &amp; Dispatch Discipline</text>
-  <rect x="854" y="141" width="284" height="25" rx="12.5" fill="#161a24" stroke="#384256" stroke-width="1"/>
-  <text x="996" y="158" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#bcc6da">0 Cloud · 0 Daemon · Local SQLite</text>
+  <!-- TIER 2: one local binary, three engines -->
+  <rect x="40" y="149" width="1120" height="206" rx="16" fill="#212633" stroke="#384256" stroke-width="1.4"/>
+  <circle cx="66" cy="175" r="4.5" fill="#eb9a52"/>
+  <text x="80" y="180" font-family="Inter, -apple-system, sans-serif" font-size="13" font-weight="700" letter-spacing="0.8" fill="#f3f5fa">CONTEXTUNITY ACDD</text>
+  <text x="1138" y="180" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11.5" fill="#9ba7bf">one local binary · no daemons</text>
 
-  <!-- Card 01: State -->
   <g>
-    <rect x="62" y="176" width="344" height="144" rx="13" fill="#252b39" stroke="#7eb0ea" stroke-opacity="0.45" stroke-width="1.3"/>
-    <rect x="80" y="191" width="88" height="22" rx="6" fill="#7eb0ea" fill-opacity="0.16"/>
-    <text x="124" y="206" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#7eb0ea">01 · STATE</text>
-    <text x="388" y="206" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" fill="#9ba7bf">.acdd/state.sqlite</text>
-    <text x="80" y="238" font-family="Inter, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#f3f5fa">Gate State Machine</text>
-    <line x1="80" y1="250" x2="388" y2="250" stroke="#333c50" stroke-width="1"/>
-    <text x="80" y="274" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#dce3f0">Specs &amp; --goal DAGs · Git .worktrees/</text>
-    <text x="80" y="298" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#bcc6da">Budgeted ClaimResp · Independent review</text>
+    <rect x="62" y="198" width="344" height="138" rx="13" fill="#252b39" stroke="#7eb0ea" stroke-opacity="0.45" stroke-width="1.3"/>
+    <rect x="84" y="216" width="80" height="22" rx="6" fill="#7eb0ea" fill-opacity="0.16"/>
+    <text x="124" y="231" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#7eb0ea">STATE</text>
+    <text x="84" y="270" font-family="Inter, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#f3f5fa">Verified gates</text>
+    <text x="84" y="300" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">Specs and goals run as reviewed steps</text>
+    <text x="84" y="322" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">Linear, parallel, or swarm</text>
   </g>
 
-  <!-- Card 02: Index -->
   <g>
-    <rect x="428" y="176" width="344" height="144" rx="13" fill="#252b39" stroke="#58cc99" stroke-opacity="0.45" stroke-width="1.3"/>
-    <rect x="446" y="191" width="88" height="22" rx="6" fill="#58cc99" fill-opacity="0.16"/>
-    <text x="490" y="206" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#58cc99">02 · INDEX</text>
-    <text x="754" y="206" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" fill="#9ba7bf">.acdd/code-map.sqlite</text>
-    <text x="446" y="238" font-family="Inter, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#f3f5fa">AST Code &amp; Docs Graph</text>
-    <line x1="446" y1="250" x2="754" y2="250" stroke="#333c50" stroke-width="1"/>
-    <text x="446" y="274" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#dce3f0">21 languages · 1-shot acdd_read</text>
-    <text x="446" y="298" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#bcc6da">Caller impact, test seams &amp; BM25 docs</text>
+    <rect x="428" y="198" width="344" height="138" rx="13" fill="#252b39" stroke="#58cc99" stroke-opacity="0.45" stroke-width="1.3"/>
+    <rect x="450" y="216" width="80" height="22" rx="6" fill="#58cc99" fill-opacity="0.16"/>
+    <text x="490" y="231" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#58cc99">INDEX</text>
+    <text x="450" y="270" font-family="Inter, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#f3f5fa">Code &amp; docs graph</text>
+    <text x="450" y="300" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">21 languages, framework-aware</text>
+    <text x="450" y="322" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">Exact reads instead of grep loops</text>
   </g>
 
-  <!-- Card 03: Lint -->
   <g>
-    <rect x="794" y="176" width="344" height="144" rx="13" fill="#252b39" stroke="#eb9a52" stroke-opacity="0.50" stroke-width="1.3"/>
-    <rect x="812" y="191" width="84" height="22" rx="6" fill="#eb9a52" fill-opacity="0.16"/>
-    <text x="854" y="206" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#eb9a52">03 · LINT</text>
-    <text x="1120" y="206" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" fill="#9ba7bf">acdd lint</text>
-    <text x="812" y="238" font-family="Inter, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#f3f5fa">Architectural Linter</text>
-    <line x1="812" y1="250" x2="1120" y2="250" stroke="#333c50" stroke-width="1"/>
-    <text x="812" y="274" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#dce3f0">Zone boundaries &amp; INV-* Markdown rules</text>
-    <text x="812" y="298" font-family="Inter, -apple-system, sans-serif" font-size="13.5" fill="#bcc6da">Diff clones, dead tails &amp; import cycles</text>
+    <rect x="794" y="198" width="344" height="138" rx="13" fill="#252b39" stroke="#eb9a52" stroke-opacity="0.45" stroke-width="1.3"/>
+    <rect x="816" y="216" width="80" height="22" rx="6" fill="#eb9a52" fill-opacity="0.16"/>
+    <text x="856" y="231" text-anchor="middle" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" font-weight="700" fill="#eb9a52">LINT</text>
+    <text x="816" y="270" font-family="Inter, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#f3f5fa">Design linter</text>
+    <text x="816" y="300" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">Built-in rules, zero config</text>
+    <text x="816" y="322" font-family="Inter, -apple-system, sans-serif" font-size="14" fill="#bcc6da">Plus your own invariants</text>
   </g>
 
-  <!-- TIER 3: Built-in Pipeline Example -->
-  <rect x="40" y="352" width="1120" height="92" rx="16" fill="#161a24" stroke="#31394b" stroke-width="1.3"/>
-  <text x="62" y="374" font-family="Inter, -apple-system, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#9ba7bf">EXAMPLE BUILT-IN CODE PIPELINE</text>
-  <text x="1138" y="374" text-anchor="end" font-family="JetBrains Mono, ui-monospace, monospace" font-size="11" fill="#9ba7bf">Customizable in .acdd/workflows/*.yaml</text>
+  <!-- TIER 3: your workflows and spec schemas -->
+  <rect x="40" y="373" width="1120" height="106" rx="16" fill="#161a24" stroke="#31394b" stroke-width="1.3"/>
+  <line x1="600" y1="391" x2="600" y2="461" stroke="#333c50" stroke-width="1"/>
 
-  <g font-family="Inter, -apple-system, sans-serif" font-size="14" font-weight="700">
-    <rect x="62" y="385" width="192" height="44" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <text x="158" y="412" text-anchor="middle" fill="#f3f5fa">Spec or --goal</text>
+  <text x="62" y="404" font-family="Inter, -apple-system, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#9ba7bf">YOUR WORKFLOWS</text>
+  <text x="622" y="404" font-family="Inter, -apple-system, sans-serif" font-size="11" font-weight="700" letter-spacing="1.4" fill="#9ba7bf">YOUR SPEC SCHEMAS</text>
 
-    <text x="268.5" y="412" text-anchor="middle" font-size="16" fill="#9ba7bf">→</text>
+  <g font-family="JetBrains Mono, ui-monospace, monospace" font-size="12.5" font-weight="600" fill="#f3f5fa" text-anchor="middle">
+    <rect x="62" y="420" width="62" height="34" rx="9" fill="#252b39" stroke="#7eb0ea" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="93" y="442">code</text>
+    <rect x="136" y="420" width="76" height="34" rx="9" fill="#252b39" stroke="#7eb0ea" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="174" y="442">hotfix</text>
+    <rect x="224" y="420" width="128" height="34" rx="9" fill="#252b39" stroke="#7eb0ea" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="288" y="442">security-sast</text>
+    <rect x="364" y="420" width="84" height="34" rx="9" fill="none" stroke="#eb9a52" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="406" y="442" fill="#eb9a52">+ yours</text>
 
-    <rect x="283" y="385" width="192" height="44" rx="10" fill="#252b39" stroke="#384256" stroke-width="1.2"/>
-    <text x="379" y="412" text-anchor="middle" fill="#f3f5fa">1. Synthesize</text>
-
-    <text x="489.5" y="412" text-anchor="middle" font-size="16" fill="#9ba7bf">→</text>
-
-    <rect x="504" y="385" width="192" height="44" rx="10" fill="#2f2622" stroke="#eb9a52" stroke-opacity="0.65" stroke-width="1.3"/>
-    <text x="600" y="412" text-anchor="middle" fill="#f3f5fa">2. Build &amp; Verify</text>
-
-    <text x="710.5" y="412" text-anchor="middle" font-size="16" fill="#7eb0ea">⇄</text>
-
-    <rect x="725" y="385" width="192" height="44" rx="10" fill="#1e2a3b" stroke="#7eb0ea" stroke-opacity="0.65" stroke-width="1.3"/>
-    <text x="821" y="412" text-anchor="middle" fill="#f3f5fa">3. Review</text>
-
-    <text x="931.5" y="412" text-anchor="middle" font-size="16" fill="#58cc99">→</text>
-
-    <rect x="946" y="385" width="192" height="44" rx="10" fill="#1b2d29" stroke="#58cc99" stroke-opacity="0.6" stroke-width="1.3"/>
-    <text x="1042" y="412" text-anchor="middle" fill="#f3f5fa">4. Deliver &amp; Handoff</text>
+    <rect x="622" y="420" width="106" height="34" rx="9" fill="#252b39" stroke="#58cc99" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="675" y="442">milestones</text>
+    <rect x="740" y="420" width="92" height="34" rx="9" fill="#252b39" stroke="#58cc99" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="786" y="442">memories</text>
+    <rect x="844" y="420" width="98" height="34" rx="9" fill="#252b39" stroke="#58cc99" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="893" y="442">incidents</text>
+    <rect x="954" y="420" width="84" height="34" rx="9" fill="none" stroke="#eb9a52" stroke-width="1.2" stroke-dasharray="4 3"/>
+    <text x="996" y="442" fill="#eb9a52">+ yours</text>
   </g>
 </svg>

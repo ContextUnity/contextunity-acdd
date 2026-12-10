@@ -10,7 +10,7 @@
 ## Adopt ACDD in three progressive steps
 
 - **1. Smart Navigation & Linter (Zero Workflow Setup)**: Run `acdd init` and connect MCP. Agents immediately gain single-shot AST symbol reads (`acdd_read`), caller/blast-radius analysis (`code_map_impact`), BM25 docs search, `acdd guide` (CLI-first by default, `--mcp` for MCP guidance), and `acdd lint` boundary checks.
-- **2. Guardrailed Ad-Hoc Tasks (`--goal`)**: Run `acdd start --goal "..." --workflow hotfix` (with `.acdd/workflows/hotfix.yaml`) for bugfixes and small features — enforcing write scopes, automated test checks, and independent review without authoring a spec file.
+- **2. Guardrailed Ad-Hoc Tasks (`--goal`)**: Run `acdd start --goal "..." --workflow hotfix` (after copying the bundled `hotfix.yaml` example into `.acdd/workflows/`) for bugfixes and small features — enforcing write scopes, automated test checks, and independent review without authoring a spec file.
 - **3. Multi-Wave Specs & Parallel Agents**: Draft versioned specs (`acdd draft <spec> <slug>`), synthesize per-task architectural slices, and coordinate parallel builder and reviewer subagents across isolated Git `.worktrees/` (targeted via `-C <worktree>` or `acdd exec`).
 
 ---
@@ -19,6 +19,6 @@
 
 - **[Getting Started](/docs/getting-started/)** — [5-Minute Quickstart](/docs/getting-started/quickstart/), [Installation](/docs/getting-started/install/), [Connect MCP & CLI](/docs/getting-started/mcp-cli-setup/), and the [MCP vs. CLI Cheat Sheet](/docs/getting-started/mcp-vs-cli/).
 - **[ACDD State](/docs/state/)** — How workflows start from specs or `--goal`, parallel waves, Git snapshots, [State Machine & Receipts](/docs/state/state-machine/), [CLI Reference](/docs/state/cli/), and [MCP Tools Reference](/docs/state/mcp-tools/).
-- **[ACDD Index](/docs/index/)** — Tree-sitter AST extraction (`crates/acdd-index`), living docs linking, `linked_workspaces`, [`acdd.yaml` & Limits](/docs/index/acdd-yaml/), [Languages & Coverage](/docs/index/languages/), and [Framework Manifests](/docs/index/framework-manifests/).
+- **[ACDD Index](/docs/index/)** — Tree-sitter AST extraction, living docs linking, `linked_workspaces`, [`acdd.yaml` & Limits](/docs/index/acdd-yaml/), [Languages & Coverage](/docs/index/languages/), and [Framework Manifests](/docs/index/framework-manifests/).
 - **[ACDD Lint](/docs/lint/)** — The 6 lint categories (`arch`, `docs`, `syntax`, `duplicates`, `dead_tails`, `cycles`) and [Writing Docs & Linter Rules](/docs/lint/writing-docs-and-rules/).
 - **[ACDD Workflows](/docs/workflows/)** — [Workflow Options & Variables](/docs/workflows/workflow-options/), [Overriding Built-in Workflows](/docs/workflows/overriding-workflows/), embedded workflows ([`code`](/docs/workflows/builtin-code/), [`base`](/docs/workflows/builtin-base/), [`documentation`](/docs/workflows/builtin-documentation/)), and reference workflow examples ([`audit`](/docs/workflows/example-audit/), [`spec_planning`](/docs/workflows/example-spec-planning/)).

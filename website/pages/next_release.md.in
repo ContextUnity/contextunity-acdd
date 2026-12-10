@@ -1,6 +1,6 @@
 # Upcoming Releases: `v0.9.1` & `v0.10`
 
-`v0.9.0` shipped mode-aware reads, the unified swarm gate engine, host SQLite isolation, design-depth lints, and the rule catalog. The `v0.9.1` patch pays down the lint debt those rules report; the `v0.10` release line adds live observability, zero-daemon approvals, and the ACP multi-harness connector.
+`v0.9.0` shipped mode-aware reads, the unified swarm gate engine, host SQLite isolation, design-depth lints, and the rule catalog. The `v0.9.1` patch adds file-domain analysis, an absolute complexity ceiling, and cross-type `field_leak` fidelity; the `v0.10` release line adds live observability, zero-daemon approvals, and the ACP multi-harness connector.
 
 - **Current stable**: `v0.9.0` (`main`)
 - **Staging branch**: `dev` (published automatically as `nightly`)
@@ -17,7 +17,7 @@ Installed by default with `install.sh`:
 
 ### Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)
 - Built-in language-agnostic `tangle`, `shallow_module`, `field_leak`, `wide_directory`, `pass_through`, `test_only_param`, and cognitive-complexity ratchet rules with allow-file baselines.
-- Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog for CLI, guide, docs check, and the website.
+- Per-rule fixtures with `acdd lint eval`, `acdd lint --staged|--changed|--base`, and one rule catalog shared by CLI, guide, and docs check.
 
 ### Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)
 - Unifies `code_map_search` and `search_docs` into `acdd_search` (reducing static MCP tools `18 -> 17`) and adds federated `acdd search` (`code`, `docs`, `rules`, `config`, `all`).
@@ -32,6 +32,22 @@ Installed by default with `install.sh`:
 
 ### Host SQLite Isolation & `WorkspaceServices` (`AR-007`)
 - Confines SQLite and Tree-sitter inside `crates/acdd-index` behind one unified host facade.
+
+## Shipped in `v0.8.2`
+
+### Governance Enforcement (`AC-011`)
+- Budget overruns lift only under a numeric, non-self `{"approved_max_net_loc": N}` decision; the latest decision governs and free-text `BUDGET_OVERRIDE` lines never count.
+- Cumulative rejected build/review cycles per task escalate at `limits.max_review_cycles` (default `3`); `reopen` never resets the count.
+- `extend-scope` reserves the declared scope of every non-terminal task (pending and distinct worktrees included) and stays inside the spec `owners` roots.
+- The run worktree spec is the single source: task worktrees copy it from there, `sync` commits it to the run branch after the state update, and `claim` fails on a spec digest mismatch.
+
+### Canonical Owner Lint Rules (`LN-001`)
+- Directory walks and gitignore/glob matching go through `scanner::traverse`; path normalization goes through `acdd_core::path_policy`; temp directories and `tempfile` stay with their canonical owners.
+- `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce them at `error`.
+
+### Read Hardening
+- `acdd_read` and `acdd read` never write files: `output_file` / `--output-file` are removed; use `detail="full"` (48 KiB) with `next_start_line` / `next_path_index` continuations.
+- Reads of `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` return `SENSITIVE_FILE` by default on CLI and MCP.
 
 ## Shipped in `v0.8.0`
 
@@ -62,33 +78,17 @@ Installed by default with `install.sh`:
 - Fixed false `unresolved` `shadowed_binding` accounting on local-variable `EdgeKind::Mutates` across all languages.
 - Organized built-in framework manifests under `manifests/{rust,python,typescript,web}/` with declarative `rmcp`, `axum`, `actix`, and `clap` packs.
 
-## Shipped in `v0.8.2`
-
-### Governance Enforcement (`AC-011`)
-- Budget overruns lift only under a numeric, non-self `{"approved_max_net_loc": N}` decision; the latest decision governs and free-text `BUDGET_OVERRIDE` lines never count.
-- Cumulative rejected build/review cycles per task escalate at `limits.max_review_cycles` (default `3`); `reopen` never resets the count.
-- `extend-scope` reserves the declared scope of every non-terminal task (pending and distinct worktrees included) and stays inside the spec `owners` roots.
-- The run worktree spec is the single source: task worktrees copy it from there, `sync` commits it to the run branch after the state update, and `claim` fails on a spec digest mismatch.
-
-### Canonical Owner Lint Rules (`LN-001`)
-- Directory walks and gitignore/glob matching go through `scanner::traverse`; path normalization goes through `acdd_core::path_policy`; temp directories and `tempfile` stay with their canonical owners.
-- `ARCH-WALK-SINGLE-OWNER`, `ARCH-PATH-NORMALIZE-SINGLE-OWNER`, `ARCH-TEMPDIR-SINGLE-OWNER`, and `ARCH-TEMPFILE-SINGLE-OWNER` enforce them at `error`.
-
-### Read Hardening
-- `acdd_read` and `acdd read` never write files: `output_file` / `--output-file` are removed; use `detail="full"` (48 KiB) with `next_start_line` / `next_path_index` continuations.
-- Reads of `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` return `SENSITIVE_FILE` by default on CLI and MCP.
-
-## Planned for `v0.9.1`: Lint Debt Remediation
+## Planned for `v0.9.1`: Sharper Design Lints
 
 ### File-Domain Analysis & Complexity Ceiling (`LN-004`)
 - Clusters each oversized file into domain clusters (discounting facade hubs) and classifies it as `multi_domain` (with a split plan) or `oversized_callables` (simplify instead of split).
-- Adds an absolute cognitive-complexity ceiling reported regardless of the Git baseline.
+- Adds a configurable absolute cognitive-complexity ceiling reported regardless of the Git baseline; callables below it keep the growth-only ratchet.
 
-### `field_leak` Fidelity & Design-Depth Remediation (`LS-005`)
-- Emits cross-type `Mutates` edges so `field_leak` sees real encapsulation breaks, empties `.acdd/lint/allow.yaml`, splits oversized files along domain seams, and repairs rule-catalog drift.
+### Cross-Type `field_leak` Fidelity (`LS-005`)
+- Emits cross-type `Mutates` edges so `field_leak` reports real encapsulation breaks.
 
-### Staged Cognitive-Complexity Remediation (`LS-006`)
-- Lowers the complexity ceiling `60 -> 40 -> 20` with behavior-preserving decompositions until no production callable exceeds the limit.
+### Dogfooding (`LS-005`, `LS-006`)
+- ACDD's own codebase is brought to a zero-entry `allow.yaml` and under the cognitive-complexity limit with these rules before the release.
 
 ## Planned for `v0.10`
 
@@ -99,7 +99,7 @@ Installed by default with `install.sh`:
 - `AgentDef.mode: manual` sleep-at-zero-tokens approvals, claim lease TTLs, durable SQLite timers/inbox/outbox driven by one-shot `acdd tick`, and pause-and-call child runs.
 
 ### ACP Multi-Harness Connector (`AC-010`, `crates/acdd-acp`)
-- Introduces a dedicated crate on Zed's `agent-client-protocol` Rust SDK so `acdd run` drives any ACP-compatible harness (Claude Code, Codex, Gemini CLI, OpenCode, etc.) per role with auto-injected `acdd mcp`, capability-gated `session/load` reuse, `session/cancel` timeouts, and fail-closed `scope:` / `protected_paths` permission guardrails (laying the foundation for a future `acdd acp serve` ACP Agent mode).
+- Introduces a dedicated crate on Zed's `agent-client-protocol` Rust SDK so `acdd run` drives any ACP-compatible harness (Claude Code, Codex, Gemini CLI, OpenCode, etc.) per agent with auto-injected `acdd mcp`, capability-gated `session/load` reuse, `session/cancel` timeouts, and fail-closed `scope:` / `protected_paths` permission guardrails (laying the foundation for a future `acdd acp serve` ACP Agent mode).
 
 ---
 

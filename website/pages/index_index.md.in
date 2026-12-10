@@ -1,6 +1,6 @@
 # ACDD Index
 
-**ACDD Index** (`crates/acdd-index`) replaces noisy text grepping with an incremental SQLite code & documentation graph stored in `.acdd/code-map.sqlite`.
+**ACDD Index** replaces noisy text grepping with an incremental SQLite code & documentation graph stored in `.acdd/code-map.sqlite`.
 
 ## How the indexer works
 
@@ -9,23 +9,23 @@
    - Skips `ignore:` entries (`target`, `node_modules`, `.git`, `.acdd`) and enforces symlink-safe workspace confinement.
 2. **Tree-sitter AST extraction**:
    - **Code languages**: parses 13 default languages (and 8 Tier-2 languages with `--features all-languages`) to extract declarations, imports, calls, inheritance, and tests.
-   - **Template masking**: HTML, Vue, and Jinja/Django files pass through `TemplateMasker` so directive spans (`{% ... %}`, `{{ ... }}`) are masked byte-for-byte without shifting line numbers.
+   - **Template masking**: In HTML, Vue, and Jinja/Django files, template directive spans (`{% ... %}`, `{{ ... }}`) are masked byte-for-byte without shifting line numbers.
 3. **Cross-file linking & framework packs**:
    - **Language linkers**: resolve relative imports, type-aliased Python/TS paths, and method receivers.
-   - **Framework packs**: evaluate declarative `FrameworkManifest` rules for Django, HTMX, Alpine, Nuxt/Vue/Pinia, GridViewSpec, and Rust (`rmcp`, `axum`, `actix`, `clap`).
+   - **Framework packs**: evaluate declarative framework manifests for FastAPI/Starlette, Django, SQLAlchemy, Celery, Click/Typer, Pydantic, NestJS, Nuxt/Vue, HTMX, Alpine, and Rust (`axum`, `actix`, `clap`, `rmcp`, `sqlx`), plus your own packs in `.acdd/frameworks/`.
 4. **Documentation BM25 & code linking**:
    - **`DocSection` chunks**: splits Markdown/MDX under `docs:` at `##` / `###` headings for FTS5 BM25 search (`acdd_search(scope="docs")`, `get_doc`).
    - **Traceable edges**: resolves exact code claims and `INV-*` invariants into `governs` edges surfaced by `code_map_inspect` and `code_map_explain`.
 5. **Auto-refresh & digest verification**:
    - **MCP (`acdd serve`)**: validates workspace identity and `adapter.digest` per request, running `delta` or `build` automatically on changes (reusing warm inventory checks for up to 5 seconds).
    - **Digest guard**: `acdd_read(selector=...)` verifies the indexed SHA-256 digest before returning symbol source.
-   - **CLI**: `open_or_rebuild` builds missing or schema-mismatched indexes; `acdd delta` updates modified or deleted paths explicitly.
+   - **CLI**: commands rebuild a missing or schema-mismatched index automatically; `acdd delta` updates modified or deleted paths explicitly.
 6. **Linked Workspaces**:
    - `linked_workspaces:` in `acdd.yaml` federates sibling repositories (with per-repo `roots`, `docs`, `ignore`) into the same graph.
    - `coverage_by_workspace` tracks resolution health separately for primary vs. linked workspaces.
 
 ## Pages in this section
 
-- **[acdd.yaml Configuration & Limits](/docs/index/acdd-yaml/)** — Full schema for `preset`, `roots`, `docs`, `specs`, `workflows_dirs`, `specs_dirs` / `lint_dirs`, `linked_workspaces`, `sensitive`, `modules`, `response`, plus operational limits & freshness guarantees.
+- **[acdd.yaml & Limits](/docs/index/acdd-yaml/)** — Full schema for `preset`, `roots`, `docs`, `specs`, `workflows_dirs`, `specs_dirs` / `lint_dirs`, `linked_workspaces`, `sensitive`, `modules`, `response`, plus operational limits & freshness guarantees.
 - **[Languages & Coverage](/docs/index/languages/)** — Compiled default & Tier-2 language profiles, static extraction scope, and receiver resolution.
-- **[Framework Manifests & Workspace Packs](/docs/index/framework-manifests/)** — Bundled framework packs, overriding or disabling rules in `.acdd/frameworks/`, and verifying resolved edges.
+- **[Framework Manifests & Rules](/docs/index/framework-manifests/)** — Bundled framework packs, overriding or disabling rules in `.acdd/frameworks/`, and verifying resolved edges.

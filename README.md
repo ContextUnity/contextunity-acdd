@@ -5,9 +5,9 @@
 [![MCP + CLI](https://img.shields.io/badge/surface-MCP%20%2B%20CLI-10b981.svg)](https://modelcontextprotocol.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Augmented Context & Dispatch Discipline (ACDD)** is a local-first, zero-daemon **meta-harness** for AI coding agents (Claude Code, Codex CLI, Antigravity, Cursor) and CI pipelines — packaged into a single pure-Rust binary.
+**Augmented Context & Dispatch Discipline (ACDD)** is a local-first, zero-daemon **meta-harness** for AI coding agents and CI, packaged as one pure-Rust binary.
 
-One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server** (17 built-in tools + plugin SPI) and as a **flat CLI**, giving agents an incremental Tree-sitter code & documentation graph, a machine-enforced architectural linter, and a deterministic gate state machine.
+`acdd` is both a **stdio [MCP](https://modelcontextprotocol.io) server** (17 tools + plugin SPI) and a **flat CLI**. It gives any agent a Tree-sitter code & docs graph, a design linter, and a gate state machine that requires proof before work lands.
 
 **[Website & Docs](https://acdd.contextunity.com)** · **[5-Minute Quickstart](https://acdd.contextunity.com/docs/getting-started/quickstart/)** · **[Install Guide](INSTALL.md)** · **[Architecture](docs/architecture/README.md)** · **[Roadmap](ROADMAP.md)**
 
@@ -21,72 +21,51 @@ One executable (`acdd`) serves both as a **stdio [Model Context Protocol (MCP)](
 
 ---
 
-## Why ContextUnity ACDD?
+## Why ACDD?
 
-Unguided coding agents waste tokens in blind `grep` loops, erode module boundaries, and claim tasks are "done" without independent verification. ACDD sits above your agent harness and provides three local SQLite-backed engines with zero background daemons or cloud dependencies:
+Unguided agents burn tokens in `grep` loops, erode module boundaries, and declare work "done" without proof. ACDD sits above your harness and fixes that without a daemon, a cloud service, or lock-in:
 
-1. **AST Code & Living Docs Graph (`.acdd/code-map.sqlite`)**
-   - Single-shot, SHA-256 verified symbol reads (`acdd_read(selector="...")`) instead of multi-step file scanning.
-   - Multi-hop caller/callee blast radius (`code_map_impact`), covering-test and removal-safety queries (`code_map_query(operation="tests" | "prove_removal")`), read-only diagnostics (`code_map_analyze`), and Tree-sitter pattern search (`ast_grep_search`).
-   - Bidirectional linking between code symbols, BM25-searchable Markdown sections (`acdd_search(scope="docs")` / `get_doc`), and `INV-*` architectural invariants — across single repos or federated `linked_workspaces`.
-2. **Architectural & Graph Linter (`acdd lint` / `code_map_lint`)**
-   - Enforces zone dependency rules (`acdd.yaml`), executable `acdd-rule` blocks embedded directly inside Markdown docs, Tree-sitter syntax health, doc-link/symbol integrity, duplicate clones, dead code, and import/call cycles.
-3. **Deterministic Gate State Machine (`.acdd/state.sqlite`)**
-   - Turns ad-hoc goals (`--goal`) and versioned Markdown specs (`docs/milestones/*.md`) into verified DAG pipelines (`synthesize` → `build` → `independent review` → `deliver` → `handoff`).
-   - Injects a budgeted 6-tier `ClaimResp` Markdown contract per gate and isolates parallel agent waves inside managed Git `.worktrees/`.
+- **Any agent, any harness** — Claude Code, Codex, Antigravity, Cursor, or plain CI. MCP and CLI expose the same engine, and 5 companion skills teach agents how to use it.
+- **Any codebase** — 21 Tree-sitter languages and declarative framework packs (FastAPI, Django, SQLAlchemy, NestJS, Vue/Nuxt, HTMX, axum, clap, sqlx, …); add your own in `.acdd/frameworks/`.
+- **Any process** — workflows are YAML: feature delivery (`code`), quick fixes (`hotfix`), read-only security or PR audits (`audit` + `security-sast`, `pr-code-review`), docs-only work, or your own. Gates run `mode: linear` or `parallel`, and `swarm:` shards any collection (spec tasks, blueprint slices, files, a count) across concurrent workers with a zero-token supervisor and a shared `@mention` blackboard.
+- **Any kind of spec** — milestones, plans, repository memories, retrospectives, or your own schema (incidents, RFCs, migrations). Each `specs:` collection declares its fields, items, ID prefixes, and default workflow, and feeds diff-aware context into gate prompts.
+- **Rules that work everywhere** — a built-in, language-agnostic lint pack (design depth, complexity ratchets, clones, dead code, weakened tests) runs with zero config; add your own zone rules or executable `acdd-rule` blocks next to the invariants in your docs.
+- **Proof, not promises** — every gate claims a budgeted contract, runs real checks, and needs an independent reviewer before an atomic commit lands.
 
 ---
 
 ## Quick Start
 
-### 1. Install binary & companion agent skills
-
-Runs in POSIX `sh` on Linux (`x86_64`, `aarch64`) and macOS (`x86_64`, `arm64`) with SHA-256 verification — no Rust, Python, or Node required:
-
 ```bash
+# 1. Install the binary + 5 agent skills (Linux/macOS, SHA-256 verified; --nightly for pre-releases)
 curl -fsSL https://raw.githubusercontent.com/ContextUnity/contextunity-acdd/main/install.sh | sh
-```
 
-`install.sh` installs `~/.local/bin/acdd`, syncs the 5 companion `SKILL.md` playbooks into `~/.agents/skills/` (auto-symlinked to Claude Code, Codex, Antigravity/Gemini, and Cursor), and configures `.mcp.json` (`--nightly` installs rolling pre-releases; see [`INSTALL.md`](INSTALL.md) for `cargo install`).
+# 2. Initialize, index & lint any Git repository
+acdd init                        # starter acdd.yaml, .acdd/workflows/default.yaml, .gitignore rules
+acdd build .                     # .acdd/code-map.sqlite (MCP keeps it fresh automatically)
+acdd lint --categories all       # architecture, docs, syntax, clones, dead code, cycles
 
-### 2. Initialize, index & lint any Git repository
-
-```bash
-acdd init                        # Generates starter acdd.yaml, .acdd/workflows/default.yaml & .gitignore rules
-acdd build .                     # Builds .acdd/code-map.sqlite (MCP refreshes it automatically)
-acdd query overview              # Summarizes languages, entrypoints, and indexed docs
-acdd lint --categories all       # Checks architecture, docs, syntax, clones, dead code & cycles
-```
-
-### 3. Run a verified workflow
-
-```bash
-# Option A: Everyday bugfix or focused feature (no spec file needed)
+# 3a. Everyday fix or focused feature — no spec file needed
 acdd start --goal "Reject expired JWTs before DB lookup" --scope src/auth/ --scope tests/
 
-# Option B: Multi-task specification (parallel waves in isolated Git worktrees)
+# 3b. Multi-task spec — parallel waves in isolated Git worktrees
 acdd draft milestones jwt-rotation --title "JWT Key Rotation"
 acdd start docs/milestones/AC-001-jwt-rotation.md --worktree
 ```
 
+`install.sh` puts `acdd` in `~/.local/bin`, links the skills for Claude Code, Codex, Antigravity/Gemini, and Cursor, and configures `.mcp.json`. See [`INSTALL.md`](INSTALL.md) for `cargo install` and manual MCP setup.
+
 ---
 
-## Architectural & Graph Linter
+## Three Engines, One Binary
 
-`acdd lint` (MCP: `code_map_lint`, gate check: `code.lint`) evaluates rules from `.acdd/lint/*.yaml` (configured via `lint_dirs:` in `acdd.yaml`) and executable fenced `acdd-rule` blocks inside Markdown documentation in one pass over `.acdd/code-map.sqlite`:
-
-| Category | Scope | What It Enforces |
+| Engine | Storage | What agents get |
 | --- | --- | --- |
-| **`arch`** | Default | 8 boundary primitives (`allow_only_dependencies`, `forbid_dependency`, `single_owner`, `boundary_entry`, `ast_pattern`, `forbid_cycles`, `must_implement`, `doc_integrity`) plus embedded design-depth checks (`arch.design_depth.tangle`, `shallow_module`, `wide_directory`, `field_leak`, `pass_through`, `test_only_param`) |
-| **`docs`** | Default | Stored frontmatter/indexing errors, broken or stale code-symbol claims, duplicate and orphan `INV-*` invariants, invalid or duplicate `acdd-rule` blocks, and unused zones (Markdown links and anchors are checked by `acdd docs check`) |
-| **`syntax`** | Default | Tree-sitter parse errors (`syntax.parse`), fact budgets, intra-crate type homonyms, cognitive complexity and file-size Git-baseline ratchets, and diff-scoped `syntax.weakened_assertion` |
-| **`duplicates`** | `--categories all` | Type-2 normalized AST-statement clones of 5+ lines (`duplicates.<match_type>`: `exact`, `block`, `similar`) and ranked `duplicates.reuse_hint` suggestions |
-| **`dead_tails`** | `--categories all` | Unreachable production code (`unreachable`), test-only helpers (`phantom_tested`), unresolved internal calls (`dangling_call`), and opt-in `unused_public_api` |
-| **`cycles`** | `--categories all` | Multi-module import cycles (`cycles.scc`) |
+| **Index** | `.acdd/code-map.sqlite` | SHA-256-verified symbol reads (`acdd_read`), federated search over code, docs, rules, and config (`acdd_search`), caller blast radius, covering tests, removal safety, AST pattern search, and code ↔ doc ↔ `INV-*` links across `linked_workspaces` |
+| **Lint** | same graph | Built-in rule pack + your rules in one pass; diff-scoped (`--staged`, `--changed`, `--base`), fixture-tested (`acdd lint eval`), legacy findings baselined in `allow.yaml`, and a read-only `--live-edit` pulse for agent hooks |
+| **State** | `.acdd/state.sqlite` | Specs and `--goal` tasks become DAG runs: claim a 6-tier budgeted contract, verify, submit, review independently, and deliver atomic commits in managed worktrees |
 
-Run `acdd lint --list-rules` for the active catalog with `fix` guidance, `acdd lint eval` to check rule `examples:` fixtures in memory, `acdd lint --staged|--changed|--base <REF>` for diff-scoped runs, and `acdd lint --categories all --write-allow` to regenerate the `.acdd/lint/allow.yaml` baseline. See [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint), [built-in lint rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids), and [lint configuration](docs/reference/configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml).
-
-Pair prose invariants with machine-checked `acdd-rule` blocks so rules stay co-located with architectural docs and surface with `[ENFORCED]` inside agent gate prompts:
+Lint example — keep a machine-checked rule next to the invariant it enforces:
 
 ````markdown
 > [!IMPORTANT]
@@ -103,95 +82,67 @@ owner_paths: ["src/http_client/**"]
 ```
 ````
 
+Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint) · [built-in rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids) · [lint configuration](docs/reference/configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml).
+
 ---
 
-## Supported Languages & Frameworks
+## Languages
 
-ACDD compiles native Tree-sitter grammars and static linkers directly into the binary (with Markdown/MDX documentation always indexed alongside code):
+| Build | Languages |
+| --- | --- |
+| **Default (13)** | Python, Rust, TypeScript, JavaScript, Vue, HTML/Jinja2, SQL, Protocol Buffers, Bash, CSS, JSON, YAML, TOML |
+| **`--features all-languages` (+8)** | Go, Java, C#, Kotlin, PHP, Ruby, C, C++ |
 
-| Tier | Build Flag | Supported Languages |
+Markdown/MDX docs are always indexed. Framework packs and project overrides: [framework manifests](docs/reference/framework-manifests.md).
+
+---
+
+## MCP Tools & CLI
+
+| Area | MCP | CLI |
 | --- | --- | --- |
-| **Default (13 languages)** | Included in prebuilt releases & `cargo build` | **Python** (`.py`, `.pyi`), **Rust** (`.rs`), **TypeScript** (`.ts`, `.tsx`, `.mts`, `.cts`), **JavaScript** (`.js`, `.jsx`, `.mjs`, `.cjs`), **Vue** (`.vue`), **HTML / Jinja2** (`.html`, `.htm`, `.j2`), **SQL** (`.sql`), **Protocol Buffers** (`.proto`), **Bash / Shell** (`.sh`, `.bash`, `.zsh`), **CSS** (`.css`), **JSON** (`.json`), **YAML** (`.yaml`, `.yml`), **TOML** (`.toml`) |
-| **Extended (+8 languages, 21 total)** | `--features all-languages` | **Go** (`.go`), **Java** (`.java`), **C#** (`.cs`), **Kotlin** (`.kt`, `.kts`), **PHP** (`.php`), **Ruby** (`.rb`), **C** (`.c`, `.h`), **C++** (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hh`, `.hxx`) |
+| **Navigate** | `code_map_overview`, `acdd_search`, `code_map_inspect`, `code_map_explain`, `code_map_impact`, `ast_grep_search` | `query overview \| inspect \| explain \| impact`, `search`, `ast grep` |
+| **Analyze** | `code_map_query` (tests, removal, clones, dead code, SQL…), `code_map_analyze` (hotspots, boundary, diff impact, co-change…) | `query tests \| remove \| run <op> \| sql \| analyze` |
+| **Read & docs** | `acdd_read`, `get_doc` | `read`, `docs get \| check` |
+| **Lint** | `code_map_lint` | `lint`, `lint eval` |
+| **Runs & gates** | `acdd_state`, `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `start`, `next`, `claim`, `verify`, `submit`, `blackboard`, `roadmap`, `draft`, `run`, `exec` |
+| **Help & plugins** | `acdd_guide`, `<domain>_<name>` | `guide`, `validate`, `tool <domain>_<name>` |
 
-- **Bundled Framework Packs**: FastAPI, Starlette, Django, SQLAlchemy, HTMX, Alpine.js, Vue / Pinia, Nuxt, Playwright, WebIDL/DOM, Rust `sqlx` / Cargo, Python `unittest`, and GridViewSpec.
-- **Zero-Rebuild Project Overrides**: Extend or override route, DI, ORM-table, or template rules per repository under `.acdd/frameworks/*.{toml,yaml}` (see [`docs/reference/framework-manifests.md`](docs/reference/framework-manifests.md)).
-
----
-
-## Dual-Surface Parity: MCP Tools & CLI
-
-Every capability runs over the exact same Rust engine whether called by an AI agent over stdio MCP (`acdd serve`) or from terminals and CI (`acdd <command>`):
-
-| Area | MCP Tools (`acdd serve`) | CLI Commands (`acdd ...`) |
-| --- | --- | --- |
-| **Index & Refresh** | Auto `delta` / `build` on file changes | `scan`, `build`, `delta` |
-| **Symbol & Graph Navigation** | `code_map_overview`, `search`, `inspect`, `explain`, `impact` | `query overview \| search \| inspect \| explain \| impact` |
-| **Hygiene, Diagnostics & AST** | `code_map_query` (`tests`, `prove_removal`, `duplicates`, `dead_tails`, `untested`, `slice`, `sql`), `code_map_analyze` (`summary`, `hotspots`, `boundary`, `path`, `entrypoints`, `diff_impact`, `cochange`), `ast_grep_search` | `query tests \| remove`, `query run <op>`, `query sql`, `query analyze [--mode]`, `ast grep` |
-| **Lint & Living Docs** | `code_map_lint`, `acdd_search`, `get_doc` | `lint`, `search --scope docs \| docs get \| check` |
-| **Layered File & Symbol Reader** | `acdd_read` (`snippet`, `lines`, `search`, `delta`, `outline`) | `read` |
-| **Run Queue, Roadmap & Snapshots** | `acdd_state` (active runs: `start`, `status`, `list`, `show`, `next`, `context`, `snapshot`, `run`, ...) | `init`, `draft`, `start`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `run` |
-| **Gate Execution & Blackboard** | `acdd_claim`, `acdd_verify`, `acdd_submit`, `acdd_blackboard` | `claim`, `verify`, `submit`, `blackboard` |
-| **Guide, Validation & Plugins** | `acdd_guide`, `<domain>_<name>` | `guide`, `validate`, `tool <domain>_<name>` |
-
-Full schemas and flags: **[MCP Tools Reference](docs/reference/mcp-tools.md)** · **[CLI Reference](docs/reference/cli.md)** · **[Workflows Reference](docs/reference/workflows.md)**.
+Full reference: **[MCP tools](docs/reference/mcp-tools.md)** · **[CLI](docs/reference/cli.md)** · **[Workflows](docs/reference/workflows.md)**.
 
 ---
 
-## Built-in Workflows & Companion Skills
+## Workflows & Skills
 
-- **3 Core Embedded `WorkflowDef` (`version: 2`) Workflows** (customizable in `.acdd/workflows/default.yaml` via `inherit:` and `gates_patch:`, with `audit`, `spec_planning`, `hotfix`, and `memory_optimize` templates in [`skills/acdd/references/acdd-workflow-examples/`](skills/acdd/references/acdd-workflow-examples/README.md)):
-  - **`code`**: Full engineering lifecycle (`blueprint_synthesis` → parallel `tasks.{build, review, deliver, rearchitect}` → `run_tests` → `integration_review` → `handoff`).
-  - **`base`**: Minimal worktree + atomic commit foundation for custom gate pipelines.
-  - **`documentation`**: Compiler-free living docs & `acdd-rule` verification workflow.
-  - **Workflow Templates (`skills/acdd/references/acdd-workflow-examples/`)**: Copyable `audit` (read-only `recon` → `analyze` → `triage`), `spec_planning` (read-only spec synthesis & review), `hotfix` (localized bugfix), and `memory_optimize` (retrospective consolidation) overlays.
-- **5 Bundled Companion Agent Skills (`skills/`)**:
-  - [`acdd`](skills/acdd/SKILL.md) (MCP navigation & self-claimed gates), [`contract-planning`](skills/contract-planning/SKILL.md) (blueprint & ADR audit), [`test-suite-rules`](skills/test-suite-rules/SKILL.md) (production-seam testing), [`close-review-findings`](skills/close-review-findings/SKILL.md) (multi-surface root-cause fixes), and [`agent-instructions`](skills/agent-instructions/SKILL.md) (`AGENTS.md` & indexed docs).
+- **Embedded workflows**: `code` (blueprint → parallel `build`/`review`/`deliver` per task → `run_tests` → `integration_review` → `handoff`), `documentation`, and the minimal `base`. Customize them in `.acdd/workflows/default.yaml` with `inherit:` and `gates_patch:`.
+- **Copyable templates** in [`skills/acdd/references/acdd-workflow-examples/`](skills/acdd/references/acdd-workflow-examples/README.md): `hotfix`, `audit` (plus architecture-hygiene, PR review, and SAST overlays), `spec_planning`, and `memory_optimize`.
+- **Agent skills** in [`skills/`](skills/): [`acdd`](skills/acdd/SKILL.md), [`contract-planning`](skills/contract-planning/SKILL.md), [`test-suite-rules`](skills/test-suite-rules/SKILL.md), [`close-review-findings`](skills/close-review-findings/SKILL.md), and [`agent-instructions`](skills/agent-instructions/SKILL.md).
 
 ---
 
-## Roadmap (`v0.9.1` / `v0.10` Next)
+## What's Next
 
-Strategic direction and active specifications are tracked in **[`ROADMAP.md`](ROADMAP.md)**, **[Next release](https://acdd.contextunity.com/docs/releases/next/)**, and [`docs/milestones/`](docs/milestones/README.md) (current stable `v0.9.0` on `main`; see [`CHANGELOG.md`](CHANGELOG.md) for release history):
+Current stable: `v0.9.0` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
 
-- **Shipped in `v0.9.0`**:
-  - **Design-Depth Lints & Rule Catalog (`LN-002`, `LN-003`)**: Built-in `tangle`, `shallow_module`, `field_leak`, `wide_directory`, `pass_through`, and complexity-ratchet rules with allow-file baselines, per-rule `acdd lint eval` fixtures, diff-scoped `acdd lint --staged|--changed|--base`, and one rule catalog.
-  - **Mode-Aware `acdd_read` & `<25ms` Live-Edit Pulse (`UX-005`)**: Per-mode pre-edit shields, unified `acdd_search` (17 static MCP tools), `inbound_callers` ranking, and read-only `acdd lint --live-edit` hook with zero SQLite write locks.
-  - **Unified Swarm Mode & Agent Session Reuse (`AC-005`)**: Single `mode: linear | parallel` + `swarm:` engine, `agents.<name>.reuse` policies, lock-free `save: none` CAS, and zero-token blackboard `@mention` waits.
-  - **Review Signals, Declarative Fail Routing & Host SQLite Isolation (`AC-012`, `AR-007`)**: Execution-only `ProofKind` with declarative `proofs.review`, `fail:` rejection maps, and SQLite/Tree-sitter confined to `crates/acdd-index` behind `WorkspaceServices`.
-- **Shipped in `v0.8.2`**:
-  - **Governance Enforcement (`AC-011`)**: Numeric latest-wins budget approvals, a cumulative review-cycle limit that survives `reopen`, reserved task scopes for `extend-scope`, and the run worktree spec as the single source for task worktrees.
-  - **Canonical Owner Lint Rules (`LN-001`)**: One owner each for directory walks, path normalization, temp directories, and `tempfile`, enforced at `error`.
-  - **Read Hardening**: `acdd_read` / `acdd read` no longer write files (`output_file` removed), and reads deny `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` by default.
-- **Shipped in `v0.8.0`**:
-  - **Three-System Architecture (`AR-006`)**: Dedicated `acdd-spec` crate, stateless `preset: spec`, and symmetrical `.acdd/{workflows,specs,lint}/` layout.
-  - **Lean 18-Tool MCP Surface (`UX-004`)**: Consolidated `code_map_query`, read-only `code_map_analyze` modes (`diff_impact`, `boundary`, `hotspots`, `cochange`), and tighter inline budgets (`<= 10 KB` `acdd_claim`, `<= 9 KB` `acdd_read`).
-  - **Universal Specs, Repository Memory & Diff-Aware Ranking (`AC-006`, `ADR 0015`)**: Declarative `specs:` schemas, `.acdd/specs/retrospective.yaml`, `memory_optimize` consolidation, and hunk-exact 5-tier `specs.*` ranking over `git diff -U0`.
-  - **Lazy Worktree Scope, Diff Clones & CLI Parity**: Auto-admitted non-protected worktree edits (`ScopeMode::Lazy`), asymmetric diff-clone promotion + `reuse_hints`, Diff X-Ray, and Rust framework packs (`rmcp`, `axum`, `actix`, `clap`).
-- **Planned for `v0.9.1`**:
-  - **Lint Debt Remediation (`LN-004`, `LS-005`, `LS-006`)**: File-domain cohesion analysis, an absolute cognitive-complexity ceiling, cross-type `field_leak` fidelity, an empty allow baseline, and staged complexity remediation.
-- **Planned for `v0.10.0`**:
-  - **Local Observability & Reactive Core (`AC-007`, `AC-008`)**: Live Gate Board Web UI, Prometheus/OTLP telemetry, deferred approvals, and zero-daemon `acdd tick` timers/inbox.
-  - **ACP Multi-Harness Connector (`AC-010`)**: `acdd run` drives any ACP-compatible harness per agent.
-- **Future**:
-  - **Authenticated Ingress (`AC-009`)**: Streamable HTTP MCP, interactive Web UI steering, and HMAC webhooks.
+- **`v0.9.1`** — file-domain analysis with split plans for oversized files, an absolute cognitive-complexity ceiling, and cross-type `field_leak` fidelity.
+- **`v0.10`** — Live Gate Board web UI with Prometheus/OTLP telemetry, zero-daemon approvals and timers (`acdd tick`), and an ACP connector so `acdd run` can drive any ACP-compatible harness.
+- **Later** — authenticated HTTP MCP, interactive web steering, HMAC webhook ingress, and pluggable domain crates.
 
 ---
 
-## Contributing & Verification
+## Contributing
 
-Contributions to language profiles, framework manifests, state/index performance, and documentation are welcome. Run the workspace verification gates before opening a pull request:
+Contributions to language profiles, framework manifests, performance, and docs are welcome. Before opening a pull request:
 
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --test commitment_integrity
 cargo test --workspace --all-targets
 cargo run -- docs check
 cargo run -- validate
 ```
 
-See [`TESTS.md`](TESTS.md) for scoped verification rules, [`docs/README.md`](docs/README.md) for full architecture and API documentation, and [`CHANGELOG.md`](CHANGELOG.md) for release history.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`TESTS.md`](TESTS.md), and [`docs/README.md`](docs/README.md).
 
 ## License
 

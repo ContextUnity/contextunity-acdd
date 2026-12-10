@@ -4,7 +4,7 @@
 
 - **Code & Docs Graph (`.acdd/code-map.sqlite`)**: Tree-sitter AST symbol reads, caller/callee blast radius, test discovery, and BM25 documentation search.
 - **Architectural Linter (`acdd lint`)**: Machine-enforced crate/folder boundaries (`acdd.yaml`), executable Markdown `INV-*` rules, duplicate-code detection, and dead-code checks.
-- **Gate State Machine (`.acdd/state.sqlite`)**: Step-by-step verified workflows (`build` → `independent review` → `deliver` → `handoff`) across isolated Git worktrees.
+- **Gate State Machine (`.acdd/state.sqlite`)**: Step-by-step verified workflows (blueprint → `build` → independent `review` → `deliver` → `run_tests` → `integration_review` → `handoff`) across isolated Git worktrees.
 
 You can adopt ACDD incrementally — start with AST navigation, companion skills, and linting on day one, then adopt verified gates whenever you want stricter engineering guarantees.
 
@@ -56,7 +56,7 @@ acdd init
 
 `acdd init` creates three things:
 
-- **`acdd.yaml`**: workspace config declaring `preset: full`, indexed `roots:`, `ignore:` exclusions, `workflows_dirs: [.acdd/workflows]`, and named `specs:` configurations (`milestones` and `plans` by default, backed by `crates/acdd-spec`).
+- **`acdd.yaml`**: workspace config declaring `preset: full`, indexed `roots:`, `ignore:` exclusions, `workflows_dirs: [.acdd/workflows]`, and named `specs:` configurations (`milestones` and `plans` by default).
 - **`.acdd/workflows/default.yaml`**: workspace gate workflow inheriting the built-in `code` lifecycle (where you bind your project's test command).
 - **`.gitignore` guard**: ignores `.acdd/code-map.sqlite` and `.acdd/state.sqlite` while keeping `.acdd/workflows/` and `.acdd/specs/` tracked in Git.
 
@@ -164,7 +164,7 @@ You have two ways to start a verified run — **Option A (`--goal`)** for everyd
 
 ### Option A: Everyday bugfixes & focused changes (`--goal`, no spec file)
 
-Pass `--goal` to create an ephemeral single-task run (`goal.build` → `goal.review` → `goal.deliver`). Under `inherit: code`, `acdd next` starts at `blueprint_synthesis.synthesize` before `goal.build` — or jumps straight to `goal.build` if you add a lightweight `hotfix` overlay in `.acdd/workflows/hotfix.yaml` (see [Overriding Workflows](/docs/workflows/overriding-workflows/)):
+Pass `--goal` to create an ephemeral single-task run (`goal.build` → `goal.review` → `goal.deliver`, then `run_tests` → `integration_review` → `handoff`). Under `inherit: code`, `acdd next` starts at `blueprint_synthesis.synthesize` before `goal.build` — or jumps straight to `goal.build` if you add a lightweight `hotfix` overlay in `.acdd/workflows/hotfix.yaml` (see [Overriding Workflows](/docs/workflows/overriding-workflows/)):
 
 ```bash
 # Start an isolated run scoped to src/auth/ and tests/

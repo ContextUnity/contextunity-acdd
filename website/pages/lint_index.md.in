@@ -11,4 +11,4 @@
 | **`dead_tails`** | Unreachable symbols (`dead_tails.unreachable`), phantom-tested helpers (`dead_tails.phantom_tested`), unresolved calls (`dead_tails.dangling_call`), and opt-in `dead_tails.unused_public_api` | Full (`--categories all`) |
 | **`cycles`** | Multi-module import cycles (`cycles.scc`) | Full (`--categories all`) |
 
-Next: read **[Writing Docs, Linter Rules & Using `acdd lint`](/docs/lint/writing-docs-and-rules/)** for step-by-step instructions and complete rule examples, or browse the generated **[Rule Catalog](/docs/lint/rules/)**.
+Next: read **[Writing Docs, Linter Rules & Using `acdd lint`](/docs/lint/writing-docs-and-rules/)** for step-by-step instructions, the built-in rule pack, and complete rule examples. Every built-in rule ID, default severity, and tuning key is listed in the **[built-in rule reference](/docs/state/mcp-tools/#built-in-lint-rule-ids)**.

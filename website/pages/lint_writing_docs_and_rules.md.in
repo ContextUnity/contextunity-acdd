@@ -200,17 +200,49 @@ acdd lint eval
 acdd lint --categories all --write-allow
 ```
 
-### Design-depth lints & allow-file baselines
+### Built-in rules (work in any repository)
 
-`acdd lint` includes built-in language-agnostic design-depth checks under `arch`:
-- `arch.design_depth.tangle`: cross-module or >7-member symbol SCCs.
-- `arch.design_depth.shallow_module`: modules exposing >7 externally called functions without hiding more than they show.
-- `arch.design_depth.wide_directory`: directories with >15 non-generated, non-stub source entries.
-- `arch.design_depth.field_leak`: cross-type `mutates` accesses to guarded fields.
-- `arch.design_depth.pass_through`: short single-call forwarding wrappers (`<= 5` lines by default).
-- `arch.design_depth.test_only_param`: production callable parameters passed only by test callers.
+The binary ships a language-agnostic rule pack that runs with zero configuration. Every built-in rule carries a `fix:` hint and `fail`/`pass`/`skip` fixtures, and shows up in `acdd lint --list-rules` as `origin: embedded` next to your own rules.
 
-Tune thresholds or disable individual rules in `.acdd/lint/*.yaml` under `design_depth:` (or top-level `disabled_rules:`), and use `.acdd/lint/allow.yaml` (updated explicitly via `--write-allow` or overridden with `--allow-file`) to suppress accepted legacy findings while failing on new ones.
+| Group | Rules | What they catch |
+| --- | --- | --- |
+| **Design depth** (`arch`) | `arch.design_depth.tangle`, `shallow_module`, `wide_directory`, `field_leak`, `pass_through`, `test_only_param` | Module cycles and large SCCs, wide shallow facades, overcrowded directories, fields mutated outside their owning type, forwarding-only wrappers, and parameters passed only by tests |
+| **Size & complexity** (`syntax`) | `syntax.cognitive_complexity_exceeded`, `syntax.file_prod_lines_exceeded`, `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.parse` | Callables above the cognitive-complexity limit (default `20`), oversized production files, extraction-budget blowups, duplicate type names in one crate/package, and parse errors |
+| **Test integrity** (`syntax`) | `syntax.weakened_assertion` | Diff-scoped: changed tests that removed, relaxed, or skipped assertions |
+| **Clones** (`duplicates`) | `duplicates.ast_clone`, `duplicates.reuse_hint` | Normalized AST clones of `5+` lines and new code that reimplements an existing canonical owner |
+| **Dead code** (`dead_tails`) | `dead_tails.unreachable`, `phantom_tested`, `dangling_call`, `unused_public_api` (opt-in) | Unreachable or test-only production callables, unresolved calls, and unused public API |
+| **Cycles** (`cycles`) | `cycles.scc` | Multi-module import cycles |
+
+See the [built-in rule reference](/docs/state/mcp-tools/#built-in-lint-rule-ids) for each rule's default severity and tuning key.
+
+**Ratchets, not big-bang cleanups.** In a Git repository, file-length and cognitive-complexity findings are measured against a baseline (`HEAD`, `--base <REF>`, or the task's claim tree on gates): an existing oversized file or complex function does not block you, but a new one, or one that grew, does.
+
+Tune or disable built-in rules in `.acdd/lint/*.yaml`:
+
+```yaml
+complexity:
+  max_cognitive_complexity: 20      # default
+  max_file_prod_lines: 1000         # warn above this (unset = off)
+  max_file_prod_lines_error: 1200   # error when a file is new or grew past this
+
+design_depth:
+  tangle_max_members: 7
+  wide_directory_max_entries: 15
+  pass_through_max_lines: 5
+  disabled_rules: [test_only_param]
+
+disabled_rules: [cycles.scc]        # exact built-in rule IDs
+```
+
+To adopt lint on a legacy codebase, record today's findings once with `acdd lint --categories all --write-allow` into `.acdd/lint/allow.yaml` (or point `--allow-file` elsewhere). Baselined findings stay quiet while new ones still fail.
+
+### Testing your own rules (`acdd lint eval`)
+
+Give a repository rule `fix:` guidance and `examples:` fixtures, then run `acdd lint eval [--rule <ID>]`. Each fixture is indexed into an in-memory database and must produce the expected outcome (`fail` reports the rule, `pass` and `skip` do not); any mismatch exits `1`, so a broken rule fails CI before it misleads an agent.
+
+### Live-edit pulse for agent hooks
+
+`acdd lint --live-edit <PATH>...` checks freshly edited files in RAM against a read-only index snapshot, typically from a `PostToolUse` hook. It never writes to SQLite, prints nothing when the edit is clean, and otherwise returns a short prioritized digest: syntax errors and `error` rule hits, local clones, warnings, changed public signatures with their callers and tests, reuse hints, and broken doc links.
 
 ### MCP usage (`code_map_lint`)
 Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, and pagination (`limit`, `offset`, `generation`).

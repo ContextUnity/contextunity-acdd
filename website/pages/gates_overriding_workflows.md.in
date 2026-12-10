@@ -49,7 +49,7 @@ gates:
 
 ## 2. Overriding `code` (`.acdd/workflows/default.yaml` example with opt-in `code.seam`)
 
-`code` declares abstract `build_check` and `verify_all` slots. Override them in `.acdd/workflows/default.yaml`, bind `scope_args_by_pattern`, route models or external `runner:` CLIs, and customize checks with `gates_patch` (this repository's own `.acdd/workflows/default.yaml` runs `code.lint` only, while the example below illustrates opting into `code.seam`):
+`code` declares abstract `build_check` and `verify_all` slots. Override them in `.acdd/workflows/default.yaml`, bind `scope_args_by_pattern`, route models or external `runner:` CLIs, and customize checks with `gates_patch` (the example below opts into `code.seam`):
 
 ```yaml
 version: 2

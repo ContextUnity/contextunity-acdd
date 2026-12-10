@@ -13,7 +13,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
 | **1 (Mandatory)** | `contract`, `guidance` | Task/milestone spec excerpt, admitted `scope`, `acceptance_criteria`, and all resolved `guidance` blocks (fails with `GUIDANCE_BUDGET_EXCEEDED` only when exceeding `tier1_cap` or `response_hard_cap`). |
 | **2 (Rework)** | `unresolved_findings` | Latest rejection `findings` and `failed_trace_log_tail` (up to `diagnostic_inline_bytes`, 4,096 bytes) when returning after `fail` or `rearchitect` (drops trace tail first and records `unresolved_findings` in `omitted_sections` if compact budget is tight). |
 | **3 (Architect Slice)** | `pre_task_slice` | Per-task blueprint slice materialized during `blueprint_synthesis` (`canonical_owners`, `mechanism_rules`, `consumers`, `edge_cases`, `reference_patterns`, `max_net_loc`, `verification_seam`, `incoming_seams`, `outgoing_seams`). |
-| **4 (Dependencies)** | `dependency_receipts` | Completed receipts from upstream dependency tasks (`need:`). |
+| **4 (Dependencies)** | `dependency_receipts` | Delivery receipts from upstream spec tasks this task depends on (`depends_on`). |
 | **5 (Coordination)** | `blackboard` | Recent `notes`, `blockers`, and `decisions` posted on `acdd_blackboard` (up to 6 items × 220 chars; records `blackboard (N of M omitted)` in `omitted_sections` when truncated). |
 | **6 (Domain Lenses)** | `context_lenses` | Dynamic `specs.*`, `paths.*`, `docs.*`, and `code.*` context lenses declared on the gate's `context:` list (string or `{ context, with }` form, 5-tier diff-aware ranking), in YAML declaration order (trimmed sections appear in `omitted_sections`). |
 
@@ -26,16 +26,16 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Outputs `proof: blueprint` with per-task slices requiring non-empty `consumers`, `edge_cases`, and `reference_patterns`.
 2. **`blueprint_synthesis.review`** (`independent_reviewer`, `independent_from: [synthesize]`):
    - Audits the blueprint across `claims`, `architecture`, `project_isolation`, and `administration` and outputs `proof: blueprint_review` with a `spec_audit` verdict.
-   - Locks `immutable: true`.
-3. **`tasks[<id>].build`** (`builder`):
+   - Saves with `save: readonly { immutable: true }`.
+3. **`<task_ref>.build`** (`builder`):
    - Receives `pre_task_slice`, `unresolved_findings` + `failed_trace_log_tail` (on rework), `dependency_receipts`, `docs.*` lenses, `code.symbols` (scoped + repo-wide `repo_rrf`), `code.tests`, and `code.external_callers`.
    - Must pass `build_check`, `code.seam`, and `code.lint` (including asymmetric diff-aware `duplicates` with baseline provenance; passing runs surface non-blocking Diff X-Ray `xray.cochange` and `xray.reuse_hint` diagnostics).
-4. **`tasks[<id>].review`** (`independent_reviewer`, `independent_from: [build]`):
+4. **`<task_ref>.review`** (`independent_reviewer`, `independent_from: [build]`):
    - Audits all 6 contours (`paths`, `claims`, `architecture`, `concurrency`, `project_isolation`, `administration`) with full `docs.*` and `code.*` lenses (including `code.review_signals` for per-round LOC deltas, existing test churn, and foreign-scope writes).
    - Routes rejections via declarative `fail:` (`defect` to `build`; `architectural_drift` with `reset_context: true` to `rearchitect`).
-5. **`tasks[<id>].deliver`** (`independent_reviewer`, `need: [build, review]`):
+5. **`<task_ref>.deliver`** (`independent_reviewer`, `need: [build, review]`):
    - Verifies `candidate_tree` OID parity and creates the atomic `Acdd-Claim` commit plus durable receipt.
-6. **`tasks[<id>].rearchitect`** (`architect`, `max_attempts: 3`):
+6. **`<task_ref>.rearchitect`** (`architect`, `max_attempts: 3`):
    - Triggered by the `architectural_drift` (`reset_context: true`) route (`context_reset_required: true`).
    - Receives `docs.*` and `code.symbols` to realign the design.
 7. **`run_tests` & `polish`**:
@@ -43,7 +43,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
    - Failures route to `polish` (`builder`, scoped to `paths.docs`, `paths.adrs`, `paths.instructions`, `.acdd/` configs, `CHANGELOG.md`, and `.gitignore`).
 8. **`integration_review` & `handoff`**:
    - `integration_review` audits the full integrated run branch (`independent_from: [polish, tasks.build]`).
-   - `handoff` finalizes the run (`post: commit`, `archive: true`, `prune: true`).
+   - `handoff` finalizes the run with `save: handoff { immutable, commit_scope, archive, prune }`.
 
 ### Real Markdown delivered to an agent (`T1.build` example)
 
@@ -81,7 +81,7 @@ When a worker calls `acdd_claim` / `acdd claim <node_cursor>`, ACDD builds a **6
 
 ## Dependency Receipts
 
-- `blueprint_synthesis.review` @ `8b3f10d4...` (2026-11-22T18:10:00Z)
+- `T0.deliver` @ `8b3f10d4...` (commit `3f821c0`, 2026-11-22T18:10:00Z)
 
 ## Governing Invariants
 

@@ -7,7 +7,7 @@
     <div class="hero-copy">
       <div class="hero-status">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>Pure Rust · 0 Daemon · MCP + CLI</span>
+        <span>Pure Rust · No Daemons · MCP + CLI</span>
       </div>
 
       <h1 class="hero-title"><span class="acdd-init">A</span>ugmented <span class="acdd-init">C</span>ontext &amp; <span class="acdd-init">D</span>ispatch <span class="acdd-init">D</span>iscipline</h1>
@@ -66,7 +66,7 @@
                 <strong>Gate State Machine</strong>
                 <span class="arch-row-tag">State</span>
               </div>
-              <p>DAG waves, isolated Git worktrees, and independent review in SQLite.</p>
+              <p>DAG waves, parallel swarm gates, isolated Git worktrees, a blackboard for agents, and independent review in SQLite.</p>
             </div>
           </a>
           <a class="arch-row" href="#code-index">
@@ -76,7 +76,7 @@
                 <strong>Code &amp; Docs Graph</strong>
                 <span class="arch-row-tag">Index</span>
               </div>
-              <p>Tree-sitter AST reads, caller blast radius, and BM25 Markdown search.</p>
+              <p>Tree-sitter AST reads, caller blast radius, and one federated search over code, docs, rules, and config.</p>
             </div>
           </a>
           <a class="arch-row" href="#linter">
@@ -86,7 +86,7 @@
                 <strong>Architectural Linter</strong>
                 <span class="arch-row-tag">Lint</span>
               </div>
-              <p>Zone boundaries, executable Markdown invariants, clone checks, and dead code.</p>
+              <p>Built-in design-depth and complexity rules, zone boundaries, executable Markdown invariants, clones, and dead code.</p>
             </div>
           </a>
         </div>
@@ -131,15 +131,87 @@
           <li><strong>Step-by-step gate control</strong> — every stage is an explicit node in a verified DAG; agents cannot skip ahead or self-approve.</li>
           <li><strong>Just-in-time context</strong> — each claim injects only the contract, guidance, and invariants relevant to the current gate.</li>
           <li><strong>Proof required before advancing</strong> — transitions fail closed until tests, schemas, and independent reviews pass.</li>
-          <li><strong>Continuous architecture verification</strong> — the linter and live SQLite graph guard boundaries, callers, and doc links on every change.</li>
+          <li><strong>Continuous architecture verification</strong> — a built-in design linter and the live code graph guard boundaries, complexity, clones, and doc links on every change.</li>
         </ul>
       </div>
     </div>
   </div>
 </section>
 
+<!-- 2b. UNIVERSALITY: ANY WORKFLOW, ANY SPEC SCHEMA -->
+<section class="section" id="universal">
+  <div class="container">
+    <div class="section-head">
+      <div class="section-kicker">Any workflow · Any spec schema</div>
+      <h2>Your process, not ours</h2>
+      <p>
+        Workflows and spec types are plain YAML. Start from a built-in or copy a template, then change gates, agents, proofs, and routing — or define a new kind of spec — without touching the binary. Works with any agent over MCP or CLI, across 21 languages.
+      </p>
+    </div>
+
+    <div class="split-2col">
+      <div class="panel panel-flex">
+        <div class="panel-kicker">Ready-made workflows</div>
+        <h3>From feature delivery to security audits</h3>
+        <ul class="check-list">
+          <li><strong><code>code</code></strong> — blueprint, per-task build → review → deliver, full-repo tests, integration review.</li>
+          <li><strong><code>hotfix</code></strong> — a <code>--goal</code> fix with review and tests, no spec file.</li>
+          <li><strong><code>audit</code></strong> — read-only recon → analyze → triage, with <code>security-sast</code>, <code>pr-code-review</code>, and <code>architecture-hygiene</code> overlays emitting reports.</li>
+          <li><strong><code>documentation</code></strong> — living docs and executable <code>acdd-rule</code> checks, no compiler needed.</li>
+          <li><strong><code>spec_planning</code> · <code>memory_optimize</code></strong> — draft and review specs; fold run retrospectives into repository memory.</li>
+        </ul>
+        <p class="panel-footnote">
+          Gates run <code>linear</code>, <code>parallel</code>, or as a <code>swarm:</code> that shards any list (spec tasks, files, findings, a count) across concurrent workers with a supervisor that wakes only on trouble.
+        </p>
+      </div>
+
+      <div class="code-frame code-frame-tabs" data-code-tabs>
+        <div class="code-tabs-bar" role="tablist" aria-label="Universality examples">
+          <button type="button" role="tab" aria-selected="true" class="code-tab-btn active" data-code-tab="swarm-yaml">Swarm gate</button>
+          <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="spec-schema">Custom spec type</button>
+        </div>
+        <div class="code-tab-panel active" data-code-panel="swarm-yaml">
+          <pre><code># .acdd/workflows/review-files.yaml (excerpt)
+- id: review_files
+  swarm:
+    over: input.files            # or spec.tasks | blueprint.tasks, { count: 4 }
+    max_concurrency: 4
+    supervisor:
+      agent: coordinator         # 0 tokens until a shard needs help
+      wake_on: [stalled, reject]
+    gates:
+      - id: review
+        agent: independent_reviewer
+        proof: review
+        save: none</code></pre>
+        </div>
+        <div class="code-tab-panel" data-code-panel="spec-schema">
+          <pre><code># acdd.yaml
+specs:
+  milestones: { path: docs/milestones }
+  memories:   { path: docs/memories, base: memory }
+  incidents:
+    path: docs/incidents
+    ref: incident                # .acdd/specs/incident.yaml
+    workflow: hotfix
+
+# .acdd/specs/incident.yaml
+roadmap: false
+prefixes: [INC]
+fields:
+  type: object
+  required: [severity, service]
+  properties:
+    severity: { type: string, enum: [sev1, sev2, sev3] }
+    service:  { type: string }</code></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- 3. ACDD STATE -->
-<section class="section" id="state">
+<section class="section section-band" id="state">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">ACDD State</div>
@@ -152,7 +224,7 @@
     <div class="pipeline-rail" aria-label="Typical code gate pipeline">
       <div class="pf-node"><span>Input</span><strong>Spec or --goal</strong></div>
       <span class="pf-arrow" aria-hidden="true">→</span>
-      <div class="pf-node"><span>Architect</span><strong>1. Synthesize</strong></div>
+      <div class="pf-node"><span>Architect + Reviewer</span><strong>1. Blueprint</strong></div>
       <span class="pf-arrow" aria-hidden="true">→</span>
       <div class="pf-node pf-node-active"><span>Builder</span><strong>2. Build &amp; Verify</strong></div>
       <span class="pf-arrow" aria-hidden="true">⇄</span>
@@ -160,10 +232,10 @@
       <span class="pf-arrow" aria-hidden="true">→</span>
       <div class="pf-node"><span>Atomic Commit</span><strong>4. Deliver</strong></div>
       <span class="pf-arrow" aria-hidden="true">→</span>
-      <div class="pf-node"><span>Full Repo</span><strong>5. Handoff</strong></div>
+      <div class="pf-node"><span>Full Repo · Integration Review</span><strong>5. Run Tests &amp; Handoff</strong></div>
     </div>
     <p class="pipeline-note">
-      Default built-in <code>code</code> workflow shown above — you can customize gates, roles, and checks or define your own workflows in <code>.acdd/workflows/*.yaml</code> (<a href="{{ get_url(path='@/docs/workflows/overriding-workflows.md') }}">customizing workflows →</a>).
+      Default built-in <code>code</code> workflow shown above — you can customize gates, agents, and checks or define your own workflows in <code>.acdd/workflows/*.yaml</code> (<a href="{{ get_url(path='@/docs/workflows/overriding-workflows.md') }}">customizing workflows →</a>).
     </p>
 
     <div class="split-2col">
@@ -173,7 +245,7 @@
         <ol class="step-list">
           <li>
             <strong>Inspect ready waves</strong>
-            <span>Resolve schedulable gate cursors and isolated Git worktrees via <code>acdd_state</code> or <code>acdd roadmap</code>.</span>
+            <span>Resolve schedulable gate cursors and isolated Git worktrees via <code>acdd_state(action="next")</code> or <code>acdd next</code>; plan across specs with <code>acdd roadmap</code>.</span>
           </li>
           <li>
             <strong>Spawn workers with a thin prompt</strong>
@@ -185,7 +257,7 @@
           </li>
           <li>
             <strong>Verify, snapshot &amp; hand off</strong>
-            <span>Edits run scoped checks via <code>acdd_verify</code>, save Git checkpoints via <code>acdd snapshot</code>, and advance to an independent reviewer.</span>
+            <span>Edits run scoped checks via <code>acdd_verify</code>, the build gate saves a Git checkpoint automatically (<code>acdd snapshot</code> for manual ones), and the work advances to an independent reviewer.</span>
           </li>
         </ol>
       </div>
@@ -197,26 +269,29 @@
         </div>
         <div class="code-tab-panel active" data-code-panel="cli">
           <pre><code># 1. Start an ad-hoc fix or a multi-task spec
-acdd start --goal "Fix auth parser" --workflow hotfix
+acdd start --goal "Fix auth parser" --scope src/auth/
 acdd draft milestones auth-tokens
-acdd start docs/milestones/AC-001.md --worktree
+acdd start docs/milestones/AC-001-auth-tokens.md --worktree
 
 # 2. Inspect ready cursors &amp; claim a gate
-acdd -C .worktrees/AC-001 next
-acdd -C .worktrees/AC-001 claim T1.build --worker dev-1
+cd .worktrees/AC-001-auth-tokens
+acdd next
+acdd claim token-parser.build --worker dev-1
 
 # 3. Verify scoped checks &amp; submit
-acdd exec -- cargo test --test parser_tests
-acdd -C .worktrees/AC-001 verify T1.build
-acdd -C .worktrees/AC-001 submit T1.build --action pass
+acdd exec -- cargo test --test auth
+acdd verify token-parser.build
+acdd submit token-parser.build --action pass
 
-# 4. Independent review, or headless runner
-acdd -C .worktrees/AC-001 claim T1.review --worker rev-1
+# 4. Independent review
+acdd claim token-parser.review --worker rev-1
+
+# Or headless, when agents declare a runner: CLI
 acdd run --jobs 4</code></pre>
         </div>
         <div class="code-tab-panel" data-code-panel="spec">
           <pre><code>---
-id: AC-010-auth-tokens
+id: AC-001-auth-tokens
 title: Scoped Token Validation
 status: planned
 owners: [src/auth/, tests/auth.rs]
@@ -229,11 +304,13 @@ acceptance_criteria:
 ### task: token-parser
 ```yaml
 task_ref: token-parser
+target: "Reject expired and malformed tokens in the parser"
 depends_on: []
 scope: [src/auth/parser.rs, tests/auth.rs]
-max_net_loc: 80
-verification_seam: tests/auth.rs::rejects_expired_token
-```</code></pre>
+acceptance_criteria: [AC-1]
+```
+&lt;!-- LOC budgets and verification seams come from the
+     architect's blueprint, not the spec --&gt;</code></pre>
         </div>
       </div>
     </div>
@@ -241,7 +318,7 @@ verification_seam: tests/auth.rs::rejects_expired_token
 </section>
 
 <!-- 4. ACDD INDEX -->
-<section class="section section-band" id="code-index">
+<section class="section" id="code-index">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">ACDD Index</div>
@@ -256,15 +333,15 @@ verification_seam: tests/auth.rs::rejects_expired_token
         <div class="cell-tag">Extraction pipeline</div>
         <h3>Native Tree-sitter &amp; framework manifests</h3>
         <p>
-          Compiled grammars extract declarations, imports, calls, and receiver bindings, while declarative manifests resolve conventions across Django, HTMX, Alpine, Vue/Nuxt, and Rust frameworks. Template masking keeps HTML/Jinja line numbers exact.
+          Compiled grammars extract declarations, imports, calls, and receiver bindings, while declarative manifests resolve conventions across FastAPI, Django, SQLAlchemy, Celery, NestJS, Vue/Nuxt, HTMX, Alpine, and Rust (axum, actix, clap, rmcp, sqlx) — or your own <code>.acdd/frameworks/</code> packs. Template masking keeps HTML/Jinja line numbers exact.
         </p>
       </article>
 
       <article class="matrix-cell">
         <div class="cell-tag">Benchmark speed</div>
-        <h3>Fast cold builds &amp; 12–25ms queries</h3>
+        <h3>Fast cold builds &amp; 11–34 ms lookups</h3>
         <p>
-          Measured on a 4,150-file polyglot corpus (72,293 nodes, 221,662 edges, 2,967 doc sections): cold build finishes in <strong>~10.0 s</strong> median, single-file incremental delta in <strong>~2.8 s</strong>, and warm MCP queries respond in <strong>12–25 ms</strong> p50.
+          Measured on a 4,276-file polyglot corpus (74,510 nodes, 228,894 edges, 3,069 doc sections): cold build finishes in <strong>~11.3 s</strong> median, a single-file incremental delta in <strong>~1 s</strong>, and warm symbol search, inspect, explain, and impact lookups respond in <strong>11–34 ms</strong> p50.
         </p>
       </article>
 
@@ -301,7 +378,7 @@ verification_seam: tests/auth.rs::rejects_expired_token
 </section>
 
 <!-- 5. BENCHMARKS & BUILT-IN CODE-GRAPH TOOLS -->
-<section class="section" id="dual-surface">
+<section class="section section-band" id="dual-surface">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">Built-in Code &amp; Graph Tools · 966-File Rust Benchmark</div>
@@ -336,7 +413,7 @@ verification_seam: tests/auth.rs::rejects_expired_token
           <tr>
             <th>Metric</th>
             <th>Baseline (rg + bounded sed)</th>
-            <th>Built-in ACDD Code-Graph Tools (v{{ config.extra.version }})</th>
+            <th>Built-in ACDD Code-Graph Tools</th>
             <th>Delta</th>
           </tr>
         </thead>
@@ -378,30 +455,30 @@ verification_seam: tests/auth.rs::rejects_expired_token
 </section>
 
 <!-- 6. ACDD LINT -->
-<section class="section section-band" id="linter">
+<section class="section" id="linter">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">ACDD Lint</div>
-      <h2>Enforce rules across code and docs in one pass</h2>
+      <h2>Enforce design rules across code and docs in one pass</h2>
       <p>
-        Zone rules in <code>.acdd/lint/</code> and executable <code>acdd-rule</code> blocks inside Markdown docs compile into one deterministic check pass against your code graph.
+        A built-in, language-agnostic rule pack works in any repository out of the box. Add your own zone rules in <code>.acdd/lint/</code> or executable <code>acdd-rule</code> blocks next to the invariants in your Markdown docs, and everything runs as one deterministic pass over your code graph.
       </p>
     </div>
 
     <div class="split-2col">
       <div class="panel panel-flex">
-        <div class="panel-kicker">Full <code>acdd lint --categories all</code></div>
-        <h3>Six verification categories</h3>
+        <div class="panel-kicker">Built in, zero config</div>
+        <h3>Catches what agents get wrong</h3>
         <ul class="check-list">
-          <li><strong><code>arch</code></strong> — 8 boundary primitives: allow/forbid deps, single-owner, entrypoints, traits, cycles, and AST patterns.</li>
-          <li><strong><code>docs</code></strong> — frontmatter, relative links, heading anchors, symbol claims, duplicate and orphan invariants.</li>
-          <li><strong><code>syntax</code></strong> — Tree-sitter parse errors, type homonyms, and production file-length ceilings.</li>
-          <li><strong><code>duplicates</code></strong> — diff-aware AST clone detection with graph-ranked reuse hints on verification.</li>
-          <li><strong><code>dead_tails</code></strong> — unreachable symbols, phantom-tested helpers, and unresolved calls.</li>
-          <li><strong><code>cycles</code></strong> — strongly connected call and import cycles across modules and crates.</li>
+          <li><strong>Design depth</strong> — module tangles, shallow facades, overcrowded directories, fields mutated outside their owning type, pass-through wrappers, and test-only parameters.</li>
+          <li><strong>Size &amp; complexity</strong> — cognitive-complexity limits and file-length ceilings, ratcheted against the Git baseline so new or growing debt fails while existing debt waits.</li>
+          <li><strong>Test integrity</strong> — diffs that delete, relax, or skip assertions.</li>
+          <li><strong>Clones &amp; reuse</strong> — AST clones of 5+ lines and code that reimplements an existing canonical owner.</li>
+          <li><strong>Dead code</strong> — unreachable and test-only callables, unresolved calls, unused public API.</li>
+          <li><strong>Your rules</strong> — 8 boundary primitives (allowed/forbidden deps, single owner, entrypoints, traits, cycles, AST patterns) plus doc integrity: symbol claims and duplicate or orphan invariants.</li>
         </ul>
         <p class="panel-footnote">
-          Default sweep runs <code>arch</code>, <code>syntax</code>, and <code>docs</code>; pass <code>--categories all</code> for all six.
+          Lint the whole repo, a path, or just your diff (<code>--staged</code>, <code>--changed</code>, <code>--base main</code>); test rules against fixtures with <code>acdd lint eval</code>; get a sub-25 ms <code>--live-edit</code> check from an agent hook; baseline legacy findings in <code>allow.yaml</code>.
         </p>
       </div>
 
@@ -409,6 +486,7 @@ verification_seam: tests/auth.rs::rejects_expired_token
         <div class="code-tabs-bar" role="tablist" aria-label="Lint rule examples">
           <button type="button" role="tab" aria-selected="true" class="code-tab-btn active" data-code-tab="md-rule">Markdown acdd-rule</button>
           <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="zones-yaml">.acdd/lint/zones.yaml</button>
+          <button type="button" role="tab" aria-selected="false" class="code-tab-btn" data-code-tab="builtin-yaml">Built-in tuning</button>
         </div>
         <div class="code-tab-panel active" data-code-panel="md-rule">
           <pre><code>&gt; [!IMPORTANT]
@@ -429,11 +507,7 @@ ast_pattern: 'Command::new("git")'
 ```</code></pre>
         </div>
         <div class="code-tab-panel" data-code-panel="zones-yaml">
-          <pre><code>complexity:
-  max_file_prod_lines: 800
-  max_file_prod_lines_error: 1850
-
-zones:
+          <pre><code>zones:
   core: ["crates/acdd-core/**"]
   state: ["crates/acdd-state/**"]
 
@@ -445,19 +519,34 @@ rules:
     to: { zones: [] }
     message: "acdd-core must remain a pure leaf crate"</code></pre>
         </div>
+        <div class="code-tab-panel" data-code-panel="builtin-yaml">
+          <pre><code># .acdd/lint/limits.yaml — every key is optional
+complexity:
+  max_cognitive_complexity: 20      # default
+  max_file_prod_lines: 1000         # warn
+  max_file_prod_lines_error: 1200   # error if new or grew
+
+design_depth:
+  tangle_max_members: 7
+  wide_directory_max_entries: 15
+  pass_through_max_lines: 5
+  disabled_rules: [test_only_param]
+
+disabled_rules: [cycles.scc]</code></pre>
+        </div>
       </div>
     </div>
   </div>
 </section>
 
 <!-- 7. ACDD WORKFLOWS & GATE EXPLORER -->
-<section class="section" id="workflows">
+<section class="section section-band" id="workflows">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">ACDD Workflows</div>
       <h2>Built-in workflows &amp; live gate context</h2>
       <p>
-        Switch gates below to preview the 6-tier budgeted Markdown payload injected into an agent's context window on <code>acdd_claim</code> (10 KB compact default, up to 32 KiB full).
+        Switch gates below to preview an abridged sample of the 6-tier budgeted Markdown payload injected into an agent's context window on <code>acdd_claim</code> (10 KB compact default, up to 32 KiB full).
       </p>
     </div>
 
@@ -502,7 +591,7 @@ rules:
           <h4>Architectural Blueprint Synthesis</h4>
           <p>Runs once before tasks start. The architect maps canonical owners and decomposes tasks with LOC budgets and verification seams.</p>
           <div class="meta-kv">
-            <div><span>Role</span><strong>architect</strong></div>
+            <div><span>Agent</span><strong>architect</strong></div>
             <div><span>Proof</span><strong>blueprint (per-task slices)</strong></div>
             <div><span>Next</span><strong>blueprint_synthesis.review</strong></div>
           </div>
@@ -541,7 +630,7 @@ rules:
           <h4>Scoped Implementation &amp; Seam Proof</h4>
           <p>The builder works inside an admitted file scope, receiving the architect's slice, prior rejection findings, and live caller maps.</p>
           <div class="meta-kv">
-            <div><span>Role</span><strong>builder</strong></div>
+            <div><span>Agent</span><strong>builder</strong></div>
             <div><span>Save</span><strong>snapshot · command: build_check</strong></div>
             <div><span>Checks</span><strong>code.seam + code.lint</strong></div>
           </div>
@@ -575,11 +664,11 @@ rules:
         <div class="gate-meta">
           <div class="meta-badge">tasks.&lt;id&gt;.review</div>
           <h4>Independent Evidence Review</h4>
-          <p>Enforces distinct reviewer identity across every declared contour. Repeated drift routes to <code>rearchitect</code>.</p>
+          <p>A reviewer distinct from the builder checks every declared contour. <code>architectural_drift</code> rejections route to <code>rearchitect</code> with a context reset; defects go back to <code>build</code>.</p>
           <div class="meta-kv">
-            <div><span>Role</span><strong>independent_reviewer</strong></div>
-            <div><span>Contours</span><strong>paths, claims, architecture, concurrency, isolation, admin</strong></div>
-            <div><span>Save</span><strong>immutable: true · declarative fail map</strong></div>
+            <div><span>Agent</span><strong>independent_reviewer</strong></div>
+            <div><span>Contours</span><strong>paths, claims, architecture, concurrency, project_isolation, administration</strong></div>
+            <div><span>Save</span><strong>readonly (immutable) · fail map</strong></div>
           </div>
         </div>
         <div class="gate-payload">
@@ -588,17 +677,28 @@ rules:
 
 - Run: `PAY-014` · Worker: `reviewer-1` · Candidate Tree: `7c12d8aa...`
 
-## Contours
+## Contract
 
-- `paths` — Verify edits stay strictly within admitted scope.
-- `claims` — Verify every AC criterion has live test evidence.
-- `architecture` — Verify single-owner reuse, zero clones, and zero dead tails.
-- `concurrency` — Verify concurrent replays serialize cleanly under unique constraint.
-- `administration` — Verify net LOC stays within budget (+36 &lt;= 85).
+- **Task**: `T1` — Enforce atomic deduplication inside `WebhookProcessor::handle`
+
+### Contours
+
+#### `paths`
+Verify changes stay within the admitted write scope and preserve protected paths.
+#### `claims`
+Verify every accepted contract claim is implemented and supported by risk-proportional evidence.
+#### `architecture`
+Verify single-owner reuse, simplicity, layer boundaries, and absence of redundant abstractions.
+#### `concurrency`
+Verify concurrent operations preserve revision fencing, claim ownership, and rollback integrity.
+#### `project_isolation`
+Verify data, profiles, paths, and Git operations stay confined to the owning workspace.
+#### `administration`
+Verify protected configuration, receipts, and privileged delivery remain governed.
 
 ## Dependency Receipts
 
-- `T1.build` @ `7c12d8aa...` (verified `build_check`, `code.seam`, `code.lint`)</code></pre>
+- `T0.deliver` @ `5d1e07c2...` (commit `3f821c0`, 2026-12-09T14:02:11Z)</code></pre>
         </div>
       </div>
 
@@ -608,9 +708,9 @@ rules:
           <h4>Immutable Candidate Commit</h4>
           <p>Verifies that the working tree matches the reviewed candidate tree OID, creates an atomic commit, and records a receipt.</p>
           <div class="meta-kv">
-            <div><span>Role</span><strong>independent_reviewer</strong></div>
+            <div><span>Agent</span><strong>independent_reviewer</strong></div>
             <div><span>Need</span><strong>build + review</strong></div>
-            <div><span>Save</span><strong>immutable · commit · receipt</strong></div>
+            <div><span>Save</span><strong>commit (immutable) · receipt</strong></div>
           </div>
         </div>
         <div class="gate-payload">
@@ -621,8 +721,7 @@ rules:
 
 ## Dependency Receipts
 
-- `T1.build` @ `7c12d8aa...` — passed `build_check`, `code.seam`, `code.lint`
-- `T1.review` @ `7c12d8aa...` — passed all 6 contours
+- `T0.deliver` @ `5d1e07c2...` (commit `3f821c0`, 2026-12-09T14:02:11Z)
 
 ## Blackboard
 
@@ -636,9 +735,9 @@ rules:
           <h4>Full-Run Integration &amp; Archival</h4>
           <p>After full-repo verification passes, an independent reviewer audits the integrated branch before handoff archives the spec.</p>
           <div class="meta-kv">
-            <div><span>Role</span><strong>independent_reviewer</strong></div>
+            <div><span>Agent</span><strong>independent_reviewer</strong></div>
             <div><span>Independent From</span><strong>polish, tasks.build</strong></div>
-            <div><span>Handoff</span><strong>commit · archive · prune</strong></div>
+            <div><span>Save</span><strong>handoff · commit · archive · prune</strong></div>
           </div>
         </div>
         <div class="gate-payload">
@@ -647,11 +746,18 @@ rules:
 
 - Run: `PAY-014` · Worker: `reviewer-2` · Candidate Tree: `a4f90b19...`
 
-## Dependency Receipts
+## Contract
 
-- `T1.deliver` @ `7c12d8aa...` (commit `3f821c0`)
-- `T2.deliver` @ `c19e04ab...` (commit `91a04d2`)
-- `run_tests` @ `a4f90b19...` (passed `verify_all` + `code.lint`)</code></pre>
+- **Spec**: `PAY-014` — Idempotent Webhook Ledger
+- **Tasks**: `T0` ✓ · `T1` ✓ · `T2` ✓ (all delivered to the run branch)
+
+### Contours
+
+`paths` · `claims` · `architecture` · `concurrency` · `project_isolation` · `administration`
+
+## Blackboard
+
+- #121 [notes | coordinator]: `run_tests` passed on `a4f90b19...`; review the integrated diff against `main`.</code></pre>
         </div>
       </div>
     </div>
@@ -659,7 +765,7 @@ rules:
 </section>
 
 <!-- 8. ROADMAP & NIGHTLY (SINGLE PLACE FOR NIGHTLY) -->
-<section class="section section-band" id="coming-soon">
+<section class="section" id="coming-soon">
   <div class="container">
     <div class="section-head">
       <div class="section-kicker">Roadmap &amp; Nightly · v{{ config.extra.next_minor }}</div>
@@ -675,12 +781,12 @@ rules:
           <h3>Next patch · v0.9.1</h3>
           <span class="badge-nightly">nightly · dev</span>
         </div>
-        <p class="release-col-sub">Lint debt remediation, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as it lands:</p>
+        <p class="release-col-sub">Sharper design lints, staged on <code>dev</code> and installable via <code>install.sh --nightly</code> as they land:</p>
         <ul class="release-list">
           <li><strong>File-domain analysis</strong> — oversized files split into domain clusters (multi-domain vs. oversized callables) with a concrete split plan.</li>
-          <li><strong>Absolute complexity ceiling</strong> — cognitive-complexity debt reported regardless of the Git baseline, then lowered in stages to the limit.</li>
+          <li><strong>Absolute complexity ceiling</strong> — a configurable hard cognitive-complexity limit reported regardless of the Git baseline; below it, the growth-only ratchet still applies.</li>
           <li><strong>Cross-type <code>field_leak</code> fidelity</strong> — real encapsulation breaks across Rust, Python, and TypeScript.</li>
-          <li><strong>Zero-baseline lint</strong> — empty <code>allow.yaml</code>, domain-seam file splits, and a repaired rule catalog.</li>
+          <li><strong>Dogfooded</strong> — ACDD’s own codebase brought to a zero-entry <code>allow.yaml</code> under these rules before release.</li>
         </ul>
       </div>
 

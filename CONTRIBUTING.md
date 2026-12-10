@@ -31,6 +31,18 @@ cargo build --locked
 cargo build --locked --features all-languages
 ```
 
+### Build Cache (Recommended)
+
+The workspace is large, so a compiler cache such as [`sccache`](https://github.com/mozilla/sccache) pays off on every rebuild, test run, and pre-commit Clippy pass. Point cargo at a version-independent path, never at a versioned install directory, so upgrading the tool cannot break builds or the pre-commit hook:
+
+```toml
+# ~/.cargo/config.toml
+[build]
+rustc-wrapper = "sccache"   # resolved from PATH; with mise, its shim keeps working across upgrades
+```
+
+The same applies to a custom linker such as `mold` in `rustflags`. If the cache ever breaks, bypass it for one command with `RUSTC_WRAPPER= cargo …` and check `sccache --show-stats`.
+
 ---
 
 ## Quality and Verification Standards
