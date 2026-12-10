@@ -33,7 +33,7 @@ required_skills:
 
 # LS-006: Staged cognitive-complexity remediation down to the limit
 
-Pays down the complexity debt made visible by [LN-004](LN-004-file-domain-analysis-and-complexity-ceiling.md). On `dev` after `LN-003`, 521 production callables exceed the limit of 20: 120 exceed 40, 31 exceed 60, and the maximum is 155.
+Pays down the complexity debt made visible by [LN-004](archive/LN-004-file-domain-analysis-and-complexity-ceiling.md). On `dev` after `LN-003`, 521 production callables exceed the limit of 20: 120 exceed 40, 31 exceed 60, and the maximum is 155.
 
 The ceiling descends in stages so each step is reviewable and cannot regress. Prioritize callables in files with high change frequency (`code_map_analyze(mode="hotspots" | "cochange")`); a complex callable nobody touches pays off last.
 
