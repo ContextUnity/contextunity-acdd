@@ -45,7 +45,7 @@ acdd query explain "src/mod.rs:SymbolName"
 acdd query impact "src/mod.rs:SymbolName" --depth 1    # or: acdd query impact --changes unstaged
 acdd query tests "src/mod.rs:SymbolName"
 acdd query remove "src/mod.rs:SymbolName"
-acdd query analyze [src/] --mode hotspots|boundary|diff_impact|cochange [--base main]
+acdd query analyze [src/] --mode hotspots|boundary|diff_impact|cochange|file_domains [--base main]
 acdd ast grep 'fn $NAME($$$ARGS) {}' [--lang rust] [--path src/]
 
 # 2. Layered reads & indexed Markdown docs
@@ -83,7 +83,7 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
    - Locate definitions by name, prefix, FTS5 tokens, or type signature with `acdd_search(pattern=..., scope="code" | "docs" | "rules" | "config" | "all", detail="compact")` (`takes:Type`, `returns:Type`, `prefix*`; filter with `kind:`, `classification: "production" | "test" | "documentation"`, `path:` / `file_path:`). Symbol hits include `inbound_callers` counts and `inspect_selector` arguments; reuse returned `signature` and previews instead of re-reading files.
    - Match structural syntax with `ast_grep_search` (`$NAME`, `$$$SEQ` over `complete_syntax`, `declaration_without_body`, `fragment_probe`).
    - Query covering tests, removal safety, architectural slices, trait/class implementors, untested surfaces, or custom relations with `code_map_query(operation="tests" | "prove_removal" | "slice" | "implementations" | "untested" | "unwired" | "sql")`.
-   - Run read-only architecture and change diagnostics with `code_map_analyze(mode="summary" | "hotspots" | "boundary" | "path" | "entrypoints" | "diff_impact" | "cochange", target=..., to=..., base=...)`.
+   - Run read-only architecture and change diagnostics with `code_map_analyze(mode="summary" | "hotspots" | "boundary" | "path" | "entrypoints" | "diff_impact" | "cochange" | "file_domains", target=..., to=..., base=...)`.
 2. **Trace relationships, callers & blast radius (`code_map_inspect`, `code_map_explain`, `code_map_impact`)**:
    - Call `code_map_inspect` for one declaration's summary, up to 5 direct callers/callees, linked docs, and governing `INV-*` invariants (pass `show_source: true` only when source is missing from previews).
    - Call `code_map_explain` for full paged `incoming`/`outgoing` edges of every kind (`calls`, `imports`, `implements`, `inherits`, `mutates`, `queries_table`, ...).

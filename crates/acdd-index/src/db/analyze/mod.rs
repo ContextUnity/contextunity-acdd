@@ -5,6 +5,7 @@ mod cochange;
 pub use cochange::collect_untouched_cochange_siblings;
 mod common;
 mod entrypoints;
+pub(crate) mod file_domains;
 pub mod hotspots;
 mod path;
 
@@ -31,6 +32,7 @@ pub enum AnalyzeMode {
     Entrypoints,
     DiffImpact,
     Cochange,
+    FileDomains,
 }
 
 impl AnalyzeMode {
@@ -42,6 +44,7 @@ impl AnalyzeMode {
         Self::Entrypoints,
         Self::DiffImpact,
         Self::Cochange,
+        Self::FileDomains,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -53,6 +56,7 @@ impl AnalyzeMode {
             Self::Entrypoints => "entrypoints",
             Self::DiffImpact => "diff_impact",
             Self::Cochange => "cochange",
+            Self::FileDomains => "file_domains",
         }
     }
 }
@@ -66,8 +70,10 @@ impl FromStr for AnalyzeMode {
             .copied()
             .find(|mode| mode.as_str() == lower)
             .ok_or_else(|| {
+                let all: Vec<&str> = Self::ALL.iter().map(Self::as_str).collect();
                 anyhow::anyhow!(
-                    "unsupported analyze mode '{lower}'; expected one of: summary, hotspots, boundary, path, entrypoints, diff_impact, cochange"
+                    "unsupported analyze mode '{lower}'; expected one of: {}",
+                    all.join(", ")
                 )
             })
     }
@@ -125,6 +131,9 @@ pub fn analyze_with_mode(conn: &Connection, req: &AnalyzeRequest<'_>) -> Result<
             cochange::analyze_cochange(
                 conn, root, req.target, req.base, req.policy, req.page, &budget,
             )
+        }
+        AnalyzeMode::FileDomains => {
+            file_domains::analyze_file_domains(conn, req.target, req.page, &budget)
         }
     }?;
     budget.check()?;

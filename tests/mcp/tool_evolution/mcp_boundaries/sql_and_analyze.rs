@@ -1004,6 +1004,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             "entrypoints",
             "diff_impact",
             "cochange",
+            "file_domains",
         ])
     );
 
@@ -1130,7 +1131,7 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         cli_remove["incoming_dependencies"]["total"]
     );
 
-    // All 6 code_map_analyze modes + CLI acdd query analyze --mode parity + fail-closed conflicts.
+    // All code_map_analyze modes + CLI acdd query analyze --mode parity + fail-closed conflicts.
     for (mcp_args, cli_args, expected_mode) in [
         (
             json!({"mode": "hotspots", "target": "src"}),
@@ -1176,6 +1177,11 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             vec!["query", "analyze", "src/core.py", "--mode", "cochange"],
             "cochange",
         ),
+        (
+            json!({"mode": "file_domains", "target": "src/core.py"}),
+            vec!["query", "analyze", "src/core.py", "--mode", "file_domains"],
+            "file_domains",
+        ),
     ] {
         let mcp_val = m
             .payload("code_map_analyze", mcp_args.clone())
@@ -1185,6 +1191,10 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
             .unwrap_or_else(|e| panic!("CLI analyze {expected_mode} failed: {e}"));
         assert_eq!(mcp_val["mode"], expected_mode);
         assert_eq!(cli_val["mode"], expected_mode);
+        if expected_mode == "file_domains" {
+            assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
+            assert_eq!(mcp_val["summary"], cli_val["summary"]);
+        }
         // Verify Markdown rendering also succeeds without error.
         let mut md_args = mcp_args;
         md_args["format"] = json!("markdown");
@@ -1255,6 +1265,14 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         (
             json!({"mode": "hotspots", "include_cycles": true}),
             "include_cycles=true is only supported for mode='summary'",
+        ),
+        (
+            json!({"mode": "file_domains", "lint": true}),
+            "lint=true cannot be combined with mode='file_domains'",
+        ),
+        (
+            json!({"mode": "file_domains", "base": "HEAD~1"}),
+            "'base' is only supported for mode='diff_impact' or 'cochange'",
         ),
     ] {
         let err = m
