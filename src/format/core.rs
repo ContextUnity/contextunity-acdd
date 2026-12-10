@@ -296,6 +296,7 @@ pub(super) const KNOWN_PAGE_FIELDS: &[&str] = &[
     "unmapped_changes",
     "tests",
     "pairs",
+    "files",
 ];
 
 pub(super) fn is_freshness_envelope(object: &Map<String, Value>, allow_compacted: bool) -> bool {

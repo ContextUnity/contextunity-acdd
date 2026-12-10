@@ -1,6 +1,7 @@
 use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
+use crate::db::analyze::file_domains::classify_files;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
-use crate::db::paging;
+use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{details::NodeDetailKey, tags::NodeKind};
@@ -176,7 +177,7 @@ fn push_syntax(
     loc: (&str, usize, &str),
     message: String,
     invariant: Option<&str>,
-    suggestion: Option<&str>,
+    advice: (Option<&str>, Option<String>),
 ) {
     violations.push(LintViolation {
         category: LintCategory::Syntax,
@@ -189,8 +190,8 @@ fn push_syntax(
         rule_source: None,
         symbol: Some(loc.2.to_owned()),
         target: None,
-        suggestion: suggestion.map(str::to_owned),
-        fix: None,
+        suggestion: advice.0.map(str::to_owned),
+        fix: advice.1,
     });
 }
 
@@ -263,7 +264,7 @@ fn collect_fact_budget_violations(
                     (path, line, qualname),
                     format!("callable '{qualname}' exceeded ValueFlow fact extraction budget"),
                     inv,
-                    Some("Split oversized callable so static value-flow analysis stays within budget."),
+                    (Some("Split oversized callable so static value-flow analysis stays within budget."), None),
                 );
             }
         },
@@ -370,7 +371,7 @@ fn collect_type_homonym_violations(
                 violations, "syntax.intra_crate_type_homonym", complexity.severity, (&path, line, &qualname),
                 format!("type '{name}' ({qualname}) is declared in {distinct_file_count} distinct files inside '{scope_label}'"),
                 complexity.invariant.as_deref(),
-                Some("Disambiguate intra-crate type homonyms so suffix resolution stays unique."),
+                (Some("Disambiguate intra-crate type homonyms so suffix resolution stays unique."), None),
             );
         }
     }
@@ -469,41 +470,51 @@ fn collect_file_prod_lines_violations(
         });
     }
 
-    let inv = complexity.invariant.as_deref();
-    for (path, max_end) in max_end_by_path {
+    let mut pending = Vec::new();
+    for (path, &max_end) in &max_end_by_path {
         let ratchet_error = complexity
             .max_file_prod_lines_error
             .filter(|&err_limit| max_end > err_limit)
-            .and_then(|err_limit| baseline_max_end.get(&path).map(|base| (err_limit, *base)))
+            .and_then(|err_limit| baseline_max_end.get(path).map(|base| (err_limit, *base)))
             .filter(|(_, base_end)| base_end.is_none_or(|b| max_end > b));
-
-        if let Some((err_limit, base_end)) = ratchet_error {
+        let (severity, detail) = if let Some((err_limit, base_end)) = ratchet_error {
             let base_desc =
                 base_end.map_or_else(|| "new file".to_owned(), |b| format!("baseline {b}"));
-            push_syntax(
-                violations,
-                "syntax.file_prod_lines_exceeded",
+            (
                 LintSeverity::Error,
-                (&path, max_end, &path),
-                format!(
-                    "file '{path}' reaches production line {max_end} (error ratchet {err_limit}, {base_desc})"
-                ),
-                inv,
+                format!("error ratchet {err_limit}, {base_desc}"),
+            )
+        } else if let Some(limit) = complexity.max_file_prod_lines.filter(|&l| max_end > l) {
+            (complexity.severity, format!("limit {limit}"))
+        } else {
+            continue;
+        };
+        pending.push((path.as_str(), max_end, severity, detail));
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    // One batched file-domain pass for every violating file (no per-file graph loads).
+    let paths: Vec<&str> = pending.iter().map(|(path, ..)| *path).collect();
+    let reports = classify_files(conn, &paths, complexity, &QueryBudget::new(conn))?;
+    let inv = complexity.invariant.as_deref();
+    for (path, max_end, severity, detail) in pending {
+        let report = &reports[path];
+        push_syntax(
+            violations,
+            "syntax.file_prod_lines_exceeded",
+            severity,
+            (path, max_end, path),
+            format!(
+                "file '{path}' reaches production line {max_end} ({detail}, file domain {})",
+                report.classification.as_str()
+            ),
+            inv,
+            (
                 Some("Split oversized production module into focused submodules."),
-            );
-        } else if let Some(limit) = complexity.max_file_prod_lines {
-            if max_end > limit {
-                push_syntax(
-                    violations,
-                    "syntax.file_prod_lines_exceeded",
-                    complexity.severity,
-                    (&path, max_end, &path),
-                    format!("file '{path}' reaches production line {max_end} (limit {limit})"),
-                    inv,
-                    Some("Split oversized production module into focused submodules."),
-                );
-            }
-        }
+                Some(report.split_plan.join(" ")),
+            ),
+        );
     }
     Ok(())
 }
@@ -602,7 +613,10 @@ fn collect_cognitive_complexity_violations(
             (&path, line, &qualname),
             message,
             inv,
-            Some("Decompose deeply nested control flow into cohesive domain helpers."),
+            (
+                Some("Decompose deeply nested control flow into cohesive domain helpers."),
+                None,
+            ),
         );
     }
     Ok(())

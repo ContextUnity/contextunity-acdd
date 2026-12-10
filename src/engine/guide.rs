@@ -1,7 +1,8 @@
 //! Built-in CLI and MCP guidance topics; `init` delegates to [`super::init`].
 
 use super::init;
-use acdd_index::scanner;
+use acdd_core::lint::LintCategory;
+use acdd_index::{db::analyze::AnalyzeMode, scanner};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -111,6 +112,18 @@ pub fn run_with_adapter_mode(
         }
     }
     Ok(value)
+}
+
+/// Canonical `acdd query analyze` / `code_map_analyze` mode list derived from [`AnalyzeMode::ALL`].
+fn analyze_modes() -> String {
+    let all: Vec<&str> = AnalyzeMode::ALL.iter().map(AnalyzeMode::as_str).collect();
+    all.join("|")
+}
+
+/// Canonical lint category list derived from [`LintCategory::ALL`].
+fn lint_categories() -> String {
+    let all: Vec<&str> = LintCategory::ALL.iter().map(|c| c.as_str()).collect();
+    all.join(",")
 }
 
 fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<Value> {
@@ -272,8 +285,8 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "symbols": "Use acdd_search with FTS terms or prefix* pattern. Compact inspect and explain include signature, docstring, receiver-aware container, inbound/outbound call counts, and up to five direct callers/callees.",
             "snippets": "Use acdd_read(selector=...) for digest-verified symbol bodies, or acdd_read(path=..., mode=lines|raw|search|delta|outline) for layered file reads. CLI: acdd read <path> --mode <mode>.",
             "tests": "Call code_map_query(operation=\"tests\", selector=...) on a narrow symbol or module; broad scopes are rejected before unbounded traversal.",
-            "queries": "Use code_map_inspect and code_map_explain for symbols, code_map_analyze for diagnostics (mode=summary|hotspots|boundary|path|entrypoints|diff_impact|cochange), and code_map_impact for traversal. Use code_map_query for sql, untested, implementations, slice, unwired, duplicates, dead_tails, tests, and prove_removal; pages use limit, offset, and generation.",
-            "diagnostics": "Call code_map_analyze with target='' for workspace totals (default mode='summary'); cycles require include_cycles=true, and mode='hotspots'|'boundary'|'path'|'entrypoints'|'diff_impact'|'cochange' run read-only graph/Git diagnostics.",
+            "queries": format!("Use code_map_inspect and code_map_explain for symbols, code_map_analyze for diagnostics (mode={}), and code_map_impact for traversal. Use code_map_query for sql, untested, implementations, slice, unwired, duplicates, dead_tails, tests, and prove_removal; pages use limit, offset, and generation.", analyze_modes()),
+            "diagnostics": format!("Call code_map_analyze with target='' for workspace totals (default mode='summary'); cycles require include_cycles=true, and modes {} run read-only graph/Git diagnostics.", analyze_modes()),
             "documents": "Use acdd_search(scope='docs', include_excerpt=true) to find sections, get_doc with detail='compact' for section outlines, and get_doc with section='...' to read a specific section.",
             "pages": "Start with compact detail and a small limit. Continue with the returned next_offset and generation for the same selector and filters.",
             "recovery": "On a computation budget error, narrow the selector or path and reduce depth."
@@ -341,10 +354,10 @@ fn topic_value_cli(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Resu
                 "inspect": "acdd query inspect <selector> [--path <path>] [--show-source] [--show-doc true|false]",
                 "impact": "acdd query impact [<selector>] [--changes staged|unstaged|head] [--path <path>] [--depth N]",
                 "explain": "acdd query explain <selector> [--path <path>]",
-                "analyze": "acdd query analyze [<target>] [--mode summary|hotspots|boundary|path|entrypoints|diff_impact|cochange] [--include-cycles true]",
+                "analyze": format!("acdd query analyze [<target>] [--mode {}] [--include-cycles true]", analyze_modes()),
                 "query_run": "acdd query run duplicates|dead_tails|tests|prove_removal|slice|untested|implementations [<selector>] [--path <path>] [--level symbol|file] [--min-lines N]",
                 "ast_grep": "acdd ast grep '<pattern>' [--lang <lang>] [--path <path>] [--limit N]",
-                "lint": "acdd lint [<target>] [--categories arch,duplicates,dead_tails,cycles,syntax,docs|all] [--severity warn|error]",
+                "lint": format!("acdd lint [<target>] [--categories {}|all] [--severity warn|error]", lint_categories()),
                 "docs": "acdd docs search <query> [--doc-type <type>] | acdd docs get <path_or_id> [--detail compact|full] [--section <heading>] | acdd docs check",
                 "worktree_exec": "acdd -C <worktree> <command> (omit -C when already in that CWD or set ACDD_WORKSPACE_ROOT) | acdd exec [--run <id|name>] [--worker <id>] -- <cmd>"
             },
@@ -365,7 +378,7 @@ fn topic_value_cli(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Resu
             "symbols": "Use `acdd query search <pattern> [--path <path>]` (FTS or prefix*) and `acdd query inspect|explain <selector>` for signatures, docstrings, and direct callers/callees.",
             "snippets": "Use `acdd read --selector <symbol> [<path>]` for verified symbol bodies, or `acdd read <path> --mode auto|lines|raw|search|delta|snippet|outline` for layered file reads.",
             "tests": "Run `acdd query run tests <selector>` or `acdd query tests <selector>` on a narrow symbol or module.",
-            "queries": "Use `acdd query impact <selector>`, `acdd query analyze [<target>] --mode summary|hotspots|boundary|path|entrypoints|diff_impact|cochange`, `acdd query run duplicates|dead_tails|tests|prove_removal|slice|untested|implementations`, `acdd ast grep '<pattern>'`, and `acdd lint --categories all`.",
+            "queries": format!("Use `acdd query impact <selector>`, `acdd query analyze [<target>] --mode {}`, `acdd query run duplicates|dead_tails|tests|prove_removal|slice|untested|implementations`, `acdd ast grep '<pattern>'`, and `acdd lint --categories all`.", analyze_modes()),
             "diagnostics": "Run `acdd query analyze --mode summary --include-cycles true` and `acdd lint --categories all` for workspace diagnostics.",
             "documents": "Use `acdd docs search <query>` and `acdd docs get <path_or_id> [--detail compact|full] [--section <heading>]`.",
             "pages": "Start with compact detail and a small `--limit`; continue with `--offset` and `--generation` for the same selector and filters.",

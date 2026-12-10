@@ -9,13 +9,16 @@ guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/lint.rs
+  - crates/acdd-core/src/lint/
   - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/analyze/
   - crates/acdd-index/src/db/lint/
+  - crates/acdd-index/src/db/codemap.rs
   - src/cli/
   - src/mcp/
   - src/format/
   - src/state_bridge/
+  - src/engine/guide.rs
   - .acdd/lint/
   - tests/
   - docs/reference/
@@ -26,7 +29,7 @@ owners:
   - CHANGELOG.md
   - docs/milestones/LN-004-file-domain-analysis-and-complexity-ceiling.md
 invariants:
-  - 'INV-FILE-DOMAIN-ANALYSIS: For any indexed production file, ACDD partitions its production symbols into domain clusters over intra-file graph edges (`calls`, `references`, `contains`, `implements`, `mutates`) after discounting hub symbols that would merge unrelated clusters. It classifies an oversized file as `multi_domain` (two or more non-trivial clusters, each a candidate module) or `oversized_callables` (one cluster whose size comes from callables above the cognitive complexity limit). The result is deterministic for a given index generation.'
+  - 'INV-FILE-DOMAIN-ANALYSIS: For any indexed production file, ACDD partitions its production symbols into domain clusters over intra-file graph edges (`calls`, `references`, `contains`, `implements`, `mutates`) after discounting hub symbols that would merge unrelated clusters. It classifies an oversized file as `multi_domain` (two or more non-trivial clusters, each a candidate module) or `oversized_callables` (one cluster whose size comes from callables above the cognitive complexity limit); any other oversized file is `cohesive` (no domain seam found), never a third split outcome. The result is deterministic for a given index generation.'
   - 'INV-COMPLEXITY-ABSOLUTE-CEILING: `syntax.cognitive_complexity_exceeded` reports every production callable above a configurable absolute ceiling regardless of the Git baseline, while callables between the limit and the ceiling keep the existing growth-only ratchet. The full complexity debt is listable without a Git baseline.'
 acceptance_criteria:
   - 'AC-01: GIVEN `src/format/presentation.rs` (one rendering core and separate DTO families) and `crates/acdd-index/src/linker/rust/value_flow.rs` (one cluster made of a few very complex callables) plus synthetic Rust, Python, and TypeScript fixtures, WHEN the file-domain analysis runs through CLI and MCP with identical results, THEN the first is classified `multi_domain` with its clusters listed as a split plan, the second is classified `oversized_callables` with its top callables by complexity, and a facade that calls every cluster does not merge them.'
@@ -55,7 +58,7 @@ Problem measured on `dev` after `LN-003`:
 ```yaml
 task_ref: file-domain-clusters
 target: "Add deterministic file-domain clustering with hub discounting and multi_domain / oversized_callables classification as an analyze mode with CLI/MCP parity, and attach the classification and split plan to syntax.file_prod_lines_exceeded diagnostics"
-contract_revision: 1
+contract_revision: 2
 depends_on: []
 tags: [default]
 scope:
@@ -64,6 +67,8 @@ scope:
   - src/cli/
   - src/mcp/tools/
   - src/format/analyze.rs
+  - src/format/core.rs
+  - src/engine/guide.rs
   - src/state_bridge/
   - tests/
   - docs/reference/
@@ -72,27 +77,32 @@ scope:
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~400` net prod LOC. Reuse the existing graph readers in `crates/acdd-index/src/db/analyze/`; add no new subsystem.
+- **Wave**: `0` | **Budget**: `~450` net prod LOC (owner-approved 2026-12-10: CLI/MCP/format parity and the guide derived from the mode enums). Reuse the existing graph readers in `crates/acdd-index/src/db/analyze/`; add no new subsystem.
 
 ### task: complexity-absolute-ceiling
 
 ```yaml
 task_ref: complexity-absolute-ceiling
 target: "Add an absolute cognitive-complexity ceiling reported regardless of the Git baseline, keep the growth-only ratchet between limit and ceiling, make the full debt listable without a baseline, set the ceiling to 60, and prove it with lint eval fixtures"
-contract_revision: 1
+contract_revision: 3
 depends_on:
   - file-domain-clusters
 tags: [default]
 scope:
   - crates/acdd-core/src/lint.rs
+  - crates/acdd-core/src/lint/
   - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/lint/
+  - crates/acdd-index/src/db/codemap.rs
   - src/cli/
+  - src/mcp/tools/
   - .acdd/lint/
   - tests/
   - docs/reference/
   - docs/architecture/modularity.md
+  - skills/acdd/
+  - website/
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~150` net prod LOC.
+- **Wave**: `1` | **Budget**: `~200` net prod LOC (owner-approved 2026-12-10: `baseline_files` eval fixtures for AC-03 and CLI/MCP `no_baseline` parity).

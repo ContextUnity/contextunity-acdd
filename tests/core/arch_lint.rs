@@ -3,6 +3,7 @@ use acdd_core::config::load_adapter;
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{
+    analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
     lint::{enforced_invariant_ids, run_lint, syntax_paged, LintRequest},
     reader::{self, analyze_paged},
     traversal::{duplicates_paged, query_with_path_options, GraphQueryOptions, ImpactDirection},
@@ -2511,6 +2512,38 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
         "src/oversized.rs",
         "pub fn alpha() -> i32 {\n    let a = 1;\n    let b = 2;\n    let c = 3;\n    let d = 4;\n    let e = 5;\n    let f = 6;\n    let g = 7;\n    let h = 8;\n    let i = 9;\n    let j = 10;\n    let k = 11;\n    let l = 12;\n    a + b + c + d + e + f + g + h + i + j + k + l\n}\n",
     );
+    // Facade bridging two independent helper clusters, and one deeply nested callable (CC > 20).
+    let cluster = |entry: &str, helper: &str| {
+        format!(
+            "fn {entry}() -> i32 {{\n    let x = {helper}();\n    x + 1\n}}\n\nfn {helper}() -> i32 {{\n    let a = 1;\n    let b = 2;\n    a + b\n}}\n\n"
+        )
+    };
+    ws.write(
+        "src/multi_domain.rs",
+        &format!(
+            "pub fn facade() -> i32 {{\n    left_entry() + right_entry()\n}}\n\n{}{}",
+            cluster("left_entry", "left_helper"),
+            cluster("right_entry", "right_helper")
+        ),
+    );
+    let nested = |levels: usize| {
+        (0..levels).fold(String::from("        1\n"), |body, depth| {
+            format!(
+                "    {}if n > {depth} {{\n{body}    {}}}\n",
+                "    ".repeat(depth),
+                "    ".repeat(depth)
+            )
+        })
+    };
+    ws.write(
+        "src/deep.rs",
+        &format!("pub fn deep(n: i32) -> i32 {{\n{}}}\n", nested(7)),
+    );
+    // CC ~10: cohesive under the default limit, oversized only under the configured limit (5).
+    ws.write(
+        "src/mid.rs",
+        &format!("pub fn mid(n: i32) -> i32 {{\n{}}}\n", nested(4)),
+    );
     // Below threshold with trailing #[cfg(test)] lines past line 10.
     ws.write(
         "src/clean_with_tests.rs",
@@ -2518,7 +2551,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     );
     ws.write(
         ".acdd/lint/zones.yaml",
-        "complexity:\n  severity: warn\n  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n  max_file_prod_lines: 10\n",
+        "complexity:\n  severity: warn\n  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n  max_file_prod_lines: 10\n  max_cognitive_complexity: 5\n",
     );
     ws.build();
     let conn = ws.open();
@@ -2555,6 +2588,62 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
                 && v["path"] == "src/clean_with_tests.rs"),
         "trailing #[cfg(test)] lines must not trigger syntax.file_prod_lines_exceeded: {items:?}"
     );
+    // AC-02: classification in the message and concrete split guidance in `fix`.
+    for (path, class, fix_needles) in [
+        (
+            "src/multi_domain.rs",
+            "multi_domain",
+            &["Extract cluster", "Keep facade facade"][..],
+        ),
+        (
+            "src/deep.rs",
+            "oversized_callables",
+            &["Simplify", "deep"][..],
+        ),
+        (
+            "src/mid.rs",
+            "oversized_callables",
+            &["Simplify", "mid"][..],
+        ),
+        (
+            "src/oversized.rs",
+            "cohesive",
+            &["No domain seam found"][..],
+        ),
+    ] {
+        let item = items
+            .iter()
+            .find(|v| v["rule_id"] == "syntax.file_prod_lines_exceeded" && v["path"] == path)
+            .unwrap_or_else(|| panic!("{path} must be flagged: {items:?}"));
+        let message = item["message"].as_str().unwrap();
+        assert!(
+            message.contains("(limit 10, file domain ") && message.contains(class),
+            "{path}: {message}"
+        );
+        let fix = item["fix"].as_str().unwrap_or_default();
+        for needle in fix_needles {
+            assert!(fix.contains(needle), "{path} fix missing '{needle}': {fix}");
+        }
+        // Analyze resolves the same stored limit, so both surfaces classify identically.
+        let analyzed = analyze_with_mode(
+            &conn,
+            &AnalyzeRequest {
+                mode: AnalyzeMode::FileDomains,
+                target: path,
+                to: None,
+                include_cycles: None,
+                page: &opts,
+                root: None,
+                base: None,
+                policy: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            analyzed["files"]["items"][0]["classification"], class,
+            "{path}"
+        );
+    }
 }
 
 #[test]

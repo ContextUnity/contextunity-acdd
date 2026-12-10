@@ -74,21 +74,13 @@ fn output_format_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 }
 
 fn analyze_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut schema = serde_json::Map::new();
-    schema.insert("type".into(), Value::String("string".into()));
-    schema.insert(
-        "enum".into(),
-        serde_json::json!([
-            "summary",
-            "hotspots",
-            "boundary",
-            "path",
-            "entrypoints",
-            "diff_impact",
-            "cochange"
-        ]),
-    );
-    schema.into()
+    let modes: Vec<&str> = acdd_index::db::analyze::AnalyzeMode::ALL
+        .iter()
+        .map(|m| m.as_str())
+        .collect();
+    serde_json::json!({ "type": "string", "enum": modes })
+        .try_into()
+        .expect("analyze mode schema is a JSON object")
 }
 
 #[derive(Default, Deserialize, JsonSchema)]
@@ -591,7 +583,7 @@ impl Query {
     }
 }
 #[derive(Deserialize, JsonSchema)]
-/// Workspace or directory diagnostic analysis request covering summary, hotspots, boundary, path, entrypoints, diff_impact, and cochange.
+/// Workspace or directory diagnostic analysis request covering summary, hotspots, boundary, path, entrypoints, diff_impact, cochange, and file_domains.
 pub struct Analyze {
     /// Relative file/directory target or SQL statement (aliases: path, file_path, selector); omit for workspace totals.
     #[serde(default)]
@@ -602,7 +594,7 @@ pub struct Analyze {
     pub file_path: Option<String>,
     /// Alias for target.
     pub selector: Option<String>,
-    /// Analysis mode: 'summary' (default), 'hotspots', 'boundary', 'path', 'entrypoints', 'diff_impact', or 'cochange'.
+    /// Analysis mode: 'summary' (default), 'hotspots', 'boundary', 'path', 'entrypoints', 'diff_impact', 'cochange', or 'file_domains'.
     #[schemars(schema_with = "analyze_mode_schema")]
     pub mode: Option<String>,
     /// Destination symbol selector for mode='path'.

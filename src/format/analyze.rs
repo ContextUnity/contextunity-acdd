@@ -1,6 +1,8 @@
-//! Compact Markdown presentation for the 6 `code_map_analyze` diagnostic modes.
+//! Compact Markdown presentation for the `code_map_analyze` diagnostic modes.
 
-use super::core::{escape_text, inline_code, page_items, scalar_text, text_field, u64_field};
+use super::core::{
+    escape_text, inline_code, page_items, scalar_text, strings, text_field, u64_field,
+};
 use super::traversal::{format_repo_location, page_has_no_display_entries, write_page_stats};
 use serde_json::Value;
 
@@ -17,6 +19,7 @@ pub(super) fn render_if_analyze(value: &Value, title: &str) -> Option<String> {
         "entrypoints" => render_entrypoints(&mut out, value),
         "diff_impact" => render_diff_impact(&mut out, value),
         "cochange" => render_cochange(&mut out, value),
+        "file_domains" => render_file_domains(&mut out, value),
         _ => return None,
     }
     Some(out)
@@ -339,6 +342,33 @@ fn render_cochange(out: &mut String, v: &Value) {
             "{} <-> {} — `{c}` co-changes (confidence `{conf}`)",
             inline_code(a),
             inline_code(b)
+        )
+    });
+}
+
+fn render_file_domains(out: &mut String, v: &Value) {
+    write_summary(out, v, &[("target", "target")]);
+    write_obj_summary(
+        out,
+        v,
+        "summary",
+        &[
+            ("files_analyzed", "files"),
+            ("multi_domain", "multi_domain"),
+            ("oversized_callables", "oversized_callables"),
+            ("cohesive", "cohesive"),
+        ],
+    );
+    render_section(out, v, "files", "File domains", |i| {
+        let plan: String = strings(&i["split_plan"])
+            .iter()
+            .map(|step| format!("\n  - {}", escape_text(step)))
+            .collect();
+        format!(
+            "{} — `{}` (`{}` prod lines){plan}",
+            inline_code(text_field(i, "path").unwrap_or("?")),
+            text_field(i, "classification").unwrap_or("?"),
+            u64_field(i, "prod_lines").unwrap_or(0),
         )
     });
 }

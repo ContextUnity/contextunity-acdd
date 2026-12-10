@@ -18,7 +18,7 @@ ContextUnity ACDD exposes **dual-surface parity**: every code-graph query, linte
 | **Direct edges** | `code_map_explain` | `acdd query explain <selector>` | `direction: "incoming" \| "outgoing" \| "both"` |
 | **Blast radius / Git diff** | `code_map_impact` | `acdd query impact <selector>` | `selector` or `changes: "staged" \| "unstaged" \| "head"` |
 | **Tests, removal, clones & SQL** | `code_map_query` | `acdd query tests \| remove \| run <op> \| sql` | `operation: "tests" \| "prove_removal" \| "duplicates" \| "dead_tails" \| "untested" \| "implementations" \| "unwired" \| "slice" \| "sql"` |
-| **Diagnostics, hotspots & diff** | `code_map_analyze` | `acdd query analyze [target] [--mode ...]` | `mode: "summary" \| "hotspots" \| "boundary" \| "path" \| "entrypoints" \| "diff_impact" \| "cochange"`, `to`, `base`, `lint: true`, `include_cycles: true` |
+| **Diagnostics, hotspots & diff** | `code_map_analyze` | `acdd query analyze [target] [--mode ...]` | `mode: "summary" \| "hotspots" \| "boundary" \| "path" \| "entrypoints" \| "diff_impact" \| "cochange" \| "file_domains"`, `to`, `base`, `lint: true`, `include_cycles: true` |
 | **Unified arch & docs lint** | `code_map_lint` | `acdd lint [target] [--live-edit <path>]` | `categories: ["arch", "docs", "syntax", "duplicates", "dead_tails", "cycles"]`, or `--live-edit` for `<25ms` read-only `PostToolUse` pulses |
 | **Structural AST match** | `ast_grep_search` | `acdd ast grep <pattern>` | `'fn $NAME($$$) -> Result<$T>'`, `--lang rust` |
 

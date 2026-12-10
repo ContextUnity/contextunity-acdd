@@ -102,7 +102,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read-only diagnostics over indexed facts. Default mode='summary' reports workspace/path diagnostics, untested public surface, stored syntax diagnostics (lint=true), cycles (include_cycles=true), or read-only SQL. Optional mode='hotspots'|'boundary'|'path'|'entrypoints'|'diff_impact'|'cochange' runs PageRank hotspots, module boundary, shortest path (with to), entrypoints, Git diff impact, or co-change analysis (with optional base)."
+        description = "Read-only diagnostics over indexed facts. Default mode='summary' reports workspace/path diagnostics, untested public surface, stored syntax diagnostics (lint=true), cycles (include_cycles=true), or read-only SQL. Optional mode='hotspots'|'boundary'|'path'|'entrypoints'|'diff_impact'|'cochange'|'file_domains' runs PageRank hotspots, module boundary, shortest path (with to), entrypoints, Git diff impact, co-change analysis (with optional base), or file-domain cohesion classification (multi_domain, oversized_callables, cohesive)."
     )]
     async fn code_map_analyze(&self, Parameters(p): Parameters<Analyze>) -> CallToolResult {
         code_tools::code_map_analyze(self, p).await

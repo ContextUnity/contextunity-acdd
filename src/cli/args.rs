@@ -844,12 +844,12 @@ pub enum QueryCommand {
         #[arg(long)]
         path: Option<String>,
     },
-    /// Analyze diagnostics, hotspots, boundary, path, entrypoints, diff_impact, or cochange.
+    /// Analyze diagnostics, hotspots, boundary, path, entrypoints, diff_impact, cochange, or file_domains.
     Analyze {
         #[arg(default_value = "")]
         /// Workspace-relative file or directory scope (empty analyzes the whole workspace).
         target: String,
-        /// Analysis mode: summary (default), hotspots, boundary, path, entrypoints, diff_impact, or cochange.
+        /// Analysis mode: summary (default), hotspots, boundary, path, entrypoints, diff_impact, cochange, or file_domains.
         #[arg(long)]
         mode: Option<String>,
         /// Destination symbol selector for `--mode path`.

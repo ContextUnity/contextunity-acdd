@@ -2917,3 +2917,167 @@ fn analyze_diff_impact_cochange_and_markdown_contract_matrix() {
     );
     assert!(summary_md.contains("**diagnostics**"), "{summary_md}");
 }
+
+#[test]
+fn analyze_file_domains_contract_matrix() {
+    use acdd_index::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
+
+    let workspace = Workspace::new();
+    workspace.write(
+        "src/facade.rs",
+        "pub struct LeftDto {\n    pub a: i32,\n    pub b: i32,\n}\n\n\
+         pub fn facade() -> i32 {\n    left_entry() + right_entry()\n}\n\n\
+         fn left_entry() -> i32 {\n    let x = left_helper();\n    x + 1\n}\n\n\
+         fn left_helper() -> i32 {\n    let d = LeftDto { a: 1, b: 2 };\n    d.a + d.b\n}\n\n\
+         fn right_entry() -> i32 {\n    let x = right_helper();\n    x + 1\n}\n\n\
+         fn right_helper() -> i32 {\n    let a = 1;\n    let b = 2;\n    a + b\n}\n",
+    );
+    workspace.write(
+        "pkg/facade.py",
+        "def facade():\n    return left_entry() + right_entry()\n\n\
+         def left_entry():\n    x = left_helper()\n    return x + 1\n\n\
+         def left_helper():\n    a = 1\n    b = 2\n    return a + b\n\n\
+         def right_entry():\n    x = right_helper()\n    return x + 1\n\n\
+         def right_helper():\n    a = 1\n    b = 2\n    return a + b\n",
+    );
+    workspace.write(
+        "web/facade.ts",
+        "export function facade(): number {\n  return leftEntry() + rightEntry();\n}\n\
+         function leftEntry(): number {\n  const x = leftHelper();\n  return x + 1;\n}\n\
+         function leftHelper(): number {\n  const a = 1;\n  const b = 2;\n  return a + b;\n}\n\
+         function rightEntry(): number {\n  const x = rightHelper();\n  return x + 1;\n}\n\
+         function rightHelper(): number {\n  const a = 1;\n  const b = 2;\n  return a + b;\n}\n",
+    );
+    workspace.write(
+        "src/flat.rs",
+        "pub const ONE: i32 = 1;\n\npub fn one() -> i32 {\n    ONE\n}\n",
+    );
+    // A type and its impl separated by helper clusters: units are measured by member ranges,
+    // so layout never changes the classification and cluster lines never exceed the file.
+    let cluster = |n: &str| {
+        format!(
+            "fn {n}_entry() -> i32 {{\n    let x = {n}_helper();\n    x + 1\n}}\n\n\
+             fn {n}_helper() -> i32 {{\n    let a = 1;\n    let b = 2;\n    a + b\n}}\n\n"
+        )
+    };
+    let (dto, imp) = (
+        "pub struct Dto {\n    pub a: i32,\n    pub b: i32,\n}\n\n",
+        "impl Dto {\n    pub fn sum(&self) -> i32 {\n        self.a + self.b\n    }\n}\n",
+    );
+    let body = ["p", "q", "r"].map(cluster).concat();
+    workspace.write("src/far.rs", &format!("{dto}{body}{imp}"));
+    workspace.write("src/near.rs", &format!("{dto}{imp}\n{body}"));
+    workspace.write("docs/notes.md", "# Notes\n\nPlain prose only.\n");
+    workspace.build();
+    let conn = workspace.open();
+    let analyze = |target: &str, page: &QueryOptions| {
+        analyze_with_mode(
+            &conn,
+            &AnalyzeRequest {
+                mode: AnalyzeMode::FileDomains,
+                target,
+                to: None,
+                include_cycles: None,
+                page,
+                root: None,
+                base: None,
+                policy: None,
+            },
+        )
+    };
+    let page = options(20);
+
+    // Facade hubs are discounted so each helper cluster stays separate (Rust, Python, TypeScript).
+    for path in ["src/facade.rs", "pkg/facade.py", "web/facade.ts"] {
+        let result = analyze(path, &page).unwrap();
+        assert_eq!(result["mode"], "file_domains");
+        let file = &result["files"]["items"][0];
+        assert_eq!(file["classification"], "multi_domain", "{path}: {file}");
+        assert_eq!(file["hubs"].as_array().unwrap().len(), 1, "{path}: {file}");
+        assert!(file["hubs"][0]
+            .as_str()
+            .unwrap()
+            .eq_ignore_ascii_case("facade"));
+        let clusters = file["clusters"].as_array().unwrap();
+        assert_eq!(clusters.len(), 2, "{path}: {file}");
+        let all: Vec<&str> = clusters
+            .iter()
+            .flat_map(|c| c["symbols"].as_array().unwrap())
+            .filter_map(|s| s.as_str())
+            .collect();
+        assert!(
+            !all.iter().any(|s| s.eq_ignore_ascii_case("facade")),
+            "{path}: {all:?}"
+        );
+        assert_eq!(
+            file["split_plan"].as_array().unwrap().len(),
+            3,
+            "{path}: {file}"
+        );
+    }
+    // Struct fields contract into their nominal type instead of surfacing as units or hubs.
+    let rust = analyze("src/facade.rs", &page).unwrap();
+    let left = rust["files"]["items"][0]["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["symbols"].to_string().contains("left_helper"))
+        .expect("left cluster");
+    let symbols = left["symbols"].to_string();
+    assert!(symbols.contains("LeftDto"), "{symbols}");
+    assert!(
+        !symbols.contains("\"a\"") && !symbols.contains("\"b\""),
+        "{symbols}"
+    );
+
+    // A distant impl and an adjacent impl measure identically.
+    let far = &analyze("src/far.rs", &page).unwrap()["files"]["items"][0];
+    let near = &analyze("src/near.rs", &page).unwrap()["files"]["items"][0];
+    assert_eq!(far["classification"], "multi_domain", "{far}");
+    let sum: u64 = far["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["lines"].as_u64().unwrap())
+        .sum();
+    assert!(sum <= far["prod_lines"].as_u64().unwrap(), "{far}");
+    for key in ["classification", "clusters"] {
+        assert_eq!(far[key], near[key], "{key}: {far} vs {near}");
+    }
+
+    // Flat files classify as cohesive; prose-only files carry no production symbols.
+    let flat = analyze("src/flat.rs", &page).unwrap();
+    assert_eq!(flat["files"]["items"][0]["classification"], "cohesive");
+    assert!(flat["files"]["items"][0]["clusters"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let docs = analyze("docs/notes.md", &page).unwrap();
+    assert_eq!(docs["summary"]["files_analyzed"], 0);
+    assert_eq!(docs["files"]["total"], 0);
+
+    // Unindexed targets fail closed.
+    let err = analyze("src/missing.rs", &page).unwrap_err().to_string();
+    assert!(err.contains("PATH_NOT_INDEXED"), "{err}");
+
+    // Workspace targets list only non-cohesive files, deterministically ordered and paged.
+    let all = analyze("", &page).unwrap();
+    assert!(all["summary"]["files_analyzed"].as_u64() >= Some(4));
+    assert_eq!(all["summary"]["multi_domain"], 5);
+    assert!(all["summary"]["cohesive"].as_u64() >= Some(1));
+    assert_eq!(all, analyze("", &page).unwrap());
+    let first = analyze("", &options(1)).unwrap();
+    assert_eq!(first["files"]["total"], 5);
+    assert_eq!(first["files"]["has_more"], true);
+    assert_eq!(first["files"]["items"][0], all["files"]["items"][0]);
+    let second = analyze(
+        "",
+        &QueryOptions {
+            offset: 1,
+            generation: first["generation"].as_str().map(str::to_owned),
+            ..options(1)
+        },
+    )
+    .unwrap();
+    assert_eq!(second["files"]["items"][0], all["files"]["items"][1]);
+}
