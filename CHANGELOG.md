@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- **File-domain analysis**: Added `acdd query analyze --mode file_domains` and `code_map_analyze(mode="file_domains")`, which partition a file's production symbols into domain clusters (facade-hub-discounted) and classify it as `multi_domain` (with a split plan), `oversized_callables` (with its top cognitive-complexity callables), or `cohesive`. `syntax.file_prod_lines_exceeded` carries the classification in its message and the split plan or callables to simplify in its `fix`.
+- **Absolute cognitive-complexity ceiling**: Added `complexity.max_cognitive_complexity_ceiling`. `syntax.cognitive_complexity_exceeded` always reports callables above the ceiling regardless of the Git baseline, while callables between the limit and the ceiling keep the growth-only ratchet.
+- **`acdd lint --no-baseline` / `code_map_lint(no_baseline)`**: Lists every production callable above the complexity limit without Git baseline suppression; exclusive with diff-scoped lint, `--live-edit`, `--write-allow`, and `--list-rules`/`list_rules`.
+- **`baseline_files` rule fixtures**: `examples:` fixtures accept `baseline_files`, the in-memory baseline revision `acdd lint eval` uses to prove ratchet rules.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added

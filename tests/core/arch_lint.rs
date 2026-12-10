@@ -2440,7 +2440,7 @@ doc_type: architecture
 
     assert!(
         !items.iter().any(|v| v["rule_id"] == "docs.broken_doc_link"),
-        "docs.broken_doc_link must be retired from run_lint: {items:?}"
+        "docs.broken_doc_link must be retired from run_lint_with_diff: {items:?}"
     );
     assert!(
         items
