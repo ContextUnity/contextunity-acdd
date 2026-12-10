@@ -59,6 +59,7 @@ acdd docs check
 acdd delta src/mod.rs                                  # or: acdd build
 acdd lint [src/] --categories all                     # at most one positional [TARGET]
 acdd lint --list-rules                                 # list active repo + embedded rules with origin and fix text
+acdd lint --categories syntax --no-baseline          # full cognitive-complexity debt without Git baseline suppression (ceiling breaches always report)
 acdd lint --live-edit src/mod.rs                       # optional PostToolUse read-only advisory pulse (silent on clean, exit 0)
 acdd query run duplicates --level symbol --min-lines 5 --path src/
 acdd query run dead_tails --path src/

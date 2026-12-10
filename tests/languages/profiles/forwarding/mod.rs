@@ -413,7 +413,7 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         detail: acdd_core::response::Detail::Compact,
         generation: None,
     };
-    let lint = acdd_index::db::lint::run_lint(
+    let lint = acdd_index::db::lint::run_lint_with_diff(
         &conn,
         &acdd_index::db::lint::LintRequest {
             target: None,
@@ -425,6 +425,7 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = lint["items"].as_array().unwrap();

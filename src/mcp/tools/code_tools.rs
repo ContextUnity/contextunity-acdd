@@ -705,6 +705,10 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                         .filter(|r| !r.is_empty())
                         .collect()
                 });
+                anyhow::ensure!(
+                    !(p.list_rules && p.no_baseline),
+                    "no_baseline cannot be combined with list_rules"
+                );
                 if p.list_rules {
                     let catalog = acdd_index::db::lint::rule_catalog(
                         Some(c),
@@ -725,7 +729,11 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
                     workspace_root: Some(&server.root),
                     page: &page,
                 };
-                Ok(c.run_lint(&req)?)
+                let diff = acdd_index::db::lint::LintDiffContext {
+                    no_baseline: p.no_baseline,
+                    ..Default::default()
+                };
+                Ok(c.run_lint_with_diff(&req, Some(&diff))?)
             })
         },
     )

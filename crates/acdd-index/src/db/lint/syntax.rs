@@ -1,3 +1,4 @@
+use super::duplicates::LintDiffContext;
 use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
 use crate::db::analyze::file_domains::classify_files;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
@@ -81,15 +82,15 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
         "generation": generation,
     }))
 }
-
 pub(super) fn collect_syntax_violations(
     conn: &Connection,
     index: &LintIndexData,
     complexity: &ComplexityLimits,
     workspace_root: Option<&Path>,
-    baseline_ref: Option<&str>,
+    diff: Option<&LintDiffContext<'_>>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    let baseline_ref = diff.and_then(|d| d.baseline_ref);
     collect_parse_violations(conn, &index.scope, violations)?;
     collect_fact_budget_violations(conn, index, complexity, violations)?;
     collect_type_homonym_violations(conn, index, complexity, workspace_root, violations)?;
@@ -101,25 +102,22 @@ pub(super) fn collect_syntax_violations(
         baseline_ref,
         violations,
     )?;
+    let complexity_baseline = workspace_root
+        .filter(|_| !diff.is_some_and(|d| d.no_baseline))
+        .map(|root| (root, baseline_ref));
     collect_cognitive_complexity_violations(
         conn,
         index,
         complexity,
-        workspace_root,
-        baseline_ref,
+        complexity_baseline,
         violations,
     )?;
+    if let (Some(d), Some(root)) = (diff.filter(|d| !d.diff_paths.is_empty()), workspace_root) {
+        super::weakened_assertions::collect_weakened_assertion_violations(
+            index, d, root, violations,
+        );
+    }
     Ok(())
-}
-
-/// Evaluate `syntax.cognitive_complexity_exceeded` for in-memory rule evals.
-pub(crate) fn evaluate_builtin_complexity_rule(
-    conn: &Connection,
-    index: &LintIndexData,
-    complexity: &ComplexityLimits,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    collect_cognitive_complexity_violations(conn, index, complexity, None, None, violations)
 }
 
 fn collect_parse_violations(
@@ -521,52 +519,56 @@ fn collect_file_prod_lines_violations(
 
 pub(crate) const RULE_COGNITIVE_COMPLEXITY: &str = "syntax.cognitive_complexity_exceeded";
 
+/// Baseline cognitive-complexity scores keyed by `(path, qualname)`.
+pub(crate) type CognitiveScores = BTreeMap<(String, String), usize>;
+/// Production callable above the configured limit: `(qualname, path, line, score)`.
+type OverLimitCallable = (String, String, usize, usize);
+
+/// Record the cognitive-complexity score of every callable extracted from `source` into `scores`.
+pub(crate) fn insert_cognitive_scores(scores: &mut CognitiveScores, path: &str, source: &str) {
+    let Some(lang) = crate::languages::for_path(Path::new(path)) else {
+        return;
+    };
+    let Ok(typed) = crate::ast::extract_typed(path, lang.id(), source) else {
+        return;
+    };
+    for node in &typed.facts.nodes {
+        if let Some(score) = node
+            .details
+            .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
+            .and_then(Value::as_u64)
+        {
+            scores.insert((path.to_owned(), node.qualname.clone()), score as usize);
+        }
+    }
+}
+
 fn load_baseline_cognitive_scores(
     root: &Path,
     baseline_ref: Option<&str>,
-    over_limit: &[(String, String, usize, usize)],
-) -> BTreeMap<(String, String), usize> {
-    let mut baseline_scores = BTreeMap::new();
-    let mut unique_paths: Vec<&str> = over_limit.iter().map(|(_, p, _, _)| p.as_str()).collect();
-    unique_paths.sort_unstable();
-    unique_paths.dedup();
-    load_git_baseline_blobs(Some(root), baseline_ref, &unique_paths, |path, src| {
-        let Some(source) = src else { return };
-        let Some(lang) = crate::languages::for_path(Path::new(path)) else {
-            return;
-        };
-        let Ok(typed) = crate::ast::extract_typed(path, lang.id(), source) else {
-            return;
-        };
-        for node in &typed.facts.nodes {
-            if let Some(score) = node
-                .details
-                .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-            {
-                baseline_scores.insert((path.to_owned(), node.qualname.clone()), score);
-            }
+    mut paths: Vec<&str>,
+) -> CognitiveScores {
+    let mut scores = CognitiveScores::new();
+    paths.sort_unstable();
+    paths.dedup();
+    load_git_baseline_blobs(Some(root), baseline_ref, &paths, |path, src| {
+        if let Some(source) = src {
+            insert_cognitive_scores(&mut scores, path, source);
         }
     });
-    baseline_scores
+    scores
 }
 
-fn collect_cognitive_complexity_violations(
+fn over_limit_callables(
     conn: &Connection,
     index: &LintIndexData,
     complexity: &ComplexityLimits,
-    workspace_root: Option<&Path>,
-    baseline_ref: Option<&str>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    if !complexity.is_cognitive_complexity_enabled() {
-        return Ok(());
-    }
-    let limit = complexity
-        .max_cognitive_complexity
-        .unwrap_or(acdd_core::lint::DEFAULT_COGNITIVE_COMPLEXITY_LIMIT);
+) -> Result<Vec<OverLimitCallable>> {
     let mut over_limit = Vec::new();
+    if !complexity.is_cognitive_complexity_enabled() {
+        return Ok(over_limit);
+    }
+    let limit = complexity.effective_cognitive_limit();
     for_each_prod_node_with_detail_key(
         conn,
         index,
@@ -582,19 +584,66 @@ fn collect_cognitive_complexity_violations(
             }
         },
     )?;
-    if over_limit.is_empty() {
-        return Ok(());
-    }
+    Ok(over_limit)
+}
 
-    let git_root = workspace_root.filter(|r| acdd_core::git::ensure_git_repo(r).is_ok());
-    let baseline_scores = git_root
-        .map(|root| load_baseline_cognitive_scores(root, baseline_ref, &over_limit))
-        .unwrap_or_default();
+fn collect_cognitive_complexity_violations(
+    conn: &Connection,
+    index: &LintIndexData,
+    complexity: &ComplexityLimits,
+    baseline_source: Option<(&Path, Option<&str>)>,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let over_limit = over_limit_callables(conn, index, complexity)?;
+    let baseline = baseline_source
+        .filter(|(root, _)| !over_limit.is_empty() && acdd_core::git::ensure_git_repo(root).is_ok())
+        .map(|(root, baseline_ref)| {
+            // Only callables inside the growth-only band need Git baseline blobs.
+            let ratchet = over_limit
+                .iter()
+                .filter(|c| !above_ceiling(complexity, c.3))
+                .map(|c| c.1.as_str());
+            load_baseline_cognitive_scores(root, baseline_ref, ratchet.collect())
+        });
+    report_cognitive_complexity(complexity, over_limit, baseline.as_ref(), violations);
+    Ok(())
+}
 
+/// Evaluate `syntax.cognitive_complexity_exceeded` for in-memory rule evals against optional fixture baseline scores.
+pub(crate) fn evaluate_builtin_complexity_rule(
+    conn: &Connection,
+    index: &LintIndexData,
+    complexity: &ComplexityLimits,
+    baseline: Option<&CognitiveScores>,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let over_limit = over_limit_callables(conn, index, complexity)?;
+    report_cognitive_complexity(complexity, over_limit, baseline, violations);
+    Ok(())
+}
+
+fn above_ceiling(complexity: &ComplexityLimits, score: usize) -> bool {
+    complexity
+        .max_cognitive_complexity_ceiling
+        .is_some_and(|ceiling| score > ceiling)
+}
+
+/// Shared live/eval reporter: callables above the ceiling always report; callables between limit and ceiling ratchet against `baseline` when present.
+fn report_cognitive_complexity(
+    complexity: &ComplexityLimits,
+    over_limit: Vec<OverLimitCallable>,
+    baseline: Option<&CognitiveScores>,
+    violations: &mut Vec<LintViolation>,
+) {
+    let limit = complexity.effective_cognitive_limit();
     let inv = complexity.invariant.as_deref();
     for (qualname, path, line, score) in over_limit {
-        let message = if git_root.is_some() {
-            match baseline_scores.get(&(path.clone(), qualname.clone())).copied() {
+        let message = match baseline {
+            _ if above_ceiling(complexity, score) => format!(
+                "callable '{qualname}' has cognitive complexity {score} (limit {limit}, ceiling {})",
+                complexity.max_cognitive_complexity_ceiling.unwrap_or(limit)
+            ),
+            Some(scores) => match scores.get(&(path.clone(), qualname.clone())).copied() {
                 Some(base) if score <= base => continue,
                 Some(base) => format!(
                     "callable '{qualname}' has cognitive complexity {score} (limit {limit}, baseline {base})"
@@ -602,9 +651,8 @@ fn collect_cognitive_complexity_violations(
                 None => format!(
                     "callable '{qualname}' has cognitive complexity {score} (limit {limit}, new)"
                 ),
-            }
-        } else {
-            format!("callable '{qualname}' has cognitive complexity {score} (limit {limit})")
+            },
+            None => format!("callable '{qualname}' has cognitive complexity {score} (limit {limit})"),
         };
         push_syntax(
             violations,
@@ -619,5 +667,4 @@ fn collect_cognitive_complexity_violations(
             ),
         );
     }
-    Ok(())
 }

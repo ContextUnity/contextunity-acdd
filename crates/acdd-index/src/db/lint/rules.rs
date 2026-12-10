@@ -374,9 +374,8 @@ fn fixture_file(path: &str, code: &str) -> RuleExampleFile {
 fn multi_fixture(name: &str, files: Vec<RuleExampleFile>) -> RuleExampleFixture {
     RuleExampleFixture {
         name: Some(name.to_owned()),
-        path: None,
-        code: None,
         files,
+        ..Default::default()
     }
 }
 
@@ -385,7 +384,31 @@ fn single_fixture(name: &str, path: &str, code: &str) -> RuleExampleFixture {
         name: Some(name.to_owned()),
         path: Some(path.to_owned()),
         code: Some(code.to_owned()),
-        files: Vec::new(),
+        ..Default::default()
+    }
+}
+
+/// Python callable of cognitive complexity exactly `score`: a nested `if` chain plus flat `if`s.
+fn python_callable_with_score(score: usize) -> String {
+    let depth = (0..).take_while(|k| (k + 1) * (k + 2) / 2 <= score).count();
+    let mut code = String::from("def complex_fn(items):\n    total = 0\n");
+    code.push_str(&"    if items:\n        total += 1\n".repeat(score - depth * (depth + 1) / 2));
+    for i in 0..depth {
+        code.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+    }
+    code.push_str(&format!(
+        "{}total += 1\n    return total\n",
+        "    ".repeat(depth + 1)
+    ));
+    code
+}
+
+/// Unchanged-callable fixture: the same code as current file and in-memory baseline revision.
+fn unchanged_callable_fixture(name: &str, score: usize) -> RuleExampleFixture {
+    let code = python_callable_with_score(score);
+    RuleExampleFixture {
+        baseline_files: vec![fixture_file("app/nested.py", &code)],
+        ..single_fixture(name, "app/nested.py", &code)
     }
 }
 
@@ -443,14 +466,32 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
     let wide_skip: Vec<_> = (0..16)
         .map(|i| fixture_file(&format!("wide_docs/doc_{i:02}.md"), "# Note\n"))
         .collect();
-    let mut deep_nest = String::from("def complex_fn(items):\n    total = 0\n");
-    for i in 0..7 {
-        deep_nest.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+    let deep_nest = python_callable_with_score(28);
+    let (mut cc_fail, mut cc_pass) = (
+        vec![single_fixture(
+            "deeply_nested_fn",
+            "app/nested.py",
+            &deep_nest,
+        )],
+        vec![single_fixture(
+            "simple_fn",
+            "app/simple.py",
+            "def simple(x):\n    return x + 1\n",
+        )],
+    );
+    if let Some(ceiling) = arch.complexity.max_cognitive_complexity_ceiling {
+        let limit = arch.complexity.effective_cognitive_limit();
+        cc_fail.push(unchanged_callable_fixture(
+            "ceiling_overrides_baseline",
+            ceiling + 1,
+        ));
+        if ceiling > limit {
+            cc_pass.push(unchanged_callable_fixture(
+                "within_band_unchanged",
+                limit + 1,
+            ));
+        }
     }
-    deep_nest.push_str(&format!(
-        "{}total += 1\n    return total\n",
-        "    ".repeat(8)
-    ));
 
     vec![
         builtin_rule(
@@ -526,8 +567,8 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             super::syntax::RULE_COGNITIVE_COMPLEXITY, arch.complexity.severity, cc_inv,
             "Production callable cognitive complexity exceeds the configured ratchet limit.",
             "Decompose deeply nested control flow into cohesive domain helpers.",
-            [vec![single_fixture("deeply_nested_fn", "app/nested.py", &deep_nest)],
-            vec![single_fixture("simple_fn", "app/simple.py", "def simple(x):\n    return x + 1\n")],
+            [cc_fail,
+            cc_pass,
             vec![single_fixture("test_nested_ignored", "tests/test_nested.py", &deep_nest)]],
         ),
     ]

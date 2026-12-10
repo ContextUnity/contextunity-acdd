@@ -486,56 +486,71 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     //    while keeping get_doc, search_docs, code_map_*, and acdd-rule discovery intact.
     let phase1 = server
         .read(|conn| {
-            let all_lint = conn.run_lint(&LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })?;
-            let targeted_default_file = conn.run_lint(&LintRequest {
-                target: Some("[ws_default]/src/broken.py"),
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })?;
-            let targeted_explicit_off_file = conn.run_lint(&LintRequest {
-                target: Some("[ws_explicit_off]/src/broken.py"),
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })?;
-            let targeted_opt_in_file = conn.run_lint(&LintRequest {
-                target: Some("[ws_opt_in]/src/broken.py"),
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })?;
-            let targeted_root = conn.run_lint(&LintRequest {
-                target: Some("[ws_default]"),
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })?;
+            let all_lint = conn.run_lint_with_diff(
+                &LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )?;
+            let targeted_default_file = conn.run_lint_with_diff(
+                &LintRequest {
+                    target: Some("[ws_default]/src/broken.py"),
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )?;
+            let targeted_explicit_off_file = conn.run_lint_with_diff(
+                &LintRequest {
+                    target: Some("[ws_explicit_off]/src/broken.py"),
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )?;
+            let targeted_opt_in_file = conn.run_lint_with_diff(
+                &LintRequest {
+                    target: Some("[ws_opt_in]/src/broken.py"),
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )?;
+            let targeted_root = conn.run_lint_with_diff(
+                &LintRequest {
+                    target: Some("[ws_default]"),
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )?;
             let doc = conn.get_doc_paged("[ws_default]/docs/rules.md", None, false, &page(20))?;
             let doc_search = conn.search_docs_with_options(
                 "Linked Discovery",
@@ -649,16 +664,19 @@ fn test_linked_workspaces_lint_flag_and_discovery_matrix() {
     write_cfg(Some(true), false);
     let phase2 = server
         .read(|conn| {
-            conn.run_lint(&LintRequest {
-                target: None,
-                paths: None,
-                categories: Some(LintCategory::ALL),
-                rule_ids: None,
-                minimum_severity: Some(LintSeverity::Warn),
-                architecture: None,
-                workspace_root: Some(ws_main.root()),
-                page: &page_100,
-            })
+            conn.run_lint_with_diff(
+                &LintRequest {
+                    target: None,
+                    paths: None,
+                    categories: Some(LintCategory::ALL),
+                    rule_ids: None,
+                    minimum_severity: Some(LintSeverity::Warn),
+                    architecture: None,
+                    workspace_root: Some(ws_main.root()),
+                    page: &page_100,
+                },
+                None,
+            )
             .map_err(Into::into)
         })
         .expect("phase 2 lint after toggle");

@@ -57,6 +57,8 @@ pub struct LintDiffContext<'a> {
     pub deferred_public_seams: &'a [String],
     pub custom_allow_path: Option<&'a std::path::Path>,
     pub bypass_allow: bool,
+    /// Skip Git baseline suppression for `syntax.cognitive_complexity_exceeded` so every callable above the limit is listed.
+    pub no_baseline: bool,
 }
 
 /// Live in-memory file overlay injected into canonical symbol duplicate scanning.

@@ -711,7 +711,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     for consumer in [
         "src/cli/mod.rs",
         "src/cli/validate.rs",
-        "src/cli/dispatch_code.rs",
+        "src/cli/ctx.rs",
         "src/cli/dispatch_state.rs",
         "src/mcp/tools/state_tools.rs",
     ] {
@@ -822,7 +822,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
         "ARCH-HOST-SQLITE-CONFINED".to_owned(),
         "ARCH-HOST-PARSER-FREE".to_owned(),
     ];
-    let lint_resp = acdd_index::db::lint::run_lint(
+    let lint_resp = acdd_index::db::lint::run_lint_with_diff(
         &conn,
         &acdd_index::db::lint::LintRequest {
             target: None,
@@ -834,6 +834,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             workspace_root: Some(ws.root()),
             page: &page,
         },
+        None,
     )
     .expect("run_lint");
     let items = lint_resp["items"].as_array().unwrap();

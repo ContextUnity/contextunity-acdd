@@ -1,30 +1,16 @@
-use super::args::{AstCommand, Command, DocsCommand, LintCommand, QueryCommand};
+use super::args::{AstCommand, Command, DocsCommand, QueryCommand};
+use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use super::paths;
 use crate::format::OutputFormat;
-use acdd_core::config::Adapter;
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{
     CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions, MAX_PAGE_SIZE,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{lint as db_lint, reader, symbols, traversal, CodeMapReader};
+use acdd_index::db::{reader, symbols, traversal, CodeMapReader};
 use acdd_index::pipeline as writer;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-
-pub(super) struct CliCodeCtx<'a> {
-    pub services: &'a crate::state_bridge::WorkspaceServices,
-    pub root: &'a Path,
-    pub db: &'a Path,
-    pub state_db: Option<&'a Path>,
-    pub adapter: &'a Adapter,
-    pub explicit_config: Option<&'a Path>,
-    pub has_explicit_config: bool,
-    pub cache_dir: Option<&'a Path>,
-    pub output_format: OutputFormat,
-}
 
 pub(super) fn looks_like_sql(value: &str) -> bool {
     value.split_whitespace().next().is_some_and(|keyword| {
@@ -59,25 +45,6 @@ pub(super) fn resolve_cli_adapter_path(
     }
 }
 
-fn parse_cli_lint_categories(categories: Option<Vec<String>>) -> Result<Option<Vec<LintCategory>>> {
-    let Some(raw) = categories else {
-        return Ok(None);
-    };
-    let mut out = Vec::new();
-    for item in raw {
-        let trimmed = item.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if trimmed == "all" {
-            out.extend_from_slice(LintCategory::ALL);
-        } else {
-            out.push(trimmed.parse::<LintCategory>()?);
-        }
-    }
-    Ok((!out.is_empty()).then_some(out))
-}
-
 fn cli_page(limit: usize) -> Result<QueryOptions> {
     QueryOptions::resolve(&ResponsePolicy::default(), Some(limit), 0, None, None)
 }
@@ -98,32 +65,6 @@ fn cli_page_with_offset(
 
 fn cli_source(enabled: bool) -> Result<SourceOptions> {
     SourceOptions::resolve(&ResponsePolicy::default(), Some(enabled), None, None, 0)
-}
-
-fn require_subsystem(adapter: &Adapter, id: SubsystemId) -> Result<()> {
-    if !adapter.modules.is_subsystem_enabled(id) {
-        return Err(AcddError::new(
-            ErrorCode::FeatureDisabled,
-            format!(
-                "FEATURE_DISABLED: '{}' module is disabled in modules:",
-                id.as_str()
-            ),
-        )
-        .into());
-    }
-    Ok(())
-}
-
-pub(super) fn parse_cli_detail(detail: Option<&str>) -> Result<Option<Detail>> {
-    detail
-        .map(|raw| match raw.trim() {
-            "compact" => Ok(Detail::Compact),
-            "full" => Ok(Detail::Full),
-            other => Err(anyhow::anyhow!(
-                "invalid --detail '{other}'; expected 'compact' or 'full'"
-            )),
-        })
-        .transpose()
 }
 
 pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value, Option<String>)> {
@@ -412,234 +353,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 }
             }
         }
-        Command::Lint {
-            subcommand,
-            target,
-            categories,
-            rule,
-            severity,
-            limit,
-            offset,
-            detail,
-            generation,
-            live_edit,
-            staged,
-            changed,
-            base,
-            write_allow,
-            allow_file,
-            list_rules,
-        } => {
-            if let Some(LintCommand::Eval {
-                rule: eval_rules_filter,
-            }) = subcommand
-            {
-                require_subsystem(ctx.adapter, SubsystemId::Code)?;
-                let rule_ids: Option<Vec<String>> = eval_rules_filter.map(|list| {
-                    list.into_iter()
-                        .map(|r| r.trim().to_owned())
-                        .filter(|r| !r.is_empty())
-                        .collect()
-                });
-                let snapshot = ctx.services.open_strict_readonly_codemap();
-                let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
-                    reader: snapshot.as_ref().map(|s| s.reader()),
-                    architecture: Some(&ctx.adapter.architecture),
-                    rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
-                    link_fn: acdd_index::linker::link_compact_with_typed_registry,
-                })?;
-                return Ok((val, None));
-            }
-            if let Some(mut live_paths) = live_edit {
-                anyhow::ensure!(
-                    !write_allow && allow_file.is_none(),
-                    "--write-allow and --allow-file cannot be combined with --live-edit"
-                );
-                if let Some(t) = target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    live_paths.insert(0, t.to_owned());
-                }
-                let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
-                let snapshot = ctx.services.open_strict_readonly_codemap();
-                let report = db_lint::evaluate_edit_pulse(&db_lint::EditPulseRequest {
-                    workspace_root: ctx.root,
-                    paths: &live_paths,
-                    reader: snapshot.as_ref().map(|s| s.reader()),
-                    architecture: Some(&ctx.adapter.architecture),
-                    policy: &policy,
-                    git_baseline: Some("HEAD"),
-                    adapter: Some(ctx.adapter),
-                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-                })?;
-                let val = serde_json::to_value(&report)?;
-                let rendered = (ctx.output_format != OutputFormat::Json).then(|| {
-                    crate::format::render_for_operation(
-                        &val,
-                        ctx.output_format,
-                        "code_map_lint",
-                        None,
-                        crate::format::OperationKind::Navigation,
-                    )
-                });
-                return Ok((val, rendered));
-            }
-            require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let parsed_categories = parse_cli_lint_categories(categories)?;
-            let minimum_severity = severity
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::parse::<LintSeverity>)
-                .transpose()?;
-            let rule_ids: Option<Vec<String>> = rule.map(|list| {
-                list.into_iter()
-                    .map(|r| r.trim().to_owned())
-                    .filter(|r| !r.is_empty())
-                    .collect()
-            });
-            if list_rules {
-                let snapshot = ctx.services.open_strict_readonly_codemap();
-                let catalog = db_lint::rule_catalog(
-                    snapshot.as_ref().map(|s| s.reader()),
-                    Some(&ctx.adapter.architecture),
-                    parsed_categories.as_deref(),
-                    rule_ids.as_deref().filter(|r| !r.is_empty()),
-                    minimum_severity,
-                )?;
-                let val = serde_json::to_value(&catalog)?;
-                let rendered = (ctx.output_format != OutputFormat::Json).then(|| {
-                    crate::format::render_for_operation(
-                        &val,
-                        ctx.output_format,
-                        "code_map_lint",
-                        None,
-                        crate::format::OperationKind::Navigation,
-                    )
-                });
-                return Ok((val, rendered));
-            }
-            let parsed_detail = parse_cli_detail(detail.as_deref())?;
-            let page = QueryOptions::resolve(
-                &ctx.adapter.response,
-                Some(limit),
-                offset,
-                parsed_detail,
-                generation.clone(),
-            )?;
-            let resolved_diff = crate::state_bridge::code_domain::resolve_cli_lint_diff(
-                ctx.root,
-                staged,
-                changed,
-                base.as_deref(),
-            )?;
-            if resolved_diff.as_ref().is_some_and(|(p, _)| p.is_empty()) {
-                let cats = parsed_categories
-                    .as_deref()
-                    .filter(|c| !c.is_empty())
-                    .unwrap_or(&LintCategory::DEFAULT_VERIFY);
-                let by_category: serde_json::Map<String, Value> = cats
-                    .iter()
-                    .map(|c| (c.as_str().to_owned(), json!(0)))
-                    .collect();
-                let min_sev = minimum_severity.unwrap_or(LintSeverity::Warn);
-                return Ok((
-                    json!({
-                        "mode": "lint",
-                        "target": target.as_deref().map(str::trim).unwrap_or(""),
-                        "categories": cats.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
-                        "minimum_severity": min_sev.as_str(),
-                        "summary": { "total": 0, "errors": 0, "warnings": 0, "rules_evaluated": 0, "by_category": Value::Object(by_category) },
-                        "items": [], "total": 0, "offset": 0, "limit": page.limit, "has_more": false, "next_offset": null, "generation": "",
-                    }),
-                    None,
-                ));
-            }
-            crate::state_bridge::code_domain::ensure_fresh_worktree_index(
-                ctx.root,
-                ctx.db,
-                ctx.adapter,
-                ctx.explicit_config,
-                ctx.cache_dir,
-                None,
-            )?;
-            let session = CodeMapReader::open_locked(ctx.db, ctx.root)?;
-            let reader = session.reader();
-            let lint_req = db_lint::LintRequest {
-                target: target.as_deref().map(str::trim).filter(|s| !s.is_empty()),
-                paths: resolved_diff.as_ref().map(|(p, _)| p.as_slice()),
-                categories: parsed_categories.as_deref(),
-                rule_ids: rule_ids.as_deref().filter(|r| !r.is_empty()),
-                minimum_severity,
-                architecture: Some(&ctx.adapter.architecture),
-                workspace_root: Some(ctx.root),
-                page: &page,
-            };
-            match (write_allow, allow_file.as_deref()) {
-                (true, custom_path) => {
-                    let (rel_path, norm) =
-                        db_lint::allow::resolve_confined_allow_rel(ctx.root, custom_path)?;
-                    let mut all_violations = Vec::new();
-                    let mut next_offset = Some(0usize);
-                    let mut scan_gen = generation;
-                    while let Some(off) = next_offset {
-                        let p = QueryOptions::resolve(
-                            &ResponsePolicy::default(),
-                            Some(100),
-                            off,
-                            None,
-                            scan_gen.take(),
-                        )?;
-                        let req_page = db_lint::LintRequest {
-                            page: &p,
-                            ..lint_req
-                        };
-                        let diff = db_lint::LintDiffContext {
-                            bypass_allow: true,
-                            custom_allow_path: custom_path,
-                            ..Default::default()
-                        };
-                        let resp = reader.run_lint_with_diff(&req_page, Some(&diff))?;
-                        scan_gen = resp
-                            .get("generation")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        if let Some(items) = resp.get("items").and_then(Value::as_array) {
-                            all_violations.extend(items.iter().cloned());
-                        }
-                        next_offset = resp
-                            .get("next_offset")
-                            .and_then(Value::as_u64)
-                            .map(|n| n as usize);
-                    }
-                    let allow_obj =
-                        db_lint::allow::allow_file_from_violation_values(&all_violations);
-                    crate::state_bridge::code_domain::write_lint_allow_file(
-                        ctx.root, &rel_path, &allow_obj,
-                    )?;
-                    let diff = db_lint::LintDiffContext {
-                        custom_allow_path: custom_path,
-                        ..Default::default()
-                    };
-                    let mut resp = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
-                    resp["allow_baseline"] = json!({ "path": norm, "entries": allow_obj.entries.len(), "written": true });
-                    resp
-                }
-                (false, custom_path) => {
-                    if resolved_diff.is_some() || custom_path.is_some() {
-                        let diff = db_lint::LintDiffContext {
-                            diff_paths: resolved_diff
-                                .as_ref()
-                                .map_or(&[][..], |(p, _)| p.as_slice()),
-                            baseline_ref: resolved_diff.as_ref().and_then(|(_, b)| b.as_deref()),
-                            custom_allow_path: custom_path,
-                            ..Default::default()
-                        };
-                        reader.run_lint_with_diff(&lint_req, Some(&diff))?
-                    } else {
-                        reader.run_lint(&lint_req)?
-                    }
-                }
-            }
-        }
+        Command::Lint(args) => return super::lint::run(ctx, args),
         _ => unreachable!("non-code command routed to dispatch_code"),
     };
     Ok((val, None))

@@ -1,7 +1,9 @@
 mod args;
+mod ctx;
 mod dispatch_code;
 mod dispatch_state;
 mod docs_check;
+mod lint;
 mod paths;
 /// Sends a reload signal to running MCP servers.
 pub mod reload;
@@ -65,7 +67,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
         Command::Ast { .. } => (OperationKind::Navigation, "ast_grep_search", None),
         Command::Search { .. } => (OperationKind::Navigation, "acdd_search", None),
-        Command::Lint { .. } => (OperationKind::Navigation, "code_map_lint", None),
+        Command::Lint(_) => (OperationKind::Navigation, "code_map_lint", None),
         Command::Query {
             command: QueryCommand::Sql { .. },
         } => (OperationKind::Sql, "code_map_query", None),
@@ -612,7 +614,7 @@ impl Cli {
             output_format,
             title,
         };
-        let code_ctx = dispatch_code::CliCodeCtx {
+        let code_ctx = ctx::CliCodeCtx {
             services: &services,
             root: &root,
             db: &db,
@@ -624,13 +626,7 @@ impl Cli {
             output_format,
         };
 
-        let is_live_edit_lint = matches!(
-            &command,
-            Command::Lint {
-                live_edit: Some(_),
-                ..
-            }
-        );
+        let is_live_edit_lint = matches!(&command, Command::Lint(args) if args.live_edit.is_some());
         let exec_result: Result<(Value, Option<String>)> = (|| async {
             match command {
                 Command::Init { .. } | Command::Validate { .. } | Command::Exec { .. } => {
@@ -665,7 +661,7 @@ impl Cli {
                 | Command::Delta { .. }
                 | Command::Ast { .. }
                 | Command::Search { .. }
-                | Command::Lint { .. }
+                | Command::Lint(_)
                 | Command::Query { .. }
                 | Command::Docs { .. }) => dispatch_code::dispatch(&code_ctx, cmd),
                 cmd => dispatch_state::dispatch(
@@ -1311,11 +1307,11 @@ mod tests {
     fn cli_lint_eval_and_fix_formatting_contract() {
         let eval_cli = Cli::try_parse_from(["acdd", "lint", "eval", "--rule", "R1,R2"]).unwrap();
         match eval_cli.command {
-            Some(super::Command::Lint {
-                subcommand: Some(crate::cli::args::LintCommand::Eval { rule }),
+            Some(super::Command::Lint(super::lint::LintArgs {
+                subcommand: Some(crate::cli::lint::LintCommand::Eval { rule }),
                 target,
                 ..
-            }) => {
+            })) => {
                 assert_eq!(target, None);
                 assert_eq!(rule, Some(vec!["R1".to_owned(), "R2".to_owned()]));
             }
@@ -1323,12 +1319,16 @@ mod tests {
         }
         let target_cli = Cli::try_parse_from(["acdd", "lint", "src/cli"]).unwrap();
         match target_cli.command {
-            Some(super::Command::Lint {
+            Some(super::Command::Lint(super::lint::LintArgs {
                 subcommand: None,
                 target,
                 ..
-            }) => assert_eq!(target.as_deref(), Some("src/cli")),
+            })) => assert_eq!(target.as_deref(), Some("src/cli")),
             other => panic!("expected lint target, got {other:?}"),
+        }
+        assert!(Cli::try_parse_from(["acdd", "lint", "--no-baseline"]).is_ok());
+        for conflict in ["--staged", "--changed", "--list-rules", "--write-allow"] {
+            assert!(Cli::try_parse_from(["acdd", "lint", "--no-baseline", conflict]).is_err());
         }
 
         let lint_val = serde_json::json!({

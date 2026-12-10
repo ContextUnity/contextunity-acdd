@@ -222,6 +222,7 @@ Tune or disable built-in rules in `.acdd/lint/*.yaml`:
 ```yaml
 complexity:
   max_cognitive_complexity: 20      # default
+  max_cognitive_complexity_ceiling: 60  # always reported, even when unchanged in Git
   max_file_prod_lines: 1000         # warn above this (unset = off)
   max_file_prod_lines_error: 1200   # error when a file is new or grew past this
 
@@ -245,7 +246,7 @@ Give a repository rule `fix:` guidance and `examples:` fixtures, then run `acdd 
 `acdd lint --live-edit <PATH>...` checks freshly edited files in RAM against a read-only index snapshot, typically from a `PostToolUse` hook. It never writes to SQLite, prints nothing when the edit is clean, and otherwise returns a short prioritized digest: syntax errors and `error` rule hits, local clones, warnings, changed public signatures with their callers and tests, reuse hints, and broken doc links.
 
 ### MCP usage (`code_map_lint`)
-Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, and pagination (`limit`, `offset`, `generation`).
+Agents invoke `code_map_lint` with optional `target`, `categories`, `rules`, `severity`, `list_rules`, `no_baseline`, and pagination (`limit`, `offset`, `generation`).
 
 ### Enforcing lint automatically in workflow gates
 Attach `code.lint` to any `build` or `verify` gate inside `.acdd/workflows/default.yaml`:

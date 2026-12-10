@@ -706,6 +706,9 @@ pub struct Lint {
     /// List active repository and embedded lint rules with origin and fix guidance instead of running lint.
     #[serde(default)]
     pub list_rules: bool,
+    /// List every callable above the complexity limit without Git baseline suppression (full debt listing).
+    #[serde(default)]
+    pub no_baseline: bool,
     #[serde(flatten)]
     /// Pagination, detail, worktree, and output format options.
     pub page: PageInput,

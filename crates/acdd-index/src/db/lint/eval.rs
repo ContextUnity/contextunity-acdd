@@ -4,6 +4,7 @@ use super::arch;
 use super::docs_lint;
 use super::edit_pulse::types::EditPulseLinkFn;
 use super::rules::{self, LoadedRule};
+use super::syntax;
 use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation, RuleSource};
 use crate::db::schema::SCHEMA_DDL;
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -232,6 +233,20 @@ fn eval_single_fixture(
         ArchSourceProvider::InMemory(&in_memory_sources),
         &mut violations,
     )?;
+    if loaded_rule.spec.id == syntax::RULE_COGNITIVE_COMPLEXITY {
+        let mut scores = syntax::CognitiveScores::new();
+        for file in &fixture.baseline_files {
+            syntax::insert_cognitive_scores(&mut scores, &file.path, &file.code);
+        }
+        let baseline = (!fixture.baseline_files.is_empty()).then_some(&scores);
+        syntax::evaluate_builtin_complexity_rule(
+            &conn,
+            &index,
+            &arch.complexity,
+            baseline,
+            &mut violations,
+        )?;
+    }
 
     let matched: Vec<&LintViolation> = violations
         .iter()

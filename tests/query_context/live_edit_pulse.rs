@@ -1407,16 +1407,19 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     .unwrap();
     let persisted = parity_conn
         .reader()
-        .run_lint(&acdd_index::db::lint::LintRequest {
-            target: None,
-            paths: None,
-            categories: Some(&[acdd_core::lint::LintCategory::Arch]),
-            rule_ids: None,
-            minimum_severity: Some(acdd_core::lint::LintSeverity::Warn),
-            architecture: Some(&parity_arch),
-            workspace_root: Some(parity_ws.root()),
-            page: &page,
-        })
+        .run_lint_with_diff(
+            &acdd_index::db::lint::LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[acdd_core::lint::LintCategory::Arch]),
+                rule_ids: None,
+                minimum_severity: Some(acdd_core::lint::LintSeverity::Warn),
+                architecture: Some(&parity_arch),
+                workspace_root: Some(parity_ws.root()),
+                page: &page,
+            },
+            None,
+        )
         .unwrap();
     let persisted_violations = persisted["items"].as_array().unwrap();
     let persisted_ext: Vec<u64> = persisted_violations
