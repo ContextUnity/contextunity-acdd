@@ -124,7 +124,7 @@ fn design_depth_lints_matrix() {
     use acdd_core::lint::{
         ArchitectureConfig, DesignDepthConfig, LintAllowEntry, LintAllowFile, LintCategory,
     };
-    use acdd_index::db::lint::{allow, enforced_invariant_ids, run_lint, LintRequest};
+    use acdd_index::db::lint::{allow, enforced_invariant_ids, run_lint_with_diff, LintRequest};
 
     // 1. Clean fixture: acyclic modules, deep module, <= 15 source files + non-source docs, test-only cycles.
     let clean = Workspace::new();
@@ -148,7 +148,7 @@ fn design_depth_lints_matrix() {
     );
     clean.build();
     let clean_conn = clean.open();
-    let clean_res = run_lint(
+    let clean_res = run_lint_with_diff(
         &clean_conn,
         &LintRequest {
             target: None,
@@ -160,6 +160,7 @@ fn design_depth_lints_matrix() {
             workspace_root: Some(clean.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     let clean_items = clean_res["items"].as_array().unwrap();
@@ -223,7 +224,7 @@ fn design_depth_lints_matrix() {
 
     let mut arch_cfg = ArchitectureConfig::default();
     arch_cfg.design_depth.invariant = Some("INV-DESIGN-DEPTH-LINTS".to_owned());
-    let res = run_lint(
+    let res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -235,6 +236,7 @@ fn design_depth_lints_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -270,7 +272,7 @@ fn design_depth_lints_matrix() {
         vec!["shallow-module".to_owned(), "tangle".to_owned()];
     disabled_cfg.design_depth.wide_directory_max_entries = 16;
     disabled_cfg.design_depth.field_leak_enabled = false;
-    let disabled_res = run_lint(
+    let disabled_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -282,6 +284,7 @@ fn design_depth_lints_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     assert_eq!(disabled_res["items"].as_array().unwrap().len(), 0);
@@ -302,7 +305,7 @@ fn design_depth_lints_matrix() {
         .to_yaml()
         .unwrap();
     ws.write(".acdd/lint/allow.yaml", &allow_yaml);
-    let baselined_res = run_lint(
+    let baselined_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -314,6 +317,7 @@ fn design_depth_lints_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     assert_eq!(baselined_res["items"].as_array().unwrap().len(), 0);
@@ -407,7 +411,7 @@ fn design_depth_lints_matrix() {
         )
         .unwrap();
     assert_eq!(mutates_count, 2);
-    let leak_res = run_lint(
+    let leak_res = run_lint_with_diff(
         &rw_conn,
         &LintRequest {
             target: None,
@@ -419,6 +423,7 @@ fn design_depth_lints_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     let leaks = leak_res["items"].as_array().unwrap();
@@ -434,7 +439,7 @@ fn design_depth_lints_matrix() {
 fn builtin_universal_rule_pack_matrix() {
     use acdd_core::config::load_adapter;
     use acdd_core::lint::{ArchitectureConfig, LintCategory};
-    use acdd_index::db::lint::{eval_rules, run_lint, LintRequest, RuleEvalRequest};
+    use acdd_index::db::lint::{eval_rules, run_lint_with_diff, LintRequest, RuleEvalRequest};
 
     // 1. Workspace without .acdd/lint: embedded pass_through, test_only_param, and
     //    cognitive_complexity_exceeded run with defaults, while generated/stub files
@@ -470,7 +475,7 @@ fn builtin_universal_rule_pack_matrix() {
     ws.build();
     let conn = ws.open();
 
-    let default_res = run_lint(
+    let default_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -482,6 +487,7 @@ fn builtin_universal_rule_pack_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     let items = default_res["items"].as_array().unwrap();
@@ -518,7 +524,7 @@ fn builtin_universal_rule_pack_matrix() {
         "disabled_rules:\n  - arch.design_depth.pass_through\n",
     );
     let loaded = load_adapter(ws.root(), None).unwrap();
-    let disabled_res = run_lint(
+    let disabled_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -530,6 +536,7 @@ fn builtin_universal_rule_pack_matrix() {
             workspace_root: Some(ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     let disabled_ids: Vec<&str> = disabled_res["items"]
@@ -576,7 +583,7 @@ fn builtin_universal_rule_pack_matrix() {
     run_git(&["commit", "-m", "baseline"]);
     git_ws.build();
     let git_conn = git_ws.open();
-    let unchanged_res = run_lint(
+    let unchanged_res = run_lint_with_diff(
         &git_conn,
         &LintRequest {
             target: None,
@@ -588,6 +595,7 @@ fn builtin_universal_rule_pack_matrix() {
             workspace_root: Some(git_ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     assert!(
@@ -613,7 +621,7 @@ fn builtin_universal_rule_pack_matrix() {
     git_ws.write("app/heavy.py", &nested_v2);
     git_ws.build();
     let git_conn2 = git_ws.open();
-    let regressed_res = run_lint(
+    let regressed_res = run_lint_with_diff(
         &git_conn2,
         &LintRequest {
             target: None,
@@ -625,6 +633,7 @@ fn builtin_universal_rule_pack_matrix() {
             workspace_root: Some(git_ws.root()),
             page: &options(50),
         },
+        None,
     )
     .unwrap();
     assert!(
@@ -650,4 +659,122 @@ fn builtin_universal_rule_pack_matrix() {
         "all embedded rule fixtures must pass: {eval_res:?}"
     );
     assert!(eval_res["summary"]["rules_evaluated"].as_u64().unwrap() >= 7);
+}
+
+#[test]
+fn complexity_ceiling_overrides_baseline_matrix() {
+    use acdd_core::lint::{ArchitectureConfig, ComplexityLimits, LintCategory};
+    use acdd_index::db::lint::{
+        eval_rules, run_lint_with_diff, LintDiffContext, LintRequest, RuleEvalRequest,
+    };
+
+    // Unchanged callable of complexity 28 committed at HEAD (default limit 20).
+    let ws = Workspace::new();
+    let mut heavy = String::from("def heavy(items):\n    total = 0\n");
+    for i in 0..7 {
+        heavy.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+    }
+    heavy.push_str(&format!(
+        "{}total += 1\n    return total\n",
+        "    ".repeat(8)
+    ));
+    ws.write("app/heavy.py", &heavy);
+    for args in [
+        &["init"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "user.name", "Test"],
+        &["config", "commit.gpgsign", "false"],
+        &["add", "app/heavy.py"],
+        &["commit", "-m", "baseline"],
+    ] {
+        assert!(acdd_core::git::git_command(ws.root(), args)
+            .unwrap()
+            .status
+            .success());
+    }
+    ws.build();
+    let conn = ws.open();
+    let arch = |ceiling| ArchitectureConfig {
+        complexity: ComplexityLimits {
+            max_cognitive_complexity_ceiling: ceiling,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let reported = |ceiling: Option<usize>, no_baseline: bool| {
+        let architecture = arch(ceiling);
+        let res = run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Syntax]),
+                rule_ids: None,
+                minimum_severity: None,
+                architecture: Some(&architecture),
+                workspace_root: Some(ws.root()),
+                page: &options(50),
+            },
+            Some(&LintDiffContext {
+                no_baseline,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["rule_id"] == "syntax.cognitive_complexity_exceeded")
+            .map(|v| {
+                (
+                    v["severity"].as_str().unwrap().to_owned(),
+                    v["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // (ceiling, no_baseline, reported): ratchet band suppresses; ceiling and no_baseline report.
+    for (ceiling, no_baseline, expect) in [
+        (None, false, 0),
+        (Some(60), false, 0),
+        (Some(28), false, 0),
+        (Some(27), false, 1),
+        (Some(20), false, 1),
+        (None, true, 1),
+        (Some(60), true, 1),
+    ] {
+        let items = reported(ceiling, no_baseline);
+        assert_eq!(
+            items.len(),
+            expect,
+            "ceiling={ceiling:?} no_baseline={no_baseline}"
+        );
+        if let Some((severity, message)) = items.first().filter(|_| ceiling.is_some_and(|c| c < 28))
+        {
+            assert_eq!(severity, "warn");
+            assert!(
+                message.contains(&format!("ceiling {}", ceiling.unwrap())),
+                "{message}"
+            );
+        }
+    }
+
+    // Embedded fixtures prove ceiling-overrides-baseline and the in-band ratchet in memory.
+    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let rule_ids = ["syntax.cognitive_complexity_exceeded".to_owned()];
+    for (ceiling, fixtures) in [(None, 3), (Some(60), 5), (Some(20), 4)] {
+        let res = eval_rules(&RuleEvalRequest {
+            reader: Some(&reader),
+            architecture: Some(&arch(ceiling)),
+            rule_ids: Some(&rule_ids),
+            link_fn: acdd_index::linker::link_compact_with_typed_registry,
+        })
+        .unwrap();
+        assert_eq!(
+            res["summary"]["fixtures_total"], fixtures,
+            "{ceiling:?}: {res:?}"
+        );
+        assert_eq!(res["summary"]["errors"], 0, "{ceiling:?}: {res:?}");
+    }
 }

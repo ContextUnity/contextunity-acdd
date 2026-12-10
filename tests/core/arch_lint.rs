@@ -4,7 +4,7 @@ use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{
     analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
-    lint::{enforced_invariant_ids, run_lint, syntax_paged, LintRequest},
+    lint::{enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintRequest},
     reader::{self, analyze_paged},
     traversal::{duplicates_paged, query_with_path_options, GraphQueryOptions, ImpactDirection},
 };
@@ -415,7 +415,7 @@ doc_type: architecture
     let adapter = load_adapter(ws.root(), None).unwrap();
 
     // 1. Fail-closed when ast_pattern is evaluated with workspace_root: None
-    let no_root_err = run_lint(
+    let no_root_err = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -427,13 +427,14 @@ doc_type: architecture
             workspace_root: None,
             page: &page(50, 0, None),
         },
+        None,
     )
     .unwrap_err()
     .to_string();
     assert!(no_root_err.contains("workspace_root"), "{no_root_err}");
 
     // 2. Fallback to persisted MetadataKey::Adapter when architecture: None
-    let full_default = run_lint(
+    let full_default = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -445,6 +446,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(100, 0, None),
         },
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -514,7 +516,7 @@ doc_type: architecture
         .map(|rule| rule.id.clone())
         .filter(|id| id.starts_with("ARCH-READ-SURFACE-"))
         .collect();
-    let read_lint = run_lint(
+    let read_lint = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -526,6 +528,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(100, 0, None),
         },
+        None,
     )
     .unwrap();
     let read_items = read_lint["items"].as_array().unwrap();
@@ -641,7 +644,7 @@ doc_type: architecture
     }
 
     // 4. Scope filtering, category non-leak, --rule doc_integrity filtering, [linked] validation & pagination
-    let scoped = run_lint(
+    let scoped = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: Some("py/"),
@@ -653,6 +656,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(2, 0, None),
         },
+        None,
     )
     .unwrap();
     assert!(scoped["items"]
@@ -667,7 +671,7 @@ doc_type: architecture
     assert_eq!(scoped["summary"]["warnings"], 0);
 
     // Filtered doc_integrity must still know all loaded acdd-rule invariants (no false orphan_invariant).
-    let doc_rule_only = run_lint(
+    let doc_rule_only = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: Some("docs/"),
@@ -679,6 +683,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(50, 0, None),
         },
+        None,
     )
     .unwrap();
     let doc_rule_items = doc_rule_only["items"].as_array().unwrap();
@@ -695,7 +700,7 @@ doc_type: architecture
         .is_none());
 
     // [linked]/... paths are non-glob targets and enforce PATH_NOT_INDEXED fail-closed.
-    let linked_missing = run_lint(
+    let linked_missing = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: Some("[repo]/missing.rs"),
@@ -707,6 +712,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(10, 0, None),
         },
+        None,
     )
     .unwrap_err()
     .to_string();
@@ -743,7 +749,7 @@ doc_type: architecture
         fix: None,
         examples: None,
     });
-    let zone_res = run_lint(
+    let zone_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: Some("src/providers/impls.rs"),
@@ -755,6 +761,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(50, 0, None),
         },
+        None,
     )
     .unwrap();
     assert!(
@@ -768,7 +775,7 @@ doc_type: architecture
         "to.zones must not be bypassed by to.symbols match: {zone_res}"
     );
 
-    let missing_err = run_lint(
+    let missing_err = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: Some("does/not/exist.rs"),
@@ -780,12 +787,13 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(10, 0, None),
         },
+        None,
     )
     .unwrap_err()
     .to_string();
     assert!(missing_err.contains("PATH_NOT_INDEXED"), "{missing_err}");
 
-    let p1 = run_lint(
+    let p1 = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -797,10 +805,11 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(2, 0, None),
         },
+        None,
     )
     .unwrap();
     assert_eq!(p1["has_more"], true);
-    let p2 = run_lint(
+    let p2 = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -812,6 +821,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &page(2, 2, p1["generation"].as_str()),
         },
+        None,
     )
     .unwrap();
     assert_ne!(p1["items"], p2["items"]);
@@ -856,7 +866,7 @@ fn dead_helper() -> i32 {
     let conn = ws.open();
     let opts = page(50, 0, None);
 
-    let all = run_lint(
+    let all = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -868,6 +878,7 @@ fn dead_helper() -> i32 {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items: &[Value] = all["items"].as_array().unwrap();
@@ -1035,7 +1046,7 @@ pub fn mutual_pong(n: u32) -> u32 {
     assert_eq!(dup_items[0]["match_type"], "similar");
     assert_eq!(dup_items[0]["line_count"], 12);
 
-    let lint_res = run_lint(
+    let lint_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1047,6 +1058,7 @@ pub fn mutual_pong(n: u32) -> u32 {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = lint_res["items"].as_array().unwrap();
@@ -1078,7 +1090,7 @@ rules:
 "#,
     )
     .unwrap();
-    let arch_res = run_lint(
+    let arch_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1090,6 +1102,7 @@ rules:
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let arch_items = arch_res["items"].as_array().unwrap();
@@ -1208,7 +1221,7 @@ doc_type: architecture
         },
         ..Default::default()
     };
-    let mem_lint = run_lint(
+    let mem_lint = run_lint_with_diff(
         &mem_conn,
         &LintRequest {
             target: None,
@@ -1220,6 +1233,7 @@ doc_type: architecture
             workspace_root: None,
             page: &page(20, 0, None),
         },
+        None,
     )
     .unwrap();
     let mem_items = mem_lint["items"].as_array().unwrap();
@@ -1241,7 +1255,7 @@ doc_type: architecture
     assert!(enforced.contains("INV-USED-ONLY"));
 
     let opts = page(100, 0, None);
-    let full = run_lint(
+    let full = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1253,6 +1267,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = full["items"].as_array().unwrap();
@@ -1660,7 +1675,7 @@ fn main() {
     let conn = ws.open();
     let opts = page(100, 0, None);
 
-    let default_disabled = run_lint(
+    let default_disabled = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1672,6 +1687,7 @@ fn main() {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     assert!(
@@ -1683,7 +1699,7 @@ fn main() {
         unused_public_api: true,
         ..Default::default()
     };
-    let res = run_lint(
+    let res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1695,6 +1711,7 @@ fn main() {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -1797,7 +1814,7 @@ fn main() {
         "dead_tails.unused_public_api must emit error severity: {items:?}"
     );
 
-    let warn_res = run_lint(
+    let warn_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -1809,6 +1826,7 @@ fn main() {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let warn_items = warn_res["items"].as_array().unwrap();
@@ -2056,7 +2074,7 @@ pub fn maybe_call(flag: bool) {
     ws.build();
     let conn = ws.open();
     let opts = page(100, 0, None);
-    let res = run_lint(
+    let res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -2068,6 +2086,7 @@ pub fn maybe_call(flag: bool) {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -2396,7 +2415,7 @@ doc_type: architecture
     ws.build();
     let conn = ws.open();
     let opts = page(100, 0, None);
-    let res = run_lint(
+    let res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -2414,6 +2433,7 @@ doc_type: architecture
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -2557,7 +2577,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     let conn = ws.open();
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
     let opts = page(50, 0, None);
-    let res = run_lint(
+    let res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -2569,6 +2589,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
             workspace_root: Some(ws.root()),
             page: &opts,
         },
+        None,
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
@@ -2739,13 +2760,13 @@ rules:
             name: Some("false_negative".to_owned()),
             path: Some("crates/core/src/env.rs".to_owned()),
             code: Some("pub fn clean() -> usize { 1 }".to_owned()),
-            files: vec![],
+            ..Default::default()
         }],
         pass: vec![acdd_core::lint::RuleExampleFixture {
             name: Some("false_positive".to_owned()),
             path: Some("crates/core/src/env.rs".to_owned()),
             code: Some("pub fn dirty() { let _ = std::env::var(\"X\"); }".to_owned()),
-            files: vec![],
+            ..Default::default()
         }],
         skip: vec![],
     });
@@ -2776,7 +2797,7 @@ rules:
     ws.write("docs/architecture/arch.md", "# Arch\n");
     ws.build();
     let conn = ws.open();
-    let lint_res = run_lint(
+    let lint_res = run_lint_with_diff(
         &conn,
         &LintRequest {
             target: None,
@@ -2788,6 +2809,7 @@ rules:
             workspace_root: Some(ws.root()),
             page: &page(50, 0, None),
         },
+        None,
     )
     .unwrap();
     let items = lint_res["items"].as_array().unwrap();
@@ -2814,4 +2836,60 @@ rules:
     );
     assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR");
     assert_eq!(warnings[0]["rule_id"], "TEST-UNMATCHED");
+}
+
+#[test]
+fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
+    let rule = |fixture: &str| {
+        format!(
+            "rules:\n  - id: R1\n    kind: forbid_dependency\n    from: {{ paths: [\"src/**\"] }}\n    to: {{ external_symbols: [\"std::fs\"] }}\n    examples:\n      fail:\n        - path: src/a.py\n          code: 'x = 1'\n{fixture}"
+        )
+    };
+    let baseline = |files: &str| rule(&format!("          baseline_files:\n{files}"));
+    let entry = |path: &str, code: &str| {
+        format!("            - path: {path}\n              code: '{code}'\n")
+    };
+    let cases = [
+        (
+            "complexity:\n  max_cognitive_complexity_ceiling: 60\n".to_owned(),
+            true,
+        ),
+        (
+            "complexity:\n  max_cognitive_complexity_ceiling: 20\n".to_owned(),
+            true,
+        ),
+        (
+            "complexity:\n  max_cognitive_complexity: 30\n  max_cognitive_complexity_ceiling: 30\n"
+                .to_owned(),
+            true,
+        ),
+        (
+            "complexity:\n  max_cognitive_complexity_ceiling: 0\n".to_owned(),
+            false,
+        ),
+        (
+            "complexity:\n  max_cognitive_complexity_ceiling: 15\n".to_owned(),
+            false,
+        ),
+        (
+            "complexity:\n  max_cognitive_complexity: 30\n  max_cognitive_complexity_ceiling: 25\n"
+                .to_owned(),
+            false,
+        ),
+        (baseline(&entry("src/a.py", "x = 0")), true),
+        (baseline(&entry("../a.py", "x = 0")), false),
+        (baseline(&entry("src/a.py", " ")), false),
+        (
+            baseline(&format!(
+                "{}{}",
+                entry("src/a.py", "x = 0"),
+                entry("./src/a.py", "x = 1")
+            )),
+            false,
+        ),
+    ];
+    for (yaml, valid) in cases {
+        let arch: acdd_core::lint::ArchitectureConfig = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(arch.validate().is_ok(), valid, "{yaml}");
+    }
 }

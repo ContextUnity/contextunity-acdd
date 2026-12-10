@@ -589,6 +589,7 @@ rules:
         - "crates/acdd-index/src/docs_check.rs"
         - "src/engine/guide.rs"
         - "src/cli/dispatch_code.rs"
+        - "src/cli/lint.rs"
         - "src/cli/docs_check.rs"
         - "src/mcp/tools/code_tools.rs"
         - "src/state_bridge/overview.rs"

@@ -1,7 +1,7 @@
 use super::*;
 use acdd_core::lint::LintCategory;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::db::lint::{run_lint, LintRequest};
+use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
 use std::collections::BTreeSet;
 
 fn dead_tail_symbols(workspace: &Workspace) -> BTreeSet<String> {
@@ -19,7 +19,7 @@ fn dead_tail_symbols(workspace: &Workspace) -> BTreeSet<String> {
         workspace_root: Some(workspace.root()),
         page: &page,
     };
-    let report = run_lint(&conn, &request).expect("run dead_tails lint");
+    let report = run_lint_with_diff(&conn, &request, None).expect("run dead_tails lint");
     report["items"]
         .as_array()
         .expect("items array")

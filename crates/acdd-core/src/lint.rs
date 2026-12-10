@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+mod rule_examples;
+pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
+
 fn schema_invalid(msg: impl Into<String>) -> AcddError {
     AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
 }
@@ -258,121 +261,6 @@ pub struct ArchRuleSpec {
     pub examples: Option<RuleExamples>,
 }
 
-/// Single virtual file inside a [`RuleExampleFixture`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuleExampleFile {
-    pub path: String,
-    pub code: String,
-}
-
-/// Expected fail/pass/skip fixture for evaluating an [`ArchRuleSpec`] in memory.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuleExampleFixture {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<RuleExampleFile>,
-}
-
-impl RuleExampleFixture {
-    /// Resolve either single-file (`path` + `code`) or multi-file (`files`) fixture entries.
-    pub fn resolved_files(&self) -> Vec<(&str, &str)> {
-        if let (Some(path), Some(code)) = (self.path.as_deref(), self.code.as_deref()) {
-            vec![(path, code)]
-        } else {
-            self.files
-                .iter()
-                .map(|f| (f.path.as_str(), f.code.as_str()))
-                .collect()
-        }
-    }
-
-    fn validate(&self, ctx: &str) -> Result<(), AcddError> {
-        if self.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            return Err(schema_invalid(format!("{ctx}.name must not be empty")));
-        }
-        let has_single = self.path.is_some() || self.code.is_some();
-        let has_multi = !self.files.is_empty();
-        if has_single && has_multi {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify either (path, code) or files, not both"
-            )));
-        }
-        if !has_single && !has_multi {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify (path, code) or non-empty files"
-            )));
-        }
-        if has_single && (self.path.is_none() || self.code.is_none()) {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify both 'path' and 'code'"
-            )));
-        }
-        let mut seen = BTreeSet::new();
-        for (idx, (raw_path, code)) in self.resolved_files().into_iter().enumerate() {
-            let Some(norm) = normalize_rel_path(raw_path) else {
-                return Err(schema_invalid(format!(
-                    "{ctx} file[{idx}] has invalid workspace-relative path '{raw_path}'"
-                )));
-            };
-            if code.trim().is_empty() {
-                return Err(schema_invalid(format!(
-                    "{ctx} file[{idx}] ('{norm}') code must not be empty"
-                )));
-            }
-            if !seen.insert(norm.clone()) {
-                return Err(schema_invalid(format!(
-                    "{ctx} contains duplicate file path '{norm}'"
-                )));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Per-rule fail/pass/skip example fixtures evaluated by `acdd lint eval`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuleExamples {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fail: Vec<RuleExampleFixture>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pass: Vec<RuleExampleFixture>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skip: Vec<RuleExampleFixture>,
-}
-
-impl RuleExamples {
-    /// Return `true` when no `fail`, `pass`, or `skip` fixtures are configured.
-    pub fn is_empty(&self) -> bool {
-        self.fail.is_empty() && self.pass.is_empty() && self.skip.is_empty()
-    }
-
-    fn validate(&self, ctx: &str) -> Result<(), AcddError> {
-        if self.is_empty() {
-            return Err(schema_invalid(format!(
-                "{ctx} must contain at least one fail, pass, or skip fixture"
-            )));
-        }
-        for (bucket, list) in [
-            ("fail", &self.fail),
-            ("pass", &self.pass),
-            ("skip", &self.skip),
-        ] {
-            for (idx, fixture) in list.iter().enumerate() {
-                fixture.validate(&format!("{ctx}.{bucket}[{idx}]"))?;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl ArchRuleSpec {
     /// Validate rule fields, selector non-emptiness, glob syntax, and optional zone references.
     pub fn validate(&self, known_zones: Option<&BTreeSet<String>>) -> Result<(), AcddError> {
@@ -446,7 +334,7 @@ impl ArchRuleSpec {
 }
 
 /// Default per-function cognitive complexity ratchet threshold (`syntax.cognitive_complexity_exceeded`).
-pub const DEFAULT_COGNITIVE_COMPLEXITY_LIMIT: usize = 20;
+const DEFAULT_COGNITIVE_COMPLEXITY_LIMIT: usize = 20;
 
 /// Syntax invariant settings evaluated under `LintCategory::Syntax` (`syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded`, and `syntax.cognitive_complexity_exceeded`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -469,6 +357,9 @@ pub struct ComplexityLimits {
     /// Optional maximum callable cognitive complexity (`syntax.cognitive_complexity_exceeded`; defaults to 20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cognitive_complexity: Option<usize>,
+    /// Optional absolute ceiling (`>= 1` and `>=` the effective limit): callables above it are always reported regardless of the Git baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cognitive_complexity_ceiling: Option<usize>,
 }
 
 impl Default for ComplexityLimits {
@@ -480,11 +371,18 @@ impl Default for ComplexityLimits {
             max_file_prod_lines: None,
             max_file_prod_lines_error: None,
             max_cognitive_complexity: None,
+            max_cognitive_complexity_ceiling: None,
         }
     }
 }
 
 impl ComplexityLimits {
+    /// Effective per-callable cognitive complexity limit (configured value or [`DEFAULT_COGNITIVE_COMPLEXITY_LIMIT`]).
+    pub fn effective_cognitive_limit(&self) -> usize {
+        self.max_cognitive_complexity
+            .unwrap_or(DEFAULT_COGNITIVE_COMPLEXITY_LIMIT)
+    }
+
     /// Return `true` when every field matches [`ComplexityLimits::default`].
     pub fn is_default(&self) -> bool {
         *self == Self::default()
@@ -537,6 +435,13 @@ impl ComplexityLimits {
             return Err(schema_invalid(
                 "architecture.complexity.max_cognitive_complexity must be >= 1 when specified",
             ));
+        }
+        if let Some(ceiling) = self.max_cognitive_complexity_ceiling {
+            if ceiling == 0 || ceiling < self.effective_cognitive_limit() {
+                return Err(schema_invalid(
+                    "architecture.complexity.max_cognitive_complexity_ceiling must be >= 1 and >= the effective max_cognitive_complexity",
+                ));
+            }
         }
         Ok(())
     }

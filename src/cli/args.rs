@@ -1,3 +1,4 @@
+use super::lint::LintArgs;
 use crate::format::OutputFormat;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
@@ -650,55 +651,7 @@ pub enum Command {
     },
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
     #[command(args_conflicts_with_subcommands = true)]
-    Lint {
-        /// Optional lint subcommand (`eval`).
-        #[command(subcommand)]
-        subcommand: Option<LintCommand>,
-        /// Optional workspace-relative file, directory, or glob target (omit for full workspace).
-        target: Option<String>,
-        /// Lint categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`, or `all`).
-        #[arg(long, value_delimiter = ',')]
-        categories: Option<Vec<String>>,
-        /// Filter diagnostics to specific rule or invariant IDs.
-        #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
-        rule: Option<Vec<String>>,
-        /// Minimum diagnostic severity (`warn` or `error`).
-        #[arg(long)]
-        severity: Option<String>,
-        /// Maximum violations per page (1..=100).
-        #[arg(long, default_value_t = 100)]
-        limit: usize,
-        /// Result page offset.
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
-        /// Response detail (`compact` or `full`).
-        #[arg(long)]
-        detail: Option<String>,
-        /// Continuation generation from the preceding result page.
-        #[arg(long)]
-        generation: Option<String>,
-        /// Strictly read-only live post-edit advisory pulse for 1+ workspace-relative paths.
-        #[arg(long = "live-edit", num_args = 1..)]
-        live_edit: Option<Vec<String>>,
-        /// Lint only staged changes (`git diff --cached`).
-        #[arg(long, conflicts_with_all = ["changed", "base", "live_edit", "write_allow"])]
-        staged: bool,
-        /// Lint only working-tree changes against `HEAD` (including untracked files).
-        #[arg(long, conflicts_with_all = ["staged", "base", "live_edit", "write_allow"])]
-        changed: bool,
-        /// Lint only changes against the given Git revision or ref.
-        #[arg(long, value_name = "REF", conflicts_with_all = ["staged", "changed", "live_edit", "write_allow"])]
-        base: Option<String>,
-        /// Operator-only: regenerate `.acdd/lint/allow.yaml` (or `--allow-file`) from current lint findings.
-        #[arg(long = "write-allow", alias = "regenerate-allow")]
-        write_allow: bool,
-        /// Optional workspace-relative allow-baseline file path (default `.acdd/lint/allow.yaml`).
-        #[arg(long = "allow-file")]
-        allow_file: Option<PathBuf>,
-        /// List active repository and embedded lint rules with origin and fix text.
-        #[arg(long = "list-rules", conflicts_with_all = ["live_edit", "staged", "changed", "base", "write_allow", "allow_file"])]
-        list_rules: bool,
-    },
+    Lint(LintArgs),
     /// Display built-in ACDD guidance topics (`init | adapter | docs | acdd | query | ast | lint | validate | lifecycle | gates | subtasks | code`).
     Guide {
         /// Topic name (defaults to `query`).
@@ -724,18 +677,6 @@ pub enum Command {
         command: Vec<String>,
     },
 }
-
-/// Subcommands under `acdd lint`.
-#[derive(Subcommand, Debug)]
-pub enum LintCommand {
-    /// Evaluate per-rule fail/pass/skip example fixtures strictly in memory.
-    Eval {
-        /// Filter evaluation to specific rule or invariant IDs.
-        #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
-        rule: Option<Vec<String>>,
-    },
-}
-
 #[derive(Subcommand, Debug)]
 /// Subcommands for querying the indexed code graph and reading SQL/traversal outputs.
 pub enum QueryCommand {

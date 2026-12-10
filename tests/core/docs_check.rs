@@ -258,7 +258,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
         );
     }
 
-    // End-to-end: Workspace::build() -> nodes.details -> run_lint(Docs)
+    // End-to-end: Workspace::build() -> nodes.details -> run_lint_with_diff(Docs, None)
     let ws = Workspace::new();
     ws.write(
         "docs/arch.md",
@@ -286,7 +286,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
         None,
     )
     .unwrap();
-    let lint = acdd_index::db::lint::run_lint(
+    let lint = acdd_index::db::lint::run_lint_with_diff(
         &conn,
         &acdd_index::db::lint::LintRequest {
             target: None,
@@ -298,6 +298,7 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
             workspace_root: Some(ws.root()),
             page: &page,
         },
+        None,
     )
     .unwrap();
     let items = lint["items"].as_array().unwrap();

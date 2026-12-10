@@ -78,7 +78,7 @@ fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>)
                 }),
             )
             .unwrap(),
-        None => session.reader().run_lint(&req).unwrap(),
+        None => session.reader().run_lint_with_diff(&req, None).unwrap(),
     }
 }
 

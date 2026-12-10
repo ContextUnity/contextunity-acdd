@@ -184,16 +184,11 @@ pub(super) fn evaluate_builtin_rules(
     let in_memory = matches!(sources, ArchSourceProvider::InMemory(_));
     for loaded in rules {
         let id = loaded.spec.id.as_str();
+        // Cognitive complexity is evaluated by `syntax` (live) and `eval` (fixtures with baselines).
         if id == super::syntax::RULE_COGNITIVE_COMPLEXITY {
-            if in_memory {
-                super::syntax::evaluate_builtin_complexity_rule(
-                    conn,
-                    index,
-                    &arch.complexity,
-                    violations,
-                )?;
-            }
-        } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
+            continue;
+        }
+        if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
             run_design_depth_selection(
                 conn,
                 index,

@@ -6,8 +6,7 @@
 use super::analyze::{analyze_with_mode, collect_untouched_cochange_siblings, AnalyzeRequest};
 use super::codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
 use super::lint::{
-    enforced_invariant_ids, run_lint, run_lint_with_diff, syntax_paged, LintDiffContext,
-    LintRequest,
+    enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintRequest,
 };
 use super::paging;
 use super::reader::types::IndexRebuildRequired;
@@ -529,10 +528,6 @@ impl CodeMapReader {
     /// Query stored syntax diagnostics paged by `page`.
     pub fn syntax_paged(&self, target: &str, page: &QueryOptions) -> Result<Value, IndexError> {
         syntax_paged(self.conn(), target, page).map_err(IndexError::from_anyhow)
-    }
-    /// Execute unified lint evaluation without diff context.
-    pub fn run_lint(&self, req: &LintRequest<'_>) -> Result<Value, IndexError> {
-        run_lint(self.conn(), req).map_err(IndexError::from_anyhow)
     }
     /// Inspect a symbol or path with `InspectOptions`.
     pub fn inspect_with_path_options(

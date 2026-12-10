@@ -4,6 +4,7 @@ complexity:
   invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
   max_file_prod_lines: 1000
   max_file_prod_lines_error: 1200
+  max_cognitive_complexity_ceiling: 60
 
 zones:
   core:
@@ -13,6 +14,7 @@ zones:
     - "crates/acdd-core/src/format.rs"
     - "crates/acdd-core/src/ids.rs"
     - "crates/acdd-core/src/lint.rs"
+    - "crates/acdd-core/src/lint/**"
     - "crates/acdd-core/src/path_policy.rs"
     - "crates/acdd-core/src/ports.rs"
     - "crates/acdd-core/src/response.rs"

@@ -24,7 +24,7 @@ pub struct RuleSource {
     pub line: usize,
 }
 
-/// Structured diagnostic emitted by [`super::run_lint`].
+/// Structured diagnostic emitted by [`super::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LintViolation {
     pub category: LintCategory,

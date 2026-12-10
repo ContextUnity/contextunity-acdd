@@ -144,6 +144,7 @@ acdd lint eval --rule ARCH-CORE-PURE-NO-IO --format json
 - `--allow-file <PATH>`: optional workspace-confined path overriding `.acdd/lint/allow.yaml` (rejecting parent traversal and symlinks).
 - `--rule <ID>`: repeat or pass comma-separated exact rule IDs to filter evaluated diagnostics (repository rules named after an invariant, such as `INV-CORE-LEAF`, match by their `id`; the rule's `invariant:` field is not matched).
 - `--list-rules`: list active repository and embedded lint rules (`id`, `origin`, `category`, `kind`, `severity`, `invariant`, `selectors`, `fix`) from the canonical rule catalog (`--format json` or Markdown; also available via `acdd guide lint`).
+- `--no-baseline`: list every production callable above the cognitive-complexity limit without Git baseline suppression (the full debt listing; callables above `max_cognitive_complexity_ceiling` are always listed). Exclusive with `--staged`, `--changed`, `--base`, `--live-edit`, `--write-allow`, and `--list-rules`.
 - `eval` (`acdd lint eval [--rule <ID>]`): evaluates per-rule `examples` (`fail`, `pass`, `skip`) fixtures strictly in memory via SQLite `:memory:` without mutating `.acdd/code-map.sqlite`, reporting per-fixture outcomes and exiting `1` on any mismatch.
 - `--severity <warn|error>`: minimum diagnostic severity threshold (default `warn`).
 - `--config`, `--workflow`, `--db`, `--state-db`, `-C <ROOT>`: standard configuration, workflow, database, and worktree overrides; `--format json` returns the structured report.

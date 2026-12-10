@@ -383,7 +383,7 @@ pub(super) fn dispatch(
                     .map(|w| WorkerId::new(&w))
                     .transpose()
                     .map_err(anyhow::Error::from)?,
-                detail: super::dispatch_code::parse_cli_detail(detail.as_deref())?,
+                detail: super::ctx::parse_cli_detail(detail.as_deref())?,
             }),
         ),
         Command::Next { run, limit } => {
@@ -489,7 +489,7 @@ pub(super) fn dispatch(
         } => {
             let worker_id = WorkerId::new(&worker)?;
             let parsed_detail =
-                super::dispatch_code::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
+                super::ctx::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
             state_ctx.command(StateCommand::Claim(ClaimReq {
                 run,
                 node,
@@ -809,7 +809,7 @@ pub(super) fn dispatch(
             } => {
                 let worker_id = WorkerId::new(&worker)?;
                 let parsed_detail =
-                    super::dispatch_code::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
+                    super::ctx::parse_cli_detail(detail.as_deref())?.unwrap_or_default();
                 state_ctx.command(StateCommand::SwarmClaim(SwarmClaimReq {
                     claim: ClaimReq {
                         run,
