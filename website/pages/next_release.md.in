@@ -87,7 +87,7 @@ Installed by default with `install.sh`:
 ### Cross-Type `field_leak` Fidelity (`LS-005`)
 - Emits cross-type `Mutates` edges for any receiver (Rust, Python, TypeScript/JavaScript) so `field_leak` reports real encapsulation breaks; `pass_through` excludes trait-impl members and package boundary facades, `shallow_module` counts free functions only, and `acdd lint --rule` matches exact rule ids.
 
-### Dogfooding (`LS-005`, `LS-006`)
+### Dogfooding (`LS-005`, `LS-007`)
 - ACDD's own codebase is brought to a zero-entry `allow.yaml` and under the cognitive-complexity limit with these rules before the release.
 
 ## Planned for `v0.10`
