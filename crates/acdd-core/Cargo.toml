@@ -6,6 +6,9 @@ authors.workspace = true
 description = "Pure Rust ContextUnity ACDD core contracts, IDs, errors, path policies, configuration, and filesystem confinement"
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }

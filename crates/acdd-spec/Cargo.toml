@@ -6,6 +6,9 @@ authors.workspace = true
 license.workspace = true
 description = "Pure Rust ContextUnity ACDD specification frontmatter, parsing, drafting, validation, and static roadmap DAG"
 
+[lints]
+workspace = true
+
 [dependencies]
 acdd-core = { workspace = true }
 serde = { workspace = true }

@@ -6,6 +6,9 @@ authors.workspace = true
 description = "Pure Rust ContextUnity ACDD AST extraction, linking, and index persistence"
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 acdd-core = { workspace = true }
 acdd-spec = { workspace = true }

@@ -6,6 +6,9 @@ authors.workspace = true
 description = "Domain-agnostic profile, workflow graph, and SQLite state engine for ACDD"
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 acdd-core = { workspace = true }
 acdd-spec = { workspace = true }

@@ -46,6 +46,13 @@ zstd = "0.13"
 cc = "1.0"
 tempfile = "3.10"
 
+# Lints with zero violations are denied so they cannot regress.
+# AR-009 enables the remaining agent-mistake lints as each one is remediated.
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [package]
 name = "contextunity-acdd"
 version.workspace = true
@@ -57,6 +64,9 @@ readme = "README.md"
 repository.workspace = true
 keywords = ["mcp", "code-graph", "ast", "acdd", "ai-agents"]
 categories = ["development-tools", "command-line-utilities"]
+
+[lints]
+workspace = true
 
 [lib]
 name = "contextunity_acdd"
