@@ -23,8 +23,8 @@ mod types;
 
 #[cfg(test)]
 pub(super) use dom::receivers::first_callback_parameter;
-pub use dom::receivers::{typed_dom_property, typed_dom_receiver};
 use dom::{configured_callbacks::*, receivers::*, scope_collection::*};
+pub use dom::receivers::{typed_dom_property, typed_dom_receiver};
 use projections::{configuration::*, *};
 use prototypes::*;
 pub use types::kind;
@@ -168,9 +168,7 @@ thread_local! {
 impl TypeScript {
     fn type_only_import(node: Syntax<'_>) -> bool {
         let mut cursor = node.walk();
-        let found = node
-            .children(&mut cursor)
-            .any(|child| child.kind() == "type");
+        let found = node.children(&mut cursor).any(|child| child.kind() == "type");
         found
     }
     fn walk_import_specifiers<'a>(
@@ -277,28 +275,17 @@ impl TypeScript {
         }
         let mut imported_names = std::collections::HashMap::<String, usize>::new();
         let mut cursor = root.walk();
-        for import in root
-            .named_children(&mut cursor)
-            .filter(|node| node.kind() == "import_statement")
-        {
+        for import in root.named_children(&mut cursor).filter(|node| node.kind() == "import_statement") {
             let mut pending = vec![import];
             while let Some(node) = pending.pop() {
                 if node.kind() == "import_specifier" {
-                    if let Some(name) =
-                        field(node, source, "alias").or_else(|| field(node, source, "name"))
-                    {
+                    if let Some(name) = field(node, source, "alias").or_else(|| field(node, source, "name")) {
                         *imported_names.entry(name.to_owned()).or_default() += 1;
                     }
                     continue;
                 }
-                if node.kind() == "identifier"
-                    && node.parent().is_some_and(|parent| {
-                        matches!(parent.kind(), "import_clause" | "namespace_import")
-                    })
-                {
-                    *imported_names
-                        .entry(text(node, source).to_owned())
-                        .or_default() += 1;
+                if node.kind() == "identifier" && node.parent().is_some_and(|parent| matches!(parent.kind(), "import_clause" | "namespace_import")) {
+                    *imported_names.entry(text(node, source).to_owned()).or_default() += 1;
                 }
                 let mut cursor = node.walk();
                 pending.extend(node.named_children(&mut cursor));
@@ -312,27 +299,14 @@ impl TypeScript {
             .retain(|name| imported_names.get(name) == Some(&1));
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
-            if matches!(
-                node.kind(),
-                "assignment_expression"
-                    | "augmented_assignment_expression"
-                    | "update_expression"
-                    | "for_in_statement"
-            ) {
+            if matches!(node.kind(), "assignment_expression" | "augmented_assignment_expression" | "update_expression" | "for_in_statement") {
                 let mut declaration_cursor = node.walk();
-                if node.kind() == "for_in_statement"
-                    && node
-                        .children(&mut declaration_cursor)
-                        .any(|child| matches!(child.kind(), "const" | "let"))
-                {
+                if node.kind() == "for_in_statement" && node.children(&mut declaration_cursor).any(|child| matches!(child.kind(), "const" | "let")) {
                     let mut cursor = node.walk();
                     pending.extend(node.named_children(&mut cursor));
                     continue;
                 }
-                if let Some(target) = node
-                    .child_by_field_name("left")
-                    .or_else(|| node.child_by_field_name("argument"))
-                {
+                if let Some(target) = node.child_by_field_name("left").or_else(|| node.child_by_field_name("argument")) {
                     let mut names = Vec::new();
                     collect_pattern_binding_names(target, source, &mut names);
                     for name in names {
@@ -396,12 +370,7 @@ impl TypeScript {
                 if ts_state.test_case_imports.contains(local) {
                     let mut cursor = parent.walk();
                     let arguments: Vec<_> = parent.named_children(&mut cursor).collect();
-                    if arguments.len() != 2
-                        || arguments[0].kind() != "string"
-                        || arguments[1].id() != current.id()
-                    {
-                        return None;
-                    }
+                    if arguments.len() != 2 || arguments[0].kind() != "string" || arguments[1].id() != current.id() { return None; }
                 }
                 if Self::is_callback_callee_shadowed(call, source, local) {
                     return None;
@@ -444,15 +413,8 @@ impl TypeScript {
                     let mut cursor = node.walk();
                     let inner = (node.kind() == "union_type")
                         .then_some(node)
-                        .or_else(|| {
-                            node.named_children(&mut cursor)
-                                .find(|c| c.kind() == "union_type")
-                        })
-                        .and_then(|union_node| {
-                            value_flow::type_annotations::single_non_null_union_member(
-                                union_node, source,
-                            )
-                        })
+                        .or_else(|| node.named_children(&mut cursor).find(|c| c.kind() == "union_type"))
+                        .and_then(|union_node| value_flow::type_annotations::single_non_null_union_member(union_node, source))
                         .unwrap_or(node);
                     text(inner, source)
                         .trim()
@@ -915,11 +877,7 @@ impl LanguageProfile for TypeScript {
         }
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
-        name == "this"
-            && owner
-                .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
-                .as_str()
-                == Some("this")
+        name == "this" && owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME).as_str() == Some("this")
     }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &[
@@ -1674,13 +1632,7 @@ impl LanguageProfile for TypeScript {
         name: &str,
         file: &FileContext,
     ) -> SymbolMetadata {
-        self.metadata_with_documented(
-            node,
-            source,
-            name,
-            file,
-            value_flow::type_annotations::jsdoc(node, source).0,
-        )
+        self.metadata_with_documented(node, source, name, file, value_flow::type_annotations::jsdoc(node, source).0)
     }
 
     fn declaration(
@@ -1846,13 +1798,7 @@ impl LanguageProfile for TypeScript {
             routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);
         }
         if matches!(ctx.node.kind(), "call_expression" | "object") {
-            routes::registration::registration_with_context(
-                ctx,
-                facts,
-                symbols,
-                rule_ir,
-                route_context,
-            );
+            routes::registration::registration_with_context(ctx, facts, symbols, rule_ir, route_context);
             routes::registration::object_registration(ctx, facts, symbols, rules, self.id());
             routes::client_calls::client_call(ctx, facts, rules, self.id());
             extract_configuration(ctx, facts, rules, projections);
@@ -1875,16 +1821,12 @@ fn normalize_dynamic_call_reference(
     facts: &mut Facts,
     reference_count: usize,
 ) {
-    if let Some(reference) = facts
-        .references
-        .get_mut(reference_count)
-        .filter(|reference| {
-            reference.dynamic
-                && reference.source == ctx.owner
-                && reference.kind == "calls"
-                && reference.line == ctx.line()
-        })
-    {
+    if let Some(reference) = facts.references.get_mut(reference_count).filter(|reference| {
+        reference.dynamic
+            && reference.source == ctx.owner
+            && reference.kind == "calls"
+            && reference.line == ctx.line()
+    }) {
         if let Some(function) = ctx.node.child_by_field_name("function") {
             if let Some(expression) = static_member_callee(function, ctx.source) {
                 // Retain the existing direct JavaScript literal/optional
@@ -1896,9 +1838,9 @@ fn normalize_dynamic_call_reference(
                     && (function.kind() == "subscript_expression"
                         || (function.child_by_field_name("optional_chain").is_some()
                             && expression.rsplit_once('.').is_some_and(|(_, member)| {
-                                member.bytes().all(|byte| {
-                                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
-                                })
+                                member
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
                             })))
                 {
                     reference.expression = expression;
@@ -1996,38 +1938,41 @@ fn finish_ts_identifier_candidates(facts: &mut Facts, candidates: Vec<TsCandidat
 }
 
 fn finish_js_prototypes(facts: &mut Facts) {
-    let (writes, write_overflow, prototype_aliases, alias_overflow, assigned, assignment_overflow) =
-        TS_SCRATCH.with(|s| {
-            let mut b = s.borrow_mut();
-            let writes = std::mem::take(&mut b.writes);
-            let write_overflow = b.write_overflow;
-            let prototype_aliases = std::mem::take(&mut b.aliases);
-            let alias_overflow = b.alias_overflow;
-            let assigned = std::mem::take(&mut b.assigned);
-            let assignment_overflow = b.assignment_overflow;
-            b.reset();
-            (
-                writes,
-                write_overflow,
-                prototype_aliases,
-                alias_overflow,
-                assigned,
-                assignment_overflow,
-            )
-        });
+    let (
+        writes,
+        write_overflow,
+        prototype_aliases,
+        alias_overflow,
+        assigned,
+        assignment_overflow,
+    ) = TS_SCRATCH.with(|s| {
+        let mut b = s.borrow_mut();
+        let writes = std::mem::take(&mut b.writes);
+        let write_overflow = b.write_overflow;
+        let prototype_aliases = std::mem::take(&mut b.aliases);
+        let alias_overflow = b.alias_overflow;
+        let assigned = std::mem::take(&mut b.assigned);
+        let assignment_overflow = b.assignment_overflow;
+        b.reset();
+        (
+            writes,
+            write_overflow,
+            prototype_aliases,
+            alias_overflow,
+            assigned,
+            assignment_overflow,
+        )
+    });
     if prototype_aliases.is_empty()
-        && !facts.nodes.iter().any(|node| {
-            *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true
-        })
+        && !facts
+            .nodes
+            .iter()
+            .any(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
     {
         relations::implicit_fields(facts);
         return;
     }
-    let Some(module) = facts
-        .nodes
-        .iter_mut()
-        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
-    else {
+    let Some(module) = facts.nodes.iter_mut().find(|node| node.kind == crate::models::tags::NodeKind::Module) else {
         return;
     };
     let module_id = module.id.clone();
@@ -2073,10 +2018,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
         .iter()
         .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
     {
-        let Some(owner) = method
-            .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-            .as_str()
-        else {
+        let Some(owner) = method.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE).as_str() else {
             continue;
         };
         let key = format!("{owner}.{}", method.name);
@@ -2098,14 +2040,8 @@ fn finish_js_prototypes(facts: &mut Facts) {
         if constructor.kind == crate::models::tags::NodeKind::Class
             && (constructor.line > method.line
                 || (constructor.line == method.line
-                    && constructor
-                        .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                        .as_u64()
-                        .unwrap_or(0)
-                        >= method
-                            .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                            .as_u64()
-                            .unwrap_or(0)))
+                    && constructor.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0)
+                        >= method.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0)))
         {
             continue;
         }
@@ -2141,45 +2077,20 @@ fn finish_js_prototypes(facts: &mut Facts) {
         if let Some((_, owner, member, line, column)) =
             valid_aliases.iter().find(|(id, ..)| *id == node.id)
         {
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE,
-                serde_json::json!(true),
-            );
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE_MEMBER,
-                serde_json::json!(member),
-            );
-            node.set_detail(
-                crate::models::details::NodeDetailKey::RECEIVER_TYPE,
-                serde_json::json!(owner),
-            );
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE,
-                serde_json::json!(line),
-            );
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_COLUMN,
-                serde_json::json!(column),
-            );
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE, serde_json::json!(true));
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_MEMBER, serde_json::json!(member));
+            node.set_detail(crate::models::details::NodeDetailKey::RECEIVER_TYPE, serde_json::json!(owner));
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE, serde_json::json!(line));
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_COLUMN, serde_json::json!(column));
         }
         if methods.contains(&node.id) {
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE_VALID,
-                serde_json::json!(true),
-            );
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_VALID, serde_json::json!(true));
         }
         if constructor_ids.contains(&node.id) {
-            node.set_detail(
-                crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR,
-                serde_json::json!(true),
-            );
+            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR, serde_json::json!(true));
         }
-        if node.kind == crate::models::tags::NodeKind::Function
-            && *node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this"
-        {
-            let receiver = node
-                .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-                .as_str();
+        if node.kind == crate::models::tags::NodeKind::Function && *node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this" {
+            let receiver = node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE).as_str();
             let mut ancestor = node.id.as_str();
             for _ in 0..16 {
                 let Some(parent) = parents.get(ancestor).copied() else {
@@ -2189,10 +2100,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
                     .get(parent)
                     .is_some_and(|owner| Some(owner.as_str()) == receiver)
                 {
-                    node.set_detail(
-                        crate::models::details::NodeDetailKey::PROTOTYPE_LEXICAL_THIS,
-                        serde_json::json!(true),
-                    );
+                    node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_LEXICAL_THIS, serde_json::json!(true));
                     break;
                 }
                 ancestor = parent;
@@ -2245,17 +2153,11 @@ fn collect_valid_prototype_aliases(
         if function.kind != crate::models::tags::NodeKind::Function
             || (
                 function.line,
-                function
-                    .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                    .as_u64()
-                    .unwrap_or(0),
+                function.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0),
             ) >= (alias.line, alias.column as u64)
             || (
                 constructor.line,
-                constructor
-                    .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                    .as_u64()
-                    .unwrap_or(0),
+                constructor.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0),
             ) >= (alias.line, alias.column as u64)
         {
             continue;
@@ -2277,7 +2179,8 @@ fn collect_valid_prototype_aliases(
 fn record_ts_identifier_candidate(ctx: &SyntaxContext<'_, '_>) {
     let runtime_value = ctx.parent().is_some_and(|parent| {
         let pkind = parent.kind();
-        (pkind == "variable_declarator" && parent.child_by_field_name("value") == Some(ctx.node))
+        (pkind == "variable_declarator"
+            && parent.child_by_field_name("value") == Some(ctx.node))
             || (pkind == "assignment_expression"
                 && parent.child_by_field_name("right") == Some(ctx.node))
             || (matches!(pkind, "return_statement" | "arguments" | "array")
@@ -2405,7 +2308,9 @@ fn record_js_mutation_target(ctx: &SyntaxContext<'_, '_>, facts: &Facts) {
         if let Some((owner, member, implementation)) =
             prototype_identifier_assignment(ctx.node, ctx.source)
         {
-            if s.aliases.len() < 64 && owner.len() + member.len() + implementation.len() <= 192 {
+            if s.aliases.len() < 64
+                && owner.len() + member.len() + implementation.len() <= 192
+            {
                 s.aliases.push(JsPrototypeAlias {
                     owner: owner.to_owned(),
                     member: member.to_owned(),
@@ -2437,14 +2342,9 @@ fn mark_static_ts_field(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let qualname = format!("{}.{}", owner.qualname, name);
         let path = owner.path.clone();
         if let Some(field) = facts.nodes.iter_mut().find(|node| {
-            node.path == path
-                && node.kind == crate::models::tags::NodeKind::Field
-                && node.qualname == qualname
+            node.path == path && node.kind == crate::models::tags::NodeKind::Field && node.qualname == qualname
         }) {
-            field.set_detail(
-                crate::models::details::NodeDetailKey::IS_STATIC,
-                serde_json::json!(true),
-            );
+            field.set_detail(crate::models::details::NodeDetailKey::IS_STATIC, serde_json::json!(true));
         }
     }
 }

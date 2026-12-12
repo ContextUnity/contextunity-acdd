@@ -11,8 +11,8 @@ use crate::languages::types::{
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
-mod callable_args;
 pub(crate) mod cli_registration;
+mod callable_args;
 mod macros;
 pub(super) mod mutations;
 mod params;
