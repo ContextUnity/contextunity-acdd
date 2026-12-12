@@ -67,16 +67,6 @@ pub(super) const CODE_EXTERNAL_CALLERS_MAX_ITEMS: usize = 5;
 /// Maximum candidate call edges rendered in `code.seam` reachability failure diagnostics.
 pub(super) const CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT: usize = 10;
 
-/// Default non-tight byte budget used across domain-provider context unit tests.
-#[cfg(test)]
-pub(super) const TEST_DEFAULT_CONTEXT_MAX_BYTES: usize = 8_192;
-/// Tight byte budget asserting deterministic `truncated: true` capping on `paths.instructions`.
-#[cfg(test)]
-pub(super) const TEST_TIGHT_INSTRUCTIONS_MAX_BYTES: usize = 145;
-/// Full 32 KiB context budget used in `code_domain` external-caller unit tests.
-#[cfg(test)]
-pub(super) const TEST_LARGE_CONTEXT_MAX_BYTES: usize = 32_768;
-
 /// Collapse whitespace into a single line and truncate cleanly at a UTF-8 word boundary within `max_chars`.
 pub(super) fn truncate_single_line(text: &str, max_chars: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");

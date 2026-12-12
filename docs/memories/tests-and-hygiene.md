@@ -19,7 +19,7 @@ symbols:
   - ScopedTempDir
   - RunHarness
   - PersistedSnapshot
-statement: Enforce INV-NO-FS-TESTS-IN-CRATE-SRC via ARCH-TEMPDIR-SINGLE-OWNER and ARCH-TEMPFILE-SINGLE-OWNER (no env::temp_dir() or tempfile in src/ or cfg(test) lib code); keep logic tests in RunHarness::in_memory() / PersistedSnapshot, confine disk tests with ScopedTempDir, and verify /tmp BEFORE == AFTER.
+statement: Enforce INV-NO-FS-TESTS-IN-CRATE-SRC via ARCH-TEMPDIR-SINGLE-OWNER, ARCH-SCOPED-TEMPDIR-SINGLE-OWNER(-QUALIFIED), and ARCH-TEMPFILE-SINGLE-OWNER (no env::temp_dir(), tempfile, or ScopedTempDir::create in src/ or cfg(test) lib code outside the named production owners); keep logic tests in RunHarness::in_memory() / PersistedSnapshot, confine disk tests with ScopedTempDir in tests/ binaries, and verify /tmp BEFORE == AFTER.
 status: active
 evidence:
   - AR-004-agnostic-linker-lint-hygiene-and-modularity-overhaul

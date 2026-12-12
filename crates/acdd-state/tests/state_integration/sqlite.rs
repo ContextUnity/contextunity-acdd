@@ -3,17 +3,21 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_command;
 use acdd_state::harness::RunHarness;
 use acdd_state::machine::SyncPlan;
+#[cfg(unix)]
+use acdd_state::store::sqlite::write_exclusive_registration;
 use acdd_state::store::sqlite::{
     load_run_graph_with_version, open_read_only_with_version, schema, SqliteBackendOptions,
     SqliteStateBackend, SqliteStateReader,
 };
-use acdd_state::store::traits::{exec_tx_with, StateBackend, StateReader};
+use acdd_state::store::traits::{exec_tx_with, StateBackend, StateReader, WaitTarget};
 use acdd_state::types::{
     ListRunsReq, StoragePreconditions, TaskDependencyRecord, TerminalStatus, TransitionPlan,
 };
 use rusqlite::Connection;
+use sha2::Digest;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 use tempfile::TempDir;
 
 #[test]
@@ -575,4 +579,118 @@ INSERT INTO gate_artifacts (run_id,node_id,claim_revision,kind,payload_json,snap
         (err.code, ver(&bad), q(&bad, "PRAGMA foreign_keys")),
         (ErrorCode::WorkflowSchemaInvalid, 5, 1)
     );
+}
+
+fn commit_noop(backend: &SqliteStateBackend) {
+    exec_tx_with(backend, |_tx| Ok(())).expect("noop commit");
+}
+
+fn subdirs(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+#[cfg(unix)]
+#[test]
+fn waiters_confine_to_owning_db_reject_symlinks_and_publish_atomically() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_a = tmp.path().join("a.sqlite");
+    let db_b = tmp.path().join("b.sqlite");
+    let backend_a = SqliteStateBackend::open(&db_a).unwrap();
+    let backend_b = SqliteStateBackend::open(&db_b).unwrap();
+
+    let waiter_a = SqliteStateReader::new(&db_a).subscribe_wait(WaitTarget::AnyStateChange);
+    let waiters_root = tmp.path().canonicalize().unwrap().join("waiters");
+    let dir_a = subdirs(&waiters_root).pop().expect("waiter a registered");
+    let waiter_b = SqliteStateReader::new(&db_b).subscribe_wait(WaitTarget::AnyStateChange);
+    assert_eq!(
+        subdirs(&waiters_root).len(),
+        2,
+        "distinct DBs in same dir must isolate waiters"
+    );
+    drop(waiter_b);
+
+    // Unrelated commit on db_b must NOT signal db_a's waiter; a matching commit on db_a does.
+    commit_noop(&backend_b);
+    assert!(!waiter_a.wait(Duration::from_millis(20)));
+    commit_noop(&backend_a);
+    assert!(waiter_a.wait(Duration::from_millis(100)));
+    drop(waiter_a);
+
+    // Atomic publish: `.tmp-*.json` is never read/deleted as a live registration.
+    let tmp_reg = dir_a.join(".tmp-999999-1.json");
+    fs::write(&tmp_reg, b"{partial").unwrap();
+    commit_noop(&backend_a);
+    assert!(
+        tmp_reg.exists(),
+        "partial .tmp registration must not be deleted"
+    );
+
+    // Symlinked waiter dirs are refused: no registration is published through the link.
+    let sym_dir = tmp.path().join("sym_parent");
+    let real_target = tmp.path().join("real_target");
+    fs::create_dir_all(&sym_dir).unwrap();
+    fs::create_dir_all(&real_target).unwrap();
+    std::os::unix::fs::symlink(&real_target, sym_dir.join("waiters")).unwrap();
+    let db_sym = sym_dir.join("s.sqlite");
+    let backend_sym = SqliteStateBackend::open(&db_sym).unwrap();
+    let _sym_waiter = SqliteStateReader::new(&db_sym).subscribe_wait(WaitTarget::AnyStateChange);
+    assert!(
+        subdirs(&real_target).is_empty(),
+        "waiter registration must not follow a symlinked waiters dir"
+    );
+
+    // Sender-side ancestor symlink rejection: a detached registration under a symlinked
+    // `waiters` ancestor must neither be signaled nor deleted by a commit.
+    let sym_key = db_sym.canonicalize().unwrap();
+    let sym_hash = hex::encode(&sha2::Sha256::digest(sym_key.to_string_lossy().as_bytes())[..4]);
+    let detached_db_dir = real_target.join(&sym_hash);
+    fs::create_dir_all(&detached_db_dir).unwrap();
+    let sock_path = PathBuf::from(format!(
+        "/tmp/acdd-w-{sym_hash}-{}-symtest.sock",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&sock_path);
+    let recv_sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
+    recv_sock
+        .set_read_timeout(Some(Duration::from_millis(30)))
+        .unwrap();
+    let stale_reg = detached_db_dir.join("999999-1.json");
+    let reg_bytes = serde_json::to_vec(&serde_json::json!({
+        "pid": std::process::id().saturating_add(1),
+        "db_hash": sym_hash,
+        "sock": sock_path,
+        "target": WaitTarget::AnyStateChange,
+    }))
+    .unwrap();
+    fs::write(&stale_reg, &reg_bytes).unwrap();
+    commit_noop(&backend_sym);
+    let mut buf = [0u8; 8];
+    assert!(
+        recv_sock.recv(&mut buf).is_err(),
+        "commit must not follow symlinked waiters ancestor"
+    );
+    assert!(
+        stale_reg.exists(),
+        "commit must not delete files under symlinked waiters ancestor"
+    );
+    drop(recv_sock);
+    let _ = fs::remove_file(&sock_path);
+}
+
+#[cfg(unix)]
+#[test]
+fn exclusive_registration_refuses_preexisting_temp_symlink() {
+    let tmp = TempDir::new().expect("tempdir");
+    let dir = tmp.path();
+    let trap_target = dir.join("trap.json");
+    std::os::unix::fs::symlink(&trap_target, dir.join(".tmp-excl.json")).unwrap();
+    assert!(
+        write_exclusive_registration(dir, ".tmp-excl.json", "excl.json", b"{}").is_none(),
+        "write_exclusive_registration must refuse preexisting temp symlink"
+    );
+    assert!(!trap_target.exists());
 }

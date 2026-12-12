@@ -1276,3 +1276,85 @@ gates:
     }
     client.finish().expect("server finishes cleanly");
 }
+
+#[test]
+fn disabled_modules_hide_tools_and_readonly_state_queries_never_create_state_db() {
+    let workspace = Workspace::with_files(&[("acdd.yaml", "roots: [.]\n")]);
+    let mut client = McpTestHarness::new(&workspace).expect("MCP server");
+    for (tool, arguments) in [
+        ("acdd_state", json!({"action": "status"})),
+        ("acdd_state", json!({"action": "list"})),
+        ("acdd_state", json!({"action": "next"})),
+        ("acdd_state", json!({"action": "observability"})),
+        ("acdd_state", json!({"action": "context"})),
+        ("acdd_blackboard", json!({"action": "read"})),
+    ] {
+        let _ = client.call(tool, arguments);
+        assert!(
+            !workspace.path(".acdd/state.sqlite").exists(),
+            "read-only query {tool} must not create state.sqlite"
+        );
+    }
+
+    for (disabled, hidden, call, arguments) in [
+        (
+            "[state]",
+            &[
+                "acdd_state",
+                "acdd_claim",
+                "acdd_verify",
+                "acdd_submit",
+                "acdd_blackboard",
+            ][..],
+            "acdd_state",
+            json!({"action": "status"}),
+        ),
+        (
+            "[code]",
+            &["code_map_overview", "ast_grep_search"][..],
+            "acdd_search",
+            json!({"pattern": "main", "scope": "code"}),
+        ),
+        (
+            "[docs]",
+            &["get_doc"][..],
+            "acdd_search",
+            json!({"pattern": "readme", "scope": "docs"}),
+        ),
+        (
+            "[code, docs]",
+            &["code_map_overview", "get_doc"][..],
+            "acdd_search",
+            json!({"pattern": "main", "scope": "all"}),
+        ),
+    ] {
+        let isolated = Workspace::with_files(&[(
+            "acdd.yaml",
+            &format!("roots: [.]\nmodules:\n  disabled: {disabled}\n"),
+        )]);
+        let mut client = McpTestHarness::new(&isolated).expect("MCP server");
+        let listed = client
+            .request_value("tools/list", json!({}))
+            .expect("tools/list");
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        for tool in hidden {
+            assert!(
+                !names.contains(tool),
+                "{tool} must be hidden for disabled {disabled}"
+            );
+        }
+        let (_, response) = client.call(call, arguments).expect("MCP transport");
+        assert_eq!(
+            response["result"]["isError"], true,
+            "{disabled}: {response}"
+        );
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("FEATURE_DISABLED"), "{disabled}: {text}");
+        assert!(!isolated.path(".acdd/state.sqlite").exists());
+    }
+}

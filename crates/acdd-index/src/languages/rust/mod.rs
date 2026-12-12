@@ -11,8 +11,8 @@ use crate::languages::types::{
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
-pub(crate) mod cli_registration;
 mod callable_args;
+pub(crate) mod cli_registration;
 mod macros;
 pub(super) mod mutations;
 mod params;
@@ -1034,7 +1034,7 @@ impl LanguageProfile for Rust {
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         super::sql::extract_literal(ctx, facts);
         if ctx.node.kind() == "call_expression" {
-            registrations::extract_route_builder_calls(ctx, facts);
+            registrations::emission::extract_route_builder_calls(ctx, facts);
             if let Some(callee) = ctx
                 .node
                 .child_by_field_name("function")
@@ -1668,7 +1668,7 @@ fn relate_impl_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
 
 fn relate_function_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if ctx.node.kind() == "function_item" {
-        registrations::extract_attribute_registrations(ctx, facts);
+        registrations::emission::extract_attribute_registrations(ctx, facts);
         cli_registration::extract_dispatch_registrations(ctx, facts);
     }
     let unproven = has_unproven_bounds(ctx.node, ctx.source)

@@ -280,7 +280,8 @@ impl LanguageContext {
                     .or_default()
                     .push(index);
             }
-            let api = manifests::semantic::syntax_rule_api(rule).and_then(Result::ok);
+            let api =
+                manifests::semantic::syntax_execution::syntax_rule_api(rule).and_then(Result::ok);
             match api {
                 Some(manifests::projections::Api::Global { name }) => {
                     projections

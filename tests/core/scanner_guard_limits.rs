@@ -424,3 +424,124 @@ fn check_root_scope_rejects_system_and_macos_private_roots_but_allows_projects()
     workspace.write("Cargo.toml", "[package]\nname = \"ok\"\n");
     assert!(acdd_core::config::check_root_scope(&workspace.canonical_root(), false).is_ok());
 }
+
+#[test]
+fn exact_path_requires_reported_component_spelling() {
+    let workspace = Workspace::new();
+    workspace.write("Parent/Foo.rs", "");
+    let root = workspace.canonical_root();
+    let adapter = scanner::load_adapter(&root, None).unwrap();
+    let exists = |path: &str| {
+        scanner::exact_paths_exist(&root, &adapter, [path])
+            .unwrap()
+            .contains(path)
+    };
+    assert!(exists("Parent/Foo.rs"));
+    assert!(!exists("parent/Foo.rs"));
+    assert!(!exists("Parent/foo.rs"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        workspace.write("Foo.rs", "pub fn source() {}\n");
+        fs::hard_link(root.join("Foo.rs"), root.join("other.rs")).unwrap();
+        assert_eq!(
+            fs::metadata(root.join("Foo.rs")).unwrap().ino(),
+            fs::metadata(root.join("other.rs")).unwrap().ino()
+        );
+        assert!(exists("Foo.rs"));
+        assert!(exists("other.rs"));
+        assert!(!exists("foo.rs"));
+    }
+}
+
+#[test]
+fn watched_inventory_entries() {
+    let workspace = Workspace::new();
+    workspace.write("notes.txt", "excluded");
+    workspace.write("acdd.yaml", "ignore: [ignored.rs]\n");
+    workspace.write("ignored.rs", "pub fn ignored() {}\n");
+    let root = workspace.canonical_root();
+    let adapter = scanner::load_adapter(&root, None).unwrap();
+    for (case_id, paths, rejected_key) in [
+        (
+            "watched_excluded_entries_are_collected_by_inventory_walk",
+            vec!["notes.txt", "ignored.rs"],
+            None::<&str>,
+        ),
+        #[cfg(unix)]
+        (
+            "watched_symlink_is_rejected_with_its_key",
+            vec!["leaf.rs"],
+            Some("leaf.rs"),
+        ),
+    ] {
+        #[cfg(unix)]
+        if rejected_key.is_some() {
+            workspace.write("target.rs", "pub fn target() {}\n");
+            std::os::unix::fs::symlink(root.join("target.rs"), root.join("leaf.rs")).unwrap();
+        }
+        let watched = paths.into_iter().map(str::to_owned).collect();
+        let result = scanner::scan_reusing_watching(&root, &adapter, &[], &watched);
+        if let Some(key) = rejected_key {
+            let err = result.unwrap_err();
+            assert!(err.to_string().contains(key), "{case_id}: {err}");
+        } else {
+            assert_eq!(result.unwrap().matched_excluded, watched, "{case_id}");
+        }
+    }
+}
+
+#[test]
+fn build_scan_excludes_ignored_manifests_from_source_root_ancestors() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "acdd.yaml",
+        "roots: [packages/pkg/src]\nignore: [package.json]\n",
+    );
+    workspace.write("packages/pkg/package.json", "{}");
+    workspace.write("packages/package.json", "{}");
+    workspace.write("packages/pyproject.toml", "[project]\nname='kept'\n");
+    workspace.write("packages/pkg/src/index.ts", "export const value = 1;\n");
+
+    let root = workspace.canonical_root();
+    let adapter = scanner::load_adapter(&root, None).unwrap();
+    let manifests = scanner::dependency_manifests_for_build(&root, &adapter).unwrap();
+
+    assert!(
+        manifests
+            .iter()
+            .any(|path| path.ends_with("packages/pyproject.toml")),
+        "ancestor traversal should retain an eligible manifest: {manifests:?}"
+    );
+    assert!(
+        manifests
+            .iter()
+            .all(|path| path.file_name().is_none_or(|name| name != "package.json")),
+        "ignored basenames must be excluded at every source-root ancestor: {manifests:?}"
+    );
+}
+
+#[test]
+fn scan_respects_modules_code_and_docs_flags() {
+    let workspace = Workspace::new();
+    workspace.write("src/lib.rs", "pub fn alpha() {}\n");
+    workspace.write("docs/guide.md", "# Guide\n");
+    let root = workspace.canonical_root();
+
+    for (cfg_yaml, expect_code, expect_docs) in [
+        ("modules:\n  code: true\n  docs: false\n", true, false),
+        ("modules:\n  code: false\n  docs: true\n", false, true),
+        ("modules:\n  code: false\n  docs: false\n", false, false),
+    ] {
+        workspace.write("acdd.yaml", cfg_yaml);
+        let adapter = scanner::load_adapter(&root, None).unwrap();
+        let report = scanner::scan_with_adapter(&root, &adapter).unwrap();
+        let has_code = report.entries.iter().any(|e| !e.is_doc);
+        let has_docs = report.entries.iter().any(|e| e.is_doc);
+        assert_eq!(
+            (has_code, has_docs),
+            (expect_code, expect_docs),
+            "{cfg_yaml}"
+        );
+    }
+}

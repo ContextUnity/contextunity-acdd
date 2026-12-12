@@ -1,10 +1,11 @@
 use super::lookup::{resolve_type, stored_type_expr};
 use super::types::{
     duplicate_position, flow_dependent, merge, node_position, same_fields, same_target,
-    symbol_type, valid_scope_facts, valid_value, Binding, BindingEvent, BindingList, Definitions,
-    Epochs, InitializedScope, NamedNodes, ReadEpochs, ReadTrace, Scope, ScopeFacts, SemanticLimits,
-    SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowIndex, EMPTY_SCOPE_FACTS,
+    symbol_type, Binding, BindingEvent, BindingList, Definitions, Epochs, InitializedScope,
+    NamedNodes, ReadEpochs, ReadTrace, Scope, ScopeFacts, SemanticLimits, SemanticResolver, Symbol,
+    SymbolRole, TypeTarget, ValueFlowIndex, EMPTY_SCOPE_FACTS,
 };
+use super::validation::{valid_scope, valid_value};
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Facts, Node, ReceiverHint, Reference};
@@ -57,8 +58,7 @@ fn initialize_scope<'a>(
         Ok(facts) => (facts, false),
         Err(_) => (ScopeFacts::Borrowed(&EMPTY_SCOPE_FACTS), true),
     };
-    invalid |=
-        oversized || resolver.invalid_value_flow(node) || !valid_scope_facts(node, &facts, limits);
+    invalid |= oversized || resolver.invalid_value_flow(node) || !valid_scope(node, &facts, limits);
     let mut parents = Vec::new();
     let mut parent = node
         .qualname

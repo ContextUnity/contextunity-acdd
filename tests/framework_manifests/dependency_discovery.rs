@@ -180,3 +180,269 @@ fn npm_lockfile_imports_record_manifest_external_origin_in_build() {
         "local: {local:?}"
     );
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn dependency_registry_digest_is_stable_across_worktrees() {
+    let workspace = Workspace::new();
+    let first_root = workspace.path("commerce");
+    let second_root = workspace.path("commerce-worktree-b");
+    for root in ["commerce", "commerce-worktree-b"] {
+        workspace.write(
+            format!("{root}/pyproject.toml"),
+            "[project]\nname='commerce-fixture'\ndependencies=['django']\n",
+        );
+        workspace.write(
+            format!("{root}/.acdd/frameworks/django.toml"),
+            "replace = true\n",
+        );
+        #[cfg(feature = "lang-rust")]
+        {
+            workspace.write(
+                format!("{root}/Cargo.toml"),
+                "[package]\nname='commerce-fixture'\nversion='0.1.0'\n",
+            );
+            workspace.write(format!("{root}/src/lib.rs"), "pub mod api;\n");
+            workspace.write(format!("{root}/src/api.rs"), "pub fn route() {}\n");
+            std::fs::create_dir_all(workspace.path(format!("{root}/tests"))).unwrap();
+        }
+    }
+
+    let collect = |root: &std::path::Path| {
+        DependencyRegistry::try_collect_with_scan_config(root, None).unwrap()
+    };
+    let first = collect(&first_root);
+    let second = collect(&second_root);
+    assert_eq!(
+        first.digest(),
+        second.digest(),
+        "identical manifests must produce one registry digest across worktree roots"
+    );
+
+    workspace.write(
+        "commerce/pyproject.toml",
+        "[project]\nname='commerce-fixture'\ndependencies=['django', 'fastapi']\n",
+    );
+    let changed = collect(&first_root);
+    assert_ne!(
+        changed.digest(),
+        second.digest(),
+        "manifest content changes must produce a new registry digest"
+    );
+
+    workspace.write("commerce/acdd.yaml", "roots: [src]\n");
+    workspace.write(
+        "commerce/unindexed/requirements.txt",
+        "outside_source_roots>=1\n",
+    );
+    let adapter = acdd_index::scanner::load_adapter(&first_root, None).unwrap();
+    let cold =
+        DependencyRegistry::try_collect_with_paths(&first_root, Some(&adapter), &[]).unwrap();
+    let admission =
+        DependencyRegistry::try_collect_with_scan_config(&first_root, Some(&adapter)).unwrap();
+    assert_eq!(
+        cold.digest(),
+        admission.digest(),
+        "cold and admission discovery must exclude manifests outside configured source roots"
+    );
+    workspace.write(
+        "commerce/unindexed/requirements.txt",
+        "outside_source_roots>=2\n",
+    );
+    let unchanged =
+        DependencyRegistry::try_collect_with_scan_config(&first_root, Some(&adapter)).unwrap();
+    assert_eq!(cold.digest(), unchanged.digest());
+}
+
+#[cfg(all(
+    feature = "lang-python",
+    feature = "lang-typescript",
+    feature = "test-support"
+))]
+#[test]
+fn source_registry_scope_parity_matrix() {
+    use acdd_index::languages::dependency_registry::{ManifestSource, WorkspaceManifestSources};
+
+    const MANIFESTS: &[(&str, &str)] = &[
+        ("requirements.txt", "django\nfastapi\n"),
+        ("nested/requirements.txt", ""),
+        (
+            "package.json",
+            "{\"name\":\"primary\",\"dependencies\":{\"vue\":\"3\"}}",
+        ),
+        (
+            "package-lock.json",
+            "{\"lockfileVersion\":3,\"packages\":{\"node_modules/vue\":{\"version\":\"3\"}}}",
+        ),
+        (
+            ".acdd/frameworks/django.toml",
+            "[[route_calls]]\ncallee='LocalRoute'\nmethod='GET'\npath_argument=0\nhandler_argument=1\n",
+        ),
+        (".acdd/frameworks/fastapi.yaml", "enabled: true\n"),
+    ];
+    const SOURCES: &[(&str, &str)] = &[
+        ("app.py", "from fastapi import FastAPI\nclass Record: pass\napp=FastAPI()\n@app.get('/records/', response_model=Record)\ndef records(): return []\nLocalRoute('/local/', records)\n"),
+        ("nested/app.py", "class Record: pass\nclass View:\n    model=Record\n"),
+    ];
+    let extract = |registry: &DependencyRegistry, files: &[(&str, &str)]| {
+        files
+            .iter()
+            .map(|&(path, source)| {
+                ast::extract_typed_with_registry(path, "python", source, registry)
+                    .map(|facts| (path.to_owned(), facts))
+            })
+            .collect::<anyhow::Result<BTreeMap<_, _>>>()
+            .unwrap()
+    };
+    let link =
+        |facts: &BTreeMap<_, _>, registry: &DependencyRegistry| -> acdd_index::models::Graph {
+            linker::link_compact_with_typed_registry(facts, None, None, registry).into()
+        };
+
+    let tmp = Workspace::new();
+    let workspace = tmp.path("primary");
+    let linked = tmp.path("linked");
+    for (rel, content) in MANIFESTS {
+        tmp.write(format!("primary/{rel}"), content);
+    }
+    tmp.write("linked/requirements.txt", "fastapi\n");
+
+    for name in [
+        "my-service",
+        "two words",
+        "команда",
+        "a/b",
+        "[other]",
+        "../other",
+    ] {
+        tmp.write(
+            "primary/acdd.yaml",
+            &format!(
+                "roots: [.]\nlinked_workspaces:\n  - name: '{name}'\n    path: '{}'\n    roots: [.]\n",
+                linked.display()
+            ),
+        );
+        let main: Vec<_> = MANIFESTS
+            .iter()
+            .map(|&(path, source)| ManifestSource { path, source })
+            .collect();
+        let linked_sources = [ManifestSource {
+            path: "requirements.txt",
+            source: "fastapi\n",
+        }];
+        let source = DependencyRegistry::try_collect_from_sources([
+            WorkspaceManifestSources {
+                name: "",
+                manifests: &main,
+            },
+            WorkspaceManifestSources {
+                name,
+                manifests: &linked_sources,
+            },
+        ])
+        .unwrap();
+        let adapter = acdd_index::scanner::load_adapter(&workspace, None).unwrap();
+        let disk =
+            DependencyRegistry::try_collect_with_scan_config(&workspace, Some(&adapter)).unwrap();
+        assert_eq!(source.digest(), disk.digest());
+        for (path, pack) in [
+            ("app.py", "django"),
+            ("nested/app.py", "django"),
+            (&format!("[{name}]/app.py"), "fastapi"),
+        ] {
+            assert_eq!(
+                source.framework_scope_projection(path, pack),
+                disk.framework_scope_projection(path, pack)
+            );
+        }
+        let source_facts = extract(&source, SOURCES);
+        let disk_facts = extract(&disk, SOURCES);
+        for (path, facts) in &source_facts {
+            assert_eq!(
+                serde_json::to_value(facts.clone().into_public()).unwrap(),
+                serde_json::to_value(disk_facts[path].clone().into_public()).unwrap()
+            );
+        }
+        let actual = link(&source_facts, &source);
+        let expected = link(&disk_facts, &disk);
+        assert_eq!(
+            serde_json::to_value(&actual.edges).unwrap(),
+            serde_json::to_value(expected.edges).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&actual.coverage).unwrap(),
+            serde_json::to_value(expected.coverage).unwrap()
+        );
+        let nodes = &source_facts["app.py"].facts.nodes;
+        let route = nodes
+            .iter()
+            .find(|node| node.name == "GET /records/")
+            .unwrap();
+        let handler = nodes.iter().find(|node| node.name == "records").unwrap();
+        assert!(actual
+            .edges
+            .iter()
+            .any(|edge| edge.kind == "handles" && edge.src == route.id && edge.dst == handler.id));
+        assert!(actual.edges.iter().any(|edge| edge.kind == "uses_model"));
+        assert!(!actual
+            .edges
+            .iter()
+            .any(|edge| edge.kind == "uses_model" && edge.src.contains("nested/app.py")));
+        if !matches!(name, "a/b" | "../other") {
+            let app = format!("[{name}]/app.py");
+            let nested = format!("[{name}]/nested/app.py");
+            let files = [
+                (app.as_str(), SOURCES[0].1),
+                (nested.as_str(), SOURCES[1].1),
+            ];
+            let actual_facts = extract(&source, &files);
+            let expected_facts = extract(&disk, &files);
+            let actual = link(&actual_facts, &source);
+            let expected = link(&expected_facts, &disk);
+            assert_eq!(
+                serde_json::to_value(&actual.edges).unwrap(),
+                serde_json::to_value(&expected.edges).unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::to_value(&actual.coverage).unwrap(),
+                serde_json::to_value(&expected.coverage).unwrap(),
+                "{name}"
+            );
+            let nodes = &actual_facts[&app].facts.nodes;
+            let route = nodes
+                .iter()
+                .find(|node| node.name == "GET /records/")
+                .unwrap();
+            let handler = nodes.iter().find(|node| node.name == "records").unwrap();
+            let model = nodes.iter().find(|node| node.name == "Record").unwrap();
+            for (kind, src, dst) in [
+                ("handles", &route.id, &handler.id),
+                ("uses_model", &handler.id, &model.id),
+            ] {
+                assert_eq!(
+                    actual
+                        .edges
+                        .iter()
+                        .filter(|edge| edge.kind == kind && edge.src == *src && edge.dst == *dst)
+                        .count(),
+                    1,
+                    "{name}: exact linked {kind} target"
+                );
+            }
+            let view = actual_facts[&nested]
+                .facts
+                .nodes
+                .iter()
+                .find(|node| node.name == "View")
+                .unwrap();
+            assert!(
+                !actual
+                    .edges
+                    .iter()
+                    .any(|edge| edge.kind == "uses_model" && edge.src == view.id),
+                "{name}: linked FastAPI scope must not activate primary Django policy"
+            );
+        }
+    }
+}

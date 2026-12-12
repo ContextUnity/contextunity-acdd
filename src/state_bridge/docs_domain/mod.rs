@@ -3,8 +3,6 @@
 mod invariants;
 mod ranking;
 mod specs_check;
-#[cfg(test)]
-mod tests;
 mod walk;
 
 use self::invariants::{

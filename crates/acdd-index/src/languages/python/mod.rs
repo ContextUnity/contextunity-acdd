@@ -37,21 +37,21 @@ pub(crate) fn prepare_deferred_event<'tree>(
 ) -> Option<DeferredEvent<'tree>> {
     let kind = ctx.node.kind();
     if matches!(kind, "assignment" | "annotated_assignment") {
-        syntax_operations::record_model_factory(ctx);
-        syntax_operations::record_model_attribute(ctx, symbols, rules);
-        syntax_operations::extract_class_attribute(
+        syntax_operations::default_table::record_model_factory(ctx);
+        syntax_operations::default_table::record_model_attribute(ctx, symbols, rules);
+        syntax_operations::default_table::extract_class_attribute(
             ctx.node, ctx.source, ctx.owner, ctx.offset, facts, rules,
         );
     }
     let frontiers = (facts.nodes.len(), facts.edges.len(), facts.references.len());
     let declaration = matches!(kind, "function_definition" | "class_definition")
-        && routes::declaration_candidate(ctx, rule_ir);
+        && routes::registration::declaration_candidate(ctx, rule_ir);
     let registration_guards = std::cell::RefCell::new(Vec::new());
     if kind == "call" {
         // This admission precedes prefix proof in the existing extractor. Keep
         // its incremental Facts cursor at the original event, then stop before
         // the unavailable completed-summary proof or any emitted route facts.
-        routes::registration_with_context_filtered(
+        routes::registration::registration_with_context_filtered(
             ctx,
             facts,
             symbols,
@@ -59,7 +59,7 @@ pub(crate) fn prepare_deferred_event<'tree>(
             &routes::RouteContext::default(),
             |rule, facts| {
                 if rule.registration_guard.as_deref().is_none_or(|guard| {
-                    syntax_operations::is_receiver_registration(
+                    syntax_operations::receiver_registration::is_receiver_registration(
                         ctx.node, ctx.source, symbols, facts, guard,
                     )
                 }) {
@@ -71,7 +71,7 @@ pub(crate) fn prepare_deferred_event<'tree>(
             },
         );
         call_to_file(ctx, facts, rules);
-        routes::client_call(ctx, facts, rules, "python");
+        routes::client_calls::client_call(ctx, facts, rules, "python");
     }
     Python.extract_routes(ctx, facts, symbols);
     let projection = projections::candidate(ctx, rules);
@@ -103,13 +103,13 @@ pub(crate) fn finish_deferred_event(
     projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
 ) {
     if ctx.node.kind() == "class_definition" {
-        syntax_operations::extract_default_table(ctx, facts, rules, lexical);
+        syntax_operations::default_table::extract_default_table(ctx, facts, rules, lexical);
     }
     if event.declaration {
-        routes::declaration_with_context(ctx, facts, rule_ir, lexical);
+        routes::registration::declaration_with_context(ctx, facts, rule_ir, lexical);
     }
     if !event.registration_guards.is_empty() {
-        routes::registration_with_context_filtered(
+        routes::registration::registration_with_context_filtered(
             ctx,
             facts,
             symbols,
@@ -212,7 +212,9 @@ fn metadata_from_ancestors(
         }
     }
     let is_instance_method = class_owner.is_some()
-        && !decorators.iter().any(|decorator| is_static_decorator(decorator));
+        && !decorators
+            .iter()
+            .any(|decorator| is_static_decorator(decorator));
     let receiver_name = params
         .first()
         .filter(|name| is_instance_method && matches!(name.as_str(), "self" | "cls"))
@@ -639,7 +641,7 @@ impl LanguageProfile for Python {
             template_loaders::extract(ctx, facts, |alias, visit| {
                 syntax_operations::for_each_loader_rule(alias, visit)
             });
-            syntax_operations::extract_reverse_route(
+            syntax_operations::reverse_route::extract_reverse_route(
                 ctx.node, ctx.source, ctx.owner, ctx.offset, facts,
             );
             if let Some(hint) = computed_receivers::receiver_hint(ctx.node, ctx.source) {
@@ -1010,20 +1012,25 @@ impl LanguageProfile for Python {
         projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
         if ctx.node.kind() == "class_definition" && !route_context.defer_python_orm() {
-            syntax_operations::extract_default_table(ctx, facts, rules, route_context);
+            syntax_operations::default_table::extract_default_table(
+                ctx,
+                facts,
+                rules,
+                route_context,
+            );
         }
         if matches!(ctx.node.kind(), "assignment" | "annotated_assignment") {
-            syntax_operations::record_model_factory(ctx);
-            syntax_operations::record_model_attribute(ctx, symbols, rules);
-            syntax_operations::extract_class_attribute(
+            syntax_operations::default_table::record_model_factory(ctx);
+            syntax_operations::default_table::record_model_attribute(ctx, symbols, rules);
+            syntax_operations::default_table::extract_class_attribute(
                 ctx.node, ctx.source, ctx.owner, ctx.offset, facts, rules,
             );
         }
         if matches!(ctx.node.kind(), "function_definition" | "class_definition") {
-            routes::declaration_with_context(ctx, facts, rule_ir, route_context);
+            routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);
         }
         if ctx.node.kind() == "call" {
-            routes::registration_with_context_filtered(
+            routes::registration::registration_with_context_filtered(
                 ctx,
                 facts,
                 symbols,
@@ -1031,14 +1038,14 @@ impl LanguageProfile for Python {
                 route_context,
                 |rule, facts| {
                     rule.registration_guard.as_deref().is_none_or(|guard| {
-                        syntax_operations::is_receiver_registration(
+                        syntax_operations::receiver_registration::is_receiver_registration(
                             ctx.node, ctx.source, symbols, facts, guard,
                         )
                     })
                 },
             );
             call_to_file(ctx, facts, rules);
-            routes::client_call(ctx, facts, rules, self.id());
+            routes::client_calls::client_call(ctx, facts, rules, self.id());
         }
         self.extract_routes(ctx, facts, symbols);
         let reference_frontier = facts.references.len();
@@ -1079,11 +1086,11 @@ impl LanguageProfile for Python {
 }
 
 pub(crate) fn finish_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
-    syntax_operations::extract_class_method_registrations(facts, lexical);
+    syntax_operations::receiver_registration::extract_class_method_registrations(facts, lexical);
 }
 
 pub(crate) fn has_class_registration_import() -> bool {
-    syntax_operations::has_class_registration_import()
+    syntax_operations::receiver_registration::has_class_registration_import()
 }
 
 pub(crate) fn finish_default_table(
@@ -1092,7 +1099,7 @@ pub(crate) fn finish_default_table(
     rules: &LanguageContext,
     lexical: &routes::RouteContext,
 ) {
-    syntax_operations::extract_default_table(ctx, facts, rules, lexical);
+    syntax_operations::default_table::extract_default_table(ctx, facts, rules, lexical);
 }
 
 fn call_to_file(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, rules: &LanguageContext) {

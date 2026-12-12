@@ -10,13 +10,13 @@ owners:
   - crates/acdd-index/src/db/writer/cache.rs
   - crates/acdd-index/src/db/writer/seal.rs
   - crates/acdd-index/src/ast/mod.rs
-  - crates/acdd-index/src/languages/routes.rs
+  - crates/acdd-index/src/languages/routes/
   - crates/acdd-index/src/ast/visitor.rs
   - crates/acdd-index/src/languages/dependency_registry/mod.rs
   - crates/acdd-index/src/languages/mod.rs
   - crates/acdd-index/src/languages/python/projections.rs
   - crates/acdd-index/src/languages/python/syntax_operations.rs
-  - crates/acdd-index/src/languages/typescript/projections.rs
+  - crates/acdd-index/src/languages/typescript/projections/
   - crates/acdd-index/src/linker/mod.rs
   - crates/acdd-index/src/linker/resolution/mod.rs
   - crates/acdd-index/src/linker/resolution/value_flow_phase/
@@ -117,7 +117,7 @@ See [ADR 0008: Merkle Commitments and Compressed Fact Storage](../adr/0008-merkl
 - **Lean Node Details**: Restrict `nodes.details` to selected navigation fields, including `signature`, `doc`, `receiver_name`, explicit decorators, parameter types and declared return types. Report `rows_ms` according to its actual phase scope; it includes broader persistence work rather than only node insertion.
 - **Bulk SQLite Ingestion Pragmas**: Cold indexing uses `PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;` on an isolated candidate database. It seals and commits the candidate, restores WAL mode, verifies SQLite integrity, and checkpoints WAL before atomic publication.
 - **Bounded cold fact writes**: Cold builds serialize each complete `local_facts` payload in parallel chunks instead of retaining a workspace-wide second map of compressed payloads. The writer holds at most 500 compressed facts per chunk and inserts each row batch in the existing write transaction, bounded by SQLite's live parameter limit; secondary indexes are created after the bulk load. `sqlite_ingestion` reports the active mode, deferred-index behavior, and effective row-batch size. Graph endpoint caching shares one path allocation across nodes in the same file, avoiding per-node path string copies.
-- **Shared coverage preparation**: [`PreparedCoverage`](../../crates/acdd-index/src/db/writer/ingest.rs) sorts and deduplicates borrowed coverage rows once after retained facts are ready. SQL persistence and logical commitment projection share its module/file language fallback, ambiguous HTML reference ownership, and JavaScript island decisions. Each consumer streams its existing SQL rows or canonical commitment bytes. Delta uses the same preparation through the compatible `persist_graph` entry point and retains its database language fallback and transaction boundary.
+- **Shared coverage preparation**: [`PreparedCoverage`](../../crates/acdd-index/src/db/writer/graph_persistence.rs) sorts and deduplicates borrowed coverage rows once after retained facts are ready. SQL persistence and logical commitment projection share its module/file language fallback, ambiguous HTML reference ownership, and JavaScript island decisions. Each consumer streams its existing SQL rows or canonical commitment bytes. Delta uses the same preparation through the compatible `persist_graph` entry point and retains its database language fallback and transaction boundary.
 - **Cold-build phase timing**: `encode_facts_ms` totals the per-file serialization and compression time performed while `local_facts` rows are batched. `batch_rows` reports the effective local-facts row cap, not the size of every other table's row batch.
 - **Throughput Recommendation**: Around 400 files/sec end-to-end and 800 files/sec for extraction are useful initial comparison values. The 10-second Commerce cold-build aspiration helps prioritize phase-level work; it is a gate only where a milestone explicitly admits it.
 
@@ -126,7 +126,7 @@ See [ADR 0008: Merkle Commitments and Compressed Fact Storage](../adr/0008-merkl
 Milestone 031 (`m-cold-indexing-throughput-and-memory-optimization`) addressed cold-build latency, peak memory spikes, and CPU load on large codebases (demonstrated on the Commerce reference repository of 3,990 files and 130,079 resolved edges). The following architectural mechanisms were delivered:
 
 ### 1. Staged Producer-Consumer Pipeline and Byte-Budget Backpressure
-- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `acdd_index::pipeline::cold::run_cold_pipeline` (`crates/acdd-index/src/pipeline/cold.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
+- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `acdd_index::pipeline::cold::run_cold_pipeline` (`crates/acdd-index/src/pipeline/cold_extraction.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
 - **Byte Accounting**: Ingestion queue bounds operate on dynamic estimated byte budgets derived from `ScannerLimits.memory_budget_mb` (`crates/acdd-core/src/config/`) or the `ACDD_MEMORY_BUDGET_MB` environment variable (`MemoryPermit` in `crates/acdd-index/src/db/writer/`). Each file's permit accounts for its scanned file size multiplied by the extraction expansion factor. A single oversized item is admitted only when no other item holds an active permit, preventing memory exhaustion on massive generated or bundled files while guaranteeing progress without deadlocks.
 
 ### 2. Lean SymbolCatalog Decomposition and Streaming Storage Payloads
@@ -171,7 +171,7 @@ better request latency.
 - **13 Logical Domains**: Commitments for `files`, `source_inventory`, `nodes`, `edges`, `edge_occurrences`, `dependencies`, `resolution_coverage`, `coverage_language_counts`, `coverage_owner_language`, `doc_sections`, `shared_owners`, `errors`, and `local_facts` are computed directly from in-memory projections and streaming buffers. This cut `seal_ms` from `~1,012 ms` down to `~75–112 ms`.
 - **Four independent FTS domains**: [`fts_commitment_digests`](../../crates/acdd-index/src/db/commitments/snapshot.rs) uses the existing FTS domain list for `node_search_postings`, `node_search_config`, `doc_search_postings`, and `doc_search_config`. Posting digests retain the canonical vocabulary streaming or sorted fallback encoding and document-size/owner validation. Config digests retain their canonical SQL encoding.
 - **Independent FTS Sealing Scaling**: [`fts_commitment_digests`](../../crates/acdd-index/src/db/commitments/snapshot.rs) evaluates the four independent FTS domains (`node_search_postings`, `node_search_config`, `doc_search_postings`, and `doc_search_config`) concurrently via bounded stage-private read-only SQLite connections on committed databases with >=8,192 nodes. This eliminates serial SQLite virtual table scan bottlenecks and achieves sub-second commitment sealing (`index_and_seal_ms < 1,000 ms`) while preserving 100% bit-identical Merkle roots.
-- **Unified Coverage Preparation**: [`PreparedCoverage`](../../crates/acdd-index/src/db/writer/ingest.rs) shares borrowed deduplicated coverage facts between SQL persistence and in-memory logical commitment projection, avoiding duplicate sorting passes and allocations.
+- **Unified Coverage Preparation**: [`PreparedCoverage`](../../crates/acdd-index/src/db/writer/graph_persistence.rs) shares borrowed deduplicated coverage facts between SQL persistence and in-memory logical commitment projection, avoiding duplicate sorting passes and allocations.
 - **Correctness evidence**: `parallel_owner_sealing_matches_serial_encoding_and_thread_counts` in `tests/commitment_integrity.rs` compares every persisted domain and owner digest across one, two, and four threads and against the SQL sealing oracle. Its SQLite authorizer observes stage-private read-only FTS access and verifies that a reader failure preserves the published database.
 
 ### 6. Cross-Worktree Content-Addressed Binary Extraction Cache
@@ -181,15 +181,15 @@ better request latency.
 - **Empirical Impact**: On warm re-indexing of 3,990 files, user CPU drops by **63%** (`44.49s` $\to$ `16.34s`, CPU load `374%` $\to$ `215%`) and wall-clock time drops to **`8.57s`** at `746 MB` Peak RSS.
 
 ### 7. Single-Pass AST Extraction and Native Typed Sidecar Facts
-- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
+- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
 - **Native Typed Fact Stores**: [`SemanticStore`](../../crates/acdd-index/src/typed_facts/semantic_store.rs) and [`FlowStore`](../../crates/acdd-index/src/typed_facts/flow_store.rs) hold [`SemanticFact`](../../crates/acdd-index/src/semantic/relations.rs) and [`ValueFlowFacts`](../../crates/acdd-index/src/semantic/types.rs) in native Rust structs (`TypedFacts`) during extraction and [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs) linking. The local extraction cache stores typed facts directly in its binary frame (`ACDD-LOCAL-FACTS\0\x05`); public JSON projection remains a separate storage boundary.
 - **Optional Scope Storage**: [`FrameworkScopeFacts`](../../crates/acdd-index/src/semantic/types.rs) groups less common framework, template and collection vectors in an optional box. [`NodeSemanticEntry`](../../crates/acdd-index/src/models/semantic.rs) holds admitted bindings, rebindings and parameter types natively. Public JSON remains flat, retains parameter order and preserves malformed raw metadata.
 - **Single-Pass Linker Post-Processing**: [`link_compact_with_typed_registry`](../../crates/acdd-index/src/linker/mod.rs) fuses value-flow propagation, uncertainty collection, and fault aggregation into a single pass over `all.values()`.
 
 ### 8. Shared Rule-IR Dispatch and Zero-Allocation Proof Lookups
 - **Workspace-Scoped `Arc<LanguageContext>`**: [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) builds [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) per effective workspace/manifest scope and shares it via `Arc` across files without cloning `Vec<SyntaxRule>` per file. Python [`prepare_file`](../../crates/acdd-index/src/languages/python/syntax_operations.rs) prepares per-file render/import candidates while borrowing that shared context.
-- **Grammar-Sized Tables**: [`CompiledSyntaxGrammar`](../../crates/acdd-index/src/languages/types.rs) and [`CompiledRuleIR`](../../crates/acdd-index/src/languages/context.rs) dispatch by numeric kind ID through vectors sized by the actual grammar's node-kind count. Warm parser reuse also covers Vue script islands and HTML JavaScript fragment import scans through [`with_warm_parser`](../../crates/acdd-index/src/languages/types.rs).
-- **Indexed AST Kind & Callee Dispatch**: [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections.rs) and [`extract_with_frontier`](../../crates/acdd-index/src/languages/python/projections.rs) pre-index declarative projection rules by AST node `kind` (`call_expression`, `jsx_Element`, `pair`, `decorator`) and callee/member name instead of scanning all rules linearly on every AST node.
+- **Grammar-Sized Tables**: [`CompiledSyntaxGrammar`](../../crates/acdd-index/src/languages/types/grammar.rs) and [`CompiledRuleIR`](../../crates/acdd-index/src/languages/context.rs) dispatch by numeric kind ID through vectors sized by the actual grammar's node-kind count. Warm parser reuse also covers Vue script islands and HTML JavaScript fragment import scans through [`with_warm_parser`](../../crates/acdd-index/src/languages/types.rs).
+- **Indexed AST Kind & Callee Dispatch**: [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections/mod.rs) and [`extract_with_frontier`](../../crates/acdd-index/src/languages/python/projections.rs) pre-index declarative projection rules by AST node `kind` (`call_expression`, `jsx_Element`, `pair`, `decorator`) and callee/member name instead of scanning all rules linearly on every AST node.
 - **Zero-Allocation Proof Maps**: Python projection proofs in [`observe_import`](../../crates/acdd-index/src/languages/python/projections.rs) and [`Proof`](../../crates/acdd-index/src/languages/python/projections.rs) store imported statement lines and constructors in borrowed-key memo maps (`ImportProofMemo`) so per-call and per-attribute `Proof::imported` / `Proof::api` checks query borrowed `&str` keys without allocating `String`s on the heap.
 
 ### 9. Language-Gated Linker Resolution and Semantic Context Memoization
@@ -234,9 +234,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Symbol Catalog Fact Stripping
 >
-> In `crates/acdd-index/src/pipeline/cold.rs` (`run_cold_pipeline`) and `crates/acdd-index/src/typed_facts/catalog.rs` (`SymbolCatalog::insert_typed`), encode full storage facts into compressed `PreparedCatalogStorage` within extraction workers. Call `insert_typed` (`retain_storage = false`) for cold catalog admission to remove storage-only details and omit duplicate storage payloads. Preserve native binding metadata and typed flows required for linking; retain no additional workspace-wide full-facts copy.
+> In `crates/acdd-index/src/pipeline/cold_extraction.rs` (`run_cold_pipeline`) and `crates/acdd-index/src/typed_facts/catalog.rs` (`SymbolCatalog::insert_typed`), encode full storage facts into compressed `PreparedCatalogStorage` within extraction workers. Call `insert_typed` (`retain_storage = false`) for cold catalog admission to remove storage-only details and omit duplicate storage payloads. Preserve native binding metadata and typed flows required for linking; retain no additional workspace-wide full-facts copy.
 
-- INV-PERF-CATALOG-FACT-STRIPPING: Remove storage-only details and duplicate storage payloads during cold catalog admission while retaining typed resolution facts. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold.rs) [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs).
+- INV-PERF-CATALOG-FACT-STRIPPING: Remove storage-only details and duplicate storage payloads during cold catalog admission while retaining typed resolution facts. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold_extraction.rs) [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs).
 
 > [!IMPORTANT]
 > Invariant: Bounded Chunk Persistence and Allocator Trimming
@@ -255,9 +255,9 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Single-Pass AST Extraction Without Pre-Pass Walks
 >
-> In `crates/acdd-index/src/ast/visitor.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
+> In `crates/acdd-index/src/ast/visitor.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
 
-- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes.rs).
+- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
 
 > [!IMPORTANT]
 > Invariant: Native Typed Sidecar Facts Without Intermediate JSON
@@ -271,7 +271,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > Share effective rule tables through `Arc<LanguageContext>` per workspace/manifest scope and index declarative candidates by AST kind and callee/member name. Keep source-dependent render/import preparation per file through `prepare_file`. Reuse the shared rule vectors rather than cloning `Vec<SyntaxRule>` per file or scanning all rules on every AST node.
 
-- INV-PERF-SHARED-RULE-CONTEXT-AND-DISPATCH: Share compiled rule tables via `Arc<LanguageContext>` per workspace scope and index declarative projection rules by AST node kind and callee/member name instead of scanning all rules per node. [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections.rs).
+- INV-PERF-SHARED-RULE-CONTEXT-AND-DISPATCH: Share compiled rule tables via `Arc<LanguageContext>` per workspace scope and index declarative projection rules by AST node kind and callee/member name instead of scanning all rules per node. [`DependencyRegistry`](../../crates/acdd-index/src/languages/dependency_registry/registry.rs) [`LanguageContext`](../../crates/acdd-index/src/languages/context.rs) [`extract_projections`](../../crates/acdd-index/src/languages/typescript/projections/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Zero-Allocation Projection Proof Lookups
@@ -292,7 +292,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `Cargo.toml` (`[profile.release]`), production builds must keep `codegen-units = 1` and `lto = "thin"` enabled so cross-module hot paths in `SinglePassExtractor`, `DependencyRegistry`, and `resolution::resolve` inline fully. Increasing `codegen-units` degrades cold-build indexing throughput and inflates CPU cycles across AST and linker loops.
 
-- INV-PERF-RELEASE-SINGLE-CGU: Keep `codegen-units = 1` and `lto = "thin"` in `[profile.release]` so cross-module AST extraction and linker resolution loops inline in release binaries. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold.rs) [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs).
+- INV-PERF-RELEASE-SINGLE-CGU: Keep `codegen-units = 1` and `lto = "thin"` in `[profile.release]` so cross-module AST extraction and linker resolution loops inline in release binaries. [`run_cold_pipeline`](../../crates/acdd-index/src/pipeline/cold_extraction.rs) [`resolve`](../../crates/acdd-index/src/linker/resolution/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: SQLite Ingestion PRAGMAs and WAL Restoration Order
@@ -383,21 +383,21 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > In `crates/acdd-index/src/db/writer/mod.rs` (`populate_owned`) and `crates/acdd-index/src/db/writer/delta.rs` (`persist_delta`), the `node_paths` lookup cache must be constructed immediately before `persist_graph` using `Cow<'a, str>` borrowed keys from in-memory facts rather than cloning owning `String` node IDs across the entire workspace. The cache must be explicitly dropped immediately after graph persistence to reclaim memory before index and Merkle sealing.
 
-- INV-PERF-DEFERRED-TRANSIENT-NODE-PATHS: Construct the `node_paths` cache immediately before graph persistence with borrowed `Cow<'a, str>` keys and drop it immediately after use. [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs) [`persist_graph`](../../crates/acdd-index/src/db/writer/ingest.rs).
+- INV-PERF-DEFERRED-TRANSIENT-NODE-PATHS: Construct the `node_paths` cache immediately before graph persistence with borrowed `Cow<'a, str>` keys and drop it immediately after use. [`populate_owned`](../../crates/acdd-index/src/db/writer/mod.rs) [`persist_graph`](../../crates/acdd-index/src/db/writer/graph_persistence.rs).
 
 > [!IMPORTANT]
 > Invariant: Edge Occurrence Endpoint Hash Reuse
 >
-> In `crates/acdd-index/src/db/writer/ingest.rs` (`persist_graph`, `persist_dependencies`), resolved endpoint hashes `(src_target, dst_target)` computed during the occurrence pass must be retained in an occurrence-aligned vector (`resolved_edge_paths`) and forwarded directly to `persist_dependencies`. Dependencies must reuse these pre-resolved endpoint path hashes rather than repeating `graph_endpoint_hashes` lookups or executing redundant SQLite queries.
+> In `crates/acdd-index/src/db/writer/graph_persistence.rs` (`persist_graph`, `persist_dependencies`), resolved endpoint hashes `(src_target, dst_target)` computed during the occurrence pass must be retained in an occurrence-aligned vector (`resolved_edge_paths`) and forwarded directly to `persist_dependencies`. Dependencies must reuse these pre-resolved endpoint path hashes rather than repeating `graph_endpoint_hashes` lookups or executing redundant SQLite queries.
 
-- INV-PERF-OCCURRENCE-ENDPOINT-HASH-REUSE: Reuse resolved endpoint hashes from edge occurrence passes in dependency persistence to eliminate redundant hash-map lookups. [`persist_graph`](../../crates/acdd-index/src/db/writer/ingest.rs) [`persist_dependencies`](../../crates/acdd-index/src/db/writer/ingest.rs).
+- INV-PERF-OCCURRENCE-ENDPOINT-HASH-REUSE: Reuse resolved endpoint hashes from edge occurrence passes in dependency persistence to eliminate redundant hash-map lookups. [`persist_graph`](../../crates/acdd-index/src/db/writer/graph_persistence.rs) [`persist_dependencies`](../../crates/acdd-index/src/db/writer/graph_persistence.rs).
 
 > [!IMPORTANT]
 > Invariant: In-Memory File Language Fallback for Coverage
 >
-> In `crates/acdd-index/src/db/writer/ingest.rs` (`persist_graph`), resolution coverage owner languages must be resolved from known in-memory file entries (`known_file_entries`) before falling back to SQLite queries. Cold builds must avoid round-tripping missing owners through JSON serialization and SQLite `json_each(?1)` subqueries whenever file metadata is available in memory.
+> In `crates/acdd-index/src/db/writer/graph_persistence.rs` (`persist_graph`), resolution coverage owner languages must be resolved from known in-memory file entries (`known_file_entries`) before falling back to SQLite queries. Cold builds must avoid round-tripping missing owners through JSON serialization and SQLite `json_each(?1)` subqueries whenever file metadata is available in memory.
 
-- INV-PERF-IN-MEMORY-FILE-LANGUAGE-FALLBACK: Resolve coverage owner languages from in-memory file entries to eliminate JSON-encoded SQLite subqueries. [`persist_graph`](../../crates/acdd-index/src/db/writer/ingest.rs).
+- INV-PERF-IN-MEMORY-FILE-LANGUAGE-FALLBACK: Resolve coverage owner languages from in-memory file entries to eliminate JSON-encoded SQLite subqueries. [`persist_graph`](../../crates/acdd-index/src/db/writer/graph_persistence.rs).
 
 > [!IMPORTANT]
 > Invariant: Compact Edge and Coverage Models with Shared Paths and Tags

@@ -1,4 +1,4 @@
-use super::ingest::{PreparedCoverage, PreparedDependency, PreparedGraph};
+use super::graph_persistence::{PreparedCoverage, PreparedDependency, PreparedGraph};
 use super::node_domain::{finish_hashers, row_hasher, Leaves, OwnerHashers};
 use crate::models::{compact_graph::CompactGraph, FileEntry};
 use crate::typed_facts::TypedFacts;

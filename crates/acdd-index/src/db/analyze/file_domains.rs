@@ -73,30 +73,57 @@ pub(crate) struct FileDomainReport {
 
 type UnitEdges = BTreeSet<(usize, usize)>;
 
-/// Connected components over `ids` ignoring `removed`; returns `(label per symbol, size per label)`.
-fn partition(
+/// Contracted ownership units of one file with the dependency edges between them.
+struct Units<'a> {
     n: usize,
-    ids: &[usize],
-    deps: &UnitEdges,
-    removed: &BTreeSet<usize>,
-) -> (Vec<usize>, HashMap<usize, usize>) {
-    let mut uf = UnionFind::new(n);
-    for &(a, b) in deps
+    members: BTreeMap<usize, Vec<&'a NodeSummary>>,
+    deps: UnitEdges,
+    total_lines: usize,
+}
+
+impl Units<'_> {
+    /// A component is a domain when it owns at least `MIN_CLUSTER_SHARE_PERCENT` of the file's lines.
+    fn is_domain(&self, lines: usize) -> bool {
+        lines * 100 >= self.total_lines * MIN_CLUSTER_SHARE_PERCENT
+    }
+}
+
+/// Connected components ignoring `removed`; returns `(label per symbol, covered lines per label)`.
+/// A component's lines are the union of its symbols' ranges, so overlapping units never double count.
+/// A lone one-symbol unit has no cohesion to measure and reports 0 lines, while a contracted unit
+/// of several symbols (a type plus its impl) is measured even without dependency edges.
+fn partition(units: &Units<'_>, removed: &BTreeSet<usize>) -> (Vec<usize>, HashMap<usize, usize>) {
+    let mut uf = UnionFind::new(units.n);
+    for &(a, b) in units
+        .deps
         .iter()
         .filter(|(a, b)| !removed.contains(a) && !removed.contains(b))
     {
         uf.union(a, b);
     }
     let labels = uf.into_labeling();
-    let mut sizes = HashMap::new();
-    for &u in ids.iter().filter(|u| !removed.contains(u)) {
-        *sizes.entry(labels[u]).or_insert(0) += 1;
+    let mut grouped: HashMap<usize, Vec<&NodeSummary>> = HashMap::new();
+    for (u, syms) in units.members.iter().filter(|(u, _)| !removed.contains(u)) {
+        grouped.entry(labels[*u]).or_default().extend(syms);
     }
-    (labels, sizes)
+    let lines = grouped
+        .into_iter()
+        .map(|(label, syms)| {
+            let lines = if syms.len() < 2 {
+                0
+            } else {
+                covered_lines(syms.into_iter())
+            };
+            (label, lines)
+        })
+        .collect();
+    (labels, lines)
 }
 
-/// Facade hubs: fan-out dominant units whose removal separates >= 2 non-trivial clusters.
-fn find_hubs(n: usize, ids: &[usize], deps: &UnitEdges) -> BTreeSet<usize> {
+/// Facade hubs: fan-out dominant units whose removal separates >= 2 domain-sized clusters.
+fn find_hubs(units: &Units<'_>) -> BTreeSet<usize> {
+    let deps = &units.deps;
+    let ids: Vec<usize> = units.members.keys().copied().collect();
     let (mut out, mut inn) = (HashMap::new(), HashMap::new());
     for &(a, b) in deps {
         *out.entry(a).or_insert(0) += 1;
@@ -112,12 +139,12 @@ fn find_hubs(n: usize, ids: &[usize], deps: &UnitEdges) -> BTreeSet<usize> {
     let mut hubs = BTreeSet::new();
     for h in candidates {
         hubs.insert(h);
-        let (labels, sizes) = partition(n, ids, deps, &hubs);
+        let (labels, lines) = partition(units, &hubs);
         let separated: BTreeSet<usize> = deps
             .iter()
             .filter_map(|&(a, b)| (a == h).then_some(b).or((b == h).then_some(a)))
             .map(|v| labels[v])
-            .filter(|l| sizes.get(l).is_some_and(|&s| s >= 2))
+            .filter(|l| lines.get(l).is_some_and(|&n| units.is_domain(n)))
             .collect();
         if separated.len() < 2 {
             hubs.remove(&h);
@@ -175,35 +202,38 @@ fn analyze_file(
     for (i, n) in syms.iter().enumerate() {
         members.entry(unit[i]).or_default().push(n);
     }
-    let ids: Vec<usize> = members.keys().copied().collect();
+    let units = Units {
+        n: syms.len(),
+        members,
+        deps,
+        total_lines: covered_lines(syms.iter().copied()),
+    };
     let label = |u: &usize| {
-        let largest = members[u].iter().max_by_key(|n| (n.loc(), Reverse(n.line)));
+        let largest = units.members[u]
+            .iter()
+            .max_by_key(|n| (n.loc(), Reverse(n.line)));
         largest.map_or_else(String::new, |n| n.name.clone())
     };
 
-    let hubs = find_hubs(syms.len(), &ids, &deps);
-    let (labels, sizes) = partition(syms.len(), &ids, &deps, &hubs);
+    let hubs = find_hubs(&units);
+    let (labels, lines) = partition(&units, &hubs);
     let mut grouped: BTreeMap<usize, Vec<(usize, String)>> = BTreeMap::new();
-    for u in ids
-        .iter()
-        .filter(|u| !hubs.contains(u) && sizes[&labels[**u]] >= 2)
-    {
+    for u in units.members.keys().filter(|u| !hubs.contains(u)) {
         grouped
             .entry(labels[*u])
             .or_default()
-            .push((covered_lines(members[u].iter().copied()), label(u)));
+            .push((covered_lines(units.members[u].iter().copied()), label(u)));
     }
-    let total_lines = covered_lines(syms.iter().copied());
     let mut clusters: Vec<DomainCluster> = grouped
-        .into_values()
-        .map(|mut parts| {
+        .into_iter()
+        .filter(|(l, _)| units.is_domain(lines[l]))
+        .map(|(l, mut parts)| {
             parts.sort_by(|a, b| b.cmp(a));
             DomainCluster {
-                lines: parts.iter().map(|p| p.0).sum(),
+                lines: lines[&l],
                 symbols: parts.into_iter().map(|p| p.1).collect(),
             }
         })
-        .filter(|c| c.lines * 100 >= total_lines * MIN_CLUSTER_SHARE_PERCENT)
         .collect();
     clusters.sort_by(|a, b| (Reverse(a.lines), &a.symbols).cmp(&(Reverse(b.lines), &b.symbols)));
     let mut top_callables: Vec<ComplexCallable> = syms

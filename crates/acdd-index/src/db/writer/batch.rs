@@ -141,7 +141,7 @@ pub(super) fn insert_multi_value_batch<const COLUMNS: usize>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{dictionary::*, ingest::*};
+    use super::super::{dictionary::*, graph_persistence::*, ingest::*};
     use super::{
         insert_multi_value_batch, multi_value_batch_rows, BorrowedSqlValue,
         MAX_MULTI_VALUE_BATCH_ROWS,
@@ -481,7 +481,7 @@ mod tests {
                 &tx,
                 &mut path_cache,
                 &mut node_paths,
-                crate::db::writer::ingest::PersistGraphParams {
+                crate::db::writer::graph_persistence::PersistGraphParams {
                     graph: &graph,
                     facts: &facts,
                     dependency_owners: None,

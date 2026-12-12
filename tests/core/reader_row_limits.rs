@@ -60,3 +60,33 @@ fn rows_enforces_the_exact_serialized_json_limit() {
             && duplicate_rows[0]["x"] == "ok"
     );
 }
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn inventory_snapshot_reads_over_limit_and_restores_sqlite_cell_cap() {
+    use acdd_index::db::commitments::{read_metadata, MetadataKey, MAX_SQLITE_VALUE_BYTES};
+
+    // Long distinct paths make the production inventory exceed the public SQL cell cap.
+    const FILES: usize = 2_400;
+    let workspace = crate::common::Workspace::new();
+    let directory = vec!["d".repeat(250); 14].join("/");
+    for index in 0..FILES {
+        workspace.write(format!("{directory}/{index:04}_{}.py", "f".repeat(200)), "");
+    }
+    workspace.build();
+
+    let opened = reader::open(&workspace.db(), workspace.root()).unwrap();
+    assert_eq!(
+        opened.limit(Limit::SQLITE_LIMIT_LENGTH),
+        MAX_SQLITE_VALUE_BYTES
+    );
+    assert!(
+        read_metadata(&opened, MetadataKey::InventorySnapshot).is_err(),
+        "public SQL queries must stay capped at MAX_SQLITE_VALUE_BYTES"
+    );
+    assert_eq!(reader::inventory_snapshot(&opened).unwrap().len(), FILES);
+    assert_eq!(
+        opened.limit(Limit::SQLITE_LIMIT_LENGTH),
+        MAX_SQLITE_VALUE_BYTES
+    );
+}

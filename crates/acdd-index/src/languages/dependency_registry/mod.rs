@@ -15,5 +15,5 @@ pub(crate) use framework_packs::{
     component_export_matches_provider, named_binding_project, StoredExportName,
 };
 pub use registry::DependencyRegistry;
-#[cfg(test)]
-pub(crate) use registry::{ManifestSource, WorkspaceManifestSources};
+#[cfg(any(test, feature = "test-support"))]
+pub use registry::{ManifestSource, WorkspaceManifestSources};

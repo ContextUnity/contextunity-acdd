@@ -1,0 +1,265 @@
+use crate::git_ops::worktree::RepoWorktreeLayout;
+use crate::machine::{MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation};
+use crate::store::traits::{exec_tx_with, StateBackend};
+use crate::types::{
+    NodeKind, NodeStatus, RunGraphSnapshot, SubmitAction, TransitionPlan, ValidatedObservations,
+};
+use crate::usecases::config::StateEngineConfig;
+use crate::usecases::dto::{SubmitReq, SubmitResp};
+use crate::usecases::lifecycle::{
+    append_trace_event, primary_workspace_root, resolve_bound_node_worktree,
+};
+use acdd_core::contracts::ids::NodeCursor;
+use acdd_core::errors::AcddError;
+use serde_json::json;
+use std::path::Path;
+
+pub(super) fn handle_reject(
+    backend: &dyn StateBackend,
+    trace_layout: Option<&RepoWorktreeLayout>,
+    config: &StateEngineConfig,
+    snapshot: &RunGraphSnapshot,
+    machine_profile: &MachineProfileInput,
+    cursor: &NodeCursor,
+    req: SubmitReq,
+) -> Result<SubmitResp, AcddError> {
+    let node_id = cursor.to_node_id()?;
+    if let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == node_id) {
+        let _ = resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
+    }
+    let obs = ValidatedObservations {
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
+        ..ValidatedObservations::default()
+    };
+    let input = SubmitInput {
+        node_cursor: cursor.clone(),
+        action: SubmitAction::Reject,
+        worker_id: req.worker_id,
+        claim_revision: req.claim_revision,
+        expected_execution_digest: None,
+        rejection_findings: req.rejection_findings,
+        custom_evidence: req.custom_evidence,
+        verified_invariants: Vec::new(),
+        snapshot_commit: None,
+        summary: req.summary,
+    };
+
+    let (plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
+        config,
+        backend,
+        snapshot,
+        machine_profile,
+        &obs,
+        &input,
+    )?;
+
+    exec_tx_with(backend, |tx| {
+        apply_swarm_plan_tx(
+            tx,
+            &snapshot.run.run_id,
+            &snapshot.run.spec_digest,
+            &plan,
+            &swarm_eval,
+        )
+    })?;
+
+    let new_node_status = plan
+        .node_patches
+        .iter()
+        .find(|p| p.node_id == node_id)
+        .map(|p| p.new_status)
+        .unwrap_or(NodeStatus::Pending);
+    let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
+
+    let primary = primary_workspace_root(config);
+    let _ = append_trace_event(
+        trace_layout,
+        &primary,
+        &snapshot.run.run_id,
+        &json!({
+            "kind": "gate_submit",
+            "action": "reject",
+            "run_id": snapshot.run.run_id.as_str(),
+            "node_cursor": cursor.to_string(),
+            "new_node_status": new_node_status.as_str(),
+            "timestamp": obs.now_utc,
+        }),
+    );
+
+    Ok(SubmitResp {
+        run_id: snapshot.run.run_id.clone(),
+        node_cursor: cursor.clone(),
+        action: SubmitAction::Reject,
+        new_node_status,
+        run_status: snapshot.run.status,
+        committed_oid: None,
+        receipt: None,
+        archive_path: None,
+        report_path: None,
+        unblocked_nodes,
+    })
+}
+pub(super) fn eval_submit_with_swarm_or_mark_stale(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    snapshot: &RunGraphSnapshot,
+    machine_profile: &MachineProfileInput,
+    obs: &ValidatedObservations,
+    input: &SubmitInput,
+) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
+    let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
+    let parsed_spec = snapshot.run.spec_path.as_deref().and_then(|rel| {
+        let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
+        let cols = crate::usecases::lifecycle::effective_spec_collections(config);
+        let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
+        let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
+        let json = crate::machine::swarm::spec_to_json(&doc);
+        let machine_spec = crate::usecases::commands::common::build_machine_spec_input(
+            &doc,
+            &snapshot.run.workspace,
+            &snapshot.run.run_id,
+            config,
+        )
+        .ok();
+        Some((json, machine_spec))
+    });
+    let diff_json = crate::machine::swarm::build_diff_json(&obs.changed_paths);
+    let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
+        spec_json: parsed_spec.as_ref().map(|(j, _)| j),
+        spec_tasks: parsed_spec
+            .as_ref()
+            .and_then(|(_, m)| m.as_ref().map(|s| s.tasks.as_slice())),
+        created_at: Some(&obs.now_utc),
+        run_inputs: swarm_state.run_inputs.as_ref(),
+        run_event: swarm_state.run_event.as_ref(),
+        diff_json: Some(&diff_json),
+        node_inputs: Some(&swarm_state.node_inputs),
+        supervisor_interventions: Some(&swarm_state.supervisor_interventions),
+    };
+    let mut swarm_eval = crate::machine::submit::evaluate_submit_with_swarm(
+        snapshot,
+        machine_profile,
+        obs,
+        input,
+        &swarm_ctx,
+    )?;
+    match swarm_eval.evaluation {
+        SubmitEvaluation::Apply(mut plan) => {
+            for patch in &plan.node_patches {
+                if !matches!(
+                    patch.new_status,
+                    NodeStatus::Completed | NodeStatus::Escalated
+                ) {
+                    continue;
+                }
+                let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
+                    continue;
+                };
+                if node.kind != NodeKind::Container || node.node_id == "root:tasks#0" {
+                    continue;
+                }
+                let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
+                if let Ok(profile) =
+                    crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)
+                {
+                    let (coord_agent, coord_container, _) =
+                        crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
+                            snapshot,
+                            &profile,
+                            Some(&node.node_id),
+                        );
+                    if let Some(coord) = coord_agent {
+                        mentions.extend(crate::machine::swarm::coordinator_mentions(
+                            &coord,
+                            coord_container.as_deref(),
+                        ));
+                    }
+                }
+                plan.new_blackboard.push(crate::types::BlackboardRecord {
+                    id: None,
+                    run_id: snapshot.run.run_id.clone(),
+                    node_id: Some(node.node_id.clone()),
+                    recipient_node_id: None,
+                    subtask_ref: None,
+                    gate: Some(node.gate_id.clone()),
+                    author: "system".to_owned(),
+                    topic: crate::types::BlackboardTopic::Notes,
+                    status: crate::types::BlackboardStatus::Open,
+                    payload: format!(
+                        "container_settled: {} status={}",
+                        node.node_id,
+                        patch.new_status.as_str()
+                    ),
+                    created_at: obs.now_utc.clone(),
+                    mentions,
+                    thread_id: Some(node.node_id.clone()),
+                    seq: 0,
+                });
+            }
+            swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
+            Ok((plan, swarm_eval))
+        }
+        SubmitEvaluation::MarkStaleAndReject {
+            stale_node_ids,
+            preconditions,
+            error,
+        } => {
+            exec_tx_with(backend, |tx| {
+                tx.mark_nodes_stale(
+                    &snapshot.run.run_id,
+                    &preconditions,
+                    &stale_node_ids,
+                    &obs.now_utc,
+                )
+            })?;
+            Err(error)
+        }
+    }
+}
+
+pub(super) fn apply_swarm_plan_tx(
+    tx: &mut dyn crate::store::traits::StateTx,
+    run_id: &acdd_core::contracts::ids::RunId,
+    spec_digest: &str,
+    plan: &TransitionPlan,
+    swarm_eval: &SwarmSubmitEvaluation,
+) -> Result<(), AcddError> {
+    if !swarm_eval.added_nodes.is_empty()
+        || !swarm_eval.added_dependencies.is_empty()
+        || !swarm_eval.seq_order_updates.is_empty()
+    {
+        let sync_plan = crate::machine::SyncPlan {
+            transition: plan.clone(),
+            added_nodes: swarm_eval.added_nodes.clone(),
+            added_dependencies: swarm_eval.added_dependencies.clone(),
+            removed_dependencies: Vec::new(),
+            seq_order_updates: swarm_eval.seq_order_updates.clone(),
+            spec_digest: spec_digest.to_owned(),
+        };
+        tx.apply_sync_plan(run_id, &sync_plan, None)?;
+    } else {
+        tx.apply_transition_plan(run_id, plan)?;
+    }
+    for (nid, val) in &swarm_eval.shard_inputs {
+        tx.update_node_inputs(run_id, nid, Some(val))?;
+    }
+    for (cid, count) in &swarm_eval.supervisor_interventions {
+        tx.update_supervisor_interventions(run_id, cid, *count)?;
+    }
+    Ok(())
+}
+
+pub(super) fn collect_unblocked_cursors(
+    plan: &TransitionPlan,
+    submitted_node_id: &str,
+) -> Result<Vec<String>, AcddError> {
+    let mut out = Vec::new();
+    for patch in &plan.node_patches {
+        if patch.node_id != submitted_node_id && patch.new_status == NodeStatus::Ready {
+            if let Ok(c) = NodeCursor::from_node_id(&patch.node_id) {
+                out.push(c.to_string());
+            }
+        }
+    }
+    Ok(out)
+}

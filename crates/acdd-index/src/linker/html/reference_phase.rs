@@ -7,7 +7,7 @@ use crate::linker::{
 
 pub(crate) struct WorkspaceReferences<'a> {
     templates: html::templates::TemplateRegistry<'a>,
-    roots: html::templates::TemplateRootRegistry<'a>,
+    roots: html::template_roots::TemplateRootRegistry<'a>,
     scripts: html::scripts::ScriptRegistry<'a>,
 }
 
@@ -20,7 +20,7 @@ impl<'a> WorkspaceReferences<'a> {
                 input.interner,
                 input.dependencies,
             ),
-            roots: html::templates::TemplateRootRegistry::build(
+            roots: html::template_roots::TemplateRootRegistry::build(
                 input.all,
                 input.dependencies,
                 input.flows,

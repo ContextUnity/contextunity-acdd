@@ -233,6 +233,13 @@ pub async fn run_from_env() -> Result<()> {
     cli.run(sources).await
 }
 
+/// Parses `argv` and runs it against `output` for `test-support` output-failure contracts.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn run_argv_with_writer<W: io::Write>(argv: &[&str], output: &mut W) -> Result<()> {
+    use clap::Parser;
+    Cli::try_parse_from(argv)?.run_with_writer(output).await
+}
+
 impl Cli {
     /// Run the parsed CLI command and terminate with canonical `AcddError` exit codes (`2`/`3`/`4`).
     async fn run(self, sources: CliRunSources) -> Result<()> {
@@ -244,7 +251,7 @@ impl Cli {
     }
 
     /// Runs CLI dispatch and formatting with a caller-provided output writer.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn run_with_writer<W: io::Write>(self, output: &mut W) -> Result<()> {
         let sources = CliRunSources {
             root_from_cli: self.root.is_some(),
@@ -776,12 +783,10 @@ impl Cli {
 mod tests {
     use super::Cli;
     use acdd_core::errors::{AcddError, ErrorCode};
-    use acdd_core::fs::ScopedTempDir;
     use clap::Parser;
-    use std::fs;
 
     #[test]
-    fn cli_exit_codes_preflight_init_validate_and_flat_dispatch() {
+    fn cli_exit_codes_flat_dispatch_and_state_engine_config() {
         // 1. Exact ErrorCode -> exit code mapping (v7 §4.3: 2/3/4)
         let exit_cases = [
             (ErrorCode::ConfigMigrationRequired, 2),
@@ -901,102 +906,9 @@ mod tests {
             .block_on(snap_legacy.run_with_writer(&mut sink))
             .is_err());
 
-        // 3. `acdd init` picks inherit: code vs base and writes canonical .gitignore block
-        for (acdd_yaml, expected_inherit) in [
-            (
-                "modules:\n  code: true\n  docs: true\n  state: true\n",
-                "inherit: code",
-            ),
-            (
-                "modules:\n  code: false\n  docs: true\n  state: true\n",
-                "inherit: base",
-            ),
-        ] {
-            let dir = ScopedTempDir::create("acdd-ut-cli-init").unwrap();
-            let root = dir.path();
-            assert!(acdd_core::git::git_command(root, &["init"])
-                .unwrap()
-                .status
-                .success());
-            fs::write(root.join("acdd.yaml"), acdd_yaml).unwrap();
-
-            let mut out = Vec::new();
-            let cli =
-                Cli::try_parse_from(["acdd", "--root", root.to_str().unwrap(), "init"]).unwrap();
-            tokio::runtime::Runtime::new()
-                .unwrap()
-                .block_on(cli.run_with_writer(&mut out))
-                .unwrap();
-
-            let profile = fs::read_to_string(root.join(".acdd/workflows/default.yaml")).unwrap();
-            assert!(profile.contains(expected_inherit), "{profile}");
-            let gi = fs::read_to_string(root.join(".gitignore")).unwrap();
-            assert!(gi.contains(".acdd/*.sqlite*"), "{gi}");
-            assert!(acdd_core::git::git_command(
-                root,
-                &["check-ignore", "-q", ".acdd/state.sqlite"]
-            )
-            .unwrap()
-            .status
-            .success());
-
-            if expected_inherit == "inherit: base" {
-                let cli_force = Cli::try_parse_from([
-                    "acdd",
-                    "--root",
-                    root.to_str().unwrap(),
-                    "init",
-                    "--force",
-                ])
-                .unwrap();
-                tokio::runtime::Runtime::new()
-                    .unwrap()
-                    .block_on(cli_force.run_with_writer(&mut out))
-                    .unwrap();
-                assert!(
-                    fs::read_to_string(root.join(".acdd/workflows/default.yaml"))
-                        .unwrap()
-                        .contains("inherit: code")
-                );
-            }
-        }
-
-        // 4. `acdd validate` succeeds on valid workspace with bound commands and fails on unbound/broken profile
-        let vdir = ScopedTempDir::create("acdd-ut-cli-validate").unwrap();
-        let vroot = vdir.path();
-        fs::create_dir_all(vroot.join(".acdd/workflows")).unwrap();
-        fs::write(
-            vroot.join("acdd.yaml"),
-            "modules:\n  code: true\n  docs: true\n  state: true\n",
-        )
-        .unwrap();
-        fs::write(
-            vroot.join(".acdd/workflows/default.yaml"),
-            "version: 2\ninherit: code\ncommands:\n  test: \"cargo test --lib {test_filter}\"\n  build_check: \"cargo check --lib\"\n  verify_all: \"cargo test --lib\"\n",
-        )
-        .unwrap();
-        let val = super::validate::run_with_options(vroot, None, None, None).unwrap();
-        assert_eq!(val["valid"], serde_json::json!(true), "{val}");
-
-        fs::write(
-            vroot.join(".acdd/workflows/default.yaml"),
-            "version: 2\ninherit: code\n",
-        )
-        .unwrap();
-        let unbound = super::validate::run_with_options(vroot, None, None, None).unwrap();
-        assert_eq!(unbound["valid"], serde_json::json!(false), "{unbound}");
-        assert_eq!(unbound["diagnostics"][1]["code"], "COMMAND_UNBOUND");
-
-        fs::write(
-            vroot.join(".acdd/workflows/default.yaml"),
-            "version: 1\nbogus: true\n",
-        )
-        .unwrap();
-        let bad = super::validate::run_with_options(vroot, None, None, None).unwrap();
-        assert_eq!(bad["valid"], serde_json::json!(false), "{bad}");
-
-        // 5. Default `.acdd/state.sqlite` keeps `state_db_override == None` (enabling `state.bak.sqlite`) even from linked worktrees,
+        // 3. Default `.acdd/state.sqlite` keeps `state_db_override == None` (enabling `state.bak.sqlite`) even from linked worktrees,
         // and `code_db_path` is populated iff `code || docs` is enabled (#25).
+        let vroot = std::path::Path::new("/nonexistent/acdd-ut-cli-root");
         let cfg_default = acdd_core::config::Adapter::default();
         let eng_default =
             crate::state_bridge::state_engine_config(vroot, vroot, None, None, &cfg_default)
@@ -1027,239 +939,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(eng_custom.state_db_override, Some(vroot.join(custom_db)));
-
-        // 7. Stateless `acdd tool <name>` (no `--run`/`--node`) dispatches without opening `state.sqlite` even when `modules.state == false` (#30).
-        let tdir = ScopedTempDir::create("acdd-ut-cli-tool-stateless").unwrap();
-        let troot = tdir.path();
-        fs::write(
-            troot.join("acdd.yaml"),
-            "modules:\n  code: true\n  docs: true\n  state: false\n",
-        )
-        .unwrap();
-        let mut tool_out = Vec::new();
-        let tool_cli = Cli::try_parse_from([
-            "acdd",
-            "--root",
-            troot.to_str().unwrap(),
-            "tool",
-            "missing_plugin",
-        ])
-        .unwrap();
-        let tool_err = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(tool_cli.run_with_writer(&mut tool_out))
-            .unwrap_err();
-        let tool_state_err = AcddError::from_anyhow(&tool_err).expect("AcddError");
-        assert_eq!(tool_state_err.code, ErrorCode::DomainCapabilityUnavailable);
-        assert!(!troot.join(".acdd/state.sqlite").exists());
-
-        // 8. `resolve_cli_adapter_path` contracts.
-        let adir = ScopedTempDir::create("acdd-ut-cli-adapter").unwrap();
-        let aroot = adir.path().canonicalize().unwrap();
-        let cfg_a = aroot.join("a.yaml");
-        let cfg_b = aroot.join("b.yaml");
-        fs::write(&cfg_a, "modules:\n  code: true\n").unwrap();
-        fs::write(&cfg_b, "modules:\n  code: true\n").unwrap();
-        assert_eq!(
-            super::dispatch_code::resolve_cli_adapter_path(
-                &aroot,
-                Some(&cfg_a),
-                true,
-                Some(&cfg_a),
-                true
-            )
-            .unwrap(),
-            Some(cfg_a.clone())
-        );
-        let conflict = super::dispatch_code::resolve_cli_adapter_path(
-            &aroot,
-            Some(&cfg_b),
-            true,
-            Some(&cfg_a),
-            true,
-        )
-        .unwrap_err();
-        assert!(
-            conflict.to_string().contains("CLI_CONFIG_CONFLICT"),
-            "{conflict:#}"
-        );
-        assert_eq!(
-            super::dispatch_code::resolve_cli_adapter_path(
-                &aroot,
-                None,
-                false,
-                Some(&cfg_a),
-                false
-            )
-            .unwrap(),
-            None
-        );
-        assert_eq!(
-            super::dispatch_code::resolve_cli_adapter_path(&aroot, None, false, Some(&cfg_a), true)
-                .unwrap(),
-            Some(cfg_a)
-        );
-        // 9. `preset: spec` enables CLI validate/roadmap/draft without state.sqlite; `preset: index` fails closed with FeatureDisabled.
-        let pdir = ScopedTempDir::create("acdd-ut-cli-spec-preset").unwrap();
-        let proot = pdir.path();
-        fs::create_dir_all(proot.join("docs/milestones")).unwrap();
-        fs::write(
-            proot.join("docs/milestones/AC-001.md"),
-            "---\nid: AC-001\ntitle: \"Spec preset\"\ndoc_type: contract\nstatus: planned\n---\n\n### task: t1\n\n```yaml\ntarget: \"Verify\"\nscope: [src/**]\n```\n",
-        )
-        .unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        fs::write(proot.join("acdd.yaml"), "preset: spec\n").unwrap();
-        for argv in [
-            vec!["acdd", "--root", proot.to_str().unwrap(), "validate"],
-            vec!["acdd", "--root", proot.to_str().unwrap(), "roadmap"],
-            vec![
-                "acdd",
-                "--root",
-                proot.to_str().unwrap(),
-                "draft",
-                "milestones",
-                "stateless-draft",
-            ],
-        ] {
-            let mut buf = Vec::new();
-            let cli = Cli::try_parse_from(&argv).unwrap();
-            rt.block_on(cli.run_with_writer(&mut buf))
-                .unwrap_or_else(|e| panic!("preset: spec failed for {argv:?}: {e:#}"));
-        }
-        assert!(
-            !proot.join(".acdd/state.sqlite").exists(),
-            "preset: spec must not materialize state.sqlite"
-        );
-        fs::write(proot.join("acdd.yaml"), "preset: index\n").unwrap();
-        for argv in [
-            vec!["acdd", "--root", proot.to_str().unwrap(), "validate"],
-            vec!["acdd", "--root", proot.to_str().unwrap(), "roadmap"],
-            vec![
-                "acdd",
-                "--root",
-                proot.to_str().unwrap(),
-                "draft",
-                "milestones",
-                "blocked-draft",
-            ],
-        ] {
-            let mut buf = Vec::new();
-            let cli = Cli::try_parse_from(&argv).unwrap();
-            let err = rt
-                .block_on(cli.run_with_writer(&mut buf))
-                .expect_err("preset: index must reject spec CLI commands");
-            assert_eq!(
-                AcddError::from_anyhow(&err).expect("AcddError").code,
-                ErrorCode::FeatureDisabled,
-                "{argv:?}: {err:#}"
-            );
-        }
     }
 
     #[test]
-    fn cli_writer_handles_broken_pipe_and_docs_check_write_panics() {
-        use clap::Parser;
-        use std::io::{self, Write};
-
-        struct FailingWriter(io::ErrorKind);
-        impl Write for FailingWriter {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                Err(io::Error::new(self.0, "output unavailable"))
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let dir = ScopedTempDir::create("acdd-ut-cli-writer").unwrap();
-        let root = dir.path();
-        fs::write(root.join("acdd.yaml"), "preset: minimal\n").unwrap();
-        fs::write(root.join("notes.txt"), "hello\n").unwrap();
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::Other] {
-            let cli = Cli::try_parse_from([
-                "fixture",
-                "--root",
-                root.to_str().unwrap(),
-                "read",
-                "notes.txt",
-            ])
-            .unwrap();
-            let result = rt.block_on(cli.run_with_writer(&mut FailingWriter(kind)));
-            if kind == io::ErrorKind::BrokenPipe {
-                assert!(result.is_ok());
-            } else {
-                assert_eq!(
-                    result
-                        .unwrap_err()
-                        .downcast_ref::<io::Error>()
-                        .unwrap()
-                        .kind(),
-                    kind
-                );
-            }
-        }
-
-        for case in ["success", "broken-link", "missing-root"] {
-            let ws = ScopedTempDir::create("acdd-ut-docs-writer").unwrap();
-            fs::write(
-                ws.path().join("README.md"),
-                if case == "broken-link" {
-                    "[bad](absent.md)\n"
-                } else {
-                    "# Valid\n"
-                },
-            )
-            .unwrap();
-            let target = if case == "missing-root" {
-                ws.path().join("absent")
-            } else {
-                ws.path().to_path_buf()
-            };
-            let argv = [
-                "fixture",
-                "--root",
-                target.to_str().unwrap(),
-                "--format",
-                "json",
-                "docs",
-                "check",
-            ];
-            let result = rt.block_on(
-                Cli::try_parse_from(argv)
-                    .unwrap()
-                    .run_with_writer(&mut FailingWriter(io::ErrorKind::BrokenPipe)),
-            );
-            if case == "success" {
-                assert!(result.is_ok(), "{case}: {result:?}");
-            } else {
-                let err = result.expect_err(case);
-                assert!(
-                    err.to_string().contains("documentation check failed"),
-                    "{case}: {err}"
-                );
-            }
-            let non_pipe = rt.block_on(
-                Cli::try_parse_from(argv)
-                    .unwrap()
-                    .run_with_writer(&mut FailingWriter(io::ErrorKind::Other)),
-            );
-            assert_eq!(
-                non_pipe
-                    .unwrap_err()
-                    .downcast_ref::<io::Error>()
-                    .unwrap()
-                    .kind(),
-                io::ErrorKind::Other,
-                "{case}"
-            );
-        }
-
+    fn cli_guide_examples_and_core_subcommands_parse_via_clap() {
         // Verify guide CLI examples and core subcommands parse cleanly via Clap.
         for args in [
             vec!["start", "--goal", "Test ephemeral run", "--in-place"],

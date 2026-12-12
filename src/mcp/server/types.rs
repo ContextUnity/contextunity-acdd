@@ -159,7 +159,7 @@ pub struct Server {
     pub(super) extraction_cache_dir: Option<PathBuf>,
     pub(crate) invocation: Option<Arc<crate::state_bridge::InvocationSettings>>,
     pub(crate) session_fingerprint: Option<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) extra_domain_providers: Vec<Arc<dyn acdd_core::ports::DomainProvider>>,
     pub(super) startup_executable: std::result::Result<acdd_core::fs::ExecutableIdentity, String>,
     pub(super) reload_signal: Option<Arc<ReloadSignal>>,
@@ -478,7 +478,7 @@ impl Server {
             session_fingerprint: Some(
                 acdd_state::usecases::lifecycle::current_session_fingerprint(),
             ),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             extra_domain_providers: Vec::new(),
             startup_executable: acdd_core::fs::ExecutableIdentity::current()
                 .map_err(|err| err.to_string()),
@@ -581,9 +581,9 @@ impl Server {
         Arc<acdd_core::ports::CompositeDomainProvider>,
         acdd_core::errors::AcddError,
     > {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let extras = self.extra_domain_providers.clone();
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let extras = Vec::new();
         crate::state_bridge::build_domain_providers(root, adapter, code_db, extras)
     }
@@ -606,6 +606,16 @@ impl Server {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_session_fingerprint(mut self, session_fingerprint: String) -> Self {
         self.session_fingerprint = Some(session_fingerprint);
+        self
+    }
+
+    /// Registers extra domain providers exposed as plugin tools.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_extra_domain_providers(
+        mut self,
+        providers: Vec<Arc<dyn acdd_core::ports::DomainProvider>>,
+    ) -> Self {
+        self.extra_domain_providers = providers;
         self
     }
 
@@ -632,7 +642,7 @@ impl Server {
             extraction_cache_dir: self.extraction_cache_dir.clone(),
             invocation,
             session_fingerprint: self.session_fingerprint.clone(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             extra_domain_providers: self.extra_domain_providers.clone(),
             startup_executable: self.startup_executable.clone(),
             reload_signal: self.reload_signal.clone(),

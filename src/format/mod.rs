@@ -7,6 +7,9 @@ mod discovery;
 mod lifecycle;
 mod lint;
 mod presentation;
+mod presentation_budget;
+mod presentation_page_tails;
+mod presentation_uris;
 mod roadmap;
 mod traversal;
 
@@ -17,12 +20,14 @@ pub use lifecycle::{
     render_claim_markdown, render_state_command_markdown, render_state_query_markdown,
     render_submit_markdown, render_verify_markdown,
 };
-pub(crate) use presentation::{
-    attach_document_presentation_uris, attach_lint_presentation_uris, attach_presentation_uris,
-    attach_traversal_presentation_uris, present_value_bounded, BoundedPresentation,
-    PresentationOptions,
-};
 pub use presentation::{compact, render_for_operation};
+pub(crate) use presentation_budget::{
+    present_value_bounded, BoundedPresentation, PresentationOptions,
+};
+pub(crate) use presentation_uris::{
+    attach_document_presentation_uris, attach_lint_presentation_uris, attach_presentation_uris,
+    attach_traversal_presentation_uris,
+};
 pub use roadmap::{render_roadmap_markdown_with_options, RoadmapRenderOptions};
 
 #[cfg(test)]

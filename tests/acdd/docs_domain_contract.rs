@@ -1,23 +1,26 @@
-use super::DocsDomainProvider;
+use crate::common::Workspace;
 use acdd_core::config::Adapter;
 use acdd_core::contracts::ids::RunId;
-use acdd_core::fs::ScopedTempDir;
 use acdd_core::ports::{
-    DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider, FreshnessObservation,
+    CompositeDomainProvider, ContextRef, DomainCheckOutcome, DomainCheckReq, DomainContextReq,
+    FreshnessObservation,
 };
+use contextunity_acdd::state_bridge::build_domain_providers;
 use std::fs;
 
+const TIGHT_INSTRUCTIONS_MAX_BYTES: usize = 145;
+
 fn assert_check_matches_freshness(
-    provider: &DocsDomainProvider,
+    provider: &CompositeDomainProvider,
     check_name: &str,
     expected_prefix: &str,
     req: &DomainCheckReq,
 ) {
     let check = provider
-        .run_check(check_name, &serde_json::Value::Null, req)
+        .run_check(&format!("docs.{check_name}"), &serde_json::json!({}), req)
         .unwrap();
     let observed = provider
-        .observe_freshness(check_name, &serde_json::Value::Null, req)
+        .observe_freshness(&format!("docs.{check_name}"), &serde_json::json!({}), req)
         .unwrap();
     match check {
         DomainCheckOutcome::Passed {
@@ -41,8 +44,8 @@ fn assert_check_matches_freshness(
 
 #[test]
 fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
-    let dir = ScopedTempDir::create("acdd-ut-docs-domain").unwrap();
-    let root = dir.path();
+    let ws = Workspace::new();
+    let root = ws.root();
     fs::create_dir_all(root.join("docs/adr")).unwrap();
     fs::create_dir_all(root.join("docs/milestones")).unwrap();
     fs::create_dir_all(root.join("docs/architecture")).unwrap();
@@ -62,7 +65,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     )
     .unwrap();
 
-    let provider = DocsDomainProvider::new(root.to_path_buf(), Adapter::default());
+    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
     let check_req = DomainCheckReq {
         run_id: RunId::new("r1").unwrap(),
         node_cursor: "t1.docs".parse().unwrap(),
@@ -90,10 +93,10 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         ..check_req.clone()
     };
     let code_only_check = provider
-        .run_check("links", &serde_json::Value::Null, &code_only_req)
+        .run_check("docs.links", &serde_json::json!({}), &code_only_req)
         .unwrap();
     let code_only_observed = provider
-        .observe_freshness("links", &serde_json::Value::Null, &code_only_req)
+        .observe_freshness("docs.links", &serde_json::json!({}), &code_only_req)
         .unwrap();
     match code_only_check {
         DomainCheckOutcome::Passed {
@@ -117,7 +120,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         ..check_req.clone()
     };
     let brace_doc_outcome = provider
-        .run_check("links", &serde_json::Value::Null, &brace_doc_req)
+        .run_check("docs.links", &serde_json::json!({}), &brace_doc_req)
         .unwrap();
     assert!(
         matches!(brace_doc_outcome, DomainCheckOutcome::Failed { .. }),
@@ -132,7 +135,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         worktree: root.to_path_buf(),
         admitted_scope: vec!["docs/**".into()],
         target: None,
-        max_bytes: crate::state_bridge::common::TEST_DEFAULT_CONTEXT_MAX_BYTES,
+        max_bytes: 8_192,
         path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
         baseline_ref: None,
         candidate_tree: None,
@@ -143,17 +146,20 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         citation_text: None,
         params: serde_json::Value::Null,
     };
-    let caps_manifest = provider.capabilities();
-    assert!(caps_manifest.supports_collection_context);
-    let caps: std::collections::BTreeSet<&str> = caps_manifest
-        .context
-        .iter()
-        .map(|c| c.name.as_str())
-        .collect();
-    assert!(caps.contains("invariants"));
-    assert!(caps.contains("workspace_config"));
-    assert!(!caps.contains("instructions"));
-    assert!(!caps.contains("adrs"));
+    assert_eq!(provider.collection_context_domain(), Some("docs"));
+    for (lens, declared) in [
+        ("docs.invariants", true),
+        ("docs.workspace_config", true),
+        ("docs.instructions", false),
+        ("docs.adrs", false),
+    ] {
+        let capability = provider.context_capability(&ContextRef::parse(lens).unwrap());
+        assert_eq!(
+            capability.is_ok_and(|cap| cap.is_some()),
+            declared,
+            "{lens}"
+        );
+    }
     fs::create_dir_all(root.join("src/sub")).unwrap();
     fs::create_dir_all(root.join("tests/acdd")).unwrap();
     fs::create_dir_all(root.join("other")).unwrap();
@@ -219,16 +225,13 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         .provide_context(
             "paths.instructions",
             &DomainContextReq {
-                max_bytes: crate::state_bridge::common::TEST_TIGHT_INSTRUCTIONS_MAX_BYTES,
+                max_bytes: TIGHT_INSTRUCTIONS_MAX_BYTES,
                 ..tests_ctx
             },
         )
         .unwrap();
     assert_eq!(tight_inst["truncated"], true);
-    assert!(
-        acdd_core::format::estimate_json_bytes(&tight_inst)
-            <= crate::state_bridge::common::TEST_TIGHT_INSTRUCTIONS_MAX_BYTES
-    );
+    assert!(acdd_core::format::estimate_json_bytes(&tight_inst) <= TIGHT_INSTRUCTIONS_MAX_BYTES);
     assert!(
         !tight_inst["items"]
             .as_array()
@@ -246,7 +249,9 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     assert_eq!(adrs["items"].as_array().map(|a| a.len()), Some(1));
     assert!(adrs["items"][0].get("doc_type").is_none());
 
-    let invs = provider.provide_context("invariants", &ctx_req).unwrap();
+    let invs = provider
+        .provide_context("docs.invariants", &ctx_req)
+        .unwrap();
     let inv_text = serde_json::to_string(&invs).unwrap();
     assert!(inv_text.contains("INV-TEST-1"), "{inv_text}");
     assert!(!inv_text.contains("INV-CONTRACT-ONLY"), "{inv_text}");
@@ -316,7 +321,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     }
     let indexed_invs = provider
         .provide_context(
-            "invariants",
+            "docs.invariants",
             &DomainContextReq {
                 lens_globs: Vec::new(),
                 ..src_only_ctx.clone()
@@ -339,7 +344,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     )
     .unwrap();
     let failed = provider
-        .run_check("links", &serde_json::Value::Null, &check_req)
+        .run_check("docs.links", &serde_json::json!({}), &check_req)
         .unwrap();
     assert!(matches!(failed, DomainCheckOutcome::Failed { .. }));
 
@@ -364,9 +369,9 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     let adapter_cfg = acdd_core::config::load_adapter_report(root, None)
         .unwrap()
         .adapter;
-    let cfg_provider = DocsDomainProvider::new(root.to_path_buf(), adapter_cfg);
+    let cfg_provider = build_domain_providers(root, &adapter_cfg, None, Vec::new()).unwrap();
     let ws_cfg_lens = cfg_provider
-        .provide_context("workspace_config", &ctx_req)
+        .provide_context("docs.workspace_config", &ctx_req)
         .unwrap();
     assert_eq!(
         ws_cfg_lens["specs"]["milestones"]["next_ids"]["AC"],
@@ -443,7 +448,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
     )
     .unwrap();
     let specs_fail = cfg_provider
-        .run_check("specs", &serde_json::Value::Null, &check_req)
+        .run_check("docs.specs", &serde_json::json!({}), &check_req)
         .unwrap();
     assert!(
         matches!(specs_fail, DomainCheckOutcome::Failed { .. }),

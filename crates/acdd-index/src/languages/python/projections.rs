@@ -473,7 +473,7 @@ fn constructor_apis<'rules: 'indices, 'indices>(
                 .syntax_constructors
                 .iter()
                 .filter_map(move |&index| {
-                    manifests::semantic::syntax_rule_api(&rules.syntax_rules[index])
+                    manifests::semantic::syntax_execution::syntax_rule_api(&rules.syntax_rules[index])
                         .and_then(Result::ok)
                 }),
         )
@@ -646,7 +646,7 @@ fn registry_assignment(
     let mut named = Vec::new();
     for &index in &prepared.registry_definitions {
         let rule = &rules.syntax_rules[index];
-        if let Some(fact) = manifests::semantic::execute_registry_rule(
+        if let Some(fact) = manifests::semantic::rule_operations::execute_registry_rule(
             rule,
             position(ctx.node, ctx.offset),
             field(registry, ctx.source, "attribute"),
@@ -699,7 +699,7 @@ pub(super) fn candidate(ctx: &SyntaxContext<'_, '_>, rules: &LanguageContext) ->
         "call" => {
             semantic_candidate(node, &prepared.call_semantic)
                 || prepared.named_references.iter().any(|&index| {
-                    manifests::semantic::syntax_rule_api(&rules.syntax_rules[index])
+                    manifests::semantic::syntax_execution::syntax_rule_api(&rules.syntax_rules[index])
                         .and_then(Result::ok)
                         .is_some_and(|api| api_candidate(node, source, api))
                 })
@@ -855,7 +855,7 @@ pub(super) fn extract_with_frontier(
     if kind == "call" {
         for &index in &prepared.named_references {
             let rule = &rules.syntax_rules[index];
-            if let Some(fact) = manifests::semantic::execute_reference_rule(
+            if let Some(fact) = manifests::semantic::syntax_execution::execute_reference_rule(
                 rule,
                 position(ctx.node, ctx.offset),
                 facts,

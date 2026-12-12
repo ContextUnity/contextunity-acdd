@@ -142,26 +142,15 @@ mod tests {
         typed_facts::{encode_facts, TypedFacts},
     };
     use acdd_core::config::Adapter;
-    use acdd_core::fs::ScopedTempDir;
     use rusqlite::Connection;
-    use std::{collections::BTreeMap, fs::OpenOptions, io::Write};
+    use std::{collections::BTreeMap, path::Path};
 
     #[test]
     fn corrupt_staged_spool_offset_fails_closed_in_populate_owned() {
-        let workspace = ScopedTempDir::create("acdd-corrupt-spool").unwrap();
-        let acdd_dir = workspace.path().join(".acdd");
-        std::fs::create_dir_all(&acdd_dir).unwrap();
-        let spool_file = acdd_dir.join("corrupt-spool.bin");
+        // The spool is only read: the staged offset points far past the end of this small file.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let spool_file = root.join("Cargo.toml");
         let valid_blob = encode_facts(&TypedFacts::default()).unwrap();
-        let mut handle = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&spool_file)
-            .unwrap();
-        handle.write_all(&valid_blob).unwrap();
-        drop(handle);
-
         let mut stage_conn = Connection::open_in_memory().unwrap();
         let entry = FileEntry {
             path: "src/unit.rs".to_owned(),
@@ -185,7 +174,7 @@ mod tests {
         let err = writer::populate_owned(
             &mut stage_conn,
             writer::PopulateOwnedParams {
-                root: workspace.path(),
+                root,
                 adapter: &Adapter::default(),
                 entries: std::slice::from_ref(&entry),
                 facts: BTreeMap::from([(entry.path.clone(), TypedFacts::default())]),

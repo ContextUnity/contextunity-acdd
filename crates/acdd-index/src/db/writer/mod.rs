@@ -21,6 +21,7 @@ pub use delta as delta_persist;
 pub mod delta_queries;
 mod dictionary;
 pub(crate) mod entrypoints;
+mod graph_persistence;
 mod ingest;
 mod node_domain;
 pub mod pipeline_session;
@@ -29,6 +30,7 @@ pub mod temp_table;
 
 use cache::PreparedCatalogStorage;
 use dictionary::*;
+use graph_persistence::*;
 use ingest::*;
 
 mod payload_store;
@@ -479,8 +481,8 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                 prune_facts_for_stage(file_facts, false);
             }
         }
-        let coverage = ingest::PreparedCoverage::new(graph, &facts, Some(entries));
-        let prepared = ingest::PreparedGraph::new(graph, &facts)?;
+        let coverage = graph_persistence::PreparedCoverage::new(graph, &facts, Some(entries));
+        let prepared = graph_persistence::PreparedGraph::new(graph, &facts)?;
         let (mut domains, graph_timings, persist_graph_ms, graph_projection_ms) =
             std::thread::scope(|scope| -> Result<_> {
                 let projection = scope.spawn(|| {
@@ -501,11 +503,11 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                     Option<CachedNodePath>,
                 > = hashbrown::HashMap::new();
                 let started = Instant::now();
-                let stored = ingest::persist_graph_prepared(
+                let stored = graph_persistence::persist_graph_prepared(
                     &tx,
                     &mut path_cache,
                     &mut node_paths,
-                    ingest::PersistGraphParams {
+                    graph_persistence::PersistGraphParams {
                         graph,
                         facts: &facts,
                         dependency_owners: None,

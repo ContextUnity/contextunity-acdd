@@ -14,6 +14,7 @@ pub mod projections;
 pub mod semantic;
 /// Manifest syntax operations and AST rules.
 pub mod syntax;
+mod syntax_validation;
 pub use semantic::{ActivationCondition, ActivationMatch};
 pub(crate) use semantic::{SemanticCallee, SemanticOperation, SemanticRule, SemanticTarget};
 

@@ -126,6 +126,8 @@ cross-mount another suite's private files via `#[path = "../..."]`.
 | Language / framework support | `tests/languages`, `tests/framework_manifests` | In-memory extract/index helpers and shared-cache cold parity checks |
 | SQLite probes | `#[cfg(any(test, feature = "test-support"))]` `CodeMapReader::{attach_table_read_counter, count_executed_statements, set_busy_timeout_ms, busy_timeout_ms}`, `db::cache::idle_reader_registration_count`, `SymbolCatalog::references`, and `Server::reader_registration_count` (the `test-support` feature of `acdd-index` and the root crate is enabled only by the root dev-dependency) + `tests/mcp`, `tests/query_context` | Statement-count, table-read and reader-registration assertions on the production connection; the probes are absent from production builds |
 
+Filesystem seams for tests that need real directories live in canonical `tests/` binaries through narrow `#[cfg(any(test, feature = "test-support"))]` probes: `acdd_core::fs::test_support`, `acdd_core::platform::sys::available_memory_from_sources_probe` (the `test-support` feature of `acdd-core`, enabled by the root crate's `test-support` feature), `PipelineTestHooks` delta fault injection with `pipeline::delta_with_test_hooks`, `acdd_state::store::sqlite::write_exclusive_registration`, `Server::with_extra_domain_providers`, `cli::reload::test_support`, `cli::run_argv_with_writer`, and `DependencyRegistry::{collect_from_source_inventories, framework_scope_projection}`. Inline crate tests never construct `ScopedTempDir`.
+
 God-object growth, static utility dumping, and orphaned `*Observation` struct
 modules in domain harnesses are defects. Prefer small, composable primitives on the
 owning type over scenario-specific wrappers.

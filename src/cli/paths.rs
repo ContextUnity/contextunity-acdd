@@ -86,37 +86,3 @@ pub(super) fn confined_file(root: &Path, path: &Path) -> Result<PathBuf> {
     );
     Ok(selected)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_accepts_absolute_profile_through_canonical_vs_alias_root() {
-        use std::fs;
-        use std::os::unix::fs::symlink;
-
-        let base_dir = acdd_core::fs::ScopedTempDir::create("contextunity-test-cli-paths").unwrap();
-        let base = base_dir.path();
-        let real_repo = base.join("private_var/repo");
-        fs::create_dir_all(real_repo.join(".acdd/workflows")).unwrap();
-        let profile_file = real_repo.join(".acdd/workflows/default.yaml");
-        fs::write(&profile_file, "version: 2\ninherit: code\n").unwrap();
-
-        let alias_repo = base.join("var_repo");
-        symlink(&real_repo, &alias_repo).unwrap();
-
-        let canonical_root = real_repo.canonicalize().unwrap();
-        let alias_profile = alias_repo.join(".acdd/workflows/default.yaml");
-        let resolved = ResolvedPaths::resolve(&canonical_root, None, Some(&alias_profile)).unwrap();
-        assert!(resolved.workflow_ref.is_some());
-
-        let outside = base.join("outside-profile.yaml");
-        fs::write(&outside, "version: 2\n").unwrap();
-        let err = ResolvedPaths::resolve(&canonical_root, None, Some(&outside))
-            .err()
-            .expect("outside profile must fail");
-        assert!(err.to_string().contains("CLI_PATH_INVALID"), "{err:#}");
-    }
-}

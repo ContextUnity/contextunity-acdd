@@ -668,6 +668,17 @@ pub fn open_read_only_with_version(db_path: &Path) -> Result<Option<(Connection,
     open_read_only_if_exists(db_path)
 }
 
+/// Probes the exclusive waiter-registration writer for `test-support` integration tests.
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn write_exclusive_registration(
+    dir: &Path,
+    tmp_name: &str,
+    final_name: &str,
+    bytes: &[u8],
+) -> Option<PathBuf> {
+    notify::write_exclusive_registration(dir, tmp_name, final_name, bytes)
+}
+
 /// Load a run graph snapshot from a read-only SQLite connection at an explicit `schema_version`.
 #[cfg(any(test, feature = "test-support"))]
 pub fn load_run_graph_with_version(

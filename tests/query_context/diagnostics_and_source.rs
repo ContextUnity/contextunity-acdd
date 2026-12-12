@@ -2967,6 +2967,21 @@ fn analyze_file_domains_contract_matrix() {
     let body = ["p", "q", "r"].map(cluster).concat();
     workspace.write("src/far.rs", &format!("{dto}{body}{imp}"));
     workspace.write("src/near.rs", &format!("{dto}{imp}\n{body}"));
+    // A lone type plus its impl (one contracted unit, no call edges) is a domain next to a cluster.
+    workspace.write("src/pair.rs", &format!("{dto}{imp}\n{}", cluster("p")));
+    // Two contracted units (a type plus its impl) are the hub's sides; units whose ranges overlap
+    // on one line are measured as one union, never summed.
+    workspace.write(
+        "src/hub.rs",
+        "pub struct Left;\nimpl Left {\n    pub fn read() -> i32 {\n        let value = 1;\n        value\n    }\n}\n\
+         pub struct Right;\nimpl Right {\n    pub fn read() -> i32 {\n        let value = 2;\n        value\n    }\n}\n\
+         pub fn facade() -> i32 {\n    Left::read() + Right::read()\n}\n",
+    );
+    workspace.write(
+        "src/overlap.rs",
+        "pub fn outer() -> i32 {\n    leaf()\n} fn leaf() -> i32 {\n    let n = 1;\n    n\n}\n\n\
+         pub fn second() -> i32 {\n    second_leaf()\n}\nfn second_leaf() -> i32 {\n    let n = 2;\n    n\n}\n",
+    );
     workspace.write("docs/notes.md", "# Notes\n\nPlain prose only.\n");
     workspace.build();
     let conn = workspace.open();
@@ -3044,6 +3059,45 @@ fn analyze_file_domains_contract_matrix() {
     for key in ["classification", "clusters"] {
         assert_eq!(far[key], near[key], "{key}: {far} vs {near}");
     }
+    let pair = &analyze("src/pair.rs", &page).unwrap()["files"]["items"][0];
+    assert_eq!(pair["classification"], "multi_domain", "{pair}");
+    let pair_lines: u64 = pair["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["lines"].as_u64().unwrap())
+        .sum();
+    assert!(pair_lines <= pair["prod_lines"].as_u64().unwrap(), "{pair}");
+    assert!(pair["clusters"].to_string().contains("Dto"), "{pair}");
+    let hub = &analyze("src/hub.rs", &page).unwrap()["files"]["items"][0];
+    assert_eq!(hub["classification"], "multi_domain", "{hub}");
+    assert_eq!(hub["hubs"], serde_json::json!(["facade"]), "{hub}");
+    let sides: Vec<(String, u64)> = hub["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["symbols"].to_string(), c["lines"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(sides.len(), 2, "{hub}");
+    for (side, expected) in [("Left", 7), ("Right", 7)] {
+        assert!(
+            sides
+                .iter()
+                .any(|(s, lines)| s.contains(side) && *lines == expected),
+            "{side}: {hub}"
+        );
+    }
+    let overlap = &analyze("src/overlap.rs", &page).unwrap()["files"]["items"][0];
+    let outer = overlap["clusters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["symbols"].to_string().contains("outer"))
+        .unwrap_or_else(|| panic!("outer cluster: {overlap}"));
+    assert_eq!(
+        outer["lines"], 6,
+        "shared boundary line counts once: {overlap}"
+    );
 
     // Flat files classify as cohesive; prose-only files carry no production symbols.
     let flat = analyze("src/flat.rs", &page).unwrap();
@@ -3063,11 +3117,11 @@ fn analyze_file_domains_contract_matrix() {
     // Workspace targets list only non-cohesive files, deterministically ordered and paged.
     let all = analyze("", &page).unwrap();
     assert!(all["summary"]["files_analyzed"].as_u64() >= Some(4));
-    assert_eq!(all["summary"]["multi_domain"], 5);
+    assert_eq!(all["summary"]["multi_domain"], 8);
     assert!(all["summary"]["cohesive"].as_u64() >= Some(1));
     assert_eq!(all, analyze("", &page).unwrap());
     let first = analyze("", &options(1)).unwrap();
-    assert_eq!(first["files"]["total"], 5);
+    assert_eq!(first["files"]["total"], 8);
     assert_eq!(first["files"]["has_more"], true);
     assert_eq!(first["files"]["items"][0], all["files"]["items"][0]);
     let second = analyze(
@@ -3080,4 +3134,120 @@ fn analyze_file_domains_contract_matrix() {
     )
     .unwrap();
     assert_eq!(second["files"]["items"][0], all["files"]["items"][1]);
+}
+
+#[test]
+fn source_continuation_requires_the_pinned_index_generation() {
+    let workspace = Workspace::new();
+    let code: String = std::iter::once("def target():\n".to_owned())
+        .chain((1..=60).map(|idx| format!("    x_{idx} = {idx}\n")))
+        .collect();
+    workspace.write("code.py", &code);
+    workspace.build();
+    let conn = workspace.open();
+    let policy = ResponsePolicy::default();
+    let inspect = |offset: usize, page: &QueryOptions| {
+        let source =
+            SourceOptions::resolve(&policy, Some(true), Some(0), Some(35), offset).unwrap();
+        symbols::inspect_with_path_options(
+            &conn,
+            workspace.root(),
+            "target",
+            None,
+            &symbols::InspectOptions {
+                show_doc: false,
+                source: &source,
+                coverage: CoverageOptions::default(),
+                page,
+            },
+        )
+    };
+    let first = inspect(0, &options(30)).unwrap();
+    let offset = first["source_preview"]["next_source_offset"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(offset, 35);
+    assert!(inspect(offset, &options(30)).is_err());
+    let mut pinned = options(30);
+    pinned.generation = Some(first["generation"].as_str().unwrap().to_owned());
+    let second = inspect(offset, &pinned).unwrap();
+    assert_eq!(second["source_preview"]["has_more"], false);
+    assert_eq!(
+        format!(
+            "{}{}",
+            first["source"].as_str().unwrap(),
+            second["source"].as_str().unwrap()
+        ),
+        code
+    );
+    pinned.generation = Some("stale".to_owned());
+    assert!(inspect(offset, &pinned).is_err());
+}
+
+#[test]
+fn out_of_bounds_symbol_boundary_rejects_inspect_explain_and_select() {
+    let workspace = Workspace::new();
+    workspace.write("a.py", "def resilient_hit(): return 1\n# no declaration\n");
+    workspace.build();
+    let conn = Connection::open(workspace.db()).unwrap();
+    conn.execute(
+        "UPDATE nodes SET line = 2, end_line = 2 WHERE name = 'resilient_hit'",
+        [],
+    )
+    .unwrap();
+    let page = options(10);
+    let source_opts =
+        SourceOptions::resolve(&ResponsePolicy::default(), Some(true), None, None, 0).unwrap();
+    let expected = "indexed symbol boundary is unavailable";
+
+    let inspect_err = symbols::inspect_with_path_options(
+        &conn,
+        workspace.root(),
+        "a.py:resilient_hit",
+        None,
+        &symbols::InspectOptions {
+            show_doc: false,
+            source: &source_opts,
+            coverage: CoverageOptions::default(),
+            page: &page,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        inspect_err.to_string().contains(expected),
+        "{inspect_err:#}"
+    );
+
+    let explain_err = symbols::explain_with_path_options(
+        &conn,
+        workspace.root(),
+        "a.py:resilient_hit",
+        None,
+        &symbols::SymbolExplainOptions {
+            explain: reader::ExplainOptions {
+                direction: reader::ExplainDirection::Both,
+                show_doc: false,
+                page: &page,
+            },
+            source: &source_opts,
+            coverage: CoverageOptions::default(),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        explain_err.to_string().contains(expected),
+        "{explain_err:#}"
+    );
+
+    let select_err = symbols::snippet_paged_with_response_budget(
+        &conn,
+        workspace.root(),
+        "a.py:resilient_hit",
+        None,
+        &source_opts,
+        &page,
+        48 * 1024,
+    )
+    .unwrap_err();
+    assert!(select_err.to_string().contains(expected), "{select_err:#}");
 }

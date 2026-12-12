@@ -501,3 +501,84 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     assert_eq!(exact["nodes"]["items"][0]["name"], "exact_only");
     client.finish().expect("server must finish successfully");
 }
+
+#[test]
+fn mcp_worktree_selectors_admit_linked_workspaces_and_reject_escapes() {
+    let linked = Workspace::with_files(&[("src/lib.rs", "pub fn linked_fn() {}\n")]);
+    let external = Workspace::with_files(&[("src/lib.rs", "pub fn external_fn() {}\n")]);
+    let linked_root = linked.root().canonicalize().unwrap();
+    let workspace = Workspace::with_files(&[
+        (
+            "acdd.yaml",
+            &format!(
+                "roots: [src]\nlinked_workspaces:\n  - name: backend\n    path: {}\n    roots: [src]\n",
+                linked_root.display()
+            ),
+        ),
+        ("src/main.rs", "pub fn primary_func() {}\n"),
+    ]);
+    let primary_root = workspace.root().canonicalize().unwrap();
+    let mut client = McpTestHarness::new(&workspace).expect("MCP initialize");
+    let selected_root = |client: &mut McpTestHarness, selector: &str| -> Result<String, String> {
+        let (_, response) = client
+            .call(
+                "code_map_overview",
+                json!({"worktree": selector, "aspects": ["metadata"], "format": "json"}),
+            )
+            .expect("MCP transport");
+        let text = response["result"]["content"][0]["text"].as_str().unwrap();
+        if response["result"]["isError"] == true {
+            return Err(text.to_owned());
+        }
+        let payload: Value = serde_json::from_str(text).unwrap();
+        Ok(crate::json_array(&payload["metadata"])
+            .iter()
+            .find(|item| item["key"] == "workspace_root")
+            .unwrap()["value"]
+            .as_str()
+            .unwrap()
+            .to_owned())
+    };
+
+    for (selector, expected) in [
+        ("   ", &primary_root),
+        ("backend", &linked_root),
+        (linked_root.to_str().unwrap(), &linked_root),
+    ] {
+        assert_eq!(
+            selected_root(&mut client, selector).as_deref(),
+            Ok(expected.to_str().unwrap()),
+            "selector {selector:?}"
+        );
+    }
+
+    let outside = external.root().canonicalize().unwrap();
+    let mut rejected = vec![(outside.to_str().unwrap(), "WORKTREE_NOT_FOUND")];
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(workspace.path(".worktrees")).unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.path(".worktrees/98765432-escaped"))
+            .unwrap();
+        rejected.extend([
+            ("98765432-escaped", "WORKTREE_NOT_FOUND"),
+            ("98765432", "WORKTREE_NOT_FOUND"),
+            (".worktrees/98765432-escaped", "EXTERNAL_GIT_DRIFT"),
+        ]);
+    }
+    for (selector, code) in rejected {
+        let error = selected_root(&mut client, selector).expect_err(selector);
+        assert!(error.contains(code), "{selector}: {error}");
+    }
+
+    #[cfg(unix)]
+    {
+        let sym_repo = Workspace::new();
+        sym_repo.run_git(&["init"]).unwrap();
+        std::os::unix::fs::symlink(&outside, sym_repo.path(".worktrees")).unwrap();
+        let mut sym_client = McpTestHarness::new(&sym_repo).expect("MCP initialize");
+        for selector in ["unrelated-external", ".git"] {
+            let error = selected_root(&mut sym_client, selector).expect_err(selector);
+            assert!(error.contains("WORKTREE_NOT_FOUND"), "{selector}: {error}");
+        }
+    }
+}

@@ -181,17 +181,6 @@ pub fn exact_paths_exist<'a>(
     Ok(existing)
 }
 
-/// Determine whether every component has the exact spelling reported by its directory.
-/// Errors inspecting a boundary are propagated rather than interpreted as absence.
-#[cfg(test)]
-pub(crate) fn exact_path_exists(
-    root: &Path,
-    adapter: &Adapter,
-    path: &str,
-) -> std::io::Result<bool> {
-    Ok(exact_paths_exist(root, adapter, [path])?.contains(path))
-}
-
 fn ensure_bounds(files: usize, bytes: u64, limits: &ScannerLimits) -> std::io::Result<()> {
     if files > limits.max_files {
         return Err(error(format!(
@@ -524,71 +513,6 @@ fn collect_candidates(
 mod tests {
     use super::walk::is_milestone_or_plan_path;
     use super::*;
-    use acdd_core::fs::ScopedTempDir;
-
-    #[test]
-    fn exact_path_requires_reported_component_spelling() {
-        let _cleanup = ScopedTempDir::create("acdd_exact_spelling").unwrap();
-        let root = _cleanup.path();
-        fs::create_dir_all(root.join("Parent")).unwrap();
-        fs::write(root.join("Parent/Foo.rs"), "").unwrap();
-        let root = root.canonicalize().unwrap();
-        let adapter = load_adapter(&root, None).unwrap();
-        assert!(exact_path_exists(&root, &adapter, "Parent/Foo.rs").unwrap());
-        assert!(!exact_path_exists(&root, &adapter, "parent/Foo.rs").unwrap());
-        assert!(!exact_path_exists(&root, &adapter, "Parent/foo.rs").unwrap());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            fs::write(root.join("Foo.rs"), "pub fn source() {}\n").unwrap();
-            fs::hard_link(root.join("Foo.rs"), root.join("other.rs")).unwrap();
-            assert_eq!(
-                fs::metadata(root.join("Foo.rs")).unwrap().ino(),
-                fs::metadata(root.join("other.rs")).unwrap().ino()
-            );
-            assert!(exact_path_exists(&root, &adapter, "Foo.rs").unwrap());
-            assert!(exact_path_exists(&root, &adapter, "other.rs").unwrap());
-            assert!(!exact_path_exists(&root, &adapter, "foo.rs").unwrap());
-        }
-    }
-
-    #[test]
-    fn watched_inventory_entries() {
-        let _cleanup = ScopedTempDir::create("acdd_watch").unwrap();
-        let root = _cleanup.path();
-        fs::write(root.join("notes.txt"), "excluded").unwrap();
-        fs::write(root.join("acdd.yaml"), "ignore: [ignored.rs]\n").unwrap();
-        fs::write(root.join("ignored.rs"), "pub fn ignored() {}\n").unwrap();
-        let root = root.canonicalize().unwrap();
-        let adapter = load_adapter(&root, None).unwrap();
-        for (case_id, paths, rejected_key) in [
-            (
-                "watched_excluded_entries_are_collected_by_inventory_walk",
-                vec!["notes.txt", "ignored.rs"],
-                None::<&str>,
-            ),
-            #[cfg(unix)]
-            (
-                "watched_symlink_is_rejected_with_its_key",
-                vec!["leaf.rs"],
-                Some("leaf.rs"),
-            ),
-        ] {
-            #[cfg(unix)]
-            if rejected_key.is_some() {
-                fs::write(root.join("target.rs"), "pub fn target() {}\n").unwrap();
-                std::os::unix::fs::symlink(root.join("target.rs"), root.join("leaf.rs")).unwrap();
-            }
-            let watched = paths.into_iter().map(str::to_owned).collect();
-            let result = scan_reusing_watching(&root, &adapter, &[], &watched);
-            if let Some(key) = rejected_key {
-                let err = result.unwrap_err();
-                assert!(err.to_string().contains(key), "{case_id}: {err}");
-            } else {
-                assert_eq!(result.unwrap().matched_excluded, watched, "{case_id}");
-            }
-        }
-    }
 
     #[test]
     fn bounded_batch_size_accounts_for_item_expansion_and_caps() {
@@ -602,44 +526,6 @@ mod tests {
         );
         assert_eq!(bounded_batch_size(1, 0, 0, 10), 1);
         assert_eq!(bounded_batch_size(1_000, 1, 1, 4), 4);
-    }
-
-    #[test]
-    fn build_scan_excludes_ignored_manifests_from_source_root_ancestors() {
-        let _cleanup = ScopedTempDir::create("acdd_ignored_ancestor_manifests").unwrap();
-        let root = _cleanup.path();
-        let source = root.join("packages/pkg/src");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(
-            root.join("acdd.yaml"),
-            "roots: [packages/pkg/src]\nignore: [package.json]\n",
-        )
-        .unwrap();
-        fs::write(root.join("packages/pkg/package.json"), "{}").unwrap();
-        fs::write(root.join("packages/package.json"), "{}").unwrap();
-        fs::write(
-            root.join("packages/pyproject.toml"),
-            "[project]\nname='kept'\n",
-        )
-        .unwrap();
-        fs::write(source.join("index.ts"), "export const value = 1;\n").unwrap();
-
-        let root = root.canonicalize().unwrap();
-        let adapter = load_adapter(&root, None).unwrap();
-        let manifests = dependency_manifests_for_build(&root, &adapter).unwrap();
-
-        assert!(
-            manifests
-                .iter()
-                .any(|path| path.ends_with("packages/pyproject.toml")),
-            "ancestor traversal should retain an eligible manifest: {manifests:?}"
-        );
-        assert!(
-            manifests
-                .iter()
-                .all(|path| path.file_name().is_none_or(|name| name != "package.json")),
-            "ignored basenames must be excluded at every source-root ancestor: {manifests:?}"
-        );
     }
 
     #[test]
@@ -685,33 +571,5 @@ mod tests {
             "docs/rfcs_extra/helper.py",
             &adapter
         ));
-    }
-
-    #[test]
-    fn scan_respects_modules_code_and_docs_flags() {
-        let _cleanup = ScopedTempDir::create("acdd_modules_scan").unwrap();
-        let root = _cleanup.path();
-        fs::create_dir_all(root.join("src")).unwrap();
-        fs::create_dir_all(root.join("docs")).unwrap();
-        fs::write(root.join("src/lib.rs"), "pub fn alpha() {}\n").unwrap();
-        fs::write(root.join("docs/guide.md"), "# Guide\n").unwrap();
-        let root = root.canonicalize().unwrap();
-
-        for (cfg_yaml, expect_code, expect_docs) in [
-            ("modules:\n  code: true\n  docs: false\n", true, false),
-            ("modules:\n  code: false\n  docs: true\n", false, true),
-            ("modules:\n  code: false\n  docs: false\n", false, false),
-        ] {
-            fs::write(root.join("acdd.yaml"), cfg_yaml).unwrap();
-            let adapter = load_adapter(&root, None).unwrap();
-            let report = scan_with_adapter(&root, &adapter).unwrap();
-            let has_code = report.entries.iter().any(|e| !e.is_doc);
-            let has_docs = report.entries.iter().any(|e| e.is_doc);
-            assert_eq!(
-                (has_code, has_docs),
-                (expect_code, expect_docs),
-                "{cfg_yaml}"
-            );
-        }
     }
 }

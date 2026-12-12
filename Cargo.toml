@@ -89,7 +89,7 @@ lang-php = ["acdd-index/lang-php"]
 lang-ruby = ["acdd-index/lang-ruby"]
 lang-c = ["acdd-index/lang-c"]
 lang-cpp = ["acdd-index/lang-cpp"]
-test-support = ["acdd-index/test-support"]
+test-support = ["acdd-index/test-support", "acdd-core/test-support"]
 failpoints = ["acdd-core/failpoints", "acdd-state/failpoints"]
 
 [dependencies]

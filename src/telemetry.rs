@@ -90,13 +90,6 @@ impl SpanGuard {
         self
     }
 
-    /// Override the maximum retained trace disk budget in MiB.
-    #[cfg(test)]
-    pub fn with_max_retained_trace_mib(mut self, max_mib: u64) -> Self {
-        self.max_retained_trace_mib = max_mib.max(1);
-        self
-    }
-
     /// Set the span status label (`"ok"`, `"error"`, etc.).
     pub fn set_status(&mut self, status: &str) {
         self.status = status.to_owned();
@@ -105,12 +98,6 @@ impl SpanGuard {
     /// Attach a structured attribute to this span.
     pub fn set_attribute(&mut self, key: &str, value: Value) {
         self.attributes.insert(key.to_owned(), value);
-    }
-
-    /// Return the W3C `traceparent` header value (`00-<trace_id>-<span_id>-01`).
-    #[cfg(test)]
-    pub fn traceparent(&self) -> String {
-        TraceParent::new(self.trace_id, self.span_id).to_string()
     }
 
     /// Attach a pending MCP debug log entry to be awaited at [`SpanGuard::finish_async`].
@@ -470,160 +457,4 @@ pub fn log_cli(
     };
 
     write_entry(root, &date_str, &entry);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::SpanGuard;
-    use acdd_core::contracts::ids::RunId;
-    use acdd_core::fs::ScopedTempDir;
-    use acdd_core::platform::telemetry::{SpanId, TraceId, TraceParent, WorktreeSpanContext};
-    use std::fs;
-
-    #[test]
-    fn span_guard_writes_w3c_traces_and_enforces_retention() {
-        let dir = ScopedTempDir::create("acdd-ut-telemetry").unwrap();
-        let root = dir.path();
-        let ok = acdd_core::git::git_command(root, &["init"])
-            .unwrap()
-            .status
-            .success();
-        assert!(ok);
-
-        let parent = TraceParent::new(TraceId::new(), SpanId::new());
-        let ctx = WorktreeSpanContext {
-            run_id: RunId::new("run-new").unwrap(),
-            node_id: "t1.build".into(),
-            trace_id: parent.trace_id.to_string(),
-            span_id: parent.span_id.to_string(),
-        };
-        let old_dir = root.join(".acdd/run/old-run");
-        fs::create_dir_all(&old_dir).unwrap();
-        fs::write(old_dir.join("traces.jsonl"), "{\"old\":true}\n").unwrap();
-
-        let mut guard = SpanGuard::from_worktree_context(root, Some(&ctx), "acdd_verify", 1)
-            .with_max_retained_trace_mib(128);
-        assert!(guard.traceparent().starts_with("00-"));
-        guard.set_attribute("exit_code", serde_json::json!(0));
-        guard.set_status("ok");
-        guard.finish();
-
-        let trace_file = root.join(".acdd/run/run-new/traces.jsonl");
-        let content = fs::read_to_string(&trace_file).unwrap();
-        let record: serde_json::Value = serde_json::from_str(content.trim()).unwrap();
-        assert_eq!(record["operation"], "acdd_verify");
-        assert_eq!(record["status"], "ok");
-        assert_eq!(record["run_id"], "run-new");
-        assert_eq!(record["node_id"], "t1.build");
-        assert_eq!(record["trace_id"], parent.trace_id.to_string());
-        assert_eq!(record["parent_span_id"], parent.span_id.to_string());
-        assert!(!old_dir.join("traces.jsonl").exists());
-
-        // Verify Tokio async runtime flush offloads without blocking/panicking on current_thread.
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let mut async_guard =
-                SpanGuard::from_worktree_context(root, Some(&ctx), "acdd_async", 1);
-            async_guard.set_status("ok");
-            async_guard.set_debug_mcp(
-                root,
-                "acdd_async",
-                "{\"mode\":\"with_ctx\"}",
-                &serde_json::json!({ "ok": true }),
-            );
-            async_guard.finish_async().await;
-
-            let mut no_ctx_guard =
-                SpanGuard::from_worktree_context(root, None, "code_map_search", 1);
-            no_ctx_guard.set_debug_mcp(
-                root,
-                "code_map_search",
-                "{\"pattern\":\"foo\"}",
-                &serde_json::json!({ "ok": true }),
-            );
-            no_ctx_guard.finish_async().await;
-        });
-        let after = fs::read_to_string(&trace_file).unwrap();
-        assert_eq!(after.lines().count(), 2);
-        let debug_files: Vec<_> = fs::read_dir(root.join(".acdd"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("command-log-debug--"))
-            })
-            .collect();
-        assert_eq!(debug_files.len(), 1);
-        let debug_lines = fs::read_to_string(&debug_files[0]).unwrap();
-        assert_eq!(debug_lines.lines().count(), 2);
-        for line in debug_lines.lines() {
-            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert!(entry["timestamp"].as_str().unwrap().ends_with('Z'));
-        }
-        // Symlinked `.acdd` directory must be rejected without escaping.
-        #[cfg(unix)]
-        {
-            let outside = ScopedTempDir::create("acdd-ut-telemetry-outside").unwrap();
-            let sym_ws = ScopedTempDir::create("acdd-ut-telemetry-symws").unwrap();
-            std::os::unix::fs::symlink(outside.path(), sym_ws.path().join(".acdd")).unwrap();
-            super::log_cli(sym_ws.path(), "scan", None, &serde_json::json!({"ok": 1}));
-            assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
-        }
-    }
-
-    #[test]
-    fn debug_logger_writes_to_acdd_directory() {
-        let dir = ScopedTempDir::create("acdd-ut-debug-logger").unwrap();
-        let root = dir.path();
-        let utc_now = acdd_core::platform::telemetry::now_utc_iso_ms();
-        let date_str = utc_now.split('T').next().unwrap();
-        let expected_jsonl_file = root
-            .join(".acdd")
-            .join(format!("command-log-debug--{date_str}.jsonl"));
-
-        assert!(!expected_jsonl_file.exists());
-
-        super::log_cli(
-            root,
-            "query overview",
-            None,
-            &serde_json::json!({"status": "ok"}),
-        );
-
-        if let Some(pending) = super::prepare_mcp_debug_log(
-            root,
-            "code_map_inspect",
-            "{\"selector\": \"foo::bar\"}",
-            &serde_json::json!({"found": true}),
-        ) {
-            super::write_pending_debug_log(pending);
-        }
-
-        assert!(
-            expected_jsonl_file.exists(),
-            "JSONL log file must be created"
-        );
-
-        let content = fs::read_to_string(&expected_jsonl_file).unwrap();
-        let lines: Vec<&str> = content.trim().lines().collect();
-        assert_eq!(lines.len(), 2);
-
-        let cli_entry: serde_json::Value =
-            serde_json::from_str(lines[0]).expect("valid jsonl line 1");
-        assert_eq!(cli_entry["source"], "cli");
-        assert_eq!(cli_entry["command"], "query overview");
-        assert_eq!(cli_entry["output"]["status"], "ok");
-
-        let mcp_entry: serde_json::Value =
-            serde_json::from_str(lines[1]).expect("valid jsonl line 2");
-        assert_eq!(mcp_entry["source"], "mcp");
-        assert_eq!(mcp_entry["tool"], "code_map_inspect");
-        assert_eq!(mcp_entry["parameters"]["selector"], "foo::bar");
-        assert_eq!(mcp_entry["output"]["found"], true);
-    }
 }

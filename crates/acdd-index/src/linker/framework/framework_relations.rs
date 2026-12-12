@@ -1,7 +1,9 @@
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::{self, LanguageProfile};
 #[cfg(feature = "lang-html")]
-use crate::linker::html::templates as html_templates;
+use crate::linker::html::expression_registry as html_expression_registry;
+#[cfg(feature = "lang-html")]
+use crate::linker::html::render_context as html_render_context;
 use crate::linker::{
     facts::semantic::{
         emit_route_match, CompositionInput, PreparedSemanticFacts, ENDPOINT_ROUTE_PRIMITIVE,
@@ -61,8 +63,8 @@ fn compose_file_framework_relations<'a>(
     semantic_targets: &BTreeMap<languages::semantic::SemanticIdentity, BTreeSet<SymbolId>>,
     occurrences: Option<&BTreeMap<String, Vec<u8>>>,
     proto_rpcs: &crate::linker::framework::proto_rpc::ProtoRpcIndex<'a>,
-    #[cfg(feature = "lang-html")] render_contexts: &html_templates::RenderContextRegistry<'a>,
-    #[cfg(feature = "lang-html")] expressions: &html_templates::ExpressionRegistry<'a>,
+    #[cfg(feature = "lang-html")] render_contexts: &html_render_context::RenderContextRegistry<'a>,
+    #[cfg(feature = "lang-html")] expressions: &html_expression_registry::ExpressionRegistry<'a>,
 ) -> Graph {
     let path_arc = std::sync::Arc::<str>::from(path);
     let mut graph = Graph {
@@ -450,10 +452,14 @@ pub(in crate::linker) fn compose<'a>(
         }
     }
     #[cfg(feature = "lang-html")]
-    let render_contexts =
-        html_templates::RenderContextRegistry::build(all, flows, semantic_context, dependencies);
+    let render_contexts = html_render_context::RenderContextRegistry::build(
+        all,
+        flows,
+        semantic_context,
+        dependencies,
+    );
     #[cfg(feature = "lang-html")]
-    let expressions = html_templates::ExpressionRegistry::build(all);
+    let expressions = html_expression_registry::ExpressionRegistry::build(all);
 
     let owned_files: Vec<_> = all
         .iter_facts()

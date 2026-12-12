@@ -213,7 +213,7 @@ impl<'a> InheritanceIndexes<'a> {
         let build_python = || {
             #[cfg(feature = "lang-python")]
             {
-                super::python::profile_linker::build_python_receivers(
+                super::python::base_resolution::build_python_receivers(
                     all,
                     interner,
                     by_id,

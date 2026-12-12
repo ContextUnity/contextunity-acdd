@@ -10,6 +10,8 @@ mod cache_fixture;
 #[path = "mcp/cache_isolation.rs"]
 mod cache_isolation;
 pub use common::cli;
+#[path = "mcp/cli_commands.rs"]
+mod cli_commands;
 #[path = "mcp/cli_contract.rs"]
 mod cli_contract;
 #[path = "mcp/cli_roots.rs"]
@@ -30,6 +32,8 @@ mod sqlite_fixture;
 
 #[path = "mcp/context.rs"]
 mod context;
+#[path = "mcp/domain_plugin_tools.rs"]
+mod domain_plugin_tools;
 #[path = "mcp/fastmcp_registration.rs"]
 mod fastmcp_registration;
 #[path = "mcp/freshness.rs"]

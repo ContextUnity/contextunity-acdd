@@ -408,10 +408,11 @@ fn python_callable_with_score(score: usize) -> String {
 }
 
 /// Unchanged-callable fixture: the same code as current file and in-memory baseline revision.
+/// The baseline spells its path `./app/nested.py` so matching proves eval path normalization.
 fn unchanged_callable_fixture(name: &str, score: usize) -> RuleExampleFixture {
     let code = python_callable_with_score(score);
     RuleExampleFixture {
-        baseline_files: vec![fixture_file("app/nested.py", &code)],
+        baseline_files: vec![fixture_file("./app/nested.py", &code)],
         ..single_fixture(name, "app/nested.py", &code)
     }
 }

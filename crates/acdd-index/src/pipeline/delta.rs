@@ -48,8 +48,8 @@ pub fn delta_with_selection_and_guard(
 }
 
 /// Applies a delta with test synchronization around a persistence failure.
-#[cfg(test)]
-pub(super) fn delta_with_test_hooks(
+#[cfg(any(test, feature = "test-support"))]
+pub fn delta_with_test_hooks(
     root: &Path,
     db: &Path,
     modified: &[PathBuf],
