@@ -266,7 +266,7 @@ limits:
         .collect();
     assert_eq!(paths, ["src/build_helpers.py", "src/main.py"]);
 
-    let budget = acdd_core::sys::memory_budget_bytes();
+    let budget = acdd_core::platform::sys::memory_budget_bytes();
     assert!(
         (64 * 1024 * 1024..=16 * 1024 * 1024 * 1024).contains(&budget),
         "budget must retain its 64 MiB floor and 16 GiB cap"

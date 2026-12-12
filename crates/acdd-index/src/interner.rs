@@ -125,15 +125,6 @@ impl<'a> LinkerInterner<'a> {
         self.symbol_to_id.hasher().hash_one(s)
     }
 
-    /// Looks up a symbol string using a precomputed hash from `prehash_symbol`.
-    #[inline]
-    pub fn lookup_symbol_prehashed(&self, hash: u64, s: &str) -> Option<SymbolId> {
-        self.symbol_to_id
-            .raw_entry()
-            .from_hash(hash, |key| key.as_str() == s)
-            .map(|(_, &id)| id)
-    }
-
     #[inline]
     fn intern_symbol_with(
         &mut self,

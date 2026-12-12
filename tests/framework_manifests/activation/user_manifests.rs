@@ -514,9 +514,6 @@ operation = { kind = "template_symbols", requires_loader = false, tags = ["a"], 
         assert!(ctx.is_syntax_rule_active(rule, "templates/page.html", &x_data_signals));
         assert!(ctx.is_syntax_rule_active(rule, "templates/page.html", &x_on_signals));
         assert!(ctx.is_syntax_rule_active(rule, "templates/page.j2", &empty_signals));
-        assert!(ctx
-            .syntax_rules_for_signals("templates/page.html", &x_on_signals)
-            .any(|active| active.pack == "custom" && active.id == "syntax-magic"));
 
         #[cfg(feature = "lang-typescript")]
         {

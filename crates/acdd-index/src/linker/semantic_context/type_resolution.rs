@@ -1,24 +1,6 @@
 use super::context::*;
 use crate::languages::profile::ProfileLinker;
 
-fn scope_nodes_shadow_value<'a>(
-    owner: &'a Node,
-    raw_name: &str,
-    head: &str,
-    role: SymbolRole,
-    scope_nodes: Option<&Vec<&'a Node>>,
-) -> bool {
-    let value_shadows_role = languages::by_id(owner.language.as_str())
-        .is_none_or(|profile| profile.linker().value_shadows_role(raw_name, role));
-    value_shadows_role
-        && scope_nodes.is_some_and(|nodes| {
-            nodes
-                .iter()
-                .filter(|node| node.path == owner.path)
-                .any(|node| node.binding_names().any(|name| name == head))
-        })
-}
-
 impl<'a> Context<'a> {
     fn resolve_receiver_rule_member(
         &self,
@@ -521,12 +503,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         at: SourcePosition,
         role: SymbolRole,
     ) -> Symbol<'a> {
-        if let Some(symbol) = languages::by_id(owner.language.as_str())
-            .and_then(|profile| profile.linker().special_symbol(self, owner, name, at, role))
-        {
-            return symbol;
-        }
-        self.resolve_symbol_raw(owner, name, at, role)
+        Context::resolve_symbol(self, owner, name, at, role)
     }
     fn resolve_import_module(
         &self,
@@ -1077,7 +1054,7 @@ impl<'a> Context<'a> {
         None
     }
 
-    fn resolve_receiver_access_symbol(
+    pub(super) fn resolve_receiver_access_symbol(
         &self,
         owner: &'a Node,
         head: &str,
@@ -1283,7 +1260,7 @@ impl<'a> Context<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn resolve_symbol_in_node(
+    pub(super) fn resolve_symbol_in_node(
         &self,
         owner: &'a Node,
         node: &'a Node,
@@ -1312,163 +1289,5 @@ impl<'a> Context<'a> {
         Some(self.resolve_imported_symbol_in_scope(
             owner, scope, name, head, member, at, role, import, lookup_key,
         ))
-    }
-
-    pub(in crate::linker) fn resolve_symbol_raw(
-        &self,
-        owner: &'a Node,
-        raw_name: &str,
-        at: SourcePosition,
-        role: SymbolRole,
-    ) -> Symbol<'a> {
-        if let Some(symbol) = self.named_member(owner, raw_name, at) {
-            return symbol;
-        }
-        let Some(name) = crate::linker::types::receiver_type_name(raw_name) else {
-            return Symbol::Unknown;
-        };
-        let lookup = LanguageMemberLookup::new(self);
-        if let Some(symbol) = languages::by_id(owner.language.as_str()).and_then(|profile| {
-            profile
-                .linker()
-                .receiver_symbol(&lookup, owner, &name, &mut |receiver| {
-                    self.resolve_symbol(owner, receiver, at, SymbolRole::Type)
-                })
-        }) {
-            return symbol;
-        }
-        let (head, member) = name.split_once('.').unwrap_or((&name, ""));
-        if let Some(symbol) = self.resolve_receiver_access_symbol(owner, head, member) {
-            return symbol;
-        }
-        let mut scope = owner.qualname.as_str();
-        let mut lookup_key = String::with_capacity(128);
-        loop {
-            let scope_nodes = self.by_qual.get(scope);
-            if let Some(nodes) = scope_nodes {
-                for node in nodes.iter().copied().filter(|node| node.path == owner.path) {
-                    if let Some(symbol) = self.resolve_symbol_in_node(
-                        owner,
-                        node,
-                        scope,
-                        &name,
-                        head,
-                        member,
-                        at,
-                        role,
-                        &mut lookup_key,
-                    ) {
-                        return symbol;
-                    }
-                }
-            }
-            if !member.is_empty() && matches!(role, SymbolRole::Callable) {
-                if let Symbol::Type(TypeTarget::Local(receiver)) = self.classify(
-                    self.by_qual
-                        .get(super::super::qualified(&mut lookup_key, scope, head))
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .filter(|node| {
-                            node.path == owner.path && Self::visible(owner, node, at, role)
-                        }),
-                    SymbolRole::Type,
-                ) {
-                    return self.member(receiver, member, true, owner);
-                }
-            }
-            let local = self
-                .by_qual
-                .get(super::super::qualified(&mut lookup_key, scope, &name))
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|node| node.path == owner.path && Self::visible(owner, node, at, role));
-            if local.clone().next().is_some() {
-                return self.classify(local, role);
-            }
-            if !member.is_empty() {
-                let owner_ws = languages::workspace_path(&owner.path).0;
-                if let Some(submodules) =
-                    self.by_qual
-                        .get(super::super::qualified(&mut lookup_key, scope, head))
-                {
-                    let eof = SourcePosition {
-                        line: usize::MAX,
-                        column: usize::MAX,
-                    };
-                    let mut nested_key = String::with_capacity(64);
-                    for module in submodules.iter().copied().filter(|node| {
-                        (node.kind == crate::models::tags::NodeKind::Module
-                            || (node.kind == crate::models::tags::NodeKind::ModuleDeclaration
-                                && node.detail_entry(
-                                    crate::models::details::NodeDetailKey::INLINE_MODULE,
-                                ) == true))
-                            && node.language == owner.language
-                            && languages::workspace_path(&node.path).0 == owner_ws
-                    }) {
-                        if module.kind == crate::models::tags::NodeKind::ModuleDeclaration {
-                            if let Some(state) = self.import_state(owner.language.as_str()) {
-                                let hits = state.resolve_path(
-                                    module,
-                                    member,
-                                    &owner.qualname,
-                                    Some(self.by_qual),
-                                );
-                                if !hits.is_empty() {
-                                    let symbol = self.classify(hits.into_iter(), role);
-                                    if !matches!(symbol, Symbol::Unknown) {
-                                        return symbol;
-                                    }
-                                }
-                            }
-                        }
-                        let (sub_head, sub_tail) = member.split_once('.').unwrap_or((member, ""));
-                        if let Some(symbol) = self.resolve_symbol_in_node(
-                            module,
-                            module,
-                            module.qualname.as_str(),
-                            member,
-                            sub_head,
-                            sub_tail,
-                            eof,
-                            role,
-                            &mut nested_key,
-                        ) {
-                            if !matches!(symbol, Symbol::Unknown) {
-                                return symbol;
-                            }
-                        }
-                    }
-                }
-            }
-            if scope_nodes_shadow_value(owner, raw_name, head, role, scope_nodes) {
-                return Symbol::Unknown;
-            }
-            let Some((parent, _)) = scope.rsplit_once('.') else {
-                break;
-            };
-            scope = parent;
-        }
-        if let Some(symbol) = languages::by_id(owner.language.as_str())
-            .and_then(|profile| profile.linker().external_symbol(self, owner, &name, role))
-        {
-            return symbol;
-        }
-        let builtin = languages::by_id(owner.language.as_str()).is_some_and(|profile| {
-            profile.builtin_type(&name)
-                || profile
-                    .linker()
-                    .builtin_type_symbol(owner, profile, &name, role)
-        });
-        if builtin
-            || self
-                .receiver_type(&owner.path, &name)
-                .is_some_and(|receiver| receiver.module.is_none())
-        {
-            Symbol::Type(TypeTarget::Builtin(name.into_owned()))
-        } else {
-            Symbol::Unknown
-        }
     }
 }

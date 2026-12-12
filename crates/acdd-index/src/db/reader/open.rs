@@ -79,11 +79,11 @@ pub fn validate_database_integrity(conn: &Connection) -> Result<()> {
 /// Read connection held together with its generation guard lock.
 pub struct LockedConnection {
     connection: Connection,
-    _lock: acdd_core::lock::FileLockGuard,
+    _lock: acdd_core::platform::lock::FileLockGuard,
 }
 
 impl LockedConnection {
-    pub(crate) fn into_parts(self) -> (Connection, acdd_core::lock::FileLockGuard) {
+    pub(crate) fn into_parts(self) -> (Connection, acdd_core::platform::lock::FileLockGuard) {
         (self.connection, self._lock)
     }
 }

@@ -26,4 +26,7 @@ pub(super) const SHAPE: MutationShape = MutationShape {
         "reverse",
         "setdefault",
     ],
+    unary_writes: &[],
+    shadowed: crate::ast::syntax::rebound_in_callable,
+    borrowed_place: crate::ast::relations::no_borrowed_place,
 };

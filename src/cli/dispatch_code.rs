@@ -87,7 +87,8 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             leading_lines,
             detail,
         } => {
-            let mode = serde_json::from_value::<acdd_core::model::ReadMode>(json!(mode))?;
+            let mode =
+                serde_json::from_value::<acdd_core::contracts::model::ReadMode>(json!(mode))?;
             let request = acdd_index::reader::ReadRequest {
                 path: path.or(path_flag),
                 paths: None,
@@ -126,7 +127,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                     node_ctx.as_ref(),
                 )
             };
-            if request.mode == acdd_core::model::ReadMode::Delta {
+            if request.mode == acdd_core::contracts::model::ReadMode::Delta {
                 let locked = ctx.services.open_strict_readonly_codemap();
                 run_read(locked.as_ref().map(|s| s.reader()))?
             } else if request.requires_index(ctx.adapter)? {

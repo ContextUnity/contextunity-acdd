@@ -10,10 +10,10 @@ use crate::types::{
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, RunName, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
-use acdd_core::ids::{CommitOid, NodeCursor, RunId, RunName, WorkerId};
 use acdd_spec::{
     effective_spec_collections as spec_effective_collections, match_spec_collection,
     parse_spec_with_collections, SpecDocument, SpecStatus,
@@ -526,7 +526,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
             cleanup_manifest,
             summary_json: r#"{"reconciled_from_archive":true}"#.to_owned(),
             metrics_json: "{}".to_owned(),
-            closed_at: acdd_core::telemetry::now_utc_iso_ms(),
+            closed_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
         });
     }
     Ok(tombstones)

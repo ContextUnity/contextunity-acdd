@@ -4,9 +4,9 @@ use super::members;
 use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
 use crate::languages::LanguageProfile;
 use crate::linker::{
+    model::types::{qualified, ReceiverType},
     semantic_context,
     traits::receiver_language_requires_static,
-    types::{qualified, ReceiverType},
     value_flow,
 };
 use crate::models::{
@@ -239,11 +239,13 @@ where
                 .linker()
                 .allows_typed_member_read(state.known_receiver)
         });
+    let chained_write = q.r.kind == EdgeKind::Mutates.as_str() && q.tail.contains('.');
     if !(matches!(
         q.r.kind.as_str(),
         k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
     ) || component_template_member
-        || typed_member_read)
+        || typed_member_read
+        || chained_write)
     {
         return false;
     }
@@ -293,8 +295,17 @@ where
         }
     })
     .flatten();
+    // A write chain starts at the typed parameter the dispatcher already proved, not at a flow
+    // binding that may not know the parameter's type.
+    let typed_parameter = match state.typed_receiver {
+        Some(ReceiverType::Local(node)) if chained_write => {
+            Some(value_flow::TypeTarget::Local(node))
+        }
+        _ => None,
+    };
     let inferred = implicit_receiver
         .as_ref()
+        .or(typed_parameter.as_ref())
         .or(constant_receiver)
         .or_else(|| {
             if !ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
@@ -358,7 +369,8 @@ where
         && fields.is_empty()
         && receiver_language_requires_static(owner)
         && owner.detail_entry(crate::models::details::NodeDetailKey::IS_STATIC) == true;
-    let result = if q.r.kind == EdgeKind::References.as_str()
+    let property_access = q.r.kind == EdgeKind::References.as_str() || chained_write;
+    let result = if property_access
         && crate::languages::by_id(owner.language.as_str())
             .is_some_and(|profile| profile.linker().property_before_member())
     {
@@ -370,7 +382,7 @@ where
             .semantic_context
             .lookup_member_mode(resolved_receiver, member, owner, associated)
     };
-    let result = if q.r.kind == EdgeKind::References.as_str()
+    let result = if property_access
         && q.active_profile
             .is_some_and(|profile| profile.linker().property_after_unknown(profile))
         && matches!(result, semantic_context::Member::Unknown)

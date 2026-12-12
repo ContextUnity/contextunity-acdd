@@ -1,8 +1,8 @@
 use crate::common::Workspace;
 use crate::{reader, writer};
 use acdd_core::lint::{ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintSeverity, ZoneSelector};
-use acdd_core::lock::acquire_exclusive_bounded;
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::lock::acquire_exclusive_bounded;
 use acdd_index::db::cache::exclusive_lock;
 use acdd_index::db::lint::edit_pulse::types::EditPulseFinding;
 use acdd_index::db::lint::{evaluate_edit_pulse, EditPulseRequest};

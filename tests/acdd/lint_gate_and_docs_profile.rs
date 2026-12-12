@@ -1,7 +1,7 @@
 use super::support::{git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider};
 use crate::common::Workspace;
+use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::WorkerId;
 use acdd_core::ports::{DomainCheckReq, FreshnessObservation};
 use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
@@ -288,7 +288,7 @@ scope: [src/core/scoped.rs]
     let check_req = DomainCheckReq {
         run_id: started.run.run_id.clone(),
         node_cursor: c_build.node_cursor.clone(),
-        gate_id: acdd_core::ids::GateId::new("build").unwrap(),
+        gate_id: acdd_core::contracts::ids::GateId::new("build").unwrap(),
         workspace_root: ws.root().to_path_buf(),
         worktree: ws.root().to_path_buf(),
         admitted_scope: vec!["src/core/scoped.rs".to_owned()],
@@ -495,7 +495,7 @@ scope: [src/core/scoped.rs]
     // zero OutOfScopeChanges; observe_freshness drifts/fails closed and Submit rejects closed.
     let root_req = DomainCheckReq {
         node_cursor: "verify_all".parse().unwrap(),
-        gate_id: acdd_core::ids::GateId::new("verify_all").unwrap(),
+        gate_id: acdd_core::contracts::ids::GateId::new("verify_all").unwrap(),
         admitted_scope: Vec::new(),
         ..check_req.clone()
     };

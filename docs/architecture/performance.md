@@ -130,7 +130,7 @@ Milestone 031 (`m-cold-indexing-throughput-and-memory-optimization`) addressed c
 - **Byte Accounting**: Ingestion queue bounds operate on dynamic estimated byte budgets derived from `ScannerLimits.memory_budget_mb` (`crates/acdd-core/src/config/`) or the `ACDD_MEMORY_BUDGET_MB` environment variable (`MemoryPermit` in `crates/acdd-index/src/db/writer/`). Each file's permit accounts for its scanned file size multiplied by the extraction expansion factor. A single oversized item is admitted only when no other item holds an active permit, preventing memory exhaustion on massive generated or bundled files while guaranteeing progress without deadlocks.
 
 ### 2. Lean SymbolCatalog Decomposition and Streaming Storage Payloads
-- **Decoupled Linking State**: Historically, `TypedFacts` retained full AST details (`value_flow`, `bindings`, `rebindings`, `param_types`, and span details) in a workspace-wide map during global cross-file linking. Milestone 031 replaced this with `SymbolCatalog` (`crates/acdd-index/src/typed_facts/catalog.rs`, `crates/acdd-index/src/linker/compact.rs`, `crates/acdd-index/src/linker/mod.rs`).
+- **Decoupled Linking State**: Historically, `TypedFacts` retained full AST details (`value_flow`, `bindings`, `rebindings`, `param_types`, and span details) in a workspace-wide map during global cross-file linking. Milestone 031 replaced this with `SymbolCatalog` (`crates/acdd-index/src/typed_facts/catalog.rs`, `crates/acdd-index/src/linker/model/compact.rs`, `crates/acdd-index/src/linker/mod.rs`).
 - **Catalog Admission**: Workers invoke `SymbolCatalog::insert_typed(...)` to omit storage-only detail fields and duplicate storage payloads. The linking catalog retains native binding metadata and typed flows needed for resolution.
 - **Precomputed Staged Storage**: Heavyweight storage rows are precomputed during extraction and Zstd-compressed into `PreparedCatalogStorage` within `StagedFilePayload` (`crates/acdd-index/src/db/writer/`).
 - **Bounded Chunk Hydration**: In `populate_owned` (`crates/acdd-index/src/db/writer/mod.rs`, `crates/acdd-index/src/db/writer/ingest.rs`), `LoadedCatalogFile` structures are loaded and persisted in bounded parallel chunks of up to 500 files (`MAX_MULTI_VALUE_BATCH_ROWS = 500`). Each payload chunk is dropped immediately after SQLite insertion, preventing simultaneous coexistence of raw ASTs and database rows.
@@ -200,7 +200,7 @@ better request latency.
 
 ### 10. Pipeline Hot-Path and Peak-RSS Optimizations
 - **Zero-Allocation Route Mismatch Matching**: `has_client_route_mismatch` in `crates/acdd-index/src/linker/html/relations.rs` traverses URL paths using parallel iterators without heap vector allocations, verifying segment counts and parameter boundaries inline.
-- **Segment-Length Route Candidate Pre-Filtering**: `RouteIndex` in `crates/acdd-index/src/linker/routes.rs` indexes routes by segment count (`entries_by_len`), allowing `matching_routes_in_context` to filter candidate evaluations to matching lengths immediately and eliminating duplicate candidate scans in `match_request_route`.
+- **Segment-Length Route Candidate Pre-Filtering**: `RouteIndex` in `crates/acdd-index/src/linker/framework/routes.rs` indexes routes by segment count (`entries_by_len`), allowing `matching_routes_in_context` to filter candidate evaluations to matching lengths immediately and eliminating duplicate candidate scans in `match_request_route`.
 - **Pre-Indexed HTML Rule Operation Dispatch**: HTML extraction in `crates/acdd-index/src/languages/html/mod.rs` pre-indexes `HtmlRequestAttributes` and `TemplateNamedRoute` rule families once per file context, avoiding linear syntax ruleset scans on every HTML tag and template directive.
 - **Direct Borrowed Storage Node Serialization**: `prepare_catalog_storage_with_facts` in `crates/acdd-index/src/db/writer/` serializes storage nodes directly from borrowed `TypedFacts.nodes` without cloning intermediate `Node` records or heap strings.
 - **Bounded Owner-Group Scratch Buffer for Dependency Sealing**: `project_dependency_domain` in `crates/acdd-index/src/db/writer/seal.rs` processes contiguous owner slices from sorted dependencies using a single reusable scratch row buffer, bounding peak auxiliary RSS to $O(\text{largest owner group})$.
@@ -320,7 +320,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > Build one borrowed `LinkerInterner` per linking pass. Use its `SymbolId` and `PathId` keys in prepared semantic tables and restore canonical strings when emitting graph results. Preserve declared-package activation and lexical import proof; file-import presence does not replace dependency activation.
 
-- INV-PERF-INTERNER-KEYS: Preserve canonical graph identities and semantic proof while interning prepared linker keys. [`intern_symbol`](../../crates/acdd-index/src/interner.rs) [`lookup_symbol_prehashed`](../../crates/acdd-index/src/interner.rs) [`LinkerInterner`](../../crates/acdd-index/src/interner.rs).
+- INV-PERF-INTERNER-KEYS: Preserve canonical graph identities and semantic proof while interning prepared linker keys. [`intern_symbol`](../../crates/acdd-index/src/interner.rs) [`prehash_symbol`](../../crates/acdd-index/src/interner.rs) [`LinkerInterner`](../../crates/acdd-index/src/interner.rs).
 
 > [!IMPORTANT]
 > Invariant: Binary Catalog Storage and Reference Occurrences Without JSON Round-Trips
@@ -362,7 +362,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > Benchmarks and cold-build latency measurements reflect real algorithmic performance only when the host OS operates in `performance` platform profile (`powerprofilesctl set performance`, `energy_performance_preference: performance`). Running benchmarks under `power-saver` caps CPU clocks to low base frequencies (e.g. 400 MHz – 1.9 GHz instead of 4.5 GHz boost) and artificially inflates wall-clock and persistence timings by 1.8x–2.0x.
 
-- INV-PERF-HOST-POWER-GOVERNOR-FOR-BENCHMARKS: Benchmark runs require verification that the host platform profile is not set to `power-saver` before attributing measured wall-clock regressions to code changes. [benchmarks/README.md](../../benchmarks/README.md) [`available_memory_bytes`](../../crates/acdd-core/src/sys.rs).
+- INV-PERF-HOST-POWER-GOVERNOR-FOR-BENCHMARKS: Benchmark runs require verification that the host platform profile is not set to `power-saver` before attributing measured wall-clock regressions to code changes. [benchmarks/README.md](../../benchmarks/README.md) [`available_memory_bytes`](../../crates/acdd-core/src/platform/sys.rs).
 
 > [!IMPORTANT]
 > Invariant: Stage Payload Disk Spooling
@@ -409,21 +409,21 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Content-Keyed Path Pooling during Compact Graph Restoration
 >
-> In `crates/acdd-index/src/linker/compact.rs` (`GraphPart::into_graph`), restoring packed compressed graph parts must use a local content-keyed path pool (`HashMap<&str, Arc<str>>`) to reconstruct shared `Arc<str>` handles without re-allocating duplicate path strings across decoded edge and coverage records.
+> In `crates/acdd-index/src/linker/model/compact.rs` (`GraphPart::into_graph`), restoring packed compressed graph parts must use a local content-keyed path pool (`HashMap<&str, Arc<str>>`) to reconstruct shared `Arc<str>` handles without re-allocating duplicate path strings across decoded edge and coverage records.
 
-- INV-PERF-COMPACT-GRAPH-PATH-POOLING: Pool restored path strings into shared `Arc<str>` handles when unpacking compressed graph parts. [`GraphPart::into_graph`](../../crates/acdd-index/src/linker/compact.rs).
+- INV-PERF-COMPACT-GRAPH-PATH-POOLING: Pool restored path strings into shared `Arc<str>` handles when unpacking compressed graph parts. [`GraphPart::into_graph`](../../crates/acdd-index/src/linker/model/compact.rs).
 
 > [!IMPORTANT]
 > Invariant: Normalized Vector Storage for Node Binding Indexes
 >
 > In `crates/acdd-index/src/linker/mod.rs` and downstream resolution modules, `NodeBindingIndex` must store per-node symbol identifiers in a sorted, deduplicated `Vec<SymbolId>` rather than separate heap hash tables (`hashbrown::HashSet<SymbolId>`). Membership checks must perform binary searches (`binary_search(&id).is_ok()`). Normalization (`sort_unstable()` and `dedup()`) must occur once after collecting declarations, Python flow bindings, and branch joins before publishing immutable indexes.
 
-- INV-PERF-NORMALIZED-NODE-BINDING-VECTORS: Store per-node binding identifiers in sorted, deduplicated vectors with binary search membership checks. [`NodeBindingIndex`](../../crates/acdd-index/src/linker/types.rs) [`has_indexed_symbol_id`](../../crates/acdd-index/src/linker/typescript/resolution.rs).
+- INV-PERF-NORMALIZED-NODE-BINDING-VECTORS: Store per-node binding identifiers in sorted, deduplicated vectors with binary search membership checks. [`NodeBindingIndex`](../../crates/acdd-index/src/linker/model/types.rs) [`has_indexed_symbol_id`](../../crates/acdd-index/src/linker/typescript/resolution.rs).
 
 > [!IMPORTANT]
 > Invariant: Borrowed Map Keys in Package Export Indexing
 >
-> In `crates/acdd-index/src/languages/profile.rs` (re-exported via `crates/acdd-index/src/linker/traits.rs`, `LanguageLinker::package_exports`) and `crates/acdd-index/src/linker/indexing.rs`, package export indexing across language linkers must accept borrowed map references (`&BTreeMap<&'a str, &'a Facts>`), eliminating redundant cloning of all workspace file paths into temporary maps.
+> In `crates/acdd-index/src/languages/profile.rs` (re-exported via `crates/acdd-index/src/linker/model/traits.rs`, `LanguageLinker::package_exports`) and `crates/acdd-index/src/linker/indexing.rs`, package export indexing across language linkers must accept borrowed map references (`&BTreeMap<&'a str, &'a Facts>`), eliminating redundant cloning of all workspace file paths into temporary maps.
 
 - INV-PERF-BORROWED-MAP-KEY-EXPORT-INDEXING: Accept borrowed map keys in borrowed package export indexing to avoid workspace path string cloning. [`LanguageLinker::package_exports`](../../crates/acdd-index/src/languages/profile.rs) [`package_exports`](../../crates/acdd-index/src/linker/indexing.rs).
 
@@ -475,7 +475,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
   from:
     paths: ["src/**", "crates/**"]
     exclude_paths:
-      - "crates/acdd-core/src/sys.rs"
+      - "crates/acdd-core/src/platform/sys.rs"
     languages: ["rust"]
   ast_pattern: "libc::malloc_trim($N)"
   include_tests: false

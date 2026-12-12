@@ -130,6 +130,19 @@ impl PartialEq<&str> for CompactTag {
     }
 }
 
+/// Returns the pooled `Arc<str>` equal to `value`, inserting it on first sight.
+pub(crate) fn shared_from_pool<S: SharedStr>(
+    pool: &mut hashbrown::HashSet<Arc<str>>,
+    value: S,
+) -> Arc<str> {
+    if let Some(shared) = pool.get(value.as_str()) {
+        return Arc::clone(shared);
+    }
+    let shared = value.into_arc();
+    pool.insert(Arc::clone(&shared));
+    shared
+}
+
 pub(crate) trait SharedStr {
     fn as_str(&self) -> &str;
     fn into_arc(self) -> Arc<str>;
@@ -287,18 +300,6 @@ impl CompactGraph {
         value
     }
 
-    fn shared_from_pool<S: SharedStr>(
-        pool: &mut hashbrown::HashSet<Arc<str>>,
-        value: S,
-    ) -> Arc<str> {
-        if let Some(shared) = pool.get(value.as_str()) {
-            return Arc::clone(shared);
-        }
-        let shared = value.into_arc();
-        pool.insert(Arc::clone(&shared));
-        shared
-    }
-
     fn shared_path(&mut self, path: &str) -> Arc<str> {
         if let Some(shared) = self
             .path_arc
@@ -307,15 +308,15 @@ impl CompactGraph {
         {
             return Arc::clone(shared);
         }
-        Self::shared_from_pool(&mut self.path_pool, path)
+        shared_from_pool(&mut self.path_pool, path)
     }
 
     pub fn try_push_public_edge(&mut self, edge: &PublicEdge) -> Result<(), InvalidEdgeTag> {
         let kind = EdgeKind::parse(&edge.kind).ok_or(InvalidEdgeTag)?;
         let confidence = EdgeConfidence::parse(&edge.confidence).ok_or(InvalidEdgeTag)?;
         let path = self.shared_path(&edge.path);
-        let src = Self::shared_from_pool(&mut self.node_id_pool, edge.src.as_str());
-        let dst = Self::shared_from_pool(&mut self.node_id_pool, edge.dst.as_str());
+        let src = shared_from_pool(&mut self.node_id_pool, edge.src.as_str());
+        let dst = shared_from_pool(&mut self.node_id_pool, edge.dst.as_str());
         self.edges.push(CompactEdge {
             src,
             dst,
@@ -371,8 +372,8 @@ impl CompactGraph {
             return;
         };
         let path = self.shared_path(path);
-        let src = Self::shared_from_pool(&mut self.node_id_pool, src);
-        let dst = Self::shared_from_pool(&mut self.node_id_pool, dst);
+        let src = shared_from_pool(&mut self.node_id_pool, src);
+        let dst = shared_from_pool(&mut self.node_id_pool, dst);
         self.edges.push(CompactEdge {
             src,
             dst,
@@ -397,7 +398,7 @@ impl CompactGraph {
         E: SharedStr,
     {
         let path = self.shared_path(path);
-        let evidence = Self::shared_from_pool(&mut self.evidence_pool, evidence);
+        let evidence = shared_from_pool(&mut self.evidence_pool, evidence);
         self.coverage.push(CompactCoverage {
             path,
             line,

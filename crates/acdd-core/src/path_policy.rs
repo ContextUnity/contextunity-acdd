@@ -260,6 +260,22 @@ where
         .collect()
 }
 
+/// Resolves `rel` (with `.` and `..` segments) against the directory `base_dir` purely lexically,
+/// returning the `/`-joined path; `None` when `..` climbs above the root.
+pub fn resolve_relative_path(base_dir: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
 /// Normalize a workspace-relative path purely lexically without touching the filesystem.
 ///
 /// Rejects empty paths, NUL bytes, absolute paths, Windows drive prefixes, and `..` parent traversal.

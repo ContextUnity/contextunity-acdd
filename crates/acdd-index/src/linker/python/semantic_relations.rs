@@ -1,10 +1,10 @@
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::{self, dependency_registry::DependencyRegistry};
 use crate::linker::{
-    semantic_context,
-    semantic_facts::{
+    facts::semantic::{
         project_scope, DeclarativeRulePrimitive, OccurrenceTable, PreparedSemanticFacts,
     },
+    semantic_context,
     value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget},
 };
 use crate::models::{compact_graph::CompactGraph, Facts, Node, ReceiverHint, Reference};
@@ -24,7 +24,7 @@ fn record_python_class_attribute<'a, 'b>(
     interner: &LinkerInterner<'_>,
 ) -> Option<(
     &'a Node,
-    &'b mut crate::linker::semantic_facts::OccurrenceValue,
+    &'b mut crate::linker::facts::semantic::OccurrenceValue,
 )> {
     let owner = interner
         .lookup_symbol(&fact.occurrence.owner_id)

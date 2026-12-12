@@ -19,11 +19,11 @@ use crate::usecases::lifecycle::{
     read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
 };
 use acdd_core::config::{SpecConfig, CLAIM_TRAILER_KEY};
+use acdd_core::contracts::ids::{CommitOid, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::read_git_blob_utf8;
-use acdd_core::ids::{CommitOid, TreeOid};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_spec::{
     render_archive_markdown_with_collections, ArchiveTaskUpdate, SpecDocument, SpecStatus,
@@ -325,7 +325,7 @@ pub(super) fn probe_interrupted_archive(
 
 fn archive_tasks_match_expected(
     existing_doc: &SpecDocument,
-    expected: &BTreeMap<acdd_core::ids::TaskRef, ArchiveTaskUpdate>,
+    expected: &BTreeMap<acdd_core::contracts::ids::TaskRef, ArchiveTaskUpdate>,
 ) -> bool {
     if existing_doc.tasks.len() != expected.len() {
         return false;
@@ -551,7 +551,7 @@ pub(super) fn finalize_with_prune(
         Ok(())
     })?;
 
-    acdd_core::failpoint::hit("submit_archive_after_sqlite");
+    acdd_core::platform::failpoint::hit("submit_archive_after_sqlite");
 
     let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
     Ok(())

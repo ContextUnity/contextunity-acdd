@@ -1,7 +1,7 @@
 use super::common::*;
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::ids::{RunName, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{RunName, WorkerId};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_state::store::traits::{StateBackend, StateReader};
 use acdd_state::types::SubmitAction;
@@ -1812,7 +1812,7 @@ fn seam_roadmap_query_waves_live_dependency_sync_and_reverse_blockers() {
         acdd_state::types::TerminalStatus::Completed,
         Some(archive),
     );
-    tomb.closed_commit = Some(acdd_core::ids::CommitOid::new(closed.trim()).unwrap());
+    tomb.closed_commit = Some(acdd_core::contracts::ids::CommitOid::new(closed.trim()).unwrap());
     backend_for(&ext_cfg)
         .exec_tx(|tx| {
             tx.insert_run_graph(&graph)?;

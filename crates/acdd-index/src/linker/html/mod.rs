@@ -17,7 +17,7 @@ pub(in crate::linker) struct TemplateReferenceState<'a, 'b> {
 }
 
 #[cfg(feature = "lang-html")]
-impl super::traits::ReferenceExtension for TemplateReferenceState<'_, '_> {
+impl crate::linker::traits::ReferenceExtension for TemplateReferenceState<'_, '_> {
     fn builtin_in_scope(
         &self,
         expression: &str,
@@ -64,7 +64,7 @@ impl super::traits::ReferenceExtension for TemplateReferenceState<'_, '_> {
             Vec::new()
         }
     }
-    fn resolve(&self, phase: &mut super::traits::ReferencePhase<'_, '_>) -> bool {
+    fn resolve(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
         crate::linker::html::templates::resolve_reference(
             phase.input,
             self.templates,

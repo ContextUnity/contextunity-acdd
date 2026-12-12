@@ -1,0 +1,6 @@
+//! Typed code-map database facades: reader handle, locked sessions, query surface, and pipeline entry.
+
+pub mod codemap;
+pub mod codemap_handle;
+pub mod pipeline_facade;
+pub(crate) mod read_facade;

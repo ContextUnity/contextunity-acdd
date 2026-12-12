@@ -4,7 +4,9 @@ use super::enums::{
     ArtifactKind, BlackboardStatus, BlackboardTopic, CheckResultRecord, ClaimOutcome,
     IsolationMode, NodeKind, NodeStatus, RunStatus, TerminalStatus, TraceStatus,
 };
-use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
+use acdd_core::contracts::ids::{
+    CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
+};
 use acdd_spec::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

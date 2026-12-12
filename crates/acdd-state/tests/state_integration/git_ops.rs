@@ -1,8 +1,8 @@
 use super::common::{base_config, build_provider_with_mock, git_ok, init_git_repo};
 use acdd_core::config::{load_adapter, ACDD_CONFIG_FILE};
+use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::ErrorCode;
 use acdd_core::format::sha256_hex;
-use acdd_core::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::path_policy::{normalize_binary_extensions, WorkspacePathPolicy};
 use acdd_state::git_ops::{commit::*, integrate::*, snapshot::*, worktree::*};
 use acdd_state::store::sqlite::SqliteStateReader;

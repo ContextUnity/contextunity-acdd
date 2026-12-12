@@ -3,7 +3,7 @@
 use super::constants::{ACDD_CONFIG_FILE, DEFAULT_CODE_DB};
 use super::schema::{Adapter, ScannerLimits};
 use crate::fs::checked_child;
-use crate::sys::memory_budget_bytes;
+use crate::platform::sys::memory_budget_bytes;
 use std::fs;
 use std::path::{Path, PathBuf};
 

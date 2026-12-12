@@ -12,13 +12,13 @@ mod signature_scope;
 pub use common::CodeDomainProvider;
 pub(crate) use lint::{ensure_fresh_worktree_index, resolve_cli_lint_diff, write_lint_allow_file};
 
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
     CheckCapability, ContextCapability, ContextScopeMode, DomainActionReq, DomainActionResult,
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
     FreshnessObservation,
 };
-use acdd_core::schema::SchemaDef;
 use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
 use serde_json::Value;
@@ -147,8 +147,8 @@ impl DomainProvider for CodeDomainProvider {
 mod tests {
     use super::CodeDomainProvider;
     use acdd_core::config::Adapter;
+    use acdd_core::contracts::ids::RunId;
     use acdd_core::fs::ScopedTempDir;
-    use acdd_core::ids::RunId;
     use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq, DomainProvider};
     use std::fs;
 

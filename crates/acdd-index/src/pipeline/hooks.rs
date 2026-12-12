@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::AtomicUsize, Arc};
+use std::sync::atomic::AtomicUsize;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Arc;
 
 type StageCleanupHook = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -28,6 +30,7 @@ pub struct PipelineTestHooks {
     pub(super) before_generation_lock: Option<StageCleanupHook>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl PipelineTestHooks {
     fn new_base(overlap: bool, fail_consumer: bool) -> Self {
         Self {

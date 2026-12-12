@@ -9,11 +9,11 @@ use crate::languages::{
     rust::visibility::{normalize_root_crate_import, rust_module_name},
     types::{self as languages, ImportPath, LanguageFamily},
 };
+use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
     package_export, resolve_default_import, ImportContext, ImportNormalizationContext,
     ImportResolution, LanguageLinker, ModulesByNamespace, PackageExports,
 };
-use crate::linker::types::NodeBindingIndex;
 use crate::models::{
     tags::{EdgeKind, LanguageId},
     Facts, Node,
@@ -1381,8 +1381,8 @@ impl LanguageLinker for RustLinker {
         path: &str,
         dependencies: &DependencyRegistry,
         try_qualified: bool,
-    ) -> Option<crate::linker::types::ReceiverType<'a>> {
-        use crate::linker::types::ReceiverType;
+    ) -> Option<crate::linker::model::types::ReceiverType<'a>> {
+        use crate::linker::model::types::ReceiverType;
         match head {
             "std" => return Some(ReceiverType::External("std", 0)),
             "core" => return Some(ReceiverType::External("core", 0)),
@@ -1500,7 +1500,7 @@ impl LanguageLinker for RustLinker {
 }
 
 pub(super) fn rust_has_non_lifetime_generics(annotation: &str) -> bool {
-    let Some(name) = crate::linker::types::strip_rust_references(annotation, true) else {
+    let Some(name) = crate::linker::model::types::strip_rust_references(annotation, true) else {
         return false;
     };
     let Some((_, rest)) = name.split_once('<') else {
@@ -1560,7 +1560,7 @@ fn apply_rust_parent_wildcard<'a, 'file>(
                     && reference.alias.as_deref() == Some(alias)
             }) || input
                 .by_qual
-                .get(crate::linker::types::qualified(
+                .get(crate::linker::model::types::qualified(
                     state.lookup_key,
                     scope,
                     alias,
@@ -1664,7 +1664,7 @@ fn apply_rust_scope_wildcard_bindings<'a, 'file>(
         }
         if input
             .by_qual
-            .get(crate::linker::types::qualified(
+            .get(crate::linker::model::types::qualified(
                 state.lookup_key,
                 scope,
                 name,
@@ -1722,7 +1722,7 @@ fn apply_rust_module_star_reexports<'a, 'file>(
             for (name, targets) in import_state.visible_bindings(module, &module.qualname) {
                 if input
                     .by_qual
-                    .get(crate::linker::types::qualified(
+                    .get(crate::linker::model::types::qualified(
                         state.lookup_key,
                         &module.qualname,
                         name,

@@ -20,7 +20,7 @@ Scanning or executing file/SQLite/Git operations against broad roots (`/`, `/hom
 ### 1. Root Scope Guard and Symlink Confinement (`acdd-core`)
 
 1. **Root Scope Guard**: Workspace initialization rejects forbidden broad roots (`/`, `~`, `/home/*`, `/Users/*`, `/usr`, `/var`, `/etc`, and multi-repository parent containers) unless explicitly overridden where permitted (`allow_broad_root`).
-2. **Strict Symlink Confinement ([`fs.rs`](../../crates/acdd-core/src/fs.rs) & [`lock.rs`](../../crates/acdd-core/src/lock.rs))**:
+2. **Strict Symlink Confinement ([`fs.rs`](../../crates/acdd-core/src/fs.rs) & [`lock.rs`](../../crates/acdd-core/src/platform/lock.rs))**:
    - Every workspace path resolves through `canonical_root`, `checked_child`, and `safe_relative`, rejecting parent-directory escapes and recursive symlink cycles.
    - Unix file opens for locks, extraction caches, and database preparation enforce `O_NOFOLLOW`.
    - SQLite opens validate symlink-free ancestors (`confined_database_open_path` / `confined_database_create_path`) and pass `SQLITE_OPEN_NOFOLLOW` so symlinks on the final database file fail closed.

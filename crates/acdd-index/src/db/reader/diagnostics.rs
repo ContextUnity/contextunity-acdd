@@ -1,5 +1,6 @@
 use super::super::commitments::{read_metadata, MetadataKey};
-use super::super::{cycles, paging, source, symbols};
+use super::super::traversal::cycles;
+use super::super::{paging, source, symbols};
 use super::selectors::path_bounds;
 use super::sql::rows;
 use crate::models::tags::CoverageStatus;

@@ -470,7 +470,7 @@ fn render_tagged_enum_markdown<T: Serialize>(value: &T, title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use acdd_core::ids::{RunId, RunName};
+    use acdd_core::contracts::ids::{RunId, RunName};
     use acdd_state::types::{IsolationMode, RunStatus};
     use acdd_state::workflow::schema::ModelSpec;
 

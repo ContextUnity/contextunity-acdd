@@ -4,8 +4,8 @@ use crate::types::{
     BlackboardRecord, GateArtifactRecord, GateNodeRecord, NodeStatusPatch, StoragePreconditions,
     SubtaskRecord,
 };
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::RunId;
 use rusqlite::{params, OptionalExtension, Transaction};
 use std::collections::HashSet;
 
@@ -70,6 +70,23 @@ pub(super) fn bump_write_seq(conn: &Transaction<'_>) -> Result<(), AcddError> {
         ));
     }
     Ok(())
+}
+
+/// Runs a single-row `run_tombstones` write keyed by `run_id`; zero or several changed rows is a
+/// backend conflict carrying `(operation label, missing-row message)`.
+pub(super) fn write_one_tombstone(
+    conn: &Transaction<'_>,
+    sql: &str,
+    run_id: &RunId,
+    (label, missing): (&str, String),
+) -> Result<(), AcddError> {
+    let changed = conn
+        .execute(sql, params![run_id.as_str()])
+        .map_err(|err| map_write_err(err, label))?;
+    if changed != 1 {
+        return Err(AcddError::new(ErrorCode::BackendConflict, missing));
+    }
+    bump_write_seq(conn)
 }
 
 pub(super) fn check_run_generation(

@@ -26,27 +26,39 @@ pub(super) fn method_owner<'tree>(node: Syntax<'tree>) -> Option<Syntax<'tree>> 
     None
 }
 
-pub(super) fn lexical_this_method<'tree>(
+/// Walks the lexical ancestors of `node`, looking through arrow functions (which bind neither
+/// `this` nor a prototype owner); `classify` returns `Some` to stop with that outcome.
+fn lexical_scope<'tree, T>(
     node: Syntax<'tree>,
-) -> Option<(Syntax<'tree>, Syntax<'tree>)> {
+    mut classify: impl FnMut(Syntax<'tree>) -> Option<Option<T>>,
+) -> Option<T> {
     let mut current = node.parent();
     while let Some(parent) = current {
-        match parent.kind() {
-            "arrow_function" => {}
-            "method_definition" => return method_owner(parent).map(|class| (parent, class)),
-            "function_declaration"
-            | "generator_function_declaration"
-            | "function_expression"
-            | "generator_function"
-            | "generator_function_expression"
-            | "class_declaration"
-            | "class"
-            | "method_signature" => return None,
-            _ => {}
+        if parent.kind() != "arrow_function" {
+            if let Some(outcome) = classify(parent) {
+                return outcome;
+            }
         }
         current = parent.parent();
     }
     None
+}
+
+pub(super) fn lexical_this_method<'tree>(
+    node: Syntax<'tree>,
+) -> Option<(Syntax<'tree>, Syntax<'tree>)> {
+    lexical_scope(node, |parent| match parent.kind() {
+        "method_definition" => Some(method_owner(parent).map(|class| (parent, class))),
+        "function_declaration"
+        | "generator_function_declaration"
+        | "function_expression"
+        | "generator_function"
+        | "generator_function_expression"
+        | "class_declaration"
+        | "class"
+        | "method_signature" => Some(None),
+        _ => None,
+    })
 }
 
 pub(super) fn prototype_target<'a>(
@@ -134,23 +146,15 @@ pub(super) fn prototype_identifier_assignment<'a>(
 }
 
 pub(super) fn lexical_prototype_owner<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-    let mut current = node.parent();
-    while let Some(parent) = current {
-        match parent.kind() {
-            "arrow_function" => {}
-            "function_expression" => {
-                return prototype_assignment(parent, source).map(|(owner, _)| owner);
-            }
-            "function_declaration"
-            | "generator_function_declaration"
-            | "generator_function"
-            | "generator_function_expression"
-            | "method_definition"
-            | "class_declaration"
-            | "class" => return None,
-            _ => {}
-        }
-        current = parent.parent();
-    }
-    None
+    lexical_scope(node, |parent| match parent.kind() {
+        "function_expression" => Some(prototype_assignment(parent, source).map(|(owner, _)| owner)),
+        "function_declaration"
+        | "generator_function_declaration"
+        | "generator_function"
+        | "generator_function_expression"
+        | "method_definition"
+        | "class_declaration"
+        | "class" => Some(None),
+        _ => None,
+    })
 }

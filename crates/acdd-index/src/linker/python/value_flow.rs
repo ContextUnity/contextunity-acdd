@@ -1,5 +1,5 @@
-use super::super::value_flow::resolve_type;
-use super::super::value_flow::types::{
+use crate::linker::value_flow::resolve_type;
+use crate::linker::value_flow::types::{
     node_position, symbol_type, ConfiguredReceiverAuthority, ReadTrace, SemanticLimits,
     SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };

@@ -9,12 +9,12 @@ use super::snapshot::{
     blob_oid_at, collect_literal_scope_paths, guard_candidate_path, list_stage_entries,
     list_untracked_entries, remove_confined_file, TemporaryGitIndex,
 };
+use acdd_core::contracts::ids::{CommitOid, RunId, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::fs::{atomic_write, checked_child, open_confined};
-use acdd_core::ids::{CommitOid, RunId, TreeOid};
-use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
+use acdd_core::path_policy::{normalize_rel_path, resolve_relative_path, WorkspacePathPolicy};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -748,7 +748,7 @@ fn prepare_archive_link_rewrites(
     let archive_markdown = process_markdown_links(archive_markdown, |line_no, path_part| {
         let new_path = if spec_dir == archive_dir {
             path_part.to_owned()
-        } else if let Some(res) = resolve_rel_from_dir(spec_dir, path_part) {
+        } else if let Some(res) = resolve_relative_path(spec_dir, path_part) {
             relative_path_between(
                 archive_dir,
                 if res == norm_spec { norm_archive } else { &res },
@@ -805,7 +805,7 @@ fn prepare_archive_link_rewrites(
         };
         let doc_dir = doc_rel.rfind('/').map_or("", |i| &doc_rel[..i]);
         let updated = process_markdown_links(&original, |line_no, path_part| {
-            let rewritten = resolve_rel_from_dir(doc_dir, path_part)
+            let rewritten = resolve_relative_path(doc_dir, path_part)
                 .filter(|r| r == norm_spec)
                 .map(|_| relative_path_between(doc_dir, norm_archive));
             let effective = rewritten.as_deref().unwrap_or(path_part);
@@ -846,20 +846,6 @@ fn prepare_archive_link_rewrites(
     })
 }
 
-fn resolve_rel_from_dir(base_dir: &str, rel_target: &str) -> Option<String> {
-    let mut parts: Vec<&str> = base_dir.split('/').filter(|s| !s.is_empty()).collect();
-    for seg in rel_target.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            other => parts.push(other),
-        }
-    }
-    Some(parts.join("/"))
-}
-
 fn relative_path_between(from_dir: &str, to_path: &str) -> String {
     let from_parts: Vec<&str> = from_dir.split('/').filter(|s| !s.is_empty()).collect();
     let to_parts: Vec<&str> = to_path.split('/').filter(|s| !s.is_empty()).collect();
@@ -889,7 +875,7 @@ fn check_archive_link(
     norm_archive: &str,
     errors: &mut Vec<String>,
 ) {
-    match resolve_rel_from_dir(doc_dir, path_part) {
+    match resolve_relative_path(doc_dir, path_part) {
         None => errors.push(format!(
             "{doc_relpath}:{line_no}: link escapes workspace '{path_part}'"
         )),

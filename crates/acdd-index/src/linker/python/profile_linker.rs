@@ -5,11 +5,11 @@ use crate::languages::{
     python::common::normalize_python_import,
     types::{self as languages, ImportPath, LanguageFamily},
 };
+use crate::linker::model::types::{qualified, NodeBindingIndex};
 use crate::linker::traits::{
     insert_package_export, package_export, resolve_default_import, BuiltinPropertyLookup,
     ImportContext, ImportResolution, LanguageLinker, ModulesByNamespace, PackageExports,
 };
-use crate::linker::types::{qualified, NodeBindingIndex};
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{
     tags::{EdgeKind, LanguageId, NodeKind},
@@ -176,7 +176,7 @@ impl LanguageLinker for PythonLinker {
             query.phase.reference,
             query
                 .typed_receiver
-                .map(crate::linker::types::ReceiverType::Local),
+                .map(crate::linker::model::types::ReceiverType::Local),
             query.known_receiver,
             query.shadowed,
             query.imported,

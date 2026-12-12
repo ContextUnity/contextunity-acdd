@@ -4,10 +4,10 @@ use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::store::traits::StateReader;
 use crate::types::{ListRunsReq, RunRecord, RunStatus};
 use acdd_core::config::ACDD_DIR;
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{checked_child, open_confined};
-use acdd_core::ids::RunId;
-use acdd_core::lock::acquire_exclusive;
+use acdd_core::platform::lock::acquire_exclusive;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub fn current_session_fingerprint() -> String {
     let host = current_host_id();
     let pid = std::process::id();
-    let start_time = acdd_core::sys::read_process_start_time(pid)
+    let start_time = acdd_core::platform::sys::read_process_start_time(pid)
         .map(|v| v.to_string())
         .unwrap_or_else(|| "0".to_owned());
     format!("{host}:{pid}:{start_time}")
@@ -65,7 +65,7 @@ pub fn is_local_pid_alive(session_fingerprint: Option<&str>) -> Option<bool> {
             return Some(false);
         }
         if let Some(current_start) =
-            acdd_core::sys::read_process_start_time(pid).map(|v| v.to_string())
+            acdd_core::platform::sys::read_process_start_time(pid).map(|v| v.to_string())
         {
             if recorded_start != "0" && current_start != recorded_start {
                 return Some(false);
@@ -84,7 +84,7 @@ pub fn is_local_pid_alive(session_fingerprint: Option<&str>) -> Option<bool> {
         }
         if recorded_start != "0" {
             if let Some(current_start) =
-                acdd_core::sys::read_process_start_time(pid).map(|v| v.to_string())
+                acdd_core::platform::sys::read_process_start_time(pid).map(|v| v.to_string())
             {
                 if current_start != recorded_start {
                     return Some(false);

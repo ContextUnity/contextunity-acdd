@@ -13,8 +13,8 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def_for_node_ref;
 use crate::workflow::ResolvedWorkflow;
+use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::NodeCursor;
 use acdd_core::ports::CompositeDomainProvider;
 
 pub(crate) fn normalize_cursor_opt(
@@ -193,7 +193,7 @@ fn resolve_blackboard_thread_id(
     graph_opt: Option<&RunGraphSnapshot>,
     raw: &str,
     require_exists: bool,
-    run_id: &acdd_core::ids::RunId,
+    run_id: &acdd_core::contracts::ids::RunId,
 ) -> Result<String, AcddError> {
     if let Some(g) = graph_opt {
         if let Ok((cid, _)) = resolve_container_node_id(g, raw) {

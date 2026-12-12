@@ -15,12 +15,12 @@ use crate::types::{
 };
 use crate::workflow::schema::{HandoffSaveConfig, SaveOptions};
 use crate::workflow::SavePolicy;
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::{
+use acdd_core::contracts::ids::{
     CommitOid, GateId, GateSelector, RunId, RunName, SubtaskRef, TaskRef, TreeOid,
 };
-use acdd_core::schema::SchemaDef;
+use acdd_core::contracts::schema::SchemaDef;
+use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::fs::ScopedTempDir;
 use acdd_core::{SwarmDef, WithSource};
 use acdd_spec::{InvariantsState, SubtaskStatus};
 use std::collections::{BTreeMap, BTreeSet};
@@ -627,8 +627,8 @@ mod tests {
         StoragePreconditions, SubtaskRecord, TerminalStatus, TraceFinishInput, TraceStartInput,
         TraceStatus, TransitionPlan,
     };
+    use acdd_core::contracts::ids::{SubtaskRef, WorkerId};
     use acdd_core::git::git_command;
-    use acdd_core::ids::{SubtaskRef, WorkerId};
     use acdd_spec::SubtaskStatus;
     use std::fs;
 

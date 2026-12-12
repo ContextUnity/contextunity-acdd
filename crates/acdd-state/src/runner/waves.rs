@@ -1,6 +1,6 @@
 //! Automated `acdd run` wave execution report and `AgentReusePolicy` evaluation.
 
-use acdd_core::ids::TaskRef;
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::{AgentReuseMode, AgentReusePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

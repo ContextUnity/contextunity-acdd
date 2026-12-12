@@ -1,5 +1,5 @@
 use crate::format::OutputFormat;
-use acdd_core::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
+use acdd_core::contracts::ids::{RunName, SubtaskRef, TaskRef, WorkerId};
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{
     Detail, QueryOptions, ResponsePolicy, SourceOptions, SymbolClassification,

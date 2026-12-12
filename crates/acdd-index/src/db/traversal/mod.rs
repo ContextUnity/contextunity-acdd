@@ -1,6 +1,7 @@
 //! Graph traversal, directory slice, Git change impact, duplicate detection, and dead-tail queries.
 
 pub(crate) mod change_impact;
+pub mod cycles;
 mod dead_tails;
 mod duplicates;
 /// Graph impact and bounded traversal queries.

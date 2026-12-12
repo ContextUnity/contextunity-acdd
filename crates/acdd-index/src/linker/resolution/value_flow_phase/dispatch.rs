@@ -3,24 +3,23 @@ use super::candidates;
 use super::context::{has_node_binding, PhaseContext};
 use super::inferred::{self, RefQuery, ReferenceState};
 use super::members;
+use super::parameters::TypedParameters;
 use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
 use crate::linker::{
-    semantic_context,
-    types::{qualified, ReceiverType},
-    value_flow,
+    model::types::{qualified, ReceiverType},
+    semantic_context, value_flow,
 };
 use crate::models::{
     compact_graph::CompactGraph as Graph,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind, ReferenceKind},
     Node, ReceiverHint, Reference,
 };
-use hashbrown::HashMap;
 use std::borrow::Cow;
 
 pub(super) fn resolve_reference<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     graph: &mut Graph,
-    typed_parameters: &HashMap<&'a str, HashMap<&'a str, ReceiverType<'res>>>,
+    typed_parameters: &TypedParameters<'a, 'res>,
     r: &Reference,
     candidates: &mut Vec<&'res Node>,
     lookup_key: &mut String,
@@ -533,7 +532,7 @@ fn resolve_early_language_specials<'a>(
 
 fn collect_lexical_scope_state<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
-    typed_parameters: &HashMap<&'a str, HashMap<&'a str, ReceiverType<'res>>>,
+    typed_parameters: &TypedParameters<'a, 'res>,
     q: &RefQuery<'a, '_>,
     definition_scope: bool,
     candidates: &mut Vec<&'res Node>,
@@ -619,9 +618,11 @@ where
                 if let Some(binding_owner) = binding_owners.next() {
                     shadowed = true;
                     if !q.tail.is_empty() && binding_owners.next().is_none() {
-                        typed_receiver = typed_parameters
-                            .get(binding_owner.id.as_str())
-                            .and_then(|parameters| parameters.get(q.first));
+                        typed_receiver = typed_parameters.get(
+                            binding_owner.id.as_str(),
+                            q.first,
+                            q.r.kind == EdgeKind::Mutates.as_str(),
+                        );
                     }
                     break;
                 }

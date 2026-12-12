@@ -5,13 +5,13 @@ use super::common::{
     unsupported_domain_action,
 };
 use acdd_core::config::{Adapter, SpecConfig};
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::{
     CheckCapability, DomainActionReq, DomainActionResult, DomainCapabilities, DomainCheckOutcome,
     DomainCheckReq, DomainContextReq, DomainProvider, DomainToolOutput, DomainToolReq,
     FreshnessObservation,
 };
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::deltas::{DeltaSpecView, SpecDelta};
 use acdd_spec::discovery::{collect_workspace_specs, CollectedWorkspaceSpec};
@@ -209,19 +209,14 @@ struct SpecDeltasParams {
 }
 
 fn deltas_applied_input_schema() -> SchemaDef {
-    let mut non_empty = SchemaDef::string();
-    non_empty.min_length = Some(1);
-    let mut specs_array = SchemaDef::array(non_empty.clone());
-    specs_array.min_items = Some(1);
-
-    let mut schema = SchemaDef::object();
-    schema
-        .properties
-        .insert("spec".to_owned(), non_empty.clone());
-    schema.properties.insert("specs".to_owned(), specs_array);
-    schema.properties.insert("target".to_owned(), non_empty);
-    schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
-    schema
+    SchemaDef::closed_object([
+        ("spec", SchemaDef::non_empty_string()),
+        (
+            "specs",
+            SchemaDef::non_empty_array(SchemaDef::non_empty_string()),
+        ),
+        ("target", SchemaDef::non_empty_string()),
+    ])
 }
 
 struct WorkspaceDeltaSpec<'a> {

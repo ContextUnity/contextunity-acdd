@@ -1,9 +1,9 @@
 //! Declarative `code.review_signals` context lens (`round_deltas`, `modified_existing_tests`, `foreign_scope_writes`).
 
 use super::common::CodeDomainProvider;
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::git::ensure_git_repo;
-use acdd_core::ids::TreeOid;
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::DomainContextReq;
 use acdd_state::usecases::submit::{

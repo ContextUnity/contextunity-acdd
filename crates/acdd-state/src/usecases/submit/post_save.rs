@@ -26,9 +26,9 @@ use crate::usecases::lifecycle::{
     snapshot_worktree_layout,
 };
 use crate::workflow::schema::{HandoffRepackMode, SavePolicy};
+use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child, is_normalized_relative};
-use acdd_core::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
 use acdd_core::path_policy::{has_json_extension, WorkspacePathPolicy};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::{is_safe_path_segment_id, render_archive_markdown_with_collections};
@@ -386,9 +386,9 @@ pub(super) fn execute_post_save_git(
     }
 
     if archive_path.is_some() {
-        acdd_core::failpoint::hit("submit_archive_after_git");
+        acdd_core::platform::failpoint::hit("submit_archive_after_git");
     } else if should_commit {
-        acdd_core::failpoint::hit("submit_commit_after_git");
+        acdd_core::platform::failpoint::hit("submit_commit_after_git");
     }
 
     Ok((committed_oid, archive_path, written_report))
@@ -722,7 +722,7 @@ pub(super) fn attach_container_blackboard_cleanup(
                         topic: BlackboardTopic::Deferred,
                         status: BlackboardStatus::CarriedOver,
                         payload: src.payload.clone(),
-                        created_at: acdd_core::telemetry::now_utc_iso_ms(),
+                        created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
                         mentions: src.mentions.clone(),
                         thread_id: src.thread_id.clone(),
                         seq: 0,
@@ -741,7 +741,7 @@ mod tests {
     use crate::store::traits::exec_tx_with;
     use crate::types::StoragePreconditions;
     use crate::usecases::config::StateEngineConfig;
-    use acdd_core::ids::SubtaskRef;
+    use acdd_core::contracts::ids::SubtaskRef;
     use acdd_core::response::ResponsePolicy;
     use acdd_core::subsystems::SubsystemRegistry;
     use std::collections::BTreeMap;

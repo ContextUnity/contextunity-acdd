@@ -543,7 +543,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         // Rows and their logical commitment leaves are now independent of the
         // extracted facts. Release those facts before index and FTS construction.
         drop(facts);
-        acdd_core::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator();
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let index_and_seal = Instant::now();
         let index_sql = format!("CREATE INDEX{indexes}");

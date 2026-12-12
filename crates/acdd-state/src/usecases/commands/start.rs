@@ -22,11 +22,11 @@ use crate::usecases::lifecycle::{
 };
 use crate::workflow::{resolve_optional_workflow_ref_with_dirs, ResolvedWorkflow};
 use acdd_core::config::{Adapter, SpecConfig, ACDD_CONFIG_FILE, ACDD_DIR, WORKTREES_DIR};
+use acdd_core::contracts::ids::{RunId, RunName, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child};
-use acdd_core::ids::{RunId, RunName, TaskRef};
+use acdd_core::platform::telemetry::TraceId;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::telemetry::TraceId;
 use acdd_spec::discovery::{collect_workspace_specs, parse_spec_at_relpath};
 use acdd_spec::{
     materialize_ephemeral_goal_spec_with_options, parse_spec, SpecDocument, SpecStatus,
@@ -222,7 +222,7 @@ fn start_holding_repo_lock(
         primary
     };
     let checkout = checkout_config(config, primary, spec_source, source_override)?;
-    let created_at = acdd_core::telemetry::now_utc_iso_ms();
+    let created_at = acdd_core::platform::telemetry::now_utc_iso_ms();
     let trace_id = TraceId::new().to_string();
 
     let run_id;
@@ -558,7 +558,7 @@ fn start_holding_repo_lock(
     let obs = ValidatedObservations {
         external_satisfied_deps: ext_satisfied,
         external_deps_authoritative: true,
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let ready_nodes =

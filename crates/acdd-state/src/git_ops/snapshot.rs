@@ -5,10 +5,10 @@ use super::exec::{
     run_git_stdout,
 };
 use crate::types::IsolationMode;
+use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::ScopedTempDir;
 use acdd_core::fs::{atomic_replace, checked_child, open_confined};
-use acdd_core::ids::{CommitOid, RunId, TaskRef, TreeOid};
 use acdd_core::path_policy::{
     is_under_dir_case_insensitive, normalize_rel_path, WorkspacePathPolicy,
 };

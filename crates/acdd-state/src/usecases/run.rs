@@ -30,10 +30,10 @@ use crate::usecases::lifecycle::{
 use crate::usecases::queries::find_profile_gate_def_for_node_ref;
 use crate::usecases::submit::handle_submit_dyn;
 use crate::usecases::verify::handle_verify_with_failure_return;
+use acdd_core::contracts::ids::{NodeCursor, RunId, TaskRef, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{NodeCursor, RunId, TaskRef, WorkerId};
+use acdd_core::platform::telemetry::{SpanId, TraceId, TraceParent};
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::telemetry::{SpanId, TraceId, TraceParent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -311,7 +311,7 @@ fn build_schedule_observations(
         external_satisfied_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     })
 }

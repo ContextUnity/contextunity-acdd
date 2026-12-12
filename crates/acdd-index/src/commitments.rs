@@ -117,11 +117,17 @@ pub fn hash(bytes: &[u8]) -> String {
     acdd_core::format::sha256_hex(bytes)
 }
 
-/// Aggregates leaf hashes into a domain-level digest using SHA-256.
-pub fn aggregate_domain_digest(table: &str, entries: &BTreeMap<String, String>) -> String {
+/// Starts a digest bound to the commitment algorithm and table, shared by leaf and domain hashing.
+pub(crate) fn table_hasher(table: &str) -> Sha256 {
     let mut h = Sha256::new();
     h.update(ALGORITHM);
     h.update(table);
+    h
+}
+
+/// Aggregates leaf hashes into a domain-level digest using SHA-256.
+pub fn aggregate_domain_digest(table: &str, entries: &BTreeMap<String, String>) -> String {
+    let mut h = table_hasher(table);
     for (k, v) in entries {
         h.update((k.len() as u64).to_le_bytes());
         h.update(k);

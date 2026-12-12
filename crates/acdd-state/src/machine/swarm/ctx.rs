@@ -4,8 +4,8 @@ use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::machine::tree::{find_shard_root, resolve_gate_def_in_snapshot};
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::AcddError;
-use acdd_core::swarm::SwarmDef;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,19 +103,52 @@ pub(crate) fn effective_swarm_gates<'a>(
     Cow::Owned(vec![leaf])
 }
 
-/// Collect all gate IDs and custom proof IDs in `profile` for `when:` validation.
-pub(crate) fn collect_known_gate_ids(profile: &MachineProfileInput) -> BTreeSet<String> {
-    fn walk(gates: &[MachineGateDef], out: &mut BTreeSet<String>) {
-        for g in gates {
-            out.insert(g.id.as_str().to_owned());
-            walk(&g.children, out);
-            if let Some(ref sw) = g.swarm {
-                walk(&sw.gates, out);
-            }
+/// A gate definition that may nest child gates and swarm template gates.
+pub(crate) trait GateTree: Sized {
+    fn gate_id(&self) -> &str;
+    fn child_gates(&self) -> &[Self];
+    fn swarm_gates(&self) -> Option<&[Self]>;
+}
+
+impl GateTree for MachineGateDef {
+    fn gate_id(&self) -> &str {
+        self.id.as_str()
+    }
+    fn child_gates(&self) -> &[Self] {
+        &self.children
+    }
+    fn swarm_gates(&self) -> Option<&[Self]> {
+        self.swarm.as_ref().map(|swarm| swarm.gates.as_slice())
+    }
+}
+
+impl GateTree for crate::workflow::schema::GateDef {
+    fn gate_id(&self) -> &str {
+        self.id.as_str()
+    }
+    fn child_gates(&self) -> &[Self] {
+        &self.gates
+    }
+    fn swarm_gates(&self) -> Option<&[Self]> {
+        self.swarm.as_ref().map(|swarm| swarm.gates.as_slice())
+    }
+}
+
+/// Collects every gate id in `gates`, descending through children and swarm template gates.
+pub(crate) fn collect_gate_ids<G: GateTree>(gates: &[G], out: &mut BTreeSet<String>) {
+    for gate in gates {
+        out.insert(gate.gate_id().to_owned());
+        collect_gate_ids(gate.child_gates(), out);
+        if let Some(template) = gate.swarm_gates() {
+            collect_gate_ids(template, out);
         }
     }
+}
+
+/// Collect all gate IDs and custom proof IDs in `profile` for `when:` validation.
+pub(crate) fn collect_known_gate_ids(profile: &MachineProfileInput) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    walk(&profile.gates, &mut out);
+    collect_gate_ids(&profile.gates, &mut out);
     out.extend(profile.proof_schemas.keys().cloned());
     out
 }

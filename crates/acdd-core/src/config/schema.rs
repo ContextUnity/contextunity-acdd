@@ -5,10 +5,10 @@ use super::constants::{
     DEFAULT_MAX_TOTAL_BYTES, DEFAULT_RETAIN_TRACES, DEFAULT_SPECS_DIR, DEFAULT_SPEC_DIGITS,
     DEFAULT_STATE_DB, DEFAULT_WORKFLOWS_DIR, MAX_METADATA_BYTES,
 };
+use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::lint::ArchitectureConfig;
 use crate::response::ResponsePolicy;
-use crate::schema::SchemaDef;
 use crate::subsystems::SubsystemRegistry;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -86,20 +86,13 @@ impl RoadmapDisplayConfig {
     /// Validate roadmap display settings.
     pub fn validate(&self) -> std::result::Result<(), AcddError> {
         for badge in &self.badges {
-            if badge.trim().is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "roadmap.badges entries must not be empty",
-                ));
-            }
+            ensure_not_blank(badge, "roadmap.badges entries must not be empty")?;
         }
-        if let Some(ref group_by) = self.group_by {
-            if group_by.trim().is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "roadmap.group_by must not be empty when specified",
-                ));
-            }
+        if let Some(group_by) = &self.group_by {
+            ensure_not_blank(
+                group_by,
+                "roadmap.group_by must not be empty when specified",
+            )?;
         }
         Ok(())
     }
@@ -954,6 +947,16 @@ pub struct StrictAdapterReport {
     pub linked_workspace_errors: Vec<String>,
 }
 
+/// Reject an empty or whitespace-only configuration value with `WorkflowSchemaInvalid`.
+pub fn ensure_not_blank(
+    value: &str,
+    message: impl Into<String>,
+) -> std::result::Result<(), AcddError> {
+    if value.trim().is_empty() {
+        return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, message));
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::super::loader::load_adapter;

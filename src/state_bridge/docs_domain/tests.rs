@@ -1,7 +1,7 @@
 use super::DocsDomainProvider;
 use acdd_core::config::Adapter;
+use acdd_core::contracts::ids::RunId;
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::RunId;
 use acdd_core::ports::{
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider, FreshnessObservation,
 };
@@ -397,7 +397,7 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         contract_revision: 1,
         worker_id: "w1".parse().unwrap(),
         worktree: ".".to_owned(),
-        candidate_tree: acdd_core::ids::TreeOid::new("0".repeat(40)).unwrap(),
+        candidate_tree: acdd_core::contracts::ids::TreeOid::new("0".repeat(40)).unwrap(),
         inspect_cmd: "acdd show synthesize --run r1".to_owned(),
         context_reset_required: false,
         review_cycles: None,

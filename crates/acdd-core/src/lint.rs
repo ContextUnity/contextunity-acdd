@@ -1,8 +1,8 @@
 //! Pure leaf architectural, graph hygiene, and documentation lint contracts.
 
+use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
-use crate::schema::{AdditionalPropertiesDef, SchemaDef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

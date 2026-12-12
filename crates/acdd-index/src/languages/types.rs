@@ -1223,24 +1223,9 @@ pub use acdd_core::config::workspace_path;
 /// Resolves a relative import path (`./`, `../`) against the importing module directory.
 pub fn relative_namespace(owner: &str, module: &str) -> Option<String> {
     let (_, owner) = workspace_path(owner);
-    let mut parts: Vec<_> = owner
-        .rsplit_once('/')
-        .map_or("", |(p, _)| p)
-        .split('/')
-        .filter(|p| !p.is_empty())
-        .collect();
-    for part in module.split('/') {
-        match part {
-            "." | "" => {}
-            ".." => {
-                parts.pop()?;
-            }
-            _ => parts.push(part),
-        }
-    }
-    Some(parts.join("."))
+    let dir = owner.rsplit_once('/').map_or("", |(p, _)| p);
+    acdd_core::path_policy::resolve_relative_path(dir, module).map(|path| path.replace('/', "."))
 }
-
 /// Extracts a function or macro call reference from the current syntax node.
 pub fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_imports: bool) {
     let Some(callee) =

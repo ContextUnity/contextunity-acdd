@@ -40,8 +40,8 @@ pub use verify::{compute_execution_digest, evaluate_verify, ExecutionDigestInput
 use crate::types::{
     GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus, ValidatedObservations,
 };
+use acdd_core::contracts::ids::{NodeCursor, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{NodeCursor, WorkerId};
 
 /// Verify the node is claimed in_progress, matches any expected `claim_revision`, and belongs to `worker_id`.
 pub(crate) fn require_claimed_in_progress<'a>(
@@ -52,6 +52,17 @@ pub(crate) fn require_claimed_in_progress<'a>(
     worker_id: Option<&WorkerId>,
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let node = require_active_claimable_node(snapshot, cursor, action_label)?;
+    require_active_claim(node, action_label, expected_rev, worker_id)
+}
+
+/// Verify a located node is claimed in_progress, matches any expected `claim_revision`, and belongs
+/// to `worker_id`.
+pub(crate) fn require_active_claim<'a>(
+    node: &'a GateNodeRecord,
+    action_label: &str,
+    expected_rev: Option<u32>,
+    worker_id: Option<&WorkerId>,
+) -> Result<&'a GateNodeRecord, AcddError> {
     let node_id = node.node_id.as_str();
     if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
         return Err(AcddError::new(

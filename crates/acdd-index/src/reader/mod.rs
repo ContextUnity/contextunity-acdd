@@ -9,12 +9,12 @@ use search::{
     search_directory_or_glob, split_linked_workspace, validated_search_bounds,
 };
 
-use crate::db::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
+use crate::db::facade::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
 use crate::db::CodeMapReader;
 use acdd_core::response::{Detail, QueryOptions, SourceOptions};
 use acdd_core::{
     config::{resolve_file_path, Adapter},
-    model::{ReadBounds, ReadMode, ReadResult},
+    contracts::model::{ReadBounds, ReadMode, ReadResult},
     subsystems::{disabled_read_mode_error, filter_subsystem_tools},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -152,7 +152,7 @@ pub(super) fn admitted_file(
 /// Active `in_progress` node context resolved read-only from `state.sqlite` for `acdd_read`.
 pub struct ActiveNodeContext {
     /// Active run identifier.
-    pub run_id: acdd_core::ids::RunId,
+    pub run_id: acdd_core::contracts::ids::RunId,
     /// Active node cursor (`<gate>` or `<task_ref>.<gate>`).
     pub node_cursor: String,
     /// Whether the active node is a root gate (unscoped root gates default to `**`).

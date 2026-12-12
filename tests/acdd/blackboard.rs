@@ -123,7 +123,7 @@ fn blackboard_topics_routing_pagination_deferred_rollup_and_module_gating() {
     assert_eq!(gen_err.code, ErrorCode::BackendConflict);
 
     // Completing task `first` closes temporary `notes`/`draft` on task and promotes `deferred` to run level.
-    let worker = acdd_core::ids::WorkerId::new("w1").unwrap();
+    let worker = acdd_core::contracts::ids::WorkerId::new("w1").unwrap();
     for gate in ["first.work", "first.finish"] {
         harness
             .execute(

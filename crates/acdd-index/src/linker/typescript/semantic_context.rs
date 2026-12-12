@@ -1,5 +1,5 @@
-use super::super::value_flow::types::{Symbol, SymbolRole, TypeTarget};
 use crate::languages::LanguageProfile;
+use crate::linker::value_flow::types::{Symbol, SymbolRole, TypeTarget};
 use crate::models::Node;
 use crate::semantic::TypeExpr;
 

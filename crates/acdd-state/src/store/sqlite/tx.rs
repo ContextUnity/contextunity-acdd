@@ -4,7 +4,7 @@ use super::tx_ops::{
     apply_node_patch, bump_write_seq, check_node_preconditions, check_run_generation,
     insert_artifact, insert_blackboard_row, insert_gate_node, map_write_err,
     order_nodes_parent_first, order_nodes_parent_first_with_existing, serialize_json,
-    upsert_subtask_row,
+    upsert_subtask_row, write_one_tombstone,
 };
 use crate::machine::SyncPlan;
 use crate::store::traits::StateTx;
@@ -14,8 +14,8 @@ use crate::types::{
     StoragePreconditions, SubtaskRecord, TraceFinishInput, TraceStartInput, TraceStatus,
     TransitionPlan,
 };
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::RunId;
 use rusqlite::{params, Transaction};
 use std::collections::{HashMap, HashSet};
 
@@ -1020,39 +1020,28 @@ impl StateTx for SqliteTx<'_> {
     }
 
     fn mark_tombstone_cleaned(&mut self, run_id: &RunId) -> Result<(), AcddError> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE run_tombstones SET cleanup_pending = 0 WHERE run_id = ?1",
-                params![run_id.as_str()],
-            )
-            .map_err(|err| map_write_err(err, "mark_tombstone_cleaned"))?;
-        if changed != 1 {
-            return Err(AcddError::new(
-                ErrorCode::BackendConflict,
+        write_one_tombstone(
+            self.conn,
+            "UPDATE run_tombstones SET cleanup_pending = 0 WHERE run_id = ?1",
+            run_id,
+            (
+                "mark_tombstone_cleaned",
                 format!("run_tombstone '{run_id}' does not exist"),
-            ));
-        }
-        bump_write_seq(self.conn)?;
-        Ok(())
+            ),
+        )
     }
 
     fn purge_cleared_tombstone(&mut self, run_id: &RunId) -> Result<(), AcddError> {
-        let changed = self
-            .conn
-            .execute(
-                "DELETE FROM run_tombstones WHERE run_id = ?1 AND terminal_status = 'cleared'",
-                params![run_id.as_str()],
-            )
-            .map_err(|err| map_write_err(err, "purge_cleared_tombstone"))?;
-        if changed != 1 {
-            return Err(AcddError::new(
-                ErrorCode::BackendConflict,
+        write_one_tombstone(
+            self.conn,
+            "DELETE FROM run_tombstones WHERE run_id = ?1 AND terminal_status = 'cleared'",
+            run_id,
+            (
+                "purge_cleared_tombstone",
                 format!("cleared run_tombstone '{run_id}' does not exist"),
-            ));
-        }
+            ),
+        )?;
         self.significant_dirty = true;
-        bump_write_seq(self.conn)?;
         Ok(())
     }
 

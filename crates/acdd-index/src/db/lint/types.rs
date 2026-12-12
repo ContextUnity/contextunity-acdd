@@ -226,7 +226,7 @@ pub(super) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains(['*', '?', '{'])
 }
 
-pub(super) use crate::db::cycles::{is_archived_path, is_test_context_path};
+pub(super) use crate::db::traversal::cycles::{is_archived_path, is_test_context_path};
 
 #[derive(Debug, Clone)]
 pub(super) struct IndexedFile {

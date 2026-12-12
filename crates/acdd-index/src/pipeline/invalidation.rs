@@ -542,7 +542,7 @@ pub(super) fn module_exposes_provider_contract(
         return Ok(true);
     }
 
-    let contracts = linker::contracts::Contracts::new_typed(typed);
+    let contracts = linker::model::contracts::Contracts::new_typed(typed);
     for node in typed
         .facts
         .nodes
@@ -575,8 +575,8 @@ pub(super) fn resolution_identity_changed_facts(
     old_facts: &TypedFacts,
     facts: &TypedFacts,
 ) -> Result<bool> {
-    let old_contracts = linker::contracts::Contracts::new_typed(old_facts);
-    let new_contracts = linker::contracts::Contracts::new_typed(facts);
+    let old_contracts = linker::model::contracts::Contracts::new_typed(old_facts);
+    let new_contracts = linker::model::contracts::Contracts::new_typed(facts);
     Ok(old_contracts.resolution_digest(&old_facts.facts)?
         != new_contracts.resolution_digest(&facts.facts)?)
 }

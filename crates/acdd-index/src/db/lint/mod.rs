@@ -2,20 +2,18 @@
 
 pub mod allow;
 mod arch;
-mod cycles;
-mod dead_tails;
+mod catalog;
+mod hygiene;
+
 mod design_depth;
 mod docs_lint;
 mod duplicates;
 pub mod edit_pulse;
-mod engine_catalog;
+
 pub mod eval;
-mod rules;
+
 mod syntax;
 mod types;
-mod unused_public_api;
-mod unused_public_api_emit;
-mod weakened_assertions;
 
 use super::paging;
 use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, LintCategory, LintSeverity};
@@ -26,7 +24,12 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
-pub(crate) use dead_tails::{collect_dead_tails, DeadTailsNode};
+pub use catalog::rules::{
+    collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog,
+};
+pub(crate) use catalog::rules::{
+    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
+};
 pub use docs_lint::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
 pub use duplicates::LintDiffContext;
@@ -36,10 +39,7 @@ pub(crate) use duplicates::{
 };
 pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use eval::{eval_rules, RuleEvalRequest};
-pub use rules::{collect_unmatched_rule_selector_warnings, enforced_invariant_ids, rule_catalog};
-pub(crate) use rules::{
-    load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
-};
+pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
 pub use syntax::syntax_paged;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
@@ -65,14 +65,14 @@ pub fn run_lint_with_diff(
     let scope = LintScope::from_request(conn, request.target, request.paths)?;
     let categories = resolve_categories(request.categories);
     let minimum_severity = request.minimum_severity.unwrap_or(LintSeverity::Warn);
-    let arch_cfg = rules::resolve_architecture(conn, request.architecture)?;
+    let arch_cfg = catalog::rules::resolve_architecture(conn, request.architecture)?;
     let mut index = LintIndexData::load_base(conn, scope)?;
 
     let mut violations: Vec<LintViolation> = Vec::new();
     let need_rules =
         categories.contains(&LintCategory::Arch) || categories.contains(&LintCategory::Docs);
     let loaded_rules = if need_rules {
-        let mut loaded = rules::load_all_rules(conn, arch_cfg.as_ref())?;
+        let mut loaded = catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?;
         for v in loaded.violations.drain(..) {
             if categories.contains(&v.category) && index.scope.in_scope(&v.path) {
                 violations.push(v);
@@ -83,7 +83,7 @@ pub fn run_lint_with_diff(
         Vec::new()
     };
 
-    let active_rules: Vec<&rules::LoadedRule> = loaded_rules
+    let active_rules: Vec<&catalog::rules::LoadedRule> = loaded_rules
         .iter()
         .filter(|r| {
             request
@@ -163,7 +163,7 @@ pub fn run_lint_with_diff(
     }
     if categories.contains(&LintCategory::DeadTails) {
         let deferred_public_seams = diff.map_or(&[][..], |d| d.deferred_public_seams);
-        dead_tails::collect_dead_tails_violations(
+        hygiene::dead_tails::collect_dead_tails_violations(
             conn,
             &index.scope,
             request.workspace_root,
@@ -173,7 +173,7 @@ pub fn run_lint_with_diff(
         )?;
     }
     if categories.contains(&LintCategory::Cycles) {
-        cycles::collect_cycle_violations(conn, &index.scope, &mut violations)?;
+        hygiene::cycles::collect_cycle_violations(conn, &index.scope, &mut violations)?;
     }
 
     violations.retain(|v| !index.scope.is_excluded_linked_workspace(&v.path));

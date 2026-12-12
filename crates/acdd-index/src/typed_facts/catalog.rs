@@ -22,15 +22,6 @@ pub struct SymbolCatalog {
 }
 
 impl SymbolCatalog {
-    /// Consumes extracted facts and keeps their linking projection.
-    pub fn from_facts(files: BTreeMap<String, Facts>) -> Self {
-        let mut catalog = Self::default();
-        for (path, facts) in files {
-            catalog.insert_typed(path, TypedFacts::from_public(facts));
-        }
-        catalog
-    }
-
     /// Borrows declarations and references for one workspace file.
     /// Typed value flow is retained separately and borrowed by the linker.
     pub fn file(&self, path: &str) -> Option<&Facts> {
@@ -38,6 +29,7 @@ impl SymbolCatalog {
     }
 
     /// Restores one file's reference occurrences while definitions stay borrowed.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn references(&self, path: &str) -> Option<Vec<Reference>> {
         self.files.get(path).map(|facts| {
             self.occurrences.get(path).map_or_else(

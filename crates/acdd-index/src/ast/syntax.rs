@@ -395,7 +395,7 @@ pub(crate) struct BindingCollector<'source, 'tree> {
     names: HashSet<&'source str>,
 }
 
-fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
+pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a str>) {
     match node.kind() {
         #[cfg(feature = "lang-rust")]
         "tuple_struct_pattern" | "struct_pattern" | "ref_pattern" | "captured_pattern" => {
@@ -499,6 +499,7 @@ fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut HashSet<&'a st
         | "dictionary_splat_pattern"
         | "slice_pattern"
         | "reference_pattern"
+        | "match_pattern"
         | "mut_pattern" => {
             let mut c = node.walk();
             for child in node.named_children(&mut c) {
@@ -687,6 +688,22 @@ fn callable_scope_kind(kind: &str) -> bool {
 
 pub(crate) fn binding_scope_kind(kind: &str) -> bool {
     kind == "class_definition" || callable_scope_kind(kind)
+}
+
+/// Whether the callable enclosing `node` rebinds `name` anywhere in its body (assignment, `let`,
+/// pattern, loop target), for languages whose shadowing is function-scoped.
+pub(crate) fn rebound_in_callable(node: Syntax<'_>, name: &str, source: &str) -> bool {
+    let mut cur = node;
+    while let Some(parent) = cur.parent() {
+        if callable_scope_kind(parent.kind()) {
+            return bindings(parent, source)
+                .rebindings
+                .iter()
+                .any(|rebound| rebound == name);
+        }
+        cur = parent;
+    }
+    false
 }
 
 pub(crate) fn bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {

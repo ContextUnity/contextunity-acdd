@@ -9,9 +9,9 @@ use crate::machine::swarm::{
 };
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
 use crate::workflow::when::WhenExpr;
+use acdd_core::contracts::ids::{NodeCursor, TaskRef};
+use acdd_core::contracts::swarm::WithSource;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{NodeCursor, TaskRef};
-use acdd_core::swarm::WithSource;
 use acdd_spec::InvariantsState;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -76,7 +76,9 @@ pub(crate) fn sw_over_spec_tasks(over: &WithSource, only: bool) -> bool {
     };
     (!only || branches.len() == 1)
         && branches.first().is_some_and(|(root, path)| {
-            *root == acdd_core::swarm::NamespaceRoot::Spec && path.len() == 1 && path[0] == "tasks"
+            *root == acdd_core::contracts::swarm::NamespaceRoot::Spec
+                && path.len() == 1
+                && path[0] == "tasks"
         })
 }
 
@@ -326,7 +328,7 @@ pub(crate) fn build_initial_run_graph_with_context(
 /// Validate task list uniqueness, tags, and acyclicity of intra-run `depends_on` edges.
 pub(crate) fn validate_tasks_spec(
     tasks: &[MachineTaskSpec],
-    run_id: &acdd_core::ids::RunId,
+    run_id: &acdd_core::contracts::ids::RunId,
     allowed_tags: &BTreeSet<String>,
 ) -> Result<(), AcddError> {
     let mut task_refs = BTreeSet::new();

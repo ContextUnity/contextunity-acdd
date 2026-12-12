@@ -1,10 +1,10 @@
+use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TreeOid, WorkerId};
+use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TreeOid, WorkerId};
 use acdd_core::ports::{
     ActionCapability, CheckCapability, CompositeDomainProvider, ContextCapability,
     ContextScopeMode, DomainCapabilities, DomainToolDef,
 };
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::subsystems::SubsystemRegistry;
 use acdd_spec::materialize_ephemeral_goal_spec_with_options;
 use acdd_state::harness::RunHarness;
@@ -461,8 +461,8 @@ gates:
     let audit_snap = acdd_state::machine::build_initial_run_graph(
         &audit_mprof,
         &acdd_state::machine::BuildGraphInput {
-            run_id: acdd_core::ids::RunId::new("run-audit-ro").unwrap(),
-            run_name: acdd_core::ids::RunName::new("AC-AUDIT").unwrap(),
+            run_id: acdd_core::contracts::ids::RunId::new("run-audit-ro").unwrap(),
+            run_name: acdd_core::contracts::ids::RunName::new("AC-AUDIT").unwrap(),
             collection: None,
             workspace: "/repo".to_owned(),
             spec_path: None,
@@ -1138,7 +1138,7 @@ gates:
                 created_at: "2026-11-17T09:00:00.000Z".to_owned(),
                 spec: MachineSpecInput {
                     tasks: vec![MachineTaskSpec {
-                        task_ref: acdd_core::ids::TaskRef::new("T1").unwrap(),
+                        task_ref: acdd_core::contracts::ids::TaskRef::new("T1").unwrap(),
                         tags: vec!["default".to_owned()],
                         scope: vec!["crates/**".to_owned()],
                         extended_scope: Vec::new(),
@@ -1172,7 +1172,7 @@ gates:
             &obs,
             &ClaimInput {
                 node_cursor: NodeCursor::task(
-                    acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    acdd_core::contracts::ids::TaskRef::new("T1").unwrap(),
                     vec![GateId::new("review").unwrap()],
                 ),
                 worker_id: WorkerId::new("wr").unwrap(),
@@ -1204,7 +1204,7 @@ gates:
             &obs,
             &SubmitInput {
                 node_cursor: NodeCursor::task(
-                    acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    acdd_core::contracts::ids::TaskRef::new("T1").unwrap(),
                     vec![GateId::new("review").unwrap()],
                 ),
                 action: SubmitAction::Reject,
@@ -2925,7 +2925,7 @@ fn blueprint_behavior_contract_matrix() {
             created_at: obs.now_utc.clone(),
             spec: MachineSpecInput {
                 tasks: vec![MachineTaskSpec {
-                    task_ref: acdd_core::ids::TaskRef::new("T1").unwrap(),
+                    task_ref: acdd_core::contracts::ids::TaskRef::new("T1").unwrap(),
                     tags: vec!["default".to_owned()],
                     scope: vec!["src/lib.rs".to_owned()],
                     extended_scope: Vec::new(),

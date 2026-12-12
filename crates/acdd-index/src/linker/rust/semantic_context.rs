@@ -3,17 +3,17 @@ use crate::languages;
 use crate::languages::ImportPath;
 #[cfg(feature = "lang-rust")]
 use crate::languages::{dependency_registry::DependencyRegistry, LanguageProfile};
+use crate::linker::model::types::{receiver_type_name, ReceiverType};
 #[cfg(feature = "lang-rust")]
 use crate::linker::traits::ModulesByNamespace;
-use crate::linker::types::{receiver_type_name, ReceiverType};
 use crate::linker::value_flow::types::{import_path, Symbol, TypeTarget};
 use crate::models::{Facts, Node};
 #[cfg(feature = "lang-rust")]
 use hashbrown::HashMap;
 
-use super::super::semantic_context::LanguageMemberLookup;
+use crate::linker::semantic_context::LanguageMemberLookup;
 #[cfg(feature = "lang-rust")]
-use super::super::semantic_context::{Context, Imported};
+use crate::linker::semantic_context::{Context, Imported};
 
 #[cfg(feature = "lang-rust")]
 impl<'a> Context<'a> {
@@ -367,7 +367,7 @@ pub(in crate::linker) fn special_property_lookup<'s, 'a>(
     receiver: &'s TypeTarget<'a>,
     member: &str,
     caller: &'a Node,
-) -> Option<super::super::semantic_context::Member<'s>> {
+) -> Option<crate::linker::semantic_context::Member<'s>> {
     use crate::linker::semantic_context::Member;
     use crate::linker::value_flow::SemanticResolver;
     match receiver {
@@ -380,7 +380,7 @@ pub(in crate::linker) fn special_property_lookup<'s, 'a>(
                 let mut key = String::new();
                 let mut fields = context
                     .by_qual
-                    .get(crate::linker::types::qualified(
+                    .get(crate::linker::model::types::qualified(
                         &mut key,
                         &current.qualname,
                         member,
@@ -434,7 +434,7 @@ pub(in crate::linker) fn special_member_lookup<'s, 'a>(
     member: &str,
     caller: &'a Node,
     associated: bool,
-) -> Option<super::super::semantic_context::Member<'s>> {
+) -> Option<crate::linker::semantic_context::Member<'s>> {
     use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
     use crate::linker::semantic_context::Member;
     use crate::linker::value_flow::RustWrapperKind;

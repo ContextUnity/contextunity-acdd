@@ -3,16 +3,12 @@
 pub mod analyze;
 pub mod ast_search;
 pub mod cache;
-pub mod codemap;
-pub mod codemap_handle;
 pub mod commitments;
-pub mod cycles;
+pub mod facade;
 pub mod lint;
 pub mod paging;
-pub mod pipeline_facade;
-pub(crate) mod read_facade;
 pub mod reader;
-pub use codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
+pub use facade::codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
 pub mod schema;
 pub mod source;
 pub mod symbols;

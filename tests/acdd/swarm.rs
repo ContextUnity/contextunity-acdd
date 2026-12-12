@@ -1,10 +1,10 @@
 use acdd_core::config::load_adapter;
+use acdd_core::contracts::ids::{RunId, TaskRef};
+use acdd_core::contracts::swarm::NamespaceRoot;
 use acdd_core::errors::ErrorCode;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::{RunId, TaskRef};
 use acdd_core::path_policy::WorkspacePathPolicy;
-use acdd_core::swarm::NamespaceRoot;
 use acdd_core::{
     AgentReuseMode, AgentReusePolicy, BlackboardRecipient, BlackboardWaitReq, GateMode, SwarmDef,
     SwarmPulseResp, SwarmSupervisorDef, WithSource,
@@ -120,8 +120,8 @@ fn legacy_and_invalid_swarm_schemas_fail_closed_matrix() {
     let snap = acdd_state::machine::build_initial_run_graph(
         &machine_prof,
         &acdd_state::machine::BuildGraphInput {
-            run_id: acdd_core::ids::RunId::new("run-root-when").unwrap(),
-            run_name: acdd_core::ids::RunName::new("AC-ROOT-WHEN").unwrap(),
+            run_id: acdd_core::contracts::ids::RunId::new("run-root-when").unwrap(),
+            run_name: acdd_core::contracts::ids::RunName::new("AC-ROOT-WHEN").unwrap(),
             collection: None,
             workspace: "/repo".to_owned(),
             spec_path: None,
@@ -753,7 +753,7 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
 
 #[test]
 fn parallel_mode_admission_next_concurrency_and_consolidated_barrier_rejection() {
-    use acdd_core::ids::WorkerId;
+    use acdd_core::contracts::ids::WorkerId;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_core::response::Detail;
     use acdd_state::harness::RunHarness;
@@ -911,14 +911,14 @@ gates:
     let submit_pass = |run_id: &str, node: &str, worker: &str| {
         submit_pass_with_evidence(run_id, node, worker, None)
     };
-    let ready_cursors = |run_id: &acdd_core::ids::RunId| -> Vec<String> {
+    let ready_cursors = |run_id: &acdd_core::contracts::ids::RunId| -> Vec<String> {
         let snap = h.reader().load_run_graph(run_id).unwrap().unwrap();
         let sched = compute_schedule(&snap, &ValidatedObservations::default()).unwrap();
         sched
             .ready_root_nodes
             .into_iter()
             .map(|id| {
-                acdd_core::ids::NodeCursor::from_node_id(&id)
+                acdd_core::contracts::ids::NodeCursor::from_node_id(&id)
                     .unwrap()
                     .to_string()
             })
@@ -1234,8 +1234,8 @@ gates:
 
 #[test]
 fn parallel_barrier_declarative_priority_matrix() {
+    use acdd_core::contracts::ids::WorkerId;
     use acdd_core::errors::AcddError;
-    use acdd_core::ids::WorkerId;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_state::harness::RunHarness;
     use acdd_state::types::{
@@ -1750,8 +1750,8 @@ gates:
 
 #[test]
 fn lockfree_save_none_claims_and_cas_race_under_held_repo_lock() {
-    use acdd_core::ids::WorkerId;
-    use acdd_core::lock::acquire_exclusive;
+    use acdd_core::contracts::ids::WorkerId;
+    use acdd_core::platform::lock::acquire_exclusive;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_core::response::Detail;
     use acdd_state::types::SubmitAction;
@@ -2024,7 +2024,7 @@ gates:
 
 #[test]
 fn parallel_save_non_none_overlapping_scope_conflicts_while_disjoint_succeeds() {
-    use acdd_core::ids::WorkerId;
+    use acdd_core::contracts::ids::WorkerId;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_core::response::Detail;
     use acdd_state::harness::RunHarness;
@@ -2621,7 +2621,7 @@ gates:
             .execute(StateCommand::Claim(ClaimReq {
                 run: Some(run_id_str),
                 node: Some("build".to_owned()),
-                worker_id: acdd_core::ids::WorkerId::new("b-2").unwrap(),
+                worker_id: acdd_core::contracts::ids::WorkerId::new("b-2").unwrap(),
                 force: false,
                 worktree: None,
                 session_fingerprint: None,
@@ -2652,7 +2652,7 @@ fn swarm_claim_cmd(
     acdd_state::usecases::dto::StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
         run: Some(run.to_owned()),
         node: cursor.map(str::to_owned),
-        worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+        worker_id: acdd_core::contracts::ids::WorkerId::new(worker).unwrap(),
         force: false,
         worktree: None,
         session_fingerprint: None,
@@ -2671,7 +2671,7 @@ fn swarm_pass_cmd(
             run: Some(run.to_owned()),
             node: cursor.to_owned(),
             action: acdd_state::types::SubmitAction::Pass,
-            worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+            worker_id: acdd_core::contracts::ids::WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
             rejection_findings: None,
@@ -2694,7 +2694,7 @@ fn swarm_reject_cmd(
             run: Some(run.to_owned()),
             node: cursor.to_owned(),
             action: acdd_state::types::SubmitAction::Reject,
-            worker_id: acdd_core::ids::WorkerId::new(worker).unwrap(),
+            worker_id: acdd_core::contracts::ids::WorkerId::new(worker).unwrap(),
             claim_revision: None,
             test_target: None,
             rejection_findings: Some(acdd_state::types::RejectionFindings {
@@ -2982,8 +2982,8 @@ gates:
 fn save_none_task_gate_closes_container_respects_repo_lock_when_snapshot_refs_exist() {
     use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch};
     use crate::common::Workspace;
-    use acdd_core::ids::WorkerId;
-    use acdd_core::lock::acquire_exclusive;
+    use acdd_core::contracts::ids::WorkerId;
+    use acdd_core::platform::lock::acquire_exclusive;
     use acdd_core::response::Detail;
     use acdd_state::types::SubmitAction;
     use acdd_state::usecases::dto::{
@@ -4369,7 +4369,7 @@ fn setup_swarm_test_repo(
 
 #[test]
 fn wave3_r2_defect_regressions_matrix() {
-    use acdd_core::ids::WorkerId;
+    use acdd_core::contracts::ids::WorkerId;
     use acdd_state::harness::RunHarness;
     use acdd_state::machine::graph::is_post_task_root_node;
     use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
@@ -4455,7 +4455,7 @@ gates:
         &count_prof,
         &acdd_state::machine::BuildGraphInput {
             run_id: RunId::new("run-count-2a").unwrap(),
-            run_name: acdd_core::ids::RunName::new("count-2a").unwrap(),
+            run_name: acdd_core::contracts::ids::RunName::new("count-2a").unwrap(),
             collection: None,
             workspace: "/repo".to_owned(),
             spec_path: None,
@@ -5286,9 +5286,10 @@ gates:
         NodeStatus::Ready,
         "sequential second_swarm must materialize and activate"
     );
-    let second_cursor = acdd_core::ids::NodeCursor::from_node_id(&second_shard_gate.node_id)
-        .unwrap()
-        .to_string();
+    let second_cursor =
+        acdd_core::contracts::ids::NodeCursor::from_node_id(&second_shard_gate.node_id)
+            .unwrap()
+            .to_string();
     h4.execute(
         &cfg,
         &provider,
@@ -5428,7 +5429,7 @@ gates:
                 && n.gate_id == "top_swarm"
         })
         .unwrap();
-    let top_cursor = acdd_core::ids::NodeCursor::from_node_id(&top_shard_gate.node_id)
+    let top_cursor = acdd_core::contracts::ids::NodeCursor::from_node_id(&top_shard_gate.node_id)
         .unwrap()
         .to_string();
     h5.execute(
@@ -6832,7 +6833,7 @@ gates:
                 spec_path: None,
                 spec_paths: Vec::new(),
                 goal: Some("swarm container coord".to_owned()),
-                run_name: Some(acdd_core::ids::RunName::new("swarm-coord-bb").unwrap()),
+                run_name: Some(acdd_core::contracts::ids::RunName::new("swarm-coord-bb").unwrap()),
                 workflow: Some(".acdd/workflows/swarm_coord.yaml".to_owned()),
                 scope: vec!["src/".to_owned()],
                 target_base: None,
@@ -7284,7 +7285,7 @@ gates:
                     claim: ClaimReq {
                         run: Some(run_str.clone()),
                         node: None,
-                        worker_id: acdd_core::ids::WorkerId::new("w-cas-1").unwrap(),
+                        worker_id: acdd_core::contracts::ids::WorkerId::new("w-cas-1").unwrap(),
                         session_fingerprint: None,
                         force: false,
                         steal_remote: false,
@@ -7303,7 +7304,7 @@ gates:
                     claim: ClaimReq {
                         run: Some(run_str.clone()),
                         node: None,
-                        worker_id: acdd_core::ids::WorkerId::new("w-cas-2").unwrap(),
+                        worker_id: acdd_core::contracts::ids::WorkerId::new("w-cas-2").unwrap(),
                         session_fingerprint: None,
                         force: false,
                         steal_remote: false,
@@ -7382,7 +7383,7 @@ gates:
                     claim: ClaimReq {
                         run: Some(run_str.clone()),
                         node: None,
-                        worker_id: acdd_core::ids::WorkerId::new(&worker).unwrap(),
+                        worker_id: acdd_core::contracts::ids::WorkerId::new(&worker).unwrap(),
                         session_fingerprint: None,
                         force: false,
                         steal_remote: false,
@@ -7673,7 +7674,7 @@ status: active
                     .execute(StateCommand::Claim(acdd_state::usecases::dto::ClaimReq {
                         run: Some(run_id.clone()),
                         node: Some(cursor.to_owned()),
-                        worker_id: acdd_core::ids::WorkerId::new("w1").unwrap(),
+                        worker_id: acdd_core::contracts::ids::WorkerId::new("w1").unwrap(),
                         session_fingerprint: None,
                         force: false,
                         steal_remote: false,
@@ -7712,14 +7713,14 @@ status: active
 
 #[test]
 fn mixed_save_none_and_mutating_shards_share_gate_level_contention_and_need_call_zero_tree() {
+    use acdd_core::contracts::ids::{TreeOid, WorkerId};
+    use acdd_core::contracts::schema::SchemaDef;
     use acdd_core::errors::ErrorCode;
-    use acdd_core::ids::{TreeOid, WorkerId};
     use acdd_core::ports::{
         ActionCapability, CompositeDomainProvider, DomainActionReq, DomainActionResult,
         DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
     };
     use acdd_core::response::Detail;
-    use acdd_core::schema::SchemaDef;
     use acdd_state::types::SubmitAction;
     use acdd_state::usecases::dto::{
         ClaimReq, ClearReq, NextReq, ShowReq, StartReq, StateCommand, StateCommandOutput,

@@ -2,7 +2,7 @@
 
 use super::enums::{BlackboardStatus, BlackboardTopic, RunStatus, TerminalStatus};
 use super::records::{BlackboardRecord, RunRecord, RunTombstoneRecord};
-use acdd_core::ids::{CommitOid, RunId, RunName};
+use acdd_core::contracts::ids::{CommitOid, RunId, RunName};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

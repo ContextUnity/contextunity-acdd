@@ -1,6 +1,6 @@
 //! Language-owned import and receiver resolution used by the shared linker.
 
-pub(crate) use super::types::{
+pub(crate) use super::model::types::{
     import_provider_modules, insert_package_export, package_export, BuiltinPropertyLookup,
 };
 
@@ -40,7 +40,7 @@ pub(in crate::linker) fn receiver_language_requires_static(node: &crate::models:
     crate::languages::by_id(node.language.as_str())
         .is_some_and(|profile| profile.linker().receiver_requires_static())
 }
-pub use super::types::{ModulesByNamespace, PackageExports};
+pub use super::model::types::{ModulesByNamespace, PackageExports};
 pub(crate) use crate::languages::profile::{
     resolve_default_import, FileRelationContext, LanguageLinker, GENERIC_LINKER,
 };
@@ -67,21 +67,21 @@ pub(crate) struct ImplementationSource<'a, 'b> {
 
 /// Inputs for looking through explicit module reexports.
 pub(crate) struct ExplicitReexport<'a, 'b> {
-    pub(in crate::linker) input: &'b super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) file_module: &'b str,
     pub(in crate::linker) target: &'b ExplicitModuleTarget,
     pub(in crate::linker) lookup_key: &'b mut String,
 }
 
 pub(crate) struct ExplicitModuleVisibility<'a, 'b> {
-    pub(in crate::linker) input: &'b super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) node: &'b crate::models::Node,
     pub(in crate::linker) file_module: &'b str,
 }
 
 /// Scope and import positions used to decide whether an alias is visible.
 pub(crate) struct ImportVisibility<'a, 'b, 'keys> {
-    pub(in crate::linker) input: &'b super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) path: &'b str,
     pub(in crate::linker) aliases: &'b hashbrown::HashMap<
         &'keys str,
@@ -170,7 +170,7 @@ pub(crate) struct ReferenceWorkspace<'a> {
 
 /// Borrowed per-file import resolution state passed to language-owned wildcard and re-export hooks.
 pub(crate) struct ImportScopeState<'a, 'b, 'file> {
-    pub(in crate::linker) input: &'b super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) path: &'b str,
     pub(in crate::linker) file_module: &'b str,
     pub(in crate::linker) facts: &'a crate::models::Facts,
@@ -179,8 +179,10 @@ pub(crate) struct ImportScopeState<'a, 'b, 'file> {
         &'file str,
         hashbrown::HashMap<&'a str, Vec<&'a crate::models::Node>>,
     >,
-    pub(in crate::linker) external_aliases:
-        &'b mut hashbrown::HashMap<&'file str, super::resolution::context::ExternalAliases<'a>>,
+    pub(in crate::linker) external_aliases: &'b mut hashbrown::HashMap<
+        &'file str,
+        crate::linker::resolution::context::ExternalAliases<'a>,
+    >,
     pub(in crate::linker) lookup_key: &'b mut String,
 }
 
@@ -198,7 +200,7 @@ pub(crate) struct SemanticContextPrep<'a> {
 pub(crate) trait ReferenceExtensionFactory<'a>: Send + Sync {
     fn prepare<'file>(
         &'file self,
-        input: &'file super::resolution::input::ResolutionInput<'a>,
+        input: &'file crate::linker::resolution::input::ResolutionInput<'a>,
         path: &'file str,
         references: &'file [crate::models::Reference],
         language_context: &'file crate::languages::LanguageContext,
@@ -235,7 +237,7 @@ pub(crate) trait ReferenceExtension {
 
 /// Borrowed state used by language-owned reference dispatch.
 pub struct ReferencePhase<'a, 'b> {
-    pub(in crate::linker) input: &'b super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) reference: &'b crate::models::Reference,
     pub(in crate::linker) profile: Option<&'a dyn crate::languages::LanguageProfile>,
     pub(in crate::linker) owner: Option<&'a crate::models::Node>,
@@ -273,7 +275,7 @@ impl ReferencePhase<'_, '_> {
                 nodes.iter().copied().find(|node| {
                     node.path == *self.path
                         && node.kind == NodeKind::TemplateScope
-                        && super::types::has_node_binding(
+                        && super::model::types::has_node_binding(
                             self.input.interner,
                             self.input.node_bindings,
                             &node.id,

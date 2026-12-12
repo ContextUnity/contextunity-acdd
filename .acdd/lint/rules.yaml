@@ -9,13 +9,13 @@ rules:
       paths:
         - "crates/acdd-core/src/fs.rs"
         - "crates/acdd-core/src/git.rs"
-        - "crates/acdd-core/src/lock.rs"
-        - "crates/acdd-core/src/sys.rs"
+        - "crates/acdd-core/src/platform/lock.rs"
+        - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-core/src/config/loader.rs"
         - "crates/acdd-core/src/config/refs.rs"
       external_symbols: ["std::fs", "std::process", "std::net", "std::env"]
     message: "Pure acdd-core leaf contracts must stay free of filesystem, process, network, and env I/O"
-    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git.rs, lock.rs, or sys.rs."
+    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git.rs, platform/lock.rs, or platform/sys.rs."
     examples:
       fail:
         - path: "crates/acdd-core/src/lint.rs"
@@ -302,7 +302,7 @@ rules:
       paths: ["src/**", "crates/**"]
       exclude_paths:
         - "crates/acdd-core/src/git.rs"
-        - "crates/acdd-core/src/sys.rs"
+        - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-state/src/runner/**"
         - "src/mcp/server/session.rs"
       languages: ["rust"]
@@ -316,7 +316,7 @@ rules:
       paths: ["src/**", "crates/**"]
       exclude_paths:
         - "crates/acdd-core/src/git.rs"
-        - "crates/acdd-core/src/sys.rs"
+        - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-state/src/runner/**"
         - "src/mcp/server/session.rs"
       languages: ["rust"]
@@ -476,7 +476,7 @@ rules:
         - "crates/acdd-index/src/linker/resolution/**"
         - "crates/acdd-index/src/linker/semantic_context/**"
       exclude_paths:
-        - "crates/acdd-index/src/db/lint/unused_public_api.rs"
+        - "crates/acdd-index/src/db/lint/hygiene/unused_public_api/**"
         - "crates/acdd-index/src/db/lint/arch.rs"
       languages: ["rust"]
     ast_pattern: "\"rust\""

@@ -205,20 +205,28 @@ pub(super) fn collect_array_shadow_fact(node: Syntax<'_>, source: &str, file: &m
     }
 }
 
+/// The identifier a TypeScript assignment or update writes (and, with `declarators`, declares).
+pub(super) fn written_identifier<'tree>(
+    node: Syntax<'tree>,
+    declarators: bool,
+) -> Option<Syntax<'tree>> {
+    let written = match node.kind() {
+        "assignment_expression" | "augmented_assignment_expression" => {
+            node.child_by_field_name("left")
+        }
+        "update_expression" => node.named_child(0),
+        "variable_declarator" if declarators => node.child_by_field_name("name"),
+        _ => None,
+    };
+    written.filter(|name| name.kind() == "identifier")
+}
+
 pub(super) fn collect_rebound_parameter_fact(
     node: Syntax<'_>,
     source: &str,
     file: &mut FileContext,
 ) {
-    let rebound = match node.kind() {
-        "assignment_expression" | "augmented_assignment_expression" => {
-            node.child_by_field_name("left")
-        }
-        "variable_declarator" => node.child_by_field_name("name"),
-        "update_expression" => node.named_child(0),
-        _ => None,
-    };
-    let Some(name) = rebound.filter(|name| name.kind() == "identifier") else {
+    let Some(name) = written_identifier(node, true) else {
         return;
     };
     let name = text(name, source);

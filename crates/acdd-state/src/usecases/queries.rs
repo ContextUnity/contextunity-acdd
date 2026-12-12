@@ -28,9 +28,9 @@ use crate::usecases::lifecycle::{
 };
 use crate::workflow::{GateDef, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::WORKTREES_DIR;
+use acdd_core::contracts::ids::{NodeCursor, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{canonicalize_macos_var, ScopedTempDir};
-use acdd_core::ids::{NodeCursor, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::SpecStatus;
 use std::path::Path;
@@ -142,7 +142,7 @@ fn handle_status(
         external_satisfied_deps: ext_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
 
@@ -531,7 +531,7 @@ fn handle_next(
         external_satisfied_deps: ext_deps,
         external_deps_authoritative: true,
         unintegrated_tasks,
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let schedule = compute_schedule(&graph, &obs)?;
@@ -803,7 +803,7 @@ fn read_spec_status_readonly(
 /// Borrow the root [`GateDef`] inside `profile` along `gates`.
 fn find_root_gate_def_ref<'a>(
     profile: &'a ResolvedWorkflow,
-    gates: &[acdd_core::ids::GateId],
+    gates: &[acdd_core::contracts::ids::GateId],
     skip_tasks_blocks: bool,
 ) -> Option<&'a GateDef> {
     let first = gates.first()?;
@@ -869,7 +869,7 @@ fn find_swarm_container_in_workflow<'a>(
 
 fn find_gate_path_in<'a>(
     gates: &'a [GateDef],
-    path: &[acdd_core::ids::GateId],
+    path: &[acdd_core::contracts::ids::GateId],
 ) -> Option<&'a GateDef> {
     let first = path.first()?;
     let mut current = gates.iter().find(|g| g.id == first.as_str())?;

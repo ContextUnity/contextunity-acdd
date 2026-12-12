@@ -5,13 +5,14 @@ use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::git_ops::worktree::RepoWorktreeLayout;
 use crate::machine::verify::detect_scope_violations;
 use crate::machine::{
-    compute_execution_digest, container_scope, evaluate_verify, ActionExecutionOutcome,
-    ExecutionDigestInput, MachineProfileInput, VerifyExecutionObservation, VerifyInput,
+    compute_execution_digest, container_scope, evaluate_verify, require_active_claim,
+    ActionExecutionOutcome, ExecutionDigestInput, MachineProfileInput, VerifyExecutionObservation,
+    VerifyInput,
 };
 use crate::runner::{execute_gate_commands, render_deduped_segments, CommandExecReq};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
-    CheckResultRecord, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, TraceFinishInput,
+    CheckResultRecord, GateNodeRecord, NodeKind, RunGraphSnapshot, TraceFinishInput,
     TraceStartInput, TraceStatus, ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
@@ -23,8 +24,8 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::workflow::{resolve_command_for_scope, GateDef, ResolvedWorkflow};
+use acdd_core::contracts::ids::{GateId, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{GateId, TreeOid};
 use acdd_core::ports::{
     CompositeDomainProvider, DomainActionReq, DomainCheckOutcome, DomainCheckReq,
     FreshnessObservation,
@@ -34,7 +35,7 @@ use serde_json::{json, Value};
 struct CapturedVerifyClaim {
     claim_revision: u32,
     contract_revision: u32,
-    worker_id: Option<acdd_core::ids::WorkerId>,
+    worker_id: Option<acdd_core::contracts::ids::WorkerId>,
     node_version: u64,
     worktree: Option<String>,
 }
@@ -59,34 +60,7 @@ fn verify_active_node_cas<'a>(
             )
         })?;
 
-    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "node '{node_id}' must be in_progress with an active claim before verify (status: {}, claim_revision: {})",
-                node.status, node.claim_revision
-            ),
-        ));
-    }
-    if let Some(expected_rev) = req.claim_revision {
-        if expected_rev != node.claim_revision {
-            return Err(AcddError::new(
-                ErrorCode::StaleClaimRevision,
-                format!(
-                    "verify claim_revision {expected_rev} does not match active claim_revision {} on '{node_id}'",
-                    node.claim_revision
-                ),
-            ));
-        }
-    }
-    if let Some(ref worker) = req.worker_id {
-        if node.worker_id.as_ref() != Some(worker) {
-            return Err(AcddError::new(
-                ErrorCode::TaskAlreadyClaimed,
-                format!("worker '{worker}' does not hold the active claim on '{node_id}'"),
-            ));
-        }
-    }
+    require_active_claim(node, "verify", req.claim_revision, req.worker_id.as_ref())?;
     if let Some(cap) = captured {
         if node.claim_revision != cap.claim_revision
             || node.contract_revision != cap.contract_revision
@@ -249,7 +223,7 @@ pub(crate) fn handle_verify_with_failure_return(
         req.worktree.as_deref(),
     )?;
     let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-    let started_at = acdd_core::telemetry::now_utc_iso_ms();
+    let started_at = acdd_core::platform::telemetry::now_utc_iso_ms();
     let (candidate_tree_before, pre_changed_paths, lint_changed_paths) = if skip_git_tree {
         let (pre, lint) = crate::usecases::submit::save_none_verify_paths(
             &loaded.snapshot,
@@ -500,7 +474,7 @@ pub(crate) fn handle_verify_with_failure_return(
                         failed_tests: Vec::new(),
                         check_results: Vec::new(),
                         candidate_tree_after: Some(candidate_tree_before.clone()),
-                        finished_at: acdd_core::telemetry::now_utc_iso_ms(),
+                        finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
                     })?;
                 }
                 tx.start_trace(
@@ -526,7 +500,7 @@ pub(crate) fn handle_verify_with_failure_return(
                 AcddError::new(ErrorCode::BackendConflict, "start_trace missing row id")
             })?;
             drop(call_lock);
-            acdd_core::failpoint::hit("verify_after_start_trace");
+            acdd_core::platform::failpoint::hit("verify_after_start_trace");
 
             let action_req = DomainActionReq {
                 run_id: run_id.clone(),
@@ -633,7 +607,7 @@ pub(crate) fn handle_verify_with_failure_return(
         current_tree: Some(candidate_tree_after.clone()),
         changed_paths: post_changed_paths,
         path_policy: Some(policy.clone()),
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
 
@@ -888,7 +862,7 @@ fn mark_trace_failed_if_contract_error(
             failed_tests: Vec::new(),
             check_results: Vec::new(),
             candidate_tree_after: Some(candidate_tree_before.clone()),
-            finished_at: acdd_core::telemetry::now_utc_iso_ms(),
+            finished_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
         })
     });
     drop(fail_lock);

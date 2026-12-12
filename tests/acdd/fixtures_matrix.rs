@@ -1,8 +1,8 @@
 use super::support::{base_engine_config, git_cmd, init_git_repo_on_branch, TestProvider};
 use crate::common::Workspace;
 use acdd_core::config::schema::AdapterFile;
+use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::WorkerId;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_spec::parse_spec;
 use acdd_state::harness::RunHarness;

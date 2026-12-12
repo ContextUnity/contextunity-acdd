@@ -9,7 +9,7 @@ use crate::languages::profile::ProfileLinker;
 pub(super) use crate::languages::{
     self, context::LanguageContext, dependency_registry::DependencyRegistry, types::ImportPath,
 };
-pub(super) use crate::linker::types::{
+pub(super) use crate::linker::model::types::{
     import_provider_modules, ModulesByNamespace, PackageExports,
 };
 pub(super) use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
@@ -127,12 +127,12 @@ pub(super) enum FactoryDeclarations<'a> {
 pub(crate) struct Context<'a> {
     pub(super) interner: &'a crate::interner::LinkerInterner<'a>,
     pub(in crate::linker) dependencies: &'a DependencyRegistry,
-    pub(super) named: crate::linker::named_bindings::NamedBindings<'a>,
+    pub(super) named: crate::linker::facts::named_bindings::NamedBindings<'a>,
     pub(super) flows: Option<&'a HashMap<SymbolId, &'a crate::typed_facts::FlowState>>,
     pub(in crate::linker) by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
     pub(super) by_id: &'a HashMap<SymbolId, &'a Node>,
-    pub(super) node_bindings: &'a crate::linker::types::NodeBindingIndex,
-    pub(super) node_rebindings: &'a crate::linker::types::NodeBindingIndex,
+    pub(super) node_bindings: &'a crate::linker::model::types::NodeBindingIndex,
+    pub(super) node_rebindings: &'a crate::linker::model::types::NodeBindingIndex,
     pub(super) exports: &'a HashMap<&'a str, PackageExports<'a>>,
     pub(in crate::linker) imports: HashMap<SymbolId, HashMap<SymbolId, Imported<'a>>>,
     pub(super) factory_imports: HashMap<(SymbolId, SymbolId), FactoryImport<'a>>,
@@ -366,7 +366,9 @@ impl<'a> Context<'a> {
                 })
                 || self
                     .by_qual
-                    .get(crate::linker::types::qualified(&mut key, scope, name))
+                    .get(crate::linker::model::types::qualified(
+                        &mut key, scope, name,
+                    ))
                     .into_iter()
                     .flatten()
                     .any(|node| node.path == owner.path)
@@ -462,7 +464,7 @@ impl<'a> Context<'a> {
     }
 }
 
-impl crate::linker::types::BuiltinPropertyLookup for Context<'_> {
+impl crate::linker::model::types::BuiltinPropertyLookup for Context<'_> {
     fn property_type_for_path(&self, path: &str, receiver: &str, member: &str) -> Option<String> {
         Context::property_type_for_path(self, path, receiver, member)
     }
@@ -801,7 +803,7 @@ impl<'a> Context<'a> {
                         }))
             }) || self
                 .by_qual
-                .get(crate::linker::types::qualified(
+                .get(crate::linker::model::types::qualified(
                     &mut lookup_key,
                     scope,
                     name,
@@ -884,99 +886,6 @@ impl<'a> Context<'a> {
         } < at
     }
 
-    pub(in crate::linker) fn named_target(
-        &self,
-        owner: &'a Node,
-        domain: &str,
-        key: &str,
-        origin: Option<&crate::semantic::ExtractionRuleOrigin>,
-    ) -> Symbol<'a> {
-        use crate::semantic::{NamedBindingRole, NamedTargetKind, SymbolOperand};
-        let scope = crate::linker::named_bindings::project(&owner.path, self.dependencies);
-        let Some(scope_id) = self.interner.lookup_path(scope) else {
-            return Symbol::Unknown;
-        };
-        let origin_scopes = origin.and_then(|origin| {
-            self.symbol_id(&origin.pack)
-                .zip(self.symbol_id(&origin.rule))
-                .and_then(|(pack, rule)| self.named.scopes(scope_id, pack, rule))
-        });
-        let mut scoped_ids = Vec::new();
-        if let Some(scopes) = origin_scopes {
-            scoped_ids.extend_from_slice(scopes);
-        } else {
-            scoped_ids.push(scope_id);
-        }
-        let (Some(domain), Some(key)) = (self.symbol_id(domain), self.symbol_id(key)) else {
-            return Symbol::Unknown;
-        };
-        let mut selected = None;
-        let mut count = 0usize;
-        let mut uncertain = false;
-        for scope in scoped_ids {
-            let (matching, unknown) = self.named.definitions(scope, domain, key);
-            count += matching.len();
-            selected = selected.or_else(|| matching.first());
-            uncertain |= unknown;
-        }
-        if uncertain || count == 0 {
-            return Symbol::Unknown;
-        }
-        if count != 1 {
-            return Symbol::Ambiguous;
-        }
-        let Some(definition) = selected else {
-            return Symbol::Unknown;
-        };
-        let NamedBindingRole::Definition {
-            target,
-            target_kind,
-        } = &definition.fact.role
-        else {
-            return Symbol::Unknown;
-        };
-        match target {
-            SymbolOperand::Node { id } => {
-                let Some(target) = self.interner.lookup_node(self.by_id, id) else {
-                    return Symbol::Unknown;
-                };
-                if target.path != definition.owner.path {
-                    return Symbol::Unknown;
-                }
-                match target_kind {
-                    NamedTargetKind::Object
-                        if target.kind == crate::models::tags::NodeKind::Object =>
-                    {
-                        Symbol::Type(TypeTarget::Local(target))
-                    }
-                    NamedTargetKind::ListenerScope
-                        if target.kind == crate::models::tags::NodeKind::TemplateScope =>
-                    {
-                        Symbol::Type(TypeTarget::Local(target))
-                    }
-                    NamedTargetKind::Callable
-                        if matches!(target.kind.as_str(), "function" | "method") =>
-                    {
-                        Symbol::Callable(target)
-                    }
-                    _ => Symbol::Unknown,
-                }
-            }
-            SymbolOperand::Name { expression } if *target_kind == NamedTargetKind::Callable => {
-                match self.resolve_symbol(
-                    definition.owner,
-                    expression,
-                    definition.fact.position,
-                    SymbolRole::Callable,
-                ) {
-                    symbol @ (Symbol::Callable(_) | Symbol::Ambiguous) => symbol,
-                    _ => Symbol::Unknown,
-                }
-            }
-            _ => Symbol::Unknown,
-        }
-    }
-
     /// None preserves ordinary template fallback; observed uncertainty suppresses it.
     pub(in crate::linker) fn template_named_target(
         &self,
@@ -989,7 +898,7 @@ impl<'a> Context<'a> {
         if kind != "filter" {
             return None;
         }
-        let scope = crate::linker::named_bindings::project(&owner.path, self.dependencies);
+        let scope = crate::linker::facts::named_bindings::project(&owner.path, self.dependencies);
         let Some(scope_id) = self.interner.lookup_path(scope) else {
             return Some(Symbol::Unknown);
         };
@@ -1163,80 +1072,6 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub(in crate::linker) fn named_member(
-        &self,
-        owner: &'a Node,
-        name: &str,
-        at: SourcePosition,
-    ) -> Option<Symbol<'a>> {
-        use crate::semantic::{NamedBindingRole, StaticString, ValueExpr};
-        use languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
-        let (root, _) = name.split_once('.')?;
-        let rules = self.dependencies.language_context_for_path(&owner.path);
-        for &index in rules.named_member_rules(root) {
-            let rule = &rules.syntax_rules[index];
-            let SyntaxOperation::NamedBinding {
-                domain,
-                binding: NamedBindingForm::MemberReference { root },
-            } = &rule.operation
-            else {
-                continue;
-            };
-            let Some(tail) = name
-                .strip_prefix(root.as_str())
-                .and_then(|tail| tail.strip_prefix('.'))
-            else {
-                continue;
-            };
-            let (key, member) = tail.split_once('.').unwrap_or((tail, ""));
-            let proven = self.value_flow(owner).is_some_and(|flow| {
-                flow.named_bindings().any(|fact| {
-                    fact.origin.pack == rule.pack
-                        && fact.origin.rule == rule.id
-                        && fact.position.line == at.line
-                        && matches!(fact.role, NamedBindingRole::Reference)
-                        && matches!(&fact.key, StaticString::Literal { value } if value == key)
-                })
-            });
-            if !proven {
-                return Some(Symbol::Unknown);
-            }
-            let target = self.named_target(owner, domain.as_str(), key, None);
-            if member.is_empty() {
-                return Some(target);
-            }
-            let Symbol::Type(TypeTarget::Local(object)) = target else {
-                return Some(target);
-            };
-            let Some(ValueExpr::Object { members, .. }) = self
-                .value_flow(object)
-                .and_then(|flow| flow.return_value.as_ref())
-            else {
-                return Some(Symbol::Unknown);
-            };
-            let matching: Vec<_> = members.iter().filter(|item| item.name == member).collect();
-            let [item] = matching.as_slice() else {
-                return Some(Symbol::Unknown);
-            };
-            let nodes = self
-                .interner
-                .lookup_path(&object.path)
-                .and_then(|path| self.named.positions.get(&(path, item.position)))
-                .map_or(&[][..], Vec::as_slice);
-            let matching: Vec<_> = nodes
-                .iter()
-                .copied()
-                .filter(|node| node.name == member)
-                .collect();
-            return Some(match matching.as_slice() {
-                [node] => Symbol::Callable(node),
-                [] => Symbol::Unknown,
-                _ => Symbol::Ambiguous,
-            });
-        }
-        None
-    }
-
     pub(in crate::linker) fn with_member_state(
         mut self,
         state: &'a (dyn languages::profile::LanguageMemberIndex + 'a),
@@ -1337,7 +1172,7 @@ impl<'a> Context<'a> {
         let mut lookup_key = String::with_capacity(128);
         self.classify(
             self.by_qual
-                .get(crate::linker::types::qualified(
+                .get(crate::linker::model::types::qualified(
                     &mut lookup_key,
                     &receiver.qualname,
                     member,

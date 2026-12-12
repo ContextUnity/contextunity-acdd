@@ -1,14 +1,16 @@
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::ids::{
+    CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
+};
+use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::AcddError;
 use acdd_core::git::git_command;
-use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::{
     ActionCapability, CheckCapability, CompositeDomainProvider, ContextCapability, DomainActionReq,
     DomainActionResult, DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq,
     DomainProvider, DomainToolDef, DomainToolOutput, DomainToolReq,
 };
 use acdd_core::response::ResponsePolicy;
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::subsystems::SubsystemRegistry;
 use acdd_spec::{materialize_ephemeral_goal_spec_with_options, InvariantsState, SubtaskStatus};
 use acdd_state::context::ClaimResp;
@@ -237,7 +239,7 @@ impl DomainProvider for MockHttpProvider {
     ) -> Result<Option<DomainActionResult>> {
         self.lookup_calls.fetch_add(1, Ordering::SeqCst);
         if let Some(lock_path) = self.assert_repo_lock_free.lock().unwrap().as_ref() {
-            let guard = acdd_core::lock::try_acquire_exclusive(lock_path)?;
+            let guard = acdd_core::platform::lock::try_acquire_exclusive(lock_path)?;
             assert!(
                 guard.is_some(),
                 "repo.lock '{}' must be released before lookup_action_result",

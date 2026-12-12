@@ -2,8 +2,8 @@ use super::support::{
     base_engine_config, git_cmd, init_git_repo_on_branch, pass_review_json, TestProvider,
 };
 use crate::common::Workspace;
+use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::WorkerId;
 use acdd_state::types::{
     BlackboardTopic, FindingItem, FindingSeverity, NodeStatus, RejectionFindings, RejectionKind,
     RunStatus, SubmitAction,
@@ -1223,7 +1223,7 @@ gates:
 #[test]
 fn code_review_signals_real_git_multi_round_and_budget_matrix() {
     use acdd_core::config::Adapter;
-    use acdd_core::ids::{GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid};
+    use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid};
     use acdd_core::path_policy::WorkspacePathPolicy;
     use acdd_core::ports::{DomainContextReq, DomainTaskScope};
     use acdd_state::context::render_claim_prompt_markdown;

@@ -1,7 +1,7 @@
 use crate::models::Node;
 use crate::semantic::SourcePosition;
 
-use super::super::{semantic_context::Context, value_flow::TypeTarget};
+use crate::linker::{semantic_context::Context, value_flow::TypeTarget};
 
 pub(in crate::linker) fn external_factory_result<'a>(
     context: &Context<'a>,

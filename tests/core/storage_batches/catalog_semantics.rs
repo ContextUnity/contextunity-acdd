@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 #[cfg(feature = "lang-python")]
 #[test]
 fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
-    use acdd_index::typed_facts::SymbolCatalog;
     let stored_local_facts = |connection: &Connection, path: &str| -> anyhow::Result<Facts> {
         let blob: Vec<u8> = connection.query_row(
             "SELECT facts_blob FROM local_facts WHERE path=?1",
@@ -97,7 +96,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
         .filter(|edge| edge.kind == "calls")
         .map(|edge| (edge.src.clone(), edge.dst.clone(), edge.kind.clone()))
         .collect();
-    let catalog = SymbolCatalog::from_facts(full.clone());
+    let catalog = catalog_from_facts(full.clone());
     let actual = crate::common::link_catalog(&catalog);
 
     let database = workspace.root().join(".acdd/catalog.sqlite");
@@ -161,7 +160,7 @@ fn lean_symbol_catalog_retains_no_full_facts_in_memory() -> anyhow::Result<()> {
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let route_stored_facts = stored_local_facts(&route_connection, "catalog/urls.py")?;
-    let route_catalog = SymbolCatalog::from_facts(BTreeMap::from([(
+    let route_catalog = catalog_from_facts(BTreeMap::from([(
         "catalog/urls.py".into(),
         route_stored_facts.clone(),
     )]));
@@ -468,22 +467,24 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
         );
     }
 
-    // 2. `acdd_core::lock` generation lock contention and release on guard drop.
+    // 2. `acdd_core::platform::lock` generation lock contention and release on guard drop.
     let lock_path = ws.path(".acdd/generation.lock");
-    let excl = acdd_core::lock::acquire_exclusive(&lock_path)?;
+    let excl = acdd_core::platform::lock::acquire_exclusive(&lock_path)?;
     assert!(
-        acdd_core::lock::try_acquire_exclusive(&lock_path)?.is_none(),
+        acdd_core::platform::lock::try_acquire_exclusive(&lock_path)?.is_none(),
         "exclusive lock must contend against second exclusive lock"
     );
     let zero_timeout = std::time::Duration::ZERO;
     let poll = std::time::Duration::from_millis(1);
     assert!(
-        acdd_core::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll).is_err(),
+        acdd_core::platform::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll).is_err(),
         "exclusive lock must contend against shared lock"
     );
     drop(excl);
-    let shared_a = acdd_core::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll)?;
-    let shared_b = acdd_core::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll)?;
+    let shared_a =
+        acdd_core::platform::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll)?;
+    let shared_b =
+        acdd_core::platform::lock::acquire_shared_bounded(&lock_path, zero_timeout, poll)?;
     drop((shared_a, shared_b));
 
     // 3. `open_raw_confined_readonly` reads WAL-header snapshots without `-shm`, including in read-only directories.
@@ -528,4 +529,15 @@ fn storage_lock_and_confined_wal_seam_matrix() -> anyhow::Result<()> {
     );
 
     Ok(())
+}
+
+fn catalog_from_facts(files: BTreeMap<String, Facts>) -> acdd_index::typed_facts::SymbolCatalog {
+    let mut catalog = acdd_index::typed_facts::SymbolCatalog::default();
+    for (path, facts) in files {
+        catalog.insert_typed(
+            path,
+            acdd_index::typed_facts::TypedFacts::from_public(facts),
+        );
+    }
+    catalog
 }

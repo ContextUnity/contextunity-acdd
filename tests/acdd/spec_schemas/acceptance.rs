@@ -1,8 +1,8 @@
 //! End-to-end AC-006 universal spec schemas and memory acceptance seam tests (Wave 6).
 
 use acdd_core::config::load_adapter;
+use acdd_core::contracts::ids::WorkerId;
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::WorkerId;
 use acdd_core::response::Detail;
 use acdd_spec::overlay::NoopRuntimeOverlay;
 use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};

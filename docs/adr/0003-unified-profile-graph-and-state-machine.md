@@ -22,7 +22,7 @@ Maintaining separate execution engines, storage tables, and CLI/MCP surfaces for
 All lifecycle execution collapses onto two orthogonal primitives across `crates/acdd-spec` and `crates/acdd-state`:
 
 1. **`WorkflowDef` (`version: 2`)**: Declarative YAML graph (`inherit`, `git:`, `save:`, `tags:`, `protected_paths:`, `default_tools:`, `modules:`, `limits:`, `agents:`, `commands:`, `scope_args_by_pattern:`, `proofs:`, `guidance:`, `contours:`, `gate_templates:`, `gates:` or mutually exclusive `gates_patch:`). Agents under `agents:` (adding built-in `coordinator: { mode: inline }`) declare execution mode, model preferences, optional `runner:`, and structured `reuse:` (`never | on_reject | always | { policy, max_reuses?, max_context_tokens? }`). Save policies use mutually exclusive variants (`none | readonly | snapshot | commit | handoff: { archive, prune, commit_scope, immutable, scope_mode?: lazy|strict|off, repack?: none|linear|by_task|last|squash, report? }`). Embedded baselines are strictly three core workflows (`base`, `code`, `documentation`), while auxiliary templates (`audit`, `spec_planning`, `hotfix`) ship under `skills/acdd/references/acdd-workflow-examples/`. `.acdd/workflows/default.yaml` automatically becomes the workspace default when present (discovered via `workflows_dirs`, default `[".acdd/workflows"]`), while `in_place` is an execution mode (`--in-place` or `git.isolation: in_place` in a workflow) that neutralizes `save: commit` to `none`. Strict `deny_unknown_fields` parsing rejects legacy or invalid workflow YAML (`ACDD_WORKFLOW_SCHEMA_INVALID`) separately from specification validation failures (`ACDD_SPEC_SCHEMA_INVALID`), and gate `save.report` materializes reports strictly under `.acdd/reports/*.{md,json}` on pass (`SubmitResp.report_path`).
-2. **`Run`**: One active or completed execution instance bound to a `SpecDocument` (`docs/milestones/*.md`, `docs/plans/*.md`, parsed and statically validated in `crates/acdd-spec` over `SpecRuntimeOverlay`) or an ephemeral `--goal` specification (`.acdd/run/<run_id>/spec.md`, with optional `inputs` and `event`) and materialized into a `gate_nodes` DAG addressed by validated [`NodeCursor`](../../crates/acdd-core/src/ids.rs) and `GateSelector` identifiers.
+2. **`Run`**: One active or completed execution instance bound to a `SpecDocument` (`docs/milestones/*.md`, `docs/plans/*.md`, parsed and statically validated in `crates/acdd-spec` over `SpecRuntimeOverlay`) or an ephemeral `--goal` specification (`.acdd/run/<run_id>/spec.md`, with optional `inputs` and `event`) and materialized into a `gate_nodes` DAG addressed by validated [`NodeCursor`](../../crates/acdd-core/src/contracts/ids.rs) and `GateSelector` identifiers.
 
 ### 2. Node Hierarchy, `SpecDocument`, and `blueprint_synthesis`
 
@@ -62,8 +62,8 @@ to:
     - "crates/acdd-state/src/usecases/**"
     - "crates/acdd-core/src/fs.rs"
     - "crates/acdd-core/src/git.rs"
-    - "crates/acdd-core/src/lock.rs"
-    - "crates/acdd-core/src/sys.rs"
+    - "crates/acdd-core/src/platform/lock.rs"
+    - "crates/acdd-core/src/platform/sys.rs"
   external_symbols: ["std::fs", "std::process", "std::net", "std::env", "std::time::SystemTime", "std::time::Instant", "rusqlite"]
 include_tests: false
 ```

@@ -1,4 +1,4 @@
-use acdd_core::lock::{acquire_exclusive_bounded, acquire_shared_bounded, FileLockGuard};
+use acdd_core::platform::lock::{acquire_exclusive_bounded, acquire_shared_bounded, FileLockGuard};
 use anyhow::{bail, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ pub fn release_idle_readers(path: &Path) -> Result<IdleReadersGuard> {
 }
 
 /// Counts registrations for a reader, for lifecycle regression checks.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn idle_reader_registration_count(reader: &Arc<IdleReader>) -> Result<usize> {
     let readers = READERS
         .get_or_init(Default::default)
@@ -174,7 +174,7 @@ pub fn shared_lock(path: &Path) -> Result<FileLockGuard> {
 pub fn try_shared_lock_existing(path: &Path) -> Result<FileLockGuard> {
     #[cfg(unix)]
     {
-        match acdd_core::lock::try_acquire_existing_shared(&suffix(path, ".lock"))? {
+        match acdd_core::platform::lock::try_acquire_existing_shared(&suffix(path, ".lock"))? {
             Some(guard) => Ok(guard),
             None => bail!("database writer holds exclusive generation lock"),
         }

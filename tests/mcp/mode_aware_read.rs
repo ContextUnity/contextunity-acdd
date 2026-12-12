@@ -364,7 +364,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         &adapter,
         &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
-            mode: acdd_core::model::ReadMode::Lines,
+            mode: acdd_core::contracts::model::ReadMode::Lines,
             start_line: Some(2),
             line_count: Some(4),
             include_hints: true,
@@ -389,7 +389,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         &acdd_index::reader::ReadRequest {
             path: Some("src/core/lib.rs".to_string()),
             selector: Some("core_outer".to_string()),
-            mode: acdd_core::model::ReadMode::Snippet,
+            mode: acdd_core::contracts::model::ReadMode::Snippet,
             ..Default::default()
         },
         &opts,
@@ -404,7 +404,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
         &acdd_index::reader::ReadRequest {
             path: None,
             selector: Some("core_outer".to_string()),
-            mode: acdd_core::model::ReadMode::Snippet,
+            mode: acdd_core::contracts::model::ReadMode::Snippet,
             ..Default::default()
         },
         &opts,
@@ -792,7 +792,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     .unwrap();
     let single_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/a.rs".into()]),
-        mode: acdd_core::model::ReadMode::Search,
+        mode: acdd_core::contracts::model::ReadMode::Search,
         pattern: Some("target".into()),
         include_hints: true,
         ..Default::default()
@@ -816,7 +816,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
             "src/c.rs".into(),
             "src/d.rs".into(),
         ]),
-        mode: acdd_core::model::ReadMode::Search,
+        mode: acdd_core::contracts::model::ReadMode::Search,
         pattern: Some("target".into()),
         include_hints: true,
         ..Default::default()
@@ -839,7 +839,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     );
     let glob_batch_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/*.rs".into(), "extra".into()]),
-        mode: acdd_core::model::ReadMode::Search,
+        mode: acdd_core::contracts::model::ReadMode::Search,
         pattern: Some("target".into()),
         include_hints: true,
         ..Default::default()
@@ -869,7 +869,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let sym_snip_req = acdd_index::reader::ReadRequest {
         selector: Some("prod_target".into()),
         path: Some("src/a.rs".into()),
-        mode: acdd_core::model::ReadMode::Snippet,
+        mode: acdd_core::contracts::model::ReadMode::Snippet,
         include_hints: true,
         ..Default::default()
     };
@@ -898,7 +898,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let same_file_miss_req = acdd_index::reader::ReadRequest {
         selector: Some("unannotated_in_a".into()),
         path: Some("src/a.rs".into()),
-        mode: acdd_core::model::ReadMode::Snippet,
+        mode: acdd_core::contracts::model::ReadMode::Snippet,
         include_hints: true,
         ..Default::default()
     };
@@ -931,7 +931,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let batch_snip_req = acdd_index::reader::ReadRequest {
         paths: Some(vec!["src/a.rs".into(), "src/other.rs".into()]),
         selector: Some("prod_target".into()),
-        mode: acdd_core::model::ReadMode::Snippet,
+        mode: acdd_core::contracts::model::ReadMode::Snippet,
         include_hints: true,
         ..Default::default()
     };

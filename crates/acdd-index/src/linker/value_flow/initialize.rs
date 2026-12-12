@@ -195,8 +195,8 @@ fn field_owner<'a>(
         .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
         .as_str()
         .and_then(|name| {
-            let clean =
-                crate::linker::types::receiver_type_name(name).unwrap_or(Cow::Borrowed(name));
+            let clean = crate::linker::model::types::receiver_type_name(name)
+                .unwrap_or(Cow::Borrowed(name));
             match resolver.resolve_symbol(
                 owner,
                 clean.as_ref(),

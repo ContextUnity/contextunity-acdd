@@ -8,11 +8,14 @@ mod components;
 pub(crate) mod context;
 mod factories;
 mod preparation;
+mod shadowing;
+mod symbol_resolution;
 mod type_resolution;
 
 pub(in crate::linker) use context::{Context, Imported, LanguageMemberLookup, Member};
 
 use crate::languages::profile::ProfileLinker;
+
 use context::*;
 
 pub(in crate::linker) fn component_names(
@@ -36,7 +39,7 @@ impl<'a> Context<'a> {
         dependencies: &'a languages::dependency_registry::DependencyRegistry,
     ) -> Self {
         self.flows = flows;
-        self.named = super::named_bindings::NamedBindings::build_lookup(
+        self.named = super::facts::named_bindings::NamedBindings::build_lookup(
             all,
             self.interner,
             flows,

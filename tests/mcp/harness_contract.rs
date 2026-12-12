@@ -557,7 +557,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
             DomainCapabilities {
                 checks: vec![CheckCapability {
                     name: "ping".into(),
-                    input_schema: acdd_core::schema::SchemaDef::object(),
+                    input_schema: acdd_core::contracts::schema::SchemaDef::object(),
                 }],
                 context: vec![ContextCapability::simple("status")],
                 ..DomainCapabilities::default()

@@ -1,4 +1,5 @@
 use acdd_core::config::default_specs;
+use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::ports::{
     ActionCapability, CheckCapability, CompositeDomainProvider, ContextCapability,
     ContextScopeMode, DomainActionReq, DomainActionResult, DomainCapabilities, DomainCheckOutcome,
@@ -6,7 +7,6 @@ use acdd_core::ports::{
     DomainToolReq,
 };
 use acdd_core::response::ResponsePolicy;
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::subsystems::SubsystemRegistry;
 use acdd_state::usecases::StateEngineConfig;
 use serde_json::{json, Value};

@@ -16,6 +16,7 @@ use gates::{collect_all_task_gate_ids, validate_gate_container, GateScopeKind};
 use refs::{is_subsystem_effectively_enabled, validate_tool_name};
 
 use crate::types::SaveAction;
+use acdd_core::config::ensure_not_blank;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::is_valid_scope_glob;
 use acdd_core::ports::CompositeDomainProvider;
@@ -163,19 +164,12 @@ fn validate_proof_catalog(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
 
 fn validate_agents(profile: &ResolvedWorkflow) -> Result<(), AcddError> {
     for (name, agent) in &profile.agents {
-        if name.trim().is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                "agent name cannot be empty",
-            ));
-        }
+        ensure_not_blank(name, "agent name cannot be empty")?;
         if let Some(runner) = &agent.runner {
-            if runner.trim().is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("agents.{name}.runner cannot be empty when specified"),
-                ));
-            }
+            ensure_not_blank(
+                runner,
+                format!("agents.{name}.runner cannot be empty when specified"),
+            )?;
         }
     }
     Ok(())

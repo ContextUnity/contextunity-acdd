@@ -292,7 +292,7 @@ pub(in crate::machine::submit) fn reset_reentry_before_anchor<'a>(
 /// Build an [`ArtifactKind::Findings`] record with optional reset and barrier metadata.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::machine::submit) fn build_findings_artifact(
-    run_id: &acdd_core::ids::RunId,
+    run_id: &acdd_core::contracts::ids::RunId,
     node_id: &str,
     claim_revision: u32,
     findings: &RejectionFindings,

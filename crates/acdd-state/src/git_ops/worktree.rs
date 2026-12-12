@@ -2,11 +2,11 @@
 
 use super::exec::{run_git_checked, run_git_raw, run_git_stdout};
 use super::snapshot::parse_canonical_revision;
+use acdd_core::contracts::ids::{CommitOid, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{atomic_write, checked_child, ensure_confined_dir_all, open_confined};
-use acdd_core::ids::{CommitOid, RunId};
-use acdd_core::lock::{try_acquire_exclusive, FileLockGuard};
 use acdd_core::path_policy::normalize_rel_path;
+use acdd_core::platform::lock::{try_acquire_exclusive, FileLockGuard};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Read;

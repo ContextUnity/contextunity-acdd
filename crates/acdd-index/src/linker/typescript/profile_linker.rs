@@ -8,12 +8,12 @@ use crate::languages::{
         dom::typed_dom_receiver,
     },
 };
+use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
     insert_package_export, package_export, resolve_default_import, BuiltinPropertyLookup,
     ImportContext, ImportNormalizationContext, ImportResolution, LanguageLinker,
     ModulesByNamespace, PackageExports,
 };
-use crate::linker::types::NodeBindingIndex;
 use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{tags::EdgeKind, Facts, Node};
 use hashbrown::{HashMap, HashSet};
@@ -596,7 +596,7 @@ impl LanguageLinker for TypeScriptLinker {
             return false;
         };
         if emit {
-            super::super::resolution::context::emit_inferred(
+            crate::linker::resolution::context::emit_inferred(
                 phase.graph,
                 phase.path,
                 phase.reference,
@@ -613,7 +613,7 @@ impl LanguageLinker for TypeScriptLinker {
         first: &str,
         configured: Option<&'a str>,
     ) -> Option<&'a str> {
-        super::super::javascript::resolution::builtin_origin(first, Some(profile), configured)
+        crate::linker::javascript::resolution::builtin_origin(first, Some(profile), configured)
     }
 
     fn script_receiver_syntax(&self) -> bool {

@@ -112,7 +112,7 @@ pub(crate) fn handle_sync_dyn(
         let obs = ValidatedObservations {
             external_satisfied_deps: ext_deps,
             external_deps_authoritative: true,
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
 
@@ -250,7 +250,7 @@ pub(crate) fn handle_clear_dyn(
             .collect();
 
         let spec_doc = read_spec_readonly(config, &snapshot.run);
-        let closed_at = acdd_core::telemetry::now_utc_iso_ms();
+        let closed_at = acdd_core::platform::telemetry::now_utc_iso_ms();
         let tombstone_seed = RunTombstoneRecord {
             run_id: snapshot.run.run_id.clone(),
             run_name: snapshot.run.run_name.clone(),

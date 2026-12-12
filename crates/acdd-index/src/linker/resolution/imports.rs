@@ -2,12 +2,12 @@ use super::context::*;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{LanguageFamily, LanguageProfile};
 use crate::linker::{
+    model::types::qualified,
     semantic_context,
     traits::{
         import_provider_modules, ImportContext, ImportResolution, ImportScopeState, LanguageLinker,
         GENERIC_LINKER,
     },
-    types::qualified,
 };
 use crate::models::tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind};
 use crate::models::{Node, ReceiverHint, Reference};

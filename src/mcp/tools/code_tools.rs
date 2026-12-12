@@ -252,7 +252,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
                 )
             };
             let mode = p.read.resolved_mode();
-            let mut result = if mode == acdd_core::model::ReadMode::Delta {
+            let mut result = if mode == acdd_core::contracts::model::ReadMode::Delta {
                 let locked = acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
                     &server.db,
                     &server.root,

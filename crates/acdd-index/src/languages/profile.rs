@@ -15,7 +15,7 @@ use crate::languages::{
     },
 };
 use crate::linker::{
-    types::{BuiltinPropertyLookup, ModulesByNamespace, NodeBindingIndex, PackageExports},
+    model::types::{BuiltinPropertyLookup, ModulesByNamespace, NodeBindingIndex, PackageExports},
     value_flow::types::{ReadTrace, SemanticResolver, TypeTarget, ValueFlowLookup},
 };
 use crate::models::{
@@ -185,7 +185,7 @@ pub(crate) struct FileRelationContext<'ctx, 'a> {
     /// Nodes grouped by interned symbol ID.
     pub by_id: &'ctx HashMap<SymbolId, &'a Node>,
     /// Prepared framework semantic facts.
-    pub prepared_semantic_facts: &'ctx crate::linker::semantic_facts::PreparedSemanticFacts<'a>,
+    pub prepared_semantic_facts: &'ctx crate::linker::facts::semantic::PreparedSemanticFacts<'a>,
     /// Mutable per-file output graph.
     pub graph: &'ctx mut crate::models::compact_graph::CompactGraph,
 }
@@ -1556,7 +1556,7 @@ pub(crate) trait LanguageLinker: Send + Sync {
         _path: &str,
         _dependencies: &DependencyRegistry,
         _try_qualified: bool,
-    ) -> Option<crate::linker::types::ReceiverType<'a>> {
+    ) -> Option<crate::linker::model::types::ReceiverType<'a>> {
         None
     }
     fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
