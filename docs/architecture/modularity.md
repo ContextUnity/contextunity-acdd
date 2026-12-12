@@ -148,6 +148,108 @@ ast_pattern: 'std::process::Command::new("git")'
 include_tests: false
 ```
 
+Host transport and presentation callers (`src/cli`, `src/mcp`, `src/engine`) open the code-map through `WorkspaceServices` (`open_locked_codemap`, `open_or_rebuild_codemap`, `open_strict_readonly_codemap`). `src/mcp/server/admission.rs` is the MCP connection-cache owner and opens it directly. `src/mcp/tools/code_tools.rs` (delta-read snapshot with the request-root fallback) and `src/engine/guide.rs` (`src/engine` cannot import `src/state_bridge` under `ARCH-ENGINE-PURE`) are tracked exceptions excluded from these rules; routing them through `WorkspaceServices` is debt to remove in a follow-up. `src/state_bridge/**` is the composition root itself and is outside these rules.
+
+```acdd-rule
+id: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
+  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  languages: ["rust"]
+ast_pattern: "CodeMapReader::$OPEN($$$ARGS)"
+include_tests: false
+message: "Host callers open the code-map through WorkspaceServices instead of constructing CodeMapReader directly"
+fix: "Call WorkspaceServices::open_locked_codemap, open_or_rebuild_codemap, or open_strict_readonly_codemap instead of CodeMapReader::open*."
+examples:
+  fail:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = CodeMapReader::open_locked(db, root); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(services: &Services) { let _ = services.open_locked_codemap(); }
+  skip:
+    - path: "src/mcp/server/admission.rs"
+      code: |
+        pub fn owner(db: &std::path::Path, root: &std::path::Path) { let _ = CodeMapReader::open(db, root); }
+```
+
+```acdd-rule
+id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-QUALIFIED
+invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
+  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  languages: ["rust"]
+ast_pattern: "acdd_index::db::CodeMapReader::$OPEN($$$ARGS)"
+include_tests: false
+message: "Host callers open the code-map through WorkspaceServices instead of constructing CodeMapReader directly"
+fix: "Call WorkspaceServices::open_locked_codemap, open_or_rebuild_codemap, or open_strict_readonly_codemap instead of acdd_index::db::CodeMapReader::open*."
+examples:
+  fail:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = acdd_index::db::CodeMapReader::open(db, root); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(services: &Services) { let _ = services.open_locked_codemap(); }
+```
+
+```acdd-rule
+id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-SESSION
+invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
+  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  languages: ["rust"]
+ast_pattern: "LockedCodeMapSession::$OPEN($$$ARGS)"
+include_tests: false
+message: "Host callers open code-map sessions through WorkspaceServices instead of constructing LockedCodeMapSession directly"
+fix: "Call WorkspaceServices::open_strict_readonly_codemap or open_or_rebuild_codemap instead of LockedCodeMapSession::open*."
+examples:
+  fail:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = LockedCodeMapSession::open_strict_readonly_snapshot(db, root, None); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(services: &Services) { let _ = services.open_strict_readonly_codemap(); }
+```
+
+```acdd-rule
+id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-SESSION-QUALIFIED
+invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
+severity: error
+kind: ast_pattern
+from:
+  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
+  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  languages: ["rust"]
+ast_pattern: "acdd_index::db::LockedCodeMapSession::$OPEN($$$ARGS)"
+include_tests: false
+message: "Host callers open code-map sessions through WorkspaceServices instead of constructing LockedCodeMapSession directly"
+fix: "Call WorkspaceServices::open_strict_readonly_codemap or open_or_rebuild_codemap instead of acdd_index::db::LockedCodeMapSession::open*."
+examples:
+  fail:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(db, root, None); }
+  pass:
+    - path: "src/cli/sample.rs"
+      code: |
+        pub fn good(services: &Services) { let _ = services.open_strict_readonly_codemap(); }
+```
+
 ```acdd-rule
 id: INV-NO-DEAD-CODE-SHIMS
 invariant: INV-NO-DEAD-CODE-SHIMS

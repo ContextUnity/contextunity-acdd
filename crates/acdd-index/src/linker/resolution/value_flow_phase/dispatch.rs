@@ -655,9 +655,10 @@ where
         }
         scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
     }
-    let receiver_name = q.owner.zip(ctx.profile).is_some_and(|(n, p)| {
-        ctx.language_linker.resolve_receiver(p, q.first, n)
-    });
+    let receiver_name = q
+        .owner
+        .zip(ctx.profile)
+        .is_some_and(|(n, p)| ctx.language_linker.resolve_receiver(p, q.first, n));
     let known_receiver = !q.tail.is_empty()
         && receiver_name
         && q.owner.is_some_and(|n| {

@@ -699,7 +699,7 @@ pub struct Lint {
     pub file_path: Option<String>,
     /// Optional lint categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`); omit for default `[arch, syntax, docs]`.
     pub categories: Option<Vec<LintCategory>>,
-    /// Optional rule or invariant ID filters.
+    /// Optional exact rule ID filters (the rule's `invariant:` field is not matched).
     pub rules: Option<Vec<String>>,
     /// Optional minimum severity threshold (`warn` or `error`).
     pub severity: Option<LintSeverity>,

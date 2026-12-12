@@ -177,67 +177,54 @@ fn metadata_from_ancestors(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let receiver_name = if class_owner.is_some()
-        && !decorators
-            .iter()
-            .any(|decorator| is_static_decorator(decorator))
-    {
-        node.child_by_field_name("parameters")
-            .and_then(|p| p.named_child(0))
-            .and_then(|p| {
-                if p.kind() == "identifier" {
-                    Some(text(p, source))
-                } else {
-                    p.named_child(0)
-                        .filter(|n| n.kind() == "identifier")
-                        .map(|n| text(n, source))
-                }
-            })
-            .map(str::to_owned)
-            .filter(|name| matches!(name.as_str(), "self" | "cls"))
-    } else {
-        None
-    };
+    let (mut param_types, mut params) = (std::collections::BTreeMap::new(), Vec::new());
+    if let Some(parameters) = node.child_by_field_name("parameters") {
+        let mut cursor = parameters.walk();
+        for parameter in parameters.named_children(&mut cursor) {
+            let direct = parameter
+                .child_by_field_name("name")
+                .or_else(|| parameter.named_child(0))
+                .unwrap_or(parameter);
+            let pname = match direct.kind() {
+                "list_splat_pattern" | "dictionary_splat_pattern" => direct.named_child(0),
+                _ => Some(direct),
+            };
+            let Some(pname) = pname.filter(|n| n.kind() == "identifier") else {
+                continue;
+            };
+            params.push(text(pname, source).to_owned());
+            let Some(annotation) = field(parameter, source, "type") else {
+                continue;
+            };
+            if direct.kind() == "identifier" {
+                let annotation = annotation.trim();
+                let annotation = annotation
+                    .strip_prefix('\'')
+                    .and_then(|value| value.strip_suffix('\''))
+                    .or_else(|| {
+                        annotation
+                            .strip_prefix('"')
+                            .and_then(|value| value.strip_suffix('"'))
+                    })
+                    .unwrap_or(annotation);
+                param_types.insert(text(pname, source).to_owned(), annotation.to_owned());
+            }
+        }
+    }
+    let is_instance_method = class_owner.is_some()
+        && !decorators.iter().any(|decorator| is_static_decorator(decorator));
+    let receiver_name = params
+        .first()
+        .filter(|name| is_instance_method && matches!(name.as_str(), "self" | "cls"))
+        .cloned();
+    if receiver_name.is_some() {
+        params.remove(0);
+    }
     let receiver_type = class_owner
         .and_then(|owner| field(owner, source, "name"))
         .map(str::to_owned);
     let is_method = class_owner.is_some().then_some(true);
     let is_static = class_owner.is_some().then_some(receiver_name.is_none());
-    let mut param_types = std::collections::BTreeMap::new();
-    if let Some(parameters) = node.child_by_field_name("parameters") {
-        let mut cursor = parameters.walk();
-        for parameter in parameters.named_children(&mut cursor) {
-            if !matches!(
-                parameter.kind(),
-                "typed_parameter" | "typed_default_parameter"
-            ) {
-                continue;
-            }
-            let Some(annotation) = field(parameter, source, "type") else {
-                continue;
-            };
-            let Some(pname) = parameter
-                .child_by_field_name("name")
-                .or_else(|| parameter.named_child(0))
-            else {
-                continue;
-            };
-            if pname.kind() != "identifier" {
-                continue;
-            }
-            let annotation = annotation.trim();
-            let annotation = annotation
-                .strip_prefix('\'')
-                .and_then(|value| value.strip_suffix('\''))
-                .or_else(|| {
-                    annotation
-                        .strip_prefix('"')
-                        .and_then(|value| value.strip_suffix('"'))
-                })
-                .unwrap_or(annotation);
-            param_types.insert(text(pname, source).to_owned(), annotation.to_owned());
-        }
-    }
     let is_overload = decorators.iter().any(|decorator| {
         let d = decorator.trim_start_matches('@').trim();
         let name = d.split('(').next().unwrap_or(d).trim();
@@ -259,6 +246,7 @@ fn metadata_from_ancestors(
         receiver_type,
         is_method,
         is_static,
+        params,
         param_types,
         is_async: text(node, source).trim_start().starts_with("async "),
         is_overload,

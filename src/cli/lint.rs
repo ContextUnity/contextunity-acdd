@@ -5,7 +5,7 @@ use crate::format::{self, OperationKind, OutputFormat};
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{lint as db_lint, CodeMapReader};
+use acdd_index::db::lint as db_lint;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
@@ -24,7 +24,7 @@ pub struct LintArgs {
     /// Lint categories (`arch`, `duplicates`, `dead_tails`, `cycles`, `syntax`, `docs`, or `all`).
     #[arg(long, value_delimiter = ',')]
     pub categories: Option<Vec<String>>,
-    /// Filter diagnostics to specific rule or invariant IDs.
+    /// Filter diagnostics to exact rule IDs (the rule's `invariant:` field is not matched).
     #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
     pub rule: Option<Vec<String>>,
     /// Minimum diagnostic severity (`warn` or `error`).
@@ -182,7 +182,7 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, mut args: LintArgs) -> Result<LintOutput
         ctx.cache_dir,
         None,
     )?;
-    let session = CodeMapReader::open_locked(ctx.db, ctx.root)?;
+    let session = ctx.services.open_locked_codemap()?;
     let reader = session.reader();
     let lint_req = db_lint::LintRequest {
         target: args
@@ -288,7 +288,7 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
 pub enum LintCommand {
     /// Evaluate per-rule fail/pass/skip example fixtures strictly in memory.
     Eval {
-        /// Filter evaluation to specific rule or invariant IDs.
+        /// Filter evaluation to exact rule IDs (the rule's `invariant:` field is not matched).
         #[arg(long = "rule", alias = "rules", value_delimiter = ',')]
         rule: Option<Vec<String>>,
     },

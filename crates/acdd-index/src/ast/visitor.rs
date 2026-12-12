@@ -138,6 +138,51 @@ struct ScopeTraversal<'scope, 'a> {
     #[cfg(feature = "lang-python")]
     deferred: Vec<PythonAction<'a>>,
 }
+
+/// Projects a language profile's `SymbolMetadata` onto declaration node details.
+fn symbol_metadata_details(
+    metadata: &crate::languages::SymbolMetadata,
+    kind: &str,
+    details: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    let text =
+        |value: &Option<String>| value.as_deref().filter(|v| !v.is_empty()).map(|v| json!(v));
+    let flag = |on: bool| on.then(|| json!(true));
+    let entries = [
+        ("receiver_name", text(&metadata.receiver_name)),
+        (
+            NodeDetailKey::PARAMS,
+            (!metadata.params.is_empty()).then(|| json!(metadata.params)),
+        ),
+        ("default_export", flag(metadata.default_export)),
+        (
+            "decorators",
+            (!metadata.decorators.is_empty()).then(|| json!(metadata.decorators)),
+        ),
+        ("bases", text(&metadata.bases)),
+        ("receiver", text(&metadata.receiver)),
+        ("async", flag(metadata.is_async)),
+        ("is_public", metadata.is_public.map(|v| json!(v))),
+        (
+            "receiver_type",
+            metadata.receiver_type.as_ref().map(|v| json!(v)),
+        ),
+        (
+            "is_method",
+            flag(metadata.is_method == Some(true) && kind != "method"),
+        ),
+        ("is_static", flag(metadata.is_static == Some(true))),
+        ("is_overload", flag(metadata.is_overload)),
+        ("is_stub", flag(metadata.is_stub)),
+        ("is_conditional", flag(metadata.is_conditional)),
+    ];
+    details.extend(
+        entries
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.to_owned(), v?))),
+    );
+}
+
 impl SinglePassExtractor<'_> {
     pub(super) fn visit(
         &mut self,
@@ -634,38 +679,13 @@ impl SinglePassExtractor<'_> {
             qualified(module, traversal.scopes, &name)
         };
         let mut details = serde_json::Map::new();
-        if let Some(receiver_name) = metadata.receiver_name.filter(|value| !value.is_empty()) {
-            details.insert("receiver_name".into(), json!(receiver_name));
-        }
-        if metadata.default_export {
-            details.insert("default_export".into(), json!(true));
-        }
+        symbol_metadata_details(&metadata, kind, &mut details);
         let doc = syntax_doc(context, node);
         if !doc.is_empty() {
             details.insert("doc".into(), json!(doc));
         }
-        if !metadata.decorators.is_empty() {
-            details.insert("decorators".into(), json!(metadata.decorators));
-        }
-        if metadata
-            .bases
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-        {
-            details.insert("bases".into(), json!(metadata.bases));
-        }
-        if metadata
-            .receiver
-            .as_deref()
-            .is_some_and(|value| !value.is_empty())
-        {
-            details.insert("receiver".into(), json!(metadata.receiver));
-        }
         if let Some(signature) = declaration_signature_if_informative(node, source, language) {
             details.insert("signature".into(), json!(signature));
-        }
-        if metadata.is_async {
-            details.insert("async".into(), json!(true));
         }
         if let Some(test_role) = test_role {
             details.insert("test_role".into(), json!(test_role));
@@ -679,23 +699,11 @@ impl SinglePassExtractor<'_> {
         } {
             details.insert("entrypoint_base".into(), json!(entrypoint));
         }
-        if let Some(is_public) = metadata.is_public {
-            details.insert("is_public".into(), json!(is_public));
-        }
-        if let Some(receiver_type) = metadata.receiver_type.as_ref() {
-            details.insert("receiver_type".into(), json!(receiver_type));
-        }
         if prototype_owner.is_some() {
             details.insert("prototype".into(), json!(true));
         }
         if language == "javascript" && commonjs_default_callable(node, source) {
             details.insert("commonjs_default_callable".into(), json!(true));
-        }
-        if metadata.is_method == Some(true) && kind != "method" {
-            details.insert("is_method".into(), json!(true));
-        }
-        if metadata.is_static == Some(true) {
-            details.insert("is_static".into(), json!(true));
         }
         let native_semantic = if !metadata.param_types.is_empty() {
             if state.flows.is_some() {
@@ -713,15 +721,6 @@ impl SinglePassExtractor<'_> {
             None
         };
         details.insert("column".into(), json!(node.start_position().column));
-        if metadata.is_overload {
-            details.insert("is_overload".into(), json!(true));
-        }
-        if metadata.is_stub {
-            details.insert("is_stub".into(), json!(true));
-        }
-        if metadata.is_conditional {
-            details.insert("is_conditional".into(), json!(true));
-        }
         let details = if details.is_empty() {
             serde_json::Value::Null
         } else {

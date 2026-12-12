@@ -304,8 +304,12 @@ fn written_member<'tree>(
         node = node.named_child(0)?;
     }
     let path = text(node, source);
-    let named_path = path.chars().all(|c| c.is_alphanumeric() || "_.?$".contains(c))
-        && !path.split('.').any(|s| s.chars().all(|c| c.is_ascii_digit()));
+    let named_path = path
+        .chars()
+        .all(|c| c.is_alphanumeric() || "_.?$".contains(c))
+        && !path
+            .split('.')
+            .any(|s| s.chars().all(|c| c.is_ascii_digit()));
     (members.contains(&node.kind()) && named_path).then_some(node)
 }
 
@@ -337,7 +341,13 @@ fn mutating_access(span: RelationSpan<'_, '_>, facts: &mut Facts, shape: &Mutati
     };
     if let Some(member) = target.and_then(|t| written_member(t, span.source, shape.members)) {
         let line = node.start_position().row + span.offset + 1;
-        reference(facts, span.owner, text(member, span.source), "mutates", line);
+        reference(
+            facts,
+            span.owner,
+            text(member, span.source),
+            "mutates",
+            line,
+        );
     }
 }
 

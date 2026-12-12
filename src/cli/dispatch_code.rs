@@ -140,7 +140,8 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
                     || ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs))
             {
-                CodeMapReader::open_locked(ctx.db, ctx.root)
+                ctx.services
+                    .open_locked_codemap()
                     .map_err(anyhow::Error::from)
                     .and_then(|session| run_read(Some(session.reader())))
                     .or_else(|_| run_read(None))?

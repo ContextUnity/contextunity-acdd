@@ -838,11 +838,7 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
 #[cfg(feature = "lang-rust")]
 fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
     let (files, graph) = link_sources(&[
-        (
-            "src/lib.rs",
-            "rust",
-            "mod reader;\nmod row_decode;\n",
-        ),
+        ("src/lib.rs", "rust", "mod reader;\nmod row_decode;\n"),
         (
             "src/row_decode.rs",
             "rust",

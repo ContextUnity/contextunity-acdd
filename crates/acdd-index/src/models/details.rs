@@ -8,7 +8,6 @@ impl NodeDetailKey {
     pub const DOCSTRING: &'static str = "docstring";
     #[cfg(test)]
     pub(crate) const VISIBILITY: &'static str = "visibility";
-    #[cfg(test)]
     pub(crate) const PARAMS: &'static str = "params";
     #[cfg(test)]
     pub(crate) const RETURNS: &'static str = "returns";

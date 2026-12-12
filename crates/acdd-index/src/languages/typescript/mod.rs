@@ -36,6 +36,7 @@ use commonjs::{
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
 mod mutations;
 mod package_metadata;
+mod params;
 mod scope_facts;
 mod setup_summaries;
 use scope_facts::collect_pattern_binding_names;
@@ -401,23 +402,13 @@ impl TypeScript {
         source: &str,
         file: &FileContext,
         documented: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        let mut param_types = BTreeMap::new();
+    ) -> (BTreeMap<String, String>, Vec<String>) {
+        let (mut param_types, mut params) = (BTreeMap::new(), Vec::new());
         if let Some(parameters) = node.child_by_field_name("parameters") {
             let mut cursor = parameters.walk();
             for parameter in parameters.named_children(&mut cursor) {
-                let mut p_cursor = parameter.walk();
-                let name = parameter
-                    .child_by_field_name("pattern")
-                    .or_else(|| parameter.child_by_field_name("name"))
-                    .or_else(|| (parameter.kind() == "identifier").then_some(parameter))
-                    .or_else(|| {
-                        parameter
-                            .named_children(&mut p_cursor)
-                            .find(|c| c.kind() == "identifier")
-                    })
-                    .filter(|node| node.kind() == "identifier")
-                    .map(|node| text(node, source).trim().to_owned());
+                let name = params::identifier_name(parameter, source);
+                params.extend(params::slot(parameter, name.as_ref(), source));
                 let ty = parameter.child_by_field_name("type").map(|node| {
                     let mut cursor = node.walk();
                     let inner = (node.kind() == "union_type")
@@ -440,6 +431,8 @@ impl TypeScript {
                 }
             }
         }
+        let bare = node.child_by_field_name("parameter");
+        params.extend(bare.map(|p| text(p, source).trim().to_owned()));
         if !self.javascript && matches!(node.kind(), "arrow_function" | "function_expression") {
             let parameter = node
                 .child_by_field_name("parameter")
@@ -480,7 +473,7 @@ impl TypeScript {
                 }
             }
         }
-        param_types
+        (param_types, params)
     }
 
     fn resolve_local_object<'a>(
@@ -533,7 +526,7 @@ impl TypeScript {
         file: &FileContext,
         documented: BTreeMap<String, String>,
     ) -> SymbolMetadata {
-        let param_types =
+        let (param_types, params) =
             self.extract_param_types_with_documented(node, source, file, &documented);
         let is_async = text(node, source).trim_start().starts_with("async ");
         let is_method_node = matches!(node.kind(), "method_definition" | "method_signature");
@@ -631,6 +624,7 @@ impl TypeScript {
             node = parent;
         }
         SymbolMetadata {
+            params,
             param_types,
             default_export,
             is_async,

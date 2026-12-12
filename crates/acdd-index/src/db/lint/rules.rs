@@ -447,7 +447,7 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
         .design_depth
         .invariant
         .as_deref()
-        .unwrap_or("INV-DESIGN-DEPTH-LINTS");
+        .unwrap_or(super::design_depth::DEFAULT_INVARIANT);
     let pack_inv = "INV-BUILTIN-RULE-PACK";
     let cc_inv = arch.complexity.invariant.as_deref().unwrap_or(pack_inv);
 
@@ -537,7 +537,8 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             super::design_depth::RULE_FIELD_LEAK, dd_sev, dd_inv,
             "Type field is mutated directly from outside its owning type.",
             "Encapsulate field mutations inside methods on the owning type.",
-            [Vec::new(),
+            [vec![single_fixture("external_python_write", "app/account.py", "class Account:\n    balance = 0\ndef reset(a: Account):\n    a.balance = 0\n"),
+                  single_fixture("external_rust_write", "app/account.rs", "pub struct Account { pub balance: i64 }\npub fn reset(a: &mut Account) { a.balance = 0; }\n")],
             vec![single_fixture("own_method_mutation", "app/account.py", "class Account:\n    balance = 0\n    def deposit(self, n):\n        self.balance += n\n")],
             vec![single_fixture("test_mutation_ignored", "tests/test_account.py", "def test_acc(acc):\n    acc.balance = 10\n")]],
         ),
@@ -545,8 +546,21 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             super::design_depth::RULE_PASS_THROUGH, dd_sev, pack_inv,
             "Production callable forwards parameters in a single delegation call without adding logic.",
             "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.",
-            [vec![single_fixture("single_call_wrapper", "app/wrap.py", "def inner(x):\n    return x + 1\ndef wrapper(x):\n    return inner(x)\n")],
-            vec![single_fixture("cohesive_orchestrator", "app/work.py", "def a(x):\n    return x + 1\ndef b(x):\n    return x * 2\ndef combine(x):\n    return a(x) + b(x)\n")],
+            [vec![single_fixture("single_call_wrapper", "app/wrap.py", "def inner(x):\n    return x + 1\ndef wrapper(x):\n    return inner(x)\n"),
+                  single_fixture("rust_pub_crate_lifetime_wrapper", "src/wrap.rs", "fn inner(s: &str, n: usize) -> usize {\n    s.len() + n\n}\npub(crate) fn wrapper(s: &'_ str, n: usize) -> usize {\n    inner(s, n)\n}\n"),
+                  single_fixture("rust_pub_lifetime_wrapper", "src/wrap2.rs", "fn inner(s: &str, n: usize) -> usize {\n    s.len() + n\n}\npub fn wrapper(s: &'_ str, n: usize) -> usize {\n    inner(s, n)\n}\n"),
+                  single_fixture("python_quoted_defaults_and_forward_ref", "app/wrap3.py", "def inner(x, mode, sep, a):\n    return x\ndef wrapper(x: 'List[int]', mode='r+', sep='\\'', a='a b'):\n    return inner(x, mode, sep, a)\n"),
+                  single_fixture("ts_quoted_default", "app/wrap.ts", "function inner(a: string, b: string) {\n    return a + b;\n}\nfunction wrapper(a: string, b: string = 'a-b') {\n    return inner(a, b);\n}\n"),
+                  single_fixture("ts_quoted_generic_arg", "app/wrap4.ts", "function inner(p: string) {\n    return p;\n}\nfunction wrapper(p: Omit<P, 'aria-label'>) {\n    return inner(p);\n}\n"),
+                  single_fixture("python_untyped_params", "app/wrap6.py", "def inner(a, b):\n    return a + b\ndef wrap(a, b):\n    return inner(a, b)\n"),
+                  single_fixture("python_concat_default_with_space", "app/wrap7.py", "def inner(x, sep):\n    return x\ndef wrapper(x, sep='a' + 'b c'):\n    return inner(x, sep)\n"),
+                  single_fixture("ts_untyped_params", "app/wrap6.ts", "function inner(a, b) {\n    return a + b;\n}\nfunction wrap(a, b) {\n    return inner(a, b);\n}\n"),
+                  single_fixture("ts_space_quoted_generic_arg", "app/wrap7.ts", "function inner(k: string) {\n    return k;\n}\nfunction wrapper<K>(k: Extract<K, 'x y'>) {\n    return inner(k);\n}\n"),
+                  single_fixture("ts_quoted_record_key", "app/wrap5.ts", "function inner(r: string) {\n    return r;\n}\nfunction wrapper(r: Record<'a-b', number>) {\n    return inner(r);\n}\n"),
+                  single_fixture("js_destructured_param_wrapper", "app/wrapobj.js", "function inner(a, b) {\n    return a + b;\n}\nexport function wrapObj({ a }) {\n    return inner(a, 1);\n}\n"),
+                  single_fixture("js_bare_arrow_wrapper", "app/wraparrow.js", "function inner(v) {\n    return v + 1;\n}\nexport const wrap = x => inner(x);\n")],
+            vec![single_fixture("cohesive_orchestrator", "app/work.py", "def a(x):\n    return x + 1\ndef b(x):\n    return x * 2\ndef combine(x):\n    return a(x) + b(x)\n"),
+            single_fixture("rust_typed_self_receiver_only", "src/typed_self.rs", "use std::sync::Arc;\npub struct Svc;\nimpl Svc {\n    fn inner(&self) -> usize {\n        1\n    }\n    pub fn run(self: Arc<Self>) -> usize {\n        self.inner()\n    }\n}\n")],
             vec![single_fixture("test_wrapper_ignored", "tests/test_wrap.py", "def inner(x):\n    return x\ndef test_wrapper(x):\n    return inner(x)\n")]],
         ),
         builtin_rule(
@@ -556,10 +570,22 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             [vec![multi_fixture("test_only_kwarg", vec![
                 fixture_file("app/calc.py", "def compute(x, test_hook=None):\n    return x + 1\ndef prod():\n    return compute(1)\n"),
                 fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, test_hook=lambda: 0)\n"),
+            ]),
+            multi_fixture("test_only_kwarg_after_quoted_default", vec![
+                fixture_file("app/calc.py", "def compute(x, mode='r+', hook=None):\n    return x + 1\ndef prod():\n    return compute(1)\n"),
+                fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, hook=lambda: 0)\n"),
+            ]),
+            multi_fixture("test_only_kwarg_after_escaped_quote", vec![
+                fixture_file("app/calc.py", "def compute(x, mode='r', hook=None):\n    return x + 1\ndef prod():\n    return compute(1)\n"),
+                fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, mode='a\\'b', hook=lambda: 0)\n"),
             ])],
             vec![multi_fixture("shared_prod_and_test_kwarg", vec![
                 fixture_file("app/calc.py", "def compute(x, hook=None):\n    return x + 1\ndef prod():\n    return compute(1, hook=lambda: 1)\n"),
                 fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, hook=lambda: 0)\n"),
+            ]),
+            multi_fixture("pub_super_visibility_is_not_a_parameter", vec![
+                fixture_file("src/rule.rs", "pub struct Rule;\nimpl Rule {\n    pub(super) fn validate(&self) -> bool {\n        true\n    }\n}\npub fn run(r: &Rule) -> bool {\n    r.validate()\n}\n"),
+                fixture_file("tests/rule_test.rs", "use crate::Rule;\nfn check(r: &Rule) -> bool {\n    Rule::validate(r)\n}\n"),
             ])],
             vec![single_fixture("test_helper_ignored", "tests/test_helper.py", "def helper(x, flag=False):\n    return x\n")]],
         ),
@@ -790,96 +816,6 @@ fn entry_from_loaded_rule(loaded: &LoadedRule) -> RuleCatalogEntry {
     }
 }
 
-fn is_engine_rule_enabled(arch: &ArchitectureConfig, id: &str) -> bool {
-    if !arch.is_builtin_rule_enabled(id) {
-        return false;
-    }
-    match id {
-        "syntax.file_prod_lines_exceeded" => arch.complexity.max_file_prod_lines.is_some(),
-        "dead_tails.unused_public_api" => arch.unused_public_api,
-        _ => true,
-    }
-}
-
-fn builtin_engine_entries(
-    arch: &ArchitectureConfig,
-    seen_ids: &BTreeSet<String>,
-    disabled: &mut Vec<String>,
-) -> Vec<RuleCatalogEntry> {
-    let cx_sev = arch.complexity.severity;
-    let cx_inv = arch.complexity.invariant.as_deref();
-    type BuiltinEngineSpec<'a> = (
-        &'static str,
-        LintCategory,
-        &'static str,
-        LintSeverity,
-        Option<&'a str>,
-        &'static str,
-        &'static str,
-    );
-    let specs: [BuiltinEngineSpec<'_>; 12] = [
-        ("syntax.parse", LintCategory::Syntax, "builtin_syntax", LintSeverity::Error, None,
-         "Tree-sitter parse error in admitted source file.",
-         "Fix the syntax error at the reported line and column."),
-        ("syntax.fact_budget_exceeded", LintCategory::Syntax, "builtin_syntax", cx_sev, cx_inv,
-         "Callable exceeds ValueFlow extraction fact budget.",
-         "Split the oversized function into smaller cohesive helpers."),
-        ("syntax.intra_crate_type_homonym", LintCategory::Syntax, "builtin_syntax", cx_sev, cx_inv,
-         "Duplicate nominal type name within the same crate/module scope.",
-         "Rename or consolidate duplicate type definitions."),
-        ("syntax.file_prod_lines_exceeded", LintCategory::Syntax, "builtin_syntax", cx_sev, cx_inv,
-         "File exceeds configured production line ratchet.",
-         "Split the file along domain seams."),
-        ("syntax.weakened_assertion", LintCategory::Syntax, "builtin_diff", LintSeverity::Warn, Some("INV-DIFF-SCOPED-LINT"),
-         "Changed test file removed, relaxed, or skipped assertions vs diff baseline.",
-         "Restore removed/relaxed assertions or remove added skip/ignore markers."),
-        ("duplicates.ast_clone", LintCategory::Duplicates, "builtin_duplicates", LintSeverity::Warn, Some("INV-NO-DEAD-CODE-SHIMS"),
-         "Asymmetric AST statement clone detected across symbols or files.",
-         "Extract a shared canonical helper or parameterize the differences."),
-        ("duplicates.reuse_hint", LintCategory::Duplicates, "builtin_duplicates", LintSeverity::Warn, None,
-         "Cross-package semantic duplicate reuse hint in diff scope.",
-         "Reuse the existing canonical owner instead of reimplementing."),
-        ("dead_tails.unreachable", LintCategory::DeadTails, "builtin_graph", LintSeverity::Warn, Some("INV-NO-DEAD-CODE-SHIMS"),
-         "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.",
-         "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
-        ("dead_tails.phantom_tested", LintCategory::DeadTails, "builtin_graph", LintSeverity::Warn, Some("INV-NO-DEAD-CODE-SHIMS"),
-         "Production callable is reachable only from tests.",
-         "Remove the test-only production callable or connect it to a production caller."),
-        ("dead_tails.dangling_call", LintCategory::DeadTails, "builtin_graph", LintSeverity::Error, Some("INV-NO-DEAD-CODE-SHIMS"),
-         "Unresolved internal reference or call.",
-         "Fix the unresolved internal reference or declare the missing target."),
-        ("dead_tails.unused_public_api", LintCategory::DeadTails, "builtin_graph", LintSeverity::Error, Some("INV-NO-DEAD-CODE-SHIMS"),
-         "Unused or test-only public export or item.",
-         "Remove or narrow visibility of the unused public item, or defer it via planned_seams."),
-        ("cycles.scc", LintCategory::Cycles, "builtin_cycles", LintSeverity::Warn, None,
-         "Strongly connected call or import cycle across modules.",
-         "Break the dependency cycle by inverting or extracting a shared leaf module."),
-    ];
-    let mut out = Vec::new();
-    for (id, category, kind, severity, inv, desc, fix) in specs {
-        if seen_ids.contains(id) {
-            continue;
-        }
-        if !is_engine_rule_enabled(arch, id) {
-            disabled.push(id.to_owned());
-            continue;
-        }
-        out.push(RuleCatalogEntry {
-            id: id.to_owned(),
-            origin: "embedded",
-            category,
-            kind: kind.to_owned(),
-            severity,
-            invariant: inv.map(str::to_owned),
-            source: "<embedded>".to_owned(),
-            selectors: None,
-            description: Some(desc.to_owned()),
-            fix: Some(fix.to_owned()),
-        });
-    }
-    out
-}
-
 pub(crate) fn build_rule_catalog_from_loaded(
     arch: &ArchitectureConfig,
     loaded: Vec<LoadedRule>,
@@ -891,7 +827,8 @@ pub(crate) fn build_rule_catalog_from_loaded(
         .map(|spec| spec.id)
         .collect();
     let mut entries: Vec<RuleCatalogEntry> = loaded.iter().map(entry_from_loaded_rule).collect();
-    let engine_entries = builtin_engine_entries(arch, &seen_ids, &mut disabled_rules);
+    let engine_entries =
+        super::engine_catalog::builtin_engine_entries(arch, &seen_ids, &mut disabled_rules);
     for e in &engine_entries {
         seen_ids.insert(e.id.clone());
     }
@@ -958,12 +895,7 @@ pub fn rule_catalog(
         .into_iter()
         .filter(|entry| {
             categories.is_none_or(|cats| cats.is_empty() || cats.contains(&entry.category))
-                && rule_ids.is_none_or(|ids| {
-                    ids.is_empty()
-                        || ids.iter().any(|id| {
-                            id == &entry.id || entry.invariant.as_deref() == Some(id.as_str())
-                        })
-                })
+                && rule_ids.is_none_or(|ids| ids.is_empty() || ids.contains(&entry.id))
                 && minimum_severity.is_none_or(|min| entry.severity.meets_threshold(min))
         })
         .collect();

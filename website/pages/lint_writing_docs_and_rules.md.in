@@ -209,7 +209,7 @@ The binary ships a language-agnostic rule pack that runs with zero configuration
 | **Design depth** (`arch`) | `arch.design_depth.tangle`, `shallow_module`, `wide_directory`, `field_leak`, `pass_through`, `test_only_param` | Module cycles and large SCCs, wide shallow facades, overcrowded directories, fields mutated outside their owning type, forwarding-only wrappers, and parameters passed only by tests |
 | **Size & complexity** (`syntax`) | `syntax.cognitive_complexity_exceeded`, `syntax.file_prod_lines_exceeded`, `syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.parse` | Callables above the cognitive-complexity limit (default `20`), oversized production files, extraction-budget blowups, duplicate type names in one crate/package, and parse errors |
 | **Test integrity** (`syntax`) | `syntax.weakened_assertion` | Diff-scoped: changed tests that removed, relaxed, or skipped assertions |
-| **Clones** (`duplicates`) | `duplicates.ast_clone`, `duplicates.reuse_hint` | Normalized AST clones of `5+` lines and new code that reimplements an existing canonical owner |
+| **Clones** (`duplicates`) | `duplicates.exact`, `duplicates.block`, `duplicates.similar`, `duplicates.reuse_hint` | Normalized AST clones of `5+` lines and new code that reimplements an existing canonical owner |
 | **Dead code** (`dead_tails`) | `dead_tails.unreachable`, `phantom_tested`, `dangling_call`, `unused_public_api` (opt-in) | Unreachable or test-only production callables, unresolved calls, and unused public API |
 | **Cycles** (`cycles`) | `cycles.scc` | Multi-module import cycles |
 

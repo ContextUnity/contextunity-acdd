@@ -15,7 +15,7 @@ use acdd_core::config::{load_adapter_report, Adapter};
 use acdd_core::errors::AcddError;
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
-use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
+use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
 use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
@@ -388,6 +388,13 @@ impl WorkspaceServices {
                 }
             }
         }
+    }
+
+    /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
+    pub fn open_locked_codemap(&self) -> Result<LockedCodeMapSession, IndexError> {
+        let db =
+            acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref());
+        CodeMapReader::open_locked(&db, &self.workspace_root)
     }
 
     /// Open a strictly non-mutating, non-blocking read-only snapshot with primary-worktree fallback.

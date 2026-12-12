@@ -163,6 +163,10 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
 
 ## Executable Layer 2 and Hot-Path Rules
 
+> - INV-DELTA-NO-SOURCE-IO: Delta relinking and dependency-frontier logic (`crates/acdd-index/src/db/writer/delta*.rs`) consumes stored facts and indexes; it never opens workspace source files, so framework semantics come from parser-owned facts.
+
+`ARCH-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
+
 ```acdd-rule
 - id: ARCH-L2-LINKER-BOUNDARY-ENTRY
   severity: error
@@ -203,6 +207,68 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
   ast_pattern: "Regex::new($PAT)"
   include_tests: false
   message: "Ban Regex::new allocations in crates/acdd-index production code"
+  fix: "Reuse a LazyLock<Regex> owner or match with plain string/AST facts instead of compiling a Regex in production code."
+  examples:
+    fail:
+      - path: "crates/acdd-index/src/sample.rs"
+        code: |
+          use regex::Regex;
+          pub fn bad(s: &str) -> bool { Regex::new("a+").unwrap().is_match(s) }
+    pass:
+      - path: "crates/acdd-index/src/sample.rs"
+        code: |
+          pub fn good(s: &str) -> bool { s.contains('a') }
+
+- id: ARCH-L2-HOTPATH-NO-REGEX-NEW-QUALIFIED
+  severity: error
+  kind: ast_pattern
+  from:
+    zones: [index]
+    exclude_paths: ["crates/acdd-index/src/reader/search.rs"]
+    languages: ["rust"]
+  ast_pattern: "regex::Regex::new($PAT)"
+  include_tests: false
+  message: "Ban regex::Regex::new allocations in crates/acdd-index production code"
+  fix: "Reuse a LazyLock<Regex> owner or match with plain string/AST facts instead of compiling a Regex in production code."
+  examples:
+    fail:
+      - path: "crates/acdd-index/src/sample.rs"
+        code: |
+          pub fn bad(s: &str) -> bool { regex::Regex::new("a+").unwrap().is_match(s) }
+    pass:
+      - path: "crates/acdd-index/src/sample.rs"
+        code: |
+          pub fn good(s: &str) -> bool { s.contains('a') }
+    skip:
+      - path: "crates/acdd-index/src/reader/search.rs"
+        code: |
+          pub fn owner(p: &str) -> bool { regex::Regex::new(p).is_ok() }
+
+- id: ARCH-DELTA-NO-SOURCE-IO
+  invariant: INV-DELTA-NO-SOURCE-IO
+  severity: error
+  kind: forbid_dependency
+  from:
+    paths: ["crates/acdd-index/src/db/writer/delta*.rs"]
+  to:
+    external_symbols: ["std::fs", "acdd_core::fs::read_confined_utf8", "acdd_core::fs::open_confined", "VerifiedSourceCache"]
+  message: "Delta relinking and frontier logic consume stored facts and indexes and never open workspace source files"
+  fix: "Extend the parser-owned fact producer in crates/acdd-index/src/languages/ and read the stored fact in delta instead of opening source."
+  examples:
+    fail:
+      - path: "crates/acdd-index/src/db/writer/delta.rs"
+        code: |
+          use std::fs;
+          pub fn bad() { let _ = fs::read_to_string("a"); }
+    pass:
+      - path: "crates/acdd-index/src/db/writer/delta.rs"
+        code: |
+          pub fn good(facts: &[u8]) -> usize { facts.len() }
+    skip:
+      - path: "crates/acdd-index/src/pipeline/cold.rs"
+        code: |
+          use std::fs;
+          pub fn allowed() { let _ = fs::read_to_string("a"); }
 
 - id: ARCH-L2-HOTPATH-NO-SHRINK-TO-FIT
   severity: warn

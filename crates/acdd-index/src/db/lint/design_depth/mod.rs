@@ -3,8 +3,8 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 pub(crate) use common::{
-    RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE, RULE_TEST_ONLY_PARAM,
-    RULE_WIDE_DIRECTORY,
+    DEFAULT_INVARIANT, RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE,
+    RULE_TEST_ONLY_PARAM, RULE_WIDE_DIRECTORY,
 };
 
 use super::rules::LoadedRule;
@@ -162,10 +162,18 @@ pub(super) fn collect_design_depth_violations(
     cfg: &DesignDepthConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
+    let cfg = DesignDepthConfig {
+        invariant: Some(
+            cfg.invariant
+                .clone()
+                .unwrap_or_else(|| DEFAULT_INVARIANT.to_owned()),
+        ),
+        ..cfg.clone()
+    };
     run_design_depth_selection(
         conn,
         index,
-        cfg,
+        &cfg,
         None,
         ArchSourceProvider::Disk(None),
         violations,
@@ -189,14 +197,11 @@ pub(super) fn evaluate_builtin_rules(
             continue;
         }
         if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
-            run_design_depth_selection(
-                conn,
-                index,
-                &arch.design_depth,
-                Some(id),
-                sources,
-                violations,
-            )?;
+            let cfg = DesignDepthConfig {
+                invariant: loaded.spec.invariant.clone(),
+                ..arch.design_depth.clone()
+            };
+            run_design_depth_selection(conn, index, &cfg, Some(id), sources, violations)?;
         }
     }
     Ok(())

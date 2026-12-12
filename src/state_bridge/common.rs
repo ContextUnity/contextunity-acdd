@@ -268,7 +268,8 @@ pub(super) fn worktree_code_db_candidate(
     let wt_override: Option<PathBuf> = code_db.filter(|p| p.is_absolute()).and_then(|p| {
         let canon = acdd_core::fs::canonicalize_macos_var(p);
         canon
-            .strip_prefix(acdd_core::fs::canonicalize_macos_var(&primary))
+            .strip_prefix(acdd_core::fs::canonicalize_macos_var(worktree))
+            .or_else(|_| canon.strip_prefix(acdd_core::fs::canonicalize_macos_var(&primary)))
             .or_else(|_| canon.strip_prefix(acdd_core::fs::canonicalize_macos_var(root)))
             .ok()
             .map(Path::to_path_buf)
@@ -1076,4 +1077,30 @@ fn budget_items_packs_ordered_candidates_within_budget() {
     let empty = budget_scored_items("symbols", scored_of(vec![json!("oversized")]), 0);
     assert_eq!(empty["items"], json!([]));
     assert_eq!(empty["truncated"], true);
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_code_db_candidate_resolves_absolute_override_per_root() {
+    let primary = Path::new("/ws-primary");
+    let nested = primary.join(".worktrees/wt");
+    // (worktree, code_db, expected worktree candidate, expected primary candidate)
+    for (worktree, code_db, wt_expected, primary_expected) in [
+        (
+            nested.clone(),
+            nested.join(".acdd/code.sqlite"),
+            nested.join(".acdd/code.sqlite"),
+            primary.join(".acdd/code.sqlite"),
+        ),
+        (
+            nested.clone(),
+            primary.join(".acdd/code.sqlite"),
+            nested.join(".acdd/code.sqlite"),
+            primary.join(".acdd/code.sqlite"),
+        ),
+    ] {
+        let (wt, pr) = worktree_code_db_candidate(primary, &worktree, Some(&code_db));
+        assert_eq!(wt, wt_expected, "worktree candidate for {code_db:?}");
+        assert_eq!(pr, primary_expected, "primary candidate for {code_db:?}");
+    }
 }
