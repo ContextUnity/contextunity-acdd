@@ -13,6 +13,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **`acdd lint --no-baseline` / `code_map_lint(no_baseline)`**: Lists every production callable above the complexity limit without Git baseline suppression; exclusive with diff-scoped lint, `--live-edit`, `--write-allow`, and `--list-rules`/`list_rules`.
 - **`baseline_files` rule fixtures**: `examples:` fixtures accept `baseline_files`, the in-memory baseline revision `acdd lint eval` uses to prove ratchet rules.
 
+### Changed
+
+- **`mutates` extraction and `arch.design_depth.field_leak` fidelity**: `mutates` edges now run from the writing callable to the `Field` of the receiver's resolved type for any receiver (not only `self`/`this`/`cls`) across Rust, Python, and TypeScript/JavaScript: field writes, indexed writes through a field, `&mut` borrows, and mutating calls (closed per-language method lists), bound through scoped places so shadowed, rebound, and untyped receivers emit no edge and no unresolved-coverage row. `field_leak` exempts writes through own-type `self`/`this` and same-file writes to module-private fields; restricted visibility (`pub(crate)`, `pub(super)`, `pub(in path)`) counts as exported and is stored in `details.restricted_visibility`.
+- **`pass_through`, `test_only_param`, `shallow_module`, and homonym precision**: `pass_through` excludes trait-impl members and exported callables with a production caller in another manifest package (package boundary facades). `pass_through` and `test_only_param` read `details.params`, which only the Rust, Python, and TypeScript/JavaScript profiles emit, so other languages are never reported. `shallow_module` counts free functions only, and `syntax.intra_crate_type_homonym` ignores function-local types. The `.acdd/lint/allow.yaml` baseline shrank accordingly.
+- **Exact rule-id matching for `acdd lint --rule` and the rule catalog**: `acdd lint --rule`, `--list-rules`, `acdd lint eval --rule`, and the MCP `rule_catalog` filter match exact rule ids only; an invariant id such as `INV-CORE-LEAF` no longer selects rules by their `invariant:` field.
+- **`acdd validate` code-map fallback**: the `UNMATCHED_RULE_SELECTOR` check reads the target worktree's code map and falls back to the primary worktree's when the worktree has none.
+- **`ARCH-SCOPED-TEMPDIR-SINGLE-OWNER` rule family**: `ScopedTempDir` construction is confined to its named production owners; tests use canonical `tests/` binaries.
+- **Module regroup (breaking for library consumers)**: `acdd-core` moved `ids`, `model`, `schema`, `swarm` to `acdd_core::contracts::*` and `failpoint`, `lock`, `sys`, `telemetry` to `acdd_core::platform::*`; `acdd-index` grouped `db/` into `facade/`, `lint/{catalog,hygiene}`, and `traversal/`, and `linker/` into `facts/`, `framework/`, and `model/`. No re-export shims remain.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added

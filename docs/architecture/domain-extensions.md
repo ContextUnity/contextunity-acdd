@@ -54,7 +54,7 @@ use acdd_core::ports::{
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
     DomainToolDef, DomainToolOutput, DomainToolReq,
 };
-use acdd_core::schema::SchemaDef;
+use acdd_core::contracts::schema::SchemaDef;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;

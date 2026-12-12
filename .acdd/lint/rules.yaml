@@ -307,7 +307,7 @@ rules:
         - "src/mcp/server/session.rs"
       languages: ["rust"]
     ast_pattern: "Command::new($PROGRAM)"
-    message: "Subprocess spawning is confined to acdd_core::{git,sys}, acdd_state::runner, and mcp::server"
+    message: "Subprocess spawning is confined to acdd_core::{git,platform::sys}, acdd_state::runner, and mcp::server"
 
   - id: ARCH-SUBPROCESS-CONFINED-QUALIFIED
     severity: error
@@ -321,7 +321,7 @@ rules:
         - "src/mcp/server/session.rs"
       languages: ["rust"]
     ast_pattern: "std::process::Command::new($PROGRAM)"
-    message: "Subprocess spawning is confined to acdd_core::{git,sys}, acdd_state::runner, and mcp::server"
+    message: "Subprocess spawning is confined to acdd_core::{git,platform::sys}, acdd_state::runner, and mcp::server"
 
   - id: ARCH-TEMPDIR-SINGLE-OWNER
     invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
