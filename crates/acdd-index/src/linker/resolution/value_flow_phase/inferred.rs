@@ -33,6 +33,8 @@ pub(super) struct ReferenceState<'res> {
     pub(super) typed_receiver: Option<ReceiverType<'res>>,
     pub(super) lexical_head_declared: bool,
     pub(super) known_receiver: bool,
+    /// `q.first` names the owner's receiver (`self`/`this`/`cls`), regardless of enclosing scope.
+    pub(super) receiver_name: bool,
     pub(super) imported: Option<&'res Vec<&'res Node>>,
     pub(super) definition_scope: bool,
     pub(super) receiver_member: Option<LanguageMemberResult<'res>>,

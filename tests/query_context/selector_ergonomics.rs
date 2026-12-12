@@ -778,3 +778,88 @@ fn complexity_ceiling_overrides_baseline_matrix() {
         assert_eq!(res["summary"]["errors"], 0, "{ceiling:?}: {res:?}");
     }
 }
+
+#[test]
+fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_languages() {
+    use acdd_core::lint::{ArchitectureConfig, LintCategory};
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+
+    let ws = Workspace::new();
+    ws.write(
+        "app/account.rs",
+        "pub struct Account { pub balance: i64, pub items: Vec<i64> }\n\
+         impl Account {\n    pub fn deposit(&mut self, n: i64) { self.balance += n; self.items.push(n); }\n}\n\
+         pub fn plain(a: &mut Account) { a.balance = 1; }\n\
+         pub fn borrow(a: &mut Account) { let r = &mut a.balance; *r += 1; }\n\
+         pub fn indexed(a: &mut Account) { a.items[0] = 1; }\n\
+         pub fn method(a: &mut Account) { a.items.push(2); }\n\
+         pub fn read(a: &Account) -> i64 { a.balance }\n",
+    );
+    ws.write(
+        "app/account.py",
+        "class Account:\n    balance = 0\n    items = []\n    def deposit(self, n):\n        self.balance += n\n        self.items.append(n)\n\
+         def plain(a: Account):\n    a.balance = 1\n\
+         def indexed(a: Account):\n    a.items[0] = 1\n\
+         def method(a: Account):\n    a.items.append(2)\n\
+         def untyped(a):\n    a.balance = 2\n\
+         def read(a: Account):\n    return a.balance\n",
+    );
+    ws.write(
+        "app/account.ts",
+        "class Account { balance = 0; items: number[] = [];\n  deposit(n: number) { this.balance += n; this.items.push(n); } }\n\
+         function plain(a: Account) { a.balance = 1; }\n\
+         function indexed(a: Account) { a.items[0] = 1; }\n\
+         function method(a: Account) { a.items.push(2); }\n\
+         function untyped(a) { a.balance = 2; }\n\
+         function read(a: Account) { return a.balance; }\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let arch_cfg = ArchitectureConfig::default();
+    let res = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: Some(&["arch.design_depth.field_leak".to_owned()]),
+            minimum_severity: None,
+            architecture: Some(&arch_cfg),
+            workspace_root: Some(ws.root()),
+            page: &options(50),
+        },
+        None,
+    )
+    .unwrap();
+    let mut leaks: Vec<(String, String)> = res["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let message = v["message"].as_str().unwrap();
+            let caller = message.split('\'').nth(1).unwrap();
+            (v["path"].as_str().unwrap().to_owned(), caller.to_owned())
+        })
+        .collect();
+    leaks.sort();
+    leaks.dedup();
+    let expected: Vec<(String, String)> = [
+        ("app/account.py", "indexed"),
+        ("app/account.py", "method"),
+        ("app/account.py", "plain"),
+        ("app/account.rs", "borrow"),
+        ("app/account.rs", "indexed"),
+        ("app/account.rs", "method"),
+        ("app/account.rs", "plain"),
+        ("app/account.ts", "indexed"),
+        ("app/account.ts", "method"),
+        ("app/account.ts", "plain"),
+    ]
+    .iter()
+    .map(|(path, caller)| ((*path).to_owned(), (*caller).to_owned()))
+    .collect();
+    assert_eq!(
+        leaks, expected,
+        "external typed writers only; owner methods, untyped receivers and reads stay clean: {res:#?}"
+    );
+}

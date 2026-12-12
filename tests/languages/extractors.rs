@@ -282,3 +282,102 @@ fn extractors_collect_activation_signals_and_deterministic_facts_table() {
         assert_eq!(decoded.activation_signals, expected_signals, "{path}");
     }
 }
+
+#[test]
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
+fn mutation_references_cover_every_write_shape_per_language() {
+    use crate::languages::harness::ExtractorHarness;
+
+    // (language, path, source, expected (writer, mutated member path)); reads and locals stay absent.
+    let cases = [
+        (
+            "rust",
+            "lib.rs",
+            "struct Acc { balance: i64, name: String, opt: Option<i64>, items: Vec<i64>, cell: std::cell::Cell<i64> }\n\
+             impl Acc { fn deposit(&mut self, n: i64) { self.balance += n; self.items.push(n); } }\n\
+             fn plain(a: &mut Acc) { a.balance = 1; }\n\
+             fn compound(a: &mut Acc) { a.balance += 1; }\n\
+             fn borrow(a: &mut Acc) { let r = &mut a.balance; *r += 1; }\n\
+             fn indexed(a: &mut Acc) { a.items[0] = 1; }\n\
+             fn method(a: &mut Acc) { a.items.push(2); }\n\
+             fn interior(a: &Acc) { a.cell.set(3); }\n\
+             fn take(a: &mut Acc) { a.opt.take(); }\n\
+             fn read(a: &Acc) -> bool { a.name.replace('x', 'y').is_empty() && a.items.contains(&a.balance) && a.items.len() > 0 }\n\
+             fn local(mut n: i64) { n += 1; let mut v = vec![1]; v.push(2); }\n",
+            &[
+                ("borrow", "a.balance"),
+                ("compound", "a.balance"),
+                ("deposit", "self.balance"),
+                ("deposit", "self.items"),
+                ("indexed", "a.items"),
+                ("interior", "a.cell"),
+                ("method", "a.items"),
+                ("plain", "a.balance"),
+                ("take", "a.opt"),
+            ][..],
+        ),
+        (
+            "python",
+            "acc.py",
+            "class Acc:\n    balance = 0\n    def deposit(self, n):\n        self.balance += n\n        self.items.append(n)\n\
+             def plain(a):\n    a.balance = 1\n\
+             def compound(a):\n    a.balance += 1\n\
+             def indexed(a):\n    a.items[0] = 1\n\
+             def method(a):\n    a.items.append(2)\n\
+             def read(a):\n    return a.balance + len(a.items)\n\
+             def local(n):\n    n += 1\n    v = [1]\n    v.append(2)\n",
+            &[
+                ("compound", "a.balance"),
+                ("deposit", "self.balance"),
+                ("deposit", "self.items"),
+                ("indexed", "a.items"),
+                ("method", "a.items"),
+                ("plain", "a.balance"),
+            ][..],
+        ),
+        (
+            "typescript",
+            "acc.ts",
+            "class Acc { balance = 0; items: number[] = [];\n  deposit(n: number) { this.balance += n; this.items.push(n); } }\n\
+             function plain(a: Acc) { a.balance = 1; }\n\
+             function compound(a: Acc) { a.balance += 1; }\n\
+             function indexed(a: Acc) { a.items[0] = 1; }\n\
+             function method(a: Acc) { a.items.push(2); }\n\
+             function read(a: Acc) { return a.balance + a.items.length; }\n\
+             function local(n: number) { n += 1; const v = [1]; v.push(2); }\n",
+            &[
+                ("compound", "a.balance"),
+                ("deposit", "this.balance"),
+                ("deposit", "this.items"),
+                ("indexed", "a.items"),
+                ("method", "a.items"),
+                ("plain", "a.balance"),
+            ][..],
+        ),
+    ];
+    for (lang, path, source, expected) in cases {
+        let facts = ExtractorHarness::for_lang(lang)
+            .at_path(path)
+            .extract(source);
+        let mut actual: Vec<(String, String)> = facts
+            .references
+            .iter()
+            .filter(|r| r.kind == "mutates")
+            .filter_map(|r| {
+                let owner = facts.nodes.iter().find(|n| n.id == r.source)?;
+                (owner.name != "Acc").then(|| (owner.name.clone(), r.expression.clone()))
+            })
+            .collect();
+        actual.sort();
+        actual.dedup();
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(w, e)| ((*w).to_owned(), (*e).to_owned()))
+            .collect();
+        assert_eq!(actual, expected, "{lang}: mutates references");
+    }
+}
