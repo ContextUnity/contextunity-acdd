@@ -42,7 +42,7 @@ statement: Tier 6 specs.* lenses share the 10 KB compact ClaimResp cap; emit onl
 status: active
 evidence:
   - docs/adr/0015-retrospective-memory-and-diff-aware-context.md
-  - crates/acdd-state/src/context/markdown.rs
+  - crates/acdd-state/src/context/markdown/mod.rs
 ```
 
 ### rule: canonical-worktree-paths-and-cli-markdown-parity

@@ -5,7 +5,7 @@ use crate::languages::{
     types::{self as languages, ImportPath, LanguageFamily},
     typescript::{
         commonjs::{normalize_ts_import, ts_module_name},
-        dom::typed_dom_receiver,
+        dom::receivers::typed_dom_receiver,
     },
 };
 use crate::linker::model::types::NodeBindingIndex;

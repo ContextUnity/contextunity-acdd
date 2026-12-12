@@ -312,3 +312,60 @@ fn is_spec_doc_classifies_path_inferred_and_explicit_spec_overrides() {
     assert!(!has_dup_at("docs/milestones/AC-001.md"), "{items:?}");
     assert!(!has_dup_at("docs/notes/custom.md"), "{items:?}");
 }
+
+#[test]
+fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
+    let workspace = Workspace::new();
+    workspace.write("outside.md", "# Outside\n");
+    workspace.write("repo/README.md", "# Root\n");
+    // Historical archive doc pointing at deleted Rust source and valid README succeeds;
+    // missing doc target inside archive still fails, and missing code target in active doc fails.
+    workspace.write(
+        "repo/docs/archive/old-milestone.md",
+        "[deleted code](../../src/deleted_mod.rs)\n[readme](../../README.md)\n",
+    );
+    workspace.write(
+        "repo/docs/active.md",
+        "[readme](../README.md#root)\n[line](../README.md#L1-L1)\n",
+    );
+    let root = workspace.path("repo");
+
+    let (checked, errors) = acdd_index::docs_check::collect_link_errors(&root, None).unwrap();
+    assert!(checked >= 3);
+    assert!(errors.is_empty(), "expected no errors, got {errors:?}");
+
+    let cases = [
+        (
+            "docs/active.md",
+            "[missing code](../src/missing.rs)\n",
+            "active doc missing code target",
+        ),
+        (
+            "docs/active.md",
+            "[missing anchor](../README.md#missing-anchor)\n",
+            "active doc missing anchor across .. traversal",
+        ),
+        (
+            "docs/active.md",
+            "[bad line](../README.md#L99-L99)\n",
+            "active doc out-of-range line anchor across .. traversal",
+        ),
+        (
+            "docs/active.md",
+            "[escape](../../outside.md#root)\n",
+            "active doc escaping workspace root",
+        ),
+        (
+            "docs/archive/old-milestone.md",
+            "[missing doc](../gone.md)\n",
+            "archive doc missing markdown target",
+        ),
+    ];
+    for (rel, content, label) in cases {
+        let prev = std::fs::read_to_string(root.join(rel)).unwrap();
+        std::fs::write(root.join(rel), content).unwrap();
+        let (_, errs) = acdd_index::docs_check::collect_link_errors(&root, None).unwrap();
+        assert!(!errs.is_empty(), "expected error for {label}");
+        std::fs::write(root.join(rel), prev).unwrap();
+    }
+}

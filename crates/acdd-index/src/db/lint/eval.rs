@@ -236,7 +236,8 @@ fn eval_single_fixture(
     if loaded_rule.spec.id == syntax::RULE_COGNITIVE_COMPLEXITY {
         let mut scores = syntax::CognitiveScores::new();
         for file in &fixture.baseline_files {
-            syntax::insert_cognitive_scores(&mut scores, &file.path, &file.code);
+            let norm = normalize_rel_path(&file.path).unwrap_or_else(|| file.path.clone());
+            syntax::insert_cognitive_scores(&mut scores, &norm, &file.code);
         }
         let baseline = (!fixture.baseline_files.is_empty()).then_some(&scores);
         syntax::evaluate_builtin_complexity_rule(

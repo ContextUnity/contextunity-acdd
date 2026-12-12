@@ -2,7 +2,7 @@ use super::*;
 use crate::commitments::CommitmentDomain;
 use crate::db::schema::SCHEMA_DDL;
 use acdd_core::format::stable_hash64;
-use rusqlite::{config::DbConfig, params, Connection};
+use rusqlite::{config::DbConfig, params, Connection, OpenFlags};
 use std::collections::BTreeSet;
 
 fn connection() -> Connection {
@@ -920,9 +920,17 @@ fn parallel_owner_sealing_matches_serial_encoding_and_thread_counts() {
         );
     }
     {
-        let dir = acdd_core::fs::ScopedTempDir::create("acdd-fts-segment").unwrap();
-        let path = dir.path().join("fts.sqlite");
-        let conn = Connection::open(&path).unwrap();
+        let uri = "file:acdd-fts-segment?mode=memory&cache=shared";
+        let open_shared = |uri: &str| {
+            Connection::open_with_flags(
+                uri,
+                OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | OpenFlags::SQLITE_OPEN_CREATE,
+            )
+            .unwrap()
+        };
+        let conn = open_shared(uri);
         conn.execute_batch(SCHEMA_DDL).unwrap();
         search_nodes(&conn, 512);
         conn.execute_batch("INSERT INTO node_search(node_search,rank) VALUES('pgsz',256);")
@@ -999,7 +1007,7 @@ fn parallel_owner_sealing_matches_serial_encoding_and_thread_counts() {
             ),
         ] {
             conn.execute_batch(sql).unwrap();
-            let fresh = Connection::open(&path).unwrap();
+            let fresh = open_shared(uri);
             let result = fts_digest_fastpath(&fresh, "node_search");
             if fastpath_errors {
                 assert!(result.is_err(), "{sql}");

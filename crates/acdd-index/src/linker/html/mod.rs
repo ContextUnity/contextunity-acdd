@@ -1,9 +1,15 @@
 #[cfg(feature = "lang-html")]
+pub(crate) mod expression_registry;
+#[cfg(feature = "lang-html")]
 pub(crate) mod reference_phase;
 #[cfg(feature = "lang-html")]
 pub(crate) mod relations;
 #[cfg(feature = "lang-html")]
+pub(crate) mod render_context;
+#[cfg(feature = "lang-html")]
 pub(crate) mod scripts;
+#[cfg(feature = "lang-html")]
+pub(crate) mod template_roots;
 #[cfg(feature = "lang-html")]
 pub(crate) mod templates;
 
@@ -65,7 +71,7 @@ impl crate::linker::traits::ReferenceExtension for TemplateReferenceState<'_, '_
         }
     }
     fn resolve(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
-        crate::linker::html::templates::resolve_reference(
+        crate::linker::html::expression_registry::resolve_reference(
             phase.input,
             self.templates,
             phase.path,

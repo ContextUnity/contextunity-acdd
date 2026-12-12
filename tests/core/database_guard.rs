@@ -692,3 +692,32 @@ fn database_target_guard_matrix() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_existing_target_is_not_a_rebuildable_cache() {
+    use std::os::unix::fs::PermissionsExt;
+    let workspace = Workspace::new();
+    let target = workspace.path("custom_store.db");
+    let connection = rusqlite::Connection::open(&target).unwrap();
+    connection
+        .execute_batch("CREATE TABLE tasks(id INTEGER PRIMARY KEY);")
+        .unwrap();
+    drop(connection);
+    let before = std::fs::read(&target).unwrap();
+    let permissions = std::fs::metadata(&target).unwrap().permissions();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o0)).unwrap();
+    if std::fs::File::open(&target).is_ok() {
+        std::fs::set_permissions(&target, permissions).unwrap();
+        eprintln!("permission-denial fixture requires a user without DAC override");
+        return;
+    }
+    let result = build(workspace.root(), &target, None);
+    std::fs::set_permissions(&target, permissions).unwrap();
+    let after = std::fs::read(&target).unwrap();
+    assert!(result
+        .unwrap_err()
+        .to_string()
+        .contains("TASK_DATABASE_COLLISION"));
+    assert_eq!(after, before);
+}

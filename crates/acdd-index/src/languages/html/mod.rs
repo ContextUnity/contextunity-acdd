@@ -8,7 +8,7 @@ use crate::languages::template::{TemplateMasker, TemplateTagKind};
 use crate::languages::types::{
     module_stem, with_warm_parser, AstSearchCapabilities, ImportPath, LanguageFamily, SyntaxContext,
 };
-use crate::models::{Facts, Reference};
+use crate::models::Facts;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
@@ -16,11 +16,17 @@ use std::sync::Arc;
 mod common;
 mod javascript;
 mod request_attributes;
+mod template_tags;
 use common::{
     attribute_value, for_each_tag_attribute, has_attribute, is_html_entity, source_node, NodeFields,
 };
 use request_attributes::{extract_request_attributes, request_url_status};
 use serde_json::{json, Value};
+pub(crate) use template_tags::valid_template_name;
+use template_tags::{
+    directory_matches_path, emit_template_expression, emit_template_filters,
+    process_statement_template_tag, select_tag_dialect, StatementTagMeta,
+};
 
 struct Html;
 static HTML: Html = Html;
@@ -32,38 +38,89 @@ impl LanguageLinker for HtmlLinker {
         &self,
         input: &crate::linker::traits::ReferenceWorkspace<'a>,
     ) -> Option<Box<dyn crate::linker::traits::ReferenceExtensionFactory<'a> + 'a>> {
-        Some(Box::new(crate::linker::html::reference_phase::WorkspaceReferences::new(input)))
+        Some(Box::new(
+            crate::linker::html::reference_phase::WorkspaceReferences::new(input),
+        ))
     }
     #[cfg(feature = "lang-typescript")]
-    fn object_ownership<'a>(&self, node: &crate::models::Node, flows: Option<&hashbrown::HashMap<crate::interner::SymbolId, &'a crate::typed_facts::FlowState>>, interner: &crate::interner::LinkerInterner<'_>, rules: &[crate::languages::manifests::syntax::SyntaxRule]) -> Option<&'a crate::semantic::ObjectOwnershipFact> {
-        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER.object_ownership(node, flows, interner, rules)
+    fn object_ownership<'a>(
+        &self,
+        node: &crate::models::Node,
+        flows: Option<
+            &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::typed_facts::FlowState>,
+        >,
+        interner: &crate::interner::LinkerInterner<'_>,
+        rules: &[crate::languages::manifests::syntax::SyntaxRule],
+    ) -> Option<&'a crate::semantic::ObjectOwnershipFact> {
+        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER
+            .object_ownership(node, flows, interner, rules)
     }
     #[cfg(feature = "lang-typescript")]
-    fn lexical_this_calls<'a, 'b>(&self, facts: &'a crate::models::Facts, references: &'b [crate::models::Reference], flows: Option<&hashbrown::HashMap<crate::interner::SymbolId, &'a crate::typed_facts::FlowState>>, interner: &crate::interner::LinkerInterner<'_>, rules: &[crate::languages::manifests::syntax::SyntaxRule]) -> hashbrown::HashSet<(&'b str, usize, usize, &'b str)> {
-        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER.lexical_this_calls(facts, references, flows, interner, rules)
+    fn lexical_this_calls<'a, 'b>(
+        &self,
+        facts: &'a crate::models::Facts,
+        references: &'b [crate::models::Reference],
+        flows: Option<
+            &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::typed_facts::FlowState>,
+        >,
+        interner: &crate::interner::LinkerInterner<'_>,
+        rules: &[crate::languages::manifests::syntax::SyntaxRule],
+    ) -> hashbrown::HashSet<(&'b str, usize, usize, &'b str)> {
+        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER
+            .lexical_this_calls(facts, references, flows, interner, rules)
     }
     #[cfg(feature = "lang-typescript")]
-    fn returned_object_field_writes<'a, 'b>(&self, profile: &dyn LanguageProfile, references: &'b [crate::models::Reference], by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>, interner: &crate::interner::LinkerInterner<'_>) -> hashbrown::HashSet<(&'a str, &'b str)> {
-        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER.returned_object_field_writes(profile, references, by_id, interner)
+    fn returned_object_field_writes<'a, 'b>(
+        &self,
+        profile: &dyn LanguageProfile,
+        references: &'b [crate::models::Reference],
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>,
+        interner: &crate::interner::LinkerInterner<'_>,
+    ) -> hashbrown::HashSet<(&'a str, &'b str)> {
+        crate::linker::typescript::profile_linker::TYPESCRIPT_LINKER
+            .returned_object_field_writes(profile, references, by_id, interner)
     }
-    fn template_lexical_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>, first: &str, component: Option<&crate::models::Node>) -> bool {
+    fn template_lexical_reference(
+        &self,
+        phase: &mut crate::linker::traits::ReferencePhase<'_, '_>,
+        first: &str,
+        component: Option<&crate::models::Node>,
+    ) -> bool {
         phase.resolve_lexical_binding(first, component, self, "Vue template lexical binding in")
     }
-    fn reference_profile<'a>(&self, profile: &'a dyn LanguageProfile, reference: &crate::models::Reference, by_id: &hashbrown::HashMap<crate::interner::SymbolId, &crate::models::Node>, interner: &crate::interner::LinkerInterner<'_>) -> &'a dyn LanguageProfile {
-        crate::linker::html::scripts::reference_profile(Some(profile), reference, by_id, interner).unwrap_or(profile)
+    fn reference_profile<'a>(
+        &self,
+        profile: &'a dyn LanguageProfile,
+        reference: &crate::models::Reference,
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &crate::models::Node>,
+        interner: &crate::interner::LinkerInterner<'_>,
+    ) -> &'a dyn LanguageProfile {
+        crate::linker::html::scripts::reference_profile(Some(profile), reference, by_id, interner)
+            .unwrap_or(profile)
     }
-    fn allows_typed_member_read(&self, known_receiver: bool) -> bool { !known_receiver }
+    fn allows_typed_member_read(&self, known_receiver: bool) -> bool {
+        !known_receiver
+    }
     fn special_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
         phase.resolve_extension()
     }
 
-    fn template_builtin(&self, expression: &str, rules: &[&crate::languages::manifests::syntax::SyntaxRule]) -> Option<String> {
+    fn template_builtin(
+        &self,
+        expression: &str,
+        rules: &[&crate::languages::manifests::syntax::SyntaxRule],
+    ) -> Option<String> {
         expression
             .starts_with("template.")
             .then(|| crate::linker::html::templates::builtin_evidence(expression, rules))
     }
 
-    fn platform_builtin_origin<'a>(&self, profile: &dyn LanguageProfile, first: &str, configured: Option<&'a str>) -> Option<&'a str> {
+    fn platform_builtin_origin<'a>(
+        &self,
+        profile: &dyn LanguageProfile,
+        first: &str,
+        configured: Option<&'a str>,
+    ) -> Option<&'a str> {
         crate::linker::javascript::resolution::builtin_origin(first, Some(profile), configured)
     }
 
@@ -77,32 +134,86 @@ impl LanguageLinker for HtmlLinker {
     fn allows_multi_file_modules(&self) -> bool {
         true
     }
-    fn module_namespaces(&self, profile: &dyn LanguageProfile, node: &crate::models::Node, dependencies: &crate::languages::dependency_registry::DependencyRegistry, out: &mut Vec<String>) {
+    fn module_namespaces(
+        &self,
+        profile: &dyn LanguageProfile,
+        node: &crate::models::Node,
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+        out: &mut Vec<String>,
+    ) {
         GENERIC_LINKER.module_namespaces(profile, node, dependencies, out);
     }
-    fn resolve_import<'ctx, 'a, 'input>(&self, context: &mut crate::languages::profile::ImportContext<'ctx, 'a, 'input>) -> crate::languages::profile::ImportResolution<'a> {
+    fn resolve_import<'ctx, 'a, 'input>(
+        &self,
+        context: &mut crate::languages::profile::ImportContext<'ctx, 'a, 'input>,
+    ) -> crate::languages::profile::ImportResolution<'a> {
         GENERIC_LINKER.resolve_import(context)
     }
 
-    fn import_edge_owner<'a>(&self, owner: &'a crate::models::Node, by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>, interner: &crate::interner::LinkerInterner<'a>, path: &str) -> Option<&'a str> {
-        use crate::models::{details::NodeDetailKey, tags::{LanguageId, NodeKind}};
-        let delegates = owner.language == LanguageId::Html || (owner.kind == NodeKind::TemplateScope && owner.detail_entry(NodeDetailKey::EMBEDDED_LANGUAGE) == LanguageId::Javascript.as_str());
-        delegates.then(|| owner.detail_entry(NodeDetailKey::HTML_IMPORT_OWNER).as_str()).flatten().filter(|id| {
-            interner.lookup_node(by_id, id).is_some_and(|n| n.kind == NodeKind::Module && n.language == LanguageId::Html && n.path == path)
-        })
+    fn import_edge_owner<'a>(
+        &self,
+        owner: &'a crate::models::Node,
+        by_id: &hashbrown::HashMap<crate::interner::SymbolId, &'a crate::models::Node>,
+        interner: &crate::interner::LinkerInterner<'a>,
+        path: &str,
+    ) -> Option<&'a str> {
+        use crate::models::{
+            details::NodeDetailKey,
+            tags::{LanguageId, NodeKind},
+        };
+        let delegates = owner.language == LanguageId::Html
+            || (owner.kind == NodeKind::TemplateScope
+                && owner.detail_entry(NodeDetailKey::EMBEDDED_LANGUAGE)
+                    == LanguageId::Javascript.as_str());
+        delegates
+            .then(|| {
+                owner
+                    .detail_entry(NodeDetailKey::HTML_IMPORT_OWNER)
+                    .as_str()
+            })
+            .flatten()
+            .filter(|id| {
+                interner.lookup_node(by_id, id).is_some_and(|n| {
+                    n.kind == NodeKind::Module && n.language == LanguageId::Html && n.path == path
+                })
+            })
     }
     fn normalize_dom_receiver<'a>(&self, receiver: &'a str) -> &'a str {
-        #[cfg(feature = "lang-typescript")] { crate::languages::typescript::typed_dom_receiver(receiver).unwrap_or(receiver) }
-        #[cfg(not(feature = "lang-typescript"))] { receiver }
+        #[cfg(feature = "lang-typescript")]
+        {
+            crate::languages::typescript::typed_dom_receiver(receiver).unwrap_or(receiver)
+        }
+        #[cfg(not(feature = "lang-typescript"))]
+        {
+            receiver
+        }
     }
     fn dom_property_type(&self, receiver: &str, member: &str) -> Option<&'static str> {
-        #[cfg(feature = "lang-typescript")] { crate::languages::typescript::typed_dom_property(receiver, member) }
-        #[cfg(not(feature = "lang-typescript"))] { let _ = (receiver, member); None }
+        #[cfg(feature = "lang-typescript")]
+        {
+            crate::languages::typescript::typed_dom_property(receiver, member)
+        }
+        #[cfg(not(feature = "lang-typescript"))]
+        {
+            let _ = (receiver, member);
+            None
+        }
     }
-    fn is_local_unverified_request(&self, node: &crate::models::Node, flow: &crate::semantic::ValueFlowFacts, path: &str, dependencies: &crate::languages::dependency_registry::DependencyRegistry) -> bool {
+    fn is_local_unverified_request(
+        &self,
+        node: &crate::models::Node,
+        flow: &crate::semantic::ValueFlowFacts,
+        path: &str,
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+    ) -> bool {
         crate::linker::html::relations::is_request(node, flow, path, dependencies)
     }
-    fn required_configuration_facts(&self, facts: &std::collections::BTreeMap<String, crate::typed_facts::TypedFacts>, catalog: &[(&str, &str)], dependencies: &crate::languages::dependency_registry::DependencyRegistry) -> std::collections::BTreeSet<String> {
+    fn required_configuration_facts(
+        &self,
+        facts: &std::collections::BTreeMap<String, crate::typed_facts::TypedFacts>,
+        catalog: &[(&str, &str)],
+        dependencies: &crate::languages::dependency_registry::DependencyRegistry,
+    ) -> std::collections::BTreeSet<String> {
         crate::linker::html::templates::required_full_facts(facts, catalog, dependencies)
     }
 }
@@ -252,452 +363,6 @@ impl LanguageProfile for Html {
     }
 }
 
-fn template_reference(path: &str, expression: String, kind: &str, line: usize) -> Reference {
-    Reference {
-        source: format!("module:{path}"),
-        dynamic: false,
-        expression,
-        kind: kind.into(),
-        line,
-        column: 0,
-        alias: None,
-        module: None,
-        receiver_hint: None,
-    }
-}
-
-fn emit_template_rule_reference(
-    path: &str,
-    kind: &str,
-    name: &str,
-    line: usize,
-    facts: &mut Facts,
-) {
-    facts.references.push(template_reference(
-        path,
-        format!("template.{kind}.{name}"),
-        "references",
-        line,
-    ));
-}
-
-fn named_route_tag<'a>(content: &'a str, tag: &str) -> Option<&'a str> {
-    let rest = content.strip_prefix(tag)?;
-    if !rest.chars().next().is_some_and(char::is_whitespace) {
-        return None;
-    }
-    let rest = rest.trim_start();
-    let quote = rest
-        .chars()
-        .next()
-        .filter(|quote| matches!(quote, '\'' | '"'))?;
-    let end = rest[quote.len_utf8()..].find(quote)? + quote.len_utf8();
-    let name = &rest[quote.len_utf8()..end];
-    if name.is_empty()
-        || name.contains('\\')
-        || !name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
-    {
-        return None;
-    }
-    Some(name)
-}
-
-fn emit_named_route_reference(
-    path: &str,
-    name: &str,
-    line: usize,
-    facts: &mut Facts,
-    rule: &manifests::syntax::SyntaxRule,
-    expression_prefix: &str,
-) {
-    facts.references.push(Reference {
-        receiver_hint: Some(crate::models::ReceiverHint::NamedRoute {
-            origin: crate::semantic::ExtractionRuleOrigin {
-                pack: rule.pack.clone(),
-                rule: rule.id.clone(),
-            },
-            key: name.to_owned(),
-        }),
-        ..template_reference(
-            path,
-            format!("{expression_prefix}{name}"),
-            "references_route",
-            line,
-        )
-    });
-}
-
-fn emit_template_filters(content: &str, path: &str, line: usize, facts: &mut Facts) {
-    let bytes = content.as_bytes();
-    let mut quote = None;
-    let mut offset = 0;
-    while offset < bytes.len() {
-        match (quote, bytes[offset]) {
-            (Some(active), byte) if byte == active => quote = None,
-            (Some(_), b'\\') => offset = (offset + 1).min(bytes.len() - 1),
-            (None, b'\'' | b'"') => quote = Some(bytes[offset]),
-            (None, b'|') if bytes.get(offset + 1) != Some(&b'|') => {
-                let mut start = offset + 1;
-                while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
-                    start += 1;
-                }
-                let mut end = start;
-                while bytes
-                    .get(end)
-                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-                {
-                    end += 1;
-                }
-                if let Some(name) = content
-                    .get(start..end)
-                    .filter(|name| valid_template_name(name))
-                {
-                    emit_template_rule_reference(path, "filter", name, line, facts);
-                }
-                offset = end.saturating_sub(1);
-            }
-            _ => {}
-        }
-        offset += 1;
-    }
-}
-
-pub(crate) fn valid_template_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-}
-
-fn emit_template_load(
-    path: &str,
-    library: &str,
-    selected: Option<&str>,
-    line: usize,
-    facts: &mut Facts,
-) {
-    facts.references.push(Reference {
-        alias: selected.map(str::to_owned),
-        module: Some(library.to_owned()),
-        ..template_reference(path, library.to_owned(), "template_loads", line)
-    });
-}
-
-fn emit_template_loads(
-    content: &str,
-    path: &str,
-    line: usize,
-    facts: &mut Facts,
-    dialect: &manifests::syntax::TemplateDialect,
-) -> bool {
-    let Some(rest) = after_directive(content, &dialect.load) else {
-        return false;
-    };
-    let mut word_count = 0;
-    let mut from_index = None;
-    for (index, part) in rest.split_whitespace().enumerate() {
-        if part == dialect.from && from_index.is_none() {
-            from_index = Some(index);
-        }
-        word_count += 1;
-    }
-    if let Some(index) = from_index {
-        if index == 0 || index + 2 != word_count {
-            return false;
-        }
-        let Some(library) = rest.split_whitespace().nth(index + 1) else {
-            return false;
-        };
-        if !valid_template_name(library)
-            || !rest.split_whitespace().take(index).all(valid_template_name)
-        {
-            return false;
-        }
-        for name in rest.split_whitespace().take(index) {
-            emit_template_load(path, library, Some(name), line, facts);
-        }
-    } else {
-        if word_count == 0 || !rest.split_whitespace().all(valid_template_name) {
-            return false;
-        }
-        for library in rest.split_whitespace() {
-            emit_template_load(path, library, None, line, facts);
-        }
-    }
-    true
-}
-
-fn emit_template_binding(
-    path: &str,
-    module: &str,
-    name: &str,
-    kind: &str,
-    line: usize,
-    facts: &mut Facts,
-) {
-    let id = format!("template:{path}:{line}:{name}");
-    facts.nodes.push(source_node(
-        path,
-        "html",
-        NodeFields {
-            id: id.clone(),
-            kind: kind.into(),
-            name: name.into(),
-            qualname: format!("{module}.{name}"),
-            line,
-            end_line: line,
-            details: json!({"template_binding": kind}),
-        },
-    ));
-    facts.edges.push(crate::models::Edge {
-        src: format!("module:{path}"),
-        dst: id,
-        kind: "contains".into(),
-        path: path.into(),
-        line,
-        evidence: "template declaration".into(),
-        confidence: "exact".into(),
-    });
-}
-
-fn emit_template_import_binding(
-    path: &str,
-    target: &str,
-    name: &str,
-    alias: &str,
-    line: usize,
-    facts: &mut Facts,
-) {
-    facts.references.push(Reference {
-        alias: Some(alias.into()),
-        module: Some(target.into()),
-        ..template_reference(path, name.into(), "template_bindings", line)
-    });
-}
-
-fn quoted_template_target(input: &str) -> Option<(&str, &str)> {
-    let input = input.trim_start();
-    let quote = input
-        .chars()
-        .next()
-        .filter(|quote| matches!(quote, '\'' | '"'))?;
-    let remaining = &input[1..];
-    let end = remaining.find(quote)?;
-    let target = remaining.get(..end).filter(|target| !target.is_empty())?;
-    Some((target, &remaining[end + 1..]))
-}
-
-fn emit_template_import_bindings(
-    content: &str,
-    path: &str,
-    line: usize,
-    facts: &mut Facts,
-    dialect: &manifests::syntax::TemplateDialect,
-) {
-    if let Some(rest) = after_directive(content, &dialect.import) {
-        let Some((target, suffix)) = quoted_template_target(rest) else {
-            return;
-        };
-        if let Some(alias) = suffix
-            .trim()
-            .strip_prefix(dialect.alias.as_str())
-            .and_then(|rest| rest.strip_prefix(' '))
-            .map(str::trim)
-            .filter(|alias| valid_template_name(alias))
-        {
-            emit_template_import_binding(path, target, "*", alias, line, facts);
-        }
-        return;
-    }
-    let Some(rest) = after_directive(content, &dialect.from) else {
-        return;
-    };
-    let Some((target, suffix)) = quoted_template_target(rest) else {
-        return;
-    };
-    let Some(imports) = after_directive(suffix.trim(), &dialect.import) else {
-        return;
-    };
-    for entry in imports.split(',') {
-        let mut words = entry.split_whitespace();
-        let Some(name) = words.next().filter(|name| valid_template_name(name)) else {
-            continue;
-        };
-        let alias = match words.next() {
-            None => name,
-            Some(keyword) if keyword == dialect.alias => {
-                match words.next().filter(|alias| valid_template_name(alias)) {
-                    Some(alias) if words.next().is_none() => alias,
-                    _ => continue,
-                }
-            }
-            _ => continue,
-        };
-        emit_template_import_binding(path, target, name, alias, line, facts);
-    }
-}
-
-fn emit_template_expression(path: &str, content: &str, line: usize, facts: &mut Facts) {
-    let expression = content.trim();
-    let expression = if valid_template_name(expression) {
-        Some(format!("template.variable.{expression}"))
-    } else if let Some((callee, arguments)) = expression.split_once('(') {
-        let callee = callee.trim();
-        let valid_callee = callee.split_once('.').map_or_else(
-            || valid_template_name(callee),
-            |(namespace, name)| valid_template_name(namespace) && valid_template_name(name),
-        );
-        (arguments.ends_with(')') && valid_callee).then(|| format!("template.macro.{callee}"))
-    } else {
-        None
-    };
-    if let Some(expression) = expression {
-        facts
-            .references
-            .push(template_reference(path, expression, "references", line));
-    }
-}
-
-fn after_directive<'a>(content: &'a str, configured: &str) -> Option<&'a str> {
-    let rest = content.strip_prefix(configured)?;
-    rest.chars()
-        .next()
-        .is_some_and(char::is_whitespace)
-        .then(|| rest.trim_start())
-}
-
-fn directory_matches_path(path: &str, directory: &str) -> bool {
-    path.strip_prefix(directory)
-        .is_some_and(|suffix| suffix.starts_with('/'))
-        || path.match_indices(directory).any(|(index, _)| {
-            index > 0
-                && path.as_bytes().get(index - 1) == Some(&b'/')
-                && path.as_bytes().get(index + directory.len()) == Some(&b'/')
-        })
-}
-
-fn select_tag_dialect<'a>(
-    tag_kind: TemplateTagKind,
-    directive: &str,
-    dialects: &[(
-        &'a manifests::syntax::SyntaxRule,
-        &'a manifests::syntax::TemplateDialect,
-    )],
-    owned: &[(
-        &'a manifests::syntax::SyntaxRule,
-        &'a manifests::syntax::TemplateDialect,
-    )],
-) -> Option<(
-    &'a manifests::syntax::SyntaxRule,
-    &'a manifests::syntax::TemplateDialect,
-)> {
-    if !owned.is_empty() {
-        return (owned.len() == 1).then(|| owned[0]);
-    }
-    if tag_kind != TemplateTagKind::Statement {
-        return (dialects.len() == 1).then(|| dialects[0]);
-    }
-    let mut matching = dialects.iter().copied().filter(|(_, dialect)| {
-        [
-            &dialect.assignment,
-            &dialect.function,
-            &dialect.import,
-            &dialect.from,
-            &dialect.load,
-            &dialect.include,
-            &dialect.extends,
-        ]
-        .iter()
-        .any(|name| name.as_str() == directive)
-            || dialect
-                .scope_open
-                .iter()
-                .chain(&dialect.scope_close)
-                .any(|name| name == directive)
-    });
-    if let Some(candidate) = matching.next() {
-        matching.next().is_none().then_some(candidate)
-    } else {
-        (dialects.len() == 1).then(|| dialects[0])
-    }
-}
-
-struct StatementTagMeta<'a> {
-    path: &'a str,
-    module: &'a str,
-    content: &'a str,
-    directive: &'a str,
-    line: usize,
-}
-
-fn process_statement_template_tag(
-    meta: StatementTagMeta<'_>,
-    facts: &mut Facts,
-    named_route_rules: &[(&manifests::syntax::SyntaxRule, &String, &String)],
-    dialect: Option<(
-        &manifests::syntax::SyntaxRule,
-        &manifests::syntax::TemplateDialect,
-    )>,
-    nested_scope: &mut usize,
-) {
-    let StatementTagMeta {
-        path,
-        module,
-        content,
-        directive,
-        line,
-    } = meta;
-    for (rule, configured, expression_prefix) in named_route_rules {
-        if let Some(name) = named_route_tag(content, configured) {
-            emit_named_route_reference(path, name, line, facts, rule, expression_prefix);
-        }
-    }
-    let Some((_, dialect)) = dialect else { return };
-    if dialect.scope_close.iter().any(|name| name == directive) {
-        *nested_scope = nested_scope.saturating_sub(1);
-    }
-    if *nested_scope == 0 {
-        if let Some(rest) = after_directive(content, &dialect.assignment) {
-            if let Some((name, value)) = rest.split_once('=') {
-                let name = name.trim();
-                if valid_template_name(name) && !value.trim().is_empty() {
-                    emit_template_binding(path, module, name, "variable", line, facts);
-                }
-            }
-        } else if let Some(rest) = after_directive(content, &dialect.function) {
-            if let Some((name, arguments)) = rest.split_once('(') {
-                let name = name.trim();
-                if valid_template_name(name) && arguments.trim_end().ends_with(')') {
-                    emit_template_binding(path, module, name, "function", line, facts);
-                }
-            }
-        }
-        emit_template_import_bindings(content, path, line, facts, dialect);
-    }
-    if valid_template_name(directive) {
-        emit_template_rule_reference(path, "tag", directive, line, facts);
-    }
-    emit_template_loads(content, path, line, facts, dialect);
-    for (name, relation) in [
-        (&dialect.include, "includes"),
-        (&dialect.extends, "extends"),
-        (&dialect.import, "template_imports"),
-        (&dialect.from, "template_imports"),
-    ] {
-        if let Some(target) = after_directive(content, name).and_then(extract_template_target) {
-            emit_template_reference(path, target, relation, line, facts);
-        }
-    }
-    if dialect.scope_open.iter().any(|name| name == directive)
-        || (directive == dialect.assignment && !content.contains('='))
-    {
-        *nested_scope += 1;
-    }
-}
-
 fn preprocess_template<'a>(
     source: &'a str,
     path: &str,
@@ -787,34 +452,21 @@ fn preprocess_template<'a>(
                     .pending_flow_nodes
                     .extend(first_node..facts.nodes.len());
                 for node in &mut facts.nodes[first_node..] {
-                    *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) = json!(crate::semantic::ValueFlowFacts {
-                        framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
-                            facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin.clone())],
+                    *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
+                        json!(crate::semantic::ValueFlowFacts {
+                            framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
+                                facts: vec![crate::semantic::FrameworkFact::RuleOrigin(
+                                    origin.clone()
+                                )],
+                                ..Default::default()
+                            })),
                             ..Default::default()
-                        })),
-                        ..Default::default()
-                    });
+                        });
                 }
             }
         },
         Some(|slice| !is_html_entity(slice)),
     )
-}
-
-fn extract_template_target(input: &str) -> Option<&str> {
-    let trimmed = input.trim();
-    let quote = trimmed.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let rest = &trimmed[1..];
-    let end = rest.find(quote)?;
-    let target = &rest[..end];
-    if target.is_empty() {
-        None
-    } else {
-        Some(target)
-    }
 }
 
 /// Resolves a local template target path relative to an owner.
@@ -858,13 +510,6 @@ pub fn local_template_target(owner: &str, target: &str, rules: &LanguageContext)
     }
 }
 
-fn emit_template_reference(path: &str, target: &str, kind: &str, line: usize, facts: &mut Facts) {
-    facts.references.push(Reference {
-        module: Some(target.to_owned()),
-        ..template_reference(path, target.to_owned(), kind, line)
-    });
-}
-
 fn record_tag_activation_signals(
     tag: Syntax<'_>,
     source: &str,
@@ -898,7 +543,6 @@ fn record_tag_activation_signals(
         Ok(std::ops::ControlFlow::Continue(()))
     });
 }
-
 
 fn executable_script(node: Syntax<'_>, source: &str) -> bool {
     let mut cursor = node.walk();

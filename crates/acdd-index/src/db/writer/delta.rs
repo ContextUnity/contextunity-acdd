@@ -11,7 +11,8 @@ use std::{
 use super::{
     batch::BorrowedSqlValue,
     dictionary::PathDictionaryCache,
-    ingest::{persist_delta_files, persist_graph, CachedNodePath, PersistGraphParams},
+    graph_persistence::{persist_graph, CachedNodePath, PersistGraphParams},
+    ingest::persist_delta_files,
 };
 use crate::db::commitments::{self, MetadataKey};
 use crate::models::{compact_graph::CompactGraph, stable_hash64, FileEntry};

@@ -1,6 +1,6 @@
 use super::framework_packs;
 use super::parsers::MANIFEST_PARSERS;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::registry::WorkspaceManifestSources;
 use super::registry::{
     finish_registry, join_workspace_root, read_confined_manifest_string,
@@ -21,8 +21,8 @@ impl DependencyRegistry {
     ///
     /// Rejects duplicate workspaces, invalid or duplicate paths, unsupported filenames,
     /// oversized inputs, and invalid framework rules or cross-workspace policies.
-    #[cfg(test)]
-    pub(crate) fn try_collect_from_sources<'a>(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn try_collect_from_sources<'a>(
         workspaces: impl IntoIterator<Item = WorkspaceManifestSources<'a>>,
     ) -> Result<Self> {
         let mut registry = Self::default();
@@ -102,6 +102,21 @@ impl DependencyRegistry {
             }
         }
         finish_registry(registry, snapshots)
+    }
+
+    /// Projects the serialized effective framework manifest and python dependency declaration for `path` and `pack`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn framework_scope_projection(
+        &self,
+        path: &str,
+        pack: &str,
+    ) -> (Option<serde_json::Value>, bool) {
+        let manifest = self
+            .effective_framework_manifest(path, pack)
+            .and_then(|manifest| serde_json::to_value(manifest).ok());
+        let declares =
+            self.declares_for_path(crate::languages::LanguageFamily("python"), path, pack);
+        (manifest, declares)
     }
 
     /// Collects workspace dependencies and framework rules.

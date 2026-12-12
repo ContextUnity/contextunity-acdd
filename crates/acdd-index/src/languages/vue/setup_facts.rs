@@ -89,7 +89,12 @@ fn record_setup_declaration_facts(
     if depth != 1 {
         return;
     }
-    if setup_script && matches!(statement_kind, "lexical_declaration" | "variable_declaration") {
+    if setup_script
+        && matches!(
+            statement_kind,
+            "lexical_declaration" | "variable_declaration"
+        )
+    {
         if let Some(name) = node.child_by_field_name("name") {
             insert_macro_name(text(name, source), output.shadowed_producers);
         }
@@ -278,7 +283,7 @@ fn macro_fact(
         .then(|| call.child_by_field_name("type_arguments")?.named_child(0))
         .flatten()
         .filter(|argument| argument.kind() != "object_type")
-        .map(|argument| typescript::value_flow::named_type(argument, source))
+        .map(|argument| typescript::value_flow::type_annotations::named_type(argument, source))
         .filter(|ty| !matches!(ty, TypeExpr::Unknown));
     let at = source_position(source, call.start_byte());
     Some(ComponentMacroFact {

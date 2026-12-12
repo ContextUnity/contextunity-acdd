@@ -541,7 +541,7 @@ impl LanguageLinker for RustLinker {
         nominal: &crate::linker::value_flow::Symbol<'a>,
         at: crate::semantic::SourcePosition,
     ) -> Option<crate::linker::value_flow::TypeTarget<'a>> {
-        super::semantic_context::nominal_application(owner, nominal)
+        super::std_wrappers::nominal_application(owner, nominal)
             .or_else(|| super::value_flow::resolve_applied(owner, base, args, nominal, at, context))
     }
     fn admits_type_payload<'a>(
@@ -550,13 +550,13 @@ impl LanguageLinker for RustLinker {
         wrapper: &crate::linker::value_flow::TypeTarget<'a>,
         count: usize,
     ) -> bool {
-        super::semantic_context::admits_payload(owner, wrapper, count)
+        super::std_wrappers::admits_payload(owner, wrapper, count)
     }
     fn wrapper_value_member(&self, wrapper: &str, member: &str) -> bool {
-        super::semantic_context::wrapper_value_member(wrapper, member)
+        super::std_wrappers::wrapper_value_member(wrapper, member)
     }
     fn standard_external_member(&self, module: &str, member: &str) -> bool {
-        super::semantic_context::standard_member(module, member)
+        super::std_wrappers::standard_member(module, member)
     }
     fn structural_value<'a>(
         &self,
@@ -649,7 +649,7 @@ impl LanguageLinker for RustLinker {
             })
     }
     fn dynamic_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
-        super::resolution::dynamic_receiver_member(
+        super::receiver_fallback::dynamic_receiver_member(
             phase.input,
             phase.path,
             phase.reference,
@@ -771,7 +771,7 @@ impl LanguageLinker for RustLinker {
     }
 
     fn special_reference(&self, phase: &mut crate::linker::traits::ReferencePhase<'_, '_>) -> bool {
-        super::resolution::trait_object_call(
+        super::trait_object_calls::trait_object_call(
             phase.profile,
             phase.reference,
             phase.owner,
@@ -1432,7 +1432,7 @@ impl LanguageLinker for RustLinker {
         prep: &crate::linker::traits::SemanticContextPrep<'a>,
     ) {
         #[cfg(feature = "lang-rust")]
-        super::semantic_context::import_globs(
+        super::import_anchors::import_globs(
             context,
             prep.all,
             prep.by_id,

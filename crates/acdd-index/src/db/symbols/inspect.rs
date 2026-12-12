@@ -49,26 +49,6 @@ pub fn inspect_with_path_options(
     )
 }
 
-/// Reads a bounded source snippet around `selector` with line offsets and generation checks.
-#[cfg(test)]
-pub(crate) fn snippet_paged(
-    conn: &Connection,
-    root: &Path,
-    selector: &str,
-    source: &SourceOptions,
-    options: &QueryOptions,
-) -> Result<Value> {
-    snippet_paged_with_mode(
-        conn,
-        root,
-        selector,
-        None,
-        source,
-        options,
-        SourcePreviewMode::Configured,
-    )
-}
-
 /// Pages symbol snippet matches bounded by response byte budget.
 pub fn snippet_paged_with_response_budget(
     conn: &Connection,

@@ -337,6 +337,91 @@ rules:
     ast_pattern: "std::env::temp_dir()"
     message: "std::env::temp_dir() is owned by acdd_core::fs (temp_dir_root, ScopedTempDir); move FS/tempdir tests into canonical tests/ binaries"
 
+  - id: ARCH-SCOPED-TEMPDIR-SINGLE-OWNER
+    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
+    severity: error
+    kind: ast_pattern
+    include_tests: true
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/git.rs"
+        - "crates/acdd-index/src/db/reader/open.rs"
+        - "crates/acdd-state/src/git_ops/commit.rs"
+        - "crates/acdd-state/src/git_ops/exec.rs"
+        - "crates/acdd-state/src/git_ops/integrate.rs"
+        - "crates/acdd-state/src/git_ops/snapshot.rs"
+        - "crates/acdd-state/src/usecases/queries.rs"
+        - "crates/acdd-state/src/harness.rs"
+        - "crates/*/tests/**"
+      languages: ["rust"]
+    ast_pattern: "ScopedTempDir::create($NAME)"
+    message: "ScopedTempDir construction is confined to the named production owners (acdd-core fs/git, acdd-index reader/open, acdd-state git_ops and usecases/queries, harness); move tempdir tests into canonical tests/ binaries"
+    fix: "Move the filesystem test into a canonical tests/ binary or crates/acdd-state/tests/state_integration.rs."
+    examples:
+      fail:
+        - path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn uses_tempdir() {
+                    let dir = ScopedTempDir::create("sample").unwrap();
+                    drop(dir);
+                }
+            }
+      pass:
+        - path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            pub fn plain() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-state/src/git_ops/snapshot.rs"
+          code: |
+            pub fn owner() {
+                let _dir = ScopedTempDir::create("owner").unwrap();
+            }
+
+  - id: ARCH-SCOPED-TEMPDIR-SINGLE-OWNER-QUALIFIED
+    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
+    severity: error
+    kind: ast_pattern
+    include_tests: true
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "crates/acdd-core/src/fs.rs"
+        - "crates/acdd-core/src/git.rs"
+        - "crates/acdd-index/src/db/reader/open.rs"
+        - "crates/acdd-state/src/git_ops/commit.rs"
+        - "crates/acdd-state/src/git_ops/exec.rs"
+        - "crates/acdd-state/src/git_ops/integrate.rs"
+        - "crates/acdd-state/src/git_ops/snapshot.rs"
+        - "crates/acdd-state/src/usecases/queries.rs"
+        - "crates/acdd-state/src/harness.rs"
+        - "crates/*/tests/**"
+      languages: ["rust"]
+    ast_pattern: "$PATH::ScopedTempDir::create($NAME)"
+    message: "ScopedTempDir construction is confined to the named production owners (acdd-core fs/git, acdd-index reader/open, acdd-state git_ops and usecases/queries, harness); move tempdir tests into canonical tests/ binaries"
+    fix: "Move the filesystem test into a canonical tests/ binary or crates/acdd-state/tests/state_integration.rs."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn qualified() {
+                let _dir = acdd_core::fs::ScopedTempDir::create("sample").unwrap();
+            }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn plain() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-state/src/usecases/queries.rs"
+          code: |
+            pub fn owner() {
+                let _dir = acdd_core::fs::ScopedTempDir::create("owner").unwrap();
+            }
+
   - id: ARCH-TEMPFILE-SINGLE-OWNER
     invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
     severity: error

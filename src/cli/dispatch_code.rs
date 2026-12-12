@@ -751,3 +751,26 @@ fn dispatch_federated_search(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_cli_adapter_path;
+    use std::path::Path;
+
+    #[test]
+    fn adapter_fallback_policy_selects_discovered_or_explicit_config() {
+        let root = Path::new("/ws");
+        let cfg = Path::new("/ws/acdd.yaml");
+        // (has_explicit_config, fallback_to_resolved_config) -> adapter handed to the pipeline.
+        for (explicit, fallback, expected) in [
+            (false, false, None),
+            (false, true, Some(cfg)),
+            (true, false, Some(cfg)),
+            (true, true, Some(cfg)),
+        ] {
+            let resolved =
+                resolve_cli_adapter_path(root, None, explicit, Some(cfg), fallback).unwrap();
+            assert_eq!(resolved.as_deref(), expected, "{explicit} {fallback}");
+        }
+    }
+}

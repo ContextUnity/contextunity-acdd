@@ -120,3 +120,85 @@ fn navigation_storage_preserves_compressed_analysis_and_delta_calls() {
     let retained_calls: i64 = conn.query_row("SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='run' AND d.name='execute' AND e.kind='calls'", [], |row| row.get(0)).unwrap();
     assert_eq!(retained_calls, calls);
 }
+
+#[test]
+fn extraction_cache_round_trips_encoded_facts_components_and_skeletons() {
+    use acdd_index::db::writer::cache::ExtractionCache;
+    use acdd_index::models::{tags, CallableFingerprints, Edge, Node, StatementFingerprint};
+    use acdd_index::typed_facts::{
+        encode_facts, encode_facts_with_len, encode_statement_skeletons, TypedFacts,
+    };
+
+    let workspace = Workspace::new();
+    let cache = ExtractionCache::new(Some(workspace.path("cache")));
+    let key = "ab".repeat(32);
+    let (encoded, raw_len) = encode_facts_with_len(&TypedFacts::default()).unwrap();
+    assert!(cache.store(&key, &TypedFacts::default()));
+    assert!(cache.load_with_encoded(&key, 4096).unwrap().1.is_none());
+    assert!(cache.store_encoded_with_skeletons(&key, &encoded, raw_len, None));
+    assert_eq!(
+        cache.load_with_encoded(&key, 4096).unwrap().1,
+        Some(encoded.clone())
+    );
+
+    let mut assigned = TypedFacts::default();
+    assigned.facts.edges.push(Edge {
+        src: "component:src".into(),
+        dst: "module:src/main.py".into(),
+        kind: "contains".into(),
+        path: "src/main.py".into(),
+        line: 1,
+        evidence: "component ownership".into(),
+        confidence: "exact".into(),
+    });
+    let (component_blob, length) = encode_facts_with_len(&assigned).unwrap();
+    assert_ne!(
+        component_blob,
+        encode_facts(&TypedFacts::default()).unwrap()
+    );
+    assert!(cache.store_encoded_with_skeletons(&key, &component_blob, length, None));
+    let (clean, cached, components, cached_skeletons) = cache.load_for_build(&key, 4096).unwrap();
+    assert!(clean.edges.is_empty());
+    assert_eq!(cached, Some(component_blob));
+    assert_eq!(components.unwrap()[0].dst, "module:src/main.py");
+    assert!(cached_skeletons.is_none());
+
+    let mut with_fp = TypedFacts::default();
+    with_fp.facts.nodes.push(Node {
+        id: "fn:cached".into(),
+        kind: tags::NodeKind::Function,
+        name: "cached".into(),
+        qualname: "cached".into(),
+        path: "src/main.rs".into(),
+        line: 1,
+        end_line: 3,
+        is_test: false,
+        language: tags::LanguageId::Rust,
+        generated: false,
+        details: Default::default(),
+        native_semantic: None,
+    });
+    with_fp
+        .facts
+        .statement_fingerprints
+        .push(CallableFingerprints {
+            node_id: "fn:cached".into(),
+            statements: vec![StatementFingerprint {
+                hash: 11,
+                skeleton_hash: 0x1234_5678_9abc_def0,
+                line: 1,
+                end_line: 1,
+                token_count: 3,
+            }],
+        });
+    let (fp_encoded, fp_raw_len) = encode_facts_with_len(&with_fp).unwrap();
+    let fp_skel = encode_statement_skeletons(&with_fp.facts).unwrap();
+    assert!(cache.store_encoded_with_skeletons(&key, &fp_encoded, fp_raw_len, Some(&fp_skel)));
+    let (loaded_fp, loaded_encoded, _, loaded_skel) = cache.load_for_build(&key, 4096).unwrap();
+    assert_eq!(loaded_encoded.as_deref(), Some(fp_encoded.as_slice()));
+    assert_eq!(loaded_skel.as_deref(), Some(fp_skel.as_slice()));
+    assert_eq!(
+        loaded_fp.facts.statement_fingerprints[0].statements[0].skeleton_hash,
+        0x1234_5678_9abc_def0
+    );
+}

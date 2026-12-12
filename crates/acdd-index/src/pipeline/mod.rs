@@ -2,6 +2,7 @@
 
 mod budget;
 mod cold;
+mod cold_extraction;
 mod delta;
 mod delta_frontiers;
 mod delta_hydration;
@@ -19,6 +20,8 @@ pub use crate::models::SourceSnapshotMismatch;
 pub use cold::{
     build, build_with_cache_dir, build_with_selection_and_guard, validate_code_map_target,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use delta::delta_with_test_hooks;
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
 
 /// Typed indexing store facade over the cold and incremental delta pipelines.

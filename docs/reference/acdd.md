@@ -68,7 +68,7 @@ ordered across 6 priority tiers inside a default `<= 10,000`-byte (`10 KiB`) com
 
 MCP state tools and flat CLI commands share `src/format/lifecycle.rs` Markdown
 rendering (delegating `ClaimResp` prompt formatting to
-[`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown.rs)) by
+[`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown/mod.rs)) by
 default, or structured JSON via `format: "json"` / `--format json`;
 see the [task lifecycle Markdown contract](mcp-markdown-contracts.md#task-lifecycle).
 

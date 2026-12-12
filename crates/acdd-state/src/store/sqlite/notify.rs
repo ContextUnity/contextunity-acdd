@@ -183,7 +183,7 @@ fn ensure_confined_waiters_dir(db_key: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn write_exclusive_registration(
+pub(super) fn write_exclusive_registration(
     dir: &Path,
     tmp_name: &str,
     final_name: &str,
@@ -448,104 +448,5 @@ impl Drop for SqliteWaitHandle {
                 }
             }
         }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use acdd_core::contracts::ids::RunId;
-
-    #[test]
-    fn waiters_confine_to_owning_db_reject_symlinks_and_publish_atomically() {
-        let tmp = acdd_core::fs::ScopedTempDir::create("acdd-notify-isolate").expect("tempdir");
-        let db_a = tmp.path().join("a.sqlite");
-        let db_b = tmp.path().join("b.sqlite");
-        std::fs::write(&db_a, b"").unwrap();
-        std::fs::write(&db_b, b"").unwrap();
-
-        let dir_a = ensure_confined_waiters_dir(&canonical_db_key(&db_a)).unwrap();
-        let dir_b = ensure_confined_waiters_dir(&canonical_db_key(&db_b)).unwrap();
-        assert_ne!(
-            dir_a, dir_b,
-            "distinct DBs in same dir must isolate waiters"
-        );
-
-        let waiter_a = subscribe_disk_waiter(&db_a, WaitTarget::AnyStateChange);
-        // Unrelated commit on db_b must NOT signal db_a's waiter.
-        notify_disk_waiters(&db_b, &CommitSummary::default());
-        assert!(!waiter_a.wait(Duration::from_millis(20)));
-
-        // Matching commit on db_a DOES signal db_a's waiter.
-        notify_disk_waiters(&db_a, &CommitSummary::default());
-        assert!(waiter_a.wait(Duration::from_millis(100)));
-        drop(waiter_a);
-
-        // Atomic publish: `.tmp-*.json` is never read/deleted as a live registration,
-        // and symlinked waiter dirs are refused.
-        let tmp_reg = dir_a.join(".tmp-999999-1.json");
-        std::fs::write(&tmp_reg, b"{partial").unwrap();
-        notify_disk_waiters(&db_a, &CommitSummary::default());
-        assert!(
-            tmp_reg.exists(),
-            "partial .tmp registration must not be deleted"
-        );
-        let _ = std::fs::remove_file(&tmp_reg);
-
-        let sym_dir = tmp.path().join("sym_parent");
-        std::fs::create_dir_all(&sym_dir).unwrap();
-        let real_target = tmp.path().join("real_target");
-        std::fs::create_dir_all(&real_target).unwrap();
-        std::os::unix::fs::symlink(&real_target, sym_dir.join("waiters")).unwrap();
-        let db_sym = sym_dir.join("s.sqlite");
-        std::fs::write(&db_sym, b"").unwrap();
-        let sym_key = canonical_db_key(&db_sym);
-        assert!(ensure_confined_waiters_dir(&sym_key).is_none());
-
-        // Sender-side ancestor symlink rejection: a detached registration under a symlinked
-        // `waiters` ancestor must neither be signaled nor deleted by `notify_disk_waiters`.
-        let sym_hash = short_db_hash(&sym_key);
-        let detached_db_dir = real_target.join(&sym_hash);
-        std::fs::create_dir_all(&detached_db_dir).unwrap();
-        let sock_path = PathBuf::from(format!(
-            "/tmp/acdd-w-{sym_hash}-{}-symtest.sock",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&sock_path);
-        let recv_sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
-        recv_sock
-            .set_read_timeout(Some(Duration::from_millis(30)))
-            .unwrap();
-        let stale_reg = detached_db_dir.join("999999-1.json");
-        let reg_bytes = serde_json::to_vec(&WaiterRegistration {
-            pid: std::process::id().saturating_add(1),
-            db_hash: sym_hash,
-            sock: sock_path.clone(),
-            target: WaitTarget::AnyStateChange,
-        })
-        .unwrap();
-        std::fs::write(&stale_reg, &reg_bytes).unwrap();
-        notify_disk_waiters(&db_sym, &CommitSummary::default());
-        let mut buf = [0u8; 8];
-        assert!(
-            recv_sock.recv(&mut buf).is_err(),
-            "notify_disk_waiters must not follow symlinked waiters ancestor"
-        );
-        assert!(
-            stale_reg.exists(),
-            "notify_disk_waiters must not delete files under symlinked waiters ancestor"
-        );
-        drop(recv_sock);
-        let _ = std::fs::remove_file(&sock_path);
-
-        // Atomic exclusive registration: preexisting temp symlink is rejected by O_CREAT|O_EXCL.
-        let trap_target = tmp.path().join("trap.json");
-        std::os::unix::fs::symlink(&trap_target, dir_a.join(".tmp-excl.json")).unwrap();
-        assert!(
-            write_exclusive_registration(&dir_a, ".tmp-excl.json", "excl.json", b"{}").is_none(),
-            "write_exclusive_registration must refuse preexisting temp symlink"
-        );
-        assert!(!trap_target.exists());
-        let _ = RunId::new("r1");
     }
 }

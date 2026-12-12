@@ -1,8 +1,11 @@
+mod active_node_read_scope;
 mod allow_baseline_and_seam_deferral;
 mod blackboard;
 mod claim_knapsack_and_sql_callers;
 mod cli_worktree_exec;
+mod code_seam_live_worktree;
 mod diff_scoped_lint;
+mod docs_domain_contract;
 mod fixtures_matrix;
 mod lifecycle_and_state;
 mod lint_gate_and_docs_profile;

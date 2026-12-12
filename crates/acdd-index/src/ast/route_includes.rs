@@ -1,4 +1,4 @@
-use crate::languages::{routes::prefixed_path, types::workspace_path};
+use crate::languages::{routes::bindings::prefixed_path, types::workspace_path};
 use crate::models::details::NodeDetailKey;
 use crate::models::{Edge, Node};
 use crate::typed_facts::TypedFacts;

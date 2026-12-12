@@ -1148,3 +1148,53 @@ fn vue_setup_body_edits_refresh_calls_and_preserve_consumer_contracts() {
         }
     }
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn added_trait_implementor_refreshes_unchanged_caller_candidates() {
+    let workspace = Workspace::new();
+    for (path, source) in [
+        ("defs.rs", "pub trait Work { fn run(&self); }\n"),
+        (
+            "alpha.rs",
+            "use crate::defs::Work; pub struct Alpha; impl Work for Alpha { fn run(&self) {} }\n",
+        ),
+        (
+            "caller.rs",
+            "use crate::defs::Work; pub fn caller(value: &dyn Work) { value.run(); }\n",
+        ),
+    ] {
+        workspace.write(format!("src/{path}"), source);
+    }
+    let root = workspace.root();
+    let db = workspace.db();
+    let candidates = |path: &std::path::Path| {
+        let conn = reader::open(path, root).unwrap();
+        let mut statement = conn.prepare("SELECT d.id FROM edges e JOIN nodes s ON s.node_hash=e.src_hash JOIN nodes d ON d.node_hash=e.dst_hash WHERE s.name='caller' AND e.kind='possible_calls' ORDER BY d.id").unwrap();
+        let result = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        result
+    };
+    workspace.build();
+    assert_eq!(
+        candidates(&db).len(),
+        1,
+        "cold build links caller to existing Alpha::run candidate"
+    );
+    let cold = workspace.path(".acdd/cold.sqlite");
+    workspace.write(
+        "src/beta.rs",
+        "use crate::defs::Work; pub struct Beta; impl Work for Beta { fn run(&self) {} }\n",
+    );
+    delta(root, &db, &[std::path::PathBuf::from("src/beta.rs")]).unwrap();
+    workspace.build_to(&cold);
+    assert_eq!(
+        candidates(&db),
+        candidates(&cold),
+        "delta and cold builds discover the same dynamic candidates after a new implementor is added"
+    );
+    assert_eq!(candidates(&db).len(), 2);
+}

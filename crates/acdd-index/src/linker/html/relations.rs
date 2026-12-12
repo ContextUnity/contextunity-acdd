@@ -1,4 +1,6 @@
-use super::templates::{ExpressionRegistry, Match, RenderContextRegistry};
+use super::expression_registry::ExpressionRegistry;
+use super::render_context::RenderContextRegistry;
+use super::templates::Match;
 use crate::languages;
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node};
 use crate::semantic::ValueFlowFacts;

@@ -280,86 +280,6 @@ fn source_registry_validates_named_workspace_scope_before_rule_preparation() {
 
 #[cfg(feature = "lang-python")]
 #[test]
-fn dependency_registry_digest_is_stable_across_worktrees() {
-    let temporary = acdd_core::fs::ScopedTempDir::create("acdd-cross-worktree-registry").unwrap();
-    let first_root = temporary.path().join("commerce");
-    let second_root = temporary.path().join("commerce-worktree-b");
-    for root in [&first_root, &second_root] {
-        fs::create_dir_all(root.join(".acdd/frameworks")).unwrap();
-        fs::write(
-            root.join("pyproject.toml"),
-            "[project]\nname='commerce-fixture'\ndependencies=['django']\n",
-        )
-        .unwrap();
-        fs::write(
-            root.join(".acdd/frameworks/django.toml"),
-            "replace = true\n",
-        )
-        .unwrap();
-        #[cfg(feature = "lang-rust")]
-        {
-            fs::create_dir_all(root.join("src")).unwrap();
-            fs::create_dir_all(root.join("tests")).unwrap();
-            fs::write(
-                root.join("Cargo.toml"),
-                "[package]\nname='commerce-fixture'\nversion='0.1.0'\n",
-            )
-            .unwrap();
-            fs::write(root.join("src/lib.rs"), "pub mod api;\n").unwrap();
-            fs::write(root.join("src/api.rs"), "pub fn route() {}\n").unwrap();
-        }
-    }
-
-    let first = DependencyRegistry::try_collect(&first_root, None, None).unwrap();
-    let second = DependencyRegistry::try_collect(&second_root, None, None).unwrap();
-    assert_eq!(
-        first.digest(),
-        second.digest(),
-        "identical manifests must produce one registry digest across worktree roots"
-    );
-
-    fs::write(
-        first_root.join("pyproject.toml"),
-        "[project]\nname='commerce-fixture'\ndependencies=['django', 'fastapi']\n",
-    )
-    .unwrap();
-    let changed = DependencyRegistry::try_collect(&first_root, None, None).unwrap();
-    assert_ne!(
-        changed.digest(),
-        second.digest(),
-        "manifest content changes must produce a new registry digest"
-    );
-
-    fs::create_dir_all(first_root.join("src")).unwrap();
-    fs::create_dir_all(first_root.join("unindexed")).unwrap();
-    fs::write(first_root.join("acdd.yaml"), "roots: [src]\n").unwrap();
-    fs::write(
-        first_root.join("unindexed/requirements.txt"),
-        "outside_source_roots>=1\n",
-    )
-    .unwrap();
-    let adapter = crate::scanner::load_adapter(&first_root, None).unwrap();
-    let cold =
-        DependencyRegistry::try_collect_with_paths(&first_root, Some(&adapter), &[]).unwrap();
-    let admission =
-        DependencyRegistry::try_collect_with_scan_config(&first_root, Some(&adapter)).unwrap();
-    assert_eq!(
-        cold.digest(),
-        admission.digest(),
-        "cold and admission discovery must exclude manifests outside configured source roots"
-    );
-    fs::write(
-        first_root.join("unindexed/requirements.txt"),
-        "outside_source_roots>=2\n",
-    )
-    .unwrap();
-    let unchanged =
-        DependencyRegistry::try_collect_with_scan_config(&first_root, Some(&adapter)).unwrap();
-    assert_eq!(cold.digest(), unchanged.digest());
-}
-
-#[cfg(feature = "lang-python")]
-#[test]
 fn project_framework_packs_merge_replace_and_activate() {
     use super::super::manifests::{syntax::SyntaxOperation, FrameworkManifest};
 
@@ -453,9 +373,6 @@ semantic_rules:
     .unwrap_or_else(|error| panic!("invalid bundled GridViewSpec manifest: {error:#}"));
     assert_eq!(gridviewspec.class_hierarchy_receivers.len(), 28);
 
-    let temporary = acdd_core::fs::ScopedTempDir::create("acdd-framework-packs").unwrap();
-    let semantic_root = temporary.path().join("semantic-replacement");
-    fs::create_dir_all(semantic_root.join(".acdd/frameworks")).unwrap();
     let mut documented = Vec::new();
     for block in include_str!("../../../../../docs/reference/framework-manifests.md").split("```") {
         let Some((extension @ ("toml" | "yaml"), source)) = block.split_once('\n') else {
@@ -473,7 +390,7 @@ semantic_rules:
     );
     let valid = serde_json::to_value(&documented[0]).unwrap();
     for extension in ["toml", "yaml", "yml"] {
-        let replacement = semantic_root.join(format!(".acdd/frameworks/django.{extension}"));
+        let replacement = format!(".acdd/frameworks/django.{extension}");
         for (pointer, value) in [
             ("/unexpected", true.into()),
             ("/semantic_rules/0/unexpected", true.into()),
@@ -525,16 +442,14 @@ semantic_rules:
             } else {
                 serde_yaml::to_string(&invalid).unwrap()
             };
-            fs::write(&replacement, source).unwrap();
-            let error = DependencyRegistry::try_collect_with_paths(&semantic_root, None, &[])
+            let error = source_registry(&[(replacement.as_str(), source.as_str())])
                 .err()
                 .expect("malformed replacement must fail instead of resurrecting the bundle");
             assert!(
-                format!("{error:#}").contains(&replacement.display().to_string()),
+                format!("{error:#}").contains(&replacement),
                 "actionable source diagnostic: {error:#}"
             );
         }
-        fs::remove_file(replacement).unwrap();
     }
     let mut bundled = documented[0].clone();
     let mut project = documented[0].clone();
@@ -564,15 +479,6 @@ semantic_rules:
     for extension in ["toml", "yaml", "yml"] {
         for (mode, replace) in [("default", false), ("extend", false), ("replace", true)] {
             for declared in [false, true] {
-                let workspace = temporary
-                    .path()
-                    .join(format!("{extension}-{mode}-{declared}"));
-                let root = workspace.as_path();
-                let directory = root.join(".acdd/frameworks");
-                fs::create_dir_all(&directory).unwrap();
-                if declared {
-                    fs::write(root.join("requirements.txt"), "django>=5\n").unwrap();
-                }
                 let directive = match (extension, mode) {
                     (_, "default") => "",
                     ("toml", "extend") => "extend = true\n",
@@ -648,10 +554,19 @@ di_calls:
     argument: 0
 "#
                 };
-                let project_path = directory.join(format!("django.{extension}"));
-                fs::write(&project_path, format!("{directive}{rules}")).unwrap();
+                let project_path = format!(".acdd/frameworks/django.{extension}");
+                let project_pack = format!("{directive}{rules}");
+                let mut sources = vec![(project_path.as_str(), project_pack.as_str())];
+                if declared {
+                    sources.push(("requirements.txt", "django>=5\n"));
+                }
+                let accepts = |invalid: &str| {
+                    let mut all = sources.clone();
+                    all.push((".acdd/frameworks/invalid.toml", invalid));
+                    source_registry(&all).is_ok()
+                };
                 let label = format!("{extension}/{mode}/declared={declared}");
-                let registry = match DependencyRegistry::try_collect_with_paths(root, None, &[]) {
+                let registry = match source_registry(&sources) {
                     Ok(registry) => registry,
                     Err(error) => {
                         failures.push(format!(
@@ -783,7 +698,7 @@ di_calls:
                         failures.push(format!("{label}: {claim}"));
                     }
                 }
-                let again = DependencyRegistry::try_collect_with_paths(root, None, &[]).unwrap();
+                let again = source_registry(&sources).unwrap();
                 if registry.digest() != again.digest()
                     || again.effective_framework_manifest("src/views.py", "django")
                         != Some(manifest)
@@ -797,8 +712,7 @@ di_calls:
                     ("conflicting modes", "extend = true\nreplace = true\n"),
                     ("wrong mode shape", "extend = \"true\"\n"),
                 ] {
-                    fs::write(directory.join("invalid.toml"), content).unwrap();
-                    if DependencyRegistry::try_collect_with_paths(root, None, &[]).is_ok() {
+                    if accepts(content) {
                         failures.push(format!("{label}: accepted {invalid}"));
                     }
                 }
@@ -828,9 +742,7 @@ di_calls:
                         "[[di_calls]]\ncallee = \"Inject\"\nargument = 0\nextra = true\n",
                     ),
                 ] {
-                    let content = typed_rule.to_string();
-                    fs::write(directory.join("invalid.toml"), content).unwrap();
-                    if DependencyRegistry::try_collect_with_paths(root, None, &[]).is_ok() {
+                    if accepts(typed_rule) {
                         failures.push(format!("{label}: accepted {invalid}"));
                     }
                 }
@@ -838,22 +750,18 @@ di_calls:
         }
     }
 
-    let workspace = temporary.path().join("dependency-only");
-    fs::create_dir(&workspace).unwrap();
-    let root = workspace.as_path();
-    let undeclared = DependencyRegistry::try_collect_with_paths(root, None, &[]).unwrap();
+    let undeclared = source_registry(&[]).unwrap();
     if undeclared.declares_for_path(family, "src/app.py", "django") {
         failures.push("undeclared bundled framework activated without a project pack".to_owned());
     }
     if undeclared.declares_for_path(family, "src/app.py", "grid_view_spec") {
         failures.push("undeclared GridViewSpec bundle activated without a project pack".to_owned());
     }
-    fs::write(
-        root.join("pyproject.toml"),
+    let registry = source_registry(&[(
+        "pyproject.toml",
         "[project]\nname = 'consumer'\ndependencies = ['grid-view-spec>=0.1']\n",
-    )
+    )])
     .unwrap();
-    let registry = DependencyRegistry::try_collect_with_paths(root, None, &[]).unwrap();
     assert!(registry.declares_for_path(family, "src/app.py", "grid_view_spec"));
     match registry.effective_framework_manifest("src/app.py", "gridviewspec") {
         Some(manifest)
@@ -1169,210 +1077,5 @@ fn manifest_parsers_and_module_prefixes_matrix() {
                 "{lang_id}: {module}"
             );
         }
-    }
-}
-
-#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
-#[test]
-fn source_registry_scope_parity_matrix() {
-    use crate::languages;
-    use crate::linker;
-    use std::collections::BTreeMap;
-
-    const MANIFESTS: &[(&str, &str)] = &[
-        ("requirements.txt", "django\nfastapi\n"),
-        ("nested/requirements.txt", ""),
-        (
-            "package.json",
-            "{\"name\":\"primary\",\"dependencies\":{\"vue\":\"3\"}}",
-        ),
-        (
-            "package-lock.json",
-            "{\"lockfileVersion\":3,\"packages\":{\"node_modules/vue\":{\"version\":\"3\"}}}",
-        ),
-        (
-            ".acdd/frameworks/django.toml",
-            "[[route_calls]]\ncallee='LocalRoute'\nmethod='GET'\npath_argument=0\nhandler_argument=1\n",
-        ),
-        (".acdd/frameworks/fastapi.yaml", "enabled: true\n"),
-    ];
-    const SOURCES: &[(&str, &str, &str)] = &[
-        ("app.py", "python", "from fastapi import FastAPI\nclass Record: pass\napp=FastAPI()\n@app.get('/records/', response_model=Record)\ndef records(): return []\nLocalRoute('/local/', records)\n"),
-        ("nested/app.py", "python", "class Record: pass\nclass View:\n    model=Record\n"),
-    ];
-    let extract_with_registry = |registry: &DependencyRegistry, files: &[(&str, &str, &str)]| {
-        files
-            .iter()
-            .map(|&(path, language, source)| {
-                crate::ast::extract_typed_with_registry(path, language, source, registry)
-                    .map(|facts| (path.to_owned(), facts))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()
-    };
-
-    let tmp = acdd_core::fs::ScopedTempDir::create("acdd-source-parity").unwrap();
-    let workspace = tmp.path().join("primary");
-    let linked = tmp.path().join("linked");
-    fs::create_dir_all(&workspace).unwrap();
-    fs::create_dir_all(&linked).unwrap();
-    for (rel, content) in MANIFESTS {
-        let p = workspace.join(rel);
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(p, content).unwrap();
-    }
-    fs::write(linked.join("requirements.txt"), "fastapi\n").unwrap();
-
-    for name in [
-        "my-service",
-        "two words",
-        "команда",
-        "a/b",
-        "[other]",
-        "../other",
-    ] {
-        fs::write(
-            workspace.join("acdd.yaml"),
-            format!(
-                "roots: [.]\nlinked_workspaces:\n  - name: '{name}'\n    path: '{}'\n    roots: [.]\n",
-                linked.display()
-            ),
-        )
-        .unwrap();
-        let main: Vec<_> = MANIFESTS
-            .iter()
-            .map(|&(path, source)| ManifestSource { path, source })
-            .collect();
-        let linked_sources = [ManifestSource {
-            path: "requirements.txt",
-            source: "fastapi\n",
-        }];
-        let source = DependencyRegistry::try_collect_from_sources([
-            WorkspaceManifestSources {
-                name: "",
-                manifests: &main,
-            },
-            WorkspaceManifestSources {
-                name,
-                manifests: &linked_sources,
-            },
-        ])
-        .unwrap();
-        let adapter = crate::scanner::load_adapter(&workspace, None).unwrap();
-        let disk =
-            DependencyRegistry::try_collect_with_scan_config(&workspace, Some(&adapter)).unwrap();
-        assert_eq!(source.digest(), disk.digest());
-        for (path, pack) in [
-            ("app.py", "django"),
-            ("nested/app.py", "django"),
-            (&format!("[{name}]/app.py"), "fastapi"),
-        ] {
-            let source_m = source
-                .effective_framework_manifest(path, pack)
-                .map(|m| serde_json::to_value(m).unwrap());
-            let disk_m = disk
-                .effective_framework_manifest(path, pack)
-                .map(|m| serde_json::to_value(m).unwrap());
-            assert_eq!(source_m, disk_m);
-            assert_eq!(
-                source.declares_for_path(LanguageFamily("python"), path, pack),
-                disk.declares_for_path(LanguageFamily("python"), path, pack)
-            );
-        }
-        let source_facts = extract_with_registry(&source, SOURCES).unwrap();
-        let disk_facts = extract_with_registry(&disk, SOURCES).unwrap();
-        for (path, facts) in &source_facts {
-            assert_eq!(
-                serde_json::to_value(facts.clone().into_public()).unwrap(),
-                serde_json::to_value(disk_facts[path].clone().into_public()).unwrap()
-            );
-        }
-        let actual: crate::models::Graph =
-            linker::link_compact_with_typed_registry(&source_facts, None, None, &source).into();
-        let expected: crate::models::Graph =
-            linker::link_compact_with_typed_registry(&disk_facts, None, None, &disk).into();
-        assert_eq!(
-            serde_json::to_value(&actual.edges).unwrap(),
-            serde_json::to_value(expected.edges).unwrap()
-        );
-        assert_eq!(
-            serde_json::to_value(&actual.coverage).unwrap(),
-            serde_json::to_value(expected.coverage).unwrap()
-        );
-        let nodes = &source_facts["app.py"].facts.nodes;
-        let route = nodes
-            .iter()
-            .find(|node| node.name == "GET /records/")
-            .unwrap();
-        let handler = nodes.iter().find(|node| node.name == "records").unwrap();
-        assert!(actual
-            .edges
-            .iter()
-            .any(|edge| edge.kind == "handles" && edge.src == route.id && edge.dst == handler.id));
-        assert!(actual.edges.iter().any(|edge| edge.kind == "uses_model"));
-        assert!(!actual
-            .edges
-            .iter()
-            .any(|edge| edge.kind == "uses_model" && edge.src.contains("nested/app.py")));
-        if !matches!(name, "a/b" | "../other") {
-            let app = format!("[{name}]/app.py");
-            let nested = format!("[{name}]/nested/app.py");
-            let files = [
-                (app.as_str(), "python", SOURCES[0].2),
-                (nested.as_str(), "python", SOURCES[1].2),
-            ];
-            let actual_facts = extract_with_registry(&source, &files).unwrap();
-            let expected_facts = extract_with_registry(&disk, &files).unwrap();
-            let actual: crate::models::Graph =
-                linker::link_compact_with_typed_registry(&actual_facts, None, None, &source).into();
-            let expected: crate::models::Graph =
-                linker::link_compact_with_typed_registry(&expected_facts, None, None, &disk).into();
-            assert_eq!(
-                serde_json::to_value(&actual.edges).unwrap(),
-                serde_json::to_value(&expected.edges).unwrap(),
-                "{name}"
-            );
-            assert_eq!(
-                serde_json::to_value(&actual.coverage).unwrap(),
-                serde_json::to_value(&expected.coverage).unwrap(),
-                "{name}"
-            );
-            let nodes = &actual_facts[&app].facts.nodes;
-            let route = nodes
-                .iter()
-                .find(|node| node.name == "GET /records/")
-                .unwrap();
-            let handler = nodes.iter().find(|node| node.name == "records").unwrap();
-            let model = nodes.iter().find(|node| node.name == "Record").unwrap();
-            for (kind, src, dst) in [
-                ("handles", &route.id, &handler.id),
-                ("uses_model", &handler.id, &model.id),
-            ] {
-                assert_eq!(
-                    actual
-                        .edges
-                        .iter()
-                        .filter(|edge| edge.kind == kind && edge.src == *src && edge.dst == *dst)
-                        .count(),
-                    1,
-                    "{name}: exact linked {kind} target"
-                );
-            }
-            let view = actual_facts[&nested]
-                .facts
-                .nodes
-                .iter()
-                .find(|node| node.name == "View")
-                .unwrap();
-            assert!(
-                !actual
-                    .edges
-                    .iter()
-                    .any(|edge| edge.kind == "uses_model" && edge.src == view.id),
-                "{name}: linked FastAPI scope must not activate primary Django policy"
-            );
-        }
-        let _ = languages::LanguageFamily("python");
     }
 }

@@ -368,7 +368,8 @@ pub(in crate::linker) fn resolve_type<'a>(
     resolver: &dyn SemanticResolver<'a>,
     limits: super::types::SemanticLimits,
 ) -> TypeTarget<'a> {
-    use super::types::{node_position, symbol_type, valid_type};
+    use super::types::{node_position, symbol_type};
+    use super::validation::valid_type;
     use crate::semantic::TypeExpr;
     use serde::Deserialize;
     use std::borrow::Cow;

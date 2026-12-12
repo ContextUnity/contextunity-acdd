@@ -1,5 +1,5 @@
 use crate::languages;
-use crate::linker::value_flow::{valid_scope_facts, SemanticLimits};
+use crate::linker::value_flow::{valid_scope, SemanticLimits};
 use crate::models::{Facts, Node};
 use crate::semantic::{SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
 use crate::typed_facts::{FlowState, FlowStore, TypedFacts};
@@ -160,7 +160,7 @@ impl<'a> Contracts<'a> {
             None if self.absent_flow(node) => &default_flow,
             None => return self.raw_details(node, details),
         };
-        if !valid_scope_facts(node, flow, SemanticLimits::default()) {
+        if !valid_scope(node, flow, SemanticLimits::default()) {
             return self.raw_details(node, details);
         }
         // Empty flows still need the callable contract shape in incremental digests.

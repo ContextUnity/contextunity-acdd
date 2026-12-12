@@ -4,53 +4,43 @@
 
 mod archive;
 mod budget;
+mod evaluation;
 mod freshness;
-
 pub use budget::{compute_scoped_prod_net_loc, git_diff_z, is_test_path, parse_numstat};
 pub(crate) use freshness::save_none_verify_paths;
+mod observations;
 mod post_save;
 
-use self::archive::RecoveredArchiveGitState;
-use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
-use crate::git_ops::snapshot::{
-    current_scope_tree, diff_scope_changed_paths, remove_confined_file,
-};
+use crate::git_ops::snapshot::{current_scope_tree, remove_confined_file};
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::graph::is_post_task_root_node;
-use crate::machine::verify::detect_scope_violations;
-use crate::machine::{
-    container_scope, MachineProfileInput, SubmitEvaluation, SubmitInput, SwarmSubmitEvaluation,
-};
+use crate::machine::{container_scope, SubmitInput};
 use crate::store::traits::{exec_tx_with, StateBackend};
-use crate::types::{
-    ArtifactKind, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunStatus, SaveAction,
-    SubmitAction, TransitionPlan, ValidatedObservations,
-};
+use crate::types::{ArtifactKind, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan};
 use crate::usecases::config::StateEngineConfig;
-use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
 use crate::usecases::lifecycle::{
-    acquire_repo_lock, append_trace_event, collect_integration_inputs, ensure_state_enabled,
-    load_active_run_graph, parse_cursor_for_snapshot, primary_workspace_root,
-    resolve_bound_node_worktree, resolve_repo_layout_optional, with_repo_lock_and_maintenance,
-    LoadedRunGraph,
+    acquire_repo_lock, append_trace_event, ensure_state_enabled, load_active_run_graph,
+    parse_cursor_for_snapshot, primary_workspace_root, resolve_bound_node_worktree,
+    resolve_repo_layout_optional, with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::usecases::verify::find_machine_gate;
-use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
-use crate::workflow::ResolvedWorkflow;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::Receipt;
 use serde_json::json;
 use std::path::Path;
 
-use archive::{finalize_with_prune, probe_interrupted_archive, relax_need_for_node};
+use archive::{finalize_with_prune, probe_interrupted_archive};
 use budget::enforce_blueprint_max_net_loc;
-use freshness::{ensure_fresh_trace, inspect_submit_preflight, observe_existing_trace_freshness};
+use evaluation::{
+    apply_swarm_plan_tx, collect_unblocked_cursors, eval_submit_with_swarm_or_mark_stale,
+    handle_reject,
+};
+use freshness::{inspect_submit_preflight, observe_existing_trace_freshness};
+use observations::prepare_submit_observations;
 use post_save::{attach_container_blackboard_cleanup, execute_post_save_git};
 
 /// Bounded retry for lock-free `save: none` SQLite CAS collisions (`ErrorCode::BackendConflict`).
@@ -192,245 +182,8 @@ pub(crate) fn handle_submit_dyn(
     })
 }
 
-fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bool {
-    gates.iter().any(|g| {
-        g.when
-            .as_deref()
-            .and_then(|w| crate::workflow::when::WhenExpr::parse(w).ok())
-            .is_some_and(|e| e.references_diff())
-            || workflow_uses_diff(&g.children)
-            || g.swarm
-                .as_ref()
-                .is_some_and(|sw| workflow_uses_diff(&sw.gates))
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn prepare_submit_observations<'m>(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    resolved_profile: &ResolvedWorkflow,
-    machine_profile: &'m MachineProfileInput,
-    node: &GateNodeRecord,
-    machine_gate: &crate::machine::MachineGateDef,
-    cursor: &NodeCursor,
-    target_worktree: &Path,
-    admitted_scope: &[String],
-    current_tree: &TreeOid,
-    policy: &WorkspacePathPolicy,
-    recovered: Option<&RecoveredArchiveGitState>,
-    req: &SubmitReq,
-    verified_hint: Option<&(TreeOid, String)>,
-    lock_free: bool,
-) -> Result<
-    (
-        ValidatedObservations,
-        Option<String>,
-        std::borrow::Cow<'m, MachineProfileInput>,
-    ),
-    AcddError,
-> {
-    if recovered.is_some_and(|rec| rec.already_committed) {
-        let mut relaxed = machine_profile.clone();
-        relax_need_for_node(&mut relaxed, &node.gate_id);
-        let obs = ValidatedObservations {
-            current_tree: Some(current_tree.clone()),
-            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-            ..ValidatedObservations::default()
-        };
-        return Ok((obs, None, std::borrow::Cow::Owned(relaxed)));
-    }
-
-    let has_real_claim_tree = node
-        .claim_tree
-        .as_ref()
-        .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'));
-    let mut scope_changed_paths = if lock_free {
-        Vec::new()
-    } else {
-        diff_scope_changed_paths(
-            target_worktree,
-            node.isolation,
-            node.baseline_commit.as_ref(),
-            node.claim_tree.as_ref(),
-            policy,
-        )?
-    };
-    if let Some(rec) = recovered {
-        scope_changed_paths.retain(|p| p != &rec.archive_rel);
-    }
-    let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
-    let scope_obs = ValidatedObservations {
-        current_tree: Some(current_tree.clone()),
-        changed_paths: scope_changed_paths.clone(),
-        path_policy: Some(policy.clone()),
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-        ..ValidatedObservations::default()
-    };
-    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
-    let scope_violations = detect_scope_violations(
-        snapshot,
-        machine_profile,
-        &scope_obs,
-        admitted_scope,
-        is_unscoped_root,
-        scope_mode,
-    );
-    if !scope_violations.is_empty() {
-        return Err(AcddError::new(
-            ErrorCode::OutOfScopeChanges,
-            format!(
-                "cannot submit '{}': working tree has out-of-scope changes: {}",
-                node.node_id,
-                scope_violations.join(", ")
-            ),
-        ));
-    }
-
-    if node.status != NodeStatus::InProgress || node.claim_revision == 0 {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "node '{}' must be in_progress with an active claim before submit (status: {}, claim_revision: {})",
-                node.node_id, node.status, node.claim_revision
-            ),
-        ));
-    }
-    if node.worker_id.as_ref() != Some(&req.worker_id) {
-        return Err(AcddError::new(
-            ErrorCode::TaskAlreadyClaimed,
-            format!("node '{}' is claimed by another worker", node.node_id),
-        ));
-    }
-    if req
-        .claim_revision
-        .is_some_and(|expected| expected != node.claim_revision)
-    {
-        return Err(AcddError::new(
-            ErrorCode::StaleClaimRevision,
-            format!(
-                "submit claim_revision does not match active claim_revision {} on '{}'",
-                node.claim_revision, node.node_id
-            ),
-        ));
-    }
-
-    let expected_digest = ensure_fresh_trace(
-        backend,
-        snapshot,
-        resolved_profile,
-        machine_profile,
-        node,
-        machine_gate,
-        cursor,
-        admitted_scope,
-        current_tree,
-        &scope_changed_paths,
-        policy,
-        req,
-        verified_hint,
-    )?;
-
-    let changed_paths = if lock_free && workflow_uses_diff(&machine_profile.gates) {
-        if has_real_claim_tree {
-            diff_scope_changed_paths(
-                target_worktree,
-                node.isolation,
-                node.baseline_commit.as_ref(),
-                node.claim_tree.as_ref(),
-                policy,
-            )?
-        } else if let Some(ref base) = node.baseline_commit {
-            diff_scope_changed_paths(
-                target_worktree,
-                crate::types::IsolationMode::Worktree,
-                Some(base),
-                None,
-                policy,
-            )?
-        } else if let Ok(head_oid) = crate::git_ops::commit::current_head_commit(target_worktree) {
-            diff_scope_changed_paths(
-                target_worktree,
-                crate::types::IsolationMode::Worktree,
-                Some(&head_oid),
-                None,
-                policy,
-            )?
-        } else {
-            Vec::new()
-        }
-    } else {
-        scope_changed_paths
-    };
-
-    let closes_container = machine_profile.gate_closes_container(snapshot, node, machine_gate);
-    let unintegrated_tasks = if closes_container && is_post_task_root_node(snapshot, node) {
-        let inputs = collect_integration_inputs(snapshot);
-        let scope_mode = match &machine_gate.save {
-            SavePolicy::Handoff(h) => h.scope_mode.unwrap_or_default(),
-            _ => HandoffScopeMode::Lazy,
-        };
-        verify_tasks_integrated_with_mode(
-            &snapshot.run.run_id,
-            target_worktree,
-            &inputs,
-            scope_mode,
-        )?
-    } else {
-        Vec::new()
-    };
-    let external_satisfied_deps = collect_external_satisfied_deps(config, snapshot)?;
-    let container_tree = if lock_free
-        || (admitted_scope.is_empty() && machine_gate.save.post_action() != SaveAction::Snapshot)
-    {
-        None
-    } else {
-        Some(current_scope_tree(
-            target_worktree,
-            Some(admitted_scope),
-            policy,
-        )?)
-    };
-    let needs_pred_live_tree = current_tree.as_str().bytes().all(|b| b == b'0')
-        && machine_gate.need.iter().any(|sel| {
-            crate::machine::submit::resolve_need_targets(snapshot, node, sel).is_ok_and(|preds| {
-                preds.iter().any(|pred| {
-                    pred.status == NodeStatus::Completed
-                        && pred
-                            .accepted_tree
-                            .as_ref()
-                            .is_some_and(|t| t.as_str().bytes().any(|b| b != b'0'))
-                })
-            })
-        });
-    let predecessor_live_tree = if needs_pred_live_tree {
-        Some(current_scope_tree(target_worktree, None, policy)?)
-    } else {
-        None
-    };
-    let obs = ValidatedObservations {
-        current_tree: Some(current_tree.clone()),
-        predecessor_live_tree,
-        container_tree,
-        changed_paths,
-        out_of_scope_paths: Vec::new(),
-        unintegrated_tasks,
-        external_satisfied_deps,
-        external_deps_authoritative: true,
-        path_policy: Some(policy.clone()),
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-    };
-    Ok((
-        obs,
-        expected_digest,
-        std::borrow::Cow::Borrowed(machine_profile),
-    ))
-}
-
 /// Core `submit` implementation executed while `repo.lock` is held.
-pub(crate) fn submit_holding_repo_lock(
+fn submit_holding_repo_lock(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     layout: Option<&RepoWorktreeLayout>,
@@ -746,92 +499,6 @@ fn submit_inner(
     })
 }
 
-fn handle_reject(
-    backend: &dyn StateBackend,
-    trace_layout: Option<&RepoWorktreeLayout>,
-    config: &StateEngineConfig,
-    snapshot: &RunGraphSnapshot,
-    machine_profile: &MachineProfileInput,
-    cursor: &NodeCursor,
-    req: SubmitReq,
-) -> Result<SubmitResp, AcddError> {
-    let node_id = cursor.to_node_id()?;
-    if let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == node_id) {
-        let _ = resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
-    }
-    let obs = ValidatedObservations {
-        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
-        ..ValidatedObservations::default()
-    };
-    let input = SubmitInput {
-        node_cursor: cursor.clone(),
-        action: SubmitAction::Reject,
-        worker_id: req.worker_id,
-        claim_revision: req.claim_revision,
-        expected_execution_digest: None,
-        rejection_findings: req.rejection_findings,
-        custom_evidence: req.custom_evidence,
-        verified_invariants: Vec::new(),
-        snapshot_commit: None,
-        summary: req.summary,
-    };
-
-    let (plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
-        config,
-        backend,
-        snapshot,
-        machine_profile,
-        &obs,
-        &input,
-    )?;
-
-    exec_tx_with(backend, |tx| {
-        apply_swarm_plan_tx(
-            tx,
-            &snapshot.run.run_id,
-            &snapshot.run.spec_digest,
-            &plan,
-            &swarm_eval,
-        )
-    })?;
-
-    let new_node_status = plan
-        .node_patches
-        .iter()
-        .find(|p| p.node_id == node_id)
-        .map(|p| p.new_status)
-        .unwrap_or(NodeStatus::Pending);
-    let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
-
-    let primary = primary_workspace_root(config);
-    let _ = append_trace_event(
-        trace_layout,
-        &primary,
-        &snapshot.run.run_id,
-        &json!({
-            "kind": "gate_submit",
-            "action": "reject",
-            "run_id": snapshot.run.run_id.as_str(),
-            "node_cursor": cursor.to_string(),
-            "new_node_status": new_node_status.as_str(),
-            "timestamp": obs.now_utc,
-        }),
-    );
-
-    Ok(SubmitResp {
-        run_id: snapshot.run.run_id.clone(),
-        node_cursor: cursor.clone(),
-        action: SubmitAction::Reject,
-        new_node_status,
-        run_status: snapshot.run.status,
-        committed_oid: None,
-        receipt: None,
-        archive_path: None,
-        report_path: None,
-        unblocked_nodes,
-    })
-}
-
 fn make_submit_pass_input(
     cursor: &NodeCursor,
     req: &SubmitReq,
@@ -852,174 +519,9 @@ fn make_submit_pass_input(
     }
 }
 
-fn eval_submit_with_swarm_or_mark_stale(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    machine_profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
-    input: &SubmitInput,
-) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
-    let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
-    let parsed_spec = snapshot.run.spec_path.as_deref().and_then(|rel| {
-        let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
-        let cols = crate::usecases::lifecycle::effective_spec_collections(config);
-        let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
-        let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
-        let json = crate::machine::swarm::spec_to_json(&doc);
-        let machine_spec = crate::usecases::commands::common::build_machine_spec_input(
-            &doc,
-            &snapshot.run.workspace,
-            &snapshot.run.run_id,
-            config,
-        )
-        .ok();
-        Some((json, machine_spec))
-    });
-    let diff_json = crate::machine::swarm::build_diff_json(&obs.changed_paths);
-    let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
-        spec_json: parsed_spec.as_ref().map(|(j, _)| j),
-        spec_tasks: parsed_spec
-            .as_ref()
-            .and_then(|(_, m)| m.as_ref().map(|s| s.tasks.as_slice())),
-        created_at: Some(&obs.now_utc),
-        run_inputs: swarm_state.run_inputs.as_ref(),
-        run_event: swarm_state.run_event.as_ref(),
-        diff_json: Some(&diff_json),
-        node_inputs: Some(&swarm_state.node_inputs),
-        supervisor_interventions: Some(&swarm_state.supervisor_interventions),
-    };
-    let mut swarm_eval = crate::machine::submit::evaluate_submit_with_swarm(
-        snapshot,
-        machine_profile,
-        obs,
-        input,
-        &swarm_ctx,
-    )?;
-    match swarm_eval.evaluation {
-        SubmitEvaluation::Apply(mut plan) => {
-            for patch in &plan.node_patches {
-                if !matches!(
-                    patch.new_status,
-                    NodeStatus::Completed | NodeStatus::Escalated
-                ) {
-                    continue;
-                }
-                let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == patch.node_id) else {
-                    continue;
-                };
-                if node.kind != NodeKind::Container || node.node_id == "root:tasks#0" {
-                    continue;
-                }
-                let mut mentions = vec!["@all".to_owned(), format!("@{}", node.node_id)];
-                if let Ok(profile) =
-                    crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)
-                {
-                    let (coord_agent, coord_container, _) =
-                        crate::usecases::swarm_ops::resolve_nearest_coordinator_and_thread(
-                            snapshot,
-                            &profile,
-                            Some(&node.node_id),
-                        );
-                    if let Some(coord) = coord_agent {
-                        mentions.extend(crate::machine::swarm::coordinator_mentions(
-                            &coord,
-                            coord_container.as_deref(),
-                        ));
-                    }
-                }
-                plan.new_blackboard.push(crate::types::BlackboardRecord {
-                    id: None,
-                    run_id: snapshot.run.run_id.clone(),
-                    node_id: Some(node.node_id.clone()),
-                    recipient_node_id: None,
-                    subtask_ref: None,
-                    gate: Some(node.gate_id.clone()),
-                    author: "system".to_owned(),
-                    topic: crate::types::BlackboardTopic::Notes,
-                    status: crate::types::BlackboardStatus::Open,
-                    payload: format!(
-                        "container_settled: {} status={}",
-                        node.node_id,
-                        patch.new_status.as_str()
-                    ),
-                    created_at: obs.now_utc.clone(),
-                    mentions,
-                    thread_id: Some(node.node_id.clone()),
-                    seq: 0,
-                });
-            }
-            swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
-            Ok((plan, swarm_eval))
-        }
-        SubmitEvaluation::MarkStaleAndReject {
-            stale_node_ids,
-            preconditions,
-            error,
-        } => {
-            exec_tx_with(backend, |tx| {
-                tx.mark_nodes_stale(
-                    &snapshot.run.run_id,
-                    &preconditions,
-                    &stale_node_ids,
-                    &obs.now_utc,
-                )
-            })?;
-            Err(error)
-        }
-    }
-}
-
-fn apply_swarm_plan_tx(
-    tx: &mut dyn crate::store::traits::StateTx,
-    run_id: &acdd_core::contracts::ids::RunId,
-    spec_digest: &str,
-    plan: &TransitionPlan,
-    swarm_eval: &SwarmSubmitEvaluation,
-) -> Result<(), AcddError> {
-    if !swarm_eval.added_nodes.is_empty()
-        || !swarm_eval.added_dependencies.is_empty()
-        || !swarm_eval.seq_order_updates.is_empty()
-    {
-        let sync_plan = crate::machine::SyncPlan {
-            transition: plan.clone(),
-            added_nodes: swarm_eval.added_nodes.clone(),
-            added_dependencies: swarm_eval.added_dependencies.clone(),
-            removed_dependencies: Vec::new(),
-            seq_order_updates: swarm_eval.seq_order_updates.clone(),
-            spec_digest: spec_digest.to_owned(),
-        };
-        tx.apply_sync_plan(run_id, &sync_plan, None)?;
-    } else {
-        tx.apply_transition_plan(run_id, plan)?;
-    }
-    for (nid, val) in &swarm_eval.shard_inputs {
-        tx.update_node_inputs(run_id, nid, Some(val))?;
-    }
-    for (cid, count) in &swarm_eval.supervisor_interventions {
-        tx.update_supervisor_interventions(run_id, cid, *count)?;
-    }
-    Ok(())
-}
-
 fn extract_receipt_from_plan(plan: &TransitionPlan) -> Option<Receipt> {
     plan.new_artifacts
         .iter()
         .find(|a| a.kind == ArtifactKind::Receipt)
         .and_then(|a| serde_json::from_str::<Receipt>(&a.payload_json).ok())
-}
-
-fn collect_unblocked_cursors(
-    plan: &TransitionPlan,
-    submitted_node_id: &str,
-) -> Result<Vec<String>, AcddError> {
-    let mut out = Vec::new();
-    for patch in &plan.node_patches {
-        if patch.node_id != submitted_node_id && patch.new_status == NodeStatus::Ready {
-            if let Ok(c) = NodeCursor::from_node_id(&patch.node_id) {
-                out.push(c.to_string());
-            }
-        }
-    }
-    Ok(out)
 }
