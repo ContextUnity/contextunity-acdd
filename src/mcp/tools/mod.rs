@@ -166,13 +166,13 @@ impl ServerHandler for Server {
 mod tests {
     use super::*;
     use crate::mcp::response;
+    use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
     use acdd_core::errors::{AcddError, ErrorCode};
     use acdd_core::ports::{
         is_builtin_mcp_tool, DomainActionReq, DomainActionResult, DomainCapabilities,
         DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider, DomainToolDef,
         DomainToolOutput, DomainToolReq,
     };
-    use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
     use rmcp::model::{CallToolRequestParams, CallToolResponse, NumberOrString};
     use rmcp::service::{serve_directly, Peer, RequestContext, RoleServer};
     use serde_json::Value;

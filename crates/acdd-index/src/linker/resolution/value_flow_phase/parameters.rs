@@ -1,6 +1,6 @@
 use super::context::{has_node_binding, PhaseContext};
 use crate::languages::profile::LanguageLinker;
-use crate::linker::types::{qualified, receiver_head, receiver_type_name, ReceiverType};
+use crate::linker::model::types::{qualified, receiver_head, receiver_type_name, ReceiverType};
 use crate::models::{tags::NodeKind, Node};
 use hashbrown::HashMap;
 
@@ -49,7 +49,7 @@ where
                 .copied()
                 .filter(|candidate| candidate.path == *ctx.path),
         );
-        if crate::linker::types::shadowed_by_late_import(
+        if crate::linker::model::types::shadowed_by_late_import(
             &ctx.alias_import_positions,
             scope,
             head,
@@ -163,26 +163,44 @@ where
     ))
 }
 
+/// Typed parameter receivers per callable, flagged when the callable also rebinds the name.
+///
+/// A rebound parameter only types writes: extraction drops the writes a local binding shadows, so
+/// reads and calls never take a stale parameter type.
+pub(super) struct TypedParameters<'a, 'res> {
+    receivers: HashMap<&'a str, HashMap<&'a str, (ReceiverType<'res>, bool)>>,
+}
+
+impl<'a, 'res> TypedParameters<'a, 'res> {
+    pub(super) fn get(
+        &self,
+        node: &str,
+        name: &str,
+        admit_rebound: bool,
+    ) -> Option<&ReceiverType<'res>> {
+        let (receiver, rebound) = self.receivers.get(node)?.get(name)?;
+        (admit_rebound || !rebound).then_some(receiver)
+    }
+}
+
 pub(super) fn collect_typed_parameters<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     lookup_key: &mut String,
-) -> HashMap<&'a str, HashMap<&'a str, ReceiverType<'res>>>
+) -> TypedParameters<'a, 'res>
 where
     'a: 'file,
 {
-    let mut typed_parameters: HashMap<&'a str, HashMap<&'a str, ReceiverType<'res>>> =
+    let mut typed_parameters: HashMap<&'a str, HashMap<&'a str, (ReceiverType<'res>, bool)>> =
         HashMap::new();
     let mut type_candidates = Vec::new();
     for node in &ctx.facts.nodes {
         for (parameter, annotation) in node.parameter_types() {
-            if has_node_binding(
+            let rebound = has_node_binding(
                 ctx.input.interner,
                 ctx.input.node_rebindings,
                 node.id.as_str(),
                 parameter,
-            ) {
-                continue;
-            }
+            );
             let Some(raw_annotation) = annotation else {
                 continue;
             };
@@ -200,11 +218,13 @@ where
                 typed_parameters
                     .entry(node.id.as_str())
                     .or_default()
-                    .insert(parameter, receiver);
+                    .insert(parameter, (receiver, rebound));
             }
         }
     }
-    typed_parameters
+    TypedParameters {
+        receivers: typed_parameters,
+    }
 }
 
 struct ParameterAnnotationSpec<'a, 'res, 'p> {

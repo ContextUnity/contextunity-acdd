@@ -109,25 +109,11 @@ impl LanguageMemberIndex for TypeScriptMembers<'_> {
         associated: bool,
         _caller: &Node,
     ) -> LanguageMemberResult<'a> {
-        let candidates = self.lookup(receiver, member, associated);
-        if candidates.is_empty() {
-            LanguageMemberResult::Unknown
-        } else if let [node] = candidates {
-            LanguageMemberResult::Local(node)
-        } else {
-            LanguageMemberResult::Candidates(candidates.to_vec())
-        }
+        LanguageMemberResult::from_hits(self.lookup(receiver, member, associated))
     }
 
     fn lookup_property<'a>(&'a self, receiver: &Node, member: &str) -> LanguageMemberResult<'a> {
-        let candidates = self.lookup_field(receiver, member);
-        if candidates.is_empty() {
-            LanguageMemberResult::Unknown
-        } else if let [node] = candidates {
-            LanguageMemberResult::Local(node)
-        } else {
-            LanguageMemberResult::Candidates(candidates.to_vec())
-        }
+        LanguageMemberResult::from_hits(self.lookup_field(receiver, member))
     }
 
     fn implementors(&self, base: &Node) -> Option<&[&Node]> {

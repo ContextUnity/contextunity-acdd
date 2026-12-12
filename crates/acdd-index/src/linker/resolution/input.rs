@@ -1,5 +1,6 @@
 use crate::languages::{dependency_registry::DependencyRegistry, ImportPath, LanguageProfile};
-use crate::linker::{semantic_context, semantic_facts, traits, types, value_flow};
+use crate::linker::facts::semantic;
+use crate::linker::{model::types, semantic_context, traits, value_flow};
 use crate::models::Node;
 use crate::typed_facts::FlowState;
 use hashbrown::HashMap;
@@ -27,7 +28,7 @@ pub(crate) struct ResolutionInput<'a> {
     pub(in crate::linker) modules_by_namespace: &'a traits::ModulesByNamespace<'a>,
     pub(in crate::linker) package_exports: &'a HashMap<&'static str, traits::PackageExports<'a>>,
     pub(in crate::linker) semantic_context: &'a semantic_context::Context<'a>,
-    pub(in crate::linker) prepared_semantic_facts: &'a semantic_facts::PreparedSemanticFacts<'a>,
+    pub(in crate::linker) prepared_semantic_facts: &'a semantic::PreparedSemanticFacts<'a>,
     pub(in crate::linker) module_nodes: &'a [&'a Node],
     pub(in crate::linker) value_flow: &'a value_flow::ValueFlowIndex<'a>,
 }

@@ -16,8 +16,8 @@ pub use services::{active_node_context, build_domain_providers, WorkspaceService
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
+use acdd_core::platform::telemetry::WorktreeSpanContext;
 use acdd_core::subsystems::SubsystemId;
-use acdd_core::telemetry::WorktreeSpanContext;
 use acdd_state::types::NodeStatus;
 use std::path::Path;
 
@@ -50,7 +50,7 @@ pub struct ExecTarget {
     /// Canonical checkout directory in which to execute the child command.
     pub worktree: std::path::PathBuf,
     /// Active `run_id` bound to the resolved target, if any.
-    pub run_id: Option<acdd_core::ids::RunId>,
+    pub run_id: Option<acdd_core::contracts::ids::RunId>,
 }
 
 fn canonical_existing_dir(path: &Path) -> Result<std::path::PathBuf, AcddError> {
@@ -153,7 +153,7 @@ fn resolve_exec_worker_target(
     primary: &Path,
     raw_worker: &str,
 ) -> Result<ExecTarget, AcddError> {
-    let worker_id = acdd_core::ids::WorkerId::new(raw_worker)?;
+    let worker_id = acdd_core::contracts::ids::WorkerId::new(raw_worker)?;
     let claims =
         acdd_state::usecases::queries::active_worker_claims_readonly(state_db, &worker_id)?;
     match claims.len() {
@@ -451,9 +451,9 @@ pub fn resolve_worktree_span_context(
 mod tests {
     use super::active_node_context;
     use acdd_core::config::Adapter;
+    use acdd_core::contracts::ids::WorkerId;
+    use acdd_core::contracts::model::ReadMode;
     use acdd_core::fs::ScopedTempDir;
-    use acdd_core::ids::WorkerId;
-    use acdd_core::model::ReadMode;
     use acdd_core::ports::CompositeDomainProvider;
     use acdd_core::response::{QueryOptions, SourceOptions};
     use acdd_index::reader::{acdd_read_tool, ReadRequest};

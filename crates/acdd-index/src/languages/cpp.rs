@@ -3,7 +3,7 @@ use super::profile::LanguageProfile;
 use super::support as syntax;
 use super::support::c_family;
 use super::types::{
-    call, CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
+    CallForm, DeclarationRole, ImportPath, LanguageFamily, SymbolMetadata, SyntaxContext,
     SyntaxGrammarSpec,
 };
 use crate::ast::relations;
@@ -214,14 +214,7 @@ impl LanguageProfile for Cpp {
         c_family::include(ctx, facts);
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if ctx.node.kind() == "new_expression" {
-            if let Some(ty) = ctx.node.child_by_field_name("type") {
-                syntax::constructor_call_reference(ctx, facts, ty);
-            }
-        }
-        if ctx.node.kind() == "call_expression" {
-            call(ctx, facts, false);
-        }
+        syntax::creation_and_invocation_calls(ctx, facts, ("new_expression", "call_expression"));
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some((class_name, _)) = out_of_line_method_parts(ctx.node, ctx.source) {

@@ -15,7 +15,9 @@ use crate::models::SourceSnapshotMismatch;
 use crate::{
     ast,
     db::{
-        cache, pipeline_facade, reader as db_reader,
+        cache,
+        facade::pipeline_facade,
+        reader as db_reader,
         writer::{
             self as db_writer,
             cache::{self as extraction_cache, ExtractionCache},
@@ -278,7 +280,7 @@ pub(super) fn run_cold_pipeline(
         }
     };
     // Extraction threads have exited and released their parser/source buffers.
-    acdd_core::sys::trim_allocator();
+    acdd_core::platform::sys::trim_allocator();
     if let Some(failure) = control.failure() {
         bail!("{failure}");
     }
@@ -574,7 +576,7 @@ fn atomic_build(
         );
         let link_ms = linking.elapsed().as_secs_f64() * 1000.;
         // Linker worker caches have been dropped; reclaim glibc arenas before SQLite persistence.
-        acdd_core::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator();
 
         let facts = streamed.catalog.into_files();
         let staged_disk_bytes = fs::metadata(&payload_spool_path)?.len();

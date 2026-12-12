@@ -321,6 +321,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "contextunity-acdd",
  "hex",
  "ignore",
  "indexmap",

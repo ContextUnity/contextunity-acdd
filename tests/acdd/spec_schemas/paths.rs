@@ -2,9 +2,9 @@
 //! legacy rejection hints, empty-glob warnings, and 4-tier relevance ranking.
 
 use acdd_core::config::{load_adapter, SpecConfig};
+use acdd_core::contracts::ids::{CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::ErrorCode;
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::{CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_spec::spec::TaskSpec;

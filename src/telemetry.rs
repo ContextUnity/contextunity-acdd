@@ -2,8 +2,10 @@
 
 use acdd_core::fs::{ensure_confined_dir_all, open_confined};
 use acdd_core::git::primary_worktree_root;
-use acdd_core::lock::acquire_exclusive;
-use acdd_core::telemetry::{now_utc_iso_ms, SpanId, TraceId, TraceParent, WorktreeSpanContext};
+use acdd_core::platform::lock::acquire_exclusive;
+use acdd_core::platform::telemetry::{
+    now_utc_iso_ms, SpanId, TraceId, TraceParent, WorktreeSpanContext,
+};
 use acdd_state::git_ops::worktree::resolve_repo_layout;
 use acdd_state::usecases::lifecycle::prune_old_run_trace_dirs_for_state_db;
 use serde::Serialize;
@@ -473,9 +475,9 @@ pub fn log_cli(
 #[cfg(test)]
 mod tests {
     use super::SpanGuard;
+    use acdd_core::contracts::ids::RunId;
     use acdd_core::fs::ScopedTempDir;
-    use acdd_core::ids::RunId;
-    use acdd_core::telemetry::{SpanId, TraceId, TraceParent, WorktreeSpanContext};
+    use acdd_core::platform::telemetry::{SpanId, TraceId, TraceParent, WorktreeSpanContext};
     use std::fs;
 
     #[test]
@@ -578,7 +580,7 @@ mod tests {
     fn debug_logger_writes_to_acdd_directory() {
         let dir = ScopedTempDir::create("acdd-ut-debug-logger").unwrap();
         let root = dir.path();
-        let utc_now = acdd_core::telemetry::now_utc_iso_ms();
+        let utc_now = acdd_core::platform::telemetry::now_utc_iso_ms();
         let date_str = utc_now.split('T').next().unwrap();
         let expected_jsonl_file = root
             .join(".acdd")

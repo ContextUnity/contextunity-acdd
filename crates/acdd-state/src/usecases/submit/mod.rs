@@ -39,9 +39,9 @@ use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::usecases::verify::find_machine_gate;
 use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
 use crate::workflow::ResolvedWorkflow;
+use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_spec::Receipt;
@@ -236,7 +236,7 @@ fn prepare_submit_observations<'m>(
         relax_need_for_node(&mut relaxed, &node.gate_id);
         let obs = ValidatedObservations {
             current_tree: Some(current_tree.clone()),
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         return Ok((obs, None, std::borrow::Cow::Owned(relaxed)));
@@ -266,7 +266,7 @@ fn prepare_submit_observations<'m>(
         current_tree: Some(current_tree.clone()),
         changed_paths: scope_changed_paths.clone(),
         path_policy: Some(policy.clone()),
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
@@ -420,7 +420,7 @@ fn prepare_submit_observations<'m>(
         external_satisfied_deps,
         external_deps_authoritative: true,
         path_policy: Some(policy.clone()),
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
     };
     Ok((
         obs,
@@ -760,7 +760,7 @@ fn handle_reject(
         let _ = resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
     }
     let obs = ValidatedObservations {
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let input = SubmitInput {
@@ -972,7 +972,7 @@ fn eval_submit_with_swarm_or_mark_stale(
 
 fn apply_swarm_plan_tx(
     tx: &mut dyn crate::store::traits::StateTx,
-    run_id: &acdd_core::ids::RunId,
+    run_id: &acdd_core::contracts::ids::RunId,
     spec_digest: &str,
     plan: &TransitionPlan,
     swarm_eval: &SwarmSubmitEvaluation,

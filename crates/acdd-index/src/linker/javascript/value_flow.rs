@@ -1,4 +1,4 @@
-use super::super::value_flow::types::{
+use crate::linker::value_flow::types::{
     Binding, ReadTrace, SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
 use crate::models::Node;

@@ -1,3 +1,3 @@
-pub(super) mod resolution;
-pub(super) mod semantic_context;
-pub(super) mod value_flow;
+pub(in crate::linker) mod resolution;
+pub(in crate::linker) mod semantic_context;
+pub(in crate::linker) mod value_flow;

@@ -26,4 +26,6 @@ pub use refs::{
     parse_confined_ref, read_confined_ref_bytes, resolve_confined_ref_path,
     verify_confined_sha256_prefix,
 };
-pub use schema::{default_specs, Adapter, LinkedWorkspace, ScannerLimits, SpecConfig};
+pub use schema::{
+    default_specs, ensure_not_blank, Adapter, LinkedWorkspace, ScannerLimits, SpecConfig,
+};

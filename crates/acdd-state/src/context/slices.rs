@@ -312,7 +312,7 @@ pub(crate) fn extract_predecessor_gate_proofs(
 }
 
 fn push_proof_pointer(out: &mut Vec<String>, run_id: &str, node_id: &str) {
-    if let Ok(cursor) = acdd_core::ids::NodeCursor::from_node_id(node_id) {
+    if let Ok(cursor) = acdd_core::contracts::ids::NodeCursor::from_node_id(node_id) {
         let cmd = format!("acdd show {cursor} --artifact proof --run {run_id}");
         if !out.contains(&cmd) {
             out.push(cmd);
@@ -369,7 +369,7 @@ pub(crate) fn extract_slice_and_proof_pointers(
 mod tests {
     use super::extract_pre_task_slice;
     use crate::types::{ArtifactKind, GateArtifactRecord, NodeKind, NodeStatus};
-    use acdd_core::ids::RunId;
+    use acdd_core::contracts::ids::RunId;
 
     #[test]
     fn extract_pre_task_slice_selects_latest_accepted_revision() {

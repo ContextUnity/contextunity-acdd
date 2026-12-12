@@ -32,7 +32,7 @@ pub(super) struct DeltaAdmission {
     pub(super) previous: Vec<FileEntry>,
     pub(super) modified: BTreeSet<String>,
     pub(super) scan_ms: f64,
-    pub(super) generation_lock: acdd_core::lock::FileLockGuard,
+    pub(super) generation_lock: acdd_core::platform::lock::FileLockGuard,
     pub(super) idle_readers_guard: cache::IdleReadersGuard,
     pub(super) admitted: PipelineDbSession,
     pub(super) admitted_identity: cache::Identity,

@@ -6,8 +6,8 @@ use crate::schema::resolve_spec_schema;
 use crate::spec::parse_spec_with_collections;
 use crate::types::{DraftReq, DraftResp};
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::schema::SchemaDef;
 use std::collections::BTreeMap;
 use std::path::Path;
 

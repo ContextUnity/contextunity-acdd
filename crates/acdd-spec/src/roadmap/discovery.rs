@@ -277,7 +277,7 @@ fn resolve_spec_copies_and_divergence(
 ) -> (
     BTreeMap<String, SpecInfo>,
     BTreeMap<String, SpecInfo>,
-    BTreeMap<acdd_core::ids::RunId, SpecInfo>,
+    BTreeMap<acdd_core::contracts::ids::RunId, SpecInfo>,
 ) {
     let mut specs_by_id = BTreeMap::new();
     let mut archived_by_id = BTreeMap::new();

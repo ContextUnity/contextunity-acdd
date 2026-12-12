@@ -1,6 +1,6 @@
-use super::super::resolution::input::ResolutionInput;
-use super::super::semantic_context::Member;
 use crate::languages::LanguageContext;
+use crate::linker::resolution::input::ResolutionInput;
+use crate::linker::semantic_context::Member;
 use crate::models::{compact_graph::CompactGraph, Node, ReceiverHint, Reference};
 use crate::semantic::ComponentMacroRole;
 

@@ -70,23 +70,41 @@ pub(super) fn for_each_tag_attribute<'tree>(
     Ok(())
 }
 
-pub(super) fn attribute_value<'a>(
+/// Projects the first attribute of `tag` named `name` (ASCII case-insensitive).
+fn find_attribute<T>(
     tag: Syntax<'_>,
-    source: &'a str,
+    source: &str,
     name: &str,
-) -> Option<&'a str> {
+    project: impl FnOnce(Syntax<'_>) -> T,
+) -> Option<T> {
+    let mut project = Some(project);
     let mut found = None;
     let _ = for_each_tag_attribute(tag, |attribute| {
         if attribute
             .named_child(0)
             .is_some_and(|node| text(node, source).eq_ignore_ascii_case(name))
         {
-            found = attribute
-                .named_child(1)
-                .map(|node| text(node, source).trim_matches(['\'', '"']).trim());
+            found = project.take().map(|project| project(attribute));
             return Ok(std::ops::ControlFlow::Break(()));
         }
         Ok(std::ops::ControlFlow::Continue(()))
     });
     found
+}
+
+pub(super) fn attribute_value<'a>(
+    tag: Syntax<'_>,
+    source: &'a str,
+    name: &str,
+) -> Option<&'a str> {
+    find_attribute(tag, source, name, |attribute| {
+        attribute
+            .named_child(1)
+            .map(|node| text(node, source).trim_matches(['\'', '"']).trim())
+    })
+    .flatten()
+}
+
+pub(super) fn has_attribute(tag: Syntax<'_>, source: &str, name: &str) -> bool {
+    find_attribute(tag, source, name, |_| ()).is_some()
 }

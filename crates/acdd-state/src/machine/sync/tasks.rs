@@ -15,8 +15,8 @@ use crate::types::{
     ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SubtaskRecord,
     TaskDependencyRecord, ValidatedObservations,
 };
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::TaskRef;
 use acdd_spec::SubtaskStatus;
 use std::collections::{BTreeMap, BTreeSet};
 

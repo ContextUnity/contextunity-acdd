@@ -325,7 +325,7 @@ impl Cli {
             };
             let wt_str = target.worktree.to_string_lossy();
             let run_env = target.run_id.as_ref().map(|r| r.as_str());
-            let code = acdd_core::sys::run_inherited_in_dir(
+            let code = acdd_core::platform::sys::run_inherited_in_dir(
                 program,
                 args,
                 &target.worktree,

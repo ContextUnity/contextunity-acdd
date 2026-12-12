@@ -129,6 +129,10 @@ pub(super) fn chained_member_receiver<'a, 'idx>(
     let semantic_context = input.semantic_context;
     let mut receiver = Cow::Borrowed(receiver);
     for field in fields.split('.').filter(|field| !field.is_empty()) {
+        if field == crate::ast::relations::ELEMENT_SEGMENT {
+            receiver = Cow::Owned(profile?.linker().collection_item(receiver.as_ref())?);
+            continue;
+        }
         receiver = match receiver.as_ref() {
             value_flow::TypeTarget::Local(class) => {
                 value_flow.field_type(class, field).map(Cow::Borrowed)

@@ -7,9 +7,9 @@ pub(crate) use common::{
     RULE_TEST_ONLY_PARAM, RULE_WIDE_DIRECTORY,
 };
 
-use super::rules::LoadedRule;
+use super::catalog::rules::LoadedRule;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
-use crate::db::cycles::kosaraju_cycle_sccs;
+use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use acdd_core::lint::{ArchitectureConfig, DesignDepthConfig};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};

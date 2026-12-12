@@ -4,7 +4,9 @@ use crate::types::{
     ClaimOutcome, GateClaimRecord, GateTraceRecord, NodeStatus, ObservabilitySnapshot,
     RunTombstoneRecord, TerminalStatus, TraceStatus,
 };
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
+use acdd_core::contracts::ids::{
+    CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId,
+};
 use acdd_spec::{ClosureSummary, InvariantsState, Receipt, ReceiptRollup, SpecStatus};
 use serde_json::Value;
 use std::collections::BTreeMap;

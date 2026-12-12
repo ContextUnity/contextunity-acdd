@@ -89,6 +89,7 @@ lang-php = ["acdd-index/lang-php"]
 lang-ruby = ["acdd-index/lang-ruby"]
 lang-c = ["acdd-index/lang-c"]
 lang-cpp = ["acdd-index/lang-cpp"]
+test-support = ["acdd-index/test-support"]
 failpoints = ["acdd-core/failpoints", "acdd-state/failpoints"]
 
 [dependencies]
@@ -117,6 +118,7 @@ chrono = { workspace = true }
 
 [dev-dependencies]
 acdd-state = { path = "crates/acdd-state", features = ["test-support"] }
+contextunity-acdd = { path = ".", features = ["test-support"] }
 rusqlite = { workspace = true }
 tree-sitter = { workspace = true }
 

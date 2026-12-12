@@ -7,9 +7,9 @@ use crate::discovery::{
 use crate::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use crate::spec::{is_safe_path_segment_id, SpecDocument, SpecStatus};
 use acdd_core::config::{Adapter, SpecConfig};
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN};
 use acdd_core::fs::canonical_root;
-use acdd_core::ids::TaskRef;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -160,7 +160,7 @@ pub enum DepTargetResolution {
     /// Matched an active `Run` supplied by [`SpecRuntimeOverlay`].
     ActiveRun {
         /// Active run ID.
-        run_id: acdd_core::ids::RunId,
+        run_id: acdd_core::contracts::ids::RunId,
         /// Bound spec ID if present.
         spec_id: Option<String>,
         /// Whether the requested task exists on the active run.

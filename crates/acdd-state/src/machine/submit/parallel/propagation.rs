@@ -21,8 +21,8 @@ use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
     RunGraphSnapshot, RunStatus, TransitionPlan, ValidatedObservations,
 };
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::AcddError;
-use acdd_core::ids::TreeOid;
 
 pub(in crate::machine::submit) enum PropagationOutcome {
     Early(Box<SubmitEvaluation>),

@@ -1,11 +1,11 @@
-use super::super::resolution::input::ResolutionInput;
-use super::super::semantic_context::LanguageMemberLookup;
-use super::super::typescript::resolution::{
-    has_indexed_name, has_indexed_symbol, has_indexed_symbol_id,
-};
 use super::receivers;
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::LanguageProfile;
+use crate::linker::resolution::input::ResolutionInput;
+use crate::linker::semantic_context::LanguageMemberLookup;
+use crate::linker::typescript::resolution::{
+    has_indexed_name, has_indexed_symbol, has_indexed_symbol_id,
+};
 use crate::models::{Node, ReceiverHint, Reference};
 use hashbrown::{HashMap, HashSet};
 
@@ -22,7 +22,7 @@ where
     if !profile.is_some_and(|profile| profile.id() == "python") {
         return false;
     }
-    let Some(annotation) = crate::linker::types::receiver_type_name(raw_annotation) else {
+    let Some(annotation) = crate::linker::model::types::receiver_type_name(raw_annotation) else {
         return false;
     };
     let (head, member) = annotation.split_once('.').unwrap_or((&annotation, ""));
@@ -171,7 +171,7 @@ pub(in crate::linker) fn imported_module_member<'a>(
     profile: Option<&dyn LanguageProfile>,
     module: &'a Node,
     tail: &str,
-    node_rebindings: &crate::linker::types::NodeBindingIndex,
+    node_rebindings: &crate::linker::model::types::NodeBindingIndex,
     interner: &LinkerInterner<'_>,
     by_qual: &HashMap<&'a str, Vec<&'a Node>>,
     lookup_key: &mut String,
@@ -189,7 +189,7 @@ pub(in crate::linker) fn imported_module_member<'a>(
     }
 
     let declarations = by_qual
-        .get(crate::linker::types::qualified(
+        .get(crate::linker::model::types::qualified(
             lookup_key,
             &module.qualname,
             class_name,
@@ -236,7 +236,7 @@ fn python_member<'a>(
 /// Borrowed Python view of the shared resolution inputs needed by Python member lookup.
 /// The resolution phase builds it from its existing `FileResolver` field borrows.
 pub(in crate::linker) struct PythonResolutionView<'ctx, 'a, 'keys> {
-    pub(in crate::linker) input: &'ctx super::super::resolution::input::ResolutionInput<'a>,
+    pub(in crate::linker) input: &'ctx crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) path: &'ctx str,
     pub(in crate::linker) file_module: &'ctx str,
     pub(in crate::linker) aliases: &'ctx HashMap<&'keys str, HashMap<&'a str, Vec<&'a Node>>>,
@@ -339,11 +339,11 @@ where
         }
         if let Some(nodes) = input
             .by_qual
-            .get(super::super::qualified(lookup_key, scope, callee))
+            .get(crate::linker::qualified(lookup_key, scope, callee))
         {
             candidates.extend(nodes.iter().copied().filter(|node| node.path == path));
         }
-        if crate::linker::types::shadowed_by_late_import(
+        if crate::linker::model::types::shadowed_by_late_import(
             context.alias_import_positions,
             scope,
             head,
@@ -375,7 +375,7 @@ where
                 candidates.extend_from_slice(imported);
             } else {
                 for target in imported {
-                    if let Some(nodes) = input.by_qual.get(super::super::qualified(
+                    if let Some(nodes) = input.by_qual.get(crate::linker::qualified(
                         lookup_key,
                         &target.qualname,
                         tail,
@@ -602,7 +602,7 @@ pub(in crate::linker) fn import_visible_at<'ctx, 'a, 'keys>(
 pub(in crate::linker) fn implicit_receiver_member<'ctx, 'a, 'keys>(
     context: &PythonResolutionView<'ctx, 'a, 'keys>,
     reference: &Reference,
-    typed_receiver: Option<crate::linker::types::ReceiverType<'a>>,
+    typed_receiver: Option<crate::linker::model::types::ReceiverType<'a>>,
     known_receiver: bool,
     shadowed: bool,
     imported: Option<&Vec<&'a Node>>,
@@ -624,7 +624,7 @@ pub(in crate::linker) fn implicit_receiver_member<'ctx, 'a, 'keys>(
     let kind = reference.kind.as_str();
     let receiver_class =
         if profile.is_some_and(|profile| profile.id() == "python") && !tail.is_empty() {
-            if let Some(crate::linker::types::ReceiverType::Local(class)) = typed_receiver {
+            if let Some(crate::linker::model::types::ReceiverType::Local(class)) = typed_receiver {
                 Some(class)
             } else if known_receiver {
                 owner
@@ -640,7 +640,7 @@ pub(in crate::linker) fn implicit_receiver_member<'ctx, 'a, 'keys>(
             } else if !shadowed {
                 let classes = imported.map(Vec::as_slice).unwrap_or_else(|| {
                     by_qual
-                        .get(crate::linker::types::qualified(
+                        .get(crate::linker::model::types::qualified(
                             lookup_key,
                             file_module,
                             first,

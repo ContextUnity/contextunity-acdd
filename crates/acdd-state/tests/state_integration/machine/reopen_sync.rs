@@ -1,6 +1,6 @@
 use super::helpers::*;
+use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::NodeCursor;
 use acdd_spec::SubtaskStatus;
 use acdd_state::machine::graph::is_post_task_root_node;
 use acdd_state::machine::schedule::task_dependencies_satisfied;
@@ -1167,7 +1167,7 @@ fn unified_tree_nested_shards_when_empty_and_reopen_sync_matrix() {
     };
     let sp0 = run_sync(&cur, false, |p| {
         p.gates[1].swarm.as_mut().unwrap().over =
-            acdd_core::swarm::WithSource::List(vec!["e1".into(), "e2".into()])
+            acdd_core::contracts::swarm::WithSource::List(vec!["e1".into(), "e2".into()])
     })
     .unwrap();
     assert!(

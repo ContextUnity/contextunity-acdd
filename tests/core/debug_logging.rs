@@ -86,7 +86,7 @@ fn debug_log_obstructions_report_errors_without_breaking_requests() {
                     directory.clone()
                 } else {
                     fs::create_dir(&directory).unwrap();
-                    let utc_now = acdd_core::telemetry::now_utc_iso_ms();
+                    let utc_now = acdd_core::platform::telemetry::now_utc_iso_ms();
                     let date = utc_now.split('T').next().unwrap();
                     let file = directory.join(format!("command-log-debug--{date}.jsonl"));
                     fs::create_dir(&file).unwrap();

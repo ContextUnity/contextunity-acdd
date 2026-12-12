@@ -1,9 +1,9 @@
 //! Shared confined `<name> | <path>[:<sha256_prefix>]` reference resolution and directory YAML collection.
 
+use crate::contracts::ids::is_valid_short_hex_prefix;
 use crate::errors::{AcddError, ErrorCode};
 use crate::format::sha256_hex;
 use crate::fs::{checked_child, is_normalized_relative, open_confined, safe_relative};
-use crate::ids::is_valid_short_hex_prefix;
 use crate::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};

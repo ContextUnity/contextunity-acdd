@@ -635,19 +635,6 @@ fn validate_parsed_spec(
     }
 }
 
-fn collect_resolved_gate_ids(
-    gates: &[crate::workflow::schema::GateDef],
-    out: &mut std::collections::BTreeSet<String>,
-) {
-    for g in gates {
-        out.insert(g.id.as_str().to_owned());
-        collect_resolved_gate_ids(&g.gates, out);
-        if let Some(ref sw) = g.swarm {
-            collect_resolved_gate_ids(&sw.gates, out);
-        }
-    }
-}
-
 fn static_when_matches(
     when: Option<&str>,
     eff_tags: &[String],
@@ -678,7 +665,7 @@ fn validate_tasks_against_profile(
     profile: &ResolvedWorkflow,
 ) -> Result<(), AcddError> {
     let mut known_gates = std::collections::BTreeSet::new();
-    collect_resolved_gate_ids(&profile.gates, &mut known_gates);
+    crate::machine::swarm::collect_gate_ids(&profile.gates, &mut known_gates);
     known_gates.extend(profile.proofs.keys().cloned());
     let spec_json = crate::machine::swarm::spec_to_json(spec);
     let empty_gates = std::collections::BTreeMap::new();

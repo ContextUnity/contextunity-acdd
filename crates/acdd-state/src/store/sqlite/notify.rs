@@ -454,7 +454,7 @@ impl Drop for SqliteWaitHandle {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use acdd_core::ids::RunId;
+    use acdd_core::contracts::ids::RunId;
 
     #[test]
     fn waiters_confine_to_owning_db_reject_symlinks_and_publish_atomically() {

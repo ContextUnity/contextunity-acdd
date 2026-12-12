@@ -5,7 +5,7 @@ use crate::overlay::RuntimeActiveRun;
 use crate::spec::SpecDocument;
 use crate::types::{RoadmapDepEntry, RoadmapWorktreeCopy};
 use acdd_core::config::SpecConfig;
-use acdd_core::ids::RunId;
+use acdd_core::contracts::ids::RunId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -203,7 +203,8 @@ pub(super) struct DependencyGraphData {
     pub(super) spec_blocks: BTreeMap<String, BTreeSet<String>>,
     pub(super) active_spec_blocks: BTreeMap<RunId, BTreeSet<String>>,
     pub(super) task_blocks: BTreeMap<(String, String), BTreeSet<String>>,
-    pub(super) active_task_blocks: BTreeMap<(RunId, acdd_core::ids::TaskRef), BTreeSet<String>>,
+    pub(super) active_task_blocks:
+        BTreeMap<(RunId, acdd_core::contracts::ids::TaskRef), BTreeSet<String>>,
     /// Unstarted checkout copies of a spec that is active only in another checkout.
     pub(super) scoped_planned: BTreeSet<(PathBuf, String)>,
     pub(super) scoped_spec_blocks: BTreeMap<(PathBuf, String), BTreeSet<String>>,

@@ -1,14 +1,14 @@
 //! Mode-aware `acdd_read` pre-edit shields (`<= 250 B` UTF-8-safe), search annotations, and `Delta` pulse.
 
-pub(super) use crate::db::read_facade::PreloadedReadData;
-use crate::db::read_facade::{
+pub(super) use crate::db::facade::read_facade::PreloadedReadData;
+use crate::db::facade::read_facade::{
     batch_enclosing_for_paths_for_read, edge_stats_for_path_or_id, evaluate_edit_pulse_for_read,
     inspect_paged_for_read, snippet_paged_for_read, tests_paged_for_read, trait_siblings_for_id,
 };
 use crate::db::reader::{find_enclosing_range, PreloadedGovernance};
 use crate::db::CodeMapReader;
 use crate::scanner::Adapter;
-use acdd_core::model::ReadMode;
+use acdd_core::contracts::model::ReadMode;
 use anyhow::Context as _;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -153,12 +153,16 @@ pub(super) fn attach_delta_edit_pulse(
 }
 
 pub(super) fn serialized_pretty_json_len(value: &Value, envelope_bytes: usize) -> usize {
-    let mut trimmed = value.clone();
-    if let Some(obj) = trimmed.as_object_mut() {
-        obj.remove("_sections");
-        obj.remove("_file_digest");
-    }
-    serde_json::to_string_pretty(&trimmed)
+    let pretty = match value.as_object() {
+        Some(object) => serde_json::to_string_pretty(
+            &object
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "_sections" | "_file_digest"))
+                .collect::<BTreeMap<_, _>>(),
+        ),
+        None => serde_json::to_string_pretty(value),
+    };
+    pretty
         .and_then(|pretty| serde_json::to_string(&pretty).map(|wire| wire.len() + envelope_bytes))
         .unwrap_or(usize::MAX)
 }

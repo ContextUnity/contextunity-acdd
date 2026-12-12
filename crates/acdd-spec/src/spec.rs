@@ -9,11 +9,11 @@ use crate::schema::{
 };
 use crate::types::{ExtendedScopeEntry, InvariantsState, SubtaskStatus};
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{AcddError, ErrorCode, DIAG_SPEC_ITEM_UNKNOWN};
-use acdd_core::ids::{
+use acdd_core::contracts::ids::{
     CommitOid, GateId, NodeCursor, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
-use acdd_core::schema::suggest_similar_key;
+use acdd_core::contracts::schema::suggest_similar_key;
+use acdd_core::errors::{AcddError, ErrorCode, DIAG_SPEC_ITEM_UNKNOWN};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

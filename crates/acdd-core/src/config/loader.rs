@@ -14,11 +14,11 @@ use super::schema::{
     LinkedWorkspace, RoadmapDisplayConfig, ScannerLimits, SpecConfig, SpecItemConfig,
     StrictAdapterReport,
 };
+use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::{checked_child, safe_relative};
 use crate::lint::{ArchRuleSpec, ArchitectureConfig, ComplexityLimits, DesignDepthConfig};
 use crate::response::ResponsePolicy;
-use crate::schema::SchemaDef;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
 use anyhow::{Context, Result};
 use serde::Deserialize;

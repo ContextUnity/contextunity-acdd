@@ -1,16 +1,16 @@
-use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
-use super::rules::{
+use super::catalog::rules::{
     edge_matches_rule, rule_invariant_id, selector_has_internal_criteria, selector_matches_file,
     selector_matches_node, LoadedRule,
 };
+use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{
     is_archived_path, is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge,
     IndexedNode, LintIndexData, LintViolation,
 };
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher};
 use crate::ast::SEARCH_MATCH_HORIZON;
-use crate::db::cycles::kosaraju_cycle_sccs;
 use crate::db::source::VerifiedSourceCache;
+use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use acdd_core::lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintCategory,
     ZoneSelector,

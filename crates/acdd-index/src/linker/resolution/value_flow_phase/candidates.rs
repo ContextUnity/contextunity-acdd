@@ -2,11 +2,11 @@ use super::context::PhaseContext;
 use super::inferred::{RefQuery, ReferenceState};
 use super::relation_edges;
 use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
-use crate::linker::types::ReceiverType;
+use crate::linker::model::types::ReceiverType;
 use crate::models::{
     compact_graph::CompactGraph as Graph,
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
-    Node, Reference,
+    Node, ReceiverHint, Reference,
 };
 use std::borrow::Cow;
 
@@ -127,14 +127,9 @@ fn filter_candidates<'a, 'file, 'res>(
                     || crate::languages::by_id(n.language.as_str())
                         .is_some_and(|profile| profile.linker().component_default_export(n))
             }
-            _ => matches!(
-                n.kind.as_str(),
-                nk if nk == NodeKind::Function.as_str()
-                    || nk == NodeKind::Method.as_str()
-                    || nk == NodeKind::Class.as_str()
-                    || nk == NodeKind::Struct.as_str()
-                    || nk == NodeKind::Enum.as_str()
-                    || nk == NodeKind::Macro.as_str()
+            _ => admits_call_target(
+                n,
+                matches!(q.r.receiver_hint, Some(ReceiverHint::CallableArg)),
             ),
         }
     });
@@ -151,6 +146,17 @@ fn filter_candidates<'a, 'file, 'res>(
             })
         });
     }
+}
+
+/// Whether `n` can be the target of a `calls`/`handles` reference; a function passed as a value
+/// reaches callables only, never constructors.
+fn admits_call_target(n: &Node, function_value: bool) -> bool {
+    matches!(n.kind, NodeKind::Function | NodeKind::Method)
+        || (!function_value
+            && matches!(
+                n.kind,
+                NodeKind::Class | NodeKind::Struct | NodeKind::Enum | NodeKind::Macro
+            ))
 }
 
 fn disambiguate_candidates<'a, 'file, 'res>(

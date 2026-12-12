@@ -11,9 +11,9 @@ use acdd_core::config::{
     parse_confined_ref, read_confined_ref_bytes, resolve_confined_ref_path,
     verify_confined_sha256_prefix,
 };
+use acdd_core::contracts::ids::GateId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::ids::GateId;
 use acdd_core::subsystems::SubsystemRegistry;
 use acdd_core::{AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource};
 use std::collections::{BTreeMap, BTreeSet};

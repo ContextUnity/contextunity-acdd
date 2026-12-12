@@ -2,7 +2,7 @@
 
 use crate::common::Workspace;
 use crate::harness::McpTestHarness;
-use acdd_core::model::ReadMode;
+use acdd_core::contracts::model::ReadMode;
 use acdd_core::subsystems::{filter_subsystem_tools, SubsystemPreset, SubsystemRegistry};
 use acdd_index::reader::ReadRequest;
 use serde_json::{json, Value};

@@ -1,7 +1,7 @@
 //! Boolean `when:` expression parser, normalizer, and evaluator over tags and typed namespaces.
 
+use acdd_core::contracts::swarm::NamespaceRoot;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::swarm::NamespaceRoot;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

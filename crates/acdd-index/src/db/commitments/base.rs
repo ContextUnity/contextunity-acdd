@@ -1,4 +1,4 @@
-use crate::commitments::{aggregate_domain_digest, compute_merkle_root, FtsDomain, ALGORITHM};
+use crate::commitments::{aggregate_domain_digest, compute_merkle_root, table_hasher, FtsDomain};
 use anyhow::{bail, Context, Result};
 use hashbrown::HashMap;
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
@@ -138,9 +138,7 @@ fn append_fts_posting(
 }
 
 pub(crate) fn new_leaf_hasher(table: &str, owner: &str) -> Sha256 {
-    let mut h = Sha256::new();
-    h.update(ALGORITHM);
-    h.update(table);
+    let mut h = table_hasher(table);
     h.update((owner.len() as u64).to_le_bytes());
     h.update(owner.as_bytes());
     h

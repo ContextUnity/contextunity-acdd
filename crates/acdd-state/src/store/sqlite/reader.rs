@@ -10,9 +10,9 @@ use crate::types::{
     GateClaimRecord, GateNodeRecord, GateTraceRecord, ListRunsPage, ListRunsReq, NodeStatus,
     ObservabilitySnapshot, RunGraphSnapshot, RunRecord, RunTombstoneRecord, TraceStatus,
 };
+use acdd_core::contracts::ids::{RunId, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::same_filesystem_path;
-use acdd_core::ids::{RunId, WorkerId};
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
 };

@@ -1,7 +1,7 @@
 //! Rust-only wrapper and reference projection rules used by the shared reducer.
 
-use super::super::value_flow::resolve_type;
-use super::super::value_flow::types::{
+use crate::linker::value_flow::resolve_type;
+use crate::linker::value_flow::types::{
     import_path, node_position, ConfiguredReceiverAuthority, ReadTrace, RustWrapperKind,
     SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };

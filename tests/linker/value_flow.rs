@@ -758,17 +758,44 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
         (
             "lib.rs",
             "rust",
-            "pub struct Acc { pub balance: i64, pub items: Vec<i64> }\n\
+            "pub struct Acc { pub balance: i64, pub items: Vec<i64>, pub obj: Item, pub list: Vec<Item>, pub map: std::collections::HashMap<i32, i64>, pub v: Vec<i64> }\n\
+             pub struct Item { pub name: i64 }\n\
              impl Acc { pub fn deposit(&mut self, n: i64) { self.balance += n; } }\n\
              pub struct Other { pub balance: i64 }\n\
              pub fn plain(a: &mut Acc) { a.balance = 1; }\n\
              pub fn other(o: &mut Other) { o.balance = 2; }\n\
              pub fn method(a: &mut Acc) { a.items.push(1); }\n\
              pub fn unknown(x: &mut External) { x.balance = 3; }\n\
+             pub fn shadow(a: &mut Acc) { let a = Other { balance: 0 }; a.balance = 1; }\n\
+             pub fn before(a: &mut Acc) { a.balance = 1; let a = Other { balance: 0 }; let _ = a.balance; }\n\
+             pub fn blockshadow(a: &mut Acc) { { let a = Other { balance: 0 }; a.balance = 1; } a.items.push(2); }\n\
+             pub fn iflet(a: &mut Acc, o: Option<Other>) { if let Some(mut a) = o { a.balance = 1; } a.items.push(3); }\n\
+             pub fn matcharm(a: &mut Acc, o: Option<Other>) { match o { Some(mut a) => a.balance = 1, None => {} } a.items.push(4); }\n\
+             pub fn forloop(a: &mut Acc, v: Vec<Other>) { for mut a in v { a.balance = 1; } a.items.push(5); }\n\
+             pub fn nested(a: &mut Acc) { a.obj.name = 1; }\n\
+             pub fn indexed(a: &mut Acc) { a.list[0].name = 1; }\n\
+             pub fn multiline(a: &mut Acc) { a.obj\n    .name = 1; }\n\
+             pub fn getmut(a: &mut Acc) { *a.map.get_mut(&1).unwrap() = 5; }\n\
+             pub fn itermut(a: &mut Acc) { for x in a.v.iter_mut() { *x = 2; } }\n\
+             pub fn entry_default(a: &mut Acc) { *a.map.entry(1).or_default() += 1; }\n\
+             pub fn entry_insert(a: &mut Acc) { a.map.entry(1).or_insert(2); }\n\
+             pub fn bare_reads(a: &mut Acc) { let _ = (a.map.get_mut(&1), a.v.iter_mut(), a.map.entry(1)); }\n\
              pub fn read(a: &Acc) -> i64 { a.balance }\n",
             &[
+                ("before", "Acc.balance"),
+                ("blockshadow", "Acc.items"),
                 ("deposit", "Acc.balance"),
+                ("entry_default", "Acc.map"),
+                ("entry_insert", "Acc.map"),
+                ("forloop", "Acc.items"),
+                ("getmut", "Acc.map"),
+                ("iflet", "Acc.items"),
+                ("indexed", "Item.name"),
+                ("itermut", "Acc.v"),
+                ("matcharm", "Acc.items"),
                 ("method", "Acc.items"),
+                ("multiline", "Item.name"),
+                ("nested", "Item.name"),
                 ("other", "Other.balance"),
                 ("plain", "Acc.balance"),
             ][..],
@@ -776,16 +803,18 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
         (
             "acc.py",
             "python",
-            "class Acc:\n    balance = 0\n    items = []\n    def deposit(self, n):\n        self.balance += n\n\
+            "class Acc:\n    balance = 0\n    items = []\n    declared: int\n    valued: int = 1\n    def deposit(self, n):\n        self.balance += n\n\
              class Other:\n    balance = 0\n\
              def plain(a: Acc):\n    a.balance = 1\n\
              def other(o: Other):\n    o.balance = 2\n\
              def method(a: Acc):\n    a.items.append(1)\n\
+             def shadow(a: Acc):\n    a = Other()\n    a.balance = 1\n\
              def untyped(x):\n    x.balance = 3\n\
              def read(a: Acc):\n    return a.balance\n",
             &[
                 ("Acc", "Acc.balance"),
                 ("Acc", "Acc.items"),
+                ("Acc", "Acc.valued"),
                 ("Other", "Other.balance"),
                 ("deposit", "Acc.balance"),
                 ("method", "Acc.items"),
@@ -801,6 +830,7 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
              function plain(a: Acc) { a.balance = 1; }\n\
              function other(o: Other) { o.balance = 2; }\n\
              function method(a: Acc) { a.items.push(1); }\n\
+             function shadow(a: Acc) { a = new Other(); a.balance = 1; }\n\
              function untyped(x) { x.balance = 3; }\n\
              function read(a: Acc) { return a.balance; }\n",
             &[
@@ -838,7 +868,11 @@ fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet
 #[cfg(feature = "lang-rust")]
 fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
     let (files, graph) = link_sources(&[
-        ("src/lib.rs", "rust", "mod reader;\nmod row_decode;\n"),
+        (
+            "src/lib.rs",
+            "rust",
+            "mod glob;\nmod reader;\nmod row_decode;\n",
+        ),
         (
             "src/row_decode.rs",
             "rust",
@@ -848,12 +882,22 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
              pub fn decode_b(r: i32) -> i32 { r }\n\
              pub fn decode_c(r: i32) -> i32 { r }\n\
              pub fn decode_d<T>(r: i32) -> i32 { r }\n\
-             pub fn decode_e(r: i32) -> i32 { r }\n",
+             pub fn decode_e(r: i32) -> i32 { r }\n\
+             pub fn decode_f(r: i32) -> i32 { r }\n",
+        ),
+        (
+            "src/glob.rs",
+            "rust",
+            "use crate::row_decode::*;\n\
+             use crate::row_decode::Row as row;\n\
+             fn query(f: fn(i32) -> i32) -> i32 { f(1) }\n\
+             pub fn globbed() -> i32 { query(decode_f) }\n\
+             pub fn aliased() -> i32 { query(row) }\n",
         ),
         (
             "src/reader.rs",
             "rust",
-            "use crate::row_decode::{self, decode_a, decode_b as alias_b, decode_e, Row};\n\
+            "use crate::row_decode::{self, decode_a, decode_b as alias_b, decode_e, Row, Row as row};\n\
              fn query(f: fn(i32) -> i32) -> i32 { f(1) }\n\
              pub fn run() -> i32 {\n\
                  query(decode_a)\n\
@@ -864,6 +908,11 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
                      + query(unknown_helper)\n\
                      + [1].iter().map(|x| *x).map(decode_e).sum::<i32>()\n\
              }\n\
+             pub struct S { decode_a: fn(i32) -> i32 }\n\
+             pub fn shorthand() -> S { S { decode_a } }\n\
+             pub fn turbofish() -> i32 { query(Row::<i64>::parse) }\n\
+             pub fn fn_type_turbofish() -> i32 { query(Row::<fn() -> i32>::parse) }\n\
+             pub fn combinator_alias() -> i32 { [1].iter().map(row).sum::<i32>() }\n\
              pub fn shadowed() -> i32 {\n\
                  let decode_a = |x: i32| x;\n\
                  query(decode_a)\n\
@@ -885,4 +934,17 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
         ["decode_a", "decode_b", "decode_c", "decode_d", "decode_e", "parse", "query"]
     );
     assert_eq!(from("shadowed"), ["query"], "{calls:#?}");
+    // Shorthand struct fields, turbofish paths and glob imports resolve; a lowercase alias of a
+    // type is not a function value.
+    assert_eq!(from("shorthand"), ["decode_a"], "{calls:#?}");
+    assert_eq!(from("turbofish"), ["parse", "query"], "{calls:#?}");
+    assert_eq!(from("fn_type_turbofish"), ["parse", "query"], "{calls:#?}");
+    assert!(
+        from("combinator_alias")
+            .iter()
+            .all(|n| !n.eq_ignore_ascii_case("row")),
+        "{calls:#?}"
+    );
+    assert_eq!(from("globbed"), ["decode_f", "query"], "{calls:#?}");
+    assert_eq!(from("aliased"), ["query"], "{calls:#?}");
 }

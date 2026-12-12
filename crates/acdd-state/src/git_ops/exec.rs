@@ -1,8 +1,8 @@
 //! Leaf Git subprocess execution, trailer formatting, and failpoint helpers for `git_ops`.
 
+use acdd_core::contracts::ids::CommitOid;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{canonicalize_macos_var, ScopedTempDir};
-use acdd_core::ids::CommitOid;
 use acdd_core::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -151,7 +151,7 @@ pub(super) fn format_message_with_trailer(message: &str, trailer: &str) -> Strin
 }
 
 pub(super) fn failpoint_hit(step: &str) {
-    acdd_core::failpoint::hit(step);
+    acdd_core::platform::failpoint::hit(step);
 }
 
 pub(super) fn ensure_non_empty_git_identity<'a>(worktree: &Path) -> Vec<(&'a str, &'a str)> {

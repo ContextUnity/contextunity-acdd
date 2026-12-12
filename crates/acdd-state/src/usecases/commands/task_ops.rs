@@ -31,9 +31,9 @@ use crate::usecases::lifecycle::{
     with_repo_lock_and_maintenance_unchecked,
 };
 use acdd_core::config::SNAPSHOT_REF_PREFIX;
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{check_ancestors_no_symlinks, check_git_entry_no_symlinks};
-use acdd_core::ids::RunId;
 use acdd_core::ports::{CompositeDomainProvider, DomainToolReq};
 use acdd_core::subsystems::SubsystemId;
 use acdd_spec::SubtaskStatus;
@@ -159,7 +159,7 @@ pub(crate) fn handle_snapshot_dyn(
     let mut picked = find_picked(graph.as_ref());
     if explicit {
         if let Some(target) = target_str.as_deref() {
-            acdd_core::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
+            acdd_core::contracts::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
             if picked.is_none() {
                 return Err(bad("snapshot task does not exist"));
             }
@@ -386,7 +386,7 @@ pub(crate) fn handle_extend_scope_dyn(
         };
         let obs = ValidatedObservations {
             path_policy: Some(policy),
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
 
@@ -451,7 +451,7 @@ pub(crate) fn handle_reopen_dyn(
         let loaded = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
         let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
         let obs = ValidatedObservations {
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
 
@@ -571,7 +571,7 @@ pub(crate) fn handle_subtask_dyn(
             title,
             status: req.status,
             evidence: req.evidence,
-            updated_at: acdd_core::telemetry::now_utc_iso_ms(),
+            updated_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
         };
 
         exec_tx_with(backend, |tx| tx.upsert_subtask(&record))?;
@@ -643,7 +643,7 @@ pub(crate) fn handle_blackboard_post_dyn(
             topic: req.topic,
             status: BlackboardStatus::Open,
             payload: req.payload,
-            created_at: acdd_core::telemetry::now_utc_iso_ms(),
+            created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
             mentions,
             thread_id,
             seq: 0,

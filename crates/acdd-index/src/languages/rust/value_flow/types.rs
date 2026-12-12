@@ -171,12 +171,8 @@ fn bounded_type_expr(
     TypeExpr::Unknown
 }
 
-fn iterator_item_type(
-    child: Node<'_>,
-    source: &str,
-    generic_names: &HashSet<&str>,
-    depth: usize,
-) -> Option<TypeExpr> {
+/// The `Item = T` type node of an `Iterator`/`IntoIterator` bound, found without recursing.
+fn iterator_item_node<'t>(child: Node<'t>, source: &str) -> Option<Node<'t>> {
     let base_ok = child
         .child_by_field_name("type")
         .and_then(|ty| static_name(ty, source))
@@ -200,10 +196,7 @@ fn iterator_item_type(
             .is_some_and(|n| text(n, source).trim() == "Item");
         if is_item {
             if let Some(ty) = arg.child_by_field_name("type") {
-                return Some(TypeExpr::Applied {
-                    base: "Iterator".to_owned(),
-                    args: vec![type_expr_inner(ty, source, generic_names, depth + 1)],
-                });
+                return Some(ty);
             }
         }
     }
@@ -232,8 +225,11 @@ fn abstract_or_dynamic_type_expr(
             continue;
         };
         if child.kind() == "generic_type" {
-            if let Some(iter_ty) = iterator_item_type(child, source, generic_names, depth) {
-                return iter_ty;
+            if let Some(item) = iterator_item_node(child, source) {
+                return TypeExpr::Applied {
+                    base: "Iterator".to_owned(),
+                    args: vec![type_expr_inner(item, source, generic_names, depth + 1)],
+                };
             }
             let ty = type_expr_inner(child, source, generic_names, depth + 1);
             if !matches!(ty, TypeExpr::Unknown) {

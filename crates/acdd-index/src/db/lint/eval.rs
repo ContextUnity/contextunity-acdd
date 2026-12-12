@@ -1,9 +1,9 @@
 //! In-memory rule evaluation over per-rule `fail` / `pass` / `skip` example fixtures.
 
 use super::arch;
+use super::catalog::rules::{self, LoadedRule};
 use super::docs_lint;
 use super::edit_pulse::types::EditPulseLinkFn;
-use super::rules::{self, LoadedRule};
 use super::syntax;
 use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation, RuleSource};
 use crate::db::schema::SCHEMA_DDL;

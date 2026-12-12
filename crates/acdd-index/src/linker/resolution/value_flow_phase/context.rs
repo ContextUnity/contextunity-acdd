@@ -3,8 +3,8 @@ use super::super::input::ResolutionInput;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{self, LanguageProfile};
 use crate::linker::{
+    model::types::PackageExports,
     traits::{LanguageLinker, GENERIC_LINKER},
-    types::PackageExports,
 };
 use crate::models::{
     compact_graph::CompactGraph as Graph,
@@ -14,7 +14,7 @@ use crate::models::{
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
 
-pub(super) use crate::linker::types::has_node_binding;
+pub(super) use crate::linker::model::types::has_node_binding;
 
 pub(super) struct PhaseContext<'a, 'file, 'res> {
     pub(super) input: &'file ResolutionInput<'a>,

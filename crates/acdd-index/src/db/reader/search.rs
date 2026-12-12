@@ -1,5 +1,6 @@
 use super::super::commitments::{read_metadata, read_metadata_optional, MetadataKey};
-use super::super::{cycles, paging};
+use super::super::paging;
+use super::super::traversal::cycles;
 use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion, resolution_cause_sql};
 use super::sql::rows;
 use super::types::{OverviewAspect, OverviewOptions};

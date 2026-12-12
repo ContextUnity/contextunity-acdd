@@ -190,6 +190,11 @@ fn design_depth_lints_matrix() {
         "app/small_rec.py",
         "def r1():\n    return r2()\n\ndef r2():\n    return r1()\n",
     );
+    // Intra-module peer ring above the member limit stays a tangle: no dispatcher hides it
+    let ring: String = (0..8)
+        .map(|i| format!("def p{i}():\n    return p{}()\n\n", (i + 1) % 8))
+        .collect();
+    ws.write("app/peer_ring.py", &ring);
     // Shallow module: 8 externally called functions, 0 hidden
     let mut shallow_src = String::new();
     let mut caller_imports = Vec::new();
@@ -258,6 +263,12 @@ fn design_depth_lints_matrix() {
             v["rule_id"] == "arch.design_depth.tangle" && v["path"] == "app/small_rec.py"
         }),
         "2-symbol intra-module cycle should not trigger tangle: {items:?}"
+    );
+    assert!(
+        items.iter().any(|v| {
+            v["rule_id"] == "arch.design_depth.tangle" && v["path"] == "app/peer_ring.py"
+        }),
+        "8-function peer ring must stay a tangle: {items:?}"
     );
     assert!(
         !items

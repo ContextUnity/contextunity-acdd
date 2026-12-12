@@ -12,13 +12,13 @@ zones:
   core_pure:
     - "crates/acdd-core/src/errors.rs"
     - "crates/acdd-core/src/format.rs"
-    - "crates/acdd-core/src/ids.rs"
+    - "crates/acdd-core/src/contracts/ids.rs"
     - "crates/acdd-core/src/lint.rs"
     - "crates/acdd-core/src/lint/**"
     - "crates/acdd-core/src/path_policy.rs"
     - "crates/acdd-core/src/ports.rs"
     - "crates/acdd-core/src/response.rs"
-    - "crates/acdd-core/src/schema.rs"
+    - "crates/acdd-core/src/contracts/schema.rs"
     - "crates/acdd-core/src/subsystems.rs"
     - "crates/acdd-core/src/config/schema.rs"
   spec:

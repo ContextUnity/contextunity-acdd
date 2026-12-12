@@ -9,8 +9,10 @@ use crate::workflow::{
     schema::{GateGuidanceRef, GuidanceEntry, InlineGuidance},
     AgentDef, GateDef, ResolvedWorkflow,
 };
+use acdd_core::contracts::ids::{
+    CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId,
+};
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{
     CompositeDomainProvider, ContextCapability, ContextScopeMode, DomainActionReq,
@@ -51,7 +53,7 @@ impl DomainProvider for LensMockProvider {
                     },
                     default_paths_key: (self.domain == "docs" && k == "invariants")
                         .then(|| "docs".to_owned()),
-                    input_schema: acdd_core::schema::SchemaDef::object(),
+                    input_schema: acdd_core::contracts::schema::SchemaDef::object(),
                 })
                 .collect(),
             supports_collection_context: self.domain == "docs",
@@ -831,7 +833,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     let mut hard_lt_soft = tiered_req.clone();
     hard_lt_soft.gate.context.clear();
     hard_lt_soft.live_subtasks = vec![acdd_spec::Subtask {
-        subtask_ref: acdd_core::ids::SubtaskRef::new("s1").unwrap(),
+        subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s1").unwrap(),
         title: "Subtask with evidence".to_owned(),
         status: acdd_spec::SubtaskStatus::Completed,
         evidence: Some("e".repeat(120)),
@@ -1147,7 +1149,7 @@ fn profile_gates_claim_context_window_budget_matrix() {
 fn context_proof_schema_pointer_manifest_and_non_circular_hints_matrix() {
     use crate::workflow::schema::ProofCatalogDef;
     use crate::workflow::ProofDef;
-    use acdd_core::schema::SchemaDef;
+    use acdd_core::contracts::schema::SchemaDef;
 
     let mut req = base_request();
     req.gate.context.clear();

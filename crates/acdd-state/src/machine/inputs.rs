@@ -8,11 +8,11 @@ use crate::types::{
 use crate::workflow::schema::FailRouting;
 use crate::workflow::{GateDef, ProofDef, ProofKind, ResolvedWorkflow, SavePolicy};
 use acdd_core::config::SpecConfig;
-use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{
+use acdd_core::contracts::ids::{
     CommitOid, GateId, NodeCursor, RunId, SubtaskRef, TaskRef, TreeOid, WorkerId,
 };
-use acdd_core::schema::SchemaDef;
+use acdd_core::contracts::schema::SchemaDef;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::{GateMode, SwarmDef};
 use acdd_spec::{effective_spec_collections, ExtendedScopeEntry, SubtaskStatus};
 use serde::{Deserialize, Serialize};
@@ -145,9 +145,9 @@ pub struct MachineGateDef {
     /// Contour keys required when the gate's proof schema declares `contours`.
     pub contours: Vec<String>,
     /// Gate selectors whose closing workers must differ from this gate's worker.
-    pub independent_from: Vec<acdd_core::ids::GateSelector>,
+    pub independent_from: Vec<acdd_core::contracts::ids::GateSelector>,
     /// Predecessor gate selectors whose `accepted_tree` must match at submission.
-    pub need: Vec<acdd_core::ids::GateSelector>,
+    pub need: Vec<acdd_core::contracts::ids::GateSelector>,
     /// Optional successor gate ID on `pass`.
     pub pass: Option<String>,
     /// Optional declarative rejection/failure routing.
@@ -358,7 +358,7 @@ pub struct BuildGraphInput {
     /// New immutable run identifier.
     pub run_id: RunId,
     /// Human-readable run name.
-    pub run_name: acdd_core::ids::RunName,
+    pub run_name: acdd_core::contracts::ids::RunName,
     /// Collection name (`None` for ephemeral runs).
     pub collection: Option<String>,
     /// Canonical primary workspace path.

@@ -9,9 +9,9 @@ use crate::machine::inputs::{
 use crate::machine::tree::{make_node_record, SubtreeEmitState, SubtreeOwner};
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
+use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TaskRef};
+use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::AcddError;
-use acdd_core::ids::{GateId, NodeCursor, RunId, TaskRef};
-use acdd_core::swarm::SwarmDef;
 use acdd_spec::InvariantsState;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,6 +1,6 @@
 use super::common::*;
+use acdd_core::contracts::ids::{RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::{RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use acdd_core::ports::DomainToolOutput;
 use acdd_spec::SubtaskStatus;
 use acdd_state::harness::RunHarness;
@@ -476,7 +476,7 @@ scope: [src/lib.rs]
     assert!(git_ok(&delivery_repo, &["for-each-ref", &linked_ref]).is_empty());
     git_ok(&foreign, &["update-ref", &linked_ref, &checkpoint]);
     let linked_lock = foreign.join(".git/acdd/repo.lock");
-    let held = acdd_core::lock::acquire_exclusive(&linked_lock).unwrap();
+    let held = acdd_core::platform::lock::acquire_exclusive(&linked_lock).unwrap();
     assert_eq!(
         linked
             .execute(StateCommand::Snapshot(SnapshotReq {
@@ -634,7 +634,7 @@ scope: [src/lib.rs]
     assert!(git_ok(&foreign, &["for-each-ref", &transient_ref]).is_empty());
 
     git_ok(&foreign, &["update-ref", &linked_ref, &checkpoint]);
-    let held = acdd_core::lock::acquire_exclusive(&linked_lock).unwrap();
+    let held = acdd_core::platform::lock::acquire_exclusive(&linked_lock).unwrap();
     let reference = format!("refs/acdd/snapshots/{rid}/t1/r1");
     git_ok(repo, &["update-ref", &reference, head.as_str()]);
     let lock = repo.join(format!(".git/{reference}.lock"));
@@ -927,7 +927,8 @@ scope: [src/lib.rs]
     let target_repo = target_dir.path();
     init_git_repo(target_repo, "main");
     let held_primary =
-        acdd_core::lock::acquire_exclusive(&bare_repo.join(".git/acdd/repo.lock")).unwrap();
+        acdd_core::platform::lock::acquire_exclusive(&bare_repo.join(".git/acdd/repo.lock"))
+            .unwrap();
     let target_snap = |action| {
         acdd_state::usecases::execute_snapshot_readonly(
             &bare_cfg,

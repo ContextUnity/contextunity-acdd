@@ -8,6 +8,7 @@ pub(super) const SHAPE: MutationShape = MutationShape {
         "assignment_expression",
         "augmented_assignment_expression",
         "update_expression",
+        "unary_expression",
     ],
     members: &["member_expression"],
     borrows: &[],
@@ -27,4 +28,7 @@ pub(super) const SHAPE: MutationShape = MutationShape {
         "delete",
         "clear",
     ],
+    unary_writes: &["delete"],
+    shadowed: crate::ast::syntax::rebound_in_callable,
+    borrowed_place: crate::ast::relations::no_borrowed_place,
 };

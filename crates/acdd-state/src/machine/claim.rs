@@ -199,7 +199,7 @@ pub fn admit_claim(
                 )
             })
             .map(|n| {
-                acdd_core::ids::NodeCursor::from_node_id(&n.node_id)
+                acdd_core::contracts::ids::NodeCursor::from_node_id(&n.node_id)
                     .map(|c| c.to_string())
                     .unwrap_or_else(|_| n.node_id.clone())
             });

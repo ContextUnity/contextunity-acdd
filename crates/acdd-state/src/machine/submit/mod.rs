@@ -20,8 +20,8 @@ use crate::types::{
     PredecessorTreeExpectation, RunGraphSnapshot, RunStatus, SubmitAction, TraceStatus,
     TransitionPlan, ValidatedObservations,
 };
+use acdd_core::contracts::ids::{GateSelector, NodeCursor, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{GateSelector, NodeCursor, TreeOid, WorkerId};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -222,7 +222,7 @@ fn latest_accepted_or_current_worker(
 fn resolve_local_selector<'a>(
     snapshot: &'a RunGraphSnapshot,
     node: &GateNodeRecord,
-    gates: &[acdd_core::ids::GateId],
+    gates: &[acdd_core::contracts::ids::GateId],
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let mut candidates = Vec::new();
     if let Ok(cursor) = NodeCursor::from_node_id(&node.node_id) {
@@ -727,7 +727,7 @@ fn collect_pass_proof_artifacts(
 fn validate_pre_task_tasks_proof(
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    schema: &acdd_core::schema::SchemaDef,
+    schema: &acdd_core::contracts::schema::SchemaDef,
     schema_name: &str,
     val: &serde_json::Value,
 ) -> Result<(), AcddError> {
@@ -803,7 +803,7 @@ fn validate_pre_task_tasks_proof(
 
 fn validate_contours_proof(
     gate: &MachineGateDef,
-    schema: &acdd_core::schema::SchemaDef,
+    schema: &acdd_core::contracts::schema::SchemaDef,
     schema_name: &str,
     val: &serde_json::Value,
 ) -> Result<(), AcddError> {

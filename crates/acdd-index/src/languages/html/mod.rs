@@ -16,7 +16,9 @@ use std::sync::Arc;
 mod common;
 mod javascript;
 mod request_attributes;
-use common::{attribute_value, for_each_tag_attribute, is_html_entity, source_node, NodeFields};
+use common::{
+    attribute_value, for_each_tag_attribute, has_attribute, is_html_entity, source_node, NodeFields,
+};
 use request_attributes::{extract_request_attributes, request_url_status};
 use serde_json::{json, Value};
 
@@ -897,20 +899,6 @@ fn record_tag_activation_signals(
     });
 }
 
-fn has_attribute(tag: Syntax<'_>, source: &str, name: &str) -> bool {
-    let mut present = false;
-    let _ = for_each_tag_attribute(tag, |attribute| {
-        if attribute
-            .named_child(0)
-            .is_some_and(|node| text(node, source).eq_ignore_ascii_case(name))
-        {
-            present = true;
-            return Ok(std::ops::ControlFlow::Break(()));
-        }
-        Ok(std::ops::ControlFlow::Continue(()))
-    });
-    present
-}
 
 fn executable_script(node: Syntax<'_>, source: &str) -> bool {
     let mut cursor = node.walk();

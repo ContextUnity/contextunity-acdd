@@ -28,8 +28,8 @@ entries:
   path: crates/acdd-core/src/response.rs
   symbol: module:crates/acdd-core/src/response.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/schema.rs
-  symbol: module:crates/acdd-core/src/schema.rs
+  path: crates/acdd-core/src/contracts/schema.rs
+  symbol: module:crates/acdd-core/src/contracts/schema.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/subsystems.rs
   symbol: module:crates/acdd-core/src/subsystems.rs
@@ -46,8 +46,8 @@ entries:
   path: crates/acdd-index/src/db/cache.rs
   symbol: module:crates/acdd-index/src/db/cache.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/codemap.rs
-  symbol: module:crates/acdd-index/src/db/codemap.rs
+  path: crates/acdd-index/src/db/facade/codemap.rs
+  symbol: module:crates/acdd-index/src/db/facade/codemap.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/commitments/base.rs
   symbol: module:crates/acdd-index/src/db/commitments/base.rs
@@ -55,8 +55,8 @@ entries:
   path: crates/acdd-index/src/db/lint/docs_lint.rs
   symbol: module:crates/acdd-index/src/db/lint/docs_lint.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/lint/rules.rs
-  symbol: module:crates/acdd-index/src/db/lint/rules.rs
+  path: crates/acdd-index/src/db/lint/catalog/rules.rs
+  symbol: module:crates/acdd-index/src/db/lint/catalog/rules.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/lint/types.rs
   symbol: module:crates/acdd-index/src/db/lint/types.rs
@@ -64,8 +64,8 @@ entries:
   path: crates/acdd-index/src/db/paging.rs
   symbol: module:crates/acdd-index/src/db/paging.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/read_facade.rs
-  symbol: module:crates/acdd-index/src/db/read_facade.rs
+  path: crates/acdd-index/src/db/facade/read_facade.rs
+  symbol: module:crates/acdd-index/src/db/facade/read_facade.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/reader/inspect.rs
   symbol: module:crates/acdd-index/src/db/reader/inspect.rs
@@ -133,14 +133,14 @@ entries:
   path: crates/acdd-index/src/languages/typescript/prototypes.rs
   symbol: module:crates/acdd-index/src/languages/typescript/prototypes.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/compact.rs
-  symbol: module:crates/acdd-index/src/linker/compact.rs
+  path: crates/acdd-index/src/linker/model/compact.rs
+  symbol: module:crates/acdd-index/src/linker/model/compact.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/html/templates.rs
   symbol: module:crates/acdd-index/src/linker/html/templates.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/named_bindings.rs
-  symbol: module:crates/acdd-index/src/linker/named_bindings.rs
+  path: crates/acdd-index/src/linker/facts/named_bindings.rs
+  symbol: module:crates/acdd-index/src/linker/facts/named_bindings.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/python/resolution.rs
   symbol: module:crates/acdd-index/src/linker/python/resolution.rs
@@ -160,8 +160,8 @@ entries:
   path: crates/acdd-index/src/linker/traits.rs
   symbol: module:crates/acdd-index/src/linker/traits.rs
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/types.rs
-  symbol: module:crates/acdd-index/src/linker/types.rs
+  path: crates/acdd-index/src/linker/model/types.rs
+  symbol: module:crates/acdd-index/src/linker/model/types.rs
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/typescript/resolution.rs
   symbol: module:crates/acdd-index/src/linker/typescript/resolution.rs
@@ -276,21 +276,6 @@ entries:
 - rule_id: arch.design_depth.tangle
   path: crates/acdd-index/src/languages/rust/value_flow/expr.rs
   symbol: rs:crates/acdd-index/src/languages/rust/value_flow/expr.rs:135:value
-- rule_id: arch.design_depth.tangle
-  path: crates/acdd-index/src/languages/rust/value_flow/types.rs
-  symbol: rs:crates/acdd-index/src/languages/rust/value_flow/types.rs:12:type_expr_inner
-- rule_id: arch.design_depth.tangle
-  path: crates/acdd-index/src/linker/semantic_context/context.rs
-  symbol: rs:crates/acdd-index/src/linker/semantic_context/context.rs:887:named_target
-- rule_id: arch.design_depth.wide_directory
-  path: crates/acdd-core/src
-  symbol: crates/acdd-core/src
-- rule_id: arch.design_depth.wide_directory
-  path: crates/acdd-index/src/db
-  symbol: crates/acdd-index/src/db
 - rule_id: arch.design_depth.wide_directory
   path: crates/acdd-index/src/languages
   symbol: crates/acdd-index/src/languages
-- rule_id: arch.design_depth.wide_directory
-  path: crates/acdd-index/src/linker
-  symbol: crates/acdd-index/src/linker

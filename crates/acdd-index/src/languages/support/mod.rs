@@ -211,6 +211,23 @@ mod shared {
         );
     }
 
+    /// Extracts a constructor reference for `creation` nodes (from their `type` field) and a plain
+    /// call reference for `invocation` nodes.
+    #[cfg(any(feature = "lang-cpp", feature = "lang-csharp"))]
+    pub(in crate::languages) fn creation_and_invocation_calls(
+        ctx: &SyntaxContext<'_, '_>,
+        facts: &mut Facts,
+        (creation, invocation): (&str, &str),
+    ) {
+        if ctx.node.kind() == creation {
+            if let Some(ty) = ctx.node.child_by_field_name("type") {
+                constructor_call_reference(ctx, facts, ty);
+            }
+        } else if ctx.node.kind() == invocation {
+            crate::languages::types::call(ctx, facts, false);
+        }
+    }
+
     #[cfg(any(feature = "lang-java", feature = "lang-ruby"))]
     pub(in crate::languages) fn member_call(
         ctx: &SyntaxContext<'_, '_>,

@@ -11,31 +11,25 @@ use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-mod compact;
-pub mod contracts;
-use compact::{compare_coverage, compare_edges, sort_graph, GraphPart};
-mod framework_relations;
+use model::compact::{compare_coverage, compare_edges, sort_graph, GraphPart};
+pub(crate) mod facts;
+pub(crate) mod framework;
 pub(crate) mod html;
 mod indexing;
 pub(crate) mod javascript;
-mod named_bindings;
-mod projections;
-mod proto_rpc;
+pub mod model;
 pub(crate) mod python;
 pub(crate) mod resolution;
-pub(crate) mod routes;
 pub(crate) mod rust;
 pub(crate) mod semantic_context;
-pub(crate) mod semantic_facts;
 pub mod traits;
-pub(crate) mod types;
 pub(crate) mod typescript;
 /// Intra-procedural receiver and call value-flow inference engine.
 pub mod value_flow;
-mod vue;
+pub(crate) mod vue;
 use crate::models::tags::NodeKind;
-pub(crate) use types::qualified;
-pub use types::NodeBindingIndex;
+pub(crate) use model::types::qualified;
+pub use model::types::NodeBindingIndex;
 
 /// Reports whether reference identities in `facts` must be diffed for incremental relinking.
 pub fn needs_reference_identity(path: &str, facts: &Facts) -> bool {
@@ -79,8 +73,8 @@ pub fn required_full_typed_facts(
     // Hydrate them at the same convergence boundary as ordinary import providers.
     let mut required = named_candidates.clone();
     let route_nodes: Vec<_> = route_catalog.iter().collect();
-    let routes = routes::RouteIndex::build(&route_nodes);
-    let target_contexts = routes::HttpTargetContexts::build(
+    let routes = framework::routes::RouteIndex::build(&route_nodes);
+    let target_contexts = framework::routes::HttpTargetContexts::build(
         facts
             .iter()
             .filter(|(_, file)| {
@@ -158,7 +152,7 @@ pub fn required_full_typed_facts(
                 {
                     required.extend(
                         routes
-                            .matching_routes(method, url)
+                            .matching_routes_in_context(method, url, None, "")
                             .into_iter()
                             .map(|route| route.path.clone()),
                     );
@@ -177,7 +171,7 @@ pub fn required_full_typed_facts(
                 let (method, url) = node.name.split_once(' ').unwrap_or(("GET", &node.name));
                 required.extend(
                     routes
-                        .matching_routes(method, url)
+                        .matching_routes_in_context(method, url, None, "")
                         .into_iter()
                         .map(|route| route.path.clone()),
                 );
@@ -939,7 +933,7 @@ fn merge_compact_graph_parts(
             result.merge(graph);
         }
     }
-    compact::release_unpack_scratch(occurrences.is_some());
+    model::compact::release_unpack_scratch(occurrences.is_some());
     manifest_entrypoint_edges(all, owners, &mut result);
     if !sort_per_file
         || !result
@@ -1164,9 +1158,9 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             &by_id,
             &semantic_context,
         );
-        acdd_core::sys::trim_allocator();
+        acdd_core::platform::sys::trim_allocator();
         mark("value flow");
-        let prepared_semantic_facts = semantic_facts::PreparedSemanticFacts::build(all, interner);
+        let prepared_semantic_facts = facts::semantic::PreparedSemanticFacts::build(all, interner);
         let mut parts = resolution::resolve(resolution::ResolutionInput {
             all,
             interner,
@@ -1193,11 +1187,11 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             value_flow: &value_flow,
         });
         drop(value_flow);
-        compact::release_pack_scratch(occurrences.is_some());
-        acdd_core::sys::trim_allocator();
+        model::compact::release_pack_scratch(occurrences.is_some());
+        acdd_core::platform::sys::trim_allocator();
         mark("reference linking");
         parts.extend(
-            framework_relations::compose(
+            framework::framework_relations::compose(
                 all,
                 owners,
                 flows,
@@ -1205,7 +1199,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
                 profiles,
                 &semantic_context,
                 occurrences,
-                semantic_facts::CompositionInput {
+                facts::semantic::CompositionInput {
                     nodes: &nodes,
                     by_id: &by_id,
                     semantic: &prepared_semantic_facts,
@@ -1217,7 +1211,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         mark("framework relation composition");
         (parts, sort_per_file)
     };
-    acdd_core::sys::trim_allocator();
+    acdd_core::platform::sys::trim_allocator();
     let result = merge_compact_graph_parts(all, owners, parts, occurrences, sort_per_file);
     mark("graph merge and sort");
     result
@@ -1344,7 +1338,7 @@ mod route_extraction_contract {
     #[test]
     fn route_normalization_preserves_dynamic_segment_rules() {
         assert_eq!(
-            super::routes::normalize_route_segments("/Users/<id>/posts/:slug/{page}"),
+            super::framework::routes::normalize_route_segments("/Users/<id>/posts/:slug/{page}"),
             vec!["users", "{param}", "posts", "{param}", "{param}"]
         );
     }

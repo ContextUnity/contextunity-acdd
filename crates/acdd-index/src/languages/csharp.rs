@@ -1,7 +1,7 @@
 use super::profile::LanguageProfile;
 use super::support::{self as syntax};
 use super::types::{
-    call, CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
+    CallForm, DeclarationRole, ImportPath, LanguageFamily, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::ast::syntax::{field, text, ScopeBindings};
 use crate::models::{Facts, Node};
@@ -155,18 +155,17 @@ impl LanguageProfile for CSharp {
         }
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if ctx.node.kind() == "object_creation_expression" {
-            if let Some(ty) = ctx.node.child_by_field_name("type") {
-                syntax::constructor_call_reference(ctx, facts, ty);
+        match ctx.node.kind() {
+            "implicit_object_creation_expression" => syntax::call_reference(ctx, facts, "new", false),
+            "constructor_initializer" => {
+                let target = ctx.node.child(1).unwrap_or(ctx.node);
+                syntax::call_reference(ctx, facts, text(target, ctx.source).trim(), false);
             }
-        } else if ctx.node.kind() == "implicit_object_creation_expression" {
-            syntax::call_reference(ctx, facts, "new", false);
-        } else if ctx.node.kind() == "constructor_initializer" {
-            let target = ctx.node.child(1).unwrap_or(ctx.node);
-            syntax::call_reference(ctx, facts, text(target, ctx.source).trim(), false);
-        }
-        if ctx.node.kind() == "invocation_expression" {
-            call(ctx, facts, false);
+            _ => syntax::creation_and_invocation_calls(
+                ctx,
+                facts,
+                ("object_creation_expression", "invocation_expression"),
+            ),
         }
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {

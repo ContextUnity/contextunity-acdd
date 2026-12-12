@@ -7,7 +7,7 @@ pub(in crate::linker) use crate::languages::rust::visibility::{
     RestrictedExport,
 };
 use crate::languages::types::{self, ImportPath, LanguageFamily};
-use crate::linker::types::{insert_package_export, ModulesByNamespace, PackageExports};
+use crate::linker::model::types::{insert_package_export, ModulesByNamespace, PackageExports};
 use crate::models::{tags::LanguageId, Facts, Node};
 use hashbrown::{HashMap, HashSet};
 

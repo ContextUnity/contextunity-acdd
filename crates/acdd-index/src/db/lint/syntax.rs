@@ -113,7 +113,7 @@ pub(super) fn collect_syntax_violations(
         violations,
     )?;
     if let (Some(d), Some(root)) = (diff.filter(|d| !d.diff_paths.is_empty()), workspace_root) {
-        super::weakened_assertions::collect_weakened_assertion_violations(
+        super::hygiene::weakened_assertions::collect_weakened_assertion_violations(
             index, d, root, violations,
         );
     }

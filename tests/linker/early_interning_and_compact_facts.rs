@@ -207,9 +207,8 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
     for &(path, language, _) in &files {
         let path_id = interner.lookup_path(path).expect("path interned");
         assert_eq!(interner.resolve_path(path_id), path);
-        let lang_hash = interner.prehash_symbol(language);
         let lang_id = interner
-            .lookup_symbol_prehashed(lang_hash, language)
+            .lookup_symbol(language)
             .expect("language pre-interned");
         assert_eq!(interner.resolve_symbol(lang_id), language);
     }

@@ -5,8 +5,8 @@ use crate::types::{
     NodeStatus, RunGraphSnapshot, TraceStatus,
 };
 use crate::usecases::dto::SubmitReq;
+use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, TreeOid};
 use acdd_core::errors::AcddError;
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, TreeOid};
 use acdd_spec::{
     ArchiveRenderInput, ArchiveTaskUpdate, ClosureSummary, InvariantsState, Receipt, ReceiptRollup,
     SpecStatus, Subtask,
@@ -271,7 +271,7 @@ pub(super) fn build_archive_render_input(
 pub(crate) mod tests {
     use super::*;
     use crate::types::{GateArtifactRecord, IsolationMode, RunRecord, RunStatus, SubtaskRecord};
-    use acdd_core::ids::{GateId, RunId, RunName, SubtaskRef, TaskRef, WorkerId};
+    use acdd_core::contracts::ids::{GateId, RunId, RunName, SubtaskRef, TaskRef, WorkerId};
     use acdd_spec::{ReceiptRollup, SubtaskStatus};
 
     pub(crate) fn sample_snapshot(run_id: &RunId) -> RunGraphSnapshot {

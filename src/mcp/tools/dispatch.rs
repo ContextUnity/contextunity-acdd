@@ -4,11 +4,11 @@ use super::super::{
 };
 use super::state_tools::operation_kind;
 use crate::format::{OperationKind, OutputFormat};
+use acdd_core::contracts::ids::NodeCursor;
+use acdd_core::contracts::schema::AdditionalPropertiesDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::NodeCursor;
 use acdd_core::ports::{DomainToolDef, DomainToolOutput, DomainToolReq};
 use acdd_core::response::ResponsePolicy;
-use acdd_core::schema::AdditionalPropertiesDef;
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::scanner;
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
@@ -480,7 +480,7 @@ struct PreparedCall {
     adapter: RequestAdapter,
     loaded_adapter: Option<std::sync::Arc<scanner::Adapter>>,
     providers: Option<std::sync::Arc<acdd_core::ports::CompositeDomainProvider>>,
-    span_ctx: Option<acdd_core::telemetry::WorktreeSpanContext>,
+    span_ctx: Option<acdd_core::platform::telemetry::WorktreeSpanContext>,
     early_response: Option<CallToolResult>,
 }
 

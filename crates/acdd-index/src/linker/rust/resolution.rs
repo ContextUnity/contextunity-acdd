@@ -1,17 +1,17 @@
-use super::super::semantic_context::LanguageMemberLookup;
-use super::super::value_flow::SemanticResolver;
 use crate::languages::LanguageProfile;
+use crate::linker::semantic_context::LanguageMemberLookup;
+use crate::linker::value_flow::SemanticResolver;
 use crate::models::{compact_graph::CompactGraph, Node, ReceiverHint, Reference};
 use hashbrown::HashMap;
 
 pub(in crate::linker) fn dynamic_receiver_member<'a>(
-    input: &super::super::resolution::input::ResolutionInput<'a>,
+    input: &crate::linker::resolution::input::ResolutionInput<'a>,
     path: &str,
     reference: &Reference,
     owner: Option<&'a Node>,
     graph: &mut CompactGraph,
 ) -> bool {
-    use super::super::{semantic_context::Member, value_flow::TypeTarget};
+    use crate::linker::{semantic_context::Member, value_flow::TypeTarget};
 
     let Some(owner) = owner.filter(|owner| owner.language == crate::models::tags::LanguageId::Rust)
     else {
@@ -203,7 +203,7 @@ fn fallback_receiver_value(
 
 #[cfg(feature = "lang-rust")]
 pub(in crate::linker) fn rust_explicit_module_target(
-    input: &super::super::resolution::input::ResolutionInput<'_>,
+    input: &crate::linker::resolution::input::ResolutionInput<'_>,
     profile: Option<&dyn LanguageProfile>,
     path: &str,
     file_module: &str,
@@ -245,7 +245,7 @@ pub(in crate::linker) fn rust_explicit_module_target(
 
 #[cfg(feature = "lang-rust")]
 pub(in crate::linker) fn explicit_reexport_targets<'a>(
-    input: &super::super::resolution::input::ResolutionInput<'a>,
+    input: &crate::linker::resolution::input::ResolutionInput<'a>,
     file_module: &str,
     target: &crate::linker::traits::ExplicitModuleTarget,
     lookup_key: &mut String,
@@ -475,7 +475,7 @@ fn resolve_module_scoped_constant<'a>(
     expr: &str,
     owner: &Node,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     let mut segments = expr.split("::");
     let first = segments.next()?;
@@ -488,7 +488,7 @@ fn resolve_module_scoped_constant<'a>(
             cur_scope = cur_scope.rsplit_once('.').map_or("", |(p, _)| p);
             continue;
         };
-        let Some(super::super::semantic_context::Imported::Nodes(targets, _, _)) =
+        let Some(crate::linker::semantic_context::Imported::Nodes(targets, _, _)) =
             semantic_context.imported_alias(mod_node, first)
         else {
             return None;
@@ -511,7 +511,7 @@ fn resolve_module_scoped_constant<'a>(
             let mut next = Vec::new();
             for parent in &current {
                 if matches!(parent.kind.as_str(), "module" | "module_declaration") {
-                    if let Some(super::super::semantic_context::Imported::Nodes(sub, _, _)) =
+                    if let Some(crate::linker::semantic_context::Imported::Nodes(sub, _, _)) =
                         semantic_context.imported_alias(parent, seg)
                     {
                         next.extend(sub.iter().copied());
@@ -529,7 +529,7 @@ fn resolve_qualified_rust_constant<'a>(
     reference: &Reference,
     owner: &'a Node,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
     graph: &mut CompactGraph,
 ) -> bool {
     let expr = reference.expression.as_str();
@@ -579,7 +579,7 @@ pub(super) fn resolve_rust_constant<'a>(
     owner: Option<&'a Node>,
     path: &str,
     value_flow: &crate::linker::value_flow::ValueFlowIndex<'a>,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
     graph: &mut CompactGraph,
 ) -> bool {
     if !matches!(reference.kind.as_str(), "calls" | "references")
@@ -620,7 +620,7 @@ pub(super) fn resolve_rust_constant<'a>(
             .nodes_in_path(cur_scope, path)
             .find(|n| matches!(n.kind.as_str(), "module" | "module_declaration"))
         {
-            if let Some(super::super::semantic_context::Imported::Nodes(targets, pos, _)) =
+            if let Some(crate::linker::semantic_context::Imported::Nodes(targets, pos, _)) =
                 semantic_context.imported_alias(mod_node, expr)
             {
                 if *pos <= reference.position() {
@@ -650,7 +650,7 @@ fn find_macro_in_module<'a>(
     mod_qualname: &str,
     tail: &str,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     let direct = format!("{mod_qualname}.{tail}");
     if let Some(m) = semantic_context
@@ -661,11 +661,11 @@ fn find_macro_in_module<'a>(
     }
     let re_imp = semantic_context.imported_alias(mod_node, tail)?;
     match re_imp {
-        super::super::semantic_context::Imported::Nodes(re_nodes, _, _) => re_nodes
+        crate::linker::semantic_context::Imported::Nodes(re_nodes, _, _) => re_nodes
             .iter()
             .copied()
             .find(|n| n.kind == crate::models::tags::NodeKind::Macro),
-        super::super::semantic_context::Imported::External(target_path, _, _, _) => {
+        crate::linker::semantic_context::Imported::External(target_path, _, _, _) => {
             let re_clean = target_path
                 .strip_prefix("crate::")
                 .unwrap_or(target_path)
@@ -702,7 +702,7 @@ fn find_direct_macro_in_scopes<'a>(
     head: &str,
     tail: &str,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     for scope in scopes {
         let full_name = if scope.is_empty() {
@@ -741,7 +741,7 @@ fn collect_visible_macro_owners<'a>(
     scopes: &[&str],
     owner: Option<&'a Node>,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Vec<&'a Node> {
     let mut visible_owners: Vec<&Node> = Vec::new();
     if let Some(o) = owner {
@@ -763,7 +763,7 @@ fn find_macro_in_imported_nodes<'a>(
     nodes: &[&'a Node],
     tail: &str,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     if tail.is_empty() {
         return nodes
@@ -785,7 +785,7 @@ fn find_macro_in_external_target<'a>(
     scopes: &[&str],
     tail: &str,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     let target_clean = target_path
         .strip_prefix("crate::")
@@ -830,7 +830,7 @@ fn find_imported_macro<'a>(
     head: &str,
     tail: &str,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
 ) -> Option<&'a Node> {
     let visible_owners = collect_visible_macro_owners(scopes, owner, path, semantic_context);
     for owner_node in visible_owners {
@@ -838,10 +838,10 @@ fn find_imported_macro<'a>(
             continue;
         };
         let matched = match imported {
-            super::super::semantic_context::Imported::Nodes(nodes, _, _) => {
+            crate::linker::semantic_context::Imported::Nodes(nodes, _, _) => {
                 find_macro_in_imported_nodes(nodes, tail, path, semantic_context)
             }
-            super::super::semantic_context::Imported::External(target_path, _, _, _) => {
+            crate::linker::semantic_context::Imported::External(target_path, _, _, _) => {
                 find_macro_in_external_target(target_path, scopes, tail, path, semantic_context)
             }
             _ => None,
@@ -858,7 +858,7 @@ fn resolve_local_macro_call<'a>(
     reference: &Reference,
     owner: Option<&'a Node>,
     path: &str,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
     graph: &mut CompactGraph,
 ) -> bool {
     let clean = reference.expression.replace("::", ".");
@@ -926,7 +926,7 @@ pub(in crate::linker) fn trait_object_call<'a>(
     owner: Option<&'a Node>,
     path: &str,
     value_flow: &crate::linker::value_flow::ValueFlowIndex<'a>,
-    semantic_context: &super::super::semantic_context::Context<'a>,
+    semantic_context: &crate::linker::semantic_context::Context<'a>,
     graph: &mut CompactGraph,
 ) -> bool {
     if !profile.is_some_and(|profile| profile.id() == "rust") {
@@ -1160,7 +1160,7 @@ pub(in crate::linker) fn impl_source<'a>(
                 .iter()
                 .flat_map(|node| {
                     by_qual
-                        .get(crate::linker::types::qualified(
+                        .get(crate::linker::model::types::qualified(
                             lookup_key,
                             &node.qualname,
                             rest,
@@ -1175,7 +1175,7 @@ pub(in crate::linker) fn impl_source<'a>(
         }
     } else {
         by_qual
-            .get(crate::linker::types::qualified(
+            .get(crate::linker::model::types::qualified(
                 lookup_key,
                 file_module,
                 &clean,

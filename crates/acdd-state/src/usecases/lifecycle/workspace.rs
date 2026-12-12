@@ -14,8 +14,8 @@ use acdd_core::config::{
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::git_common_dir;
-use acdd_core::lock::{acquire_exclusive, FileLockGuard};
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::lock::{acquire_exclusive, FileLockGuard};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::subsystems::{SubsystemId, SubsystemRegistry};
 use std::path::{Path, PathBuf};

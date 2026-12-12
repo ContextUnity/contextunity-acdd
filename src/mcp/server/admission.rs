@@ -3,7 +3,7 @@
 use super::types::{
     AdmissionGuard, CachedConnection, ConnectionSlot, Freshness, Server, ADMITTING_SLOT,
 };
-use acdd_core::telemetry::unix_epoch_ms;
+use acdd_core::platform::telemetry::unix_epoch_ms;
 use acdd_index::{
     db::{cache, CodeMapReader},
     pipeline::SourceSnapshotMismatch,

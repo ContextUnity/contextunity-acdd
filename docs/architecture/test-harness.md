@@ -124,6 +124,7 @@ cross-mount another suite's private files via `#[path = "../..."]`.
 | `McpTestHarness` | `tests/common/mcp_harness.rs` + `tests/mcp` | In-process MCP requests/tools (transport + session only) |
 | `CommitmentHarness` | `tests/commitment_integrity` | In-memory/disk commitment sealing, verification, and savepoint tamper probes |
 | Language / framework support | `tests/languages`, `tests/framework_manifests` | In-memory extract/index helpers and shared-cache cold parity checks |
+| SQLite probes | `#[cfg(any(test, feature = "test-support"))]` `CodeMapReader::{attach_table_read_counter, count_executed_statements, set_busy_timeout_ms, busy_timeout_ms}`, `db::cache::idle_reader_registration_count`, `SymbolCatalog::references`, and `Server::reader_registration_count` (the `test-support` feature of `acdd-index` and the root crate is enabled only by the root dev-dependency) + `tests/mcp`, `tests/query_context` | Statement-count, table-read and reader-registration assertions on the production connection; the probes are absent from production builds |
 
 God-object growth, static utility dumping, and orphaned `*Observation` struct
 modules in domain harnesses are defects. Prefer small, composable primitives on the

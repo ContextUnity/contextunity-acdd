@@ -1,12 +1,12 @@
-use super::super::semantic_context::{Context, Imported};
-use super::super::types::NodeBindingIndex;
-use super::super::value_flow::resolve_type;
-use super::super::value_flow::types::{
-    collect_candidate_join, SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget,
-};
 use crate::interner::LinkerInterner;
 use crate::languages::{dependency_registry::DependencyRegistry, LanguageFamily, LanguageProfile};
+use crate::linker::model::types::NodeBindingIndex;
+use crate::linker::semantic_context::{Context, Imported};
 use crate::linker::traits::ModulesByNamespace;
+use crate::linker::value_flow::resolve_type;
+use crate::linker::value_flow::types::{
+    collect_candidate_join, SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget,
+};
 use crate::models::{Facts, Node, Reference};
 use crate::semantic::{SourcePosition, TypeExpr};
 
@@ -450,7 +450,7 @@ pub(in crate::linker) fn has_proven_type_checking(
         .find(|node| node.kind == crate::models::tags::NodeKind::Module && node.path == path)
         .is_some_and(|module| {
             module.rebinding_names().any(|name| name == "TYPE_CHECKING")
-                || super::super::typescript::resolution::has_indexed_name(
+                || crate::linker::typescript::resolution::has_indexed_name(
                     interner,
                     node_rebindings,
                     module,

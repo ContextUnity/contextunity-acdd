@@ -1,7 +1,7 @@
+use crate::contracts::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
+use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::{AcddError, ErrorCode};
-use crate::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::path_policy::WorkspacePathPolicy;
-use crate::schema::{AdditionalPropertiesDef, SchemaDef};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -950,7 +950,7 @@ impl CompositeDomainProvider {
 }
 
 fn validate_component_name(name: &str, kind: &'static str) -> std::result::Result<(), AcddError> {
-    crate::ids::validate_standard_ident(name, kind).map_err(AcddError::from)
+    crate::contracts::ids::validate_standard_ident(name, kind).map_err(AcddError::from)
 }
 
 fn validate_capabilities(
@@ -1064,7 +1064,7 @@ fn validate_context_params(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::AdditionalPropertiesDef;
+    use crate::contracts::schema::AdditionalPropertiesDef;
     use serde_json::json;
 
     struct MockProvider {

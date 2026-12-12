@@ -1,4 +1,4 @@
-pub(super) mod commonjs_bindings;
+pub(in crate::linker) mod commonjs_bindings;
 pub(crate) mod resolution;
-pub(super) mod semantic_context;
-pub(super) mod value_flow;
+pub(in crate::linker) mod semantic_context;
+pub(in crate::linker) mod value_flow;

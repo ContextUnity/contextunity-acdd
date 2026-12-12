@@ -1,9 +1,9 @@
 //! Built-in `memory` Spec, `memory_synthesis` gate, and `specs.memories` seam tests (Wave 5).
 
 use acdd_core::config::{load_adapter, validate_external_spec_yaml};
+use acdd_core::contracts::ids::{GateId, RunId, WorkerId};
 use acdd_core::errors::ErrorCode;
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::{GateId, RunId, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckReq, DomainContextReq};
 use acdd_state::types::{BlackboardTopic, SubmitAction};

@@ -364,17 +364,6 @@ impl LanguageContext {
         )
     }
 
-    /// Iterates over syntax rules active for `path` and `signals`.
-    pub fn syntax_rules_for_signals<'a>(
-        &'a self,
-        path: &'a str,
-        signals: &'a manifests::semantic::FileActivationSignals,
-    ) -> impl Iterator<Item = &'a manifests::syntax::SyntaxRule> + 'a {
-        self.syntax_rules
-            .iter()
-            .filter(move |rule| self.is_syntax_rule_active(rule, path, signals))
-    }
-
     pub(crate) fn named_member_rules(&self, root: &str) -> &[usize] {
         self.named_member_rules.get(root).map_or(&[], Vec::as_slice)
     }

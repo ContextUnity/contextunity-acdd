@@ -9,7 +9,7 @@ use super::super::arch::{
     check_single_owner_edge_violation, external_source_matches_selector,
     run_ast_pattern_rules_on_files, AstPatternFileCandidate,
 };
-use super::super::rules::{
+use super::super::catalog::rules::{
     edge_kind_and_confidence_match_rule, load_all_rules, selector_has_internal_criteria,
     selector_matches_node, LoadedRule,
 };

@@ -307,17 +307,32 @@ fn mutation_references_cover_every_write_shape_per_language() {
              fn interior(a: &Acc) { a.cell.set(3); }\n\
              fn take(a: &mut Acc) { a.opt.take(); }\n\
              fn read(a: &Acc) -> bool { a.name.replace('x', 'y').is_empty() && a.items.contains(&a.balance) && a.items.len() > 0 }\n\
+             fn nested(a: &mut Acc, i: usize) { a.items[i].name = 1; a.foo\n    .bar = 1; }\n\
+             fn deref(a: &mut Acc) { *a.slot = 1; }\n\
+             fn turbofish(a: &mut Acc) { a.items.push::<i64>(2); }\n\
+             fn reborrow(a: &mut Acc) { let _ = (a.items.iter_mut(), a.opt.as_mut(), a.map.entry(1), a.map.get_mut(&1)); }\n\
+             fn stored(a: &mut Acc) { *a.map.get_mut(&1).unwrap() = 5; for x in a.v.iter_mut() { *x = 2; } a.m.entry(1).or_insert(2); }\n\
+             fn shadowed(a: &mut Acc) { let a = Acc::new(); a.balance = 1; }\n\
+             fn scoped(a: &mut Acc, o: Option<Acc>) { a.cell.set(1); if let Some(mut a) = o { a.balance = 2; } match o { Some(a) => a.balance = 3, None => {} } }\n\
              fn local(mut n: i64) { n += 1; let mut v = vec![1]; v.push(2); }\n",
             &[
                 ("borrow", "a.balance"),
                 ("compound", "a.balance"),
                 ("deposit", "self.balance"),
                 ("deposit", "self.items"),
+                ("deref", "a.slot"),
                 ("indexed", "a.items"),
                 ("interior", "a.cell"),
                 ("method", "a.items"),
+                ("nested", "a.foo.bar"),
+                ("nested", "a.items.[].name"),
                 ("plain", "a.balance"),
+                ("scoped", "a.cell"),
+                ("stored", "a.m"),
+                ("stored", "a.map"),
+                ("stored", "a.v"),
                 ("take", "a.opt"),
+                ("turbofish", "a.items"),
             ][..],
         ),
         (
@@ -328,14 +343,19 @@ fn mutation_references_cover_every_write_shape_per_language() {
              def compound(a):\n    a.balance += 1\n\
              def indexed(a):\n    a.items[0] = 1\n\
              def method(a):\n    a.items.append(2)\n\
+             def annotated(a):\n    a.balance: int\n\
+             def annotated_value(a):\n    a.balance: int = 1\n\
+             def nested(a):\n    a.items[0].name = 1\n\
              def read(a):\n    return a.balance + len(a.items)\n\
              def local(n):\n    n += 1\n    v = [1]\n    v.append(2)\n",
             &[
+                ("annotated_value", "a.balance"),
                 ("compound", "a.balance"),
                 ("deposit", "self.balance"),
                 ("deposit", "self.items"),
                 ("indexed", "a.items"),
                 ("method", "a.items"),
+                ("nested", "a.items.[].name"),
                 ("plain", "a.balance"),
             ][..],
         ),
@@ -347,10 +367,12 @@ fn mutation_references_cover_every_write_shape_per_language() {
              function compound(a: Acc) { a.balance += 1; }\n\
              function indexed(a: Acc) { a.items[0] = 1; }\n\
              function method(a: Acc) { a.items.push(2); }\n\
-             function read(a: Acc) { return a.balance + a.items.length; }\n\
+             function del(a: Acc) { delete a.balance; }\n\
+             function read(a: Acc) { return a.balance + a.items.length + (!a.balance ? -a.balance : 0); }\n\
              function local(n: number) { n += 1; const v = [1]; v.push(2); }\n",
             &[
                 ("compound", "a.balance"),
+                ("del", "a.balance"),
                 ("deposit", "this.balance"),
                 ("deposit", "this.items"),
                 ("indexed", "a.items"),

@@ -1,9 +1,9 @@
 //! Shared read-only SQLite node/edge loaders and scope helpers for `db::analyze`.
 
 use crate::db::{
-    cycles::{is_archived_path, is_test_context_path},
     paging::QueryBudget,
     reader::selectors::{path_bounds, strip_selector_uri_prefix},
+    traversal::cycles::{is_archived_path, is_test_context_path},
 };
 use crate::models::details::{NodeDetailFlags, NodeDetailKey};
 use acdd_core::response::QueryOptions;

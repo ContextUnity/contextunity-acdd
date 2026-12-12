@@ -71,7 +71,8 @@ pub(crate) fn collect_use(
     }
 }
 
-/// Adds the lowercase names a `use` declaration binds: the importable function-value shapes.
+/// Adds the lowercase names a `use` declaration binds (the importable function-value shapes) and
+/// `*` for a glob import, whose members are resolved by the linker.
 pub(crate) fn imported_callable_names(
     decl: Syntax<'_>,
     source: &str,
@@ -86,6 +87,33 @@ pub(crate) fn imported_callable_names(
         bound
             .into_iter()
             .map(|(_, local)| local)
-            .filter(|local| local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')),
+            .filter(|local| local == "*" || local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')),
     );
+}
+
+/// Drops `::<...>` generic-argument segments from a scoped path (`Row::<fn() -> i32>::parse`).
+///
+/// The `>` of a `->` return arrow does not close a generic argument list.
+pub(crate) fn strip_turbofish(path: &str) -> std::borrow::Cow<'_, str> {
+    if !path.contains("::<") {
+        return path.into();
+    }
+    let (mut out, mut depth, mut rest) = (String::new(), 0usize, path);
+    while let Some(c) = rest.chars().next() {
+        if depth == 0 && rest.starts_with("::<") {
+            depth = 1;
+            rest = &rest[3..];
+            continue;
+        }
+        let arrow = depth > 0 && rest.starts_with("->");
+        let step = if arrow { 2 } else { c.len_utf8() };
+        match c {
+            '<' if depth > 0 => depth += 1,
+            '>' if depth > 0 && !arrow => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+        rest = &rest[step..];
+    }
+    out.into()
 }

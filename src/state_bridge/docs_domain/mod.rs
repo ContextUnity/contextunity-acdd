@@ -26,6 +26,7 @@ use super::common::{
     resolve_worktree_adapter, unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE,
 };
 use acdd_core::config::Adapter;
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::fs::is_doc_path;
@@ -35,7 +36,6 @@ use acdd_core::ports::{
     DomainCapabilities, DomainCheckOutcome, DomainCheckReq, DomainContextReq, DomainProvider,
     FreshnessObservation,
 };
-use acdd_core::schema::SchemaDef;
 use acdd_core::subsystems::SubsystemId;
 use anyhow::Result;
 use serde_json::{json, Value};

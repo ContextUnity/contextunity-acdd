@@ -7,7 +7,7 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{
     confined_database_create_path, confined_database_open_path, ensure_confined_dir_all,
 };
-use acdd_core::lock::acquire_exclusive;
+use acdd_core::platform::lock::acquire_exclusive;
 use rusqlite::{params, Connection, OpenFlags};
 use std::collections::BTreeMap;
 use std::fs;

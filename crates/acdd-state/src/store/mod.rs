@@ -36,20 +36,20 @@ macro_rules! impl_state_reader_delegate {
         impl $crate::store::traits::StateReader for $ty {
             fn load_task_statuses(
                 &self,
-            ) -> Result<Vec<(acdd_core::ids::RunId, String, $crate::types::NodeStatus)>, acdd_core::errors::AcddError> {
+            ) -> Result<Vec<(acdd_core::contracts::ids::RunId, String, $crate::types::NodeStatus)>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_task_statuses())
             }
 
             fn load_run_graph(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
             ) -> Result<Option<$crate::types::RunGraphSnapshot>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_run_graph(run_id))
             }
 
             fn load_swarm_runtime_state(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
             ) -> Result<$crate::store::traits::SwarmRuntimeState, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_swarm_runtime_state(run_id))
             }
@@ -70,14 +70,14 @@ macro_rules! impl_state_reader_delegate {
 
             fn active_worker_claims(
                 &self,
-                worker_id: &acdd_core::ids::WorkerId,
+                worker_id: &acdd_core::contracts::ids::WorkerId,
             ) -> Result<Vec<$crate::types::ActiveWorkerClaim>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, active_worker_claims(worker_id))
             }
 
             fn load_node(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
                 node_id: &str,
             ) -> Result<Option<$crate::types::GateNodeRecord>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_node(run_id, node_id))
@@ -85,7 +85,7 @@ macro_rules! impl_state_reader_delegate {
 
             fn latest_claim(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
                 node_id: &str,
             ) -> Result<Option<$crate::types::GateClaimRecord>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, latest_claim(run_id, node_id))
@@ -93,7 +93,7 @@ macro_rules! impl_state_reader_delegate {
 
             fn latest_trace(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
                 node_id: &str,
                 claim_revision: u32,
             ) -> Result<Option<$crate::types::GateTraceRecord>, acdd_core::errors::AcddError> {
@@ -102,7 +102,7 @@ macro_rules! impl_state_reader_delegate {
 
             fn load_artifact(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
                 node_id: &str,
                 claim_revision: u32,
                 kind: $crate::types::ArtifactKind,
@@ -112,7 +112,7 @@ macro_rules! impl_state_reader_delegate {
 
             fn list_blackboard(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
                 req: &$crate::types::BlackboardListReq,
             ) -> Result<$crate::types::BlackboardPage, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, list_blackboard(run_id, req))
@@ -120,7 +120,7 @@ macro_rules! impl_state_reader_delegate {
 
             fn load_tombstone(
                 &self,
-                run_id: &acdd_core::ids::RunId,
+                run_id: &acdd_core::contracts::ids::RunId,
             ) -> Result<Option<$crate::types::RunTombstoneRecord>, acdd_core::errors::AcddError> {
                 $crate::store::impl_state_reader_delegate!(@call self, $self_ident, $mode, $target, load_tombstone(run_id))
             }

@@ -34,7 +34,7 @@ This plan demonstrates an in-place `SpecDocument` executed on the unified `crate
 task_ref: core-type-extraction
 target: "Extract and decouple shared value structures in acdd-core."
 scope:
-  - crates/acdd-core/src/model.rs
+  - crates/acdd-core/src/contracts/model.rs
 depends_on: []
 tags:
   - default

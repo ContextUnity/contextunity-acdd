@@ -8,8 +8,8 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord, StoragePreconditions, SubtaskRecord,
     TraceFinishInput, TraceStartInput, TransitionPlan,
 };
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::RunId;
 
 /// Persisted swarm runtime inputs, triggering event, per-shard inputs, and supervisor intervention counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -84,7 +84,7 @@ pub trait StateReader: Send + Sync {
     /// Load all active `in_progress` gate claims owned by `worker_id` across active runs in one query.
     fn active_worker_claims(
         &self,
-        worker_id: &acdd_core::ids::WorkerId,
+        worker_id: &acdd_core::contracts::ids::WorkerId,
     ) -> Result<Vec<ActiveWorkerClaim>, AcddError>;
 
     /// Load a single `gate_nodes` row by `(run_id, node_id)`.

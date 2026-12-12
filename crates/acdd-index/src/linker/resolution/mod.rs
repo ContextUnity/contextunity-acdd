@@ -1,6 +1,6 @@
 use crate::languages::module_name;
 use crate::languages::profile::ProfileLinker;
-use crate::linker::compact::{sort_graph, GraphPart};
+use crate::linker::model::compact::{sort_graph, GraphPart};
 use crate::linker::semantic_context;
 use crate::models::tags::NodeKind;
 use rayon::prelude::*;

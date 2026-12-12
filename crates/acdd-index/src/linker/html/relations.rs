@@ -106,11 +106,11 @@ fn has_client_route_mismatch(client_url: &str, route_node: &Node) -> bool {
 }
 
 fn match_request_route<'a>(
-    routes: &super::super::routes::RouteIndex<'a>,
+    routes: &crate::linker::framework::routes::RouteIndex<'a>,
     method: &str,
     url: &str,
 ) -> Result<Option<&'a Node>, ()> {
-    let candidates = routes.matching_routes(method, url);
+    let candidates = routes.matching_routes_in_context(method, url, None, "");
     let mut valid = candidates
         .into_iter()
         .filter(|route| !has_client_route_mismatch(url, route));
@@ -127,7 +127,7 @@ pub(in crate::linker) fn emit_request_routes(
     facts: &Facts,
     flows: Option<&HashMap<crate::interner::SymbolId, &FlowState>>,
     interner: &crate::interner::LinkerInterner<'_>,
-    routes: &super::super::routes::RouteIndex<'_>,
+    routes: &crate::linker::framework::routes::RouteIndex<'_>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
     graph: &mut Graph,
 ) {
@@ -166,12 +166,12 @@ pub(in crate::linker) fn emit_request_routes(
             ),
             "local_unverified" => {
                 let matched = match_request_route(routes, method, url);
-                crate::linker::semantic_facts::emit_route_match(
+                crate::linker::facts::semantic::emit_route_match(
                     graph,
                     path,
                     &node.id,
                     node.line,
-                    crate::linker::semantic_facts::ENDPOINT_ROUTE_PRIMITIVE,
+                    crate::linker::facts::semantic::ENDPOINT_ROUTE_PRIMITIVE,
                     &node.name,
                     matched,
                     None,

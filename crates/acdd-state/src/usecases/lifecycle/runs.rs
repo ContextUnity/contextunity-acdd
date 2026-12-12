@@ -17,9 +17,9 @@ use crate::types::{
 };
 use crate::usecases::config::StateEngineConfig;
 use crate::workflow::ResolvedWorkflow;
+use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::ids::{RunId, TaskRef};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use chrono::Utc;
 use std::collections::{BTreeMap, BTreeSet};
@@ -358,7 +358,7 @@ pub fn collect_integration_inputs(snapshot: &RunGraphSnapshot) -> Vec<TaskIntegr
         .filter_map(|n| n.task_ref.as_ref().map(|tr| (tr, n)))
         .collect();
 
-    let is_zero = |t: &acdd_core::ids::TreeOid| t.as_str().bytes().all(|b| b == b'0');
+    let is_zero = |t: &acdd_core::contracts::ids::TreeOid| t.as_str().bytes().all(|b| b == b'0');
     let mut out = Vec::new();
     for (tref, task_node) in &completed_tasks {
         let Some(initial_claim_tree) = task_node.claim_tree.as_ref().filter(|t| !is_zero(t)) else {

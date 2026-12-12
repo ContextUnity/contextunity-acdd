@@ -73,9 +73,9 @@ use crate::usecases::lifecycle::{
 use crate::usecases::verify::{find_machine_gate, resolve_commands, split_qualified_check};
 use crate::workflow::ResolvedWorkflow;
 use acdd_core::config::CLAIM_TRAILER_KEY;
+use acdd_core::contracts::ids::{GateId, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::ids::{GateId, NodeCursor, TreeOid};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{CompositeDomainProvider, DomainCheckReq, FreshnessObservation};
 use serde_json::json;
@@ -211,7 +211,7 @@ pub(super) fn inspect_submit_preflight(
         current_tree: Some(current_tree.clone()),
         changed_paths,
         path_policy: Some(policy.clone()),
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let scope_mode = crate::machine::scope::effective_scope_mode(&loaded.snapshot, &node);
@@ -482,7 +482,7 @@ pub(super) fn ensure_fresh_trace(
                         current_tree: Some(current_tree.clone()),
                         changed_paths: changed_paths.to_vec(),
                         path_policy: Some(policy.clone()),
-                        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+                        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
                         ..ValidatedObservations::default()
                     },
                     req,

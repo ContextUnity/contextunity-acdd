@@ -687,7 +687,7 @@ fn build_active_task_entries(
                 }
             }
         }
-        let task_ref_id = acdd_core::ids::TaskRef::new(t_ref)?;
+        let task_ref_id = acdd_core::contracts::ids::TaskRef::new(t_ref)?;
         out.push(RoadmapTaskEntry {
             task_ref: t_ref.clone(),
             target: disk_task.map(|t| t.target.clone()).unwrap_or_default(),

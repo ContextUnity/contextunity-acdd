@@ -20,9 +20,9 @@ use crate::usecases::deps::{
 };
 use crate::usecases::lifecycle::list_all_runs;
 use acdd_core::config::{resolve_effective_state_db_path, Adapter, SpecConfig};
+use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::canonical_root;
-use acdd_core::ids::{RunId, TaskRef};
 use acdd_spec::overlay::{
     RuntimeActiveExternalDep, RuntimeActiveRun, RuntimeActiveTask, RuntimeDepResolution,
     RuntimeTaskStatus, SpecRuntimeOverlay,

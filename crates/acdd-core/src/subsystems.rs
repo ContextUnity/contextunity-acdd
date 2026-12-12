@@ -250,11 +250,11 @@ pub fn disabled_tool_error(tool: &str, registry: &SubsystemRegistry) -> Option<S
 
 /// Return a disabled-feature error for a layered reader operation.
 pub fn disabled_read_mode_error(
-    mode: crate::model::ReadMode,
+    mode: crate::contracts::model::ReadMode,
     markdown: bool,
     registry: &SubsystemRegistry,
 ) -> Option<String> {
-    use crate::model::ReadMode;
+    use crate::contracts::model::ReadMode;
     let subsystem = match mode {
         ReadMode::Snippet => SubsystemId::Code,
         ReadMode::Outline if markdown => SubsystemId::Docs,

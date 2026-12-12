@@ -5,10 +5,10 @@ use crate::types::GateNodeRecord;
 use crate::workflow::{
     check_guidance_budget, resolve_and_budget_guidance, ProofDef, ResolvedWorkflow,
 };
+use acdd_core::contracts::ids::NodeCursor;
+use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::estimate_json_bytes;
-use acdd_core::ids::NodeCursor;
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::{pack_knapsack_indices, KnapsackItem};
 use acdd_spec::Subtask;
 use serde_json::{json, Map, Value};

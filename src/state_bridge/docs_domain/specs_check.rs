@@ -2,10 +2,10 @@
 
 use super::super::common::{collect_spec_selectors, is_active_collection_spec_rel};
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_core::ports::DomainCheckReq;
-use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,19 +24,11 @@ pub(super) struct DocsSpecsParams {
 }
 
 pub(super) fn docs_specs_input_schema() -> SchemaDef {
-    let mut specs_array = SchemaDef::array(SchemaDef::string());
-    specs_array.min_items = Some(1);
-    let mut spec_str = SchemaDef::string();
-    spec_str.min_length = Some(1);
-
-    let mut schema = SchemaDef::object();
-    schema.properties.insert("spec".to_owned(), spec_str);
-    schema.properties.insert("specs".to_owned(), specs_array);
-    schema
-        .properties
-        .insert("required".to_owned(), SchemaDef::of_type("boolean"));
-    schema.additional_properties = Some(AdditionalPropertiesDef::Boolean(false));
-    schema
+    SchemaDef::closed_object([
+        ("spec", SchemaDef::non_empty_string()),
+        ("specs", SchemaDef::non_empty_array(SchemaDef::string())),
+        ("required", SchemaDef::of_type("boolean")),
+    ])
 }
 
 pub(super) fn parse_docs_specs_params(params: &Value) -> Result<DocsSpecsParams> {

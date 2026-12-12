@@ -1,11 +1,11 @@
-use super::super::semantic_context::Context;
-use super::super::traits::{LanguageLinker, PackageExports};
 use crate::interner::LinkerInterner;
 #[cfg(feature = "lang-typescript")]
 use crate::interner::SymbolId;
 use crate::languages::LanguageProfile;
 #[cfg(feature = "lang-typescript")]
 use crate::linker::resolution::input::ResolutionInput;
+use crate::linker::semantic_context::Context;
+use crate::linker::traits::{LanguageLinker, PackageExports};
 #[cfg(feature = "lang-typescript")]
 use crate::linker::value_flow;
 #[cfg(feature = "lang-typescript")]
@@ -140,17 +140,20 @@ fn object_factory_binding_shadowed<'a>(
                 input.by_qual.get(scope).is_some_and(|nodes| {
                     nodes.iter().any(|node| {
                         node.path == *path
-                            && input.interner.lookup_symbol(&node.id).is_some_and(|node_id| {
-                                super::super::typescript::resolution::has_indexed_symbol_id(
+                            && input
+                                .interner
+                                .lookup_symbol(&node.id)
+                                .is_some_and(|node_id| {
+                                    crate::linker::typescript::resolution::has_indexed_symbol_id(
                                     input.node_bindings,
                                     node_id,
                                     binding_id,
-                                ) || super::super::typescript::resolution::has_indexed_symbol_id(
+                                ) || crate::linker::typescript::resolution::has_indexed_symbol_id(
                                     input.node_rebindings,
                                     node_id,
                                     binding_id,
                                 )
-                            })
+                                })
                     })
                 })
             }) || aliases

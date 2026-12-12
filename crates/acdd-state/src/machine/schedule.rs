@@ -9,8 +9,8 @@ use crate::machine::inputs::{to_machine_profile, MachineProfileInput};
 use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, RunGraphSnapshot, ValidatedObservations,
 };
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::TaskRef;
 use acdd_core::path_policy::scopes_overlap;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,7 +135,7 @@ pub(crate) fn has_any_in_progress_node(snapshot: &RunGraphSnapshot) -> bool {
 /// For intra-run dependencies, the live in-run task status is authoritative so stale `dep.satisfied`
 /// rows never make a downstream task claimable while its producer is non-`Completed`.
 pub(crate) fn is_dep_satisfied_against_statuses(
-    run_id: &acdd_core::ids::RunId,
+    run_id: &acdd_core::contracts::ids::RunId,
     dep: &crate::types::TaskDependencyRecord,
     is_intra_run_completed: impl FnOnce(&TaskRef) -> bool,
     obs: &ValidatedObservations,

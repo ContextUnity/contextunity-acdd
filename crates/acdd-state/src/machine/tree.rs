@@ -5,8 +5,8 @@ use crate::types::{
     GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, NodeVersionExpectation,
     RunGraphSnapshot, StoragePreconditions, SubtaskRecord, TaskDependencyRecord,
 };
+use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{CommitOid, GateId, NodeCursor, RunId, TaskRef};
 use acdd_spec::{ExtendedScopeEntry, InvariantsState};
 use serde_json::Value;
 use std::collections::BTreeSet;

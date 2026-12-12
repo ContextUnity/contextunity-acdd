@@ -8,8 +8,8 @@ use crate::workflow::{
     render_command_with_scope_target, render_command_with_test_filter, resolve_command_for_scope,
     CommandDef, ResolvedCommandInvocation, ResourceLimits,
 };
+use acdd_core::contracts::ids::{NodeCursor, RunId};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{NodeCursor, RunId};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;

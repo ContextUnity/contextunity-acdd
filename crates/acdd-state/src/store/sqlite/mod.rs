@@ -21,11 +21,11 @@ use crate::types::{
     RunGraphSnapshot, RunRecord, RunTombstoneRecord,
 };
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::ids::RunId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::{
     confined_database_create_path, confined_database_open_path, ensure_confined_dir_all,
 };
-use acdd_core::ids::RunId;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeMap;
 use std::fs;
@@ -385,7 +385,7 @@ impl StateReader for SqliteStateReader {
 
     fn active_worker_claims(
         &self,
-        worker_id: &acdd_core::ids::WorkerId,
+        worker_id: &acdd_core::contracts::ids::WorkerId,
     ) -> Result<Vec<crate::types::ActiveWorkerClaim>, AcddError> {
         self.with_conn_or_default(Vec::new(), |conn| {
             reader::active_worker_claims(conn, worker_id)

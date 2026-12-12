@@ -10,14 +10,14 @@ use crate::types::{
     ArtifactKind, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, NodeKind,
     NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::TreeOid;
 use serde_json::json;
 
 fn unlock_eligible_pending_tasks<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
-    task_statuses: &std::collections::BTreeMap<&acdd_core::ids::TaskRef, NodeStatus>,
+    task_statuses: &std::collections::BTreeMap<&acdd_core::contracts::ids::TaskRef, NodeStatus>,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,
@@ -128,8 +128,8 @@ fn unlock_eligible_pending_tasks<'a>(
 fn collect_task_statuses<'a>(
     snapshot: &'a RunGraphSnapshot,
     node_patches: &[NodeStatusPatch],
-    just_completed: Option<&acdd_core::ids::TaskRef>,
-) -> std::collections::BTreeMap<&'a acdd_core::ids::TaskRef, NodeStatus> {
+    just_completed: Option<&acdd_core::contracts::ids::TaskRef>,
+) -> std::collections::BTreeMap<&'a acdd_core::contracts::ids::TaskRef, NodeStatus> {
     snapshot
         .nodes
         .iter()
@@ -150,7 +150,7 @@ fn collect_task_statuses<'a>(
 pub(crate) fn unblock_newly_ready_tasks<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &MachineProfileInput,
-    just_completed: Option<&acdd_core::ids::TaskRef>,
+    just_completed: Option<&acdd_core::contracts::ids::TaskRef>,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     node_patches: &mut Vec<NodeStatusPatch>,

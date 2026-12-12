@@ -5,8 +5,10 @@ use crate::types::{
     GateNodeRecord, GateTraceRecord, NodeKind, RunRecord, RunTombstoneRecord, SubtaskRecord,
     TaskDependencyRecord,
 };
+use acdd_core::contracts::ids::{
+    CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId,
+};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{CommitOid, RunId, RunName, SubtaskRef, TaskRef, TreeOid, WorkerId};
 use rusqlite::Row;
 use serde::de::DeserializeOwned;
 use std::str::FromStr;
@@ -43,7 +45,7 @@ pub(super) fn parse_enum<T: FromStr<Err = AcddError>>(
 
 pub(super) fn parse_id<T>(
     raw: String,
-    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::contracts::ids::IdError>,
     field: &str,
 ) -> Result<T, AcddError> {
     ctor(raw).map_err(|err| {
@@ -56,7 +58,7 @@ pub(super) fn parse_id<T>(
 
 fn parse_opt_id<T>(
     raw: Option<String>,
-    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::contracts::ids::IdError>,
     field: &str,
 ) -> Result<Option<T>, AcddError> {
     raw.map(|v| parse_id(v, ctor, field)).transpose()
@@ -128,7 +130,7 @@ pub(super) fn col_enum<T: FromStr<Err = AcddError>>(
 pub(super) fn col_id<T>(
     row: &Row<'_>,
     idx: usize,
-    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::contracts::ids::IdError>,
     field: &str,
 ) -> Result<T, AcddError> {
     parse_id(col(row, idx, field)?, ctor, field)
@@ -137,7 +139,7 @@ pub(super) fn col_id<T>(
 fn col_opt_id<T>(
     row: &Row<'_>,
     idx: usize,
-    ctor: impl FnOnce(String) -> Result<T, acdd_core::ids::IdError>,
+    ctor: impl FnOnce(String) -> Result<T, acdd_core::contracts::ids::IdError>,
     field: &str,
 ) -> Result<Option<T>, AcddError> {
     parse_opt_id(col(row, idx, field)?, ctor, field)

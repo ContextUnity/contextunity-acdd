@@ -2,8 +2,8 @@
 
 use crate::types::{RoadmapActiveGateEntry, RoadmapDepEntry};
 use acdd_core::config::SpecConfig;
+use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
-use acdd_core::ids::{RunId, TaskRef};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

@@ -288,7 +288,7 @@ impl RejectionKind {
     /// Construct and validate a rejection kind (`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`).
     pub fn new(raw: impl Into<String>) -> Result<Self, AcddError> {
         let s = raw.into();
-        acdd_core::ids::validate_standard_ident(&s, "rejection_kind")
+        acdd_core::contracts::ids::validate_standard_ident(&s, "rejection_kind")
             .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
         Ok(Self(s))
     }

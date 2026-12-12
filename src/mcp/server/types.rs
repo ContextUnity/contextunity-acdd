@@ -195,7 +195,7 @@ impl ReadDedupCache {
         &mut self,
         workspace_root: &std::path::Path,
         req_key: &str,
-        mode: acdd_core::model::ReadMode,
+        mode: acdd_core::contracts::model::ReadMode,
         start_line: Option<usize>,
         line_count: Option<usize>,
         result: &mut serde_json::Value,
@@ -216,7 +216,7 @@ impl ReadDedupCache {
         &mut self,
         workspace_root: &std::path::Path,
         req_key: &str,
-        mode: acdd_core::model::ReadMode,
+        mode: acdd_core::contracts::model::ReadMode,
         start_line: Option<usize>,
         line_count: Option<usize>,
         result: &mut serde_json::Value,
@@ -308,7 +308,7 @@ impl ReadDedupCache {
         &mut self,
         workspace_root: &std::path::Path,
         req_key: &str,
-        mode: acdd_core::model::ReadMode,
+        mode: acdd_core::contracts::model::ReadMode,
         start_line: Option<usize>,
         line_count: Option<usize>,
         result: &mut serde_json::Value,
@@ -378,7 +378,7 @@ impl ReadDedupCache {
         self.governance
             .insert(gov_key.clone(), (digest.clone(), now));
 
-        if mode == acdd_core::model::ReadMode::Lines {
+        if mode == acdd_core::contracts::model::ReadMode::Lines {
             let start = start_line.unwrap_or(1).max(1);
             let end = result
                 .get("next_start_line")
@@ -457,7 +457,7 @@ impl ReloadSignal {
 
 impl Server {
     /// Returns this server slot's active registry entry count.
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reader_registration_count(&self) -> Result<usize> {
         cache::idle_reader_registration_count(&self.reader_evictor)
     }
@@ -603,6 +603,7 @@ impl Server {
     }
 
     /// Supplies explicit session metadata without exposing it to tool JSON.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_session_fingerprint(mut self, session_fingerprint: String) -> Self {
         self.session_fingerprint = Some(session_fingerprint);
         self

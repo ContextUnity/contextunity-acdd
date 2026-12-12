@@ -1,4 +1,6 @@
-pub(super) use acdd_core::ids::{CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId};
+pub(super) use acdd_core::contracts::ids::{
+    CommitOid, GateId, RunId, RunName, TaskRef, TreeOid, WorkerId,
+};
 pub(super) use acdd_spec::InvariantsState;
 pub(super) use acdd_state::harness::RunHarness;
 pub(super) use acdd_state::machine::claim::admit_claim;

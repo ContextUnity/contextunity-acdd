@@ -1,12 +1,14 @@
 use super::prototypes::lexical_this_method;
 use super::scope_facts::{
     self, collect_array_shadow_fact, collect_dom_global_shadow_fact, collect_pattern_binding_names,
-    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_require,
+    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_require, written_identifier,
 };
 use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::manifests;
-use crate::languages::types::{DomListenerLocalDeclaration, DomListenerReceiverExpression};
+use crate::languages::types::{
+    DomListenerLocalDeclaration, DomListenerReceiverExpression, TypeScriptFileState,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Resolves a DOM receiver type name to a canonical receiver classification.
@@ -102,14 +104,7 @@ pub(super) fn browser_global_type(name: &str) -> bool {
 }
 
 fn record_dom_local_writes(node: Syntax<'_>, source: &str, file: &mut FileContext) {
-    let written = match node.kind() {
-        "assignment_expression" | "augmented_assignment_expression" => {
-            node.child_by_field_name("left")
-        }
-        "update_expression" => node.named_child(0),
-        _ => None,
-    };
-    let Some(name) = written.filter(|name| name.kind() == "identifier") else {
+    let Some(name) = written_identifier(node, false) else {
         return;
     };
     let name = text(name, source).to_owned();
@@ -369,18 +364,22 @@ pub(super) fn has_type_import_modifier(node: Syntax<'_>) -> bool {
     })
 }
 
+/// Whether `shadowed` holds for `node` or any enclosing scope of the file's TypeScript state.
+fn scope_chain_shadowed(
+    node: Syntax<'_>,
+    file: &FileContext,
+    shadowed: impl Fn(&TypeScriptFileState, usize) -> bool,
+) -> bool {
+    file.state.typescript().is_some_and(|state| {
+        std::iter::successors(Some(node), |scope| scope.parent())
+            .any(|scope| shadowed(state, scope.id()))
+    })
+}
+
 pub(super) fn array_type_shadowed(node: Syntax<'_>, file: &FileContext) -> bool {
-    let Some(ts_state) = file.state.typescript() else {
-        return false;
-    };
-    let mut current = Some(node);
-    while let Some(scope) = current {
-        if ts_state.shadowed_array_type_scopes.contains(&scope.id()) {
-            return true;
-        }
-        current = scope.parent();
-    }
-    false
+    scope_chain_shadowed(node, file, |state, scope| {
+        state.shadowed_array_type_scopes.contains(&scope)
+    })
 }
 
 fn element_type_from_annotation<'a>(
@@ -619,21 +618,12 @@ pub(super) fn array_callback_element<'a>(
 }
 
 pub(super) fn dom_global_shadowed(node: Syntax<'_>, file: &FileContext, name: &str) -> bool {
-    let Some(ts_state) = file.state.typescript() else {
-        return false;
-    };
-    let mut current = Some(node);
-    while let Some(scope) = current {
-        if ts_state
+    scope_chain_shadowed(node, file, |state, scope| {
+        state
             .shadowed_dom_global_scopes
-            .get(&scope.id())
+            .get(&scope)
             .is_some_and(|names| names.contains(name))
-        {
-            return true;
-        }
-        current = scope.parent();
-    }
-    false
+    })
 }
 
 pub(super) fn dom_global_shadowed_in_scopes(

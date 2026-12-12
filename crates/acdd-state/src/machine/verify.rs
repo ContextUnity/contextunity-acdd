@@ -510,7 +510,9 @@ mod tests {
         ClaimOutcome, GateClaimRecord, GateNodeRecord, IsolationMode, NodeKind, NodeStatus,
         RunGraphSnapshot, RunRecord, RunStatus, SaveAction, TraceStatus, ValidatedObservations,
     };
-    use acdd_core::ids::{GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId};
+    use acdd_core::contracts::ids::{
+        GateId, NodeCursor, RunId, RunName, TaskRef, TreeOid, WorkerId,
+    };
     use acdd_spec::InvariantsState;
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};

@@ -2,16 +2,16 @@
 
 use crate::acdd::support::init_git_repo_on_branch;
 use acdd_core::config::{load_adapter, SpecConfig};
+use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, WorkerId};
+use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{
     ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_FIELD_UNKNOWN, DIAG_SPEC_ITEM_UNKNOWN,
 };
 use acdd_core::fs::ScopedTempDir;
-use acdd_core::ids::{GateId, NodeCursor, RunId, WorkerId};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{
     DomainCheckOutcome, DomainCheckReq, DomainContextReq, FreshnessObservation,
 };
-use acdd_core::schema::SchemaDef;
 use acdd_spec::deps::validate_spec_dependencies;
 use acdd_spec::discovery::parse_spec_at_relpath;
 use acdd_spec::overlay::NoopRuntimeOverlay;
@@ -304,7 +304,7 @@ scope: [src/]
     let mut mem_fields = SchemaDef::object();
     mem_fields.required = vec!["topic".to_owned()];
     mem_fields.additional_properties =
-        Some(acdd_core::schema::AdditionalPropertiesDef::Boolean(false));
+        Some(acdd_core::contracts::schema::AdditionalPropertiesDef::Boolean(false));
     mem_fields
         .properties
         .insert("topic".to_owned(), SchemaDef::string());

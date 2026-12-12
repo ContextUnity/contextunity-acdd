@@ -1,7 +1,7 @@
 //! Command slots, proof contracts, guidance entries, contours, checks, and context lenses.
 
 use crate::types::RejectionKind;
-use acdd_core::schema::SchemaDef;
+use acdd_core::contracts::schema::SchemaDef;
 use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};

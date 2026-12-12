@@ -1,8 +1,8 @@
 //! `swarm.over` coalescing and topological shard sorting.
 
 use crate::workflow::when::resolve_json_path;
+use acdd_core::contracts::swarm::{NamespaceRoot, WithSource};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::swarm::{NamespaceRoot, WithSource};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 

@@ -11,8 +11,8 @@ use crate::workflow::schema::{
     SavePolicy,
 };
 use crate::workflow::when::WhenExpr;
+use acdd_core::contracts::ids::{GateId, GateSelector};
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::{GateId, GateSelector};
 use acdd_core::ports::CompositeDomainProvider;
 use acdd_core::{GateMode, WithSource};
 use serde_json::json;
@@ -54,8 +54,8 @@ fn validate_swarm_over_expr(
 ) -> Result<(), AcddError> {
     for (root, _path) in WithSource::parse_coalesce_branches(expr)? {
         match root {
-            acdd_core::swarm::NamespaceRoot::Spec | acdd_core::swarm::NamespaceRoot::Input => {}
-            acdd_core::swarm::NamespaceRoot::Gate(ref id) if known_gates.contains(id) => {}
+            acdd_core::contracts::swarm::NamespaceRoot::Spec | acdd_core::contracts::swarm::NamespaceRoot::Input => {}
+            acdd_core::contracts::swarm::NamespaceRoot::Gate(ref id) if known_gates.contains(id) => {}
             other => return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!("gate '{gate_id}': swarm.over references unsupported namespace root '{other:?}'; only spec.*, input.*, and known <gate_id>.* are permitted"),
@@ -518,7 +518,7 @@ fn validate_gate_selector(
 
 fn validate_schema_contour_gate_constraints(
     gate: &GateDef,
-    schema: &acdd_core::schema::SchemaDef,
+    schema: &acdd_core::contracts::schema::SchemaDef,
     ctx: &str,
     proof_label: &str,
 ) -> Result<(), AcddError> {

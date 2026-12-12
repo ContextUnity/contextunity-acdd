@@ -51,7 +51,7 @@ pub(crate) struct RustMembers<'a> {
 }
 
 fn builtin_receiver_key(raw: &str) -> Option<&'static str> {
-    let name = crate::linker::types::strip_rust_references(raw, true)?;
+    let name = crate::linker::model::types::strip_rust_references(raw, true)?;
     if name.starts_with('[') && name.ends_with(']') {
         return Some("Slice");
     }
@@ -1408,14 +1408,7 @@ impl LanguageMemberIndex for RustMembers<'_> {
         associated: bool,
         caller: &Node,
     ) -> LanguageMemberResult<'a> {
-        let candidates = self.lookup(receiver, member, associated, caller);
-        if candidates.is_empty() {
-            LanguageMemberResult::Unknown
-        } else if let [node] = candidates {
-            LanguageMemberResult::Local(node)
-        } else {
-            LanguageMemberResult::Candidates(candidates.to_vec())
-        }
+        LanguageMemberResult::from_hits(self.lookup(receiver, member, associated, caller))
     }
 
     fn lookup_builtin<'a>(
@@ -1425,14 +1418,7 @@ impl LanguageMemberIndex for RustMembers<'_> {
         associated: bool,
         caller: &Node,
     ) -> LanguageMemberResult<'a> {
-        let candidates = self.lookup_builtin(receiver, member, associated, caller);
-        if candidates.is_empty() {
-            LanguageMemberResult::Unknown
-        } else if let [node] = candidates {
-            LanguageMemberResult::Local(node)
-        } else {
-            LanguageMemberResult::Candidates(candidates.to_vec())
-        }
+        LanguageMemberResult::from_hits(self.lookup_builtin(receiver, member, associated, caller))
     }
 
     fn receiver_for(&self, method: &Node) -> Option<&Node> {

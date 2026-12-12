@@ -27,11 +27,11 @@ use crate::usecases::lifecycle::{
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
 use acdd_core::config::WORKTREES_DIR;
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
-use acdd_core::ids::TreeOid;
+use acdd_core::platform::telemetry::SpanId;
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::telemetry::SpanId;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +64,7 @@ fn resolve_claim_cursor(
     sched_obs: &ValidatedObservations,
     node: Option<&str>,
     container: Option<&str>,
-) -> Result<acdd_core::ids::NodeCursor, AcddError> {
+) -> Result<acdd_core::contracts::ids::NodeCursor, AcddError> {
     if let Some(raw) = node {
         return parse_cursor_for_snapshot(snapshot, raw);
     }
@@ -89,7 +89,7 @@ fn handle_claim_with_container(
         let sched_obs = ValidatedObservations {
             external_satisfied_deps: ext_deps,
             external_deps_authoritative: true,
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         let cursor =
@@ -150,7 +150,7 @@ fn handle_claim_with_container(
         let sched_obs = ValidatedObservations {
             external_satisfied_deps: ext_deps,
             external_deps_authoritative: true,
-            now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+            now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
             ..ValidatedObservations::default()
         };
         let cursor =
@@ -188,7 +188,7 @@ fn claim_with_loaded(
     let sched_obs_base = ValidatedObservations {
         external_satisfied_deps: ext_deps.clone(),
         external_deps_authoritative: true,
-        now_utc: acdd_core::telemetry::now_utc_iso_ms(),
+        now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
     let cursor = match req.node {

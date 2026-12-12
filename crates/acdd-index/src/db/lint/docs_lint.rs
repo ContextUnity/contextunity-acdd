@@ -1,4 +1,4 @@
-use super::rules::{rule_invariant_id, selector_matches_file, LoadedRule};
+use super::catalog::rules::{rule_invariant_id, selector_matches_file, LoadedRule};
 use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::{paging, reader::sql as reader, source};
@@ -941,7 +941,7 @@ pub fn collect_doc_catalog_errors(
                     if let Ok(spec) = serde_json::from_value::<acdd_core::lint::ArchRuleSpec>(
                         item.get("rule").unwrap_or(item).clone(),
                     ) {
-                        doc_rules.push(super::rules::LoadedRule {
+                        doc_rules.push(super::catalog::rules::LoadedRule {
                             spec,
                             source: super::types::RuleSource {
                                 path: rel.to_owned(),
@@ -969,7 +969,7 @@ pub fn collect_doc_catalog_errors(
         }
     }
 
-    let catalog = super::rules::load_rules_without_db(&adapter.architecture, doc_rules);
+    let catalog = super::catalog::rules::load_rules_without_db(&adapter.architecture, doc_rules);
     let known_rule_ids: BTreeSet<&str> = catalog
         .rules
         .iter()

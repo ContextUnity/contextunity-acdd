@@ -1,9 +1,9 @@
-use super::super::resolution::input::ResolutionInput;
-use super::super::semantic_context::{Context, LanguageMemberLookup, Member};
-use super::super::value_flow::{self, Symbol, SymbolRole, TypeTarget};
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::manifests::syntax::{SyntaxOperation, SyntaxRule};
 use crate::languages::LanguageProfile;
+use crate::linker::resolution::input::ResolutionInput;
+use crate::linker::semantic_context::{Context, LanguageMemberLookup, Member};
+use crate::linker::value_flow::{self, Symbol, SymbolRole, TypeTarget};
 use crate::models::compact_graph::CompactGraph;
 use crate::models::{Facts, Node, Reference};
 use crate::semantic::ObjectOwnershipFact;
@@ -275,7 +275,7 @@ pub(in crate::linker) fn lexical_this_member<'a>(
         .into_nodes();
     let method = match methods.as_slice() {
         [method]
-            if super::super::typescript::semantic_context::prototype_visible_at(
+            if crate::linker::typescript::semantic_context::prototype_visible_at(
                 method,
                 path,
                 reference.line,
@@ -288,7 +288,7 @@ pub(in crate::linker) fn lexical_this_member<'a>(
     };
     let mut fields = input
         .by_qual
-        .get(crate::linker::types::qualified(
+        .get(crate::linker::model::types::qualified(
             lookup_key,
             &class.qualname,
             member_name,
@@ -369,7 +369,7 @@ pub(in crate::linker) fn lexical_this_member<'a>(
 
 pub(in crate::linker) fn has_indexed_name(
     interner: &LinkerInterner<'_>,
-    index: &crate::linker::types::NodeBindingIndex,
+    index: &crate::linker::model::types::NodeBindingIndex,
     node: &Node,
     name: &str,
 ) -> bool {
@@ -380,7 +380,7 @@ pub(in crate::linker) fn has_indexed_name(
 
 pub(in crate::linker) fn has_indexed_symbol(
     interner: &LinkerInterner<'_>,
-    index: &crate::linker::types::NodeBindingIndex,
+    index: &crate::linker::model::types::NodeBindingIndex,
     node: &Node,
     name: SymbolId,
 ) -> bool {
@@ -390,7 +390,7 @@ pub(in crate::linker) fn has_indexed_symbol(
 }
 
 pub(in crate::linker) fn has_indexed_symbol_id(
-    index: &crate::linker::types::NodeBindingIndex,
+    index: &crate::linker::model::types::NodeBindingIndex,
     node: SymbolId,
     name: SymbolId,
 ) -> bool {

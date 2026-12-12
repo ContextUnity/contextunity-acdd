@@ -1,7 +1,7 @@
 use super::helpers::*;
 use crate::state_integration::common::pass_review_json;
+use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::ErrorCode;
-use acdd_core::ids::NodeCursor;
 use acdd_state::machine::inputs::{MachineFailRoute, MachineFailRouting};
 use acdd_state::types::{
     ArtifactKind, BlackboardTopic, FindingItem, FindingSeverity, IsolationMode, NodeStatus,
@@ -1555,7 +1555,7 @@ gates:
 
 #[test]
 fn submit_custom_schema_tasks_fanout_seams_and_mismatched_evidence_matrix() {
-    use acdd_core::schema::{AdditionalPropertiesDef, SchemaDef};
+    use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
     use serde_json::{json, Value};
 
     let (mut profile, mut snap) =

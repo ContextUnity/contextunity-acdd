@@ -12,8 +12,8 @@ use crate::types::{
     ClaimOutcome, ClaimOutcomePatch, DependencySatisfiedPatch, GateNodeRecord, NodeKind,
     NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
+use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::ids::TaskRef;
 use std::collections::{BTreeSet, VecDeque};
 
 fn close_active_claim_at(
