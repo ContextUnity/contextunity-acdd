@@ -34,6 +34,7 @@ use commonjs::{
     collect_require_bindings, require_is_shadowed, required_module, stable_module_binding,
 };
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
+mod mutations;
 mod package_metadata;
 mod scope_facts;
 mod setup_summaries;
@@ -788,6 +789,7 @@ static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "augmented_assignment_expression",
         "update_expression",
         "unary_expression",
+        "call_expression",
         "public_field_definition",
         "property_signature",
     ],
@@ -840,6 +842,7 @@ static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "augmented_assignment_expression",
         "update_expression",
         "unary_expression",
+        "call_expression",
         "field_definition",
     ],
     ..SyntaxGrammarSpec::DEFAULT
@@ -1792,6 +1795,7 @@ impl LanguageProfile for TypeScript {
                 | "public_field_definition"
                 | "field_definition"
                 | "property_signature"
+                | "call_expression"
         ) {
             return;
         }
@@ -1805,17 +1809,7 @@ impl LanguageProfile for TypeScript {
             record_js_mutation_target(ctx, facts);
         }
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::mutation(
-            span,
-            facts,
-            &["public_field_definition", "property_signature"],
-            &[
-                "assignment_expression",
-                "augmented_assignment_expression",
-                "update_expression",
-            ],
-            &["member_expression"],
-        );
+        relations::mutation(span, facts, &mutations::SHAPE);
         mark_static_ts_field(ctx, facts);
         let before = facts.references.len();
         relations::member_access(span, facts, &["member_expression"]);

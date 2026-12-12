@@ -279,18 +279,74 @@ fn add_field(
     id
 }
 
-pub(crate) fn mutation(
-    span: RelationSpan<'_, '_>,
-    facts: &mut Facts,
-    field_kinds: &[&str],
-    assignment_kinds: &[&str],
-    member_kinds: &[&str],
-) {
+/// Node-kind vocabulary a language contributes to mutation fact extraction.
+pub(crate) struct MutationShape {
+    pub fields: &'static [&'static str],
+    pub assignments: &'static [&'static str],
+    pub members: &'static [&'static str],
+    /// Mutable borrow expressions (`&mut place`); empty for languages without borrows.
+    pub borrows: &'static [&'static str],
+    pub calls: &'static [&'static str],
+    /// Receiver methods that mutate the field they are invoked on, including interior mutability.
+    pub mutating_methods: &'static [&'static str],
+}
+
+/// Resolves a write target to the member path it mutates, peeling indexing (`a.items[i]`).
+fn written_member<'tree>(
+    mut node: Syntax<'tree>,
+    source: &str,
+    members: &[&str],
+) -> Option<Syntax<'tree>> {
+    while matches!(
+        node.kind(),
+        "index_expression" | "subscript" | "subscript_expression"
+    ) {
+        node = node.named_child(0)?;
+    }
+    let path = text(node, source);
+    let named_path = path.chars().all(|c| c.is_alphanumeric() || "_.?$".contains(c))
+        && !path.split('.').any(|s| s.chars().all(|c| c.is_ascii_digit()));
+    (members.contains(&node.kind()) && named_path).then_some(node)
+}
+
+/// Emits `mutates` for `&mut place` borrows and for mutating method calls on a field.
+fn mutating_access(span: RelationSpan<'_, '_>, facts: &mut Facts, shape: &MutationShape) {
     let node = span.node;
-    let is_field = field_kinds.contains(&node.kind());
-    let is_assign = assignment_kinds.contains(&node.kind());
+    let target = if shape.borrows.contains(&node.kind()) {
+        let mut cursor = node.walk();
+        let is_mut = node
+            .children(&mut cursor)
+            .any(|child| child.kind() == "mutable_specifier");
+        is_mut.then(|| node.child_by_field_name("value")).flatten()
+    } else if shape.calls.contains(&node.kind()) {
+        node.child_by_field_name("function")
+            .filter(|callee| shape.members.contains(&callee.kind()))
+            .filter(|callee| {
+                ["field", "attribute", "property"]
+                    .iter()
+                    .filter_map(|name| callee.child_by_field_name(name))
+                    .any(|method| shape.mutating_methods.contains(&text(method, span.source)))
+            })
+            .and_then(|callee| {
+                callee
+                    .child_by_field_name("value")
+                    .or_else(|| callee.child_by_field_name("object"))
+            })
+    } else {
+        None
+    };
+    if let Some(member) = target.and_then(|t| written_member(t, span.source, shape.members)) {
+        let line = node.start_position().row + span.offset + 1;
+        reference(facts, span.owner, text(member, span.source), "mutates", line);
+    }
+}
+
+pub(crate) fn mutation(span: RelationSpan<'_, '_>, facts: &mut Facts, shape: &MutationShape) {
+    let node = span.node;
+    let is_field = shape.fields.contains(&node.kind());
+    let is_assign = shape.assignments.contains(&node.kind());
     if !is_field && !is_assign {
-        return;
+        return mutating_access(span, facts, shape);
     }
     let (source, owner, offset) = (span.source, span.owner, span.offset);
     let line = node.start_position().row + offset + 1;
@@ -336,7 +392,6 @@ pub(crate) fn mutation(
     else {
         return;
     };
-    let is_member = member_kinds.contains(&left.kind());
     let is_class_or_struct = matches!(facts.nodes[p_idx].kind.as_str(), "class" | "struct");
     if is_class_or_struct && left.kind() == "identifier" {
         let field_name = text(left, source);
@@ -377,16 +432,8 @@ pub(crate) fn mutation(
             evidence: field_name.into(),
             confidence: "exact".into(),
         });
-    } else if is_member {
-        let expr = text(left, source);
-        if expr.starts_with("self.")
-            || expr.starts_with("this.")
-            || expr.starts_with("cls.")
-            || expr.starts_with("self?.")
-            || expr.starts_with("this?.")
-        {
-            reference(facts, owner, expr, "mutates", line);
-        }
+    } else if let Some(member) = written_member(left, source, shape.members) {
+        reference(facts, owner, text(member, source), "mutates", line);
     }
 }
 

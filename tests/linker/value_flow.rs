@@ -697,3 +697,196 @@ fn driver(
         );
     }
 }
+
+fn link_sources(
+    sources: &[(&str, &str, &str)],
+) -> (BTreeMap<String, Facts>, acdd_index::models::Graph) {
+    let files: BTreeMap<String, Facts> = sources
+        .iter()
+        .map(|(path, lang, source)| {
+            let facts = acdd_index::ast::extract(path, lang, source).unwrap();
+            assert!(facts.errors.is_empty(), "{path}: {:?}", facts.errors);
+            ((*path).to_owned(), facts)
+        })
+        .collect();
+    let graph = crate::common::link_facts(&files);
+    (files, graph)
+}
+
+/// Resolves `edges` of `kind` to sorted `(source name, target name or `Owner.field` tail)` pairs.
+fn edge_pairs(
+    files: &BTreeMap<String, Facts>,
+    graph: &acdd_index::models::Graph,
+    kind: &str,
+) -> Vec<(String, String)> {
+    let node = |id: &str| {
+        files
+            .values()
+            .flat_map(|facts| &facts.nodes)
+            .find(|n| n.id == id)
+            .unwrap_or_else(|| panic!("missing node {id}"))
+    };
+    let mut pairs: Vec<_> = graph
+        .edges
+        .iter()
+        .filter(|e| e.kind == kind)
+        .map(|e| {
+            let tail: Vec<_> = node(&e.dst).qualname.rsplit('.').take(2).collect();
+            let target = if kind == "mutates" {
+                format!("{}.{}", tail[1], tail[0])
+            } else {
+                tail[0].to_owned()
+            };
+            (node(&e.src).name.clone(), target)
+        })
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+}
+
+#[test]
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
+fn cross_type_field_writes_bind_to_owner_fields_and_unknown_receivers_stay_quiet() {
+    // Every language binds writer -> owning-type field by receiver type, keeps same-named fields of
+    // other types apart, and leaves untyped/unknown receivers edge-less without unresolved coverage.
+    let cases = [
+        (
+            "lib.rs",
+            "rust",
+            "pub struct Acc { pub balance: i64, pub items: Vec<i64> }\n\
+             impl Acc { pub fn deposit(&mut self, n: i64) { self.balance += n; } }\n\
+             pub struct Other { pub balance: i64 }\n\
+             pub fn plain(a: &mut Acc) { a.balance = 1; }\n\
+             pub fn other(o: &mut Other) { o.balance = 2; }\n\
+             pub fn method(a: &mut Acc) { a.items.push(1); }\n\
+             pub fn unknown(x: &mut External) { x.balance = 3; }\n\
+             pub fn read(a: &Acc) -> i64 { a.balance }\n",
+            &[
+                ("deposit", "Acc.balance"),
+                ("method", "Acc.items"),
+                ("other", "Other.balance"),
+                ("plain", "Acc.balance"),
+            ][..],
+        ),
+        (
+            "acc.py",
+            "python",
+            "class Acc:\n    balance = 0\n    items = []\n    def deposit(self, n):\n        self.balance += n\n\
+             class Other:\n    balance = 0\n\
+             def plain(a: Acc):\n    a.balance = 1\n\
+             def other(o: Other):\n    o.balance = 2\n\
+             def method(a: Acc):\n    a.items.append(1)\n\
+             def untyped(x):\n    x.balance = 3\n\
+             def read(a: Acc):\n    return a.balance\n",
+            &[
+                ("Acc", "Acc.balance"),
+                ("Acc", "Acc.items"),
+                ("Other", "Other.balance"),
+                ("deposit", "Acc.balance"),
+                ("method", "Acc.items"),
+                ("other", "Other.balance"),
+                ("plain", "Acc.balance"),
+            ][..],
+        ),
+        (
+            "acc.ts",
+            "typescript",
+            "class Acc { balance = 0; items: number[] = [];\n  deposit(n: number) { this.balance += n; } }\n\
+             class Other { balance = 0; }\n\
+             function plain(a: Acc) { a.balance = 1; }\n\
+             function other(o: Other) { o.balance = 2; }\n\
+             function method(a: Acc) { a.items.push(1); }\n\
+             function untyped(x) { x.balance = 3; }\n\
+             function read(a: Acc) { return a.balance; }\n",
+            &[
+                ("deposit", "Acc.balance"),
+                ("method", "Acc.items"),
+                ("other", "Other.balance"),
+                ("plain", "Acc.balance"),
+            ][..],
+        ),
+    ];
+    for (path, lang, source, expected) in cases {
+        let (files, graph) = link_sources(&[(path, lang, source)]);
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(w, f)| ((*w).to_owned(), (*f).to_owned()))
+            .collect();
+        assert_eq!(
+            edge_pairs(&files, &graph, "mutates"),
+            expected,
+            "{lang}: {:#?}",
+            graph.edges
+        );
+        assert!(
+            !graph
+                .coverage
+                .iter()
+                .any(|r| r.status == "unresolved" && r.expression.ends_with(".balance")),
+            "{lang}: unbound field write must not add unresolved coverage: {:#?}",
+            graph.coverage
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
+    let (files, graph) = link_sources(&[
+        (
+            "src/lib.rs",
+            "rust",
+            "mod reader;\nmod row_decode;\n",
+        ),
+        (
+            "src/row_decode.rs",
+            "rust",
+            "pub struct Row;\n\
+             impl Row { pub fn parse(r: i32) -> i32 { r } }\n\
+             pub fn decode_a(r: i32) -> i32 { r }\n\
+             pub fn decode_b(r: i32) -> i32 { r }\n\
+             pub fn decode_c(r: i32) -> i32 { r }\n\
+             pub fn decode_d<T>(r: i32) -> i32 { r }\n\
+             pub fn decode_e(r: i32) -> i32 { r }\n",
+        ),
+        (
+            "src/reader.rs",
+            "rust",
+            "use crate::row_decode::{self, decode_a, decode_b as alias_b, decode_e, Row};\n\
+             fn query(f: fn(i32) -> i32) -> i32 { f(1) }\n\
+             pub fn run() -> i32 {\n\
+                 query(decode_a)\n\
+                     + query(alias_b)\n\
+                     + query(row_decode::decode_c)\n\
+                     + query(Row::parse)\n\
+                     + query(row_decode::decode_d::<i64>)\n\
+                     + query(unknown_helper)\n\
+                     + [1].iter().map(|x| *x).map(decode_e).sum::<i32>()\n\
+             }\n\
+             pub fn shadowed() -> i32 {\n\
+                 let decode_a = |x: i32| x;\n\
+                 query(decode_a)\n\
+             }\n",
+        ),
+    ]);
+    let calls = edge_pairs(&files, &graph, "calls");
+    let from = |writer: &str| -> Vec<&str> {
+        calls
+            .iter()
+            .filter(|(src, _)| src == writer)
+            .map(|(_, dst)| dst.as_str())
+            .collect()
+    };
+    // Imported, aliased, path-qualified, associated and turbofish function values bind to their
+    // definitions; an unresolvable name and a shadowing local add nothing beyond the `query` call.
+    assert_eq!(
+        from("run"),
+        ["decode_a", "decode_b", "decode_c", "decode_d", "decode_e", "parse", "query"]
+    );
+    assert_eq!(from("shadowed"), ["query"], "{calls:#?}");
+}

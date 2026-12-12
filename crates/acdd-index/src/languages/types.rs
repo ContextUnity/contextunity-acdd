@@ -328,7 +328,7 @@ pub struct TypeScriptFileState {
 /// Typed per-file extraction state for Rust profiles.
 #[derive(Default)]
 pub struct RustFileState {
-    /// File-declared function and method names available to forward references.
+    /// File-declared and imported function names available as function values.
     pub declared_callables: HashSet<String>,
 }
 

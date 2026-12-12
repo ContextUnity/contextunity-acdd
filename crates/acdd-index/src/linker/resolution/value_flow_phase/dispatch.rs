@@ -655,11 +655,11 @@ where
         }
         scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
     }
+    let receiver_name = q.owner.zip(ctx.profile).is_some_and(|(n, p)| {
+        ctx.language_linker.resolve_receiver(p, q.first, n)
+    });
     let known_receiver = !q.tail.is_empty()
-        && q.owner.is_some_and(|n| {
-            ctx.profile
-                .is_some_and(|p| ctx.language_linker.resolve_receiver(p, q.first, n))
-        })
+        && receiver_name
         && q.owner.is_some_and(|n| {
             if has_node_binding(
                 ctx.input.interner,
@@ -687,6 +687,7 @@ where
         typed_receiver: typed_receiver.copied(),
         lexical_head_declared,
         known_receiver,
+        receiver_name,
         imported,
         definition_scope,
         receiver_member: None,

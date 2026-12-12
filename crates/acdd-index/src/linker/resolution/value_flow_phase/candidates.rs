@@ -391,6 +391,36 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
     (status, evidence)
 }
 
+/// Source node and heuristic flag of an edge; `implements` edges let the language linker rebind
+/// the source from the `impl` block.
+fn implementation_edge_source<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    q: &RefQuery<'a, '_>,
+    lookup_key: &mut String,
+) -> (Option<String>, bool)
+where
+    'a: 'file,
+    'file: 'res,
+{
+    let default = (Some(q.r.source.clone()), false);
+    if q.r.kind != EdgeKind::Implements.as_str() {
+        return default;
+    }
+    let Some(implementation) = q.owner.filter(|node| node.kind == NodeKind::Impl) else {
+        return default;
+    };
+    ctx.language_linker
+        .implementation_source(crate::linker::traits::ImplementationSource {
+            implementation,
+            file_module: ctx.file_module,
+            by_qual: ctx.input.by_qual,
+            by_name: ctx.input.by_name,
+            aliases: ctx.aliases,
+            lookup_key,
+        })
+        .unwrap_or(default)
+}
+
 fn emit_resolution_outcome<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     graph: &mut Graph,
@@ -403,24 +433,7 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
     'file: 'res,
 {
     let r = q.r;
-    let mut source = Some(r.source.clone());
-    let mut source_heuristic = false;
-    if r.kind == EdgeKind::Implements.as_str() {
-        if let Some(implementation) = q.owner.filter(|node| node.kind == NodeKind::Impl) {
-            if let Some(result) = ctx.language_linker.implementation_source(
-                crate::linker::traits::ImplementationSource {
-                    implementation,
-                    file_module: ctx.file_module,
-                    by_qual: ctx.input.by_qual,
-                    by_name: ctx.input.by_name,
-                    aliases: ctx.aliases,
-                    lookup_key,
-                },
-            ) {
-                (source, source_heuristic) = result;
-            }
-        }
-    }
+    let (source, source_heuristic) = implementation_edge_source(ctx, q, lookup_key);
     let is_builtin = candidates.is_empty()
         && !state.shadowed
         && state.imported.is_none()
@@ -435,7 +448,15 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
         source.is_some(),
         source_heuristic,
     );
-    graph.reference_coverage(ctx.path, r, status, evidence);
+    // A field write through an unproven non-receiver (untyped parameter, global, pattern binding)
+    // is not a missing callee: fail quiet instead of adding coverage noise.
+    let unbound_write = r.kind == EdgeKind::Mutates.as_str()
+        && candidates.is_empty()
+        && !state.receiver_name
+        && status == CoverageStatus::Unresolved.as_str();
+    if !unbound_write {
+        graph.reference_coverage(ctx.path, r, status, evidence);
+    }
     if let (Some(source), [candidate]) = (source, candidates) {
         let exact_same_class_member_reference = r.kind == EdgeKind::References.as_str()
             && matches!(

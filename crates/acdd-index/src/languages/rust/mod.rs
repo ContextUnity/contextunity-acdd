@@ -14,6 +14,7 @@ use std::path::Path;
 
 pub(crate) mod cli_registration;
 mod macros;
+mod mutations;
 pub(crate) mod patterns;
 mod registrations;
 pub(crate) mod value_flow;
@@ -717,6 +718,9 @@ static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     mutations: &[
         "field_declaration",
         "compound_assignment_expr",
+        "assignment_expression",
+        "reference_expression",
+        "call_expression",
         "field_expression",
     ],
     ..SyntaxGrammarSpec::DEFAULT
@@ -1352,25 +1356,9 @@ impl LanguageProfile for Rust {
         }
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        let kind = ctx.kind();
-        if !matches!(
-            kind,
-            "field_declaration"
-                | "compound_assignment_expr"
-                | "assignment_expr"
-                | "field_expression"
-        ) {
-            return;
-        }
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::mutation(
-            span,
-            facts,
-            &["field_declaration"],
-            &["compound_assignment_expr", "assignment_expr"],
-            &["field_expression"],
-        );
-        if kind == "field_declaration" {
+        relations::mutation(span, facts, &mutations::SHAPE);
+        if ctx.kind() == "field_declaration" {
             if let Some(name) = ctx.node.child_by_field_name("name") {
                 if let Some(owner) = facts.nodes.iter().find(|owner| owner.id == ctx.owner) {
                     let qualified = format!("{}.{}", owner.qualname, text(name, ctx.source));
@@ -1892,6 +1880,9 @@ fn collect_declared_callables(root: Syntax<'_>, source: &str) -> HashSet<String>
     let mut cursor = root.walk();
     while let Some(node) = stack.pop() {
         let kind = node.kind();
+        if kind == "use_declaration" {
+            patterns::imported_callable_names(node, source, &mut callables);
+        }
         if matches!(kind, "function_item" | "function_signature_item") {
             if let Some(name) = node.child_by_field_name("name") {
                 let raw = text(name, source).trim();
@@ -1952,9 +1943,10 @@ fn emit_callable_arg(
     facts: &mut Facts,
     combinator: bool,
 ) {
-    while arg.kind() == "reference_expression" {
+    while matches!(arg.kind(), "reference_expression" | "generic_function") {
         let Some(inner) = arg
             .child_by_field_name("value")
+            .or_else(|| arg.child_by_field_name("function"))
             .or_else(|| arg.named_child(0))
         else {
             return;

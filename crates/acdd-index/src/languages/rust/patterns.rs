@@ -70,3 +70,22 @@ pub(crate) fn collect_use(
         _ => {}
     }
 }
+
+/// Adds the lowercase names a `use` declaration binds: the importable function-value shapes.
+pub(crate) fn imported_callable_names(
+    decl: Syntax<'_>,
+    source: &str,
+    out: &mut std::collections::HashSet<String>,
+) {
+    let Some(argument) = decl.child_by_field_name("argument") else {
+        return;
+    };
+    let mut bound = Vec::new();
+    collect_use(argument, source, "", &mut bound);
+    out.extend(
+        bound
+            .into_iter()
+            .map(|(_, local)| local)
+            .filter(|local| local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')),
+    );
+}
