@@ -912,6 +912,9 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
              pub fn shorthand() -> S { S { decode_a } }\n\
              pub fn turbofish() -> i32 { query(Row::<i64>::parse) }\n\
              pub fn fn_type_turbofish() -> i32 { query(Row::<fn() -> i32>::parse) }\n\
+             pub fn const_turbofish() -> i32 { query(Row::<{ 4 >> 1 }>::parse) }\n\
+             pub fn spaced_turbofish() -> i32 { query(Row:: <{ 4 >> 1 }> ::parse) }\n\
+             pub fn newline_turbofish() -> i32 { query(Row::\n    <{ 4 >> 1 }>::parse) }\n\
              pub fn combinator_alias() -> i32 { [1].iter().map(row).sum::<i32>() }\n\
              pub fn shadowed() -> i32 {\n\
                  let decode_a = |x: i32| x;\n\
@@ -939,6 +942,9 @@ fn rust_functions_passed_as_values_emit_call_edges_without_phantoms() {
     assert_eq!(from("shorthand"), ["decode_a"], "{calls:#?}");
     assert_eq!(from("turbofish"), ["parse", "query"], "{calls:#?}");
     assert_eq!(from("fn_type_turbofish"), ["parse", "query"], "{calls:#?}");
+    assert_eq!(from("const_turbofish"), ["parse", "query"], "{calls:#?}");
+    assert_eq!(from("spaced_turbofish"), ["parse", "query"], "{calls:#?}");
+    assert_eq!(from("newline_turbofish"), ["parse", "query"], "{calls:#?}");
     assert!(
         from("combinator_alias")
             .iter()

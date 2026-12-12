@@ -87,6 +87,22 @@ pub fn by_id(id: &str) -> Option<&'static dyn LanguageProfile> {
     profiles().find(|p| p.id() == id)
 }
 
+/// The crate-private vocabulary behind a profile's shared `mutates` emitter; the profile's
+/// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
+pub(crate) fn mutation_shape(
+    profile: &dyn LanguageProfile,
+) -> Option<&'static crate::ast::relations::MutationShape> {
+    match profile.id() {
+        #[cfg(feature = "lang-python")]
+        "python" => Some(&python::mutations::SHAPE),
+        #[cfg(feature = "lang-rust")]
+        "rust" => Some(&rust::mutations::SHAPE),
+        #[cfg(feature = "lang-typescript")]
+        "typescript" | "javascript" => Some(&typescript::mutations::SHAPE),
+        _ => None,
+    }
+}
+
 /// Locates sorted UTF-8 byte ranges for syntax nodes matching `kind`, `start` (1-based line), and `name`.
 pub(crate) fn find_symbol_byte_ranges(
     profile: &dyn LanguageProfile,
@@ -439,6 +455,7 @@ mod tests {
         use super::profile::ProfileLinker;
         let all: Vec<_> = profiles().collect();
         validate_profiles(all.iter().copied()).unwrap();
+        let mut known = std::collections::BTreeMap::new();
         for profile in &all {
             let expected = !matches!(
                 profile.id(),
@@ -450,7 +467,30 @@ mod tests {
                 "{}",
                 profile.id()
             );
+            // Every node kind the mutation vocabulary binds or writes through must be routed to it.
+            let Some(shape) = super::mutation_shape(*profile) else {
+                continue;
+            };
+            let routed = profile
+                .syntax_grammar_spec()
+                .map_or(&[][..], |spec| spec.mutations);
+            let places = &shape.places;
+            let binders = places.binders.iter().map(|binder| binder.kind);
+            let writes = [shape.assignments, places.calls, places.borrows];
+            // A dialect sharing a vocabulary skips the kinds its grammar lacks (TS-only kinds in
+            // JavaScript), but every kind exists in some grammar.
+            let grammar = profile.grammar(&format!("probe.{}", profile.extensions()[0]));
+            for kind in binders.chain(writes.into_iter().flatten().copied()) {
+                let present = grammar.id_for_node_kind(kind, true) != 0;
+                *known.entry(kind).or_insert(false) |= present;
+                assert!(
+                    !present || routed.contains(&kind),
+                    "{}: {kind} is not routed",
+                    profile.id()
+                );
+            }
         }
+        assert!(known.values().all(|&present| present), "{known:?}");
         if let Some(first) = all.first() {
             assert!(validate_profiles([*first, *first]).is_err());
         }

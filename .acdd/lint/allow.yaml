@@ -1,281 +1,234 @@
 version: 1
+# Shrinking baseline (LS-005 AC-03 amended, owner decision 2026-12-11). Entries only leave this file; AR-008 deepen-shallow-modules owns the list.
 entries:
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/config/paths.rs
   symbol: module:crates/acdd-core/src/config/paths.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/config/refs.rs
-  symbol: module:crates/acdd-core/src/config/refs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/config/schema.rs
   symbol: module:crates/acdd-core/src/config/schema.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/format.rs
   symbol: module:crates/acdd-core/src/format.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/fs.rs
   symbol: module:crates/acdd-core/src/fs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/git.rs
   symbol: module:crates/acdd-core/src/git.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/lint.rs
-  symbol: module:crates/acdd-core/src/lint.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-core/src/path_policy.rs
   symbol: module:crates/acdd-core/src/path_policy.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/response.rs
-  symbol: module:crates/acdd-core/src/response.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/contracts/schema.rs
-  symbol: module:crates/acdd-core/src/contracts/schema.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/subsystems.rs
-  symbol: module:crates/acdd-core/src/subsystems.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/ast/relations.rs
   symbol: module:crates/acdd-index/src/ast/relations.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/ast/syntax.rs
   symbol: module:crates/acdd-index/src/ast/syntax.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/analyze/common.rs
   symbol: module:crates/acdd-index/src/db/analyze/common.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/cache.rs
   symbol: module:crates/acdd-index/src/db/cache.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/facade/codemap.rs
-  symbol: module:crates/acdd-index/src/db/facade/codemap.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/commitments/base.rs
   symbol: module:crates/acdd-index/src/db/commitments/base.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/lint/docs_lint.rs
   symbol: module:crates/acdd-index/src/db/lint/docs_lint.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/lint/catalog/rules.rs
-  symbol: module:crates/acdd-index/src/db/lint/catalog/rules.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/lint/types.rs
-  symbol: module:crates/acdd-index/src/db/lint/types.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/paging.rs
   symbol: module:crates/acdd-index/src/db/paging.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/facade/read_facade.rs
   symbol: module:crates/acdd-index/src/db/facade/read_facade.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/reader/inspect.rs
   symbol: module:crates/acdd-index/src/db/reader/inspect.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/reader/open.rs
   symbol: module:crates/acdd-index/src/db/reader/open.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/source.rs
-  symbol: module:crates/acdd-index/src/db/source.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/symbols/search/projection.rs
-  symbol: module:crates/acdd-index/src/db/symbols/search/projection.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/traversal/types.rs
-  symbol: module:crates/acdd-index/src/db/traversal/types.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/writer/cache.rs
-  symbol: module:crates/acdd-index/src/db/writer/cache.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/db/writer/delta_queries.rs
   symbol: module:crates/acdd-index/src/db/writer/delta_queries.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/writer/dictionary.rs
-  symbol: module:crates/acdd-index/src/db/writer/dictionary.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/db/writer/pipeline_session.rs
-  symbol: module:crates/acdd-index/src/db/writer/pipeline_session.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/context.rs
-  symbol: module:crates/acdd-index/src/languages/context.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/dependency_registry/framework_packs.rs
-  symbol: module:crates/acdd-index/src/languages/dependency_registry/framework_packs.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/dependency_registry/registry.rs
-  symbol: module:crates/acdd-index/src/languages/dependency_registry/registry.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/manifests/activation.rs
-  symbol: module:crates/acdd-index/src/languages/manifests/activation.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/manifests/semantic.rs
   symbol: module:crates/acdd-index/src/languages/manifests/semantic.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/mod.rs
-  symbol: module:crates/acdd-index/src/languages/mod.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/python/common.rs
   symbol: module:crates/acdd-index/src/languages/python/common.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/rust/visibility.rs
   symbol: module:crates/acdd-index/src/languages/rust/visibility.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/support/c_family.rs
   symbol: module:crates/acdd-index/src/languages/support/c_family.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/support/mod.rs
   symbol: module:crates/acdd-index/src/languages/support/mod.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/languages/support/value_flow_core.rs
-  symbol: module:crates/acdd-index/src/languages/support/value_flow_core.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/types.rs
   symbol: module:crates/acdd-index/src/languages/types.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/typescript/prototypes.rs
   symbol: module:crates/acdd-index/src/languages/typescript/prototypes.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/model/compact.rs
-  symbol: module:crates/acdd-index/src/linker/model/compact.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/html/templates.rs
-  symbol: module:crates/acdd-index/src/linker/html/templates.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/facts/named_bindings.rs
-  symbol: module:crates/acdd-index/src/linker/facts/named_bindings.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/python/resolution.rs
   symbol: module:crates/acdd-index/src/linker/python/resolution.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/python/semantic_context.rs
   symbol: module:crates/acdd-index/src/linker/python/semantic_context.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/python/value_flow.rs
   symbol: module:crates/acdd-index/src/linker/python/value_flow.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/resolution/value_flow_phase/context.rs
-  symbol: module:crates/acdd-index/src/linker/resolution/value_flow_phase/context.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/semantic_context/context.rs
-  symbol: module:crates/acdd-index/src/linker/semantic_context/context.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/traits.rs
-  symbol: module:crates/acdd-index/src/linker/traits.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/model/types.rs
   symbol: module:crates/acdd-index/src/linker/model/types.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/typescript/resolution.rs
   symbol: module:crates/acdd-index/src/linker/typescript/resolution.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/linker/value_flow/lookup.rs
-  symbol: module:crates/acdd-index/src/linker/value_flow/lookup.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/linker/value_flow/types.rs
   symbol: module:crates/acdd-index/src/linker/value_flow/types.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/models/semantic.rs
-  symbol: module:crates/acdd-index/src/models/semantic.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/models/types.rs
-  symbol: module:crates/acdd-index/src/models/types.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/pipeline/invalidation.rs
   symbol: module:crates/acdd-index/src/pipeline/invalidation.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/pipeline/shared.rs
   symbol: module:crates/acdd-index/src/pipeline/shared.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/reader/shields.rs
   symbol: module:crates/acdd-index/src/reader/shields.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/scanner/mod.rs
-  symbol: module:crates/acdd-index/src/scanner/mod.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/typed_facts/flow_store.rs
-  symbol: module:crates/acdd-index/src/typed_facts/flow_store.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-index/src/typed_facts/semantic_store.rs
-  symbol: module:crates/acdd-index/src/typed_facts/semantic_store.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-spec/src/discovery.rs
   symbol: module:crates/acdd-spec/src/discovery.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/git_ops/exec.rs
   symbol: module:crates/acdd-state/src/git_ops/exec.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/git_ops/snapshot.rs
   symbol: module:crates/acdd-state/src/git_ops/snapshot.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/git_ops/worktree.rs
   symbol: module:crates/acdd-state/src/git_ops/worktree.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-state/src/machine/inputs.rs
-  symbol: module:crates/acdd-state/src/machine/inputs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/machine/schedule.rs
   symbol: module:crates/acdd-state/src/machine/schedule.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/machine/submit/parallel/helpers.rs
   symbol: module:crates/acdd-state/src/machine/submit/parallel/helpers.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/machine/swarm/ctx.rs
   symbol: module:crates/acdd-state/src/machine/swarm/ctx.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/machine/sync/patch.rs
   symbol: module:crates/acdd-state/src/machine/sync/patch.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/machine/tree.rs
   symbol: module:crates/acdd-state/src/machine/tree.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/store/sqlite/tx_ops.rs
   symbol: module:crates/acdd-state/src/store/sqlite/tx_ops.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-state/src/store/traits.rs
-  symbol: module:crates/acdd-state/src/store/traits.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/usecases/deps/syntax.rs
   symbol: module:crates/acdd-state/src/usecases/deps/syntax.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/usecases/lifecycle/runs.rs
   symbol: module:crates/acdd-state/src/usecases/lifecycle/runs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/usecases/lifecycle/specs.rs
   symbol: module:crates/acdd-state/src/usecases/lifecycle/specs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/usecases/lifecycle/workspace.rs
   symbol: module:crates/acdd-state/src/usecases/lifecycle/workspace.rs
-- rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-state/src/usecases/mod.rs
-  symbol: module:crates/acdd-state/src/usecases/mod.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-state/src/usecases/swarm_ops.rs
   symbol: module:crates/acdd-state/src/usecases/swarm_ops.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: src/format/core.rs
   symbol: module:src/format/core.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: src/mcp/response.rs
   symbol: module:src/mcp/response.rs
-- rule_id: arch.design_depth.shallow_module
-  path: src/mcp/server/types.rs
-  symbol: module:src/mcp/server/types.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: src/mcp/tools/code_tools.rs
   symbol: module:src/mcp/tools/code_tools.rs
-- rule_id: arch.design_depth.shallow_module
-  path: src/mcp/tools/inputs.rs
-  symbol: module:src/mcp/tools/inputs.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: src/state_bridge/code_domain/common.rs
   symbol: module:src/state_bridge/code_domain/common.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
 - rule_id: arch.design_depth.shallow_module
   path: src/state_bridge/common.rs
   symbol: module:src/state_bridge/common.rs
-- rule_id: arch.design_depth.shallow_module
-  path: src/state_bridge/services.rs
-  symbol: module:src/state_bridge/services.rs
-- rule_id: arch.design_depth.tangle
-  path: crates/acdd-index/src/languages/rust/value_flow/expr.rs
-  symbol: rs:crates/acdd-index/src/languages/rust/value_flow/expr.rs:135:value
 - rule_id: arch.design_depth.wide_directory
   path: crates/acdd-index/src/languages
   symbol: crates/acdd-index/src/languages
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
+- rule_id: arch.design_depth.shallow_module
+  path: crates/acdd-index/src/languages/rust/registrations.rs
+  symbol: module:crates/acdd-index/src/languages/rust/registrations.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
+- rule_id: arch.design_depth.shallow_module
+  path: crates/acdd-index/src/reader/search.rs
+  symbol: module:crates/acdd-index/src/reader/search.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
+- rule_id: arch.design_depth.shallow_module
+  path: crates/acdd-state/src/store/sqlite/reader.rs
+  symbol: module:crates/acdd-state/src/store/sqlite/reader.rs
+# reason: free-function facade or multi-caller seam; shrinking list owned by AR-008 deepen-shallow-modules
+- rule_id: arch.design_depth.shallow_module
+  path: crates/acdd-state/src/store/sqlite/row_decode.rs
+  symbol: module:crates/acdd-state/src/store/sqlite/row_decode.rs

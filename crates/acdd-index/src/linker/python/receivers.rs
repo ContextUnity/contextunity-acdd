@@ -234,7 +234,13 @@ impl<'a> PythonReceivers<'a> {
                 .or_default()
                 .push(*class);
         }
-        let (mutation_owners, assigned_members) = collect_python_mutation_owners(all, &class_names);
+        let (mutation_owners, mut assigned_members) =
+            collect_python_mutation_owners(all, &class_names);
+        // Fields declared in the class body (`n: int`) are members even when nothing stores.
+        let declared = classes
+            .values()
+            .flat_map(|class| (class.binding_names()).map(move |name| (class.id.as_str(), name)));
+        assigned_members.extend(declared);
         for facts in all.values_facts() {
             let assigned_fields: HashSet<&str> = facts
                 .edges

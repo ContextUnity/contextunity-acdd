@@ -295,6 +295,8 @@ fn package_bucket_for_node(
     crate_or_package_bucket(path)
 }
 
+/// Function-local types cannot be reached by suffix resolution from other files, so only
+/// module-scope nominal types participate in homonym detection.
 fn collect_type_homonym_violations(
     conn: &Connection,
     index: &LintIndexData,
@@ -319,7 +321,18 @@ fn collect_type_homonym_violations(
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE n.kind IN ('{class}', '{strukt}', '{enm}', '{trt}', '{iface}')
            AND n.is_test = 0 AND n.generated = 0
+           AND NOT EXISTS (
+               WITH RECURSIVE anc(h) AS (
+                   SELECT c.src_hash FROM edges c
+                   WHERE c.kind = 'contains' AND c.dst_hash = n.node_hash
+                   UNION
+                   SELECT c.src_hash FROM edges c JOIN anc ON c.dst_hash = anc.h
+                   WHERE c.kind = 'contains')
+               SELECT 1 FROM anc JOIN nodes owner ON owner.node_hash = anc.h
+               WHERE owner.kind IN ('{func}', '{method}'))
          ORDER BY p.path, n.line, n.id",
+        func = NodeKind::Function.as_str(),
+        method = NodeKind::Method.as_str(),
         class = NodeKind::Class.as_str(),
         strukt = NodeKind::Struct.as_str(),
         enm = NodeKind::Enum.as_str(),

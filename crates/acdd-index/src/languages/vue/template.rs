@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use tree_sitter::Parser;
 
-struct Document<'a, 'p> {
+struct TemplateDocument<'a, 'p> {
     path: &'a str,
     source: &'a str,
     module: &'a str,
@@ -24,8 +24,7 @@ struct Document<'a, 'p> {
     scopes: std::collections::HashMap<String, String>,
     scope_bindings: std::collections::HashMap<String, (String, Vec<String>)>,
     components: std::collections::HashMap<String, String>,
-    component_origins:
-        std::collections::HashMap<String, crate::semantic::ExtractionRuleOrigin>,
+    component_origins: std::collections::HashMap<String, crate::semantic::ExtractionRuleOrigin>,
     typed_iterables: &'a BTreeMap<String, TypeExpr>,
     flows: Option<&'a mut crate::typed_facts::FlowStore>,
     facts: &'a mut Facts,
@@ -38,7 +37,7 @@ pub(super) struct TemplateBindings<'a> {
     pub typed_iterables: &'a BTreeMap<String, TypeExpr>,
 }
 
-impl Document<'_, '_> {
+impl TemplateDocument<'_, '_> {
     fn point(&self, offset: usize) -> tree_sitter::Point {
         let row = self
             .line_starts
@@ -57,11 +56,10 @@ pub(super) fn extract(
     flows: Option<&mut crate::typed_facts::FlowStore>,
 ) -> Result<()> {
     let masked = TemplateMasker::mask(source, |_| {}, None);
-    let tree =
-        crate::languages::with_warm_parser("html", tree_sitter_html::language(), |html| {
-            html.parse(masked.as_ref(), None)
-        })?
-        .context("Vue template parse cancelled")?;
+    let tree = crate::languages::with_warm_parser("html", tree_sitter_html::language(), |html| {
+        html.parse(masked.as_ref(), None)
+    })?
+    .context("Vue template parse cancelled")?;
     let owner = format!("module:{path}");
     let mut components = std::collections::HashMap::new();
     for alias in facts
@@ -105,7 +103,7 @@ pub(super) fn extract(
         "javascript",
         tree_sitter_javascript::language(),
         |javascript| {
-            let mut document = Document {
+            let mut document = TemplateDocument {
                 path,
                 source,
                 module,
@@ -165,7 +163,7 @@ fn attributes<'tree>(start: Syntax<'tree>) -> Vec<(Syntax<'tree>, Syntax<'tree>)
     result
 }
 
-impl Document<'_, '_> {
+impl TemplateDocument<'_, '_> {
     fn scope(
         &mut self,
         parent: &str,
@@ -177,10 +175,7 @@ impl Document<'_, '_> {
         let path = self.path;
         let point = node.start_position();
         let id = format!("template_scope:{path}:{}:{}", point.row + 1, point.column);
-        let parent_qual = self
-            .scopes
-            .get(parent)
-            .map_or(self.module, String::as_str);
+        let parent_qual = self.scopes.get(parent).map_or(self.module, String::as_str);
         let qualname = format!("{parent_qual}.template@{}:{}", point.row + 1, point.column);
         self.scopes.insert(id.clone(), qualname.clone());
         self.scope_bindings
@@ -328,7 +323,13 @@ impl Document<'_, '_> {
             let name = text(*name, source);
             let expression = text(*value, source);
             if name == "v-for" {
-                self.collect_v_for_bindings(parent, *value, expression, &mut bindings, &mut typed_bindings);
+                self.collect_v_for_bindings(
+                    parent,
+                    *value,
+                    expression,
+                    &mut bindings,
+                    &mut typed_bindings,
+                );
             } else if name == "v-slot" || name.starts_with("v-slot:") || name.starts_with('#') {
                 bindings.extend(binding_names(expression, self.parser));
                 slot_directives += 1;
@@ -423,7 +424,11 @@ impl Document<'_, '_> {
             content_offset = content_offset.max(child.end_byte());
         }
         if content_offset < node.end_byte() {
-            self.interpolation_facts(&source[content_offset..node.end_byte()], content_offset, &owner);
+            self.interpolation_facts(
+                &source[content_offset..node.end_byte()],
+                content_offset,
+                &owner,
+            );
         }
     }
 
@@ -486,13 +491,8 @@ impl Document<'_, '_> {
                 let bindings = parameters
                     .map(|n| binding_names(text(n, source), self.parser))
                     .unwrap_or_default();
-                let new_owner = self.scope(
-                    &scope_owners[owner_idx],
-                    node,
-                    bindings,
-                    Vec::new(),
-                    None,
-                );
+                let new_owner =
+                    self.scope(&scope_owners[owner_idx], node, bindings, Vec::new(), None);
                 owner_idx = scope_owners.len();
                 scope_owners.push(new_owner);
             }
@@ -501,8 +501,7 @@ impl Document<'_, '_> {
             typescript::JAVASCRIPT.extract_calls(&ctx, self.facts);
             if node.kind() == "member_expression"
                 && !node.parent().is_some_and(|p| {
-                    p.kind() == "call_expression"
-                        && p.child_by_field_name("function") == Some(node)
+                    p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
                 })
             {
                 reference(
@@ -514,8 +513,7 @@ impl Document<'_, '_> {
                 );
             } else if matches!(node.kind(), "identifier" | "shorthand_property_identifier") {
                 let callee = node.parent().is_some_and(|p| {
-                    p.kind() == "call_expression"
-                        && p.child_by_field_name("function") == Some(node)
+                    p.kind() == "call_expression" && p.child_by_field_name("function") == Some(node)
                 });
                 let handler_member = bare_handler
                     && node

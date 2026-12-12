@@ -185,7 +185,7 @@ fn check_nested_owners(adapter: &Adapter, owners: &[NestedOwner<'_>], path: &Pat
     Ok(())
 }
 
-struct SearchScope<'a> {
+struct WalkScope<'a> {
     base_root: &'a Path,
     base_ci: bool,
     walk_dir: PathBuf,
@@ -199,7 +199,7 @@ fn resolve_search_scope<'a>(
     root: &'a Path,
     adapter: &'a Adapter,
     raw_path: &'a str,
-) -> Result<Option<SearchScope<'a>>> {
+) -> Result<Option<WalkScope<'a>>> {
     let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path)?;
     let rel_spec = rel_spec.as_ref();
     let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
@@ -267,7 +267,7 @@ fn resolve_search_scope<'a>(
         })
         .collect();
     check_nested_owners(adapter, &nested_owners, &canonical_walk)?;
-    Ok(Some(SearchScope {
+    Ok(Some(WalkScope {
         base_root,
         base_ci,
         walk_dir,
@@ -288,7 +288,7 @@ pub(super) fn walk_search_scope_files(
     let Some(scope) = resolve_search_scope(root, adapter, raw_path)? else {
         return Ok(Vec::new());
     };
-    let SearchScope {
+    let WalkScope {
         base_root,
         base_ci,
         walk_dir,

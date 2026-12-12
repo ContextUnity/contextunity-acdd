@@ -1,3 +1,7 @@
+use super::declarations::{
+    commonjs_default_callable, declaration_signature_if_informative, symbol_metadata_details,
+};
+use super::places::PlaceFrames;
 use super::scope_analysis::ScopeAnalysis;
 use super::syntax::{
     binding_scope, binding_scope_kind, qualified, text, walk_in_order_with_ancestors,
@@ -15,77 +19,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node as Syntax;
-
-#[cfg(feature = "lang-typescript")]
-fn commonjs_default_callable(node: Syntax<'_>, source: &str) -> bool {
-    crate::languages::typescript::commonjs_default_callable(node, source)
-}
-
-#[cfg(not(feature = "lang-typescript"))]
-fn commonjs_default_callable(_node: Syntax<'_>, _source: &str) -> bool {
-    false
-}
-
-fn declaration_signature(node: Syntax<'_>, source: &str) -> String {
-    let mut c = node.walk();
-    let body_node = node.child_by_field_name("body").or_else(|| {
-        node.named_children(&mut c)
-            .find(|ch| matches!(ch.kind(), "message_body" | "enum_body"))
-    });
-    let end = body_node.map_or(node.end_byte(), |b| b.start_byte());
-    source[node.start_byte()..end]
-        .trim()
-        .trim_end_matches(';')
-        .trim()
-        .chars()
-        .take(512)
-        .collect()
-}
-
-fn declaration_signature_is_informative(node: Syntax<'_>, source: &str, language: &str) -> bool {
-    if language == "rust"
-        && node.named_children(&mut node.walk()).any(|child| {
-            child.kind() == "visibility_modifier" && text(child, source).starts_with("pub(")
-        })
-    {
-        return true;
-    }
-    let parameters = node
-        .child_by_field_name("parameters")
-        .or_else(|| node.child_by_field_name("formal_parameters"));
-    let has_parameters = parameters.is_none_or(|parameters| parameters.named_child_count() > 0);
-    if has_parameters
-        || ["return_type", "type", "type_parameters", "type_arguments"]
-            .into_iter()
-            .any(|field| node.child_by_field_name(field).is_some())
-    {
-        return true;
-    }
-    let Some(body) = node.child_by_field_name("body") else {
-        return true;
-    };
-    if !matches!(
-        body.kind(),
-        "block" | "statement_block" | "function_body" | "compound_statement"
-    ) {
-        return true;
-    }
-    let mut cursor = body.walk();
-    let informative = body.named_children(&mut cursor).any(|child| {
-        !child.kind().contains("comment")
-            && !matches!(child.kind(), "pass_statement" | "empty_statement")
-    });
-    informative
-}
-
-fn declaration_signature_if_informative(
-    node: Syntax<'_>,
-    source: &str,
-    language: &str,
-) -> Option<String> {
-    declaration_signature_is_informative(node, source, language)
-        .then(|| declaration_signature(node, source))
-}
 
 pub(super) struct SinglePassExtractor<'a> {
     pub(super) source: &'a str,
@@ -135,52 +68,10 @@ struct VisitedNode<'a, 'anc> {
 struct ScopeTraversal<'scope, 'a> {
     frames: Vec<ScopeFrame<'a>>,
     scopes: &'scope mut Vec<String>,
+    /// Binding sites behind `mutates` places, one frame per open scope frame.
+    places: PlaceFrames,
     #[cfg(feature = "lang-python")]
     deferred: Vec<PythonAction<'a>>,
-}
-
-/// Projects a language profile's `SymbolMetadata` onto declaration node details.
-fn symbol_metadata_details(
-    metadata: &crate::languages::SymbolMetadata,
-    kind: &str,
-    details: &mut serde_json::Map<String, serde_json::Value>,
-) {
-    let text =
-        |value: &Option<String>| value.as_deref().filter(|v| !v.is_empty()).map(|v| json!(v));
-    let flag = |on: bool| on.then(|| json!(true));
-    let entries = [
-        ("receiver_name", text(&metadata.receiver_name)),
-        (
-            NodeDetailKey::PARAMS,
-            (!metadata.params.is_empty()).then(|| json!(metadata.params)),
-        ),
-        ("default_export", flag(metadata.default_export)),
-        (
-            "decorators",
-            (!metadata.decorators.is_empty()).then(|| json!(metadata.decorators)),
-        ),
-        ("bases", text(&metadata.bases)),
-        ("receiver", text(&metadata.receiver)),
-        ("async", flag(metadata.is_async)),
-        ("is_public", metadata.is_public.map(|v| json!(v))),
-        (
-            "receiver_type",
-            metadata.receiver_type.as_ref().map(|v| json!(v)),
-        ),
-        (
-            "is_method",
-            flag(metadata.is_method == Some(true) && kind != "method"),
-        ),
-        ("is_static", flag(metadata.is_static == Some(true))),
-        ("is_overload", flag(metadata.is_overload)),
-        ("is_stub", flag(metadata.is_stub)),
-        ("is_conditional", flag(metadata.is_conditional)),
-    ];
-    details.extend(
-        entries
-            .into_iter()
-            .filter_map(|(k, v)| Some((k.to_owned(), v?))),
-    );
 }
 
 impl SinglePassExtractor<'_> {
@@ -259,6 +150,7 @@ impl SinglePassExtractor<'_> {
         let mut scope_traversal = ScopeTraversal {
             frames: Vec::new(),
             scopes,
+            places: PlaceFrames::default(),
             #[cfg(feature = "lang-python")]
             deferred: Vec::new(),
         };
@@ -376,6 +268,7 @@ impl SinglePassExtractor<'_> {
             .frames
             .pop_if(|frame| frame.root.id() == node.id())
         {
+            traversal.places.exit();
             let named_scope = frame.name.is_some();
             #[cfg(feature = "lang-python")]
             if context.deferred_python {
@@ -503,6 +396,7 @@ impl SinglePassExtractor<'_> {
         );
         frame.enter(node, node_kind, is_boundary);
         traversal.frames.push(frame);
+        traversal.places.enter(node);
         let Some(module_index) = facts.nodes.iter().position(|n| n.id == owner) else {
             return;
         };
@@ -775,6 +669,7 @@ impl SinglePassExtractor<'_> {
         frame.metadata_ownership = metadata.object_ownership;
         frame.enter(node, node_kind, is_boundary);
         traversal.frames.push(frame);
+        traversal.places.enter(node);
         traversal.scopes.push(name);
     }
 
@@ -783,6 +678,7 @@ impl SinglePassExtractor<'_> {
         event: VisitedNode<'a, '_>,
         syntax_kind: Option<CompiledSyntaxKind>,
         node_owner: &str,
+        places: &mut PlaceFrames,
         facts: &mut Facts,
     ) {
         let (node, node_kind) = (event.node, event.kind);
@@ -834,6 +730,10 @@ impl SinglePassExtractor<'_> {
             .as_ref()
             .is_none_or(|_| syntax_kind.is_some_and(CompiledSyntaxKind::is_mutation))
         {
+            if let Some(shape) = crate::languages::mutation_shape(context.profile) {
+                let span = super::relations::RelationSpan::from_ctx(&ctx);
+                super::relations::mutation(span, facts, shape, (places, event.ancestors));
+            }
             context.profile.extract_mutations(&ctx, facts);
         }
     }
@@ -933,7 +833,8 @@ impl SinglePassExtractor<'_> {
             .frames
             .last()
             .map_or(owner, |frame| frame.owner.as_ref());
-        Self::emit_node_references(context, event, syntax_kind, node_owner, facts);
+        let places = &mut traversal.places;
+        Self::emit_node_references(context, event, syntax_kind, node_owner, places, facts);
     }
 }
 

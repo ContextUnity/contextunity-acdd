@@ -415,3 +415,29 @@ impl<'a> Context<'a> {
         }
     }
 }
+
+/// Generic sequences whose element type the semantic context resolves.
+impl<'a> TypeTarget<'a> {
+    /// A typed collection of `item` named by its generic `base`.
+    fn collection(base: &str, item: TypeTarget<'a>) -> Self {
+        let item = Box::new(item);
+        Self::Collection {
+            base: base.to_owned(),
+            item,
+        }
+    }
+
+    /// Whether a generic `base` is a sequence whose first argument is its element type.
+    fn sequence_base(
+        base: &str,
+        linker: Option<&'static dyn crate::linker::traits::LanguageLinker>,
+    ) -> bool {
+        match base {
+            "NodeList" | "HTMLCollection" | "Array" | "List" | "list" => true,
+            "Set" | "ReadonlyArray" | "Sequence" | "Iterable" => {
+                linker.is_none_or(|linker| linker.generic_sequence_return())
+            }
+            _ => false,
+        }
+    }
+}

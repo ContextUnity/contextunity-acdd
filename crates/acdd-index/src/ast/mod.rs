@@ -1,6 +1,8 @@
+mod declarations;
 pub(crate) mod fingerprints;
 /// Low-level AST file extraction entrypoint.
 pub mod parse;
+pub(crate) mod places;
 pub mod relations;
 pub mod route_includes;
 pub mod scope_analysis;

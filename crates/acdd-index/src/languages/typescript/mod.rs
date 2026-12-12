@@ -34,7 +34,7 @@ use commonjs::{
     collect_require_bindings, require_is_shadowed, required_module, stable_module_binding,
 };
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
-mod mutations;
+pub(super) mod mutations;
 mod package_metadata;
 mod params;
 mod scope_facts;
@@ -737,6 +737,7 @@ static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         ("generator_function_declaration", "function"),
         ("arrow_function", "function"),
         ("function_expression", "function"),
+        ("generator_function", "function"),
         ("method_definition", "method"),
         ("method_signature", "method"),
         ("class_declaration", "class"),
@@ -764,6 +765,7 @@ static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "generator_function_declaration",
         "arrow_function",
         "function_expression",
+        "generator_function",
         "method_definition",
         "class_declaration",
         "class",
@@ -775,18 +777,7 @@ static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "variable_declarator",
     ],
     comments: &["comment"],
-    mutations: &[
-        "program",
-        "identifier",
-        "member_expression",
-        "assignment_expression",
-        "augmented_assignment_expression",
-        "update_expression",
-        "unary_expression",
-        "call_expression",
-        "public_field_definition",
-        "property_signature",
-    ],
+    mutations: mutations::TS_KINDS,
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -796,6 +787,7 @@ static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         ("generator_function_declaration", "function"),
         ("arrow_function", "function"),
         ("function_expression", "function"),
+        ("generator_function", "function"),
         ("method_definition", "method"),
         ("class_declaration", "class"),
         ("class", "class"),
@@ -818,6 +810,7 @@ static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "generator_function_declaration",
         "arrow_function",
         "function_expression",
+        "generator_function",
         "method_definition",
         "class_declaration",
         "class",
@@ -829,16 +822,7 @@ static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
         "variable_declarator",
     ],
     comments: &["comment"],
-    mutations: &[
-        "program",
-        "member_expression",
-        "assignment_expression",
-        "augmented_assignment_expression",
-        "update_expression",
-        "unary_expression",
-        "call_expression",
-        "field_definition",
-    ],
+    mutations: mutations::JS_KINDS,
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -1777,20 +1761,6 @@ impl LanguageProfile for TypeScript {
                     }
                 });
             }
-        }
-        if !matches!(
-            kind,
-            "identifier"
-                | "member_expression"
-                | "assignment_expression"
-                | "augmented_assignment_expression"
-                | "update_expression"
-                | "unary_expression"
-                | "public_field_definition"
-                | "field_definition"
-                | "property_signature"
-                | "call_expression"
-        ) {
             return;
         }
         if !self.javascript && kind == "identifier" {
@@ -1803,7 +1773,6 @@ impl LanguageProfile for TypeScript {
             record_js_mutation_target(ctx, facts);
         }
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::mutation(span, facts, &mutations::SHAPE);
         mark_static_ts_field(ctx, facts);
         let before = facts.references.len();
         relations::member_access(span, facts, &["member_expression"]);

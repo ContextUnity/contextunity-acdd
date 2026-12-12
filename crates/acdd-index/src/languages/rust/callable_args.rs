@@ -128,7 +128,7 @@ pub(super) fn emit_callable_arg(
         };
         arg = inner;
     }
-    let raw = patterns::strip_turbofish(text(arg, ctx.source).trim());
+    let raw = patterns::path_without_generics(arg, ctx.source);
     let raw = raw.as_ref();
     let is_callable_arg = match arg.kind() {
         "identifier" => {
