@@ -226,7 +226,8 @@ authority, and agent writes never conflate:
   task (pending, ready, in progress, or escalated) fail with
   `TASK_SCOPE_CONFLICT`, even when the tasks use distinct worktrees.
   `ScopeMode::Lazy` auto-admission during `verify` applies this same policy and
-  fails closed with the same error code and hint.
+  fails closed with the same error code and hint; for `save: none` gates it
+  takes `repo.lock` and reloads the run snapshot before checking reservations.
 - **Run spec source**: The run worktree spec is the source of truth for an
   active run. `acdd sync` reads the spec from the run worktree; in an
   ACDD-managed run worktree (`run/<run_name>`) it commits an amended spec to the
@@ -266,7 +267,7 @@ primary repository root and common Git dir via
 - **Run trace dir**: `<primary_worktree>/.acdd/run/<run_id>/traces.jsonl` (pruned via `retain_traces`, default `20`)
 - **Report artifacts (`save.{readonly,snapshot,commit,handoff}.report`)**: `<primary_worktree>/.acdd/reports/...` (confined strictly under `.acdd/reports/`, gitignored by default)
 - **Advisory locks & backup** (inside `<git_common_dir>/acdd/`):
-  - `repo.lock`: Serializes Git branch/worktree/ref mutations and run initialization
+  - `repo.lock`: Serializes Git branch/worktree/ref mutations, run initialization, and `save: none` lazy scope admission during `verify`
   - `backup.lock`: Serializes snapshot backup creation and recovery promotion
   - `traces.lock`: Serializes run trace retention pruning
   - `state.bak.sqlite`: Verified SQLite online-backup snapshot maintained atomically alongside `_sqlite_meta.write_seq` / `last_backup_seq`

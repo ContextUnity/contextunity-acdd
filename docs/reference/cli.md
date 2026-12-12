@@ -216,7 +216,7 @@ acdd swarm pulse [--run RUN] [--container CURSOR]
 acdd swarm wait --timeout SEC [--run RUN] [--container CURSOR]
 ```
 
-- `extend-scope`: Expands `admitted_scope`. Paths under `.acdd/**` or `protected_paths`, and paths outside the spec `owners` roots when the spec declares them, fail with `OUT_OF_SCOPE_CHANGES`; paths overlapping the declared scope of any other non-terminal task fail with `TASK_SCOPE_CONFLICT`, regardless of worktree isolation.
+- `extend-scope`: Expands `admitted_scope`. Paths under `.acdd/**` or `protected_paths`, and paths outside the spec `owners` roots when the spec declares them, fail with `OUT_OF_SCOPE_CHANGES`; paths overlapping the declared scope of any other non-terminal task fail with `TASK_SCOPE_CONFLICT`, regardless of worktree isolation. `ScopeMode::Lazy` auto-admission during `verify` applies the same checks.
 - `reopen`: Reopens a gate or task container; `--cascade` marks downstream `in_progress`/`completed` dependent tasks stale.
 - `sync`: Reconciles spec edits from the run worktree into an active run; in an ACDD-managed run worktree it commits an amended spec to the run branch after the sync plan commits, leaving live task worktrees untouched (`SyncReq`: `run?`, `rebind_workflow`); `--rebind-workflow` rebinds non-completed gates against the latest workflow, returning `SyncResp` (`run_id`, `spec_digest`, `rebound_workflow`, `added_nodes`, `updated_nodes`).
 - `subtask`: Transitions subtask state; terminal `completed` or `cancelled` requires non-empty `--evidence`.
