@@ -106,6 +106,9 @@ before_tmp="$(count_local_tmp_leaks)"
 
 # Phase 1: fast sequential fail-closed gates before spinning up full suites / SSH.
 cargo fmt --all -- --check
+# `cargo fmt` skips modules reached only via build-script `include!` files; the pre-commit
+# hook formats each staged file with `rustfmt --edition 2021`, so check every tracked file alike.
+git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
 cargo test --test commitment_integrity
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo run -q -- docs check

@@ -89,7 +89,12 @@ fn record_setup_declaration_facts(
     if depth != 1 {
         return;
     }
-    if setup_script && matches!(statement_kind, "lexical_declaration" | "variable_declaration") {
+    if setup_script
+        && matches!(
+            statement_kind,
+            "lexical_declaration" | "variable_declaration"
+        )
+    {
         if let Some(name) = node.child_by_field_name("name") {
             insert_macro_name(text(name, source), output.shadowed_producers);
         }

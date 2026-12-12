@@ -53,8 +53,10 @@ Before submitting a Pull Request, ensure all checks pass:
 
 1. **Format Check**:
    ```bash
-   cargo fmt --check
+   cargo fmt --all -- --check
+   bash -o pipefail -c "git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --"
    ```
+   The second command (run under `pipefail` so a failing `git ls-files` fails the check) covers modules that `cargo fmt` never visits (for example those pulled in by build-script-generated `include!` files) and matches the per-file `rustfmt` run of the pre-commit hook.
 
 2. **Strict Clippy (Zero Warnings)**:
    ```bash

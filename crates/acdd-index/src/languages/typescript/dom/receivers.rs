@@ -1,11 +1,10 @@
-use crate::languages::typescript::prototypes::lexical_this_method;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::types::{
     DomListenerLocalDeclaration, DomListenerReceiverExpression, TypeScriptFileState,
 };
+use crate::languages::typescript::prototypes::lexical_this_method;
 use std::collections::{HashMap, HashSet};
-
 
 /// Resolves a DOM receiver type name to a canonical receiver classification.
 pub fn typed_dom_receiver(name: &str) -> Option<&'static str> {
@@ -99,7 +98,11 @@ pub(in super::super) fn browser_global_type(name: &str) -> bool {
     matches!(name, "Response" | "Request" | "FormData" | "Blob" | "File")
 }
 
-pub(super) fn collect_dom_function_receivers(node: Syntax<'_>, source: &str, file: &mut FileContext) {
+pub(super) fn collect_dom_function_receivers(
+    node: Syntax<'_>,
+    source: &str,
+    file: &mut FileContext,
+) {
     if !matches!(
         node.kind(),
         "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
@@ -214,10 +217,7 @@ fn enclosing_function_node<'a>(mut current: Option<Syntax<'a>>) -> Option<Syntax
     while let Some(node) = current {
         if matches!(
             node.kind(),
-            "function_declaration"
-                | "method_definition"
-                | "function_expression"
-                | "arrow_function"
+            "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
         ) {
             return Some(node);
         }
@@ -331,10 +331,7 @@ fn element_from_local_declaration<'a>(
         }
         if matches!(
             node.kind(),
-            "function_declaration"
-                | "method_definition"
-                | "function_expression"
-                | "arrow_function"
+            "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
         ) {
             break;
         }
@@ -667,7 +664,10 @@ pub(super) fn dom_receiver_from_ast(
                     {
                         return None;
                     }
-                    let ty = ts_state.dom_listener_receivers.get(&scope.id())?.get(name)?;
+                    let ty = ts_state
+                        .dom_listener_receivers
+                        .get(&scope.id())?
+                        .get(name)?;
                     typed_dom_receiver(ty).filter(|_| !dom_global_shadowed(receiver, file, ty))
                 }
                 Err(_) => None,

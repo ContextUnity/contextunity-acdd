@@ -1,10 +1,11 @@
 use super::receivers::collect_dom_function_receivers;
-use crate::languages::typescript::scope_facts::{
-    self, collect_array_shadow_fact, collect_dom_global_shadow_fact, collect_pattern_binding_names,
-    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_require, written_identifier,
-};
 use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::FileContext;
+use crate::languages::typescript::scope_facts::{
+    self, collect_array_shadow_fact, collect_dom_global_shadow_fact, collect_pattern_binding_names,
+    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_require,
+    written_identifier,
+};
 
 fn record_dom_local_writes(node: Syntax<'_>, source: &str, file: &mut FileContext) {
     let Some(name) = written_identifier(node, false) else {
@@ -79,7 +80,6 @@ fn collect_dom_class_field_fact(node: Syntax<'_>, source: &str, file: &mut FileC
     }
 }
 
-
 pub(in super::super) fn collect_scope_facts(
     root: Syntax<'_>,
     source: &str,
@@ -120,10 +120,8 @@ pub(in super::super) fn collect_scope_facts(
         };
         if binding {
             if let Some(scope) = nearest_binding_scope(node, var_scoped) {
-                std::sync::Arc::make_mut(
-                    &mut file.state.typescript_mut().shadowed_require_scopes,
-                )
-                .insert(scope.id());
+                std::sync::Arc::make_mut(&mut file.state.typescript_mut().shadowed_require_scopes)
+                    .insert(scope.id());
             }
         }
         if !typescript {

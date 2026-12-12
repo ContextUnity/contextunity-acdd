@@ -53,10 +53,15 @@ fn declared_visibility(declaration: Syntax<'_>, source: &str) -> DeclaredVisibil
 }
 
 pub(super) fn unrestricted_public(node: Syntax<'_>, source: &str) -> bool {
-    if node.kind() == "macro_definition" && super::has_outer_attribute(node, source, &["#[macro_export"]) {
+    if node.kind() == "macro_definition"
+        && super::has_outer_attribute(node, source, &["#[macro_export"])
+    {
         return true;
     }
-    matches!(declared_visibility(node, source), DeclaredVisibility::Public)
+    matches!(
+        declared_visibility(node, source),
+        DeclaredVisibility::Public
+    )
 }
 
 /// Normalized `pub(..)` restriction of a declaration, persisted as
@@ -92,7 +97,9 @@ pub(super) fn syntax_restricted_scope(
 
 /// Scope admitted by an indexed node's persisted restriction, resolved against `module`.
 pub(crate) fn declared_restricted_scope(node: &Node, module: &str) -> Option<String> {
-    let restriction = node.detail_entry(NodeDetailKey::RESTRICTED_VISIBILITY).as_str()?;
+    let restriction = node
+        .detail_entry(NodeDetailKey::RESTRICTED_VISIBILITY)
+        .as_str()?;
     restricted_scope(restriction, module, &node.path)
 }
 

@@ -4,8 +4,8 @@ use crate::languages::context::LanguageContext;
 use crate::languages::routes::RouteContext;
 use crate::languages::types::SyntaxContext;
 use crate::models::Facts;
-use std::collections::{HashMap, HashSet};
 use crate::semantic::SourcePosition;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 pub(in super::super) fn extract_default_table(
@@ -397,7 +397,9 @@ pub(in super::super) fn extract_class_attribute(
                 expression: text(value, source),
             },
             &crate::languages::manifests::semantic::ClassAttributeResolvers {
-                literal: &|| super::super::template_loaders::literal(value, source).map(str::to_owned),
+                literal: &|| {
+                    super::super::template_loaders::literal(value, source).map(str::to_owned)
+                },
                 symbol: &|| static_symbol(value, source),
             },
             facts,

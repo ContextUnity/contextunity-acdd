@@ -186,7 +186,10 @@ fn emit_pending(
     });
 }
 
-pub(in super::super) fn extract_attribute_registrations(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+pub(in super::super) fn extract_attribute_registrations(
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+) {
     let func = facts
         .nodes
         .iter()
@@ -198,6 +201,9 @@ pub(in super::super) fn extract_attribute_registrations(ctx: &SyntaxContext<'_, 
     }
 }
 
-pub(in super::super) fn extract_route_builder_calls(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+pub(in super::super) fn extract_route_builder_calls(
+    ctx: &SyntaxContext<'_, '_>,
+    facts: &mut Facts,
+) {
     emit_pending(ctx, facts, None);
 }

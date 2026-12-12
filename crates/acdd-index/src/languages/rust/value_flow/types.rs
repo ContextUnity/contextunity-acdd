@@ -621,7 +621,7 @@ pub(super) fn extract_callable_signature(
         }
         let name = param
             .child_by_field_name("pattern")
-            .and_then(super::expr::pattern_identifier)
+            .and_then(super::paths::pattern_identifier)
             .map(|id| text(id, source).trim().to_owned());
         let (type_expr, callback_params) = param
             .child_by_field_name("type")

@@ -74,9 +74,15 @@ impl LanguageProfile for Java {
         super::build_manifest::dependencies(filename, content)
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        ["java.", "javax.", "org.w3c.", "org.xml.sax.", "org.ietf.jgss."]
-            .iter()
-            .any(|prefix| module.starts_with(prefix) || module == prefix.trim_end_matches('.'))
+        [
+            "java.",
+            "javax.",
+            "org.w3c.",
+            "org.xml.sax.",
+            "org.ietf.jgss.",
+        ]
+        .iter()
+        .any(|prefix| module.starts_with(prefix) || module == prefix.trim_end_matches('.'))
     }
     fn family(&self) -> LanguageFamily {
         LanguageFamily("java")
@@ -205,14 +211,18 @@ impl LanguageProfile for Java {
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
-        if matches!(node.kind(), "method_declaration" | "constructor_declaration") {
+        if matches!(
+            node.kind(),
+            "method_declaration" | "constructor_declaration"
+        ) {
             let owner = node.parent().and_then(|body| body.parent());
             let receiver_type = owner
                 .and_then(|o| o.child_by_field_name("name"))
                 .map(|n| text(n, source).trim().to_owned());
             let is_static = (0..node.child_count()).any(|i| {
                 node.child(i).is_some_and(|c| {
-                    c.kind() == "modifiers" && text(c, source).split_whitespace().any(|w| w == "static")
+                    c.kind() == "modifiers"
+                        && text(c, source).split_whitespace().any(|w| w == "static")
                 })
             });
             return SymbolMetadata {

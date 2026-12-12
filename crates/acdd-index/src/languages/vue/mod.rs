@@ -83,13 +83,18 @@ impl LanguageProfile for Vue {
 
     fn finish(&self, facts: &mut Facts) {
         typescript::TYPESCRIPT.finish(facts);
-        if !facts
-            .nodes
-            .iter()
-            .any(|node| *node.detail_entry(crate::models::details::NodeDetailKey::DEFAULT_EXPORT) == true)
-        {
-            if let Some(module) = facts.nodes.iter_mut().find(|node| node.kind == crate::models::tags::NodeKind::Module) {
-                module.set_detail(crate::models::details::NodeDetailKey::DEFAULT_EXPORT, serde_json::json!(true));
+        if !facts.nodes.iter().any(|node| {
+            *node.detail_entry(crate::models::details::NodeDetailKey::DEFAULT_EXPORT) == true
+        }) {
+            if let Some(module) = facts
+                .nodes
+                .iter_mut()
+                .find(|node| node.kind == crate::models::tags::NodeKind::Module)
+            {
+                module.set_detail(
+                    crate::models::details::NodeDetailKey::DEFAULT_EXPORT,
+                    serde_json::json!(true),
+                );
             }
         }
     }
@@ -337,7 +342,10 @@ fn enrich_vue_module_flows(
             let mut flow = store.take(&module_node.id).unwrap_or_default();
             enrich(&mut flow);
             store.insert(module_node.id.clone(), flow);
-            module_node.set_detail(crate::models::details::NodeDetailKey::VALUE_FLOW, serde_json::Value::Null);
+            module_node.set_detail(
+                crate::models::details::NodeDetailKey::VALUE_FLOW,
+                serde_json::Value::Null,
+            );
         }
     } else {
         let mut flow = module_node
@@ -345,7 +353,10 @@ fn enrich_vue_module_flows(
             .and_then(|value| serde_json::from_value::<ValueFlowFacts>(value.clone()).ok())
             .unwrap_or_default();
         enrich(&mut flow);
-        module_node.set_detail(crate::models::details::NodeDetailKey::VALUE_FLOW, serde_json::to_value(flow).expect("valid component flow"));
+        module_node.set_detail(
+            crate::models::details::NodeDetailKey::VALUE_FLOW,
+            serde_json::to_value(flow).expect("valid component flow"),
+        );
     }
 }
 
@@ -416,7 +427,9 @@ fn collect_typed_prop_fields<'a>(
     for properties in typed_props.values() {
         for (member_path, position) in properties {
             if let Some(member) = member_path.rsplit('.').next() {
-                *field_path_counts.entry((position.line, member)).or_default() += 1;
+                *field_path_counts
+                    .entry((position.line, member))
+                    .or_default() += 1;
             }
         }
     }
@@ -501,7 +514,8 @@ fn annotate_vue_setup_references(
                 column: reference.column,
             };
             let owner = nodes_by_id.get(reference.source.as_str()).copied();
-            let in_template = owner.is_some_and(|node| node.kind == crate::models::tags::NodeKind::TemplateScope);
+            let in_template =
+                owner.is_some_and(|node| node.kind == crate::models::tags::NodeKind::TemplateScope);
             let in_setup = setup_positions
                 .iter()
                 .any(|(start, end)| *start <= at && at < *end);
@@ -521,7 +535,8 @@ fn annotate_vue_setup_references(
                     .get(reference.expression.as_str())
                     .map(|(hint, _)| hint.clone());
             }
-        } else if reference.kind == "references" && template_scopes.contains(reference.source.as_str())
+        } else if reference.kind == "references"
+            && template_scopes.contains(reference.source.as_str())
         {
             if script_setup_bindings.contains(reference.expression.as_str()) {
                 reference.receiver_hint = Some(ReceiverHint::VueSetupBinding);

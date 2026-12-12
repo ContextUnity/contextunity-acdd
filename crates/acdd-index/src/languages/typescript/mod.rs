@@ -1,10 +1,7 @@
 use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
-use crate::ast::syntax::{
-    field, scope_bindings, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax,
-};
+use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
-use crate::languages::manifests;
 use crate::languages::profile::LanguageProfile;
 use crate::languages::routes::{self, RouteContext};
 use crate::languages::sql;
@@ -12,8 +9,8 @@ use crate::languages::types::{
     call, AstSearchCapabilities, ImportPath, LanguageFamily, LanguageFileState, SymbolMetadata,
     SyntaxContext, SyntaxGrammarSpec, TypeScriptFileState,
 };
-use crate::models::{Facts, Node, ReceiverHint, Reference};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::models::{Facts, Node, ReceiverHint};
+use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) mod dom;
@@ -23,23 +20,28 @@ mod types;
 
 #[cfg(test)]
 pub(super) use dom::receivers::first_callback_parameter;
-use dom::{configured_callbacks::*, receivers::*, scope_collection::*};
 pub use dom::receivers::{typed_dom_property, typed_dom_receiver};
+use dom::scope_collection::*;
 use projections::{configuration::*, *};
 use prototypes::*;
 pub use types::kind;
+use types::simple_reference;
 
 pub(crate) mod commonjs;
 use commonjs::{
     collect_require_bindings, require_is_shadowed, required_module, stable_module_binding,
 };
 pub(crate) use commonjs::{commonjs_bindings, commonjs_default_callable};
+mod builtins;
+mod deferred;
+mod grammar;
+mod metadata;
 pub(super) mod mutations;
 mod package_metadata;
 mod params;
+mod runner_detection;
 mod scope_facts;
 mod setup_summaries;
-use scope_facts::collect_pattern_binding_names;
 pub(crate) mod value_flow;
 mod visibility;
 
@@ -65,27 +67,6 @@ fn is_iife_callee(mut node: Syntax<'_>) -> bool {
             }
             _ => return false,
         }
-    }
-}
-
-fn simple_reference(
-    source: impl Into<String>,
-    expression: impl Into<String>,
-    kind: &str,
-    line: usize,
-    column: usize,
-    receiver_hint: Option<ReceiverHint>,
-) -> Reference {
-    Reference {
-        source: source.into(),
-        expression: expression.into(),
-        kind: kind.into(),
-        line,
-        column,
-        alias: None,
-        module: None,
-        dynamic: false,
-        receiver_hint,
     }
 }
 
@@ -119,716 +100,13 @@ pub(crate) struct TypeScript {
 pub(crate) static TYPESCRIPT: TypeScript = TypeScript { javascript: false };
 pub(crate) static JAVASCRIPT: TypeScript = TypeScript { javascript: true };
 
-#[derive(Default)]
-struct TsCandidate {
-    source: String,
-    expression: String,
-    line: usize,
-    column: usize,
-    is_member: bool,
-}
-
-#[derive(Default)]
-struct JsPrototypeAlias {
-    owner: String,
-    member: String,
-    implementation: String,
-    line: usize,
-    column: usize,
-}
-
-#[derive(Default)]
-struct TypeScriptScratch {
-    path: String,
-    candidates: Vec<TsCandidate>,
-    assigned: std::collections::HashSet<String>,
-    assignment_overflow: bool,
-    writes: std::collections::HashMap<String, u64>,
-    write_overflow: bool,
-    aliases: Vec<JsPrototypeAlias>,
-    alias_overflow: bool,
-}
-
-impl TypeScriptScratch {
-    fn reset(&mut self) {
-        self.candidates.clear();
-        self.assigned.clear();
-        self.assignment_overflow = false;
-        self.writes.clear();
-        self.write_overflow = false;
-        self.aliases.clear();
-        self.alias_overflow = false;
-    }
-}
-
-thread_local! {
-    static TS_SCRATCH: std::cell::RefCell<TypeScriptScratch> = std::cell::RefCell::new(TypeScriptScratch::default());
-}
-
-impl TypeScript {
-    fn type_only_import(node: Syntax<'_>) -> bool {
-        let mut cursor = node.walk();
-        let found = node.children(&mut cursor).any(|child| child.kind() == "type");
-        found
-    }
-    fn walk_import_specifiers<'a>(
-        root: Syntax<'a>,
-        source: &'a str,
-        mut visit: impl FnMut(&'a str, &'a str, &'a str),
-    ) {
-        let mut cursor = root.walk();
-        for import in root
-            .named_children(&mut cursor)
-            .filter(|node| node.kind() == "import_statement")
-        {
-            if Self::type_only_import(import) {
-                continue;
-            }
-            let Some(module) = field(import, source, "source").map(|v| v.trim_matches(['\'', '"']))
-            else {
-                continue;
-            };
-            let mut pending = vec![import];
-            while let Some(node) = pending.pop() {
-                if node.kind() == "import_specifier" {
-                    if Self::type_only_import(node) {
-                        continue;
-                    }
-                    let imported = field(node, source, "name").unwrap_or_default();
-                    let local = field(node, source, "alias").unwrap_or(imported);
-                    visit(module, imported, local);
-                    continue;
-                }
-                let mut cursor = node.walk();
-                pending.extend(node.named_children(&mut cursor));
-            }
-        }
-    }
-
-    fn imported_test_runners(root: Syntax<'_>, source: &str, file: &mut FileContext) {
-        Self::walk_import_specifiers(root, source, |module, imported, local| {
-            if module != "node:test" {
-                return;
-            }
-            match imported {
-                "test" | "it" => {
-                    file.state
-                        .typescript_mut()
-                        .test_case_imports
-                        .insert(local.to_owned());
-                }
-                "beforeEach" | "before" | "afterEach" | "after" => {
-                    file.state
-                        .typescript_mut()
-                        .test_fixture_imports
-                        .insert(local.to_owned());
-                }
-                _ => {}
-            }
-        });
-    }
-
-    fn block_binds_name(block: Syntax<'_>, source: &str, name: &str) -> bool {
-        let mut cursor = block.walk();
-        let found = block
-            .named_children(&mut cursor)
-            .any(|statement| match statement.kind() {
-                "lexical_declaration" | "variable_declaration" => {
-                    let mut declaration_cursor = statement.walk();
-                    let bound = statement
-                        .named_children(&mut declaration_cursor)
-                        .filter(|declarator| declarator.kind() == "variable_declarator")
-                        .any(|declarator| {
-                            declarator
-                                .child_by_field_name("name")
-                                .is_some_and(|pattern| {
-                                    let mut bindings = Vec::new();
-                                    collect_pattern_binding_names(pattern, source, &mut bindings);
-                                    bindings.iter().any(|binding| binding == name)
-                                })
-                        });
-                    bound
-                }
-                "function_declaration" | "class_declaration" => statement
-                    .child_by_field_name("name")
-                    .is_some_and(|binding| text(binding, source).trim() == name),
-                _ => false,
-            });
-        found
-    }
-
-    fn configured_test_runners(root: Syntax<'_>, source: &str, file: &mut FileContext) {
-        use manifests::syntax::SyntaxOperation;
-        Self::walk_import_specifiers(root, source, |module, imported, local| {
-            if file.rules.syntax_rules.iter().any(|rule| matches!(&rule.operation,
-                SyntaxOperation::TestRunner { modules, members }
-                    if modules.iter().any(|value| value == module) && members.iter().any(|value| value == imported))) {
-                file.state
-                    .typescript_mut()
-                    .test_case_imports
-                    .insert(local.to_owned());
-            }
-        });
-        let ts_state = file.state.typescript_mut();
-        if ts_state.test_case_imports.is_empty() && ts_state.test_fixture_imports.is_empty() {
-            return;
-        }
-        let mut imported_names = std::collections::HashMap::<String, usize>::new();
-        let mut cursor = root.walk();
-        for import in root.named_children(&mut cursor).filter(|node| node.kind() == "import_statement") {
-            let mut pending = vec![import];
-            while let Some(node) = pending.pop() {
-                if node.kind() == "import_specifier" {
-                    if let Some(name) = field(node, source, "alias").or_else(|| field(node, source, "name")) {
-                        *imported_names.entry(name.to_owned()).or_default() += 1;
-                    }
-                    continue;
-                }
-                if node.kind() == "identifier" && node.parent().is_some_and(|parent| matches!(parent.kind(), "import_clause" | "namespace_import")) {
-                    *imported_names.entry(text(node, source).to_owned()).or_default() += 1;
-                }
-                let mut cursor = node.walk();
-                pending.extend(node.named_children(&mut cursor));
-            }
-        }
-        ts_state
-            .test_case_imports
-            .retain(|name| imported_names.get(name) == Some(&1));
-        ts_state
-            .test_fixture_imports
-            .retain(|name| imported_names.get(name) == Some(&1));
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
-            if matches!(node.kind(), "assignment_expression" | "augmented_assignment_expression" | "update_expression" | "for_in_statement") {
-                let mut declaration_cursor = node.walk();
-                if node.kind() == "for_in_statement" && node.children(&mut declaration_cursor).any(|child| matches!(child.kind(), "const" | "let")) {
-                    let mut cursor = node.walk();
-                    pending.extend(node.named_children(&mut cursor));
-                    continue;
-                }
-                if let Some(target) = node.child_by_field_name("left").or_else(|| node.child_by_field_name("argument")) {
-                    let mut names = Vec::new();
-                    collect_pattern_binding_names(target, source, &mut names);
-                    for name in names {
-                        ts_state.test_case_imports.remove(&name);
-                        ts_state.test_fixture_imports.remove(&name);
-                    }
-                }
-            }
-            let mut cursor = node.walk();
-            pending.extend(node.named_children(&mut cursor));
-        }
-    }
-
-    fn is_callback_callee_shadowed(call: Syntax<'_>, source: &str, local: &str) -> bool {
-        let mut scope = call.parent();
-        while let Some(ancestor) = scope {
-            if ancestor.kind() == "for_in_statement" {
-                if let Some(target) = ancestor.child_by_field_name("left") {
-                    let mut names = Vec::new();
-                    collect_pattern_binding_names(target, source, &mut names);
-                    if names.iter().any(|name| name == local) {
-                        return true;
-                    }
-                }
-            }
-            if (matches!(ancestor.kind(), "statement_block" | "program")
-                && Self::block_binds_name(ancestor, source, local))
-                || (matches!(
-                    ancestor.kind(),
-                    "function_declaration"
-                        | "function_expression"
-                        | "arrow_function"
-                        | "method_definition"
-                ) && scope_bindings(ancestor, source)
-                    .all
-                    .iter()
-                    .any(|binding| binding == local))
-            {
-                return true;
-            }
-            scope = ancestor.parent();
-        }
-        false
-    }
-
-    fn callback_runner(node: Syntax<'_>, source: &str, file: &FileContext) -> Option<&'static str> {
-        let ts_state = file.state.typescript()?;
-        if ts_state.test_case_imports.is_empty() && ts_state.test_fixture_imports.is_empty() {
-            return None;
-        }
-        let mut current = node;
-        while let Some(parent) = current.parent() {
-            if parent.kind() == "arguments" {
-                let call = parent
-                    .parent()
-                    .filter(|candidate| candidate.kind() == "call_expression")?;
-                let callee = call
-                    .child_by_field_name("function")
-                    .filter(|candidate| candidate.kind() == "identifier")?;
-                let local = text(callee, source).trim();
-                if ts_state.test_case_imports.contains(local) {
-                    let mut cursor = parent.walk();
-                    let arguments: Vec<_> = parent.named_children(&mut cursor).collect();
-                    if arguments.len() != 2 || arguments[0].kind() != "string" || arguments[1].id() != current.id() { return None; }
-                }
-                if Self::is_callback_callee_shadowed(call, source, local) {
-                    return None;
-                }
-                if ts_state.test_case_imports.contains(local) {
-                    return Some("test_case");
-                }
-                if ts_state.test_fixture_imports.contains(local) {
-                    return Some("test_fixture");
-                }
-                return None;
-            }
-            if current.id() != node.id()
-                && matches!(
-                    current.kind(),
-                    "function_declaration" | "function_expression" | "arrow_function"
-                )
-            {
-                return None;
-            }
-            current = parent;
-        }
-        None
-    }
-
-    fn extract_param_types_with_documented(
-        &self,
-        node: Syntax<'_>,
-        source: &str,
-        file: &FileContext,
-        documented: &BTreeMap<String, String>,
-    ) -> (BTreeMap<String, String>, Vec<String>) {
-        let (mut param_types, mut params) = (BTreeMap::new(), Vec::new());
-        if let Some(parameters) = node.child_by_field_name("parameters") {
-            let mut cursor = parameters.walk();
-            for parameter in parameters.named_children(&mut cursor) {
-                let name = params::identifier_name(parameter, source);
-                params.extend(params::slot(parameter, name.as_ref(), source));
-                let ty = parameter.child_by_field_name("type").map(|node| {
-                    let mut cursor = node.walk();
-                    let inner = (node.kind() == "union_type")
-                        .then_some(node)
-                        .or_else(|| node.named_children(&mut cursor).find(|c| c.kind() == "union_type"))
-                        .and_then(|union_node| value_flow::type_annotations::single_non_null_union_member(union_node, source))
-                        .unwrap_or(node);
-                    text(inner, source)
-                        .trim()
-                        .trim_start_matches(':')
-                        .trim()
-                        .to_owned()
-                });
-                let ty =
-                    ty.or_else(|| name.as_ref().and_then(|name| documented.get(name).cloned()));
-                if let (Some(name), Some(ty)) = (name, ty) {
-                    if !name.is_empty() && !ty.is_empty() {
-                        param_types.insert(name, ty);
-                    }
-                }
-            }
-        }
-        let bare = node.child_by_field_name("parameter");
-        params.extend(bare.map(|p| text(p, source).trim().to_owned()));
-        if !self.javascript && matches!(node.kind(), "arrow_function" | "function_expression") {
-            let parameter = node
-                .child_by_field_name("parameter")
-                .or_else(|| node.child_by_field_name("parameters")?.named_child(0))
-                .and_then(|p| {
-                    if p.kind() == "identifier" {
-                        Some(p)
-                    } else {
-                        p.child_by_field_name("name")
-                            .or_else(|| p.child_by_field_name("pattern"))
-                            .filter(|n| n.kind() == "identifier")
-                    }
-                });
-            if let (Some(parameter), Some(element)) =
-                (parameter, array_callback_element(node, source, file))
-            {
-                param_types.insert(text(parameter, source).to_owned(), element.to_owned());
-            }
-        }
-        if matches!(node.kind(), "arrow_function" | "function_expression") {
-            if let Some(event) = dom_event_callback_parameter(node, source, file) {
-                param_types
-                    .entry(event.to_owned())
-                    .or_insert_with(|| "Event".to_owned());
-            } else {
-                for rule in &file.rules.syntax_rules {
-                    let manifests::syntax::SyntaxOperation::ReceiverType { receiver } =
-                        &rule.operation
-                    else {
-                        continue;
-                    };
-                    collect_configured_callback_parameters(
-                        node,
-                        source,
-                        receiver,
-                        &mut param_types,
-                    );
-                }
-            }
-        }
-        (param_types, params)
-    }
-
-    fn resolve_local_object<'a>(
-        &self,
-        node: Syntax<'a>,
-        source: &str,
-        file: &FileContext,
-    ) -> Option<Syntax<'a>> {
-        if !self.javascript && matches!(node.kind(), "pair" | "method_definition") {
-            node.parent()
-                .and_then(|object| projected_object(object, source, &file.rules))
-        } else if self.javascript
-            || node.parent().is_some_and(|object| {
-                projected_members_object(
-                    object,
-                    source,
-                    &file.rules.syntax_rules,
-                    file.rules.has_factory_members,
-                ) || configured_projection_object(
-                    object,
-                    source,
-                    &file.rules.syntax_rules,
-                    file.rules.has_object_call_definitions,
-                )
-            })
-        {
-            if node.kind() == "pair" {
-                node.parent().and_then(|object| {
-                    same_object_prepared(
-                        object,
-                        source,
-                        &file.rules.syntax_rules,
-                        file.rules.has_factory_members,
-                        file.rules.has_object_call_definitions,
-                    )
-                })
-            } else {
-                same_object_receiver(node, source, &file.rules)
-            }
-        } else {
-            None
-        }
-    }
-
-    fn metadata_with_documented(
-        &self,
-        mut node: Syntax<'_>,
-        source: &str,
-        name: &str,
-        file: &FileContext,
-        documented: BTreeMap<String, String>,
-    ) -> SymbolMetadata {
-        let (param_types, params) =
-            self.extract_param_types_with_documented(node, source, file, &documented);
-        let is_async = text(node, source).trim_start().starts_with("async ");
-        let is_method_node = matches!(node.kind(), "method_definition" | "method_signature");
-        let local_object = self.resolve_local_object(node, source, file);
-        let lexical_this = (node.kind() == "arrow_function")
-            .then(|| lexical_this_method(node))
-            .flatten();
-        let prototype_method = self
-            .javascript
-            .then(|| prototype_assignment(node, source))
-            .flatten();
-        let lexical_prototype = (self.javascript && node.kind() == "arrow_function")
-            .then(|| lexical_prototype_owner(node, source))
-            .flatten();
-        let (receiver_type, is_method, is_static) = if is_method_node {
-            let owner = method_owner(node);
-            let receiver_type = owner
-                .and_then(|o| o.child_by_field_name("name"))
-                .map(|n| text(n, source).trim().to_owned());
-            let is_static = has_static_child(node)
-                || (0..node.child_count()).any(|i| {
-                    node.child(i)
-                        .is_some_and(|c| text(c, source).trim() == "static")
-                });
-            (receiver_type, Some(true), Some(is_static))
-        } else if let Some((owner, _)) = prototype_method {
-            (Some(owner.to_owned()), Some(true), Some(false))
-        } else if let Some((method, class)) = lexical_this {
-            let receiver_type = class
-                .child_by_field_name("name")
-                .map(|name| text(name, source).trim().to_owned());
-            (receiver_type, None, Some(has_static_child(method)))
-        } else if let Some(owner) = lexical_prototype {
-            (Some(owner.to_owned()), None, Some(false))
-        } else if node.kind() == "enum_assignment"
-            || (node.kind() == "property_identifier"
-                && node
-                    .parent()
-                    .is_some_and(|parent| parent.kind() == "enum_body"))
-        {
-            (None, None, Some(true))
-        } else if node.kind() == "field_definition" {
-            (None, None, Some(has_static_child(node)))
-        } else {
-            (None, None, None)
-        };
-        let is_ts_without_body = matches!(
-            node.kind(),
-            "function_declaration" | "method_definition" | "method_signature"
-        ) && node.child_by_field_name("body").is_none();
-        let is_overload = is_ts_without_body;
-        let is_stub = is_ts_without_body;
-        let member_is_public = if self.javascript {
-            None
-        } else if is_method_node || node.kind() == "field_definition" {
-            let mut cursor = node.walk();
-            let is_private_or_protected = node.named_children(&mut cursor).any(|child| {
-                child.kind() == "accessibility_modifier"
-                    && matches!(text(child, source).trim(), "private" | "protected")
-            });
-            let is_hash_private = node
-                .child_by_field_name("name")
-                .or_else(|| node.child_by_field_name("property"))
-                .is_some_and(|name| text(name, source).trim_start().starts_with('#'));
-            Some(!is_private_or_protected && !is_hash_private)
-        } else {
-            None
-        };
-        let mut default_export = false;
-        while let Some(parent) = node.parent() {
-            if parent.kind() == "export_statement"
-                && text(parent, source)
-                    .trim_start()
-                    .starts_with("export default")
-            {
-                default_export = true;
-                break;
-            }
-            if matches!(parent.kind(), "program" | "module") {
-                default_export = file
-                    .state
-                    .typescript()
-                    .is_some_and(|state| state.default_exports.contains(name));
-                break;
-            }
-            if !matches!(
-                parent.kind(),
-                "variable_declarator"
-                    | "lexical_declaration"
-                    | "variable_declaration"
-                    | "export_statement"
-            ) {
-                break;
-            }
-            node = parent;
-        }
-        SymbolMetadata {
-            params,
-            param_types,
-            default_export,
-            is_async,
-            receiver_name: if local_object.is_some()
-                || lexical_this.is_some()
-                || lexical_prototype.is_some()
-                || (is_method == Some(true) && node.kind() != "arrow_function")
-            {
-                Some("this".into())
-            } else {
-                None
-            },
-            receiver: local_object
-                .map(|object| object_marker(object, source, &file.rules.syntax_rules)),
-            object_ownership: local_object
-                .and_then(|object| factory_ownership(object, source, &file.rules.syntax_rules)),
-            receiver_type,
-            is_method,
-            is_static,
-            is_overload,
-            is_stub,
-            is_public: member_is_public,
-            ..Default::default()
-        }
-    }
-}
-
-fn ts_symbol_with_parent(
-    javascript: bool,
-    node: Syntax<'_>,
-    node_kind: &str,
-    parent: Option<Option<Syntax<'_>>>,
-    source: &str,
-    file: Option<&FileContext>,
-) -> Option<&'static str> {
-    let parent_node = || parent.unwrap_or_else(|| node.parent());
-    let is_value_pair = || {
-        node_kind == "pair"
-            && node
-                .child_by_field_name("key")
-                .is_some_and(|key| matches!(key.kind(), "property_identifier" | "identifier"))
-            && node.child_by_field_name("value").is_some_and(|value| {
-                !matches!(value.kind(), "arrow_function" | "function_expression")
-            })
-    };
-    if let Some(file) = file {
-        if configured_projection_object(
-            node,
-            source,
-            &file.rules.syntax_rules,
-            file.rules.has_object_call_definitions,
-        ) {
-            return Some("object");
-        }
-        if is_value_pair()
-            && parent_node().is_some_and(|object| {
-                if javascript {
-                    same_object_prepared(
-                        object,
-                        source,
-                        &file.rules.syntax_rules,
-                        file.rules.has_factory_members,
-                        file.rules.has_object_call_definitions,
-                    )
-                    .is_some()
-                } else {
-                    projected_object(object, source, &file.rules).is_some()
-                }
-            })
-        {
-            return Some("field");
-        }
-        if javascript && node_kind == "pair" {
-            return kind(node_kind);
-        }
-    }
-    if javascript && prototype_assignment(node, source).is_some() {
-        return Some("method");
-    }
-    if !javascript {
-        if node_kind == "property_identifier"
-            && parent_node().is_some_and(|p| p.kind() == "enum_body")
-        {
-            return Some("field");
-        }
-        if node_kind == "enum_assignment"
-            && !node
-                .child_by_field_name("name")
-                .is_some_and(|name| name.kind() == "property_identifier")
-        {
-            return None;
-        }
-    }
-    if javascript && is_value_pair() && parent_node().and_then(returned_object).is_some() {
-        return Some("field");
-    }
-    if node_kind == "field_definition"
-        && !node
-            .child_by_field_name("property")
-            .is_some_and(|property| property.kind() == "property_identifier")
-    {
-        return None;
-    }
-    kind(node_kind)
-}
-
-static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
-    declarations: &[
-        ("function_declaration", "function"),
-        ("generator_function_declaration", "function"),
-        ("arrow_function", "function"),
-        ("function_expression", "function"),
-        ("generator_function", "function"),
-        ("method_definition", "method"),
-        ("method_signature", "method"),
-        ("class_declaration", "class"),
-        ("class", "class"),
-        ("enum_declaration", "enum"),
-        ("enum_assignment", "field"),
-        ("interface_declaration", "interface"),
-        ("type_alias_declaration", "type"),
-        ("property_identifier", "field"),
-        ("object", "object"),
-        ("array", "object"),
-        ("pair", "field"),
-        ("assignment_expression", "method"),
-    ],
-    references: &[
-        "call_expression",
-        "new_expression",
-        "member_expression",
-        "string",
-        "template_string",
-    ],
-    scopes: &[
-        "program",
-        "function_declaration",
-        "generator_function_declaration",
-        "arrow_function",
-        "function_expression",
-        "generator_function",
-        "method_definition",
-        "class_declaration",
-        "class",
-    ],
-    imports: &[
-        "import_statement",
-        "export_statement",
-        "assignment_expression",
-        "variable_declarator",
-    ],
-    comments: &["comment"],
-    mutations: mutations::TS_KINDS,
-    ..SyntaxGrammarSpec::DEFAULT
-};
-
-static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
-    declarations: &[
-        ("function_declaration", "function"),
-        ("generator_function_declaration", "function"),
-        ("arrow_function", "function"),
-        ("function_expression", "function"),
-        ("generator_function", "function"),
-        ("method_definition", "method"),
-        ("class_declaration", "class"),
-        ("class", "class"),
-        ("field_definition", "field"),
-        ("object", "object"),
-        ("array", "object"),
-        ("pair", "field"),
-        ("assignment_expression", "method"),
-    ],
-    references: &[
-        "call_expression",
-        "new_expression",
-        "member_expression",
-        "string",
-        "template_string",
-    ],
-    scopes: &[
-        "program",
-        "function_declaration",
-        "generator_function_declaration",
-        "arrow_function",
-        "function_expression",
-        "generator_function",
-        "method_definition",
-        "class_declaration",
-        "class",
-    ],
-    imports: &[
-        "import_statement",
-        "export_statement",
-        "assignment_expression",
-        "variable_declarator",
-    ],
-    comments: &["comment"],
-    mutations: mutations::JS_KINDS,
-    ..SyntaxGrammarSpec::DEFAULT
-};
-
 impl LanguageProfile for TypeScript {
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
-        Some(if self.javascript { &JS_SPEC } else { &TS_SPEC })
+        Some(if self.javascript {
+            &grammar::JS_SPEC
+        } else {
+            &grammar::TS_SPEC
+        })
     }
     fn scope_analysis<'source, 'tree>(
         &self,
@@ -877,7 +155,11 @@ impl LanguageProfile for TypeScript {
         }
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
-        name == "this" && owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME).as_str() == Some("this")
+        name == "this"
+            && owner
+                .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
+                .as_str()
+                == Some("this")
     }
     fn manifest_filenames(&self) -> &'static [&'static str] {
         &[
@@ -893,65 +175,7 @@ impl LanguageProfile for TypeScript {
         package_metadata::extract_dependencies(filename, content)
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        const NODE_BUILTINS: &[&str] = &[
-            "assert",
-            "assert/strict",
-            "async_hooks",
-            "buffer",
-            "child_process",
-            "cluster",
-            "console",
-            "constants",
-            "crypto",
-            "dgram",
-            "diagnostics_channel",
-            "dns",
-            "dns/promises",
-            "domain",
-            "events",
-            "fs",
-            "fs/promises",
-            "http",
-            "http2",
-            "https",
-            "inspector",
-            "inspector/promises",
-            "module",
-            "net",
-            "os",
-            "path",
-            "path/posix",
-            "path/win32",
-            "perf_hooks",
-            "process",
-            "punycode",
-            "querystring",
-            "readline",
-            "readline/promises",
-            "repl",
-            "stream",
-            "stream/consumers",
-            "stream/promises",
-            "stream/web",
-            "string_decoder",
-            "sys",
-            "timers",
-            "timers/promises",
-            "tls",
-            "trace_events",
-            "tty",
-            "url",
-            "util",
-            "util/types",
-            "v8",
-            "vm",
-            "wasi",
-            "worker_threads",
-            "zlib",
-            "test",
-            "test/reporters",
-        ];
-        module.starts_with("node:") || NODE_BUILTINS.contains(&module)
+        builtins::is_stdlib_module(module)
     }
     fn extensions(&self) -> &'static [&'static str] {
         if self.javascript {
@@ -978,7 +202,7 @@ impl LanguageProfile for TypeScript {
         kind(node.kind())
     }
     fn symbol_with_source(&self, node: Syntax<'_>, source: &str) -> Option<&'static str> {
-        ts_symbol_with_parent(self.javascript, node, node.kind(), None, source, None)
+        grammar::ts_symbol_with_parent(self.javascript, node, node.kind(), None, source, None)
     }
     fn symbol_with_context(
         &self,
@@ -986,7 +210,7 @@ impl LanguageProfile for TypeScript {
         source: &str,
         file: &FileContext,
     ) -> Option<&'static str> {
-        ts_symbol_with_parent(self.javascript, node, node.kind(), None, source, Some(file))
+        grammar::ts_symbol_with_parent(self.javascript, node, node.kind(), None, source, Some(file))
     }
     fn symbol_with_ancestors(
         &self,
@@ -996,7 +220,7 @@ impl LanguageProfile for TypeScript {
         source: &str,
         file: &FileContext,
     ) -> Option<&'static str> {
-        ts_symbol_with_parent(
+        grammar::ts_symbol_with_parent(
             self.javascript,
             node,
             node_kind,
@@ -1207,284 +431,17 @@ impl LanguageProfile for TypeScript {
         }
     }
     fn builtin(&self, symbol: &str) -> bool {
-        if browser_global_type(symbol) {
-            return true;
-        }
-        if matches!(
-            symbol,
-            "Object.assign"
-                | "Object.hasOwn"
-                | "Object.defineProperty"
-                | "Object.defineProperties"
-                | "Object.keys"
-                | "Object.values"
-                | "Object.entries"
-                | "Object.fromEntries"
-                | "Object.create"
-                | "Object.freeze"
-                | "Object.seal"
-                | "Object.getPrototypeOf"
-                | "Object.getOwnPropertyDescriptor"
-                | "Object.getOwnPropertyDescriptors"
-                | "Object.getOwnPropertyNames"
-                | "Object.getOwnPropertySymbols"
-                | "Object.is"
-                | "Number.isFinite"
-                | "Number.isNaN"
-                | "Number.isInteger"
-                | "Number.isSafeInteger"
-                | "Number.parseInt"
-                | "Number.parseFloat"
-                | "Reflect.apply"
-                | "Reflect.construct"
-                | "Reflect.defineProperty"
-                | "Reflect.deleteProperty"
-                | "Reflect.get"
-                | "Reflect.getOwnPropertyDescriptor"
-                | "Reflect.getPrototypeOf"
-                | "Reflect.has"
-                | "Reflect.isExtensible"
-                | "Reflect.ownKeys"
-                | "Reflect.preventExtensions"
-                | "Reflect.set"
-                | "Reflect.setPrototypeOf"
-                | "crypto.getRandomValues"
-                | "crypto.randomUUID"
-                | "Promise.all"
-                | "Date.now"
-                | "CSS.escape"
-                | "JSON.parse"
-                | "JSON.stringify"
-                | "Math.abs"
-                | "Math.ceil"
-                | "Math.floor"
-                | "Math.round"
-                | "Math.max"
-                | "Math.min"
-                | "Math.pow"
-                | "Math.sqrt"
-                | "Math.trunc"
-                | "Math.random"
-                | "Math.sign"
-                | "console.log"
-                | "console.error"
-                | "console.warn"
-                | "console.info"
-                | "console.debug"
-                | "console.trace"
-                | "console.table"
-                | "Buffer.from"
-                | "Buffer.alloc"
-                | "Buffer.concat"
-                | "Buffer.isBuffer"
-                | "process.env"
-                | "process.cwd"
-                | "process.nextTick"
-                | "document.querySelector"
-                | "document.querySelectorAll"
-                | "document.getElementById"
-                | "document.getElementsByClassName"
-                | "document.getElementsByTagName"
-                | "document.createElement"
-                | "document.createTextNode"
-                | "document.addEventListener"
-                | "document.removeEventListener"
-                | "window.addEventListener"
-                | "window.removeEventListener"
-                | "window.dispatchEvent"
-                | "window.setTimeout"
-                | "window.clearTimeout"
-                | "window.setInterval"
-                | "window.clearInterval"
-                | "window.requestAnimationFrame"
-                | "window.cancelAnimationFrame"
-                | "localStorage.getItem"
-                | "localStorage.setItem"
-                | "localStorage.removeItem"
-                | "localStorage.clear"
-                | "sessionStorage.getItem"
-                | "sessionStorage.setItem"
-                | "sessionStorage.removeItem"
-                | "sessionStorage.clear"
-                | "Array.isArray"
-                | "Array.from"
-                | "Array.of"
-                | "getComputedStyle"
-        ) {
-            return true;
-        }
-        matches!(
-            symbol,
-            "parseInt"
-                | "parseFloat"
-                | "encodeURIComponent"
-                | "fetch"
-                | "alert"
-                | "confirm"
-                | "prompt"
-                | "String"
-                | "Number"
-                | "Reflect"
-                | "crypto"
-                | "Boolean"
-                | "setTimeout"
-                | "clearTimeout"
-                | "setInterval"
-                | "clearInterval"
-                | "string"
-                | "number"
-                | "boolean"
-                | "any"
-                | "unknown"
-                | "never"
-                | "void"
-                | "undefined"
-                | "null"
-                | "Promise"
-                | "Date"
-                | "CSS"
-                | "Array"
-                | "Record"
-                | "Map"
-                | "Set"
-                | "Object"
-                | "Function"
-                | "Symbol"
-                | "Error"
-                | "Uint8Array"
-                | "Partial"
-                | "Required"
-                | "Readonly"
-                | "Pick"
-                | "Omit"
-                | "Exclude"
-                | "Extract"
-                | "NonNullable"
-                | "ReturnType"
-                | "InstanceType"
-                | "Buffer"
-                | "__dirname"
-                | "__filename"
-                | "clearImmediate"
-                | "exports"
-                | "global"
-                | "globalThis"
-                | "module"
-                | "process"
-                | "require"
-                | "setImmediate"
-        )
+        builtins::is_builtin(symbol)
     }
     fn builtin_type(&self, name: &str) -> bool {
-        if browser_global_type(name) {
-            return true;
-        }
-        matches!(
-            name,
-            "string"
-                | "number"
-                | "boolean"
-                | "String"
-                | "Number"
-                | "Boolean"
-                | "Array"
-                | "Map"
-                | "Set"
-                | "Object"
-        )
+        builtins::is_builtin_type(name)
     }
 
     fn builtin_generic(&self, receiver: &str) -> bool {
         matches!(receiver, "Array" | "Map" | "Set")
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
-        match receiver {
-            "Web.Response" => matches!(
-                member,
-                "json" | "text" | "arrayBuffer" | "blob" | "formData" | "clone"
-            ),
-            "string" | "String" => matches!(
-                member,
-                "charAt"
-                    | "charCodeAt"
-                    | "codePointAt"
-                    | "concat"
-                    | "endsWith"
-                    | "includes"
-                    | "indexOf"
-                    | "lastIndexOf"
-                    | "match"
-                    | "matchAll"
-                    | "normalize"
-                    | "padEnd"
-                    | "padStart"
-                    | "repeat"
-                    | "replace"
-                    | "replaceAll"
-                    | "search"
-                    | "slice"
-                    | "split"
-                    | "startsWith"
-                    | "substring"
-                    | "toLowerCase"
-                    | "toUpperCase"
-                    | "trim"
-                    | "trimEnd"
-                    | "trimStart"
-                    | "at"
-            ),
-            "Array" => matches!(
-                member,
-                "at" | "concat"
-                    | "copyWithin"
-                    | "entries"
-                    | "every"
-                    | "fill"
-                    | "filter"
-                    | "find"
-                    | "findIndex"
-                    | "findLast"
-                    | "findLastIndex"
-                    | "flat"
-                    | "flatMap"
-                    | "forEach"
-                    | "includes"
-                    | "indexOf"
-                    | "join"
-                    | "keys"
-                    | "lastIndexOf"
-                    | "map"
-                    | "pop"
-                    | "push"
-                    | "reduce"
-                    | "reduceRight"
-                    | "reverse"
-                    | "shift"
-                    | "slice"
-                    | "some"
-                    | "sort"
-                    | "splice"
-                    | "unshift"
-                    | "values"
-            ),
-            "Map" => matches!(
-                member,
-                "clear"
-                    | "delete"
-                    | "entries"
-                    | "forEach"
-                    | "get"
-                    | "has"
-                    | "keys"
-                    | "set"
-                    | "values"
-            ),
-            "Set" => matches!(
-                member,
-                "add" | "clear" | "delete" | "entries" | "forEach" | "has" | "keys" | "values"
-            ),
-            _ => false,
-        }
+        builtins::is_builtin_member(receiver, member)
     }
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
@@ -1507,7 +464,7 @@ impl LanguageProfile for TypeScript {
             state: LanguageFileState::TypeScript(TypeScriptFileState::default()),
             ..Default::default()
         };
-        Self::imported_test_runners(root, source, &mut file);
+        runner_detection::imported_test_runners(root, source, &mut file);
         let scope_fact_needs =
             scope_facts::classify_scope_fact_needs(root, source, self.javascript);
         let needs_dom_scope_facts = scope_fact_needs.dom_scope_facts;
@@ -1577,7 +534,7 @@ impl LanguageProfile for TypeScript {
     ) -> FileContext {
         let mut file = self.prepare(root, source);
         file.rules = std::sync::Arc::clone(rules);
-        Self::configured_test_runners(root, source, &mut file);
+        runner_detection::configured_test_runners(root, source, &mut file);
         file
     }
 
@@ -1608,7 +565,7 @@ impl LanguageProfile for TypeScript {
         {
             return None;
         }
-        Self::callback_runner(node, source, file).or(Some("test_helper"))
+        runner_detection::callback_runner(node, source, file).or(Some("test_helper"))
     }
 
     fn finalize_file_visibility(
@@ -1632,7 +589,14 @@ impl LanguageProfile for TypeScript {
         name: &str,
         file: &FileContext,
     ) -> SymbolMetadata {
-        self.metadata_with_documented(node, source, name, file, value_flow::type_annotations::jsdoc(node, source).0)
+        metadata::metadata_with_documented(
+            self.javascript,
+            node,
+            source,
+            name,
+            file,
+            value_flow::type_annotations::jsdoc(node, source).0,
+        )
     }
 
     fn declaration(
@@ -1643,7 +607,14 @@ impl LanguageProfile for TypeScript {
         file: &FileContext,
     ) -> (SymbolMetadata, crate::semantic::ValueFlowFacts) {
         let (parameters, returned, _) = value_flow::type_annotations::jsdoc(node, source);
-        let metadata = self.metadata_with_documented(node, source, name, file, parameters);
+        let metadata = metadata::metadata_with_documented(
+            self.javascript,
+            node,
+            source,
+            name,
+            file,
+            parameters,
+        );
         let flow = value_flow::extract_with_return(node, source, || returned);
         (metadata, flow)
     }
@@ -1753,24 +724,18 @@ impl LanguageProfile for TypeScript {
         let kind = ctx.kind();
         if kind == "program" {
             if let Some(owner) = facts.nodes.first() {
-                TS_SCRATCH.with(|scratch| {
-                    let mut scratch = scratch.borrow_mut();
-                    if scratch.path != owner.path {
-                        scratch.reset();
-                        scratch.path.clone_from(&owner.path);
-                    }
-                });
+                deferred::reset_for_file(&owner.path);
             }
             return;
         }
         if !self.javascript && kind == "identifier" {
-            record_ts_identifier_candidate(ctx);
+            deferred::record_ts_identifier_candidate(ctx);
         }
         if kind == "member_expression" {
-            record_ts_member_candidate(ctx, facts);
+            deferred::record_ts_member_candidate(ctx, facts);
         }
         if self.javascript {
-            record_js_mutation_target(ctx, facts);
+            deferred::record_js_mutation_target(ctx, facts);
         }
         let span = relations::RelationSpan::from_ctx(ctx);
         mark_static_ts_field(ctx, facts);
@@ -1798,7 +763,13 @@ impl LanguageProfile for TypeScript {
             routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);
         }
         if matches!(ctx.node.kind(), "call_expression" | "object") {
-            routes::registration::registration_with_context(ctx, facts, symbols, rule_ir, route_context);
+            routes::registration::registration_with_context(
+                ctx,
+                facts,
+                symbols,
+                rule_ir,
+                route_context,
+            );
             routes::registration::object_registration(ctx, facts, symbols, rules, self.id());
             routes::client_calls::client_call(ctx, facts, rules, self.id());
             extract_configuration(ctx, facts, rules, projections);
@@ -1806,11 +777,7 @@ impl LanguageProfile for TypeScript {
         self.extract_routes(ctx, facts, symbols);
     }
     fn finish(&self, facts: &mut Facts) {
-        let candidates = TS_SCRATCH.with(|s| std::mem::take(&mut s.borrow_mut().candidates));
-        finish_ts_identifier_candidates(facts, candidates);
-        if self.javascript {
-            finish_js_prototypes(facts);
-        }
+        deferred::finish(facts, self.javascript);
         relations::implicit_fields(facts);
     }
 }
@@ -1821,12 +788,16 @@ fn normalize_dynamic_call_reference(
     facts: &mut Facts,
     reference_count: usize,
 ) {
-    if let Some(reference) = facts.references.get_mut(reference_count).filter(|reference| {
-        reference.dynamic
-            && reference.source == ctx.owner
-            && reference.kind == "calls"
-            && reference.line == ctx.line()
-    }) {
+    if let Some(reference) = facts
+        .references
+        .get_mut(reference_count)
+        .filter(|reference| {
+            reference.dynamic
+                && reference.source == ctx.owner
+                && reference.kind == "calls"
+                && reference.line == ctx.line()
+        })
+    {
         if let Some(function) = ctx.node.child_by_field_name("function") {
             if let Some(expression) = static_member_callee(function, ctx.source) {
                 // Retain the existing direct JavaScript literal/optional
@@ -1838,9 +809,9 @@ fn normalize_dynamic_call_reference(
                     && (function.kind() == "subscript_expression"
                         || (function.child_by_field_name("optional_chain").is_some()
                             && expression.rsplit_once('.').is_some_and(|(_, member)| {
-                                member
-                                    .bytes()
-                                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+                                member.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
+                                })
                             })))
                 {
                     reference.expression = expression;
@@ -1861,470 +832,6 @@ fn normalize_dynamic_call_reference(
     }
 }
 
-fn finish_ts_identifier_candidates(facts: &mut Facts, candidates: Vec<TsCandidate>) {
-    if candidates.is_empty() {
-        return;
-    }
-    let enums: HashSet<&str> = facts
-        .nodes
-        .iter()
-        .filter(|node| node.kind == crate::models::tags::NodeKind::Enum)
-        .map(|node| node.name.as_str())
-        .collect();
-    let imports: HashSet<String> = facts
-        .references
-        .iter()
-        .filter(|reference| reference.kind == "imports")
-        .filter_map(|reference| reference.alias.clone())
-        .collect();
-    let type_imports: HashSet<String> = facts
-        .references
-        .iter()
-        .filter(|reference| {
-            reference.kind == "imports"
-                && matches!(
-                    reference.receiver_hint.as_ref(),
-                    Some(ReceiverHint::TypeOnlyImport)
-                )
-        })
-        .filter_map(|reference| reference.alias.clone())
-        .collect();
-    let bindings: HashMap<&str, HashSet<&str>> = facts
-        .nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node.binding_names().collect()))
-        .collect();
-    for candidate in candidates {
-        let Some(local_names) = bindings.get(candidate.source.as_str()) else {
-            continue;
-        };
-        if !candidate.is_member {
-            if type_imports.contains(&candidate.expression) {
-                facts.references.push(simple_reference(
-                    candidate.source,
-                    candidate.expression,
-                    "references",
-                    candidate.line,
-                    candidate.column,
-                    Some(ReceiverHint::TypeOnlyImport),
-                ));
-            }
-            continue;
-        }
-        let Some((receiver, _)) = candidate.expression.split_once('.') else {
-            continue;
-        };
-        if enums.contains(receiver)
-            || imports.contains(receiver)
-            || local_names.contains(receiver)
-            || matches!(
-                receiver,
-                "navigator" | "location" | "history" | "performance" | "crypto"
-            )
-        {
-            let hint = type_imports
-                .contains(receiver)
-                .then_some(ReceiverHint::TypeOnlyImport);
-            facts.references.push(simple_reference(
-                candidate.source,
-                candidate.expression,
-                "references",
-                candidate.line,
-                candidate.column,
-                hint,
-            ));
-        }
-    }
-}
-
-fn finish_js_prototypes(facts: &mut Facts) {
-    let (
-        writes,
-        write_overflow,
-        prototype_aliases,
-        alias_overflow,
-        assigned,
-        assignment_overflow,
-    ) = TS_SCRATCH.with(|s| {
-        let mut b = s.borrow_mut();
-        let writes = std::mem::take(&mut b.writes);
-        let write_overflow = b.write_overflow;
-        let prototype_aliases = std::mem::take(&mut b.aliases);
-        let alias_overflow = b.alias_overflow;
-        let assigned = std::mem::take(&mut b.assigned);
-        let assignment_overflow = b.assignment_overflow;
-        b.reset();
-        (
-            writes,
-            write_overflow,
-            prototype_aliases,
-            alias_overflow,
-            assigned,
-            assignment_overflow,
-        )
-    });
-    if prototype_aliases.is_empty()
-        && !facts
-            .nodes
-            .iter()
-            .any(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
-    {
-        relations::implicit_fields(facts);
-        return;
-    }
-    let Some(module) = facts.nodes.iter_mut().find(|node| node.kind == crate::models::tags::NodeKind::Module) else {
-        return;
-    };
-    let module_id = module.id.clone();
-    let module_qualname = module.qualname.clone();
-    let rebound: std::collections::HashSet<String> =
-        module.rebinding_names().map(str::to_owned).collect();
-    let declarations: std::collections::HashSet<&str> = facts
-        .edges
-        .iter()
-        .filter(|edge| {
-            edge.src == module_id
-                && edge.kind == "contains"
-                && matches!(
-                    edge.evidence.as_str(),
-                    "class_declaration" | "function_declaration"
-                )
-        })
-        .map(|edge| edge.dst.as_str())
-        .collect();
-    let mut direct_constructors: std::collections::HashMap<&str, Vec<&Node>> =
-        std::collections::HashMap::new();
-    for node in facts
-        .nodes
-        .iter()
-        .filter(|node| declarations.contains(node.id.as_str()))
-    {
-        direct_constructors
-            .entry(node.qualname.as_str())
-            .or_default()
-            .push(node);
-    }
-    let parents: std::collections::HashMap<&str, &str> = facts
-        .edges
-        .iter()
-        .filter(|edge| edge.kind == "contains")
-        .map(|edge| (edge.dst.as_str(), edge.src.as_str()))
-        .collect();
-    let mut methods = std::collections::HashSet::new();
-    let mut constructor_ids = std::collections::HashSet::new();
-    let mut valid_aliases = Vec::new();
-    for method in facts
-        .nodes
-        .iter()
-        .filter(|node| *node.detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE) == true)
-    {
-        let Some(owner) = method.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE).as_str() else {
-            continue;
-        };
-        let key = format!("{owner}.{}", method.name);
-        if write_overflow
-            || assignment_overflow
-            || writes.get(key.as_str()).copied() != Some(1)
-            || rebound.contains(owner)
-            || assigned.contains(owner)
-        {
-            continue;
-        }
-        let qualname = format!("{module_qualname}.{owner}");
-        let Some([constructor]) = direct_constructors
-            .get(qualname.as_str())
-            .map(Vec::as_slice)
-        else {
-            continue;
-        };
-        if constructor.kind == crate::models::tags::NodeKind::Class
-            && (constructor.line > method.line
-                || (constructor.line == method.line
-                    && constructor.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0)
-                        >= method.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0)))
-        {
-            continue;
-        }
-        methods.insert(method.id.clone());
-        if constructor.kind == crate::models::tags::NodeKind::Function {
-            constructor_ids.insert(constructor.id.clone());
-        }
-    }
-    if !write_overflow && !assignment_overflow && !alias_overflow {
-        collect_valid_prototype_aliases(
-            &prototype_aliases,
-            &module_qualname,
-            &writes,
-            &rebound,
-            &assigned,
-            &direct_constructors,
-            &mut methods,
-            &mut constructor_ids,
-            &mut valid_aliases,
-        );
-    }
-    let valid_methods: std::collections::HashMap<String, String> = facts
-        .nodes
-        .iter()
-        .filter(|node| methods.contains(&node.id))
-        .filter_map(|node| {
-            node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
-                .as_str()
-                .map(|owner| (node.id.clone(), owner.to_owned()))
-        })
-        .collect();
-    for node in &mut facts.nodes {
-        if let Some((_, owner, member, line, column)) =
-            valid_aliases.iter().find(|(id, ..)| *id == node.id)
-        {
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE, serde_json::json!(true));
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_MEMBER, serde_json::json!(member));
-            node.set_detail(crate::models::details::NodeDetailKey::RECEIVER_TYPE, serde_json::json!(owner));
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE, serde_json::json!(line));
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_COLUMN, serde_json::json!(column));
-        }
-        if methods.contains(&node.id) {
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_VALID, serde_json::json!(true));
-        }
-        if constructor_ids.contains(&node.id) {
-            node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR, serde_json::json!(true));
-        }
-        if node.kind == crate::models::tags::NodeKind::Function && *node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this" {
-            let receiver = node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE).as_str();
-            let mut ancestor = node.id.as_str();
-            for _ in 0..16 {
-                let Some(parent) = parents.get(ancestor).copied() else {
-                    break;
-                };
-                if valid_methods
-                    .get(parent)
-                    .is_some_and(|owner| Some(owner.as_str()) == receiver)
-                {
-                    node.set_detail(crate::models::details::NodeDetailKey::PROTOTYPE_LEXICAL_THIS, serde_json::json!(true));
-                    break;
-                }
-                ancestor = parent;
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_valid_prototype_aliases(
-    prototype_aliases: &[JsPrototypeAlias],
-    module_qualname: &str,
-    writes: &std::collections::HashMap<String, u64>,
-    rebound: &std::collections::HashSet<String>,
-    assigned: &std::collections::HashSet<String>,
-    direct_constructors: &std::collections::HashMap<&str, Vec<&Node>>,
-    methods: &mut std::collections::HashSet<String>,
-    constructor_ids: &mut std::collections::HashSet<String>,
-    valid_aliases: &mut Vec<(String, String, String, usize, usize)>,
-) {
-    let mut target_counts = std::collections::HashMap::<&str, usize>::new();
-    for alias in prototype_aliases {
-        *target_counts
-            .entry(alias.implementation.as_str())
-            .or_default() += 1;
-    }
-    for alias in prototype_aliases {
-        let key = format!("{}.{}", alias.owner, alias.member);
-        if writes.get(key.as_str()).copied() != Some(1)
-            || rebound.contains(&alias.owner)
-            || assigned.contains(&alias.owner)
-            || rebound.contains(&alias.implementation)
-            || assigned.contains(&alias.implementation)
-            || target_counts.get(alias.implementation.as_str()) != Some(&1)
-        {
-            continue;
-        }
-        let owner_qualname = format!("{module_qualname}.{}", alias.owner);
-        let implementation_qualname = format!("{module_qualname}.{}", alias.implementation);
-        let (Some([constructor]), Some([function])) = (
-            direct_constructors
-                .get(owner_qualname.as_str())
-                .map(Vec::as_slice),
-            direct_constructors
-                .get(implementation_qualname.as_str())
-                .map(Vec::as_slice),
-        ) else {
-            continue;
-        };
-        if function.kind != crate::models::tags::NodeKind::Function
-            || (
-                function.line,
-                function.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0),
-            ) >= (alias.line, alias.column as u64)
-            || (
-                constructor.line,
-                constructor.detail_entry(crate::models::details::NodeDetailKey::COLUMN).as_u64().unwrap_or(0),
-            ) >= (alias.line, alias.column as u64)
-        {
-            continue;
-        }
-        methods.insert(function.id.clone());
-        if constructor.kind == crate::models::tags::NodeKind::Function {
-            constructor_ids.insert(constructor.id.clone());
-        }
-        valid_aliases.push((
-            function.id.clone(),
-            alias.owner.clone(),
-            alias.member.clone(),
-            alias.line,
-            alias.column,
-        ));
-    }
-}
-
-fn record_ts_identifier_candidate(ctx: &SyntaxContext<'_, '_>) {
-    let runtime_value = ctx.parent().is_some_and(|parent| {
-        let pkind = parent.kind();
-        (pkind == "variable_declarator"
-            && parent.child_by_field_name("value") == Some(ctx.node))
-            || (pkind == "assignment_expression"
-                && parent.child_by_field_name("right") == Some(ctx.node))
-            || (matches!(pkind, "return_statement" | "arguments" | "array")
-                && (0..parent.named_child_count())
-                    .any(|index| parent.named_child(index) == Some(ctx.node)))
-    });
-    if runtime_value {
-        TS_SCRATCH.with(|s| {
-            s.borrow_mut().candidates.push(TsCandidate {
-                source: ctx.owner.into(),
-                expression: text(ctx.node, ctx.source).into(),
-                line: ctx.line(),
-                column: ctx.node.start_position().column,
-                is_member: false,
-            });
-        });
-    }
-}
-
-fn record_ts_member_candidate(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    let (called, write_only) = ctx.parent().map_or((false, false), |parent| {
-        let parent_kind = parent.kind();
-        (
-            parent_kind == "call_expression"
-                && parent.child_by_field_name("function") == Some(ctx.node),
-            (matches!(
-                parent_kind,
-                "assignment_expression" | "augmented_assignment_expression"
-            ) && parent.child_by_field_name("left") == Some(ctx.node))
-                || parent_kind == "update_expression"
-                || (parent_kind == "unary_expression"
-                    && text(parent, ctx.source).trim_start().starts_with("delete ")),
-        )
-    });
-    if called || write_only {
-        return;
-    }
-    if let Some(hint @ ReceiverHint::TypedCallResult { .. }) =
-        value_flow::computed_member_hint(ctx.node, ctx.source, ctx.offset, true)
-    {
-        facts.references.push(simple_reference(
-            ctx.owner,
-            text(ctx.node, ctx.source),
-            "references",
-            ctx.line(),
-            ctx.node.start_position().column,
-            Some(hint),
-        ));
-    }
-    if let (Some(object), Some(property)) = (
-        ctx.node
-            .child_by_field_name("object")
-            .filter(|object| object.kind() == "identifier"),
-        ctx.node
-            .child_by_field_name("property")
-            .filter(|property| property.kind() == "property_identifier"),
-    ) {
-        TS_SCRATCH.with(|s| {
-            s.borrow_mut().candidates.push(TsCandidate {
-                source: ctx.owner.into(),
-                expression: format!(
-                    "{}.{}",
-                    text(object, ctx.source),
-                    text(property, ctx.source)
-                ),
-                line: ctx.line(),
-                column: ctx.node.start_position().column,
-                is_member: true,
-            });
-        });
-    }
-}
-
-fn record_js_mutation_target(ctx: &SyntaxContext<'_, '_>, facts: &Facts) {
-    let is_mutation_kind = matches!(
-        ctx.node.kind(),
-        "assignment_expression" | "augmented_assignment_expression"
-    ) || (ctx.node.kind() == "unary_expression"
-        && ctx
-            .node
-            .child(0)
-            .is_some_and(|operator| operator.kind() == "delete"));
-    if !is_mutation_kind
-        || !facts
-            .nodes
-            .first()
-            .is_some_and(|node| node.kind == crate::models::tags::NodeKind::Module)
-    {
-        return;
-    }
-    let Some(left) = ctx
-        .node
-        .child_by_field_name("left")
-        .or_else(|| ctx.node.child_by_field_name("argument"))
-    else {
-        return;
-    };
-    TS_SCRATCH.with(|scratch| {
-        let mut s = scratch.borrow_mut();
-        if let Some(target) = (left.kind() == "identifier")
-            .then(|| text(left, ctx.source))
-            .or_else(|| direct_prototype_owner(left, ctx.source))
-        {
-            if !s.assigned.contains(target) {
-                if target.len() <= 128 && s.assigned.len() < 64 {
-                    s.assigned.insert(target.to_owned());
-                } else {
-                    s.assignment_overflow = true;
-                }
-            }
-        }
-        if let Some((owner, member)) = prototype_target(left, ctx.source) {
-            if !s.write_overflow {
-                let key = format!("{owner}.{member}");
-                if let Some(count) = s.writes.get_mut(&key) {
-                    *count = 2;
-                } else if s.writes.len() < 64 {
-                    s.writes.insert(key, 1);
-                } else {
-                    s.writes.clear();
-                    s.write_overflow = true;
-                }
-            }
-        }
-        if let Some((owner, member, implementation)) =
-            prototype_identifier_assignment(ctx.node, ctx.source)
-        {
-            if s.aliases.len() < 64
-                && owner.len() + member.len() + implementation.len() <= 192
-            {
-                s.aliases.push(JsPrototypeAlias {
-                    owner: owner.to_owned(),
-                    member: member.to_owned(),
-                    implementation: implementation.to_owned(),
-                    line: ctx.line(),
-                    column: ctx.node.start_position().column,
-                });
-            } else {
-                s.alias_overflow = true;
-            }
-        }
-    });
-}
-
 fn mark_static_ts_field(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if !matches!(
         ctx.node.kind(),
@@ -2342,9 +849,14 @@ fn mark_static_ts_field(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let qualname = format!("{}.{}", owner.qualname, name);
         let path = owner.path.clone();
         if let Some(field) = facts.nodes.iter_mut().find(|node| {
-            node.path == path && node.kind == crate::models::tags::NodeKind::Field && node.qualname == qualname
+            node.path == path
+                && node.kind == crate::models::tags::NodeKind::Field
+                && node.qualname == qualname
         }) {
-            field.set_detail(crate::models::details::NodeDetailKey::IS_STATIC, serde_json::json!(true));
+            field.set_detail(
+                crate::models::details::NodeDetailKey::IS_STATIC,
+                serde_json::json!(true),
+            );
         }
     }
 }

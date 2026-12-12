@@ -78,7 +78,9 @@ fn is_out_of_line_method(node: Syntax<'_>) -> bool {
             .is_some_and(|p| p.kind() == "field_declaration_list")
         && node
             .child_by_field_name("declarator")
-            .is_some_and(|declarator| syntax::declarator(declarator).kind() == "qualified_identifier")
+            .is_some_and(|declarator| {
+                syntax::declarator(declarator).kind() == "qualified_identifier"
+            })
 }
 
 fn out_of_line_method_parts<'a>(node: Syntax<'_>, source: &'a str) -> Option<(&'a str, &'a str)> {

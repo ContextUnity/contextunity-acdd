@@ -22,6 +22,7 @@ Claim context (`acdd_claim` / `acdd claim`) supplies `ClaimResp` (`guidance`, `c
 
 Before terminal `handoff`, run the repository's `run_tests` gate (`acdd verify run_tests` in `.acdd/workflows/default.yaml`) or execute each command from the repository root:
 
+0. `cargo fmt --all -- --check && bash -o pipefail -c "git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --"` (run under `pipefail` so a failing `git ls-files` fails the check; the per-file `rustfmt` pass covers modules `cargo fmt` never visits, such as build-script `include!` targets, and matches the pre-commit hook)
 1. `cargo test --test commitment_integrity`
 2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 3. `cargo test -p acdd-core --lib && cargo test -p acdd-spec --lib && cargo test -p acdd-state --lib` (and `cargo test --workspace --lib` covering all 4 library crates `acdd-core`, `acdd-spec`, `acdd-index`, `acdd-state`, and root `--lib`)

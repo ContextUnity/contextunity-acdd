@@ -539,7 +539,10 @@ pub(super) fn finalize_projections(
     if !typed {
         for node in &mut facts.nodes {
             if let Some(state) = store.state(node) {
-                node.set_detail(crate::models::details::NodeDetailKey::VALUE_FLOW, serde_json::json!(state.view()));
+                node.set_detail(
+                    crate::models::details::NodeDetailKey::VALUE_FLOW,
+                    serde_json::json!(state.view()),
+                );
             }
         }
     }
@@ -638,7 +641,9 @@ pub(super) fn returned_object(object: Syntax<'_>) -> Option<Syntax<'_>> {
     let expression = unparenthesized_object(object);
     let enclosing = expression.parent()?;
     if enclosing.kind() == "expression_statement"
-        && object.parent().is_some_and(|parent| parent.kind() == "parenthesized_expression")
+        && object
+            .parent()
+            .is_some_and(|parent| parent.kind() == "parenthesized_expression")
         && enclosing
             .parent()
             .is_some_and(|program| program.kind() == "program" && program.named_child_count() == 1)
@@ -670,7 +675,9 @@ fn factory_call_callee<'a>(object: Syntax<'_>, source: &'a str) -> Option<&'a st
     if enclosing.kind() != "arguments" {
         return None;
     }
-    let call = enclosing.parent().filter(|n| n.kind() == "call_expression")?;
+    let call = enclosing
+        .parent()
+        .filter(|n| n.kind() == "call_expression")?;
     call.child_by_field_name("function")
         .map(|fun| text(fun, source))
 }
@@ -785,9 +792,9 @@ pub(super) fn factory_ownership(
 ) -> Option<crate::semantic::ObjectOwnershipFact> {
     configured_factory_object(object, source, rules)?;
     let callee = factory_call_callee(object, source)?;
-    rules
-        .iter()
-        .find_map(|rule| manifests::semantic::rule_operations::execute_object_factory_rule(rule, callee))
+    rules.iter().find_map(|rule| {
+        manifests::semantic::rule_operations::execute_object_factory_rule(rule, callee)
+    })
 }
 
 pub(super) fn object_marker(

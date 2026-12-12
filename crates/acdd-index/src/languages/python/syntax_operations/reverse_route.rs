@@ -50,7 +50,9 @@ fn imported_module(
                 .count()
         })
         .sum::<usize>();
-    if super::super::template_loaders::binding_count(root, source, binding) + implicit_dotted_imports != 1
+    if super::super::template_loaders::binding_count(root, source, binding)
+        + implicit_dotted_imports
+        != 1
     {
         return false;
     }
@@ -191,7 +193,14 @@ fn named_route_key(
         });
     let root = root?;
     let imported = direct_alias.is_some_and(|alias| {
-        super::super::template_loaders::imported(root, source, alias, module, export, node.start_byte())
+        super::super::template_loaders::imported(
+            root,
+            source,
+            alias,
+            module,
+            export,
+            node.start_byte(),
+        )
     });
     let module_imported = module_expression.is_some_and(|expression| {
         let binding = expression.split('.').next().unwrap_or("");

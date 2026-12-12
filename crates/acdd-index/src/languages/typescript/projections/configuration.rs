@@ -243,7 +243,11 @@ pub(in super::super) fn extract_configuration(
     rules: &LanguageContext,
     projections: &mut HashMap<String, ValueFlowFacts>,
 ) {
-    let Some(module) = facts.nodes.iter_mut().find(|node| node.kind == crate::models::tags::NodeKind::Module) else {
+    let Some(module) = facts
+        .nodes
+        .iter_mut()
+        .find(|node| node.kind == crate::models::tags::NodeKind::Module)
+    else {
         return;
     };
     for rule in &rules.syntax_rules {

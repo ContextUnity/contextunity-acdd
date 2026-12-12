@@ -80,13 +80,21 @@ fn scan_export_imports_and_mutations<'a>(
 fn collect_es_export_statement(node: Syntax<'_>, source: &str, result: &mut Vec<ExportBinding>) {
     let module = field(node, source, "source").map(|module| module.trim_matches(['\'', '"']));
     let type_only = text(node, source).trim_start().starts_with("export type ");
-    let default = text(node, source).trim_start().starts_with("export default ");
+    let default = text(node, source)
+        .trim_start()
+        .starts_with("export default ");
     if default {
         if let Some(local) = node
             .child_by_field_name("value")
             .filter(|value| value.kind() == "identifier")
         {
-            result.push(binding("default", Some(text(local, source)), None, false, false));
+            result.push(binding(
+                "default",
+                Some(text(local, source)),
+                None,
+                false,
+                false,
+            ));
         }
     }
     let mut cursor = node.walk();
@@ -243,10 +251,7 @@ fn collect_commonjs_object_exports(
             item.child_by_field_name("key"),
             item.child_by_field_name("value"),
         ) {
-            if !matches!(
-                key.kind(),
-                "property_identifier" | "identifier" | "string"
-            ) {
+            if !matches!(key.kind(), "property_identifier" | "identifier" | "string") {
                 *commonjs_invalidated = true;
             }
             if value.kind() == "identifier" {

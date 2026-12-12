@@ -83,12 +83,9 @@ pub(crate) fn imported_callable_names(
     };
     let mut bound = Vec::new();
     collect_use(argument, source, "", &mut bound);
-    out.extend(
-        bound
-            .into_iter()
-            .map(|(_, local)| local)
-            .filter(|local| local == "*" || local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')),
-    );
+    out.extend(bound.into_iter().map(|(_, local)| local).filter(|local| {
+        local == "*" || local.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+    }));
 }
 
 /// A scoped path rebuilt from its parsed components without generic arguments
@@ -108,8 +105,9 @@ pub(crate) fn path_without_generics<'a>(
         "generic_type" | "generic_type_with_turbofish" => {
             part("type").map_or_else(Default::default, |ty| path_without_generics(ty, source))
         }
-        "generic_function" => part("function")
-            .map_or_else(Default::default, |function| path_without_generics(function, source)),
+        "generic_function" => part("function").map_or_else(Default::default, |function| {
+            path_without_generics(function, source)
+        }),
         _ => text(node, source).trim().into(),
     }
 }

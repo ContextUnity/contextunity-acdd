@@ -1,0 +1,185 @@
+//! TS/JS syntax-grammar specs and declaration-node symbol-kind classification.
+
+use super::mutations;
+use super::projections::{
+    configured_projection_object, projected_object, returned_object, same_object_prepared,
+};
+use super::prototypes::prototype_assignment;
+use super::types::kind;
+use crate::ast::syntax::Syntax;
+use crate::languages::context::FileContext;
+use crate::languages::types::SyntaxGrammarSpec;
+
+pub(super) fn ts_symbol_with_parent(
+    javascript: bool,
+    node: Syntax<'_>,
+    node_kind: &str,
+    parent: Option<Option<Syntax<'_>>>,
+    source: &str,
+    file: Option<&FileContext>,
+) -> Option<&'static str> {
+    let parent_node = || parent.unwrap_or_else(|| node.parent());
+    let is_value_pair = || {
+        node_kind == "pair"
+            && node
+                .child_by_field_name("key")
+                .is_some_and(|key| matches!(key.kind(), "property_identifier" | "identifier"))
+            && node.child_by_field_name("value").is_some_and(|value| {
+                !matches!(value.kind(), "arrow_function" | "function_expression")
+            })
+    };
+    if let Some(file) = file {
+        if configured_projection_object(
+            node,
+            source,
+            &file.rules.syntax_rules,
+            file.rules.has_object_call_definitions,
+        ) {
+            return Some("object");
+        }
+        if is_value_pair()
+            && parent_node().is_some_and(|object| {
+                if javascript {
+                    same_object_prepared(
+                        object,
+                        source,
+                        &file.rules.syntax_rules,
+                        file.rules.has_factory_members,
+                        file.rules.has_object_call_definitions,
+                    )
+                    .is_some()
+                } else {
+                    projected_object(object, source, &file.rules).is_some()
+                }
+            })
+        {
+            return Some("field");
+        }
+        if javascript && node_kind == "pair" {
+            return kind(node_kind);
+        }
+    }
+    if javascript && prototype_assignment(node, source).is_some() {
+        return Some("method");
+    }
+    if !javascript {
+        if node_kind == "property_identifier"
+            && parent_node().is_some_and(|p| p.kind() == "enum_body")
+        {
+            return Some("field");
+        }
+        if node_kind == "enum_assignment"
+            && !node
+                .child_by_field_name("name")
+                .is_some_and(|name| name.kind() == "property_identifier")
+        {
+            return None;
+        }
+    }
+    if javascript && is_value_pair() && parent_node().and_then(returned_object).is_some() {
+        return Some("field");
+    }
+    if node_kind == "field_definition"
+        && !node
+            .child_by_field_name("property")
+            .is_some_and(|property| property.kind() == "property_identifier")
+    {
+        return None;
+    }
+    kind(node_kind)
+}
+
+pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    declarations: &[
+        ("function_declaration", "function"),
+        ("generator_function_declaration", "function"),
+        ("arrow_function", "function"),
+        ("function_expression", "function"),
+        ("generator_function", "function"),
+        ("method_definition", "method"),
+        ("method_signature", "method"),
+        ("class_declaration", "class"),
+        ("class", "class"),
+        ("enum_declaration", "enum"),
+        ("enum_assignment", "field"),
+        ("interface_declaration", "interface"),
+        ("type_alias_declaration", "type"),
+        ("property_identifier", "field"),
+        ("object", "object"),
+        ("array", "object"),
+        ("pair", "field"),
+        ("assignment_expression", "method"),
+    ],
+    references: &[
+        "call_expression",
+        "new_expression",
+        "member_expression",
+        "string",
+        "template_string",
+    ],
+    scopes: &[
+        "program",
+        "function_declaration",
+        "generator_function_declaration",
+        "arrow_function",
+        "function_expression",
+        "generator_function",
+        "method_definition",
+        "class_declaration",
+        "class",
+    ],
+    imports: &[
+        "import_statement",
+        "export_statement",
+        "assignment_expression",
+        "variable_declarator",
+    ],
+    comments: &["comment"],
+    mutations: mutations::TS_KINDS,
+    ..SyntaxGrammarSpec::DEFAULT
+};
+
+pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    declarations: &[
+        ("function_declaration", "function"),
+        ("generator_function_declaration", "function"),
+        ("arrow_function", "function"),
+        ("function_expression", "function"),
+        ("generator_function", "function"),
+        ("method_definition", "method"),
+        ("class_declaration", "class"),
+        ("class", "class"),
+        ("field_definition", "field"),
+        ("object", "object"),
+        ("array", "object"),
+        ("pair", "field"),
+        ("assignment_expression", "method"),
+    ],
+    references: &[
+        "call_expression",
+        "new_expression",
+        "member_expression",
+        "string",
+        "template_string",
+    ],
+    scopes: &[
+        "program",
+        "function_declaration",
+        "generator_function_declaration",
+        "arrow_function",
+        "function_expression",
+        "generator_function",
+        "method_definition",
+        "class_declaration",
+        "class",
+    ],
+    imports: &[
+        "import_statement",
+        "export_statement",
+        "assignment_expression",
+        "variable_declarator",
+    ],
+    comments: &["comment"],
+    mutations: mutations::JS_KINDS,
+    ..SyntaxGrammarSpec::DEFAULT
+};

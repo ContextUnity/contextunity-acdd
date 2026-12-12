@@ -1,9 +1,9 @@
 use super::super::common::module_scope;
 use super::super::template_loaders::BindingWrites;
 use super::prepared_state::PREPARED_SYNTAX_CONTEXT;
+use crate::ast::syntax::text;
 use crate::languages::manifests::syntax::SyntaxOperation;
 use crate::languages::routes::RouteContext;
-use crate::ast::syntax::text;
 use crate::models::Facts;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
@@ -382,7 +382,10 @@ pub(in super::super) fn has_class_registration_import() -> bool {
     })
 }
 
-pub(in super::super) fn extract_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
+pub(in super::super) fn extract_class_method_registrations(
+    facts: &mut Facts,
+    lexical: &RouteContext,
+) {
     PREPARED_SYNTAX_CONTEXT.with(|context| {
         let context = context.borrow();
         let Some(context) = context.as_ref() else { return };

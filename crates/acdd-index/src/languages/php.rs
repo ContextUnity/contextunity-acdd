@@ -60,10 +60,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     assignments: &["assignment_expression"],
     constructors: &["object_creation_expression"],
-    member_calls: &[
-        "member_call_expression",
-        "nullsafe_member_call_expression",
-    ],
+    member_calls: &["member_call_expression", "nullsafe_member_call_expression"],
     heritage: &["base_clause", "class_interface_clause"],
     conditionals: &[
         "if_statement",
@@ -171,7 +168,8 @@ impl LanguageProfile for Php {
         })
     }
     fn receiver(&self, name: &str, owner: &Node) -> bool {
-        name == "this" && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this"
+        name == "this"
+            && *owner.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this"
     }
     fn metadata(
         &self,
@@ -213,7 +211,9 @@ impl LanguageProfile for Php {
             if let Some(target) = target {
                 let full_target = if ctx.kind() == "namespace_use_group_clause" {
                     ctx.ancestor(2)
-                        .and_then(|declaration| syntax::named(declaration, ctx.source, &["namespace_name"]))
+                        .and_then(|declaration| {
+                            syntax::named(declaration, ctx.source, &["namespace_name"])
+                        })
                         .map(|prefix| format!("{}\\{target}", prefix.trim_end_matches('\\')))
                 } else {
                     None
@@ -275,19 +275,17 @@ impl LanguageProfile for Php {
                             .iter()
                             .find(|n| n.id == ctx.owner)
                             .is_some_and(|n| {
-                                n.kind == crate::models::tags::NodeKind::Method && *n.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME) == "this"
+                                n.kind == crate::models::tags::NodeKind::Method
+                                    && *n.detail_entry(
+                                        crate::models::details::NodeDetailKey::RECEIVER_NAME,
+                                    ) == "this"
                             });
                     let expression = format!(
                         "{}.{}",
                         if proven_this { "this" } else { receiver_text },
                         text(name, ctx.source)
                     );
-                    syntax::call_reference(
-                        ctx,
-                        facts,
-                        &expression,
-                        name.kind() == "variable_name",
-                    );
+                    syntax::call_reference(ctx, facts, &expression, name.kind() == "variable_name");
                 }
             }
             "object_creation_expression" => {
