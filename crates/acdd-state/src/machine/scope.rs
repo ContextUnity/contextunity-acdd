@@ -183,12 +183,15 @@ const AUTO_LAZY_SCOPE_REASON: &str = "auto:lazy_scope";
 
 /// Plan a pure `extended_scope` auto-admission for non-protected `changed_paths` under
 /// [`ScopeMode::Lazy`] without bumping `contract_revision` or invalidating the active claim.
-pub(crate) fn plan_auto_admit_lazy_scope(
+/// Each path faces the same `owners` and cross-task reservation checks as manual `extend_scope`
+/// and fails closed with the same error.
+pub fn plan_auto_admit_lazy_scope(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
     obs: &ValidatedObservations,
     node: &GateNodeRecord,
     changed_paths: &[String],
+    owners: &[String],
 ) -> Result<Option<TransitionPlan>, AcddError> {
     if effective_scope_mode(snapshot, node) != ScopeMode::Lazy || changed_paths.is_empty() {
         return Ok(None);
@@ -210,6 +213,14 @@ pub(crate) fn plan_auto_admit_lazy_scope(
         {
             continue;
         }
+        check_scope_admission(
+            snapshot,
+            profile,
+            &policy,
+            &task_node.node_id,
+            &norm,
+            owners,
+        )?;
         if !new_extended.iter().any(|e| e.path == norm)
             && !task_node.scope.iter().any(|s| s == &norm)
         {
@@ -232,6 +243,37 @@ pub(crate) fn plan_auto_admit_lazy_scope(
         None,
         false,
     )))
+}
+
+/// Single admission policy shared by manual `extend_scope` and lazy verify auto-admission:
+/// spec `owners` confinement, then reservations of every non-terminal (incl. pending) task.
+fn check_scope_admission(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    policy: &acdd_core::path_policy::WorkspacePathPolicy,
+    task_id: &str,
+    norm: &str,
+    owners: &[String],
+) -> Result<(), AcddError> {
+    if !owners.is_empty() && !within_owners(policy, norm, owners) {
+        return Err(AcddError::new(
+            ErrorCode::OutOfScopeChanges,
+            format!("extend_scope path '{norm}' is outside the spec owners roots"),
+        )
+        .with_hint(format!(
+            "extend only inside owners [{}], or amend the spec owners and run `acdd sync`",
+            owners.join(", ")
+        )));
+    }
+    check_task_scope_overlap(
+        snapshot,
+        Some(profile),
+        task_id,
+        None,
+        &[norm.to_owned()],
+        &format!("extend_scope path '{norm}' conflicts with"),
+        ScopeContention::Reserved,
+    )
 }
 
 /// Whether `norm` (a path or glob) stays inside the spec `owners`. A glob candidate is admitted
@@ -371,24 +413,13 @@ pub(crate) fn plan_extend_scope_with_obs(
             ));
         }
 
-        if !input.owners.is_empty() && !within_owners(&policy, &norm, &input.owners) {
-            return Err(AcddError::new(
-                ErrorCode::OutOfScopeChanges,
-                format!("extend_scope path '{norm}' is outside the spec owners roots"),
-            )
-            .with_hint(format!(
-                "extend only inside owners [{}], or amend the spec owners and run `acdd sync`",
-                input.owners.join(", ")
-            )));
-        }
-        check_task_scope_overlap(
+        check_scope_admission(
             snapshot,
-            Some(profile),
+            profile,
+            &policy,
             &task_node.node_id,
-            None,
-            std::slice::from_ref(&norm),
-            &format!("extend_scope path '{norm}' conflicts with"),
-            ScopeContention::Reserved,
+            &norm,
+            &input.owners,
         )?;
         normalized_paths.push(norm);
     }

@@ -19,6 +19,28 @@ pub(crate) fn run_spec_root(
     }
 }
 
+/// Spec `owners` roots confining scope admission (`extend_scope` and lazy verify admission).
+/// Ephemeral goal specs declare none; an unreadable non-ephemeral spec fails closed.
+pub(crate) fn spec_owners_for_admission(
+    config: &StateEngineConfig,
+    run: &crate::types::RunRecord,
+) -> Result<Vec<String>, acdd_core::errors::AcddError> {
+    use acdd_core::errors::{AcddError, ErrorCode};
+    match read_spec_readonly(config, run) {
+        Some(doc) => Ok(doc.owners),
+        None if run.is_ephemeral => Ok(Vec::new()),
+        None => Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "cannot read run spec '{}' from '{}' to confine scope admission to its owners",
+                run.spec_path.as_deref().unwrap_or("<none>"),
+                run_spec_root(config, run).display()
+            ),
+        )
+        .with_hint("restore the spec in the run worktree, then retry")),
+    }
+}
+
 /// Read and parse the specification Markdown file for `run` read-only from its owning checkout.
 pub(crate) fn read_spec_readonly(
     config: &StateEngineConfig,

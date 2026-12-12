@@ -265,13 +265,33 @@ pub(crate) fn handle_verify_with_failure_return(
         initial_is_unscoped_root,
         initial_scope_mode,
     );
-    if pre_violations.is_empty() {
+    if pre_violations.is_empty()
+        && initial_scope_mode == crate::machine::scope::ScopeMode::Lazy
+        && !pre_changed_paths.is_empty()
+    {
+        // `save: none` gates skip the verify-wide repo lock; reservations are checked and
+        // persisted under it (like manual extend_scope) against a freshly loaded snapshot.
+        let _lazy_lock = if is_save_none {
+            let guard = acquire_repo_lock(layout.as_ref())?;
+            loaded.snapshot = load_active_run_graph(
+                config,
+                backend,
+                req.run.as_deref(),
+                req.worktree.as_deref(),
+            )?
+            .snapshot;
+            Some(guard)
+        } else {
+            None
+        };
+        let lazy_node = verify_active_node_cas(&loaded.snapshot, &node_id, &req, None)?;
         if let Some(lazy_plan) = crate::machine::scope::plan_auto_admit_lazy_scope(
             &loaded.snapshot,
             &loaded.machine_profile,
             &pre_obs,
-            initial_node,
+            lazy_node,
             &pre_changed_paths,
+            &crate::context::slices::spec_owners_for_admission(config, &loaded.snapshot.run)?,
         )? {
             let run_id_for_tx = loaded.snapshot.run.run_id.clone();
             exec_tx_with(backend, |tx| {
