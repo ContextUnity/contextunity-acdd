@@ -1,9 +1,8 @@
 //! Thin CLI adapter delegating workspace and document validation to `WorkspaceServices`.
 
 use crate::state_bridge::WorkspaceServices;
-use acdd_core::config::resolve_code_db_path;
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{lint as db_lint, LockedCodeMapSession};
+use acdd_index::db::lint as db_lint;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -38,23 +37,18 @@ pub fn run_with_options(
             .modules
             .is_enabled(SubsystemId::Code.as_str())
     {
-        let db_path = resolve_code_db_path(root, None);
-        if db_path.is_file() {
-            if let Ok(session) =
-                LockedCodeMapSession::open_strict_readonly_snapshot(&db_path, root, None)
-            {
-                let extra = db_lint::collect_unmatched_rule_selector_warnings(
-                    session.reader(),
-                    &services.adapter().architecture,
-                )?;
-                if !extra.is_empty() {
-                    let count = extra.len();
-                    if let Some(arr) = val.get_mut("warnings").and_then(Value::as_array_mut) {
-                        arr.extend(extra);
-                    }
-                    if let Some(cur) = val.pointer("/summary/warnings").and_then(Value::as_u64) {
-                        val["summary"]["warnings"] = serde_json::json!(cur + count as u64);
-                    }
+        if let Some(session) = services.open_strict_readonly_codemap() {
+            let extra = db_lint::collect_unmatched_rule_selector_warnings(
+                session.reader(),
+                &services.adapter().architecture,
+            )?;
+            if !extra.is_empty() {
+                let count = extra.len();
+                if let Some(arr) = val.get_mut("warnings").and_then(Value::as_array_mut) {
+                    arr.extend(extra);
+                }
+                if let Some(cur) = val.pointer("/summary/warnings").and_then(Value::as_u64) {
+                    val["summary"]["warnings"] = serde_json::json!(cur + count as u64);
                 }
             }
         }

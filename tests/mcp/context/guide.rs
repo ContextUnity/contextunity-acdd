@@ -705,6 +705,18 @@ fn rule_catalog_and_docs_check_matrix() {
         "arch.design_depth.pass_through",
         "syntax.weakened_assertion",
         "dead_tails.unreachable",
+        "duplicates.exact",
+        "duplicates.block",
+        "duplicates.similar",
+        "duplicates.reuse_hint",
+        "docs.stored_error",
+        "docs.broken_symbol_claim",
+        "docs.stale_symbol_range",
+        "docs.duplicate_invariant",
+        "docs.orphan_invariant",
+        "docs.invalid_arch_rule",
+        "docs.duplicate_rule_id",
+        "docs.unused_arch_zone",
     ] {
         let entry = rules
             .iter()

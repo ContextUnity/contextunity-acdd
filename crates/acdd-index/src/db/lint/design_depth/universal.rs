@@ -7,6 +7,7 @@ use super::common::{
     is_node_excluded, is_source_language, push_violation, RULE_PASS_THROUGH, RULE_TEST_ONLY_PARAM,
 };
 use crate::db::source::VerifiedSourceCache;
+use crate::models::details::NodeDetailKey;
 use acdd_core::lint::DesignDepthConfig;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -46,9 +47,15 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as usize;
                 let params = details
-                    .get("signature")
-                    .and_then(Value::as_str)
-                    .map(extract_param_names_from_signature)
+                    .get(NodeDetailKey::PARAMS)
+                    .and_then(Value::as_array)
+                    .map(|names| {
+                        names
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 out.insert(
                     hash,
@@ -74,8 +81,9 @@ fn scan_paren_args(text: &str, open_idx: usize) -> Option<(usize, Vec<&str>)> {
     for (offset, ch) in text[open_idx..].char_indices() {
         let abs = open_idx + offset;
         if let Some(q) = in_str {
+            let closes = !escape && ch == q;
             escape = !escape && ch == '\\';
-            if !escape && ch == q {
+            if closes {
                 in_str = None;
             }
             continue;
@@ -102,27 +110,6 @@ fn scan_paren_args(text: &str, open_idx: usize) -> Option<(usize, Vec<&str>)> {
         }
     }
     None
-}
-
-fn extract_param_names_from_signature(sig: &str) -> Vec<String> {
-    let Some(open) = sig.find('(') else {
-        return Vec::new();
-    };
-    let Some((_, args)) = scan_paren_args(sig, open) else {
-        return Vec::new();
-    };
-    args.into_iter()
-        .filter_map(|raw| {
-            let head = raw.trim().split([':', '=']).next()?.trim();
-            let ident = head
-                .trim_start_matches(['*', '&'])
-                .split_whitespace()
-                .last()?
-                .trim_end_matches('?');
-            (!ident.is_empty() && !matches!(ident, "self" | "cls" | "this"))
-                .then(|| ident.to_owned())
-        })
-        .collect()
 }
 
 fn find_call_open_paren(line: &str, callee_name: &str) -> Option<usize> {

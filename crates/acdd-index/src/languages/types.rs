@@ -210,15 +210,14 @@ pub fn with_warm_parser<R>(
 ) -> anyhow::Result<R> {
     let parser = THREAD_LOCAL_PARSERS.with(|cell| -> anyhow::Result<tree_sitter::Parser> {
         let mut pool = cell.borrow_mut();
-        if let Some(mut p) = pool.take(lang_key) {
-            p.reset();
-            p.set_language(&grammar)?;
-            Ok(p)
-        } else {
-            let mut p = tree_sitter::Parser::new();
-            p.set_language(&grammar)?;
-            Ok(p)
-        }
+        let mut p = pool
+            .take(lang_key)
+            .map_or_else(tree_sitter::Parser::new, |mut p| {
+                p.reset();
+                p
+            });
+        p.set_language(&grammar)?;
+        Ok(p)
     })?;
 
     struct ReturnGuard {
@@ -242,8 +241,7 @@ pub fn with_warm_parser<R>(
         parser: Some(parser),
     };
 
-    let result = f(guard.parser.as_mut().expect("parser present"));
-    Ok(result)
+    Ok(f(guard.parser.as_mut().expect("parser present")))
 }
 
 pub(crate) fn source_start(node: Syntax<'_>) -> crate::semantic::SourcePosition {
@@ -963,6 +961,8 @@ pub struct SymbolMetadata {
     pub return_type: Option<crate::semantic::TypeExpr>,
     /// Parameter annotations keyed by parameter identifier.
     pub param_types: BTreeMap<String, String>,
+    /// Ordered parameter identifiers excluding the receiver; empty when the language has none.
+    pub params: Vec<String>,
     /// Explicit receiver parameter identifier (such as `self` or `cls`).
     pub receiver_name: Option<String>,
     /// Normalized decorator or attribute expressions attached to the symbol.

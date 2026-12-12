@@ -8,6 +8,7 @@ mod design_depth;
 mod docs_lint;
 mod duplicates;
 pub mod edit_pulse;
+mod engine_catalog;
 pub mod eval;
 mod rules;
 mod syntax;

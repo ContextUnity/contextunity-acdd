@@ -9,6 +9,8 @@ pub(crate) const RULE_WIDE_DIRECTORY: &str = "arch.design_depth.wide_directory";
 pub(crate) const RULE_FIELD_LEAK: &str = "arch.design_depth.field_leak";
 pub(crate) const RULE_PASS_THROUGH: &str = "arch.design_depth.pass_through";
 pub(crate) const RULE_TEST_ONLY_PARAM: &str = "arch.design_depth.test_only_param";
+/// Default invariant for the design-depth catalog entries when `design_depth.invariant` is unset.
+pub(crate) const DEFAULT_INVARIANT: &str = "INV-DESIGN-DEPTH-LINTS";
 
 pub(super) fn is_source_language(lang: &str) -> bool {
     !matches!(

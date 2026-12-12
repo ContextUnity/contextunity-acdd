@@ -32,6 +32,7 @@ fn compacted_details(details: &Value, kind: &str, remove_column: bool) -> Value 
             || ((key == "doc" || key == "receiver" || key == "receiver_name")
                 && value.as_str().is_some_and(str::is_empty))
             || key == "cognitive_complexity"
+            || key == "params"
             || key == "max_nesting_depth"
             || (key == "param_types" && value.as_object().is_some_and(serde_json::Map::is_empty)))
     });

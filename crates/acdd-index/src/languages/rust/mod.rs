@@ -9,12 +9,13 @@ use crate::languages::types::{
     SyntaxContext, SyntaxGrammarSpec, Visibility,
 };
 use crate::models::{Facts, ReceiverHint, Reference};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 
 pub(crate) mod cli_registration;
 mod macros;
 mod mutations;
+mod params;
 pub(crate) mod patterns;
 mod registrations;
 pub(crate) mod value_flow;
@@ -1261,42 +1262,17 @@ impl LanguageProfile for Rust {
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
-        let mut param_types = BTreeMap::new();
         let mut decorators = Vec::new();
         macros::for_each_preceding_attribute(node, |sibling| {
             decorators.push(text(sibling, source).chars().take(512).collect());
         });
         decorators.reverse();
-        if matches!(node.kind(), "function_item" | "function_signature_item") {
-            if let Some(parameters) = node.child_by_field_name("parameters") {
-                let mut cursor = parameters.walk();
-                for parameter in parameters.named_children(&mut cursor) {
-                    let Some(pattern) = parameter.child_by_field_name("pattern") else {
-                        continue;
-                    };
-                    let Some(ty) = parameter.child_by_field_name("type") else {
-                        continue;
-                    };
-                    let pattern_text = text(pattern, source).trim();
-                    let name = pattern_text
-                        .strip_prefix("mut ")
-                        .or_else(|| pattern_text.strip_prefix("ref "))
-                        .unwrap_or(pattern_text)
-                        .trim();
-                    if !name.is_empty()
-                        && name
-                            .chars()
-                            .all(|character| character.is_alphanumeric() || character == '_')
-                        && !matches!(
-                            value_flow::type_expr(ty, source),
-                            crate::semantic::TypeExpr::Unknown
-                        )
-                    {
-                        param_types.insert(name.to_owned(), text(ty, source).trim().to_owned());
-                    }
-                }
-            }
-        }
+        let (params, param_types) =
+            if matches!(node.kind(), "function_item" | "function_signature_item") {
+                params::parameters(node, source)
+            } else {
+                Default::default()
+            };
         if node.kind() == "enum_variant" {
             let enum_public = node
                 .parent()
@@ -1313,6 +1289,7 @@ impl LanguageProfile for Rust {
         }
         let Some(owner) = method_owner(node) else {
             return SymbolMetadata {
+                params,
                 param_types,
                 decorators,
                 is_async: value_flow::is_async(node, source),
@@ -1328,22 +1305,14 @@ impl LanguageProfile for Rust {
         } else {
             Some("Self".into())
         };
-        let has_receiver = is_callable
-            && node
-                .child_by_field_name("parameters")
-                .is_some_and(|parameters| {
-                    let mut cursor = parameters.walk();
-                    let has_receiver = parameters
-                        .named_children(&mut cursor)
-                        .any(|parameter| parameter.kind() == "self_parameter");
-                    has_receiver
-                });
+        let has_receiver = is_callable && params::has_receiver(node);
         let is_public = if owner.kind() == "trait_item" {
             unrestricted_public(owner, source)
         } else {
             unrestricted_public(node, source)
         };
         SymbolMetadata {
+            params,
             param_types,
             decorators,
             is_async: is_callable && value_flow::is_async(node, source),

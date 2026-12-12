@@ -27,14 +27,18 @@ owners:
   - docs/milestones/LS-005-field-leak-fidelity-and-design-depth-remediation.md
   - ROADMAP.md
   - CHANGELOG.md
+  - Cargo.toml
+  - Cargo.lock
+  - crates/acdd-index/Cargo.toml
 invariants:
   - 'INV-FIELD-LEAK-CROSS-TYPE-FIDELITY: Cross-type field writes, mutable borrows, and indexed/interior-mutability mutations emit `EdgeKind::Mutates` edges in `crates/acdd-index`, and Rust functions passed as values (function-pointer arguments) emit reference edges, so `arch.design_depth.field_leak` and `dead_tails` reflect real code across workspaces.'
-  - 'INV-ZERO-ALLOW-BASELINE: After `LS-005` remediation, `.acdd/lint/allow.yaml` is empty and `acdd lint --categories all` reports zero errors; the only remaining structural warnings are the oversized `oversized_callables` files deferred to `LS-006`, the oversized `cohesive` files, and cognitive-complexity warnings owned by `LS-006`, each listed in a task receipt.'
+  - 'INV-ZERO-ALLOW-BASELINE: After `LS-005` remediation, `.acdd/lint/allow.yaml` holds only the owner-accepted `crates/acdd-index/src/languages` wide_directory entry (follow-up: profiles subdirectory plus a rename-aware baseline) and `acdd lint --categories all` reports zero errors; the only remaining structural warnings are the oversized `oversized_callables` files deferred to `LS-006`, the oversized `cohesive` files, and cognitive-complexity warnings owned by `LS-006`, each listed in a task receipt.'
   - 'INV-TEMPDIR-OWNERSHIP-COMPLETE: All non-owner `ScopedTempDir` test uses are relocated to canonical `tests/` integration binaries, and `ARCH-TEMPDIR-SINGLE-OWNER` forbids `ScopedTempDir` in `crates/**/src` and host `src/` except the test-support owner and the production users named as explicit exclusions.'
 acceptance_criteria:
   - 'AC-01: GIVEN fixtures in Rust, Python, and TypeScript where an external function writes, mutably borrows, or mutates a struct/class field, WHEN `acdd build` and `acdd lint --categories arch` run, THEN `EdgeKind::Mutates` edges are emitted and `arch.design_depth.field_leak` flags external mutations while excluding own-type methods.'
-  - 'AC-02: GIVEN the 3 baselined `tangle` SCCs, 4 baselined `wide_directory` folders plus the unbaselined `crates/acdd-index/src/db/lint`, 36 `dead_tails` (19 `unreachable`, 17 `phantom_tested`), and 8 `duplicates` (5 `reuse_hint`, 3 `similar`) warnings, WHEN `remediate-tangles-wide-dirs-and-dead-tails` completes, THEN all four categories report 0 violations across the workspace.'
-  - 'AC-03: GIVEN the 90 live baselined `shallow_module` entries (plus 1 stale entry for `crates/acdd-index/src/db/lint/rules.rs`), 60 `syntax.file_prod_lines_exceeded` warnings at the 1000-line threshold (38 files above the 1200-line error ceiling), 12 `syntax.intra_crate_type_homonym` warnings, and 32 non-owner files using `ScopedTempDir` (7 in `acdd-core`, 9 in `acdd-index`, 8 in `acdd-state`, 9 in host `src/`; at least 7 are production users, not tests), WHEN `remediate-shallow-modules-and-homonyms` and `split-multi-domain-files-and-tempdir` complete, THEN every file that LN-004 classifies `multi_domain` is split along its reported clusters and is below 1000 lines, every file classified `oversized_callables` is listed in the task receipt and deferred to LS-006 rather than split by line count, every oversized file classified `cohesive` is listed in the receipt as a remaining warning rather than split by line count, test uses of `ScopedTempDir` move into canonical `tests/` binaries while its production users are named as explicit rule exclusions, no split introduces `shallow_module`, `pass_through`, or `wide_directory` warnings, `.acdd/lint/allow.yaml` is empty, `acdd lint --categories all` passes with 0 errors, and `ARCH-TEMPDIR-SINGLE-OWNER` matches `ScopedTempDir` as well as `std::env::temp_dir()` and passes workspace-wide.'
+  - 'AC-02: GIVEN the 3 baselined `tangle` SCCs (the `value` SCC in `crates/acdd-index/src/languages/rust/value_flow/expr.rs` is owned by `binding-aware-mutation-and-value-flow`, which removes its allow entry), 4 baselined `wide_directory` folders plus the unbaselined `crates/acdd-index/src/db/lint`, 36 `dead_tails` (19 `unreachable`, 17 `phantom_tested`), and 8 `duplicates` (5 `reuse_hint`, 3 `similar`) warnings, WHEN `remediate-tangles-wide-dirs-and-dead-tails` completes, THEN all four categories report 0 violations across the workspace apart from the `value` SCC entry handed to `binding-aware-mutation-and-value-flow` and the owner-accepted `crates/acdd-index/src/languages` `wide_directory` entry.'
+  - 'AC-06: GIVEN Rust, Python, and TypeScript fixtures that write fields through accessor projections (`a.items.get_mut(0).unwrap().name = v`), local aliases of accessor results, iterator element bindings (`for x in a.items.iter_mut() { x.name = v }`), and names rebound mid-callable or inside nested scopes and match guards, plus non-storing look-alikes (bare reborrows, a user `or_insert(&self)` that is not an `Entry`, a loop variable rebound to an unrelated place, const-generic turbofish arguments), WHEN `binding-aware-mutation-and-value-flow` completes, THEN persisted `Mutates` edges and `field_leak` match the real writes exactly, writable places resolve through per-language binding and projection facts rather than text or method-name matching in shared code, the Rust value-flow evaluator has no `tangle` SCC, and `.acdd/lint/allow.yaml` holds no `tangle` entry.'
+  - 'AC-03: GIVEN the 90 live baselined `shallow_module` entries (plus 1 stale entry for `crates/acdd-index/src/db/lint/rules.rs`), 60 `syntax.file_prod_lines_exceeded` warnings at the 1000-line threshold (38 files above the 1200-line error ceiling), 12 `syntax.intra_crate_type_homonym` warnings, and 32 non-owner files using `ScopedTempDir` (7 in `acdd-core`, 9 in `acdd-index`, 8 in `acdd-state`, 9 in host `src/`; at least 7 are production users, not tests), WHEN `remediate-shallow-modules-and-homonyms` and `split-multi-domain-files-and-tempdir` complete, THEN every file that LN-004 classifies `multi_domain` is split along its reported clusters and is below 1000 lines, every file classified `oversized_callables` is listed in the task receipt and deferred to LS-006 rather than split by line count, every oversized file classified `cohesive` is listed in the receipt as a remaining warning rather than split by line count, test uses of `ScopedTempDir` move into canonical `tests/` binaries while its production users are named as explicit rule exclusions, no split introduces `shallow_module`, `pass_through`, or `wide_directory` warnings, `.acdd/lint/allow.yaml` holds only the owner-accepted `crates/acdd-index/src/languages` `wide_directory` entry, `acdd lint --categories all` passes with 0 errors, and `ARCH-TEMPDIR-SINGLE-OWNER` matches `ScopedTempDir` as well as `std::env::temp_dir()` and passes workspace-wide.'
   - 'AC-04: GIVEN the 374 `arch.design_depth.pass_through` and 1 `arch.design_depth.test_only_param` warnings produced by the `LN-003` built-in rule pack, plus the new `arch.design_depth.field_leak` warnings surfaced by `cross-type-field-leak-mutates-extraction`, WHEN `triage-and-remediate-pass-through` completes, THEN every remaining wrapper that is a legitimate seam is excluded by a rule refinement proven with `examples:` fixtures through `acdd lint eval`, every other wrapper is inlined or deepened, every external field mutation is moved behind an own-type method or covered by `field_leak_guarded_types`, and all three rules report 0 warnings without an `allow.yaml` entry.'
   - 'AC-05: GIVEN the rule audit on `dev` after `LN-003` (37 `ARCH-PROOF-KIND-EXECUTION-ONLY-*` / `ARCH-STATE-CONTEXT-*` rules guarding deleted symbols, the dead `src/state_bridge/spec_domain/**` zone glob, the catalog id `duplicates.ast_clone` that no emitter produces while `duplicates.{exact,block,similar}` are absent, `docs.*` ids absent from the catalog, the missed qualified `regex::Regex::new` call, the unenforced `INV-WORKSPACE-SERVICES-SINGLE-OWNER` and `INV-DELTA-NO-SOURCE-IO`, the `test_only_param` false positive on `pub(super)`, and the `pass_through` invariant mismatch), WHEN `rule-catalog-hygiene-and-enforcement-gaps` completes, THEN every catalog id is emitted and every emitted id is catalogued, no repo rule guards a symbol or glob that no longer exists, the new rules ship with `fix:` hints and pass/fail `examples:` proven by `acdd lint eval`, and `--rule` help text matches its exact-rule-id behavior.'
 required_skills:
@@ -93,8 +97,8 @@ status: planned
 
 ```yaml
 task_ref: remediate-tangles-wide-dirs-and-dead-tails
-target: "Break the 3 tangle SCCs, reorganize the 5 wide_directory folders (4 baselined plus crates/acdd-index/src/db/lint), and resolve all 36 dead_tails and 8 duplicates warnings"
-contract_revision: 3
+target: "First fix the 7 wave-0 Mutates/function-value defects from the post-delivery audit (a later local that shadows a typed parameter must not bind the parameter type; written_member must keep index-then-field stores like self.items[i].name and whitespace-broken chains; drop the non-storing Rust methods iter_mut, values_mut, first_mut, last_mut, get_mut, as_mut and bare entry; resolve glob-imported functions and emit calls edges only to functions or methods, never to lowercase type aliases; strip turbofish segments in scoped paths and unwrap generic_function in mutating_access; handle *self.slot = x, Python annotation-only assignments as non-writes, TS delete a.x; scan shorthand struct field function values), each with a regression fixture, then break the 3 tangle SCCs except the value SCC in languages/rust/value_flow/expr.rs (its allow entry stays until binding-aware-mutation-and-value-flow removes it), reorganize the 5 wide_directory folders (4 baselined plus crates/acdd-index/src/db/lint), and resolve all 36 dead_tails and 8 duplicates warnings; gate test-only probes, constructors, and setters behind cfg(any(test, feature = \"test-support\")) with production field visibility unchanged (owner-approved test-support feature in the root and acdd-index manifests). Accessor-projection, local-alias, iterator-element, and scope-aware shadowing fidelity of Mutates belongs to binding-aware-mutation-and-value-flow, not this task"
+contract_revision: 5
 depends_on:
   - rule-catalog-hygiene-and-enforcement-gaps
 tags: [default]
@@ -104,6 +108,9 @@ scope:
   - crates/acdd-state/src/
   - src/mcp/server/
   - src/state_bridge/
+  - Cargo.toml
+  - Cargo.lock
+  - crates/acdd-index/Cargo.toml
   - .acdd/lint/
   - tests/
   - docs/adr/
@@ -117,16 +124,41 @@ scope:
 status: planned
 ```
 
-- **Wave**: `2` | **Budget**: `~500` net prod LOC. Runs after `rule-catalog-hygiene-and-enforcement-gaps`: the wave-1 remediation tasks share `crates/acdd-index/src/`, `.acdd/lint/`, and `tests/`, so they run sequentially instead of concurrently.
+- **Wave**: `2` | **Budget**: `~600` net prod LOC (+100 for the wave-0 audit fixes, which must land first). Runs after `rule-catalog-hygiene-and-enforcement-gaps`: the wave-1 remediation tasks share `crates/acdd-index/src/`, `.acdd/lint/`, and `tests/`, so they run sequentially instead of concurrently.
+
+### task: binding-aware-mutation-and-value-flow
+
+```yaml
+task_ref: binding-aware-mutation-and-value-flow
+target: "Resolve writable places from per-language binding and projection facts instead of text and method-name matching in shared code: each language profile emits, from its AST, the root binding of a written place with its projection segments (field, index, accessor result, iterator element) and lexically scoped binding sites with positions (Rust let/if-let/while-let/match arms and guards/for/closure params, Python and TS reassignments and block scopes), and the shared Mutates emitter consumes only those facts. Close the #1175 defects with regression rows: stores through accessor projections, local aliases of accessor results, and iterator element bindings are emitted; loop variables rebound to unrelated places, enumerate indices, and non-Entry or_insert methods are not; Python and TS rebinding drops only later writes and keeps writes outside the rebinding block; Rust match-guard bindings never take the outer type; turbofish stripping uses parser generic-argument spans so const-generic expressions cannot escape. Restructure the Rust value-flow evaluator into child-first evaluation so per-kind handlers combine already-evaluated children instead of recursing, with projection methods (map, and_then and the like) declared as profile facts rather than compared as strings, which removes the value tangle SCC and its .acdd/lint/allow.yaml entry"
+contract_revision: 1
+depends_on:
+  - remediate-tangles-wide-dirs-and-dead-tails
+tags: [default]
+scope:
+  - crates/acdd-index/src/languages/
+  - crates/acdd-index/src/ast/
+  - crates/acdd-index/src/linker/
+  - crates/acdd-index/src/db/lint/design_depth/
+  - .acdd/lint/
+  - tests/languages/
+  - tests/linker/
+  - tests/query_context/
+  - docs/architecture/indexing.md
+  - crates/acdd-index/AGENTS.md
+status: planned
+```
+
+- **Wave**: `3` | **Budget**: `~500` net prod LOC (binding/projection facts and their per-language emitters plus the evaluator restructure, which is mostly moved code). Re-measure `mutates` edges and `field_leak` with full paging before and after and post the delta: `triage-and-remediate-pass-through` triages the resulting `field_leak` set.
 
 ### task: remediate-shallow-modules-and-homonyms
 
 ```yaml
 task_ref: remediate-shallow-modules-and-homonyms
-target: "Deepen genuine shallow modules, empty .acdd/lint/allow.yaml, and disambiguate the intra-crate type homonyms (rename types or refine the rule for function-local types, proven with lint eval)"
-contract_revision: 3
+target: "Deepen genuine shallow modules, leave .acdd/lint/allow.yaml holding only the owner-accepted crates/acdd-index/src/languages wide_directory entry, and disambiguate the intra-crate type homonyms (rename types or refine the rule for function-local types, proven with lint eval)"
+contract_revision: 4
 depends_on:
-  - remediate-tangles-wide-dirs-and-dead-tails
+  - binding-aware-mutation-and-value-flow
 tags: [default]
 scope:
   - crates/acdd-core/src/
@@ -147,7 +179,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `3` | **Budget**: `~250` net prod LOC.
+- **Wave**: `4` | **Budget**: `~250` net prod LOC.
 
 ### task: split-multi-domain-files-and-tempdir
 
@@ -177,7 +209,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `4` | **Budget**: `~310` net prod LOC (+60 for the LN-004 file_domains and eval fixes, which must land before any split). Re-run `acdd query analyze --mode file_domains` before splitting: the `Mutates` edges from Wave 0 can change the clusters.
+- **Wave**: `5` | **Budget**: `~310` net prod LOC (+60 for the LN-004 file_domains and eval fixes, which must land before any split). Re-run `acdd query analyze --mode file_domains` before splitting: the `Mutates` edges from Wave 0 can change the clusters.
 
 
 ### task: triage-and-remediate-pass-through
@@ -209,7 +241,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `5` | **Budget**: `~500` net prod LOC (rule refinement stays small; wrapper inlining is expected to be net-negative).
+- **Wave**: `6` | **Budget**: `~500` net prod LOC (rule refinement stays small; wrapper inlining is expected to be net-negative).
 
 ### task: rule-catalog-hygiene-and-enforcement-gaps
 

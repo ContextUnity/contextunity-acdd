@@ -500,6 +500,13 @@ fn builtin_universal_rule_pack_matrix() {
         rule_ids.contains(&"arch.design_depth.test_only_param"),
         "expected test_only_param without .acdd/lint: {items:?}"
     );
+    assert!(
+        items
+            .iter()
+            .filter(|v| v["rule_id"] == "arch.design_depth.pass_through")
+            .all(|v| v["invariant"] == "INV-BUILTIN-RULE-PACK"),
+        "universal pack rules carry the pack invariant: {items:?}"
+    );
     // shared's `hook` is passed in both prod and tests -> must NOT be flagged
     assert!(
         !items.iter().any(|v| {
@@ -516,6 +523,89 @@ fn builtin_universal_rule_pack_matrix() {
         !rule_ids.contains(&"arch.design_depth.shallow_module"),
         "stub file must be excluded from shallow_module: {items:?}"
     );
+
+    // 1b. Zero-config: every emitted design-depth finding carries the invariant `--list-rules` shows.
+    let inv_ws = Workspace::new();
+    for i in 0..16 {
+        inv_ws.write(format!("wide/f_{i:02}.py"), "def f():\n    return 1\n");
+    }
+    let api: String = (0..8)
+        .map(|i| format!("def api_{i}():\n    return {i}\n"))
+        .collect();
+    let calls: String = (0..8).map(|i| format!("    t += api_{i}()\n")).collect();
+    let names = (0..8)
+        .map(|i| format!("api_{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    inv_ws.write("app/shallow.py", &api);
+    inv_ws.write(
+        "app/consumer.py",
+        &format!(
+            "from app.shallow import {names}\ndef use_all():\n    t = 0\n{calls}    return t\n"
+        ),
+    );
+    inv_ws.write(
+        "app/ta.py",
+        "from app.tb import pong\ndef ping():\n    return pong()\n",
+    );
+    inv_ws.write(
+        "app/tb.py",
+        "from app.ta import ping\ndef pong():\n    return ping()\n",
+    );
+    inv_ws.write(
+        "app/account.py",
+        "class Account:\n    balance = 0\ndef reset(a: Account):\n    a.balance = 0\n",
+    );
+    inv_ws.write(
+        "app/wrap.py",
+        "def inner(x):\n    return x + 1\ndef wrapper(x):\n    return inner(x)\n\
+         def compute(x, test_hook=None):\n    return x\ndef prod():\n    return compute(1)\n",
+    );
+    inv_ws.write(
+        "tests/test_wrap.py",
+        "from app.wrap import compute\ndef test_c():\n    return compute(1, test_hook=lambda: 0)\n",
+    );
+    inv_ws.build();
+    let inv_conn = inv_ws.open();
+    let inv_res = run_lint_with_diff(
+        &inv_conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(inv_ws.root()),
+            page: &options(100),
+        },
+        None,
+    )
+    .unwrap();
+    let catalog = acdd_index::db::lint::rule_catalog(None, None, None, None, None).unwrap();
+    let inv_items = inv_res["items"].as_array().unwrap();
+    for rule in [
+        "field_leak",
+        "tangle",
+        "shallow_module",
+        "wide_directory",
+        "pass_through",
+        "test_only_param",
+    ] {
+        let id = format!("arch.design_depth.{rule}");
+        let want = catalog
+            .rules
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.invariant.clone())
+            .expect("catalog invariant");
+        let hits: Vec<_> = inv_items.iter().filter(|v| v["rule_id"] == id).collect();
+        assert!(!hits.is_empty(), "{id} must emit: {inv_items:?}");
+        assert!(
+            hits.iter().all(|v| v["invariant"] == want.as_str()),
+            "{id} emitted invariant must equal catalog {want}: {hits:?}"
+        );
+    }
 
     // 2. Disabling one embedded rule id in .acdd/lint silences it while others stay active.
     ws.write("acdd.yaml", "preset: index\nlint_dirs:\n  - .acdd/lint\n");
