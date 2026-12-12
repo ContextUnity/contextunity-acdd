@@ -2924,3 +2924,171 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
         assert_eq!(arch.validate().is_ok(), valid, "{yaml}");
     }
 }
+
+#[cfg(all(feature = "lang-rust", feature = "lang-typescript"))]
+#[test]
+fn design_depth_pass_through_and_field_leak_seam_matrix() {
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write(
+        ".acdd/lint/design_depth.yaml",
+        "design_depth:\n  invariant: INV-DESIGN-DEPTH-LINTS\n",
+    );
+    ws.write(
+        "crates/lib/src/lib.rs",
+        r#"use std::fmt;
+pub struct Meter { pub total: i32 }
+pub struct Hidden { count: i32 }
+fn inner(a: i32) -> i32 { a + 1 }
+pub fn plain_wrapper(a: i32) -> i32 { inner(a) }
+pub fn boundary_facade(a: i32) -> i32 { inner(a) }
+pub fn xpkg_test_only_wrapper(a: i32) -> i32 { inner(a) }
+pub fn same_pkg_tests_wrapper(a: i32) -> i32 { inner(a) }
+pub fn same_pkg_example_wrapper(a: i32) -> i32 { inner(a) }
+impl fmt::Display for Meter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write_total(self, f) }
+}
+fn write_total(m: &Meter, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "{}", m.total) }
+pub fn bump_hidden(h: &mut Hidden) { h.count += 1; }
+mod scoped { pub struct Restricted { pub(super) count: i32, pub(crate) total: i32 } }
+pub fn outside(r: &mut scoped::Restricted) { r.count += 1; r.total += 1; }
+mod signals {
+    pub struct Signals { publisher: i32, pub (super) spaced: i32, pub/* gap */ open: i32 }
+    pub fn bump_own(s: &mut Signals) { s.publisher += 1; }
+}
+pub fn poke(s: &mut signals::Signals) { s.spaced += 1; s.open += 1; }
+mod nest {
+    pub mod deep {
+        pub struct Inner { pub(super) tight: i32, pub (super) gap: i32, pub(/* c */ super) noted: i32, pub(in crate::nest) path: i32, pub(crate) wide: i32 }
+    }
+    pub struct Outer { pub inner: deep::Inner }
+    pub fn write(o: &mut Outer) { o.inner.tight += 1; o.inner.gap += 1; o.inner.noted += 1; o.inner.path += 1; o.inner.wide += 1; }
+}
+"#,
+    );
+    ws.write(
+        "crates/lib/tests/wrapper.rs",
+        "#[test]\nfn caller_in_tests() { assert_eq!(lib::same_pkg_tests_wrapper(1), 2); }\n",
+    );
+    ws.write(
+        "crates/lib/examples/demo.rs",
+        "fn main() { let _ = lib::same_pkg_example_wrapper(1); }\n",
+    );
+    ws.write(
+        "crates/app/src/main.rs",
+        "use lib::Meter;\nfn main() { let _ = lib::boundary_facade(1); }\nfn bump(m: &mut Meter) { m.total += 1; }\n#[test]\nfn only_a_test() { let _ = lib::xpkg_test_only_wrapper(1); }\n",
+    );
+    ws.write(
+        "crates/lib/Cargo.toml",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    ws.write(
+        "crates/app/Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    );
+    ws.write(
+        "package.json",
+        r#"{"name":"one-package","version":"1.0.0"}"#,
+    );
+    ws.write(
+        "web_src/impl.ts",
+        "function inner(n: number): number { return n + 1; }\nexport function thinWrapper(n: number): number { return inner(n); }\nexport class Cell { public explicit: number = 0; implicit: number = 0; }\nexport function writeExternal(c: Cell): void { c.implicit += 1; c.explicit += 1; }\n",
+    );
+    ws.write(
+        "web_lib/caller.ts",
+        "import { thinWrapper } from '../web_src/impl';\nexport function dispatch(): number { return thinWrapper(1); }\n",
+    );
+    ws.write(
+        "packages/leaf/package.json",
+        r#"{"name":"leaf","version":"1.0.0","exports":"./index.ts"}"#,
+    );
+    ws.write(
+        "packages/leaf/index.ts",
+        "function inner(n: number): number { return n + 1; }\nexport function realBoundary(n: number): number { return inner(n); }\n",
+    );
+    ws.write(
+        "packages/client/package.json",
+        r#"{"name":"client","version":"1.0.0","dependencies":{"leaf":"workspace:*"}}"#,
+    );
+    ws.write(
+        "packages/client/main.ts",
+        "import { realBoundary } from '../leaf/index';\nexport function dispatch(): number { return realBoundary(1); }\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let lint = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &page(100, 0, None),
+        },
+        None,
+    )
+    .unwrap();
+    let hit = |rule: &str, needle: &str| {
+        lint["items"].as_array().unwrap().iter().any(|v| {
+            v["rule_id"] == rule && v["message"].as_str().is_some_and(|m| m.contains(needle))
+        })
+    };
+    let pt = "arch.design_depth.pass_through";
+    let fl = "arch.design_depth.field_leak";
+    for (rule, needle, reported) in [
+        (pt, "plain_wrapper", true),
+        (pt, "xpkg_test_only_wrapper", true),
+        (pt, "same_pkg_tests_wrapper", true),
+        (pt, "same_pkg_example_wrapper", true),
+        (pt, "thinWrapper", true),
+        (pt, "boundary_facade", false),
+        (pt, "realBoundary", false),
+        (pt, ".fmt'", false),
+        (fl, "Cell.explicit", true),
+        (fl, "Cell.implicit", true),
+        (fl, "Meter.total", true),
+        (fl, "Restricted.count", true),
+        (fl, "Restricted.total", true),
+        (fl, "Signals.spaced", true),
+        (fl, "Signals.open", true),
+        (fl, "Signals.publisher", false),
+        (fl, "Hidden.count", false),
+        (fl, "Inner.tight", true),
+        (fl, "Inner.gap", true),
+        (fl, "Inner.noted", true),
+        (fl, "Inner.path", true),
+        (fl, "Inner.wide", true),
+    ] {
+        assert_eq!(hit(rule, needle), reported, "{rule} {needle}: {lint}");
+    }
+    for (field, persisted, restriction, writes) in [
+        ("Signals.publisher", Some(false), None, 1),
+        ("Signals.spaced", None, Some("super"), 1),
+        ("Signals.open", Some(true), None, 1),
+        ("Inner.tight", None, Some("super"), 1),
+        ("Inner.gap", None, Some("super"), 1),
+        ("Inner.noted", None, Some("super"), 1),
+        ("Inner.path", None, Some("in crate::nest"), 1),
+        ("Inner.wide", None, Some("crate"), 1),
+    ] {
+        let facts: (Option<bool>, Option<String>, i64) = conn
+            .query_row(
+                "SELECT json_extract(f.details, '$.is_public'), \
+                 json_extract(f.details, '$.restricted_visibility'), \
+                 (SELECT count(*) FROM edge_occurrences e \
+                  WHERE e.dst_hash = f.node_hash AND e.kind = 'mutates') \
+                 FROM nodes f WHERE f.kind = 'field' AND f.qualname LIKE '%.' || ?1",
+                [field],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            facts,
+            (persisted, restriction.map(str::to_owned), writes),
+            "persisted visibility and Mutates edges of {field}"
+        );
+    }
+}

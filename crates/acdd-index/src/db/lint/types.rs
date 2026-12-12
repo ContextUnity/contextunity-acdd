@@ -4,6 +4,7 @@ use crate::db::reader::{
     selectors::{path_bounds, strip_selector_uri_prefix},
     sql::QueryBudget,
 };
+use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
     tags::{CoverageStatus, NodeKind},
@@ -16,6 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Indexed documentation origin for an architectural rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,33 @@ fn load_excluded_linked_workspaces(conn: &Connection) -> Result<HashSet<String>>
         .filter(|lw| !lw.lint)
         .map(|lw| lw.name)
         .collect())
+}
+
+/// Manifest-discovered package scope (nearest manifest directory) owning `path` for `language`.
+pub(super) fn manifest_package_scope<'a>(
+    registry: Option<&'a DependencyRegistry>,
+    language: &str,
+    path: &str,
+) -> Option<&'a str> {
+    let profile = crate::languages::by_id(language)?;
+    registry?.nearest_manifest_scope_for_path(profile.family(), path)
+}
+
+/// Collects the workspace dependency registry from the explicit root or the indexed root metadata.
+pub(super) fn workspace_dependency_registry(
+    conn: &Connection,
+    workspace_root: Option<&Path>,
+) -> Option<DependencyRegistry> {
+    workspace_root
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+                .ok()
+                .flatten()
+                .map(PathBuf::from)
+        })
+        .filter(|root| root.is_dir())
+        .map(|root| DependencyRegistry::collect(Some(&root)))
 }
 
 impl LintScope {

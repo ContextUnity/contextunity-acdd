@@ -1,6 +1,5 @@
 //! Details a declaration node carries: its rendered signature and the profile's symbol metadata.
 
-use super::syntax::text;
 use crate::models::details::NodeDetailKey;
 use serde_json::json;
 use tree_sitter::Node as Syntax;
@@ -31,14 +30,7 @@ fn declaration_signature(node: Syntax<'_>, source: &str) -> String {
         .collect()
 }
 
-fn declaration_signature_is_informative(node: Syntax<'_>, source: &str, language: &str) -> bool {
-    if language == "rust"
-        && node.named_children(&mut node.walk()).any(|child| {
-            child.kind() == "visibility_modifier" && text(child, source).starts_with("pub(")
-        })
-    {
-        return true;
-    }
+fn declaration_signature_is_informative(node: Syntax<'_>) -> bool {
     let parameters = node
         .child_by_field_name("parameters")
         .or_else(|| node.child_by_field_name("formal_parameters"));
@@ -70,10 +62,8 @@ fn declaration_signature_is_informative(node: Syntax<'_>, source: &str, language
 pub(super) fn declaration_signature_if_informative(
     node: Syntax<'_>,
     source: &str,
-    language: &str,
 ) -> Option<String> {
-    declaration_signature_is_informative(node, source, language)
-        .then(|| declaration_signature(node, source))
+    declaration_signature_is_informative(node).then(|| declaration_signature(node, source))
 }
 
 /// Projects a language profile's `SymbolMetadata` onto declaration node details.
@@ -100,6 +90,10 @@ pub(super) fn symbol_metadata_details(
         ("receiver", text(&metadata.receiver)),
         ("async", flag(metadata.is_async)),
         ("is_public", metadata.is_public.map(|v| json!(v))),
+        (
+            NodeDetailKey::RESTRICTED_VISIBILITY,
+            text(&metadata.restricted_visibility),
+        ),
         (
             "receiver_type",
             metadata.receiver_type.as_ref().map(|v| json!(v)),

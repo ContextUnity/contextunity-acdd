@@ -96,7 +96,7 @@ pub(super) fn finalize_file_visibility(
         .filter_map(|export| export.local.as_deref())
         .collect::<HashSet<_>>();
     if exported_locals.is_empty() {
-        for node in &mut facts.nodes {
+        for node in facts.nodes.iter_mut().filter(|node| node.kind != crate::models::tags::NodeKind::Field) {
             node.set_detail(crate::models::details::NodeDetailKey::IS_PUBLIC, serde_json::json!(false));
         }
         return;
@@ -134,19 +134,19 @@ pub(super) fn finalize_file_visibility(
         }
     }
     if exported_declarations.is_empty() {
-        for node in &mut facts.nodes {
+        for node in facts.nodes.iter_mut().filter(|node| node.kind != crate::models::tags::NodeKind::Field) {
             node.set_detail(crate::models::details::NodeDetailKey::IS_PUBLIC, serde_json::json!(false));
         }
         return;
     }
-    for node in &mut facts.nodes {
+    for node in facts.nodes.iter_mut().filter(|node| node.kind != crate::models::tags::NodeKind::Field) {
         let position = node
             .detail_get(crate::models::details::NodeDetailKey::COLUMN)
             .and_then(serde_json::Value::as_u64)
             .map(|column| (node.line, column as usize));
         let is_public = match node.kind.as_str() {
             "class" => position.is_some_and(|position| exported_declarations.contains(&position)),
-            "method" | "field" => node
+            "method" => node
                 .detail_get(crate::models::details::NodeDetailKey::COLUMN)
                 .and_then(serde_json::Value::as_u64)
                 .map(|column| (node.line, column as usize))

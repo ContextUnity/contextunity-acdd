@@ -25,6 +25,7 @@ use callable_args::{
     is_combinator_callback_name, is_lowercase_scoped_callable,
 };
 use patterns::collect_use;
+use visibility::{record_field_visibility, unrestricted_public, visibility_restriction};
 
 fn language() -> tree_sitter::Language {
     tree_sitter_rust::language()
@@ -73,14 +74,14 @@ fn has_cfg_test(node: Syntax<'_>, source: &str) -> bool {
     false
 }
 
-fn has_main_attribute(node: Syntax<'_>, source: &str) -> bool {
+fn has_outer_attribute(node: Syntax<'_>, source: &str, prefixes: &[&str]) -> bool {
     let mut previous = node.prev_named_sibling();
     while let Some(attribute) = previous.filter(|node| node.kind() == "attribute_item") {
         let raw: String = text(attribute, source)
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if ["#[tokio::main", "#[async_std::main"].iter().any(|prefix| {
+        if prefixes.iter().any(|prefix| {
             raw.strip_prefix(prefix)
                 .is_some_and(|suffix| suffix.starts_with(']') || suffix.starts_with('('))
         }) {
@@ -89,30 +90,6 @@ fn has_main_attribute(node: Syntax<'_>, source: &str) -> bool {
         previous = attribute.prev_named_sibling();
     }
     false
-}
-
-fn unrestricted_public(node: Syntax<'_>, source: &str) -> bool {
-    if node.kind() == "macro_definition" {
-        let mut previous = node.prev_named_sibling();
-        while let Some(attribute) = previous.filter(|node| node.kind() == "attribute_item") {
-            let raw: String = text(attribute, source)
-                .chars()
-                .filter(|character| !character.is_whitespace())
-                .collect();
-            if raw
-                .strip_prefix("#[macro_export")
-                .is_some_and(|tail| tail == "]" || tail.starts_with('('))
-            {
-                return true;
-            }
-            previous = attribute.prev_named_sibling();
-        }
-    }
-    text(node, source)
-        .trim_start()
-        .strip_prefix("pub")
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(char::is_whitespace)
 }
 
 fn static_module_path(node: Syntax<'_>, source: &str) -> Option<Option<String>> {
@@ -905,13 +882,7 @@ impl LanguageProfile for Rust {
                 }
                 continue;
             }
-            let mut cursor = declaration.walk();
-            let is_public = declaration
-                .named_children(&mut cursor)
-                .find(|child| child.kind() == "visibility_modifier")
-                .and_then(|visibility| source.get(visibility.byte_range()))
-                .is_some_and(|visibility| visibility.trim() == "pub");
-            if !is_public {
+            if !unrestricted_public(declaration, source) {
                 continue;
             }
             let Some(argument) = declaration.child_by_field_name("argument") else {
@@ -987,8 +958,9 @@ impl LanguageProfile for Rust {
             return;
         }
         if let Some(owner) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-            if let Some(scope) = visibility::restricted_scope(
-                text(ctx.node, ctx.source),
+            if let Some(scope) = visibility::syntax_restricted_scope(
+                ctx.node,
+                ctx.source,
                 &owner.qualname,
                 &owner.path,
             ) {
@@ -1295,6 +1267,7 @@ impl LanguageProfile for Rust {
                 decorators,
                 is_async: value_flow::is_async(node, source),
                 is_public: Some(unrestricted_public(node, source)),
+                restricted_visibility: visibility_restriction(node, source),
                 ..Default::default()
             };
         };
@@ -1322,6 +1295,7 @@ impl LanguageProfile for Rust {
             is_method: is_callable.then_some(true),
             is_static: Some(!has_receiver),
             is_public: Some(is_public),
+            restricted_visibility: visibility_restriction(node, source),
             ..Default::default()
         }
     }
@@ -1337,9 +1311,9 @@ impl LanguageProfile for Rust {
                     }) {
                         field.details = serde_json::json!({
                             "signature": text(ctx.node, ctx.source),
-                            "is_public": unrestricted_public(ctx.node, ctx.source),
                             "rust_declared_field": true,
                         });
+                        record_field_visibility(field, ctx.node, ctx.source);
                     }
                 }
             }
@@ -1378,7 +1352,8 @@ impl LanguageProfile for Rust {
         let root = node
             .parent()
             .is_some_and(|parent| parent.kind() == "source_file");
-        if (root && name == "main") || has_main_attribute(node, source) {
+        let async_main = has_outer_attribute(node, source, &["#[tokio::main", "#[async_std::main"]);
+        if (root && name == "main") || async_main {
             Some("main")
         } else {
             None
@@ -1576,8 +1551,9 @@ fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         return;
     };
     if let Some(parent_node) = facts.nodes.iter_mut().find(|node| node.id == parent_id) {
-        if let Some(scope) = visibility::restricted_scope(
-            text(ctx.node, ctx.source),
+        if let Some(scope) = visibility::syntax_restricted_scope(
+            ctx.node,
+            ctx.source,
             &parent_node.qualname,
             &parent_node.path,
         ) {

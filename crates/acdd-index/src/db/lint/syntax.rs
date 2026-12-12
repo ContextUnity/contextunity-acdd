@@ -1,7 +1,9 @@
 use super::duplicates::LintDiffContext;
-use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
+use super::types::{
+    is_archived_path, manifest_package_scope, workspace_dependency_registry, LintIndexData,
+    LintScope, LintViolation,
+};
 use crate::db::analyze::file_domains::classify_files;
-use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
 use crate::languages::dependency_registry::DependencyRegistry;
@@ -12,7 +14,7 @@ use anyhow::{ensure, Result};
 use rusqlite::{Connection, ToSql};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn supported_language_profiles() -> Vec<&'static str> {
     crate::languages::profiles()
@@ -283,16 +285,11 @@ fn package_bucket_for_node(
     language: &str,
     dep_registry: Option<&DependencyRegistry>,
 ) -> String {
-    if let (Some(reg), Some(profile)) = (dep_registry, crate::languages::by_id(language)) {
-        if let Some(scope) = reg.nearest_manifest_scope_for_path(profile.family(), path) {
-            return if scope.is_empty() {
-                "workspace-root".to_owned()
-            } else {
-                scope.to_owned()
-            };
-        }
+    match manifest_package_scope(dep_registry, language, path) {
+        Some("") => "workspace-root".to_owned(),
+        Some(scope) => scope.to_owned(),
+        None => crate_or_package_bucket(path),
     }
-    crate_or_package_bucket(path)
 }
 
 /// Function-local types cannot be reached by suffix resolution from other files, so only
@@ -304,16 +301,7 @@ fn collect_type_homonym_violations(
     workspace_root: Option<&Path>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let resolved_root = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
-            .ok()
-            .flatten()
-            .map(PathBuf::from)
-    });
-    let dep_registry = resolved_root
-        .as_deref()
-        .filter(|root| root.is_dir())
-        .map(|root| DependencyRegistry::collect(Some(root)));
+    let dep_registry = workspace_dependency_registry(conn, workspace_root);
 
     let sql = format!(
         "SELECT n.name, n.qualname, p.path, n.line, n.language

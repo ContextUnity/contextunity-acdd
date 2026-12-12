@@ -15,6 +15,7 @@ use crate::linker::traits::{
     ImportResolution, LanguageLinker, ModulesByNamespace, PackageExports,
 };
 use crate::models::{
+    details::NodeDetailKey,
     tags::{EdgeKind, LanguageId},
     Facts, Node,
 };
@@ -1197,9 +1198,8 @@ impl LanguageLinker for RustLinker {
                     && (node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true
                         || (crate_namespace(&module.path) == crate_namespace(&node.path)
                             && node
-                                .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-                                .as_str()
-                                .is_some_and(|sig| sig.starts_with("pub("))))
+                                .detail_entry(NodeDetailKey::RESTRICTED_VISIBILITY)
+                                .is_string()))
             };
             let mut targets: Vec<&'a Node> = by_qual
                 .get(lookup_key.as_str())

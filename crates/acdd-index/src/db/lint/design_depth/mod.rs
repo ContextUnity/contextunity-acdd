@@ -471,13 +471,37 @@ fn collect_wide_directory(
     }
 }
 
-fn collect_field_leaks(
+/// A mutation stays inside the owner's encapsulation boundary when the caller is an owner method
+/// or the field is known module-private and the caller lives in the same file. Restricted
+/// (`pub(crate)`-like) and missing field visibility are treated as exported.
+fn is_within_encapsulation(
+    caller: &super::types::IndexedNode,
+    field: &super::types::IndexedNode,
+    owner: &super::types::IndexedNode,
+    direct_type_methods: &HashSet<(i64, i64)>,
+) -> bool {
+    let receiver_base = caller
+        .receiver_type
+        .as_deref()
+        .map(|r| r.split('<').next().unwrap_or(r).trim());
+    caller.hash == owner.hash
+        || direct_type_methods.contains(&(owner.hash, caller.hash))
+        || (caller.path == owner.path && receiver_base == Some(owner.name.as_str()))
+        || receiver_base == Some(owner.qualname.as_str())
+        || caller
+            .qualname
+            .strip_prefix(&owner.qualname)
+            .is_some_and(|rest| rest.starts_with('.'))
+        || (field.explicit_is_public == Some(false) && caller.path == field.path)
+}
+
+/// Type membership from `contains` edges: the owning type of each field, and the
+/// `(type, callable)` pairs declared directly inside a type.
+fn type_membership(
     index: &LintIndexData,
     nodes: &HashMap<i64, super::types::IndexedNode>,
     edges: &[super::types::IndexedEdge],
-    cfg: &DesignDepthConfig,
-    violations: &mut Vec<LintViolation>,
-) {
+) -> (HashMap<i64, i64>, HashSet<(i64, i64)>) {
     let mut field_owner: HashMap<i64, i64> = HashMap::new();
     let mut direct_type_methods: HashSet<(i64, i64)> = HashSet::new();
     for edge in edges {
@@ -495,7 +519,17 @@ fn collect_field_leaks(
             }
         }
     }
+    (field_owner, direct_type_methods)
+}
 
+fn collect_field_leaks(
+    index: &LintIndexData,
+    nodes: &HashMap<i64, super::types::IndexedNode>,
+    edges: &[super::types::IndexedEdge],
+    cfg: &DesignDepthConfig,
+    violations: &mut Vec<LintViolation>,
+) {
+    let (field_owner, direct_type_methods) = type_membership(index, nodes, edges);
     for edge in edges {
         if edge.kind != "mutates" || !index.scope.in_scope(&edge.path) {
             continue;
@@ -516,19 +550,7 @@ fn collect_field_leaks(
         {
             continue;
         }
-        let receiver_base = caller
-            .receiver_type
-            .as_deref()
-            .map(|r| r.split('<').next().unwrap_or(r).trim());
-        let is_own_method = caller.hash == owner.hash
-            || direct_type_methods.contains(&(owner.hash, caller.hash))
-            || (caller.path == owner.path && receiver_base == Some(owner.name.as_str()))
-            || receiver_base == Some(owner.qualname.as_str())
-            || caller
-                .qualname
-                .strip_prefix(&owner.qualname)
-                .is_some_and(|rest| rest.starts_with('.'));
-        if is_own_method {
+        if is_within_encapsulation(caller, field, owner, &direct_type_methods) {
             continue;
         }
         if !cfg.field_leak_guarded_types.is_empty()
