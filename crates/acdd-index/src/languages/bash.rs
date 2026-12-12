@@ -29,12 +29,64 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
 };
 
 const STDLIB_BUILTINS: &[&str] = &[
-    ".", ":", "[", "[[", "alias", "bg", "break", "builtin", "caller", "cd", "command", "compgen",
-    "complete", "compopt", "continue", "declare", "dirs", "echo", "enable", "eval", "exec",
-    "exit", "export", "false", "fg", "getopts", "hash", "help", "jobs", "kill", "let", "local",
-    "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray", "readonly",
-    "return", "set", "shift", "shopt", "source", "suspend", "test", "times", "trap", "true",
-    "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+    ".",
+    ":",
+    "[",
+    "[[",
+    "alias",
+    "bg",
+    "break",
+    "builtin",
+    "caller",
+    "cd",
+    "command",
+    "compgen",
+    "complete",
+    "compopt",
+    "continue",
+    "declare",
+    "dirs",
+    "echo",
+    "enable",
+    "eval",
+    "exec",
+    "exit",
+    "export",
+    "false",
+    "fg",
+    "getopts",
+    "hash",
+    "help",
+    "jobs",
+    "kill",
+    "let",
+    "local",
+    "logout",
+    "mapfile",
+    "popd",
+    "printf",
+    "pushd",
+    "pwd",
+    "read",
+    "readarray",
+    "readonly",
+    "return",
+    "set",
+    "shift",
+    "shopt",
+    "source",
+    "suspend",
+    "test",
+    "times",
+    "trap",
+    "true",
+    "type",
+    "typeset",
+    "ulimit",
+    "umask",
+    "unalias",
+    "unset",
+    "wait",
 ];
 
 fn is_top_level_or_exported(node: Syntax<'_>, source: &str) -> bool {
@@ -129,14 +181,17 @@ impl LanguageProfile for Bash {
     }
 
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        let Some(cmd) = command_name(ctx).filter(|cmd| !cmd.is_empty() && !matches!(*cmd, "source" | ".")) else {
+        let Some(cmd) =
+            command_name(ctx).filter(|cmd| !cmd.is_empty() && !matches!(*cmd, "source" | "."))
+        else {
             return;
         };
         support::push_call_reference(
             ctx,
             facts,
             cmd,
-            !cmd.chars().all(|c| c.is_alphanumeric() || "_-.:/".contains(c)),
+            !cmd.chars()
+                .all(|c| c.is_alphanumeric() || "_-.:/".contains(c)),
         );
     }
 }

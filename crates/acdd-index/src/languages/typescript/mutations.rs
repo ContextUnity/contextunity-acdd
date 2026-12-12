@@ -32,8 +32,19 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
         "unary_expression",
     ],
     mutating_methods: &[
-        "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set",
-        "add", "delete", "clear",
+        "push",
+        "pop",
+        "shift",
+        "unshift",
+        "splice",
+        "sort",
+        "reverse",
+        "fill",
+        "copyWithin",
+        "set",
+        "add",
+        "delete",
+        "clear",
     ],
     unary_writes: &["delete"],
     places: PlaceVocab {
@@ -52,20 +63,45 @@ pub(crate) const SHAPE: MutationShape = MutationShape {
             Binder::new("function_expression", PARAMS, Reach::Node, Role::Param),
             Binder::new("arrow_function", PARAMS, Reach::Node, Role::Param),
             Binder::new("method_definition", PARAMS, Reach::Node, Role::Param),
-            Binder::new("generator_function_declaration", PARAMS, Reach::Node, Role::Param),
+            Binder::new(
+                "generator_function_declaration",
+                PARAMS,
+                Reach::Node,
+                Role::Param,
+            ),
             Binder::new("generator_function", PARAMS, Reach::Node, Role::Param),
             Binder::new("function_declaration", NAME, LEXICAL, Role::Declared),
-            Binder::new("generator_function_declaration", NAME, LEXICAL, Role::Declared),
+            Binder::new(
+                "generator_function_declaration",
+                NAME,
+                LEXICAL,
+                Role::Declared,
+            ),
             Binder::new("class_declaration", NAME, LEXICAL, Role::Declared),
             Binder::new("abstract_class_declaration", NAME, LEXICAL, Role::Declared),
             // `var a;` redeclares nothing; `let a;` declares `a` for a later assignment.
-            Binder::new("variable_declarator", DECLARED, Reach::Enclosing(CALLABLES), Role::Local)
-                .within("variable_declaration"),
+            Binder::new(
+                "variable_declarator",
+                DECLARED,
+                Reach::Enclosing(CALLABLES),
+                Role::Local,
+            )
+            .within("variable_declaration"),
             Binder::new("variable_declarator", DECLARED, LEXICAL, Role::Local)
                 .within("lexical_declaration")
                 .delayed(),
-            Binder::new("assignment_expression", ASSIGNED, Reach::Rebinds(CALLABLES), Role::Local),
-            Binder::new("for_in_statement", ASSIGNED, Reach::Field(&["body"]), Role::Iteration),
+            Binder::new(
+                "assignment_expression",
+                ASSIGNED,
+                Reach::Rebinds(CALLABLES),
+                Role::Local,
+            ),
+            Binder::new(
+                "for_in_statement",
+                ASSIGNED,
+                Reach::Field(&["body"]),
+                Role::Iteration,
+            ),
             Binder::new("catch_clause", PARAMS, Reach::Field(&["body"]), Role::Local),
         ],
         ..PlaceVocab::NONE

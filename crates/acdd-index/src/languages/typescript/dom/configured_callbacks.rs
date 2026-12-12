@@ -2,11 +2,7 @@ use crate::ast::syntax::{text, Syntax};
 use crate::languages::manifests;
 use std::collections::BTreeMap;
 
-fn matches_callback_callee(
-    mut callee: Syntax<'_>,
-    source: &str,
-    configured: &[String],
-) -> bool {
+fn matches_callback_callee(mut callee: Syntax<'_>, source: &str, configured: &[String]) -> bool {
     if configured.is_empty() {
         return false;
     }

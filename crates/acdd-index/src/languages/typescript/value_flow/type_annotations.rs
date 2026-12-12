@@ -2,7 +2,6 @@ use crate::ast::syntax::{text, Syntax};
 use crate::semantic::TypeExpr;
 use std::collections::{BTreeMap, HashSet};
 
-
 pub(in super::super) fn single_non_null_union_member<'t>(
     union_node: Syntax<'t>,
     source: &str,
@@ -18,7 +17,6 @@ pub(in super::super) fn single_non_null_union_member<'t>(
         .collect();
     (non_null.len() == 1).then(|| non_null[0])
 }
-
 
 pub(crate) fn named_type(node: Syntax<'_>, source: &str) -> TypeExpr {
     type_expr(node, source, 0)
@@ -72,8 +70,9 @@ fn type_expr(node: Syntax<'_>, source: &str, depth: usize) -> TypeExpr {
             });
     }
     if node.kind() == "union_type" {
-        return single_non_null_union_member(node, source)
-            .map_or(TypeExpr::Unknown, |inner| type_expr(inner, source, depth + 1));
+        return single_non_null_union_member(node, source).map_or(TypeExpr::Unknown, |inner| {
+            type_expr(inner, source, depth + 1)
+        });
     }
     let value = text(node, source).trim().trim_start_matches(':').trim();
     if !value.is_empty()

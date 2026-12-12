@@ -22,11 +22,7 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     scopes: &["translation_unit", "function_definition"],
     imports: &["preproc_include"],
     comments: &["comment"],
-    typed_bindings: &[
-        "parameter_declaration",
-        "init_declarator",
-        "declaration",
-    ],
+    typed_bindings: &["parameter_declaration", "init_declarator", "declaration"],
     assignments: &["assignment_expression"],
     member_calls: &["call_expression"],
     conditionals: &[

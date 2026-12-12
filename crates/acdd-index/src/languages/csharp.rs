@@ -156,7 +156,9 @@ impl LanguageProfile for CSharp {
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         match ctx.node.kind() {
-            "implicit_object_creation_expression" => syntax::call_reference(ctx, facts, "new", false),
+            "implicit_object_creation_expression" => {
+                syntax::call_reference(ctx, facts, "new", false)
+            }
             "constructor_initializer" => {
                 let target = ctx.node.child(1).unwrap_or(ctx.node);
                 syntax::call_reference(ctx, facts, text(target, ctx.source).trim(), false);

@@ -2,9 +2,7 @@ use super::setup_summaries;
 use super::types::kind;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
-use crate::semantic::{
-    ObjectMember, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts,
-};
+use crate::semantic::{ObjectMember, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
 use std::collections::HashSet;
 
 pub(super) mod module_exports;
@@ -535,11 +533,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         }
     }
 
-    fn record_direct_body_definition(
-        &mut self,
-        node: Syntax<'tree>,
-        body: Option<Syntax<'tree>>,
-    ) {
+    fn record_direct_body_definition(&mut self, node: Syntax<'tree>, body: Option<Syntax<'tree>>) {
         let source = self.source;
         if node.kind() == "function_declaration" && node.parent() == body {
             if let Some(name) = node.child_by_field_name("name") {
@@ -636,7 +630,10 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             );
             if !matches!(&expression, ValueExpr::Unknown) {
                 if immutable && !binding_conditional {
-                    self.core.facts_mut().immutable_initializers.push(completed(node));
+                    self.core
+                        .facts_mut()
+                        .immutable_initializers
+                        .push(completed(node));
                 }
                 self.core.push_binding(
                     local.to_owned(),
@@ -668,7 +665,10 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                     scoped,
                 );
                 if immutable && !binding_conditional && projected {
-                    self.core.facts_mut().immutable_initializers.push(completed(node));
+                    self.core
+                        .facts_mut()
+                        .immutable_initializers
+                        .push(completed(node));
                 }
             }
         }
@@ -757,12 +757,8 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                         .child_by_field_name("right")
                         .map(|right| value(right, source))
                         .unwrap_or(ValueExpr::Unknown);
-                    self.core.push_field(
-                        name,
-                        position(node),
-                        assigned,
-                        conditional,
-                    );
+                    self.core
+                        .push_field(name, position(node), assigned, conditional);
                 }
             }
         }
@@ -780,8 +776,8 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         self.record_write(node);
         let current = self.core.scope_state().current_or_default();
         let active = node == self.root || (current.is_active() && !nested_scope(node));
-        let annotation_owner = node == self.root
-            || (current.is_annotation_owner() && kind(node.kind()).is_none());
+        let annotation_owner =
+            node == self.root || (current.is_annotation_owner() && kind(node.kind()).is_none());
         let branch_conditional = current.is_branch_conditional()
             || matches!(
                 node.kind(),
@@ -868,7 +864,8 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         if asynchronous && !generator && self.core.facts().async_return_type.is_none() {
             if let Some(expression) = self.returned.expression(false) {
                 if let ValueExpr::Construct { callee } = value(expression, source) {
-                    self.core.facts_mut().async_return_type = Some(TypeExpr::Named { name: callee });
+                    self.core.facts_mut().async_return_type =
+                        Some(TypeExpr::Named { name: callee });
                 }
             }
         }
@@ -1000,7 +997,9 @@ impl<'tree> crate::ast::syntax::SyntaxCollector<'tree> for TypeScriptValueFlowCo
     }
 }
 
-impl<'source, 'tree> crate::ast::syntax::ScopeVisitor<'source, 'tree> for TypeScriptValueFlowCollector<'source, 'tree> {
+impl<'source, 'tree> crate::ast::syntax::ScopeVisitor<'source, 'tree>
+    for TypeScriptValueFlowCollector<'source, 'tree>
+{
     fn enter(&mut self, node: Syntax<'tree>) {
         TypeScriptValueFlowCollector::enter(self, node);
     }
@@ -1029,11 +1028,7 @@ pub(super) fn extract_with_return(
     crate::ast::syntax::collect(root, TypeScriptValueFlowCollector::new(root, source))
 }
 
-fn record_ts_callback_params(
-    root: Syntax<'_>,
-    source: &str,
-    core: &mut ValueFlowCollectorCore,
-) {
+fn record_ts_callback_params(root: Syntax<'_>, source: &str, core: &mut ValueFlowCollectorCore) {
     if !matches!(root.kind(), "arrow_function" | "function_expression") {
         return;
     }

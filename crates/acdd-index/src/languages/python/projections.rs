@@ -473,8 +473,10 @@ fn constructor_apis<'rules: 'indices, 'indices>(
                 .syntax_constructors
                 .iter()
                 .filter_map(move |&index| {
-                    manifests::semantic::syntax_execution::syntax_rule_api(&rules.syntax_rules[index])
-                        .and_then(Result::ok)
+                    manifests::semantic::syntax_execution::syntax_rule_api(
+                        &rules.syntax_rules[index],
+                    )
+                    .and_then(Result::ok)
                 }),
         )
 }
@@ -699,9 +701,11 @@ pub(super) fn candidate(ctx: &SyntaxContext<'_, '_>, rules: &LanguageContext) ->
         "call" => {
             semantic_candidate(node, &prepared.call_semantic)
                 || prepared.named_references.iter().any(|&index| {
-                    manifests::semantic::syntax_execution::syntax_rule_api(&rules.syntax_rules[index])
-                        .and_then(Result::ok)
-                        .is_some_and(|api| api_candidate(node, source, api))
+                    manifests::semantic::syntax_execution::syntax_rule_api(
+                        &rules.syntax_rules[index],
+                    )
+                    .and_then(Result::ok)
+                    .is_some_and(|api| api_candidate(node, source, api))
                 })
         }
         "assignment" | "augmented_assignment" | "delete_statement" => {

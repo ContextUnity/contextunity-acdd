@@ -130,12 +130,14 @@ pub(crate) fn finish_deferred_event(
         );
     }
 }
+mod builtins;
 pub(crate) mod common;
 mod computed_receivers;
 mod decorated_registration;
 mod lazy_exports;
 pub(crate) mod lexical;
 mod logging_factories;
+mod metadata;
 mod module_exports;
 pub(super) mod mutations;
 mod projections;
@@ -155,234 +157,6 @@ pub(crate) mod value_flow;
 use common::{collect_python_ancestor_info, direct_module_assignment, type_alias};
 pub(crate) use common::{kind, language};
 pub(crate) use lexical::lexical_binding_owner;
-
-fn metadata_from_ancestors(
-    node: Syntax<'_>,
-    node_kind: &str,
-    ancestors: Option<&[Syntax<'_>]>,
-    source: &str,
-    name: &str,
-    file: &FileContext,
-) -> SymbolMetadata {
-    let (decorated_parent, class_owner, is_conditional, in_module_scope) = match ancestors {
-        Some(ancestors) => collect_python_ancestor_info(ancestors.iter().rev().copied()),
-        None => collect_python_ancestor_info(std::iter::successors(node.parent(), |n| n.parent())),
-    };
-    let decorators = decorated_parent
-        .map(|p| {
-            let mut c = p.walk();
-            p.named_children(&mut c)
-                .filter(|n| n.kind() == "decorator")
-                .map(|n| text(n, source).to_owned())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let (mut param_types, mut params) = (std::collections::BTreeMap::new(), Vec::new());
-    if let Some(parameters) = node.child_by_field_name("parameters") {
-        let mut cursor = parameters.walk();
-        for parameter in parameters.named_children(&mut cursor) {
-            let direct = parameter
-                .child_by_field_name("name")
-                .or_else(|| parameter.named_child(0))
-                .unwrap_or(parameter);
-            let pname = match direct.kind() {
-                "list_splat_pattern" | "dictionary_splat_pattern" => direct.named_child(0),
-                _ => Some(direct),
-            };
-            let Some(pname) = pname.filter(|n| n.kind() == "identifier") else {
-                continue;
-            };
-            params.push(text(pname, source).to_owned());
-            let Some(annotation) = field(parameter, source, "type") else {
-                continue;
-            };
-            if direct.kind() == "identifier" {
-                let annotation = annotation.trim();
-                let annotation = annotation
-                    .strip_prefix('\'')
-                    .and_then(|value| value.strip_suffix('\''))
-                    .or_else(|| {
-                        annotation
-                            .strip_prefix('"')
-                            .and_then(|value| value.strip_suffix('"'))
-                    })
-                    .unwrap_or(annotation);
-                param_types.insert(text(pname, source).to_owned(), annotation.to_owned());
-            }
-        }
-    }
-    let is_instance_method = class_owner.is_some()
-        && !decorators.iter().any(|decorator| is_static_decorator(decorator));
-    let receiver_name = params
-        .first()
-        .filter(|name| is_instance_method && matches!(name.as_str(), "self" | "cls"))
-        .cloned();
-    if receiver_name.is_some() {
-        params.remove(0);
-    }
-    let receiver_type = class_owner
-        .and_then(|owner| field(owner, source, "name"))
-        .map(str::to_owned);
-    let is_method = class_owner.is_some().then_some(true);
-    let is_static = class_owner.is_some().then_some(receiver_name.is_none());
-    let is_overload = decorators.iter().any(|decorator| {
-        let d = decorator.trim_start_matches('@').trim();
-        let name = d.split('(').next().unwrap_or(d).trim();
-        name == "overload"
-            || name == "typing.overload"
-            || name == "typing_extensions.overload"
-            || name.ends_with(".overload")
-    });
-    let is_stub = is_overload
-        || file
-            .state
-            .python()
-            .is_some_and(|state| is_inside_type_checking(node, ancestors, source, state))
-        || (node_kind == "function_definition" && is_python_stub_body(node, source));
-    SymbolMetadata {
-        receiver_name,
-        decorators,
-        bases: field(node, source, "superclasses").map(str::to_owned),
-        receiver_type,
-        is_method,
-        is_static,
-        params,
-        param_types,
-        is_async: text(node, source).trim_start().starts_with("async "),
-        is_overload,
-        is_stub,
-        is_conditional,
-        is_public: Some(in_module_scope && !name.starts_with('_')),
-        ..Default::default()
-    }
-}
-
-fn is_static_decorator(decorator: &str) -> bool {
-    let decorator = decorator
-        .trim()
-        .strip_prefix('@')
-        .unwrap_or(decorator.trim());
-    decorator
-        .split('(')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .rsplit('.')
-        .next()
-        == Some("staticmethod")
-}
-
-fn is_inside_type_checking(
-    node: Syntax<'_>,
-    ancestors: Option<&[Syntax<'_>]>,
-    source: &str,
-    state: &PythonFileState,
-) -> bool {
-    if !state.has_type_checking {
-        return false;
-    }
-    let check_parent = |parent: Syntax<'_>, curr_id: usize| -> Option<bool> {
-        let pkind = parent.kind();
-        if pkind == "function_definition" || pkind == "class_definition" {
-            return Some(false);
-        }
-        if pkind == "if_statement"
-            && parent
-                .child_by_field_name("consequence")
-                .is_some_and(|cons| cons.id() == curr_id)
-        {
-            if let Some(cond) = parent.child_by_field_name("condition") {
-                let cond_text = text(cond, source).trim();
-                let clean = cond_text.split('(').next().unwrap_or(cond_text).trim();
-                if clean == "TYPE_CHECKING"
-                    || clean == "typing.TYPE_CHECKING"
-                    || clean == "typing_extensions.TYPE_CHECKING"
-                    || clean.ends_with(".TYPE_CHECKING")
-                    || is_type_checking_alias(
-                        &state.type_checking_aliases,
-                        parent.start_byte(),
-                        clean,
-                    )
-                {
-                    return Some(true);
-                }
-            }
-        }
-        None
-    };
-    if let Some(ancestors) = ancestors {
-        let mut curr_id = node.id();
-        for &parent in ancestors.iter().rev() {
-            if let Some(result) = check_parent(parent, curr_id) {
-                return result;
-            }
-            curr_id = parent.id();
-        }
-        return false;
-    }
-    let mut curr = node;
-    while let Some(parent) = curr.parent() {
-        if let Some(result) = check_parent(parent, curr.id()) {
-            return result;
-        }
-        curr = parent;
-    }
-    false
-}
-
-/// `from typing import TYPE_CHECKING as TC` proves `if TC:` until that name is rebound.
-fn is_type_checking_alias(
-    aliases: &HashMap<String, Vec<(usize, bool)>>,
-    position: usize,
-    name: &str,
-) -> bool {
-    if name.is_empty() || name.contains('.') {
-        return false;
-    }
-    let Some(events) = aliases.get(name) else {
-        return false;
-    };
-    let prior = events.partition_point(|(event_position, _)| *event_position < position);
-    prior > 0 && events[prior - 1].1
-}
-
-fn is_python_stub_body(node: Syntax<'_>, source: &str) -> bool {
-    let Some(body) = node.child_by_field_name("body") else {
-        return false;
-    };
-    let mut cursor = body.walk();
-    let mut saw_non_comment = false;
-    for child in body.named_children(&mut cursor) {
-        let ckind = child.kind();
-        if ckind == "comment" {
-            continue;
-        }
-        let first = !saw_non_comment;
-        saw_non_comment = true;
-        if first
-            && ckind == "expression_statement"
-            && child.named_child(0).is_some_and(|n| n.kind() == "string")
-        {
-            continue;
-        }
-        if ckind == "pass_statement" {
-            continue;
-        }
-        if ckind == "expression_statement" {
-            let t = text(child, source).trim();
-            if t == "..."
-                || t == "Ellipsis"
-                || child
-                    .named_child(0)
-                    .is_some_and(|inner| inner.kind() == "ellipsis")
-            {
-                continue;
-            }
-        }
-        return false;
-    }
-    true
-}
 
 struct Python;
 static PYTHON: Python = Python;
@@ -424,26 +198,10 @@ impl LanguageProfile for Python {
         crate::ast::syntax::bindings(node, source)
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
-        builtin_member(receiver, member)
+        builtins::builtin_member(receiver, member)
     }
     fn builtin_generic(&self, receiver: &str) -> bool {
-        matches!(
-            receiver,
-            "dict"
-                | "Dict"
-                | "list"
-                | "List"
-                | "set"
-                | "Set"
-                | "tuple"
-                | "Tuple"
-                | "Mapping"
-                | "MutableMapping"
-                | "Sequence"
-                | "Iterable"
-                | "type"
-                | "Type"
-        )
+        builtins::is_builtin_generic(receiver)
     }
     fn id(&self) -> &'static str {
         "python"
@@ -581,10 +339,9 @@ impl LanguageProfile for Python {
         }
         projections::observe_import(ctx);
         let statement = text(node, source);
-        let is_type_only = ctx
-            .file_state
-            .python()
-            .is_some_and(|state| is_inside_type_checking(node, ctx.ancestors, source, state));
+        let is_type_only = ctx.file_state.python().is_some_and(|state| {
+            metadata::is_inside_type_checking(node, ctx.ancestors, source, state)
+        });
         let mut add = |expression, alias, module| {
             ctx.import(facts, expression, alias, module);
             if is_type_only {
@@ -651,7 +408,7 @@ impl LanguageProfile for Python {
     }
     fn external_import(&self, module: &str) -> Option<&'static str> {
         let root = module.split('.').next().unwrap_or(module);
-        if is_python_stdlib(root) {
+        if builtins::is_python_stdlib(root) {
             Some("Python standard library")
         } else {
             None
@@ -669,177 +426,13 @@ impl LanguageProfile for Python {
         dependencies::dependencies(filename, content)
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        is_python_stdlib(module.split('.').next().unwrap_or(module))
+        builtins::is_python_stdlib(module.split('.').next().unwrap_or(module))
     }
     fn builtin(&self, symbol: &str) -> bool {
-        matches!(
-            symbol,
-            "print"
-                | "len"
-                | "isinstance"
-                | "issubclass"
-                | "str"
-                | "int"
-                | "float"
-                | "bool"
-                | "list"
-                | "dict"
-                | "set"
-                | "tuple"
-                | "super"
-                | "getattr"
-                | "globals"
-                | "setattr"
-                | "hasattr"
-                | "delattr"
-                | "locals"
-                | "type"
-                | "repr"
-                | "open"
-                | "iter"
-                | "next"
-                | "any"
-                | "all"
-                | "min"
-                | "max"
-                | "sum"
-                | "enumerate"
-                | "zip"
-                | "sorted"
-                | "reversed"
-                | "abs"
-                | "round"
-                | "id"
-                | "input"
-                | "hash"
-                | "callable"
-                | "dir"
-                | "vars"
-                | "help"
-                | "range"
-                | "frozenset"
-                | "bytes"
-                | "bytearray"
-                | "memoryview"
-                | "complex"
-                | "slice"
-                | "object"
-                | "classmethod"
-                | "staticmethod"
-                | "property"
-                | "filter"
-                | "map"
-                | "format"
-                | "pow"
-                | "divmod"
-                | "bin"
-                | "hex"
-                | "oct"
-                | "ord"
-                | "chr"
-                | "breakpoint"
-                | "compile"
-                | "eval"
-                | "exec"
-                | "BaseException"
-                | "Exception"
-                | "ArithmeticError"
-                | "BufferError"
-                | "LookupError"
-                | "AssertionError"
-                | "AttributeError"
-                | "EOFError"
-                | "FloatingPointError"
-                | "GeneratorExit"
-                | "ImportError"
-                | "ModuleNotFoundError"
-                | "IndexError"
-                | "KeyError"
-                | "KeyboardInterrupt"
-                | "MemoryError"
-                | "NameError"
-                | "NotImplementedError"
-                | "OSError"
-                | "OverflowError"
-                | "RecursionError"
-                | "ReferenceError"
-                | "RuntimeError"
-                | "StopIteration"
-                | "StopAsyncIteration"
-                | "SyntaxError"
-                | "IndentationError"
-                | "TabError"
-                | "SystemError"
-                | "SystemExit"
-                | "TypeError"
-                | "UnboundLocalError"
-                | "UnicodeError"
-                | "UnicodeEncodeError"
-                | "UnicodeDecodeError"
-                | "UnicodeTranslateError"
-                | "ValueError"
-                | "ZeroDivisionError"
-                | "EnvironmentError"
-                | "IOError"
-                | "BlockingIOError"
-                | "ChildProcessError"
-                | "ConnectionError"
-                | "BrokenPipeError"
-                | "ConnectionAbortedError"
-                | "ConnectionRefusedError"
-                | "ConnectionResetError"
-                | "FileExistsError"
-                | "FileNotFoundError"
-                | "InterruptedError"
-                | "IsADirectoryError"
-                | "NotADirectoryError"
-                | "PermissionError"
-                | "ProcessLookupError"
-                | "TimeoutError"
-                | "Warning"
-                | "UserWarning"
-                | "DeprecationWarning"
-                | "PendingDeprecationWarning"
-                | "SyntaxWarning"
-                | "RuntimeWarning"
-                | "FutureWarning"
-                | "ImportWarning"
-                | "UnicodeWarning"
-                | "BytesWarning"
-                | "ResourceWarning"
-                | "Any"
-                | "Optional"
-                | "Union"
-                | "List"
-                | "Dict"
-                | "Set"
-                | "Tuple"
-                | "Callable"
-                | "Iterator"
-                | "Generator"
-                | "Sequence"
-                | "Mapping"
-                | "Literal"
-                | "TypeVar"
-                | "Generic"
-                | "Annotated"
-                | "Protocol"
-        )
+        builtins::is_builtin(symbol)
     }
     fn builtin_type(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "str"
-                | "int"
-                | "float"
-                | "bool"
-                | "bytes"
-                | "bytearray"
-                | "dict"
-                | "list"
-                | "set"
-                | "tuple"
-        )
+        builtins::is_builtin_type(name)
     }
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
@@ -882,7 +475,7 @@ impl LanguageProfile for Python {
         name: &str,
         file: &FileContext,
     ) -> SymbolMetadata {
-        metadata_from_ancestors(node, node_kind, Some(ancestors), source, name, file)
+        metadata::metadata_from_ancestors(node, node_kind, Some(ancestors), source, name, file)
     }
 
     fn metadata(
@@ -892,7 +485,7 @@ impl LanguageProfile for Python {
         name: &str,
         file: &FileContext,
     ) -> SymbolMetadata {
-        metadata_from_ancestors(node, node.kind(), None, source, name, file)
+        metadata::metadata_from_ancestors(node, node.kind(), None, source, name, file)
     }
     fn entrypoint_role(
         &self,
@@ -1010,7 +603,12 @@ impl LanguageProfile for Python {
         projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
         if ctx.node.kind() == "class_definition" && !route_context.defer_python_orm() {
-            syntax_operations::default_table::extract_default_table(ctx, facts, rules, route_context);
+            syntax_operations::default_table::extract_default_table(
+                ctx,
+                facts,
+                rules,
+                route_context,
+            );
         }
         if matches!(ctx.node.kind(), "assignment" | "annotated_assignment") {
             syntax_operations::default_table::record_model_factory(ctx);
@@ -1170,482 +768,6 @@ fn call_to_file(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, rules: &Language
         },
         facts,
     );
-}
-
-fn is_text_bytes_common_member(member: &str) -> bool {
-    matches!(
-        member,
-        "capitalize"
-            | "center"
-            | "count"
-            | "endswith"
-            | "expandtabs"
-            | "find"
-            | "index"
-            | "isalnum"
-            | "isalpha"
-            | "isascii"
-            | "isdigit"
-            | "islower"
-            | "isspace"
-            | "istitle"
-            | "isupper"
-            | "join"
-            | "ljust"
-            | "lower"
-            | "lstrip"
-            | "maketrans"
-            | "partition"
-            | "removeprefix"
-            | "removesuffix"
-            | "replace"
-            | "rfind"
-            | "rindex"
-            | "rjust"
-            | "rpartition"
-            | "rsplit"
-            | "rstrip"
-            | "split"
-            | "splitlines"
-            | "startswith"
-            | "strip"
-            | "swapcase"
-            | "title"
-            | "translate"
-            | "upper"
-            | "zfill"
-    )
-}
-
-fn is_logger_member(member: &str) -> bool {
-    matches!(
-        member,
-        "info"
-            | "warning"
-            | "warn"
-            | "error"
-            | "debug"
-            | "critical"
-            | "fatal"
-            | "exception"
-            | "log"
-            | "isEnabledFor"
-            | "getEffectiveLevel"
-            | "hasHandlers"
-            | "getChild"
-            | "setLevel"
-            | "addHandler"
-            | "removeHandler"
-    )
-}
-
-pub(crate) fn builtin_member(receiver: &str, member: &str) -> bool {
-    match receiver {
-        "str" => {
-            is_text_bytes_common_member(member)
-                || matches!(
-                    member,
-                    "casefold"
-                        | "encode"
-                        | "format"
-                        | "format_map"
-                        | "isdecimal"
-                        | "isidentifier"
-                        | "isnumeric"
-                        | "isprintable"
-                )
-        }
-        "bytes" => {
-            is_text_bytes_common_member(member) || matches!(member, "decode" | "fromhex" | "hex")
-        }
-        "bytearray" => {
-            builtin_member("bytes", member)
-                || matches!(
-                    member,
-                    "append"
-                        | "clear"
-                        | "copy"
-                        | "extend"
-                        | "insert"
-                        | "pop"
-                        | "remove"
-                        | "reverse"
-                )
-        }
-        "list" => matches!(
-            member,
-            "append"
-                | "clear"
-                | "copy"
-                | "count"
-                | "extend"
-                | "index"
-                | "insert"
-                | "pop"
-                | "remove"
-                | "reverse"
-                | "sort"
-        ),
-        "dict" | "Dict" | "MutableMapping" => matches!(
-            member,
-            "clear"
-                | "copy"
-                | "fromkeys"
-                | "get"
-                | "items"
-                | "keys"
-                | "pop"
-                | "popitem"
-                | "setdefault"
-                | "update"
-                | "values"
-        ),
-        "Mapping" => matches!(member, "get" | "items" | "keys" | "values"),
-        "pathlib.PurePath" | "pathlib.PurePosixPath" | "pathlib.PureWindowsPath" => matches!(
-            member,
-            "as_posix"
-                | "as_uri"
-                | "is_absolute"
-                | "is_relative_to"
-                | "is_reserved"
-                | "joinpath"
-                | "match"
-                | "relative_to"
-                | "with_name"
-                | "with_stem"
-                | "with_suffix"
-        ),
-        "pathlib.Path" | "pathlib.PosixPath" | "pathlib.WindowsPath" => {
-            builtin_member("pathlib.PurePath", member)
-                || matches!(
-                    member,
-                    "absolute"
-                        | "chmod"
-                        | "exists"
-                        | "expanduser"
-                        | "glob"
-                        | "hardlink_to"
-                        | "is_block_device"
-                        | "is_char_device"
-                        | "is_dir"
-                        | "is_fifo"
-                        | "is_file"
-                        | "is_mount"
-                        | "is_socket"
-                        | "is_symlink"
-                        | "iterdir"
-                        | "lstat"
-                        | "mkdir"
-                        | "open"
-                        | "read_bytes"
-                        | "read_text"
-                        | "readlink"
-                        | "rename"
-                        | "replace"
-                        | "resolve"
-                        | "rglob"
-                        | "rmdir"
-                        | "samefile"
-                        | "stat"
-                        | "symlink_to"
-                        | "touch"
-                        | "unlink"
-                        | "write_bytes"
-                        | "write_text"
-                )
-        }
-        "Logger" | "logging.Logger" => is_logger_member(member),
-        "LoggerAdapter" | "logging.LoggerAdapter" => {
-            is_logger_member(member) || member == "process"
-        }
-        "sqlite3.Connection" => matches!(
-            member,
-            "execute"
-                | "executemany"
-                | "executescript"
-                | "cursor"
-                | "commit"
-                | "rollback"
-                | "close"
-                | "total_changes"
-                | "interrupt"
-        ),
-        "sqlite3.Cursor" => matches!(
-            member,
-            "execute"
-                | "executemany"
-                | "executescript"
-                | "fetchone"
-                | "fetchmany"
-                | "fetchall"
-                | "close"
-        ),
-        "set" => matches!(
-            member,
-            "add"
-                | "clear"
-                | "copy"
-                | "difference"
-                | "difference_update"
-                | "discard"
-                | "intersection"
-                | "intersection_update"
-                | "isdisjoint"
-                | "issubset"
-                | "issuperset"
-                | "pop"
-                | "remove"
-                | "symmetric_difference"
-                | "symmetric_difference_update"
-                | "union"
-                | "update"
-        ),
-        "frozenset" => matches!(
-            member,
-            "copy"
-                | "difference"
-                | "intersection"
-                | "isdisjoint"
-                | "issubset"
-                | "issuperset"
-                | "symmetric_difference"
-                | "union"
-        ),
-        "tuple" => matches!(member, "count" | "index"),
-        "int" => matches!(
-            member,
-            "as_integer_ratio"
-                | "bit_count"
-                | "bit_length"
-                | "conjugate"
-                | "from_bytes"
-                | "to_bytes"
-        ),
-        "float" => matches!(
-            member,
-            "as_integer_ratio" | "conjugate" | "fromhex" | "hex" | "is_integer"
-        ),
-        _ => false,
-    }
-}
-
-fn is_python_stdlib(pkg: &str) -> bool {
-    matches!(
-        pkg,
-        "__future__"
-            | "abc"
-            | "aifc"
-            | "antigravity"
-            | "argparse"
-            | "array"
-            | "ast"
-            | "asynchat"
-            | "asyncio"
-            | "asyncore"
-            | "atexit"
-            | "audioop"
-            | "base64"
-            | "bdb"
-            | "binascii"
-            | "binhex"
-            | "bisect"
-            | "builtins"
-            | "bz2"
-            | "calendar"
-            | "cgi"
-            | "cgitb"
-            | "chunk"
-            | "cmath"
-            | "cmd"
-            | "code"
-            | "codecs"
-            | "codeop"
-            | "collections"
-            | "colorsys"
-            | "compileall"
-            | "concurrent"
-            | "configparser"
-            | "contextlib"
-            | "contextvars"
-            | "copy"
-            | "copyreg"
-            | "cProfile"
-            | "crypt"
-            | "csv"
-            | "ctypes"
-            | "curses"
-            | "dataclasses"
-            | "datetime"
-            | "dbm"
-            | "decimal"
-            | "difflib"
-            | "dis"
-            | "distutils"
-            | "doctest"
-            | "email"
-            | "encodings"
-            | "enum"
-            | "errno"
-            | "faulthandler"
-            | "fcntl"
-            | "filecmp"
-            | "fileinput"
-            | "fnmatch"
-            | "fractions"
-            | "ftplib"
-            | "functools"
-            | "gc"
-            | "getopt"
-            | "getpass"
-            | "gettext"
-            | "glob"
-            | "graphlib"
-            | "grp"
-            | "gzip"
-            | "hashlib"
-            | "heapq"
-            | "hmac"
-            | "html"
-            | "http"
-            | "idlelib"
-            | "imaplib"
-            | "imghdr"
-            | "imp"
-            | "importlib"
-            | "inspect"
-            | "io"
-            | "ipaddress"
-            | "itertools"
-            | "json"
-            | "keyword"
-            | "lib2to3"
-            | "linecache"
-            | "locale"
-            | "logging"
-            | "lzma"
-            | "mailbox"
-            | "mailcap"
-            | "marshal"
-            | "math"
-            | "mimetypes"
-            | "mmap"
-            | "modulefinder"
-            | "msilib"
-            | "msvcrt"
-            | "multiprocessing"
-            | "netrc"
-            | "nis"
-            | "nntplib"
-            | "numbers"
-            | "operator"
-            | "optparse"
-            | "os"
-            | "ossaudiodev"
-            | "parser"
-            | "pathlib"
-            | "pdb"
-            | "pickle"
-            | "pickletools"
-            | "pipes"
-            | "pkgutil"
-            | "platform"
-            | "plistlib"
-            | "poplib"
-            | "posix"
-            | "posixpath"
-            | "pprint"
-            | "profile"
-            | "pstats"
-            | "pty"
-            | "pwd"
-            | "py_compile"
-            | "pyclbr"
-            | "pydoc"
-            | "queue"
-            | "quopri"
-            | "random"
-            | "re"
-            | "readline"
-            | "reprlib"
-            | "resource"
-            | "rlcompleter"
-            | "runpy"
-            | "sched"
-            | "secrets"
-            | "select"
-            | "selectors"
-            | "shelve"
-            | "shlex"
-            | "shutil"
-            | "signal"
-            | "site"
-            | "smtpd"
-            | "smtplib"
-            | "sndhdr"
-            | "socket"
-            | "socketserver"
-            | "spwd"
-            | "sqlite3"
-            | "sre_compile"
-            | "sre_constants"
-            | "sre_parse"
-            | "ssl"
-            | "stat"
-            | "statistics"
-            | "string"
-            | "stringprep"
-            | "struct"
-            | "subprocess"
-            | "sunau"
-            | "symbol"
-            | "symtable"
-            | "sys"
-            | "sysconfig"
-            | "syslog"
-            | "tabnanny"
-            | "tarfile"
-            | "telnetlib"
-            | "tempfile"
-            | "termios"
-            | "test"
-            | "textwrap"
-            | "threading"
-            | "time"
-            | "timeit"
-            | "tkinter"
-            | "token"
-            | "tokenize"
-            | "tomllib"
-            | "trace"
-            | "traceback"
-            | "tracemalloc"
-            | "tty"
-            | "turtle"
-            | "turtledemo"
-            | "types"
-            | "typing"
-            | "unicodedata"
-            | "unittest"
-            | "urllib"
-            | "uu"
-            | "uuid"
-            | "venv"
-            | "warnings"
-            | "wave"
-            | "weakref"
-            | "webbrowser"
-            | "winreg"
-            | "winsound"
-            | "wsgiref"
-            | "xdrlib"
-            | "xml"
-            | "xmlrpc"
-            | "zipapp"
-            | "zipfile"
-            | "zipimport"
-            | "zlib"
-            | "_thread"
-    )
 }
 
 /// Language profiles provided by this module.

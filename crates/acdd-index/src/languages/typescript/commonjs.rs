@@ -472,8 +472,7 @@ pub(crate) fn commonjs_bindings(
         let mut cursor = node.walk();
         pending.extend(node.named_children(&mut cursor));
     }
-    let (bindings, declaration_scopes) =
-        collect_commonjs_binding_scopes(&nodes, source, &aliases);
+    let (bindings, declaration_scopes) = collect_commonjs_binding_scopes(&nodes, source, &aliases);
     let mut bound = Vec::new();
     let module_binding = |node: Node<'_>, alias: &str| {
         let mut current = Some(node);
@@ -564,7 +563,10 @@ pub(crate) fn ts_module_name(path: &str) -> String {
         .replace('/', ".")
 }
 
-pub(crate) fn normalize_ts_import(owner: &str, module: &str) -> Option<crate::languages::types::ImportPath> {
+pub(crate) fn normalize_ts_import(
+    owner: &str,
+    module: &str,
+) -> Option<crate::languages::types::ImportPath> {
     let path = std::path::Path::new(module);
     let module = if path
         .extension()

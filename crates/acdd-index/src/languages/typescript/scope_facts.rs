@@ -197,10 +197,8 @@ pub(super) fn collect_array_shadow_fact(node: Syntax<'_>, source: &str, file: &m
             nearest_binding_scope(node, array_var_scoped)
         };
         if let Some(scope) = scope {
-            std::sync::Arc::make_mut(
-                &mut file.state.typescript_mut().shadowed_array_type_scopes,
-            )
-            .insert(scope.id());
+            std::sync::Arc::make_mut(&mut file.state.typescript_mut().shadowed_array_type_scopes)
+                .insert(scope.id());
         }
     }
 }
@@ -236,12 +234,10 @@ pub(super) fn collect_rebound_parameter_fact(
             scope.kind(),
             "function_declaration" | "method_definition" | "function_expression" | "arrow_function"
         ) {
-            std::sync::Arc::make_mut(
-                &mut file.state.typescript_mut().rebound_function_parameters,
-            )
-            .entry(scope.id())
-            .or_default()
-            .insert(name.to_owned());
+            std::sync::Arc::make_mut(&mut file.state.typescript_mut().rebound_function_parameters)
+                .entry(scope.id())
+                .or_default()
+                .insert(name.to_owned());
         }
         current = scope.parent();
     }

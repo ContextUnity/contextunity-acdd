@@ -11,9 +11,7 @@ mod prepared_state;
 pub(super) mod receiver_registration;
 pub(super) mod reverse_route;
 use prepared_state::{PreparedSyntaxContext, PREPARED_SYNTAX_CONTEXT};
-use receiver_registration::{
-    collect_receiver_registrations, prepare_receiver_registrations,
-};
+use receiver_registration::{collect_receiver_registrations, prepare_receiver_registrations};
 use reverse_route::lexical_import_owner;
 #[cfg(test)]
 use reverse_route::{extract_reverse_route, reverse_call_candidate};

@@ -88,12 +88,12 @@ fn is_file_declared_callable(ctx: &SyntaxContext<'_, '_>, facts: &Facts, name: &
             || (rust.declared_callables.contains("*")
                 && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_'))
     }) || facts.nodes.iter().any(|n| {
-            n.name == name
-                && matches!(
-                    n.kind,
-                    crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
-                )
-        })
+        n.name == name
+            && matches!(
+                n.kind,
+                crate::models::tags::NodeKind::Function | crate::models::tags::NodeKind::Method
+            )
+    })
 }
 
 pub(super) fn is_lowercase_scoped_callable(raw: &str, allow_upper: bool) -> bool {
@@ -153,7 +153,11 @@ pub(super) fn emit_callable_arg(
     }
 }
 
-pub(super) fn extract_combinator_callback_args(ctx: &SyntaxContext<'_, '_>, callee: &str, facts: &mut Facts) {
+pub(super) fn extract_combinator_callback_args(
+    ctx: &SyntaxContext<'_, '_>,
+    callee: &str,
+    facts: &mut Facts,
+) {
     let tail = callee
         .rsplit("::")
         .next()

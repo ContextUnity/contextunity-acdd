@@ -1,10 +1,10 @@
 use super::expr::{
-    callee_name, sanitize_binding_value, strip_pattern_wrappers, unwrap_option_result_member,
-    value_depth, PatternProjection,
+    sanitize_binding_value, unwrap_option_result_member, value_depth, PatternProjection,
 };
 use super::macros::{
     collect_ancestor_shadows, file_macro_facts, parse_thread_local_statics, FileMacroFacts,
 };
+use super::paths::{callee_name, strip_pattern_wrappers};
 use super::types::{
     extract_callable_signature, generic_names, generic_param_serializer_bound, is_async,
     type_expr_has_unknown, type_expr_inner,

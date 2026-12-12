@@ -42,7 +42,9 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     assignments: &["assignment"],
     member_calls: &["call"],
     heritage: &["superclass"],
-    conditionals: &["if", "unless", "while", "until", "for", "case", "when", "rescue"],
+    conditionals: &[
+        "if", "unless", "while", "until", "for", "case", "when", "rescue",
+    ],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

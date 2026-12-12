@@ -20,7 +20,11 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
 fn pair_key<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     let key_node = node.child_by_field_name("key")?;
     let raw = text(key_node, source).trim();
-    Some(raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw))
+    Some(
+        raw.strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw),
+    )
 }
 
 fn json_ref_target<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {

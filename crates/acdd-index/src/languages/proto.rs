@@ -109,9 +109,8 @@ impl LanguageProfile for Proto {
 
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
         let stripped = module.trim_end_matches(".proto");
-        let relative = stripped.starts_with("./")
-            || stripped.starts_with("../")
-            || !stripped.contains('/');
+        let relative =
+            stripped.starts_with("./") || stripped.starts_with("../") || !stripped.contains('/');
         let namespace = if relative {
             relative_namespace(owner, stripped)?
         } else {
@@ -190,7 +189,9 @@ impl LanguageProfile for Proto {
 
     fn is_stdlib(&self, module: &str) -> bool {
         (module.starts_with("google/protobuf/") && module.ends_with(".proto"))
-            || module.trim_start_matches('.').starts_with("google.protobuf.")
+            || module
+                .trim_start_matches('.')
+                .starts_with("google.protobuf.")
     }
 
     fn external_import(&self, module: &str) -> Option<&'static str> {
@@ -199,7 +200,10 @@ impl LanguageProfile for Proto {
     }
 
     fn builtin(&self, symbol: &str) -> bool {
-        let Some(name) = symbol.trim_start_matches('.').strip_prefix("google.protobuf.") else {
+        let Some(name) = symbol
+            .trim_start_matches('.')
+            .strip_prefix("google.protobuf.")
+        else {
             return false;
         };
         matches!(
