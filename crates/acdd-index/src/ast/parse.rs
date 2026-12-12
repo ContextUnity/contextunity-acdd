@@ -33,10 +33,14 @@ pub(crate) fn compact_node_details(facts: &mut Facts, path: &str) {
                 "bindings" | "rebindings" => {
                     !value.as_array().is_some_and(|values| values.is_empty())
                 }
+                // A persisted field `is_public: false` is the positive module-private fact;
+                // producers omit it for restricted or unknown field visibility.
+                "is_public" => {
+                    value != &serde_json::Value::Bool(false) || node.kind == NodeKind::Field
+                }
                 k if k == NodeDetailKey::ASYNC
                     || k == NodeDetailKey::DEFAULT_EXPORT
-                    || k == "is_method"
-                    || k == "is_public" =>
+                    || k == "is_method" =>
                 {
                     value != &serde_json::Value::Bool(false)
                 }

@@ -1,12 +1,14 @@
 //! Language-agnostic universal design-depth evaluators (`pass_through` and `test_only_param`).
 
 use super::super::types::{
-    ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
+    manifest_package_scope, workspace_dependency_registry, ArchSourceProvider, IndexedEdge,
+    IndexedNode, LintIndexData, LintViolation,
 };
 use super::common::{
     is_node_excluded, is_source_language, push_violation, RULE_PASS_THROUGH, RULE_TEST_ONLY_PARAM,
 };
 use crate::db::source::VerifiedSourceCache;
+use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
 use acdd_core::lint::DesignDepthConfig;
 use rusqlite::Connection;
@@ -197,18 +199,32 @@ pub(crate) fn collect_pass_through_violations(
 ) {
     let sig_info = load_callable_sig_info(conn);
     let mut outbound_calls: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut trait_members: HashSet<i64> = HashSet::new();
+    let mut boundary_facades: HashSet<i64> = HashSet::new();
+    let registry = workspace_dependency_registry(conn, None);
     for edge in edges {
         if matches!(edge.kind.as_str(), "calls" | "possible_calls")
             && edge.src_hash != edge.dst_hash
         {
+            if is_boundary_facade_call(index, nodes, registry.as_ref(), edge) {
+                boundary_facades.insert(edge.dst_hash);
+            }
             outbound_calls
                 .entry(edge.src_hash)
                 .or_default()
                 .insert(edge.dst_hash);
+        } else if edge.kind == "contains"
+            && nodes
+                .get(&edge.src_hash)
+                .is_some_and(|owner| owner.impl_trait.is_some())
+        {
+            trait_members.insert(edge.dst_hash);
         }
     }
     for node in sorted_prod_callables(index, nodes) {
         if node.impl_trait.is_some()
+            || trait_members.contains(&node.hash)
+            || boundary_facades.contains(&node.hash)
             || node.decorators.iter().any(|d| {
                 matches!(
                     d.as_str(),
@@ -280,6 +296,39 @@ impl<'a> CallSiteReader<'a> {
     }
 }
 
+/// Whether a production call reaches an exported callee from a different manifest package, which
+/// makes the callee a package boundary facade rather than a pass-through layer.
+fn is_boundary_facade_call(
+    index: &LintIndexData,
+    nodes: &HashMap<i64, IndexedNode>,
+    registry: Option<&DependencyRegistry>,
+    edge: &IndexedEdge,
+) -> bool {
+    let (Some(callee), Some(caller)) = (nodes.get(&edge.dst_hash), nodes.get(&edge.src_hash))
+    else {
+        return false;
+    };
+    if callee.explicit_is_public != Some(true) {
+        return false;
+    }
+    let callee_pkg = manifest_package_scope(registry, &callee.language, &callee.path);
+    let caller_pkg = manifest_package_scope(registry, &caller.language, &edge.path);
+    callee_pkg.is_some()
+        && caller_pkg.is_some()
+        && callee_pkg != caller_pkg
+        && !is_test_call(index, nodes, edge)
+}
+
+/// Whether a call edge originates from test code (test location or test-marked caller).
+fn is_test_call(
+    index: &LintIndexData,
+    nodes: &HashMap<i64, IndexedNode>,
+    edge: &IndexedEdge,
+) -> bool {
+    index.is_test_location(&edge.path, edge.line)
+        || nodes.get(&edge.src_hash).is_some_and(|s| s.is_test)
+}
+
 fn collect_node_call_args(
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
@@ -289,10 +338,8 @@ fn collect_node_call_args(
 ) -> Option<(Vec<CallArgs>, Vec<CallArgs>)> {
     let (mut prod_args, mut test_args) = (Vec::new(), Vec::new());
     for edge in call_edges {
-        let is_test = index.is_test_location(&edge.path, edge.line)
-            || nodes.get(&edge.src_hash).is_some_and(|s| s.is_test);
         let parsed = reader.read_call_args(&edge.path, edge.line, callee_name)?;
-        if is_test {
+        if is_test_call(index, nodes, edge) {
             test_args.push(parsed);
         } else {
             prod_args.push(parsed);

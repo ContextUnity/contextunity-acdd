@@ -485,6 +485,8 @@ pub struct SymbolMetadata {
     pub is_conditional: bool,
     /// Whether the declaration is public under this language's visibility rules.
     pub is_public: Option<bool>,
+    /// Normalized restricted-visibility scope (such as Rust `pub(crate)` -> `crate`), when declared.
+    pub restricted_visibility: Option<String>,
 }
 
 /// Borrowed syntax and source context passed to extraction hooks.

@@ -52,6 +52,7 @@ impl DefaultHooks {
             is_stub: true,
             is_conditional: true,
             is_public: None,
+            restricted_visibility: None,
         }
     }
     fn contextual_flow(&self, node: tree_sitter::Node<'_>) -> ValueFlowFacts {

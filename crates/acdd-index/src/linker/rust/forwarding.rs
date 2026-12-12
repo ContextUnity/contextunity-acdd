@@ -3,7 +3,7 @@
 use crate::interner::LinkerInterner;
 use crate::languages::dependency_registry::DependencyRegistry;
 pub(in crate::linker) use crate::languages::rust::visibility::{
-    crate_namespace, module_namespace, restricted_exports, restricted_scope, within,
+    crate_namespace, declared_restricted_scope, module_namespace, restricted_exports, within,
     RestrictedExport,
 };
 use crate::languages::types::{self, ImportPath, LanguageFamily};
@@ -338,10 +338,7 @@ impl ModuleVisibility {
             };
             let crate_root = crate_namespace(&declaration.path);
             let owner = canonical_namespace(owner, &crate_root);
-            let scope = declaration
-                .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-                .as_str()
-                .and_then(|signature| restricted_scope(signature, &owner, &declaration.path))
+            let scope = declared_restricted_scope(declaration, &owner)
                 .unwrap_or_else(|| owner.into_owned());
             for namespace in [
                 declaration.qualname.as_str().into(),
@@ -534,28 +531,16 @@ pub(crate) fn field_visible(field: &Node, receiver: &Node, requester: &str) -> b
         .map_or("", |(module, _)| module);
     within(requester, module)
         || field.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true
-        || field
-            .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-            .as_str()
-            .and_then(|signature| restricted_scope(signature, module, &field.path))
-            .is_some_and(|scope| within(requester, &scope))
+        || declared_restricted_scope(field, module).is_some_and(|scope| within(requester, &scope))
 }
 
 pub(super) fn is_crate_visible(node: &Node, requester: &str) -> bool {
+    let module = node
+        .qualname
+        .rsplit_once('.')
+        .map_or("", |(module, _)| module);
     node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) == true
-        || node
-            .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-            .as_str()
-            .and_then(|signature| {
-                restricted_scope(
-                    signature,
-                    node.qualname
-                        .rsplit_once('.')
-                        .map_or("", |(module, _)| module),
-                    &node.path,
-                )
-            })
-            .is_some_and(|scope| within(requester, &scope))
+        || declared_restricted_scope(node, module).is_some_and(|scope| within(requester, &scope))
 }
 
 struct AliasResolver<'a, 'lookup> {
@@ -628,10 +613,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         };
         for node in result.nodes.clone() {
             if node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true {
-                let scope = node
-                    .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-                    .as_str()
-                    .and_then(|signature| restricted_scope(signature, &module.qualname, &node.path))
+                let scope = declared_restricted_scope(node, &module.qualname)
                     .unwrap_or_else(|| module_namespace(&module.qualname).to_owned());
                 result.restrict(Some(&scope));
             }
@@ -854,11 +836,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                     && node.line == reference.line
                     && node.name == alias
                     && node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC) != true
-                    && node
-                        .detail_entry(crate::models::details::NodeDetailKey::SIGNATURE)
-                        .as_str()
-                        .and_then(|sig| restricted_scope(sig, &module.qualname, &node.path))
-                        .is_none()
+                    && declared_restricted_scope(node, &module.qualname).is_none()
             })
         };
         let named = facts.references.iter().any(|reference| {

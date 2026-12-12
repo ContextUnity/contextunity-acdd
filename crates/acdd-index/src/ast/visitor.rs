@@ -578,7 +578,7 @@ impl SinglePassExtractor<'_> {
         if !doc.is_empty() {
             details.insert("doc".into(), json!(doc));
         }
-        if let Some(signature) = declaration_signature_if_informative(node, source, language) {
+        if let Some(signature) = declaration_signature_if_informative(node, source) {
             details.insert("signature".into(), json!(signature));
         }
         if let Some(test_role) = test_role {

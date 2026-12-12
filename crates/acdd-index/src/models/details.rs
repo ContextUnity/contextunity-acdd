@@ -99,6 +99,7 @@ impl NodeDetailKey {
     pub(crate) const ASSIGNMENT_EVENTS: &'static str = "assignment_events";
     pub(crate) const HANDLERS: &'static str = "handlers";
     pub(crate) const RUST_RESTRICTED_EXPORTS: &'static str = "rust_restricted_exports";
+    pub(crate) const RESTRICTED_VISIBILITY: &'static str = "restricted_visibility";
     pub(crate) const CONVERSION_BOUNDS_ONLY: &'static str = "conversion_bounds_only";
     pub(crate) const ALIAS_TARGET: &'static str = "alias_target";
     pub(crate) const PROTOTYPE_MEMBER: &'static str = "prototype_member";
