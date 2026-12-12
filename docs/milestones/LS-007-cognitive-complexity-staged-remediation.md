@@ -79,7 +79,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: refactor-only, net prod LOC near zero. Split into per-crate subtasks if one builder cannot finish it. The deferred file list is the `LS-005` split receipt (blackboard #1245 as corrected by #1251: 35 `oversized_callables` files, plus 3 `cohesive` files left as warnings); it includes `src/state_bridge/common.rs` and `ast/visitor.rs`, whose growth reviewers flagged (blackboard #1149, #1163, #1193).
+- **Wave**: `1` | **Budget**: refactor-only, net prod LOC near zero. Split into per-crate subtasks if one builder cannot finish it. The deferred file list is the `LS-005` split receipt (blackboard #1245 as corrected by #1251: 35 `oversized_callables` files, plus 3 `cohesive` files left as warnings); it includes `src/state_bridge/common.rs` and `ast/visitor.rs`, whose growth reviewers flagged (blackboard #1149, #1163, #1193), and `crates/acdd-index/src/db/lint/hygiene/dead_tails.rs` (~1,189 prod lines; `wire_indexed_callbacks_and_unresolved_receivers` cc=111, `load_dead_tails_graph` cc=59, `seed_manifest_entrypoints` cc=48) (LN-005 blackboard #1410).
 
 ### task: reduce-complexity-above-20
 

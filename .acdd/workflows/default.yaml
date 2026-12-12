@@ -78,7 +78,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-neon-high
-    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans."
+    guidance: "Audit blueprint architectural seams, canonical owners, layer boundaries, task DAG, directory scopes, and max_net_loc budgets; on re-review, verify prior findings delta rather than repeating full-repo scans. Reject a task slice whose edge-case catalog is generic or names no regression seam per item, whose max_net_loc was not re-estimated against the live code (inline #[cfg(test)] and embedded examples count), or whose write scope overlaps another open task's reserved scope without a recorded decision."
   impl_reviewer:
     mode: subagent
     reuse:
@@ -88,14 +88,14 @@ agents:
     models:
       - gemini-4-neon-medium
       - gemini-4-neon-high
-    guidance: "Audit implementation correctness, acceptance criteria 1:1, edge cases, test quality, and admitted write scope."
+    guidance: "Audit implementation correctness, acceptance criteria 1:1, edge cases, test quality, and admitted write scope. The task slice's edge-case catalog plus the ACs is the closed acceptance list. Reject only for (A) real defects on realistic inputs (wrong facts, false positives/negatives on idiomatic code, crashes, fail-open validation, broken live/eval parity, contract violations) or (B) proportional hardening with a clear blast radius; record (C) exotic synthetic inputs, diagnostic-wording pedantry, test-structure nitpicks on verified behaviour, and micro-optimisations as `deferred` notes, never as rejections."
   arch_reviewer:
     mode: subagent
     reuse: never
     models:
       - gemini-4-neon-xhigh
       - gpt-6.2-sol
-    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect)."
+    guidance: "Independently audit architecture quality: search sibling crates/modules for duplicate functionality, verify clean abstractions and single-owner boundaries (INV-SINGLE-OWNER), check ADR compliance, and route systemic violations to architectural_drift (rearchitect). Apply the same closed acceptance list and (A)/(B)-only rejection rule as impl_reviewer; record (C) items as `deferred` notes."
   integration_reviewer:
     mode: subagent
     models:
@@ -114,7 +114,7 @@ agents:
     models:
       - gemini-4-neon-xhigh
       - gemini-4-hydrogen-xhigh
-    guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`; diagnose root causes (`Stale` / `Escalated`), post remediation guidance on `blackboard` (`topic: decisions` or `findings`), and unblock shards via `acdd sync` / `acdd reopen` when authorized."
+    guidance: "Inspect stalled or stuck swarm shards via `acdd status`, `acdd show`, and `acdd blackboard --action read --thread-id tasks`; diagnose root causes (`Stale` / `Escalated`), post remediation guidance on `blackboard` (`topic: decisions` or `findings`), and unblock shards via `acdd sync` / `acdd reopen` when authorized. Post numeric budget approvals (`{\"approved_max_net_loc\":N,\"reason\":...}`) on `decisions` with `node_id` set to the task container, otherwise the budget gate ignores them; when a review rejects only for (C)-class items, strike them instead of starting another build round."
 
 guidance:
   repo.rust:
@@ -135,11 +135,14 @@ guidance:
       - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration tests `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`, `docs/architecture/test-harness.md`)."
       - "No wall-clock asserts in seam tests (debug, macOS SSH): prove hot paths structurally; latency goes to `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups and verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
+      - "Never delete or weaken tests to fit `max_net_loc` (inline `#[cfg(test)]` lines count toward it): stop before submit and request a numeric budget decision on the blackboard."
+      - "Run `acdd verify`/`run_tests` with `--run <id>`, never with `ACDD_RUN`/`ACDD_WORKSPACE_ROOT`/`ACDD_WORKTREE` exported, because tests inherit them."
   repo.blueprint_preflight:
     description: "PRE-FLIGHT & THIN BLUEPRINT PROTOCOL"
     criteria:
       - "Start synthesize with one batched `code_map_impact` / `acdd search` sweep across migrating modules to verify `owners:` and directory `scope:` before authoring."
       - "Keep the blueprint at architectural seam level (canonical owners, layer boundaries, task DAG, directory scopes, `max_net_loc`); leave line-level call-site mechanics to `tasks.build` + compiler/lint."
+      - "Per task: estimate `max_net_loc` from the live code across every producer and consumer layer (inline `#[cfg(test)]` and embedded examples count; split a task whose honest estimate exceeds ~450), give a concrete edge-case catalog with the regression seam for each item (unit, eval, persisted, live), and check write scopes against every other task's reserved scope."
   repo.memory_synthesis:
     description: "PRE-HANDOFF RETROSPECTIVE SPEC SYNTHESIS"
     criteria:

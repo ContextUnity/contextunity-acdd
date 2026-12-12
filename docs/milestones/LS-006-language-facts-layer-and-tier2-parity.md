@@ -7,6 +7,7 @@ depends_on:
   - LS-005-field-leak-fidelity-and-design-depth-remediation
   - AR-008-canonical-file-roles-and-shared-classifiers
   - LN-005-rule-engine-and-heuristic-detection-rules
+  - AR-010-lint-crate-and-subsystem-registry
 guidance:
   hitl: pro
 owners:
@@ -135,7 +136,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `2` | **Budget**: `~450` net prod LOC. Rust value-flow signature and parameter collection detect typed receivers (`self: Box<Self>`) through the same receiver fact as the params extractor (blackboard #1163); the Python receiver index names what it holds (declared or assigned members) (blackboard #1198); and place resolution skips profile-declared comment trivia when it unwraps transparent nodes, so `(/* c */ reference)` keeps its write (blackboard #1219). Replace the remaining signature-prefix visibility checks outside the Rust profile with the persisted `is_public` and `restricted_visibility` facts: `db/lint/duplicates/mod.rs` and the host context-ranking export heuristic in `src/state_bridge/code_domain/context.rs` (LS-005 wave 6, blackboard #1270).
+- **Wave**: `2` | **Budget**: `~450` net prod LOC. Rust value-flow signature and parameter collection detect typed receivers (`self: Box<Self>`) through the same receiver fact as the params extractor (blackboard #1163); the Python receiver index names what it holds (declared or assigned members) (blackboard #1198); and place resolution skips profile-declared comment trivia when it unwraps transparent nodes, so `(/* c */ reference)` keeps its write (blackboard #1219). Also filter `!c.is_extra()` in `crates/acdd-index/src/ast/literals.rs` (`StringRole::DocAttribute`) so a leading comment inside an attribute does not bypass doc-attribute skipping (LN-005 blackboard #1410). Replace the remaining signature-prefix visibility checks outside the Rust profile with the persisted `is_public` and `restricted_visibility` facts: `db/lint/duplicates/mod.rs` and the host context-ranking export heuristic in `src/state_bridge/code_domain/context.rs` (LS-005 wave 6, blackboard #1270).
 
 ### task: profile-owned-grammar-tables
 
@@ -152,11 +153,12 @@ scope:
   - tests/
   - docs/architecture/
   - docs/adr/
+  - docs/reference/languages.md
   - crates/acdd-index/AGENTS.md
 status: planned
 ```
 
-- **Wave**: `3` | **Budget**: `~500` net prod LOC, mostly moved code. Split into a follow-up task rather than exceeding the budget; any touched file above 1000 lines must end smaller. Fold the crate-private profile-id switches (`languages::mutation_shape` and `ProfileLinker::linker`) into one id-to-owner table (blackboard #1198); derive `callable_scope_kind` from per-spec scope data so a callable kind is declared once, keep pattern wrappers and expression wrappers in separate profile lists, and make the routing test assert each vocabulary kind exists in its own profile's grammar (blackboard #1212); move the per-language profile modules into a profiles subdirectory (with the build-script digest scan following them) so `crates/acdd-index/src/languages` passes `wide_directory` and its owner-accepted `allow.yaml` entry is removed (blackboard #1182, owner decision #1171).
+- **Wave**: `3` | **Budget**: `~500` net prod LOC, mostly moved code. Split into a follow-up task rather than exceeding the budget; any touched file above 1000 lines must end smaller. Fold the crate-private profile-id switches (`languages::mutation_shape` and `ProfileLinker::linker`) into one id-to-owner table (blackboard #1198) and promote `languages/mod.rs::emits_visibility` to a `LanguageProfile` trait method or profile metadata (LN-005 blackboard #1421); derive `callable_scope_kind` from per-spec scope data so a callable kind is declared once, keep pattern wrappers and expression wrappers in separate profile lists, and make the routing test assert each vocabulary kind exists in its own profile's grammar (blackboard #1212); move the per-language profile modules into a profiles subdirectory (with the build-script digest scan following them) so `crates/acdd-index/src/languages` passes `wide_directory` and its owner-accepted `allow.yaml` entry is removed (blackboard #1182, owner decision #1171). When turning on `arch.language_hardcode` for the shared zones, validate usage context for precision without weakening exact-value equality or using `allow.yaml` to suppress mixed JSON/data-key hits (LN-005 blackboard #1399), and consider adding `crates/acdd-index/src/languages/support/**` to `shared_indexer` in `.acdd/lint/zones.yaml` when remediating shared support helpers (LN-005 blackboard #1402). In `ast/string_literal.rs`, expand exotic escapes (Python `\N{NAME}`, implicit adjacent string concat, JS/TS legacy octal/`\0<digit>`, CRLF continuations) only if live `arch.language_hardcode` hits a concrete defect (LN-005 blackboard #1365), and cover parenthesized or computed `String.raw` tag spellings in fixtures or boundary docs (LN-005 blackboard #1409). In the string-test extractor, short-circuit `StringTestCollector::receive` in `ast/string_test_facts.rs` before `error_text::rendered_name` on rejected literals, decide whether grouped conversion callees in `ast/error_text.rs` (e.g., `(String)((err))`, `((err.toString))()`) are admitted with fixtures, and retain the `arm_subject.is_none() || arm.is_some()` check in `languages/types/grammar.rs` (LN-005 blackboard #1388, #1390).
 
 ### task: typed-mutation-binding-gaps
 
@@ -200,7 +202,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `5` | **Budget**: `~500` net prod LOC. Split per language family if the honest estimate exceeds the budget.
+- **Wave**: `5` | **Budget**: `~500` net prod LOC. Split per language family if the honest estimate exceeds the budget. Keep Tier-2 profiles focused on core structural facts (params, return types, visibility, decorators, test roles) and do not duplicate optional `LN-005` heuristic string-form/error-text boilerplate across Tier-2 languages unless a rule explicitly requires it.
 
 ### task: unresolved-import-and-parallel-helper-rules
 

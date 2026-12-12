@@ -30,6 +30,7 @@ Operational ceilings, freshness, and what a failed query looks like are in [limi
 - [State & task operations](reference/tasks.md)
 - [Languages](reference/languages.md)
 - [Framework manifests](reference/framework-manifests.md)
+- [Related systems & acknowledgements](reference/related-systems.md)
 
 ## Architecture
 

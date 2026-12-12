@@ -80,3 +80,16 @@ evidence:
   - AR-007-host-sqlite-engine-isolation-and-workspace-facade
   - skills/close-review-findings/SKILL.md
 ```
+
+### rule: format-include-language-modules-before-submit
+```yaml
+scope:
+  - crates/acdd-index/src/languages/**
+  - scripts/**
+statement: 'cargo fmt skips build-script include!-ed modules under crates/acdd-index/src/languages/**; run rustfmt --edition 2021 on touched language files before build submit and watch file_prod_lines ceilings.'
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-007 (hotfix-language-module-fmt)
+  - RETRO-008 (LN-005)
+```

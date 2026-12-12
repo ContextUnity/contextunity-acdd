@@ -17,7 +17,7 @@
 
 ## Documentation sections
 
-- **[Getting Started](/docs/getting-started/)** — [5-Minute Quickstart](/docs/getting-started/quickstart/), [Installation](/docs/getting-started/install/), [Connect MCP & CLI](/docs/getting-started/mcp-cli-setup/), and the [MCP vs. CLI Cheat Sheet](/docs/getting-started/mcp-vs-cli/).
+- **[Getting Started](/docs/getting-started/)** — [5-Minute Quickstart](/docs/getting-started/quickstart/), [Installation](/docs/getting-started/install/), [Connect MCP & CLI](/docs/getting-started/mcp-cli-setup/), the [MCP vs. CLI Cheat Sheet](/docs/getting-started/mcp-vs-cli/), and [Related Systems](/docs/getting-started/related-systems/).
 - **[ACDD State](/docs/state/)** — How workflows start from specs or `--goal`, parallel waves, Git snapshots, [State Machine & Receipts](/docs/state/state-machine/), [CLI Reference](/docs/state/cli/), and [MCP Tools Reference](/docs/state/mcp-tools/).
 - **[ACDD Index](/docs/index/)** — Tree-sitter AST extraction, living docs linking, `linked_workspaces`, [`acdd.yaml` & Limits](/docs/index/acdd-yaml/), [Languages & Coverage](/docs/index/languages/), and [Framework Manifests](/docs/index/framework-manifests/).
 - **[ACDD Lint](/docs/lint/)** — The 6 lint categories (`arch`, `docs`, `syntax`, `duplicates`, `dead_tails`, `cycles`) and [Writing Docs & Linter Rules](/docs/lint/writing-docs-and-rules/).

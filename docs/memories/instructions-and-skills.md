@@ -32,12 +32,13 @@ scope:
   - skills/contract-planning/SKILL.md
   - .acdd/workflows/default.yaml
   - AGENTS.md
-statement: Author blueprints at architectural seams with zero pseudocode or raw SQL so review passes on Round 1; allocate ~600-1,000 prod LOC (incl. rustfmt and cfg(test) matrices) for AST/linker tasks or module splits.
+statement: Author blueprints at architectural seams with zero pseudocode; allocate ~600-1,000 prod LOC (incl. rustfmt/cfg(test) headroom) for AST/lint tasks and check cross-task scope reservations.
 status: active
 evidence:
   - AR-002-modularize-db-reader-and-traversal
   - AR-003-unified-lint-engine-and-documentation-profile
   - LS-004-rust-entrypoints-and-inline-module-exports
+  - RETRO-008 (LN-005)
 ```
 
 ### rule: cross-model-integration-review-and-no-builder-scouts
@@ -120,4 +121,30 @@ status: active
 evidence:
   - AC-011-governance-enforcement-and-review-loop-integrity
   - skills/contract-planning/SKILL.md
+```
+
+### rule: review-proportionality-and-closed-acceptance-bounds
+```yaml
+scope:
+  - AGENTS.md
+  - skills/close-review-findings/SKILL.md
+  - .acdd/workflows/**
+statement: Reject only real contract/correctness defects (Class A/B); do not block impl_review on Class C synthetic grammar edge cases, test-style nitpicks, or unrequested abstractions.
+status: active
+evidence:
+  - RETRO-008 (LN-005)
+```
+
+### rule: pre-handoff-retrospective-and-dedicated-coordinator
+```yaml
+scope:
+  - AGENTS.md
+  - .acdd/workflows/**
+  - docs/memories/**
+statement: Run a dedicated coordinator agent through handoff and always write the pre-handoff retrospective to primary docs/memories/.retro/<workflow>/ before submitting handoff.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-006 (hotfix-lazy-scope-admission)
+  - RETRO-007 (hotfix-language-module-fmt)
 ```

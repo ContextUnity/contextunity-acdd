@@ -116,7 +116,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~400` net prod LOC.
+- **Wave**: `1` | **Budget**: `~400` net prod LOC. Note from RETRO-005 (LS-005) and RETRO-008 (LN-005): flagging tree-sitter node source-text comparisons used to identify syntax instead of structural fields (`child_by_field_name` / `kind()`) cannot be expressed precisely via `ast_pattern` without false positives on legitimate identifier/literal slicing in `crates/acdd-index/src/languages/**`, so it requires typed AST/grammar-token classifier support in the lint engine if added here.
 
 ### task: reachable-stub-and-equality-rules
 
@@ -139,7 +139,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `2` | **Budget**: `~350` net prod LOC.
+- **Wave**: `2` | **Budget**: `~350` net prod LOC. Extend live-edit (`edit_pulse`) and eval parity fixtures for registration-derived entrypoint categories (e.g., FastAPI `http_route` registration) and add an eval fixture where a single node carries both an intrinsic entrypoint category and a graph registration to pin their precedence (LN-005 blackboard #1423, #1424, #1429, #1435, #1497).
 
 ### task: error-handling-facts-and-rule
 

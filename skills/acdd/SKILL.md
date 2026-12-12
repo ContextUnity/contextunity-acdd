@@ -116,6 +116,8 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
 - **Executable `acdd-rule` blocks & rule settings**: Pair machine-enforceable `INV-*` invariants in
   docs with fenced `acdd-rule` YAML blocks (or `.acdd/lint/*.yaml` `zones`/`rules`/`settings`)
   so `code_map_lint` / `code.lint` enforces boundaries and `docs.invariants` surfaces `[ENFORCED]`.
+  Use `--severity error` for rapid iteration, and `--rule <id>` with full `--generation` pagination
+  when reporting workspace totals (never treat page 1 as a total when `has_more` is true).
 - **SQL & bounds**: Supply one alias per parameter (`sql` or `query` for read-only
   `SELECT`/`WITH` joins over `path_dictionary` and `node_hash`; see
   [tool catalog](references/tool-catalog.md#sql-columns-and-joins-code-mapsqlite)).
@@ -140,7 +142,7 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
 | Custom (`.acdd/workflows/<name>.yaml`, e.g. `hotfix`) | Repo-local workflow overlays (`gates_patch:` / `inherit:`), e.g. `hotfix` (`goal.build -> goal.review -> goal.deliver -> run_tests -> handoff`, skipping `blueprint_synthesis` & `integration_review`) | `acdd start --goal "..." --workflow hotfix --scope <path>...` |
 
 1. Inspect cross-worktree specs, dependency waves, critical paths, and scope-overlap markers via CLI `acdd roadmap [spec_id] [--spec NAME] [--all] [--tag TAG] [--field KEY=VALUE] [--group-by AXIS] [--color auto|always|never] [--ready] [--active] [--tasks]` (MCP `acdd_state` is active-run-only and redirects `roadmap`/`draft` to CLI), then start a run with one of the workflow commands above (adding `--in-place`, `--scope <glob>`, or `--worktree` as needed).
-2. Inspect ready cursors (`acdd_state(action="next")` / `acdd next`). For `mode: subagent` gates, the coordinator dispatches `(run, node_cursor, worker_id)` and the **worker itself** calls `acdd_claim` / `acdd claim` first before editing files (default `<= 10,000` bytes compact soft cap with `omitted_sections`; pass `detail="full"` for up to `32 KiB`; omit `worktree` under `git.worktrees: managed` so `claim` creates/reuses `.worktrees/<run_name>-<task_ref>`, because passing an explicit `worktree` overrides auto-creation; `session_fingerprint` and full `ClaimResp` bind to the real worker process, which then indexes/syncs `ClaimResp.worktree` via `acdd -C <ClaimResp.worktree> build` or MCP `worktree` before reading/querying code and works strictly inside `ClaimResp.worktree`); the coordinator calls `acdd_claim` directly only for `mode: inline` gates or dead-worker recovery.
+2. Inspect ready cursors (`acdd_state(action="next")` / `acdd next`). For `mode: subagent` gates, the coordinator dispatches `(run, node_cursor, worker_id)` and the **worker itself** calls `acdd_claim` / `acdd claim` first before editing files (default `<= 10,000` bytes compact soft cap with `omitted_sections`; pass `detail="full"` for up to `32 KiB`; omit `worktree` under `git.worktrees: managed` so `claim` creates/reuses `.worktrees/<run_name>-<task_ref>`, because passing an explicit `worktree` overrides auto-creation; `session_fingerprint` and full `ClaimResp` bind to the real worker process, which then indexes/syncs `ClaimResp.worktree` via `acdd -C <ClaimResp.worktree> build` or MCP `worktree` before reading/querying code and works strictly inside `ClaimResp.worktree`); after initial claim, reload state via read-only `acdd context` / `acdd_state(action="context")` instead of re-invoking `acdd_claim`. The coordinator calls `acdd_claim` directly only for `mode: inline` gates or dead-worker recovery.
 3. Follow `ClaimResp` (`contract`, `guidance`, `unresolved_findings`, `pre_task_slice`
    including `predecessor_proofs`, `blackboard`, and `context_lenses`). Stay within
    admitted write scope (`in_write_scope: ALLOWED`). Use
@@ -157,7 +159,7 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
    before submitting command/check gates, targeting the same claimed worktree
    (`ClaimResp.worktree`) for both `verify` and `submit` so `execution_digest` and
    candidate trees bind (`TASK_PROOF_UNOBSERVED` otherwise).
-5. Submit via `acdd_submit` / `acdd submit` (`pass` or `reject`). For large JSON proofs (`> 8 KiB`, e.g. `blueprint`), write `.acdd/tmp/<name>.json` and submit via `acdd submit <cursor> --action pass --evidence @.acdd/tmp/<name>.json`, keeping `tasks` keys as plain unquoted `task_ref` IDs (no extra inner quotes or `{}`). Note `acdd run`
+5. Submit via `acdd_submit` / `acdd submit` (`pass` or `reject`). For review gates, supply each `custom_evidence.contours.<name>` entry as an object (`{"applicable": true, "evidence": "..."}`), not a plain string. For large JSON proofs (`> 8 KiB`, e.g. `blueprint`), write `.acdd/tmp/<name>.json` and submit via `acdd submit <cursor> --action pass --evidence @.acdd/tmp/<name>.json`, keeping `tasks` keys as plain unquoted `task_ref` IDs (no extra inner quotes or `{}`). Note `acdd run`
    requires shell `runner:` commands on roles (`WORKFLOW_RUNNER_REQUIRED` when roles
    use `mode: subagent` without `runner:`); subagent orchestration coordinates
    explicit `claim` / `verify` / `submit` steps. On `TASK_CANDIDATE_MISMATCH`,
@@ -221,5 +223,5 @@ defect, and concrete remediation, then reference that returned message ID in
 `kind` matching the gate's `fail:` route map—e.g. `"defect"` or `"architectural_drift"` for `reset_context: true`).
 After claim, `ClaimResp.unresolved_findings` carries open findings while
 `ClaimResp.blackboard` carries active context (`decisions`, `blockers`, untargeted/current-gate
-messages); use `acdd_blackboard(action="read", ...)` (`limit` default `50`, max `100`)
+messages); use `acdd_blackboard(action="read", ...)` (`limit` default `50`, max `100`, narrowed with `topic`, `since_seq`, or a smaller `limit` on large runs to stay under response byte caps)
 if a message payload was truncated.

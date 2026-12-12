@@ -72,6 +72,7 @@ ROUTE_MAP = {
     "docs/runbooks/framework-packs.md": "/docs/index/framework-manifests/#workspace-framework-rules",
     "docs/reference/workflows.md": "/docs/workflows/workflow-options/",
     "docs/reference/acdd_workflow.yaml.example": "/docs/workflows/overriding-workflows/",
+    "docs/reference/related-systems.md": "/docs/getting-started/related-systems/",
 }
 
 BUILTIN_WORKFLOW_DOCS = [
@@ -332,6 +333,7 @@ def main() -> None:
     emit_from_repo("INSTALL.md", "getting-started/install.md", weight=20, title="Installation")
     emit_from_repo("docs/reference/mcp-setup.md", "getting-started/mcp-cli-setup.md", weight=30, title="Connect MCP & CLI")
     emit_from_curated("mcp_vs_cli.md.in", "getting-started/mcp-vs-cli.md", weight=40, title="MCP vs. CLI Cheat Sheet")
+    emit_from_repo("docs/reference/related-systems.md", "getting-started/related-systems.md", weight=50, title="Related Systems")
 
     # 1. ACDD State
     emit_from_curated("state_specs_index.md.in", "state/_index.md", weight=10, title="ACDD State", is_section=True)

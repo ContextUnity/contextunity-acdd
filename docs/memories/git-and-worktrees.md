@@ -130,3 +130,16 @@ evidence:
   - AC-011-governance-enforcement-and-review-loop-integrity
   - crates/acdd-state/src/git_ops/integrate.rs
 ```
+
+### rule: worktree-binary-hooks-and-linear-integration
+```yaml
+scope:
+  - AGENTS.md
+  - scripts/**
+  - crates/acdd-state/src/git_ops/**
+statement: Prefer worktree ./target/{debug,release}/acdd for pre-commit hooks and isolated-index verification when schemas lead $PATH acdd, and integrate task branches via linear rebase-ff without leftover commits.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-008 (LN-005)
+```

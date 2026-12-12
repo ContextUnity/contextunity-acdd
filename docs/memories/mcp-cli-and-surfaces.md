@@ -106,3 +106,29 @@ evidence:
   - AC-005-unified-swarm-gates-and-peer-board-coordination
   - src/state_bridge/services.rs
 ```
+
+### rule: lint-pagination-mcp-narrowing-and-doc-outlines
+```yaml
+scope:
+  - src/mcp/**
+  - src/cli/**
+  - skills/acdd/SKILL.md
+statement: 'Use --severity error for lint iteration and --rule plus full --generation paging for totals; narrow large blackboard/state reads; read get_doc compact outlines before section lookups.'
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-006 (hotfix-lazy-scope-admission)
+  - RETRO-007 (hotfix-language-module-fmt)
+```
+
+### rule: portable-fail-closed-shell-pipelines
+```yaml
+scope:
+  - scripts/**
+  - TESTS.md
+  - CONTRIBUTING.md
+statement: 'Terminate option lists with -- against leading-hyphen paths, stay within documented Git 2.30+ flags (no Git 2.38+ --format), and enable set -o pipefail in scripts and docs commands.'
+status: active
+evidence:
+  - RETRO-007 (hotfix-language-module-fmt)
+```
