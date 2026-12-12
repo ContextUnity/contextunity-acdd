@@ -67,11 +67,13 @@ fn inventory_snapshot_reads_over_limit_and_restores_sqlite_cell_cap() {
     use acdd_index::db::commitments::{read_metadata, MetadataKey, MAX_SQLITE_VALUE_BYTES};
 
     // Long distinct paths make the production inventory exceed the public SQL cell cap.
-    const FILES: usize = 2_400;
+    // Each relative path is 832 bytes, so FILES paths alone exceed the 8 MiB cap while
+    // the absolute path stays under the 1024-byte macOS PATH_MAX.
+    const FILES: usize = 11_000;
     let workspace = crate::common::Workspace::new();
-    let directory = vec!["d".repeat(250); 14].join("/");
+    let directory = vec!["d".repeat(240); 3].join("/");
     for index in 0..FILES {
-        workspace.write(format!("{directory}/{index:04}_{}.py", "f".repeat(200)), "");
+        workspace.write(format!("{directory}/{index:05}_{}.py", "f".repeat(100)), "");
     }
     workspace.build();
 

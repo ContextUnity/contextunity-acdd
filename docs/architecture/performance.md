@@ -126,7 +126,7 @@ See [ADR 0008: Merkle Commitments and Compressed Fact Storage](../adr/0008-merkl
 Milestone 031 (`m-cold-indexing-throughput-and-memory-optimization`) addressed cold-build latency, peak memory spikes, and CPU load on large codebases (demonstrated on the Commerce reference repository of 3,990 files and 130,079 resolved edges). The following architectural mechanisms were delivered:
 
 ### 1. Staged Producer-Consumer Pipeline and Byte-Budget Backpressure
-- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `acdd_index::pipeline::cold::run_cold_pipeline` (`crates/acdd-index/src/pipeline/cold_extraction.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
+- **Pipeline Architecture**: `acdd_index::scanner::stream_for_build` (`crates/acdd-index/src/scanner/mod.rs`) and `acdd_index::pipeline::cold_extraction::run_cold_pipeline` (`crates/acdd-index/src/pipeline/cold_extraction.rs`) overlap filesystem discovery, Rayon worker extraction, and SQLite `source_inventory` ingestion.
 - **Byte Accounting**: Ingestion queue bounds operate on dynamic estimated byte budgets derived from `ScannerLimits.memory_budget_mb` (`crates/acdd-core/src/config/`) or the `ACDD_MEMORY_BUDGET_MB` environment variable (`MemoryPermit` in `crates/acdd-index/src/db/writer/`). Each file's permit accounts for its scanned file size multiplied by the extraction expansion factor. A single oversized item is admitted only when no other item holds an active permit, preventing memory exhaustion on massive generated or bundled files while guaranteeing progress without deadlocks.
 
 ### 2. Lean SymbolCatalog Decomposition and Streaming Storage Payloads
@@ -479,5 +479,5 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
     languages: ["rust"]
   ast_pattern: "libc::malloc_trim($N)"
   include_tests: false
-  message: "Call acdd_core::sys::trim_allocator() instead of raw libc::malloc_trim"
+  message: "Call acdd_core::platform::sys::trim_allocator() instead of raw libc::malloc_trim"
 ```

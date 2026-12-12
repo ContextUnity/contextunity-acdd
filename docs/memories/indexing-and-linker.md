@@ -96,7 +96,7 @@ evidence:
 ### rule: codemap-facade-errors-and-docs-link-normalization
 ```yaml
 scope:
-  - crates/acdd-index/src/db/codemap_handle.rs
+  - crates/acdd-index/src/db/facade/codemap_handle.rs
   - crates/acdd-index/src/docs_check.rs
   - crates/acdd-core/src/fs.rs
 symbols:
@@ -108,6 +108,6 @@ statement: 'Keep raw SQLite/Tree-sitter/Markdown parsers out of host src/** behi
 status: active
 evidence:
   - AR-007-host-sqlite-engine-isolation-and-workspace-facade
-  - crates/acdd-index/src/db/codemap_handle.rs
+  - crates/acdd-index/src/db/facade/codemap_handle.rs
   - crates/acdd-index/src/docs_check.rs
 ```
