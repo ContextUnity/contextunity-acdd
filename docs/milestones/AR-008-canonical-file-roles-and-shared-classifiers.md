@@ -62,7 +62,7 @@ Several conventions are implemented more than once, and the copies disagree. A r
 | Error classification | `contains(...)` on rendered messages in 10 places | rewording a message silently changes routing; one branch matches a string nobody produces |
 | Lists of tools, rule ids, manifest file names, extensions | repeated outside `BUILTIN_MCP_TOOLS`, the rule catalog, `MANIFEST_PARSERS`, `LanguageProfile::extensions()`, `ACDD_CONFIG_FILE` | retired tools match a prefix; PHP/Ruby repos fail root detection |
 
-The fix gives each concept one owner and makes the copies call it. Language-specific knowledge in shared code (type-name syntax, `::` paths, attributes, node kinds) belongs to [LS-006](LS-006-language-facts-layer-and-tier2-parity.md); this milestone keeps conventions that are not tied to one programming language, and any language-specific defaults it needs (for example generated-file suffixes) are declared as configuration that LS-006 later moves into language profiles.
+The fix gives each concept one owner and makes the copies call it. The tool and rule-id lists in the last row belong to [AR-010](AR-010-lint-crate-and-subsystem-registry.md), which runs in the next release wave after `v0.9.1` remediation. Language-specific knowledge in shared code (type-name syntax, `::` paths, attributes, node kinds) belongs to [LS-006](LS-006-language-facts-layer-and-tier2-parity.md); this milestone keeps conventions that are not tied to one programming language, and any language-specific defaults it needs (for example generated-file suffixes) are declared as configuration that LS-006 later moves into language profiles.
 
 Non-goals: no new languages, no new CLI/MCP tools, and no change to rule semantics other than the corrected classifications. Changed outputs (corrected test roles, selector matching, public-symbol sets) are recorded in `CHANGELOG.md`.
 
@@ -90,13 +90,13 @@ scope:
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~450` net prod LOC (expected near zero or negative after deleting the copies). The code map is a rebuildable cache: a persisted role column bumps the index semantics version instead of migrating.
+- **Wave**: `0` | **Budget**: `~450` net prod LOC (expected near zero or negative after deleting the copies). The code map is a rebuildable cache: a persisted role column bumps the index semantics version instead of migrating. Host test-role consumers adopt the closed `acdd-core` test-role vocabulary that `LN-005` introduces: the `test_role == "test_case"` string comparison in `src/state_bridge/code_domain/context.rs` reads the typed role instead (LN-005 blackboard #1311 G5). Edge case from LN-005 blackboard #1352: the `acdd-state` budget filter (`usecases/submit/budget.rs` `is_test_path`) and `src/state_bridge/code_domain/review_signals.rs` classify any `*_tests.rs` as test code, so production modules with that suffix escape `max_net_loc`; both must use the shared role, and a production file with a test-like name counts as production (`.acdd/lint/rules.yaml` carries an interim `ARCH-NO-PROD-SUFFIX-TESTS-RS` guard from RETRO-008 until this task lands). The same budget gate also counts inline `#[cfg(test)]` modules inside production files as production lines (LN-005 blackboard #1458: 90 test lines counted in W6), so `max_net_loc` must use the shared test-span provider this task introduces.
 
 ### task: walk-policy-and-registries
 
 ```yaml
 task_ref: walk-policy-and-registries
-target: "Apply one skip policy (configured ignore plus .gitignore) to every filesystem walk, route host, acdd-spec, and acdd-state walkers to the canonical walk owners, extend the canonical-walk lint rules to walkdir and recursive read_dir walkers, and replace scattered lists with their registries: tool groupings from BUILTIN_MCP_TOOLS, rule ids from one catalog owner reachable from acdd-core, manifest file names from MANIFEST_PARSERS, source extensions from LanguageProfile::extensions(), and the acdd.yaml literal from ACDD_CONFIG_FILE"
+target: "Apply one skip policy (configured ignore plus .gitignore) to every filesystem walk, route host, acdd-spec, and acdd-state walkers to the canonical walk owners, extend the canonical-walk lint rules to walkdir and recursive read_dir walkers, and replace scattered lists with their registries: manifest file names from MANIFEST_PARSERS, source extensions from LanguageProfile::extensions(), and the acdd.yaml literal from ACDD_CONFIG_FILE"
 contract_revision: 1
 depends_on:
   - file-roles-and-test-spans
@@ -114,7 +114,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~400` net prod LOC. Route the two remaining direct code-map openers through the `WorkspaceServices` owner (the MCP delta read in `src/mcp/tools/code_tools.rs` stops re-implementing the primary-worktree fallback, and `src/engine/guide.rs` takes its reader from its caller) and remove them from the `INV-WORKSPACE-SERVICES-SINGLE-OWNER` rule exclusions, give `open_or_rebuild_codemap` and `open_locked_codemap` one code-map resolution policy, and add a regression row for a worktree nested under the primary checkout in `worktree_code_db_candidate` (blackboard #1147, #1149). Collect the workspace dependency registry once per lint run and share it between the syntax and arch rule families instead of rebuilding it per family (LS-005 wave 6 arch review).
+- **Wave**: `1` | **Budget**: `~400` net prod LOC. History: owner decision D-6 (2026-12-12, blackboard #1318) moved the registry clauses "tool groupings from `BUILTIN_MCP_TOOLS`" and "rule ids from one catalog owner reachable from `acdd-core`" to [AR-010](AR-010-lint-crate-and-subsystem-registry.md) (`subsystem-registry` and `lint-subsystem-and-provider`), which owns the subsystem registry and the `acdd-lint` built-in rule declarations; this task keeps the walk policy, manifest file names, source extensions, and `ACDD_CONFIG_FILE`. Route the two remaining direct code-map openers through the `WorkspaceServices` owner (the MCP delta read in `src/mcp/tools/code_tools.rs` stops re-implementing the primary-worktree fallback, and `src/engine/guide.rs` takes its reader from its caller) and remove them from the `INV-WORKSPACE-SERVICES-SINGLE-OWNER` rule exclusions, give `open_or_rebuild_codemap` and `open_locked_codemap` one code-map resolution policy, and add a regression row for a worktree nested under the primary checkout in `worktree_code_db_candidate` (blackboard #1147, #1149). Collect the workspace dependency registry once per lint run and share it between the syntax and arch rule families instead of rebuilding it per family (LS-005 wave 6 arch review).
 
 ### task: symbol-identity-visibility-and-selectors
 
@@ -138,7 +138,7 @@ scope:
 status: planned
 ```
 
-- **Wave**: `2` | **Budget**: `~500` net prod LOC. Escalate early and split the host live-overlay part into a follow-up task if the honest estimate exceeds the budget.
+- **Wave**: `2` | **Budget**: `~500` net prod LOC. Escalate early and split the host live-overlay part into a follow-up task if the honest estimate exceeds the budget. Edge case from LN-005 blackboard #1419: Rust `macro_rules!` projection (`languages/rust/macros.rs`) only expands templates defined in the same file, so items generated by a macro invoked from another module get no references and surface as false `dead_tails.unused_public_api`; resolve macro templates across modules of the crate (e.g. `#[macro_use]` / `pub(crate) use` re-exports) so such items keep their callers.
 
 ### task: typed-signals-and-structured-evidence
 

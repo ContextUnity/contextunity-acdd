@@ -25,7 +25,8 @@ Start every code, symbol, architecture, and Markdown documentation lookup with A
 
 ### CLI Efficiency & Execution Rules
 
-- **No repeated `cd /abs/path` or 200-char `-C` prefixes**: When your shell CWD is already the target worktree, omit `-C` completely. From another directory, pass relative `-C .worktrees/<name>` or set `export ACDD_WORKSPACE_ROOT=.worktrees/<name> ACDD_RUN=<run>` once at the top of a batched command.
+- **No repeated `cd /abs/path` or 200-char `-C` prefixes**: When your shell CWD is already the target worktree, omit `-C` completely. From another directory, pass relative `-C .worktrees/<name>` or set `export ACDD_WORKSPACE_ROOT=.worktrees/<name> ACDD_RUN=<run>` once at the top of a batched command. Do **not** leave `ACDD_RUN` exported when invoking `acdd verify run_tests` (pass `--run` explicitly or unset `ACDD_RUN`) so child `cargo test` processes do not fail with `RUN_SELECTOR_AMBIGUOUS`.
+- **Budget overrides & lint counts**: Always pass `--node-id` (e.g., `task:<task_ref>`) when posting `approved_max_net_loc` decisions on `acdd_blackboard`, or `submit` silently ignores the override. Use `acdd lint --severity error` for rapid edit iteration, and `--rule <id>` with full `--generation` pagination whenever reporting workspace totals.
 - **Batch read-only CLI queries**: Combine independent `acdd query ...` / `acdd read ...` / `acdd docs get ...` lookups into a single shell command instead of issuing 10–30 sequential calls.
 - **Worktree commands (`acdd exec`)**: Run `git`/`cargo` inside an active worktree via `acdd exec [--run <id|name>] [--worker <worker_id>] -- <program> [args...]` (OMIT `-C` on `acdd exec`).
 - **Pre-built binary & code/schema skew**: Prefer `acdd` on `$PATH` (or pre-built `./target/release/acdd` / `./target/debug/acdd` when the worktree modifies Rust code, `acdd.yaml`, `.acdd/lint/*.yaml`, or workflow schemas ahead of `~/.local/bin/acdd`); never invoke `cargo run -- ...` for routine queries when a binary exists. After landing code or schema changes onto `main`, rebuild and reinstall `~/.local/bin/acdd` and run `acdd reload`.
@@ -125,8 +126,8 @@ When every task in the run is completed or cancelled:
 1. **Absorb Polish & Verify Repository Gates (`run_tests`)**:
    Commit all working-tree polish in the run worktree and run `acdd verify run_tests` (which executes `.acdd/workflows/default.yaml`'s `check_full_repo` via `./scripts/check-full-repo.sh`: sequential `commitment_integrity`, workspace strict Clippy, `docs check`, and `validate`, followed by parallel `cargo test --workspace --all-targets` on Linux and `./scripts/test-macos-ssh.sh` on the configured macOS SSH host; `polish` runs fast `polish_check` without duplicating full Linux + macOS test suites). Verify `/tmp/contextunity-test-*` `BEFORE == AFTER` locally (remote macOS leak checks run inside `scripts/test-macos-ssh.sh`). Never assemble manual `ssh`/`rsync` commands for macOS verification; always invoke `acdd verify run_tests` or `./scripts/test-macos-ssh.sh`.
 
-2. **Submit `run_tests` and Independent `integration_review`**:
-   Submit `acdd submit run_tests --action pass`, claim and complete `integration_review` with an independent reviewer (`custom_evidence` across declared contours), then submit `acdd submit handoff --action pass` (which runs `save: handoff` with `archive: true`, `prune: true`, moving the completed spec to `archive/` and pruning the active run into `run_tombstones`).
+2. **Submit `run_tests`, Independent `integration_review`, and Pre-Handoff Retrospective**:
+   Submit `acdd submit run_tests --action pass`, claim and complete `integration_review` with an independent reviewer (`custom_evidence` across declared contours), write the pre-handoff retrospective to primary `docs/memories/.retro/<workflow>/` via a dedicated coordinator before handoff, then submit `acdd submit handoff --action pass` (which runs `save: handoff` with `archive: true`, `prune: true`, moving the completed spec to `archive/` and pruning the active run into `run_tombstones`).
 
 3. **Run Landing**:
    In the primary worktree (`main`), fast-forward the run branch, remove the run worktree, and delete the run branch:

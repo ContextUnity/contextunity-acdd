@@ -111,3 +111,26 @@ evidence:
   - crates/acdd-index/src/db/facade/codemap_handle.rs
   - crates/acdd-index/src/docs_check.rs
 ```
+
+### rule: upstream-language-facts-and-per-tree-value-flow
+```yaml
+scope:
+  - crates/acdd-index/src/db/lint/**
+  - crates/acdd-index/src/languages/**
+  - crates/acdd-index/src/ast/**
+statement: Never lex language syntax in generic db/lint rules (emit facts upstream from language extractors) and keep value-flow scopes in per-tree frames rather than thread_local globals.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+```
+
+### rule: single-lint-settings-owner-and-parser-reuse
+```yaml
+scope:
+  - crates/acdd-core/src/lint/**
+  - crates/acdd-index/src/db/lint/**
+statement: Decode .acdd/lint and acdd-rule settings/provenance through one owner so lint, eval, edit_pulse, and catalog stay aligned; reuse locked parsers instead of hand-written YAML lexers.
+status: active
+evidence:
+  - RETRO-008 (LN-005)
+```

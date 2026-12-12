@@ -22,6 +22,7 @@ approval; delivery agents escalate decision changes to that process.
 
 Use [`ROADMAP.md`](../ROADMAP.md) for release direction and strategic context. Read admitted
 commitments, ordering, and dependencies from `milestones/`.
+In [`ROADMAP.md`](../ROADMAP.md), state version numbers only for shipped releases and the single active release currently in development; group all subsequent planned and future waves without version numbers (for example, `Next`, `Upcoming`, `Future`).
 
 ## MCP client surface
 

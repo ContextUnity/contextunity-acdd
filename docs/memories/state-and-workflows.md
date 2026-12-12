@@ -145,3 +145,47 @@ evidence:
   - crates/acdd-state/src/context/slices.rs
   - crates/acdd-state/src/machine/scope.rs
 ```
+
+### rule: lazy-scope-parity-and-save-none-locking
+```yaml
+scope:
+  - crates/acdd-state/src/machine/scope.rs
+  - crates/acdd-state/src/usecases/verify.rs
+symbols:
+  - plan_auto_admit_lazy_scope
+  - handle_verify_with_failure_return
+statement: Keep ScopeMode::Lazy verify admission aligned with extend-scope reservation checks and acquire git_common_dir repo.lock even for save:none gates to prevent concurrent reservation races.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-006 (hotfix-lazy-scope-admission)
+```
+
+### rule: conventional-deliver-subjects-and-budget-node-id
+```yaml
+scope:
+  - crates/acdd-state/src/usecases/submit/**
+  - AGENTS.md
+symbols:
+  - format_gate_commit_message
+statement: Keep conventional acdd(<cursor>) commit subjects with summary in body; always pass --node-id when posting approved_max_net_loc blackboard decisions or submit ignores them.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-006 (hotfix-lazy-scope-admission)
+  - RETRO-007 (hotfix-language-module-fmt)
+  - RETRO-008 (LN-005)
+```
+
+### rule: explicit-worker-claim-context-and-run-env
+```yaml
+scope:
+  - AGENTS.md
+  - crates/acdd-state/src/usecases/**
+statement: Always pass explicit --worker on acdd claim, call read-only acdd context instead of re-claiming active nodes, and unset ACDD_RUN (pass --run) when running acdd verify run_tests.
+status: active
+evidence:
+  - RETRO-005 (LS-005)
+  - RETRO-006 (hotfix-lazy-scope-admission)
+  - RETRO-008 (LN-005)
+```
