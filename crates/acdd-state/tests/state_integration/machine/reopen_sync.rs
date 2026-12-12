@@ -181,6 +181,43 @@ fn extend_scope_reopen_cascade_and_sync_matrices() {
         }
     }
 
+    // Lazy verify auto-admission shares the policy: same error (code, message, hint) as manual
+    // `extend_scope` for owners and pending/claimed reservations; passing paths admit silently.
+    let t1_build = snap
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "task:T1:build")
+        .unwrap();
+    for (path, owners) in [
+        ("crates/b/lib.rs", &[][..]),
+        ("docs/guide/page.md", owners),
+        ("src/outside.rs", owners),
+        ("lib/a/b.rs", &["lib/*"][..]),
+        ("crates/shared/x.rs", owners),
+    ] {
+        let manual = extend_t1(&snap, path, owners);
+        let lazy = acdd_state::machine::scope::plan_auto_admit_lazy_scope(
+            &snap,
+            &profile,
+            &ValidatedObservations::default(),
+            t1_build,
+            &[path.to_owned()],
+            &owners.iter().map(|o| (*o).to_owned()).collect::<Vec<_>>(),
+        );
+        match (manual, lazy) {
+            (Err(m), Err(l)) => {
+                assert_eq!((m.code, m.message, m.hint), (l.code, l.message, l.hint))
+            }
+            (Ok(_), Ok(Some(plan))) => assert!(
+                plan.node_patches
+                    .iter()
+                    .all(|p| p.contract_revision.is_none()),
+                "{path}: lazy admission must not bump contract_revision"
+            ),
+            (m, l) => panic!("{path}: manual {m:?} diverged from lazy {l:?}"),
+        }
+    }
+
     let ext_ok = extend_t1(&snap, "crates/shared/**", owners).unwrap();
     apply_plan_in_memory(&mut snap, &ext_ok);
     assert_eq!(
