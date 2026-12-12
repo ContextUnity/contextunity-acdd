@@ -3,7 +3,7 @@ use super::types::{static_name, type_expr, type_expr_has_unknown, type_expr_inne
 use crate::ast::syntax::text;
 use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 const MAX_ADAPTER_CHAIN_DEPTH: usize = 7;
@@ -188,22 +188,87 @@ fn range_element_type(node: Node<'_>, source: &str) -> Option<TypeExpr> {
     })
 }
 
+/// Values of the child expressions a handler combines, keyed by syntax node id.
+type Evaluated = HashMap<usize, ValueExpr>;
+
+fn kid(done: &Evaluated, node: Node<'_>) -> ValueExpr {
+    done.get(&node.id()).cloned().unwrap_or(ValueExpr::Unknown)
+}
+
+fn chain_too_deep(node: Node<'_>, depth: usize) -> bool {
+    (depth >= MAX_ADAPTER_CHAIN_DEPTH && node.kind() == "call_expression")
+        || depth > MAX_ADAPTER_CHAIN_DEPTH
+}
+
+/// Evaluates child-first: every child expression a node's handler reads is evaluated before the
+/// handler runs, so handlers combine values and never recurse.
 pub(super) fn value_depth(
     node: Node<'_>,
     source: &str,
     depth: usize,
     shadowed_macros: &HashSet<&'static str>,
 ) -> ValueExpr {
-    if (depth >= MAX_ADAPTER_CHAIN_DEPTH && node.kind() == "call_expression")
-        || depth > MAX_ADAPTER_CHAIN_DEPTH
-    {
-        return ValueExpr::Unknown;
-    }
-    match node.kind() {
-        "array_expression" | "tuple_expression" => {
-            compound_sequence_expr(node, source, depth, shadowed_macros)
+    let mut done = Evaluated::new();
+    let mut pending = vec![(node, depth, false)];
+    while let Some((current, at, children_done)) = pending.pop() {
+        if children_done {
+            let value = combine(current, source, shadowed_macros, &done);
+            done.insert(current.id(), value);
+        } else if chain_too_deep(current, at) {
+            done.insert(current.id(), ValueExpr::Unknown);
+        } else {
+            pending.push((current, at, true));
+            let children = value_children(current, source, at);
+            pending.extend(children.into_iter().map(|(child, at)| (child, at, false)));
         }
-        "reference_expression" => reference_value_expr(node, source, depth, shadowed_macros),
+    }
+    kid(&done, node)
+}
+
+/// The child expressions `node`'s handler reads, with the chain depth each is evaluated at.
+fn value_children<'t>(node: Node<'t>, source: &str, depth: usize) -> Vec<(Node<'t>, usize)> {
+    let next = depth + 1;
+    let by_field = |field: &str| node.child_by_field_name(field).map(|n| (n, next));
+    match node.kind() {
+        "array_expression" | "tuple_expression" if (1..=8).contains(&node.named_child_count()) => {
+            let mut cursor = node.walk();
+            node.named_children(&mut cursor).map(|n| (n, next)).collect()
+        }
+        "reference_expression" | "field_expression" => by_field("value").into_iter().collect(),
+        "try_expression" => node.named_child(0).map(|n| (n, next)).into_iter().collect(),
+        "parenthesized_expression" => node.named_child(0).map(|n| (n, depth)).into_iter().collect(),
+        "unary_expression" if text(node, source).trim_start().starts_with('*') => by_field("argument")
+            .or_else(|| node.named_child(0).map(|n| (n, next)))
+            .into_iter()
+            .collect(),
+        "index_expression" => by_field("value")
+            .or_else(|| node.named_child(0).map(|n| (n, next)))
+            .into_iter()
+            .collect(),
+        "block" if !block_has_let(node) => block_tail_expr(node).map(|n| (n, next)).into_iter().collect(),
+        "call_expression" => call_children(node, source, depth),
+        "match_expression" => by_field("value")
+            .into_iter()
+            .chain(match_arm_tails(node)
+                .into_iter()
+                .flatten()
+                .filter(|tail| !is_diverging_expr(*tail, source))
+                .map(|n| (n, next)))
+            .collect(),
+        "if_expression" => if_branches(node).map(|(a, b)| vec![(a, next), (b, next)]).unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn combine(
+    node: Node<'_>,
+    source: &str,
+    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
+) -> ValueExpr {
+    match node.kind() {
+        "array_expression" | "tuple_expression" => compound_sequence_expr(node, done),
+        "reference_expression" => reference_value_expr(node, source, done),
         "closure_expression" => ValueExpr::RustClosure,
         "string_literal" | "raw_string_literal" => named_annotated_expr("str"),
         "byte_string_literal" | "raw_byte_string_literal" => ValueExpr::Annotated {
@@ -239,36 +304,33 @@ pub(super) fn value_depth(
             .map_or(ValueExpr::Unknown, |type_expr| ValueExpr::Annotated {
                 type_expr,
             }),
-        "try_expression" => {
-            node.named_child(0)
-                .map_or(ValueExpr::Unknown, |inner| ValueExpr::Project {
-                    value: Box::new(value_depth(inner, source, depth + 1, shadowed_macros)),
-                    member: "?".to_owned(),
-                })
-        }
-        "parenthesized_expression" => node.named_child(0).map_or(ValueExpr::Unknown, |inner| {
-            value_depth(inner, source, depth, shadowed_macros)
-        }),
-        "unary_expression" => unary_value_expr(node, source, depth, shadowed_macros),
+        "try_expression" => node
+            .named_child(0)
+            .map_or(ValueExpr::Unknown, |inner| ValueExpr::Project {
+                value: Box::new(kid(done, inner)),
+                member: "?".to_owned(),
+            }),
+        "parenthesized_expression" => node
+            .named_child(0)
+            .map_or(ValueExpr::Unknown, |inner| kid(done, inner)),
+        "unary_expression" => unary_value_expr(node, source, done),
         "struct_expression" => node
             .child_by_field_name("name")
             .and_then(|name| static_name(name, source))
             .map_or(ValueExpr::Unknown, |callee| ValueExpr::Construct { callee }),
         "macro_invocation" => macro_invocation_expr(node, source, shadowed_macros),
-        "call_expression" => call_expression_expr(node, source, depth, shadowed_macros),
-        "index_expression" => index_value_expr(node, source, depth, shadowed_macros),
-        "field_expression" => field_value_expr(node, source, depth, shadowed_macros),
+        "call_expression" => call_expression_expr(node, source, done),
+        "index_expression" => index_value_expr(node, done),
+        "field_expression" => field_value_expr(node, source, done),
         "identifier" | "self" | "scoped_identifier" => ValueExpr::Alias {
             name: text(node, source).to_owned(),
         },
         "block" => (!block_has_let(node))
             .then(|| block_tail_expr(node))
             .flatten()
-            .map_or(ValueExpr::Unknown, |tail| {
-                value_depth(tail, source, depth + 1, shadowed_macros)
-            }),
-        "match_expression" => match_expression_expr(node, source, depth, shadowed_macros),
-        "if_expression" => if_expression_expr(node, source, depth, shadowed_macros),
+            .map_or(ValueExpr::Unknown, |tail| kid(done, tail)),
+        "match_expression" => match_expression_expr(node, source, done),
+        "if_expression" => if_expression_expr(node, source, done),
         "binary_expression" => binary_value_expr(node, source),
         _ => ValueExpr::Unknown,
     }
@@ -282,12 +344,7 @@ fn named_annotated_expr(name: &str) -> ValueExpr {
     }
 }
 
-fn compound_sequence_expr(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
-) -> ValueExpr {
+fn compound_sequence_expr(node: Node<'_>, done: &Evaluated) -> ValueExpr {
     if node.named_child_count() == 0 || node.named_child_count() > 8 {
         return ValueExpr::Unknown;
     }
@@ -296,7 +353,7 @@ fn compound_sequence_expr(
         value: Box::new(ValueExpr::BranchJoin {
             alternatives: node
                 .named_children(&mut cursor)
-                .map(|child| value_depth(child, source, depth + 1, shadowed_macros))
+                .map(|child| kid(done, child))
                 .collect(),
         }),
         operation: if node.kind() == "array_expression" {
@@ -307,33 +364,23 @@ fn compound_sequence_expr(
     }
 }
 
-fn reference_value_expr(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
-) -> ValueExpr {
+fn reference_value_expr(node: Node<'_>, source: &str, done: &Evaluated) -> ValueExpr {
     node.child_by_field_name("value")
         .map_or(ValueExpr::Unknown, |inner| ValueExpr::RustProject {
-            value: Box::new(value_depth(inner, source, depth + 1, shadowed_macros)),
+            value: Box::new(kid(done, inner)),
             operation: crate::semantic::types::RustProjection::Reference {
                 mutable: text(node, source).trim_start().starts_with("&mut "),
             },
         })
 }
 
-fn unary_value_expr(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
-) -> ValueExpr {
+fn unary_value_expr(node: Node<'_>, source: &str, done: &Evaluated) -> ValueExpr {
     let trimmed = text(node, source).trim_start();
     if trimmed.starts_with('*') {
         node.child_by_field_name("argument")
             .or_else(|| node.named_child(0))
             .map_or(ValueExpr::Unknown, |inner| ValueExpr::RustProject {
-                value: Box::new(value_depth(inner, source, depth + 1, shadowed_macros)),
+                value: Box::new(kid(done, inner)),
                 operation: crate::semantic::types::RustProjection::Dereference,
             })
     } else if trimmed.starts_with('!') {
@@ -441,254 +488,50 @@ fn is_filter_map_ok_arg(node: Node<'_>, source: &str) -> bool {
     })
 }
 
-fn is_known_projection_member(member_name: &str) -> bool {
-    matches!(
-        member_name,
-        "unwrap"
-            | "expect"
-            | "ok"
-            | "err"
-            | "as_ref"
-            | "as_mut"
-            | "as_deref"
-            | "as_deref_mut"
-            | "cloned"
-            | "copied"
-            | "clone"
-            | "iter"
-            | "iter_mut"
-            | "into_iter"
-            | "par_iter"
-            | "par_iter_mut"
-            | "into_par_iter"
-            | "next"
-            | "map"
-            | "map_or"
-            | "map_or_else"
-            | "map_err"
-            | "filter_map"
-            | "flat_map"
-            | "flatten"
-            | "inspect"
-            | "inspect_err"
-            | "fuse"
-            | "as_slice"
-            | "query_row"
-            | "enumerate"
-            | "filter"
-            | "filter_entry"
-            | "take"
-            | "skip"
-            | "step_by"
-            | "zip"
-            | "chain"
-            | "rev"
-            | "peekable"
-            | "collect"
-            | "trim"
-            | "trim_start"
-            | "trim_end"
-            | "trim_matches"
-            | "trim_start_matches"
-            | "trim_end_matches"
-            | "strip_prefix"
-            | "strip_suffix"
-            | "replace"
-            | "replacen"
-            | "to_lowercase"
-            | "to_uppercase"
-            | "repeat"
-            | "rsplit"
-            | "rsplitn"
-            | "splitn"
-            | "split_whitespace"
-            | "split_once"
-            | "rsplit_once"
-            | "find"
-            | "rfind"
-            | "args"
-            | "to_owned"
-            | "to_string"
-            | "into_owned"
-            | "into_bytes"
-            | "into_inner"
-            | "file_type"
-            | "elapsed"
-            | "prefix"
-            | "suffix"
-            | "tempdir"
-            | "tempdir_in"
-            | "tempfile"
-            | "tempfile_in"
-            | "head"
-            | "peel_to_commit"
-            | "peel_to_tree"
-            | "tree"
-            | "index"
-            | "path"
-            | "depth"
-            | "timestamp"
-            | "into"
-            | "as_bytes"
-            | "lines"
-            | "split"
-            | "split_inclusive"
-            | "split_terminator"
-            | "rsplit_terminator"
-            | "split_first"
-            | "split_last"
-            | "chars"
-            | "char_indices"
-            | "bytes"
-            | "join"
-            | "to_str"
-            | "to_string_lossy"
-            | "to_path_buf"
-            | "as_path"
-            | "as_os_str"
-            | "with_extension"
-            | "with_file_name"
-            | "components"
-            | "ancestors"
-            | "canonicalize"
-            | "file_name"
-            | "extension"
-            | "current_dir"
-            | "output"
-            | "status"
-            | "get"
-            | "get_mut"
-            | "get_ref"
-            | "get_or_insert"
-            | "get_or_insert_with"
-            | "get_or_init"
-            | "first"
-            | "first_mut"
-            | "last"
-            | "last_mut"
-            | "pop"
-            | "pop_front"
-            | "pop_back"
-            | "front"
-            | "back"
-            | "remove"
-            | "swap_remove"
-            | "shift_remove"
-            | "insert"
-            | "get_key_value"
-            | "entry"
-            | "keys"
-            | "values"
-            | "values_mut"
-            | "into_keys"
-            | "into_values"
-            | "or_insert"
-            | "or_insert_with"
-            | "or_insert_with_key"
-            | "or_default"
-            | "lock"
-            | "try_lock"
-            | "read"
-            | "try_read"
-            | "write"
-            | "try_write"
-            | "borrow"
-            | "try_borrow"
-            | "borrow_mut"
-            | "try_borrow_mut"
-            | "get_or_try_init"
-            | "as_str"
-            | "as_table"
-            | "as_integer"
-            | "as_float"
-            | "as_array"
-            | "as_array_mut"
-            | "as_object"
-            | "as_object_mut"
-            | "as_u64"
-            | "as_i64"
-            | "as_bool"
-            | "arg"
-            | "and_then"
-            | "or"
-            | "or_else"
-            | "and"
-            | "transpose"
-            | "ok_or"
-            | "ok_or_else"
-            | "unwrap_or"
-            | "unwrap_or_else"
-            | "unwrap_or_default"
-            | "prepare"
-            | "prepare_cached"
-            | "transaction"
-            | "unchecked_transaction"
-            | "transaction_with_behavior"
-            | "query"
-            | "parse"
-            | "parse_with"
-            | "child"
-            | "named_child"
-            | "child_by_field_name"
-            | "parent"
-            | "next_sibling"
-            | "prev_sibling"
-            | "next_named_sibling"
-            | "prev_named_sibling"
-            | "children"
-            | "named_children"
-            | "context"
-            | "with_context"
-            | "rposition"
-            | "then"
-            | "then_some"
-            | "then_with"
-            | "partition"
-            | "try_fold"
-            | "try_for_each"
-            | "find_map"
-            | "file_stem"
-            | "metadata"
-            | "symlink_metadata"
-            | "open"
-            | "create"
-            | "append"
-            | "truncate"
-            | "create_new"
-            | "mode"
-            | "custom_flags"
-            | "cmp"
-            | "partial_cmp"
-            | "checked_add"
-            | "checked_sub"
-            | "checked_mul"
-            | "checked_div"
-            | "checked_rem"
-            | "saturating_add"
-            | "saturating_sub"
-            | "as_file"
-            | "permissions"
-            | "is_ok_and"
-            | "is_err_and"
-            | "is_some"
-            | "is_none"
-            | "is_ok"
-            | "is_err"
-            | "is_empty"
-            | "is_some_and"
-            | "is_none_or"
-            | "next_if"
-            | "next_if_eq"
-    )
-}
+/// Receiver methods whose result keeps the receiver's value shape; the Rust profile's projection facts.
+const PROJECTION_MEMBERS: &[&str] = &[
+    "unwrap", "expect", "ok", "err", "as_ref", "as_mut", "as_deref", "as_deref_mut", "cloned",
+    "copied", "clone", "iter", "iter_mut", "into_iter", "par_iter", "par_iter_mut",
+    "into_par_iter", "next", "map", "map_or", "map_or_else", "map_err", "filter_map", "flat_map",
+    "flatten", "inspect", "inspect_err", "fuse", "as_slice", "query_row", "enumerate", "filter",
+    "filter_entry", "take", "skip", "step_by", "zip", "chain", "rev", "peekable", "collect", "trim",
+    "trim_start", "trim_end", "trim_matches", "trim_start_matches", "trim_end_matches",
+    "strip_prefix", "strip_suffix", "replace", "replacen", "to_lowercase", "to_uppercase",
+    "repeat", "rsplit", "rsplitn", "splitn", "split_whitespace", "split_once", "rsplit_once",
+    "find", "rfind", "args", "to_owned", "to_string", "into_owned", "into_bytes", "into_inner",
+    "file_type", "elapsed", "prefix", "suffix", "tempdir", "tempdir_in", "tempfile", "tempfile_in",
+    "head", "peel_to_commit", "peel_to_tree", "tree", "index", "path", "depth", "timestamp", "into",
+    "as_bytes", "lines", "split", "split_inclusive", "split_terminator", "rsplit_terminator",
+    "split_first", "split_last", "chars", "char_indices", "bytes", "join", "to_str",
+    "to_string_lossy", "to_path_buf", "as_path", "as_os_str", "with_extension", "with_file_name",
+    "components", "ancestors", "canonicalize", "file_name", "extension", "current_dir", "output",
+    "status", "get", "get_mut", "get_ref", "get_or_insert", "get_or_insert_with", "get_or_init",
+    "first", "first_mut", "last", "last_mut", "pop", "pop_front", "pop_back", "front", "back",
+    "remove", "swap_remove", "shift_remove", "insert", "get_key_value", "entry", "keys", "values",
+    "values_mut", "into_keys", "into_values", "or_insert", "or_insert_with",
+    "or_insert_with_key", "or_default", "lock", "try_lock", "read", "try_read", "write",
+    "try_write", "borrow", "try_borrow", "borrow_mut", "try_borrow_mut", "get_or_try_init",
+    "as_str", "as_table", "as_integer", "as_float", "as_array", "as_array_mut", "as_object",
+    "as_object_mut", "as_u64", "as_i64", "as_bool", "arg", "and_then", "or", "or_else", "and",
+    "transpose", "ok_or", "ok_or_else", "unwrap_or", "unwrap_or_else", "unwrap_or_default",
+    "prepare", "prepare_cached", "transaction", "unchecked_transaction",
+    "transaction_with_behavior", "query", "parse", "parse_with", "child", "named_child",
+    "child_by_field_name", "parent", "next_sibling", "prev_sibling", "next_named_sibling",
+    "prev_named_sibling", "children", "named_children", "context", "with_context", "rposition",
+    "then", "then_some", "then_with", "partition", "try_fold", "try_for_each", "find_map",
+    "file_stem", "metadata", "symlink_metadata", "open", "create", "append", "truncate",
+    "create_new", "mode", "custom_flags", "cmp", "partial_cmp", "checked_add", "checked_sub",
+    "checked_mul", "checked_div", "checked_rem", "saturating_add", "saturating_sub", "as_file",
+    "permissions", "is_ok_and", "is_err_and", "is_some", "is_none", "is_ok", "is_err", "is_empty",
+    "is_some_and", "is_none_or", "next_if", "next_if_eq",
+];
 
 fn call_field_expression_expr(
     node: Node<'_>,
     function: Node<'_>,
     generic_result: &Option<TypeExpr>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> Option<ValueExpr> {
     let receiver = function.child_by_field_name("value")?;
     let member = function.child_by_field_name("field")?;
@@ -698,7 +541,7 @@ fn call_field_expression_expr(
             arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)
         })
     {
-        let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+        let inner = kid(done, receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -709,7 +552,7 @@ fn call_field_expression_expr(
         });
     }
     if raw_member == "filter_map" && is_filter_map_ok_arg(node, source) {
-        let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+        let inner = kid(done, receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -729,7 +572,7 @@ fn call_field_expression_expr(
         _ => None,
     };
     if let Some(operation) = string_fallback {
-        let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+        let inner = kid(done, receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -786,7 +629,7 @@ fn call_field_expression_expr(
             _ => None,
         });
         if let Some(operation) = operation {
-            let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+            let inner = kid(done, receiver);
             return Some(if matches!(inner, ValueExpr::Unknown) {
                 ValueExpr::Unknown
             } else {
@@ -800,7 +643,7 @@ fn call_field_expression_expr(
     if raw_member == "get"
         && single_arg_node(node).is_some_and(|arg| arg.kind() == "range_expression")
     {
-        let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+        let inner = kid(done, receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -812,14 +655,14 @@ fn call_field_expression_expr(
     }
     let member_name = raw_member;
     if let Some(projected) =
-        closure_projection_expr(node, member_name, receiver, source, depth, shadowed_macros)
+        closure_projection_expr(node, member_name, receiver, source, done)
     {
         return Some(projected);
     }
     if member_name == "collect" {
         if let Some(TypeExpr::Applied { args, .. }) = generic_result {
             if let [target_ty] = args.as_slice() {
-                let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+                let inner = kid(done, receiver);
                 if matches!(inner, ValueExpr::Unknown) || !type_expr_has_unknown(target_ty) {
                     return Some(ValueExpr::Annotated {
                         type_expr: target_ty.clone(),
@@ -845,10 +688,10 @@ fn call_field_expression_expr(
             }
         }
     }
-    if !is_known_projection_member(member_name) {
+    if !PROJECTION_MEMBERS.contains(&member_name) {
         return None;
     }
-    let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+    let inner = kid(done, receiver);
     Some(if matches!(inner, ValueExpr::Unknown) {
         ValueExpr::Unknown
     } else {
@@ -862,8 +705,7 @@ fn call_field_expression_expr(
 fn call_expression_expr(
     node: Node<'_>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> ValueExpr {
     let Some(mut function) = node.child_by_field_name("function") else {
         return ValueExpr::Unknown;
@@ -893,8 +735,7 @@ fn call_expression_expr(
             function,
             &generic_result,
             source,
-            depth,
-            shadowed_macros,
+            done,
         ) {
             return expr;
         }
@@ -910,7 +751,7 @@ fn call_expression_expr(
                 | "core::result::Result::Ok"
         ) {
             if let Some(arg) = single_arg_node(node) {
-                let inner = value_depth(arg, source, depth + 1, shadowed_macros);
+                let inner = kid(done, arg);
                 if !matches!(inner, ValueExpr::Unknown) {
                     return ValueExpr::RustProject {
                         value: Box::new(inner),
@@ -949,7 +790,7 @@ fn call_expression_expr(
             function.child_by_field_name("value"),
             function.child_by_field_name("field"),
         ) {
-            let inner = value_depth(receiver, source, depth + 1, shadowed_macros);
+            let inner = kid(done, receiver);
             if !matches!(inner, ValueExpr::Unknown) {
                 let pos = node.start_position();
                 return ValueExpr::Call {
@@ -969,12 +810,7 @@ fn call_expression_expr(
     ValueExpr::Unknown
 }
 
-fn index_value_expr(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
-) -> ValueExpr {
+fn index_value_expr(node: Node<'_>, done: &Evaluated) -> ValueExpr {
     let base = node
         .child_by_field_name("value")
         .or_else(|| node.named_child(0));
@@ -988,7 +824,7 @@ fn index_value_expr(
         Some(_) => RustProjection::ElementIndex,
     };
     base.map_or(ValueExpr::Unknown, |base| ValueExpr::RustProject {
-        value: Box::new(value_depth(base, source, depth + 1, shadowed_macros)),
+        value: Box::new(kid(done, base)),
         operation,
     })
 }
@@ -996,8 +832,7 @@ fn index_value_expr(
 fn field_value_expr(
     node: Node<'_>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> ValueExpr {
     let Some(receiver) = node.child_by_field_name("value") else {
         return ValueExpr::Unknown;
@@ -1006,7 +841,7 @@ fn field_value_expr(
         return ValueExpr::Unknown;
     };
     ValueExpr::RustField {
-        value: Box::new(value_depth(receiver, source, depth + 1, shadowed_macros)),
+        value: Box::new(kid(done, receiver)),
         member: (text(member, source)).to_string(),
     }
 }
@@ -1059,12 +894,11 @@ fn match_arm_unwraps_scrutinee(arm: Node<'_>, source: &str) -> bool {
 fn match_expression_expr(
     node: Node<'_>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> ValueExpr {
     let block = node.child_by_field_name("body").unwrap_or(node);
     if let Some(scrutinee) = node.child_by_field_name("value") {
-        let inner = value_depth(scrutinee, source, depth + 1, shadowed_macros);
+        let inner = kid(done, scrutinee);
         if !matches!(inner, ValueExpr::Unknown) {
             let mut cursor = block.walk();
             if block.named_children(&mut cursor).any(|child| {
@@ -1077,23 +911,15 @@ fn match_expression_expr(
             }
         }
     }
+    let Some(tails) = match_arm_tails(node) else {
+        return ValueExpr::Unknown;
+    };
     let mut alternatives = Vec::new();
-    let mut cursor = block.walk();
-    for arm in block.named_children(&mut cursor) {
-        if arm.kind() != "match_arm" {
-            continue;
-        }
-        let Some(tail) = arm
-            .child_by_field_name("value")
-            .or_else(|| arm.named_child(1))
-            .and_then(block_tail_expr)
-        else {
-            return ValueExpr::Unknown;
-        };
+    for tail in tails {
         if is_diverging_expr(tail, source) {
             continue;
         }
-        let arm_val = value_depth(tail, source, depth + 1, shadowed_macros);
+        let arm_val = kid(done, tail);
         if matches!(arm_val, ValueExpr::Unknown) {
             return ValueExpr::Unknown;
         }
@@ -1114,33 +940,19 @@ fn match_expression_expr(
 fn if_expression_expr(
     node: Node<'_>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> ValueExpr {
-    let then_expr = node
-        .child_by_field_name("consequence")
-        .and_then(block_tail_expr);
-    let else_expr = node
-        .child_by_field_name("alternative")
-        .and_then(|alt| {
-            if alt.kind() == "else_clause" {
-                alt.named_child(0)
-            } else {
-                Some(alt)
-            }
-        })
-        .and_then(block_tail_expr);
-    let (Some(then_node), Some(else_node)) = (then_expr, else_expr) else {
+    let Some((then_node, else_node)) = if_branches(node) else {
         return ValueExpr::Unknown;
     };
     if is_diverging_expr(else_node, source) {
-        return value_depth(then_node, source, depth + 1, shadowed_macros);
+        return kid(done, then_node);
     }
     if is_diverging_expr(then_node, source) {
-        return value_depth(else_node, source, depth + 1, shadowed_macros);
+        return kid(done, else_node);
     }
-    let then_val = value_depth(then_node, source, depth + 1, shadowed_macros);
-    let else_val = value_depth(else_node, source, depth + 1, shadowed_macros);
+    let then_val = kid(done, then_node);
+    let else_val = kid(done, else_node);
     if matches!(then_val, ValueExpr::Unknown) || matches!(else_val, ValueExpr::Unknown) {
         ValueExpr::Unknown
     } else if then_val == else_val {
@@ -1546,8 +1358,7 @@ fn closure_projection_expr(
     member_name: &str,
     receiver: Node<'_>,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> Option<ValueExpr> {
     use crate::semantic::types::RustProjection;
     let tag = match member_name {
@@ -1559,24 +1370,8 @@ fn closure_projection_expr(
         "with" => RustProjection::ClosureMap,
         _ => return None,
     };
-    let args = node.child_by_field_name("arguments")?;
-    let (default_node, closure_node) = match member_name {
-        "map" | "and_then" | "filter_map" | "flat_map" | "with"
-            if args.named_child_count() == 1 =>
-        {
-            (None, args.named_child(0)?)
-        }
-        "map_or" if args.named_child_count() == 2 => (args.named_child(0), args.named_child(1)?),
-        "map_or_else" if args.named_child_count() == 2 => {
-            let def = args
-                .named_child(0)
-                .filter(|n| n.kind() == "closure_expression")
-                .and_then(|c| c.child_by_field_name("body"));
-            (def, args.named_child(1)?)
-        }
-        _ => return None,
-    };
-    let recv_val = value_depth(receiver, source, depth + 1, shadowed_macros);
+    let (default_node, closure_node) = closure_projection_args(node, member_name)?;
+    let recv_val = kid(done, receiver);
     if matches!(recv_val, ValueExpr::Unknown) {
         return None;
     }
@@ -1595,8 +1390,7 @@ fn closure_projection_expr(
             member_name,
             &item_expr,
             source,
-            depth,
-            shadowed_macros,
+            done,
         )?
     } else if matches!(member_name, "map" | "and_then" | "filter_map")
         && matches!(closure_node.kind(), "scoped_identifier" | "identifier")
@@ -1644,8 +1438,7 @@ fn eval_closure_projection_body(
     member_name: &str,
     item_expr: &ValueExpr,
     source: &str,
-    depth: usize,
-    shadowed_macros: &HashSet<&'static str>,
+    done: &Evaluated,
 ) -> Option<(ValueExpr, Option<ValueExpr>, bool)> {
     let params = closure_node.child_by_field_name("parameters")?;
     if params.named_child_count() != 1 {
@@ -1661,9 +1454,9 @@ fn eval_closure_projection_body(
     {
         return None;
     }
-    let body_val = value_depth(body_node, source, depth + 2, shadowed_macros);
+    let body_val = kid(done, body_node);
     let body_sub = substitute_closure_param(body_val, item_expr, &bindings);
-    let default_val = default_node.map(|d| value_depth(d, source, depth + 2, shadowed_macros));
+    let default_val = default_node.map(|d| kid(done, d));
     let start_depth = if member_name == "with" { 0 } else { 2 };
     let body_ok =
         !matches!(body_sub, ValueExpr::Unknown) && value_expr_within_depth(&body_sub, start_depth);
@@ -1686,4 +1479,91 @@ fn eval_closure_projection_body(
         default_val,
         default_ok,
     ))
+}
+
+/// The tail expression of every arm of a `match`; an arm without one makes the whole match opaque.
+fn match_arm_tails<'t>(node: Node<'t>) -> Option<Vec<Node<'t>>> {
+    let block = node.child_by_field_name("body").unwrap_or(node);
+    let mut cursor = block.walk();
+    block
+        .named_children(&mut cursor)
+        .filter(|arm| arm.kind() == "match_arm")
+        .map(|arm| {
+            arm.child_by_field_name("value")
+                .or_else(|| arm.named_child(1))
+                .and_then(block_tail_expr)
+        })
+        .collect()
+}
+
+/// The tail expressions of the two branches of an `if` with an `else`.
+fn if_branches<'t>(node: Node<'t>) -> Option<(Node<'t>, Node<'t>)> {
+    let then_node = node.child_by_field_name("consequence").and_then(block_tail_expr)?;
+    let else_node = node
+        .child_by_field_name("alternative")
+        .and_then(|alt| {
+            if alt.kind() == "else_clause" {
+                alt.named_child(0)
+            } else {
+                Some(alt)
+            }
+        })
+        .and_then(block_tail_expr)?;
+    Some((then_node, else_node))
+}
+
+/// The default and closure arguments of a closure-taking projection call (`map_or(d, |x| ..)`).
+fn closure_projection_args<'t>(
+    node: Node<'t>,
+    member_name: &str,
+) -> Option<(Option<Node<'t>>, Node<'t>)> {
+    let args = node.child_by_field_name("arguments")?;
+    match member_name {
+        "map" | "and_then" | "filter_map" | "flat_map" | "with" if args.named_child_count() == 1 => {
+            Some((None, args.named_child(0)?))
+        }
+        "map_or" if args.named_child_count() == 2 => Some((args.named_child(0), args.named_child(1)?)),
+        "map_or_else" if args.named_child_count() == 2 => {
+            let default = args
+                .named_child(0)
+                .filter(|n| n.kind() == "closure_expression")
+                .and_then(|c| c.child_by_field_name("body"));
+            Some((default, args.named_child(1)?))
+        }
+        _ => None,
+    }
+}
+
+/// The receiver, payload and closure-body children a call's handler combines.
+fn call_children<'t>(node: Node<'t>, source: &str, depth: usize) -> Vec<(Node<'t>, usize)> {
+    let mut function = match node.child_by_field_name("function") {
+        Some(f) if f.kind() == "generic_function" => f.child_by_field_name("function"),
+        other => other,
+    };
+    let mut out = Vec::new();
+    if let Some(function) = function.take() {
+        if let (Some(receiver), Some(member)) = (
+            function.child_by_field_name("value").filter(|_| function.kind() == "field_expression"),
+            function.child_by_field_name("field"),
+        ) {
+            out.push((receiver, depth + 1));
+            if let Some((default, closure)) = closure_projection_args(node, text(member, source)) {
+                let body = (closure.kind() == "closure_expression")
+                    .then(|| closure.child_by_field_name("body"))
+                    .flatten();
+                out.extend(body.into_iter().chain(default).map(|n| (n, depth + 2)));
+            }
+        }
+        let wraps_payload = callee_name(function, source).is_some_and(|callee| {
+            matches!(
+                callee.as_ref(),
+                "Some" | "std::option::Option::Some" | "core::option::Option::Some" | "Ok"
+                    | "std::result::Result::Ok" | "core::result::Result::Ok"
+            )
+        });
+        if wraps_payload {
+            out.extend(single_arg_node(node).map(|arg| (arg, depth + 1)));
+        }
+    }
+    out
 }

@@ -91,29 +91,25 @@ pub(crate) fn imported_callable_names(
     );
 }
 
-/// Drops `::<...>` generic-argument segments from a scoped path (`Row::<fn() -> i32>::parse`).
-///
-/// The `>` of a `->` return arrow does not close a generic argument list.
-pub(crate) fn strip_turbofish(path: &str) -> std::borrow::Cow<'_, str> {
-    if !path.contains("::<") {
-        return path.into();
-    }
-    let (mut out, mut depth, mut rest) = (String::new(), 0usize, path);
-    while let Some(c) = rest.chars().next() {
-        if depth == 0 && rest.starts_with("::<") {
-            depth = 1;
-            rest = &rest[3..];
-            continue;
+/// A scoped path rebuilt from its parsed components without generic arguments
+/// (`Row::<fn() -> i32>::parse` -> `Row::parse`), so neither operators inside const arguments nor
+/// whitespace around `::` and `<...>` reach the lookup key.
+pub(crate) fn path_without_generics<'a>(
+    node: Syntax<'_>,
+    source: &'a str,
+) -> std::borrow::Cow<'a, str> {
+    let part = |field: &str| node.child_by_field_name(field);
+    match node.kind() {
+        "scoped_identifier" | "scoped_type_identifier" => {
+            let name = part("name").map_or("", |name| text(name, source));
+            let path = part("path").map(|path| path_without_generics(path, source));
+            format!("{}::{name}", path.unwrap_or_default()).into()
         }
-        let arrow = depth > 0 && rest.starts_with("->");
-        let step = if arrow { 2 } else { c.len_utf8() };
-        match c {
-            '<' if depth > 0 => depth += 1,
-            '>' if depth > 0 && !arrow => depth -= 1,
-            _ if depth == 0 => out.push(c),
-            _ => {}
+        "generic_type" | "generic_type_with_turbofish" => {
+            part("type").map_or_else(Default::default, |ty| path_without_generics(ty, source))
         }
-        rest = &rest[step..];
+        "generic_function" => part("function")
+            .map_or_else(Default::default, |function| path_without_generics(function, source)),
+        _ => text(node, source).trim().into(),
     }
-    out.into()
 }

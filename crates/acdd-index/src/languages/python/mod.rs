@@ -137,7 +137,7 @@ mod lazy_exports;
 pub(crate) mod lexical;
 mod logging_factories;
 mod module_exports;
-mod mutations;
+pub(super) mod mutations;
 mod projections;
 mod syntax_operations;
 mod template_loaders;
@@ -403,7 +403,7 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     imports: &["import_from_statement", "import_statement"],
     comments: &["comment"],
-    mutations: &["assignment", "augmented_assignment", "attribute", "call"],
+    mutations: mutations::KINDS,
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -976,14 +976,7 @@ impl LanguageProfile for Python {
         decorated_registration::decorator_candidates(ctx, facts);
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if !matches!(
-            ctx.kind(),
-            "assignment" | "augmented_assignment" | "attribute" | "call"
-        ) {
-            return;
-        }
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::mutation(span, facts, &mutations::SHAPE);
         relations::member_access(span, facts, &["attribute"]);
     }
     fn extract_routes(

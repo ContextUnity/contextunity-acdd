@@ -14,7 +14,7 @@ use std::path::Path;
 pub(crate) mod cli_registration;
 mod callable_args;
 mod macros;
-mod mutations;
+pub(super) mod mutations;
 mod params;
 pub(crate) mod patterns;
 mod registrations;
@@ -720,14 +720,7 @@ static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     import_forms: &[("use_declaration", ImportKind::Module)],
     comments: &["line_comment", "block_comment"],
     visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
-    mutations: &[
-        "field_declaration",
-        "compound_assignment_expr",
-        "assignment_expression",
-        "reference_expression",
-        "call_expression",
-        "field_expression",
-    ],
+    mutations: mutations::KINDS,
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -1334,7 +1327,6 @@ impl LanguageProfile for Rust {
     }
     fn extract_mutations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let span = relations::RelationSpan::from_ctx(ctx);
-        relations::mutation(span, facts, &mutations::SHAPE);
         if ctx.kind() == "field_declaration" {
             if let Some(name) = ctx.node.child_by_field_name("name") {
                 if let Some(owner) = facts.nodes.iter().find(|owner| owner.id == ctx.owner) {
@@ -1991,7 +1983,7 @@ fn extract_scoped_identifier_reference(ctx: &SyntaxContext<'_, '_>, facts: &mut 
             _ => anc = node.parent(),
         }
     }
-    let raw = patterns::strip_turbofish(text(ctx.node, ctx.source).trim());
+    let raw = patterns::path_without_generics(ctx.node, ctx.source);
     let raw = raw.as_ref();
     if raw.is_empty()
         || raw.starts_with("Self::")

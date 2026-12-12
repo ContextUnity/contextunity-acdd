@@ -398,14 +398,13 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
     ) -> TypeTarget<'a> {
         let clean_base = base.rsplit_once('.').map_or(base, |(_, name)| name);
         let nominal = self.resolve_symbol(owner, base, at, SymbolRole::Type);
-        if let Some(target) = languages::by_id(owner.language.as_str()).and_then(|profile| {
-            profile
-                .linker()
-                .resolve_applied_type(self, owner, (base, args), &nominal, at)
-        }) {
+        let linker = languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
+        if let Some(target) = linker
+            .and_then(|linker| linker.resolve_applied_type(self, owner, (base, args), &nominal, at))
+        {
             return target;
         }
-        match nominal {
+        let target = match nominal {
             Symbol::Type(TypeTarget::External {
                 module,
                 import_line,
@@ -434,6 +433,15 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
                 TypeTarget::Builtin(clean_base.to_string())
             }
             _ => TypeTarget::Unknown,
+        };
+        // Annotated platform sequences keep their element type for element writes.
+        match (target, args.first()) {
+            (TypeTarget::Builtin(name), Some(item)) if TypeTarget::sequence_base(&name, linker) => {
+                let limits = super::super::value_flow::SemanticLimits::default();
+                let item = super::super::value_flow::resolve_type(owner, item, at, self, limits);
+                TypeTarget::collection(base, item)
+            }
+            (target, _) => target,
         }
     }
     fn resolve_payload(
@@ -900,10 +908,7 @@ impl<'a> Context<'a> {
         match short {
             "Promise" => TypeTarget::Promise(Box::new(first)),
             "Option" | "Result" => first,
-            "Iterator" => TypeTarget::Collection {
-                base: constructor.to_owned(),
-                item: Box::new(first),
-            },
+            "Iterator" => TypeTarget::collection(constructor, first),
             "QuerySet" => {
                 if let Some(TypeTarget::ConfiguredReceiver {
                     authority,
@@ -912,12 +917,8 @@ impl<'a> Context<'a> {
                     ..
                 }) = self.project_named_return(constructor, ctx)
                 {
-                    let fallback = (!matches!(first, TypeTarget::Unknown)).then(|| {
-                        Box::new(TypeTarget::Collection {
-                            base: constructor.to_owned(),
-                            item: Box::new(first),
-                        })
-                    });
+                    let fallback = (!matches!(first, TypeTarget::Unknown))
+                        .then(|| Box::new(TypeTarget::collection(constructor, first)));
                     TypeTarget::ConfiguredReceiver {
                         authority,
                         origin,
@@ -925,23 +926,11 @@ impl<'a> Context<'a> {
                         evidence,
                     }
                 } else {
-                    TypeTarget::Collection {
-                        base: constructor.to_owned(),
-                        item: Box::new(first),
-                    }
+                    TypeTarget::collection(constructor, first)
                 }
             }
-            "NodeList" | "HTMLCollection" | "Array" | "List" | "list" => TypeTarget::Collection {
-                base: constructor.to_owned(),
-                item: Box::new(first),
-            },
-            "Set" | "ReadonlyArray" | "Sequence" | "Iterable"
-                if linker.is_none_or(|linker| linker.generic_sequence_return()) =>
-            {
-                TypeTarget::Collection {
-                    base: constructor.to_owned(),
-                    item: Box::new(first),
-                }
+            _ if TypeTarget::sequence_base(short, linker) => {
+                TypeTarget::collection(constructor, first)
             }
             _ => self
                 .project_named_return(constructor, ctx)

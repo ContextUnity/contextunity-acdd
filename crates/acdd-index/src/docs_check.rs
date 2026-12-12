@@ -9,7 +9,7 @@ struct Link {
     line: usize,
 }
 
-struct Document {
+struct MarkdownDocument {
     anchors: HashSet<String>,
     links: Vec<Link>,
 }
@@ -357,7 +357,7 @@ fn slug(text: &str) -> String {
         .collect()
 }
 
-fn parse(text: &str) -> Document {
+fn parse(text: &str) -> MarkdownDocument {
     let parser = Parser::new_ext(text, Options::ENABLE_HEADING_ATTRIBUTES);
     let mut links: Vec<Link> = parser
         .reference_definitions()
@@ -416,7 +416,7 @@ fn parse(text: &str) -> Document {
             _ => {}
         }
     }
-    Document { anchors, links }
+    MarkdownDocument { anchors, links }
 }
 
 fn decode(value: &str) -> String {
@@ -440,7 +440,7 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
-fn load(root: &Path, path: &Path) -> Result<Document> {
+fn load(root: &Path, path: &Path) -> Result<MarkdownDocument> {
     let rel = path.strip_prefix(root).unwrap_or(path);
     let text = acdd_core::fs::read_confined_utf8(root, rel)
         .with_context(|| format!("reading {}", path.display()))?;
@@ -591,7 +591,7 @@ fn check_link_target(
     source: &Path,
     is_archive: bool,
     link: &Link,
-    documents: &mut HashMap<PathBuf, Document>,
+    documents: &mut HashMap<PathBuf, MarkdownDocument>,
     errors: &mut Vec<String>,
 ) -> Result<()> {
     let destination = link.target.as_str();
@@ -663,7 +663,7 @@ pub fn collect_link_errors(
 ) -> Result<(usize, Vec<String>)> {
     let files = collect_doc_files(root, scoped_rel_paths)?;
     let files_checked = files.len();
-    let mut documents: HashMap<PathBuf, Document> = HashMap::new();
+    let mut documents: HashMap<PathBuf, MarkdownDocument> = HashMap::new();
     let mut errors = Vec::new();
     for source in files {
         let is_archive = source

@@ -10,6 +10,7 @@ pub(crate) use common::{
 use super::catalog::rules::LoadedRule;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
+use crate::models::tags::NodeKind;
 use acdd_core::lint::{ArchitectureConfig, DesignDepthConfig};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
@@ -299,7 +300,7 @@ fn is_shallow_member_excluded(
 ) -> bool {
     is_node_excluded(index, member)
         || exclusions.stub_node_hashes.contains(&member.hash)
-        || !matches!(member.kind.as_str(), "function" | "method")
+        || member.kind.as_str() != NodeKind::Function.as_str()
 }
 
 fn collect_shallow_modules(

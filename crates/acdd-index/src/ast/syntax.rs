@@ -675,6 +675,8 @@ fn callable_scope_kind(kind: &str) -> bool {
             | "function_signature_item"
             | "arrow_function"
             | "function_expression"
+            | "generator_function_declaration"
+            | "generator_function"
             | "method_definition"
             | "method_declaration"
             | "method"
@@ -688,22 +690,6 @@ fn callable_scope_kind(kind: &str) -> bool {
 
 pub(crate) fn binding_scope_kind(kind: &str) -> bool {
     kind == "class_definition" || callable_scope_kind(kind)
-}
-
-/// Whether the callable enclosing `node` rebinds `name` anywhere in its body (assignment, `let`,
-/// pattern, loop target), for languages whose shadowing is function-scoped.
-pub(crate) fn rebound_in_callable(node: Syntax<'_>, name: &str, source: &str) -> bool {
-    let mut cur = node;
-    while let Some(parent) = cur.parent() {
-        if callable_scope_kind(parent.kind()) {
-            return bindings(parent, source)
-                .rebindings
-                .iter()
-                .any(|rebound| rebound == name);
-        }
-        cur = parent;
-    }
-    false
 }
 
 pub(crate) fn bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {

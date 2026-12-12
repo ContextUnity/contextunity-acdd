@@ -1072,21 +1072,16 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             }
         }
         let literal = right.and_then(|right| literal_value(right, self.source));
-        let assigned = if let Some(literal) = literal {
-            literal
-        } else if let (true, Some(ty)) = (self.class_scope, type_node) {
-            ValueExpr::Annotated {
-                type_expr: annotation(ty, self.source),
-            }
-        } else {
-            right.map_or(ValueExpr::Unknown, |right| {
-                type_node.map_or_else(
-                    || value(right, self.source),
-                    |ty| ValueExpr::Annotated {
-                        type_expr: annotation(ty, self.source),
-                    },
-                )
-            })
+        // A declared class field type (`rows: list[Row] = []`) outranks its initializer literal.
+        let annotated = |ty| ValueExpr::Annotated {
+            type_expr: annotation(ty, self.source),
+        };
+        let assigned = match (self.class_scope, type_node, literal, right) {
+            (true, Some(ty), ..) => annotated(ty),
+            (_, _, Some(literal), _) => literal,
+            (_, Some(ty), None, Some(_)) => annotated(ty),
+            (_, None, None, Some(right)) => value(right, self.source),
+            (.., None) => ValueExpr::Unknown,
         };
         let branch_end = conditional.then(|| direct_branch_end(node)).flatten();
         let assigned = if let Some(body_end) = branch_end {

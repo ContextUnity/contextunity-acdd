@@ -2232,6 +2232,7 @@ docs:
         r#"pub struct SharedCfg { pub a: i32 }
 pub mod sub_one { pub struct LocalDup { pub x: i32 } }
 pub mod sub_two { pub struct LocalDup { pub z: i32 } }
+pub fn local_a() -> i32 { struct FnLocalRepr { v: i32 } mod nested_local { pub struct NestedHidden; } FnLocalRepr { v: 1 }.v }
 
 pub fn compute_alpha(input: i32) -> i32 {
     let base = input + 1;
@@ -2268,6 +2269,7 @@ mod tests {
     ws.write(
         "crates/pkg_a/src/m2.rs",
         r#"pub struct LocalDup { pub y: i32 }
+pub fn local_b() -> i32 { struct FnLocalRepr { v: i32 } mod nested_local { pub struct NestedHidden; } FnLocalRepr { v: 2 }.v }
 
 pub fn compute_beta(val: i32) -> i32 {
     let seed = val + 1;
@@ -2302,6 +2304,12 @@ mod tests {
 }
 "#,
     );
+    for (file, outer) in [("py_one", "outer_one"), ("py_two", "outer_two")] {
+        ws.write(
+            format!("crates/pkg_a/{file}.py"),
+            &format!("class PyDup:\n    pass\n\ndef {outer}():\n    class Wrapper:\n        class PyHidden:\n            pass\n"),
+        );
+    }
     ws.write(
         "crates/pkg_b/src/lib.rs",
         "pub struct SharedCfg { pub b: i32 }\n",
@@ -2473,6 +2481,29 @@ doc_type: architecture
                     == Some("SharedCfg")
         }),
         "cross-package SharedCfg (pkg_a vs pkg_b Cargo.toml) must NOT emit intra_crate_type_homonym: {items:?}"
+    );
+    assert!(
+        !items.iter().any(|v| {
+            v["rule_id"] == "syntax.intra_crate_type_homonym"
+                && v["symbol"].as_str().and_then(|s| s.rsplit('.').next()) == Some("FnLocalRepr")
+        }),
+        "function-local FnLocalRepr types must NOT emit intra_crate_type_homonym: {items:?}"
+    );
+    for hidden in ["NestedHidden", "PyHidden"] {
+        assert!(
+            !items.iter().any(|v| {
+                v["rule_id"] == "syntax.intra_crate_type_homonym"
+                    && v["symbol"].as_str().and_then(|s| s.rsplit('.').next()) == Some(hidden)
+            }),
+            "types nested under a function at any depth ({hidden}) must NOT emit intra_crate_type_homonym: {items:?}"
+        );
+    }
+    assert!(
+        items.iter().any(|v| {
+            v["rule_id"] == "syntax.intra_crate_type_homonym"
+                && v["symbol"].as_str().and_then(|s| s.rsplit('.').next()) == Some("PyDup")
+        }),
+        "module-scope Python PyDup must emit syntax.intra_crate_type_homonym: {items:?}"
     );
 
     assert!(

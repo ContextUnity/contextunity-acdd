@@ -212,6 +212,21 @@ fn design_depth_lints_matrix() {
             caller_imports.join(", ")
         ),
     );
+    // Type API: 8 externally called methods of a class declared in the same file are type
+    // surface, not module behavior, so the file must not be reported as shallow.
+    let mut type_src = String::from("class Api:\n");
+    let mut type_calls = String::new();
+    for i in 0..8 {
+        type_src.push_str(&format!("    def op_{i}(self):\n        return {i}\n\n"));
+        type_calls.push_str(&format!("    total += api.op_{i}()\n"));
+    }
+    ws.write("app/type_api.py", &type_src);
+    ws.write(
+        "app/type_consumer.py",
+        &format!(
+            "from app.type_api import Api\n\ndef use_type(api: Api):\n    total = 0\n{type_calls}    return total\n"
+        ),
+    );
     // Wide directory: 16 source files in wide/ (plus 3 markdown files ignored)
     for i in 0..16 {
         ws.write(format!("wide/f_{i:02}.py"), "def f():\n    return 1\n");
@@ -250,9 +265,18 @@ fn design_depth_lints_matrix() {
         rule_ids.contains("arch.design_depth.tangle"),
         "missing tangle: {items:?}"
     );
+    let shallow_paths: BTreeSet<&str> = items
+        .iter()
+        .filter(|v| v["rule_id"] == "arch.design_depth.shallow_module")
+        .filter_map(|v| v["path"].as_str())
+        .collect();
     assert!(
-        rule_ids.contains("arch.design_depth.shallow_module"),
-        "missing shallow_module: {items:?}"
+        shallow_paths.contains("app/shallow.py"),
+        "missing shallow_module for free-function facade: {items:?}"
+    );
+    assert!(
+        !shallow_paths.contains("app/type_api.py"),
+        "same-file type methods must not count as shown behavior: {items:?}"
     );
     assert!(
         rule_ids.contains("arch.design_depth.wide_directory"),
@@ -888,29 +912,82 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
     let ws = Workspace::new();
     ws.write(
         "app/account.rs",
-        "pub struct Account { pub balance: i64, pub items: Vec<i64> }\n\
+        "pub struct Row { pub n: i64 }\n\
+         #[derive(Clone, Copy)]\npub struct CopyRow { pub n: i64 }\n\
+         pub struct ReadOnlyMap;\nimpl ReadOnlyMap { pub fn or_insert(&self, n: i64) -> i64 { n } }\n\
+         pub struct Local { pub cell: std::cell::Cell<i64>, pub armed: i64 }\n\
+         pub struct Account { pub balance: i64, pub items: Vec<i64>, pub rows: Vec<Row>, pub row: CopyRow, pub copies: Vec<CopyRow>, pub counts: std::collections::HashMap<i64, i64>, pub cache: ReadOnlyMap, pub cell: std::cell::Cell<i64>, pub armed: i64, pub first: i64, pub second: i64, pub third: i64 }\n\
          impl Account {\n    pub fn deposit(&mut self, n: i64) { self.balance += n; self.items.push(n); }\n}\n\
          pub fn plain(a: &mut Account) { a.balance = 1; }\n\
          pub fn borrow(a: &mut Account) { let r = &mut a.balance; *r += 1; }\n\
          pub fn indexed(a: &mut Account) { a.items[0] = 1; }\n\
          pub fn method(a: &mut Account) { a.items.push(2); }\n\
+         pub fn accessor(a: &mut Account) { a.rows.get_mut(0).unwrap().n = 1; }\n\
+         pub fn alias(a: &mut Account) { let d = a.rows.get_mut(0).unwrap(); d.n = 1; }\n\
+         pub fn element(a: &mut Account) { for r in a.rows.iter_mut() { r.n = 1; } }\n\
+         pub fn reborrow(a: &mut Account) { let _ = a.rows.iter_mut(); }\n\
+         pub fn rebound(a: &mut Account) { let a = Account::default(); a.balance = 1; }\n\
+         pub fn guard(a: &Account, o: Option<Local>) { a.cell.set(1); match o { Some(mut a) if { a.cell.set(9); true } => { a.armed = 2; } _ => {} } }\n\
+         pub fn owned_copy(a: &mut Account) { let mut local = a.row; local.n = 1; let r = a.copies.get_mut(0).unwrap(); let mut copied = *r; copied.n = 2; let mut paren = (*r); paren.n = 4; let mut nested = ((*r)); nested.n = 5; let mut blk = { *r }; blk.n = 6; for x in a.copies.iter_mut() { let mut c = *x; c.n = 3; } }\n\
+         pub fn reassigned(a: &mut Account) { let mut x = a.rows.first_mut().unwrap(); x.n = 1; let mut d = Row { n: 0 }; x = &mut d; x.n = 2; }\n\
+         pub fn entry_alias(a: &mut Account) { let e = a.counts.entry(1); e.or_insert(2); }\n\
+         pub fn read_only(a: &Account) { a.cache.or_insert(1); }\n\
+         pub fn take_loop(a: &mut Account) { for x in a.rows.iter_mut().take(1) { x.n = 1; } }\n\
+         pub fn closure(a: &Account, l: &Local) { let f = |a: &Local| a.cell.set(1); f(l); }\n\
+         pub fn block_assignment(a: &mut Account) { a.first = 1; { let mut a = Local { cell: Default::default(), armed: 0 }; a = Local { cell: Default::default(), armed: 1 }; a.armed = 2; } a.third = 3; }\n\
+         pub fn enum_alias(a: &mut Account) { let it = a.rows.iter_mut().enumerate(); for (_i, x) in it { x.n = 1; } }\n\
+         pub fn enum_adapter(a: &mut Account) { for (i, x) in a.rows.iter_mut().enumerate().take(1) { x.n = i as i64; } }\n\
+         pub fn delayed(a: &mut Account) { a.first = 1; { let mut a: Local; a = Local { cell: Default::default(), armed: 0 }; a.armed = 2; } a.third = 3; }\n\
+         pub fn enum_take(a: &mut Account) { let it = a.rows.iter_mut().enumerate(); let taken = it.take(1); for (i, x) in taken { let mut saved = i; let _ = &mut saved; x.n = 1; } }\n\
+         pub fn enum_late(a: &mut Account) { let it = a.rows.iter_mut(); let indexed = it.enumerate(); for (_i, x) in indexed { x.n = 1; } }\n\
+         pub fn borrowed_alias(a: &mut Account) { let r = &mut a.rows; for x in r { x.n = 1; } }\n\
+         pub fn if_accessor(a: &mut Account) { if let Some(x) = a.rows.get_mut(0) { x.n = 1; } }\n\
+         pub fn while_accessor(a: &mut Account) { while let Some(x) = a.rows.get_mut(0) { x.n = 1; break; } }\n\
+         pub fn else_accessor(a: &mut Account) { let Some(x) = a.rows.get_mut(0) else { return }; x.n = 1; }\n\
+         pub fn match_accessor(a: &mut Account) { match a.rows.get_mut(0) { Some(x) => x.n = 1, None => () } }\n\
+         pub fn popped(a: &mut Account) { while let Some(mut x) = a.rows.pop() { x.n = 1; } }\n\
          pub fn read(a: &Account) -> i64 { a.balance }\n",
     );
     ws.write(
         "app/account.py",
-        "class Account:\n    balance = 0\n    items = []\n    def deposit(self, n):\n        self.balance += n\n        self.items.append(n)\n\
+        "class Row:\n    n: int\n\
+         class Other:\n    first = 0\n\
+         class Account:\n    balance = 0\n    first = 0\n    items = []\n    rows: list[Row] = []\n    def deposit(self, n):\n        self.balance += n\n        self.items.append(n)\n\
          def plain(a: Account):\n    a.balance = 1\n\
          def indexed(a: Account):\n    a.items[0] = 1\n\
          def method(a: Account):\n    a.items.append(2)\n\
+         def alias(a: Account):\n    d = a.items\n    d.append(1)\n\
+         def rebound(a: Account):\n    a = Account()\n    a.balance = 1\n\
+         def element_alias(a: Account):\n    x = a.rows[0]\n    x.n = 1\n\
+         def iterate(a: Account):\n    for x in a.rows:\n        x.n = 1\n\
+         def annotation_only(a: Account):\n    a: Other\n    a.first = 1\n\
+         def capture(a: Account):\n    x = a\n    def inner(a: Other):\n        x.first = 1\n    return inner\n\
+         def def_shadow(a: Account):\n    a.first = 1\n    def a():\n        pass\n    a.second = 2\n\
          def untyped(a):\n    a.balance = 2\n\
          def read(a: Account):\n    return a.balance\n",
     );
     ws.write(
         "app/account.ts",
-        "class Account { balance = 0; items: number[] = [];\n  deposit(n: number) { this.balance += n; this.items.push(n); } }\n\
+        "class Row { n = 0; }\nclass Other { first = 0; second = 0; }\n\
+         class Account { balance = 0; first = 0; second = 0; third = 0; items: number[] = []; rows: Row[] = [];\n  deposit(n: number) { this.balance += n; this.items.push(n); } }\n\
          function plain(a: Account) { a.balance = 1; }\n\
          function indexed(a: Account) { a.items[0] = 1; }\n\
          function method(a: Account) { a.items.push(2); }\n\
+         function alias(a: Account) { const d = a.items; d.push(1); }\n\
+         function rebound(a: Account) { a = new Account(); a.balance = 1; }\n\
+         function element_alias(a: Account) { const x = a.rows[0]; x.n = 1; }\n\
+         function iterate(a: Account) { for (const x of a.rows) { x.n = 1; } }\n\
+         function var_block(a: Account) { a.first = 1; { var a = new Other(); a.second = 2; } a.third = 3; }\n\
+         function let_block(a: Account) { { let a = new Other(); a.second = 2; } a.third = 3; }\n\
+         function capture(a: Account) { const x = a; return function inner(a: Other) { x.first = 1; }; }\n\
+         function block_assignment(a: Account) { a.first = 1; { let a = new Other(); a = new Other(); a.second = 2; } a.third = 3; }\n\
+         function class_block(a: Account) { { class a { static second = 0; } a.second = 1; } a.third = 2; }\n\
+         function delayed(a: Account) { a.first = 1; { let a: Other; a = new Other(); a.second = 2; } a.third = 3; }\n\
+         function for_shadow(a: Account) { for (let a = new Other(); a.first < 1; ) { a.second = 2; } a.third = 3; }\n\
+         function switch_shadow(a: Account, k: number) { switch (k) { case 1: let a = new Other(); a.second = 2; } a.third = 3; }\n\
+         function fn_shadow(a: Account) { { function a() {} a.second = 2; } a.third = 3; }\n\
+         function abstract_shadow(a: Account) { { abstract class a { static second = 0; } a.second = 1; } a.third = 2; }\n\
+         function gen_shadow(a: Account) { const run = function* (a: Other) { a.second = 2; yield 1; }; a.third = 3; return run; }\n\
          function untyped(a) { a.balance = 2; }\n\
          function read(a: Account) { return a.balance; }\n",
     );
@@ -927,40 +1004,171 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
             minimum_severity: None,
             architecture: Some(&arch_cfg),
             workspace_root: Some(ws.root()),
-            page: &options(50),
+            page: &options(100),
         },
         None,
     )
     .unwrap();
-    let mut leaks: Vec<(String, String)> = res["items"]
+    // Exact (path, line, writer, field) per persisted edge: a write attributed to the wrong type or
+    // the wrong binding shows up as its own row.
+    let mut leaks: Vec<(String, u64, String, String)> = res["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| {
-            let message = v["message"].as_str().unwrap();
-            let caller = message.split('\'').nth(1).unwrap();
-            (v["path"].as_str().unwrap().to_owned(), caller.to_owned())
+            let message: Vec<&str> = v["message"].as_str().unwrap().split('\'').collect();
+            let path = v["path"].as_str().unwrap().to_owned();
+            let line = v["line"].as_u64().unwrap();
+            (path, line, message[1].to_owned(), message[3].to_owned())
         })
         .collect();
     leaks.sort();
-    leaks.dedup();
-    let expected: Vec<(String, String)> = [
-        ("app/account.py", "indexed"),
-        ("app/account.py", "method"),
-        ("app/account.py", "plain"),
-        ("app/account.rs", "borrow"),
-        ("app/account.rs", "indexed"),
-        ("app/account.rs", "method"),
-        ("app/account.rs", "plain"),
-        ("app/account.ts", "indexed"),
-        ("app/account.ts", "method"),
-        ("app/account.ts", "plain"),
+    let expected: Vec<(String, u64, String, String)> = [
+        ("app/account.py", 14, "plain", "Account.balance"),
+        ("app/account.py", 16, "indexed", "Account.items"),
+        ("app/account.py", 18, "method", "Account.items"),
+        ("app/account.py", 21, "alias", "Account.items"),
+        ("app/account.py", 27, "element_alias", "Row.n"),
+        ("app/account.py", 30, "iterate", "Row.n"),
+        ("app/account.py", 33, "annotation_only", "Account.first"),
+        ("app/account.py", 40, "def_shadow", "Account.first"),
+        ("app/account.rs", 11, "plain", "Account.balance"),
+        ("app/account.rs", 12, "borrow", "Account.balance"),
+        ("app/account.rs", 13, "indexed", "Account.items"),
+        ("app/account.rs", 14, "method", "Account.items"),
+        ("app/account.rs", 15, "accessor", "Row.n"),
+        ("app/account.rs", 16, "alias", "Row.n"),
+        ("app/account.rs", 17, "element", "Row.n"),
+        ("app/account.rs", 20, "guard", "Account.cell"),
+        ("app/account.rs", 22, "reassigned", "Row.n"),
+        ("app/account.rs", 23, "entry_alias", "Account.counts"),
+        ("app/account.rs", 25, "take_loop", "Row.n"),
+        ("app/account.rs", 27, "block_assignment", "Account.first"),
+        ("app/account.rs", 27, "block_assignment", "Account.third"),
+        ("app/account.rs", 28, "enum_alias", "Row.n"),
+        ("app/account.rs", 29, "enum_adapter", "Row.n"),
+        ("app/account.rs", 30, "delayed", "Account.first"),
+        ("app/account.rs", 30, "delayed", "Account.third"),
+        ("app/account.rs", 31, "enum_take", "Row.n"),
+        ("app/account.rs", 32, "enum_late", "Row.n"),
+        ("app/account.rs", 33, "borrowed_alias", "Account.rows"),
+        ("app/account.rs", 33, "borrowed_alias", "Row.n"),
+        // A payload pattern over an accessor binds its element; an owned popped value does not.
+        ("app/account.rs", 34, "if_accessor", "Row.n"),
+        ("app/account.rs", 35, "while_accessor", "Row.n"),
+        ("app/account.rs", 36, "else_accessor", "Row.n"),
+        ("app/account.rs", 37, "match_accessor", "Row.n"),
+        ("app/account.rs", 38, "popped", "Account.rows"),
+        ("app/account.ts", 5, "plain", "Account.balance"),
+        ("app/account.ts", 6, "indexed", "Account.items"),
+        ("app/account.ts", 7, "method", "Account.items"),
+        ("app/account.ts", 8, "alias", "Account.items"),
+        ("app/account.ts", 10, "element_alias", "Row.n"),
+        ("app/account.ts", 11, "iterate", "Row.n"),
+        ("app/account.ts", 12, "var_block", "Account.first"),
+        ("app/account.ts", 13, "let_block", "Account.third"),
+        ("app/account.ts", 15, "block_assignment", "Account.first"),
+        ("app/account.ts", 15, "block_assignment", "Account.third"),
+        ("app/account.ts", 16, "class_block", "Account.third"),
+        ("app/account.ts", 17, "delayed", "Account.first"),
+        ("app/account.ts", 17, "delayed", "Account.third"),
+        ("app/account.ts", 18, "for_shadow", "Account.third"),
+        ("app/account.ts", 19, "switch_shadow", "Account.third"),
+        ("app/account.ts", 20, "fn_shadow", "Account.third"),
+        ("app/account.ts", 21, "abstract_shadow", "Account.third"),
+        // An anonymous generator writes through its own parameter.
+        ("app/account.ts", 22, "gen_shadow", "Account.third"),
+        ("app/account.ts", 22, "run", "Other.second"),
     ]
     .iter()
-    .map(|(path, caller)| ((*path).to_owned(), (*caller).to_owned()))
+    .map(|&(path, line, caller, field)| {
+        (path.to_owned(), line, caller.to_owned(), field.to_owned())
+    })
     .collect();
     assert_eq!(
         leaks, expected,
         "external typed writers only; owner methods, untyped receivers and reads stay clean: {res:#?}"
     );
+    // Every persisted `mutates` occurrence with its exact target, own-type writes included, so a
+    // duplicated, misattributed or leaked store cannot hide behind the per-edge lint report.
+    let occurrences = crate::common::sqlite::query_strings(
+        &conn,
+        "SELECT sp.path || ':' || e.line || ' ' || s.name || ' -> ' || dp.path || ' ' || d.qualname
+         FROM edge_occurrences e JOIN nodes s ON s.node_hash = e.src_hash
+         JOIN nodes d ON d.node_hash = e.dst_hash JOIN path_dictionary sp ON sp.path_id = s.path_id
+         JOIN path_dictionary dp ON dp.path_id = d.path_id
+         WHERE e.kind = 'mutates' ORDER BY sp.path, e.line, s.name, d.qualname",
+        [],
+    );
+    // Class-body stores and owner methods stay own-type; the `&mut` borrow and the store through
+    // its alias are two occurrences; shadowed, rebound, copied, captured and look-alike writes
+    // (`Local`, `Other`, `CopyRow`, `ReadOnlyMap`, class `a`) persist none.
+    let expected = [
+        "app/account.py:4 Other -> app/account.py app.account.Other.first",
+        "app/account.py:6 Account -> app/account.py app.account.Account.balance",
+        "app/account.py:7 Account -> app/account.py app.account.Account.first",
+        "app/account.py:8 Account -> app/account.py app.account.Account.items",
+        "app/account.py:9 Account -> app/account.py app.account.Account.rows",
+        "app/account.py:11 deposit -> app/account.py app.account.Account.balance",
+        "app/account.py:12 deposit -> app/account.py app.account.Account.items",
+        "app/account.py:14 plain -> app/account.py app.account.Account.balance",
+        "app/account.py:16 indexed -> app/account.py app.account.Account.items",
+        "app/account.py:18 method -> app/account.py app.account.Account.items",
+        "app/account.py:21 alias -> app/account.py app.account.Account.items",
+        "app/account.py:27 element_alias -> app/account.py app.account.Row.n",
+        "app/account.py:30 iterate -> app/account.py app.account.Row.n",
+        "app/account.py:33 annotation_only -> app/account.py app.account.Account.first",
+        "app/account.py:40 def_shadow -> app/account.py app.account.Account.first",
+        "app/account.rs:9 deposit -> app/account.rs app.account.Account.balance",
+        "app/account.rs:9 deposit -> app/account.rs app.account.Account.items",
+        "app/account.rs:11 plain -> app/account.rs app.account.Account.balance",
+        "app/account.rs:12 borrow -> app/account.rs app.account.Account.balance",
+        "app/account.rs:12 borrow -> app/account.rs app.account.Account.balance",
+        "app/account.rs:13 indexed -> app/account.rs app.account.Account.items",
+        "app/account.rs:14 method -> app/account.rs app.account.Account.items",
+        "app/account.rs:15 accessor -> app/account.rs app.account.Row.n",
+        "app/account.rs:16 alias -> app/account.rs app.account.Row.n",
+        "app/account.rs:17 element -> app/account.rs app.account.Row.n",
+        "app/account.rs:20 guard -> app/account.rs app.account.Account.cell",
+        "app/account.rs:22 reassigned -> app/account.rs app.account.Row.n",
+        "app/account.rs:23 entry_alias -> app/account.rs app.account.Account.counts",
+        "app/account.rs:25 take_loop -> app/account.rs app.account.Row.n",
+        "app/account.rs:27 block_assignment -> app/account.rs app.account.Account.first",
+        "app/account.rs:27 block_assignment -> app/account.rs app.account.Account.third",
+        "app/account.rs:28 enum_alias -> app/account.rs app.account.Row.n",
+        "app/account.rs:29 enum_adapter -> app/account.rs app.account.Row.n",
+        "app/account.rs:30 delayed -> app/account.rs app.account.Account.first",
+        "app/account.rs:30 delayed -> app/account.rs app.account.Account.third",
+        "app/account.rs:31 enum_take -> app/account.rs app.account.Row.n",
+        "app/account.rs:32 enum_late -> app/account.rs app.account.Row.n",
+        "app/account.rs:33 borrowed_alias -> app/account.rs app.account.Account.rows",
+        "app/account.rs:33 borrowed_alias -> app/account.rs app.account.Row.n",
+        "app/account.rs:34 if_accessor -> app/account.rs app.account.Row.n",
+        "app/account.rs:35 while_accessor -> app/account.rs app.account.Row.n",
+        "app/account.rs:36 else_accessor -> app/account.rs app.account.Row.n",
+        "app/account.rs:37 match_accessor -> app/account.rs app.account.Row.n",
+        "app/account.rs:38 popped -> app/account.rs app.account.Account.rows",
+        "app/account.ts:4 deposit -> app/account.ts app.account.Account.balance",
+        "app/account.ts:4 deposit -> app/account.ts app.account.Account.items",
+        "app/account.ts:5 plain -> app/account.ts app.account.Account.balance",
+        "app/account.ts:6 indexed -> app/account.ts app.account.Account.items",
+        "app/account.ts:7 method -> app/account.ts app.account.Account.items",
+        "app/account.ts:8 alias -> app/account.ts app.account.Account.items",
+        "app/account.ts:10 element_alias -> app/account.ts app.account.Row.n",
+        "app/account.ts:11 iterate -> app/account.ts app.account.Row.n",
+        "app/account.ts:12 var_block -> app/account.ts app.account.Account.first",
+        "app/account.ts:13 let_block -> app/account.ts app.account.Account.third",
+        "app/account.ts:15 block_assignment -> app/account.ts app.account.Account.first",
+        "app/account.ts:15 block_assignment -> app/account.ts app.account.Account.third",
+        "app/account.ts:16 class_block -> app/account.ts app.account.Account.third",
+        "app/account.ts:17 delayed -> app/account.ts app.account.Account.first",
+        "app/account.ts:17 delayed -> app/account.ts app.account.Account.third",
+        "app/account.ts:18 for_shadow -> app/account.ts app.account.Account.third",
+        "app/account.ts:19 switch_shadow -> app/account.ts app.account.Account.third",
+        "app/account.ts:20 fn_shadow -> app/account.ts app.account.Account.third",
+        "app/account.ts:21 abstract_shadow -> app/account.ts app.account.Account.third",
+        "app/account.ts:22 gen_shadow -> app/account.ts app.account.Account.third",
+        "app/account.ts:22 run -> app/account.ts app.account.Other.second",
+    ];
+    assert_eq!(occurrences, expected, "persisted mutates occurrences");
 }
