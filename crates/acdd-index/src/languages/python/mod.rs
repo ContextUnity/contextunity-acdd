@@ -212,9 +212,7 @@ fn metadata_from_ancestors(
         }
     }
     let is_instance_method = class_owner.is_some()
-        && !decorators
-            .iter()
-            .any(|decorator| is_static_decorator(decorator));
+        && !decorators.iter().any(|decorator| is_static_decorator(decorator));
     let receiver_name = params
         .first()
         .filter(|name| is_instance_method && matches!(name.as_str(), "self" | "cls"))
@@ -1012,12 +1010,7 @@ impl LanguageProfile for Python {
         projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
         if ctx.node.kind() == "class_definition" && !route_context.defer_python_orm() {
-            syntax_operations::default_table::extract_default_table(
-                ctx,
-                facts,
-                rules,
-                route_context,
-            );
+            syntax_operations::default_table::extract_default_table(ctx, facts, rules, route_context);
         }
         if matches!(ctx.node.kind(), "assignment" | "annotated_assignment") {
             syntax_operations::default_table::record_model_factory(ctx);
