@@ -16,6 +16,7 @@ pub(crate) mod cli_registration;
 mod macros;
 pub(super) mod mutations;
 mod params;
+mod string_forms;
 pub(crate) mod patterns;
 mod registrations;
 pub(crate) mod value_flow;
@@ -698,6 +699,8 @@ static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["line_comment", "block_comment"],
     visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
     mutations: mutations::KINDS,
+    string_literals: Some(&string_forms::LITERALS),
+    string_tests: Some(&string_forms::TESTS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -1740,42 +1743,10 @@ fn relate_type_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     }
 }
 
-fn unquote_rust_string<'a>(node: Syntax<'_>, source: &'a str) -> Option<std::borrow::Cow<'a, str>> {
-    let raw = text(node, source);
-    if node.kind() == "raw_string_literal" {
-        let rest = raw.strip_prefix('r')?;
-        let hashes = rest.bytes().take_while(|&b| b == b'#').count();
-        let inner = rest[hashes..].strip_prefix('"')?;
-        let tail = &inner[inner.len().checked_sub(1 + hashes)?..];
-        return (tail.starts_with('"') && tail[1..].bytes().all(|b| b == b'#'))
-            .then(|| std::borrow::Cow::Borrowed(&inner[..inner.len() - 1 - hashes]));
-    }
-    let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
-    if !inner.contains('\\') {
-        return Some(std::borrow::Cow::Borrowed(inner));
-    }
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            out.push(ch);
-            continue;
-        }
-        match chars.next()? {
-            '\\' => out.push('\\'),
-            '"' => out.push('"'),
-            '\'' => out.push('\''),
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            '0' => out.push('\0'),
-            other => {
-                out.push('\\');
-                out.push(other);
-            }
-        }
-    }
-    Some(std::borrow::Cow::Owned(out))
+/// The decoded text of a Rust string literal through the canonical AST string-literal decoder.
+fn unquote_rust_string(node: Syntax<'_>, source: &str) -> Option<String> {
+    let grammar = RUST_SPEC.compile_cached(&node.language()).ok()?;
+    crate::ast::string_literal::decode_string_literal(&grammar, node, source)
 }
 
 fn extract_serde_callable_references(

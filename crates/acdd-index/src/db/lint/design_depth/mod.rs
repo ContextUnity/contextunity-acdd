@@ -8,7 +8,7 @@ pub(crate) use common::{
 };
 
 use super::catalog::rules::LoadedRule;
-use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
+use super::types::{is_generated_path, ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::NodeKind;
 use acdd_core::lint::ArchitectureConfig;
@@ -21,20 +21,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 const PREVIEW_CAP: usize = 8;
 const DIR_PREVIEW_CAP: usize = 12;
-
-fn is_generated_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.starts_with("generated/")
-        || lower.contains("/generated/")
-        || lower.contains(".generated.")
-        || lower.contains(".gen.")
-        || lower.ends_with("_pb2.py")
-        || lower.ends_with("_pb2_grpc.py")
-        || lower.ends_with(".pb.go")
-        || lower.ends_with(".pb.rs")
-        || lower.ends_with(".g.dart")
-        || lower.ends_with(".designer.cs")
-}
 
 struct GeneratedStubExclusions {
     generated_files: HashSet<String>,
@@ -189,7 +175,11 @@ pub(super) fn evaluate_builtin_rules(
         if id == super::syntax::RULE_COGNITIVE_COMPLEXITY {
             continue;
         }
-        if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
+        if in_memory && id == super::heuristics::RULE_TEXT_CLASSIFIER {
+            super::heuristics::collect_text_classifiers(conn, index, arch, violations)?;
+        } else if in_memory && id == super::heuristics::RULE_CLASSIFIER_OVERLAP {
+            super::heuristics::collect_classifier_overlaps(conn, index, arch, violations)?;
+        } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
             run_design_depth_selection(conn, index, arch, Some(id), sources, violations)?;
         }
     }

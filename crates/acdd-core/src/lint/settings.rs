@@ -112,6 +112,7 @@ use LintSeverity::{Error, Warn};
 const PACK: &str = "INV-BUILTIN-RULE-PACK";
 const DEPTH: &str = "INV-DESIGN-DEPTH-LINTS";
 const NO_SHIMS: &str = "INV-NO-DEAD-CODE-SHIMS";
+const HEURISTIC: &str = "INV-HEURISTIC-RULES-LANGUAGE-AGNOSTIC";
 
 /// The closed set of built-in rules; the single source of built-in rule ids and their defaults.
 #[rustfmt::skip]
@@ -156,6 +157,14 @@ pub const BUILTIN_RULES: &[RuleDecl] = &[
     rule("duplicates.block", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
     rule("duplicates.similar", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
     rule("duplicates.reuse_hint", Duplicates, "builtin_duplicates", Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing."),
+    RuleDecl {
+        options: &[count("min_literal_tests", OptionKind::Count(3))],
+        ..rule("syntax.text_classifier", Syntax, "builtin", Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
+    },
+    RuleDecl {
+        options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count("min_literal_tests", OptionKind::Count(3)) }, OptionDecl { max: 100, ..count("min_overlap_percent", OptionKind::Count(60)) }],
+        ..rule("duplicates.classifier_overlap", Duplicates, "builtin", Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
+    },
     rule("dead_tails.unreachable", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
     rule("dead_tails.phantom_tested", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
     rule("dead_tails.dangling_call", DeadTails, "builtin_graph", Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved internal reference or declare the missing target."),
@@ -193,6 +202,9 @@ const NON_RULE_KEYS: &[&str] = &[
 ];
 
 impl RuleDecl {
+    /// Literal tests stored per callable; overlap compares only stored literals, so its threshold is bounded by it.
+    pub const MAX_STORED_STRING_TESTS: usize = 32;
+
     /// Return the declaration of built-in rule `id`.
     pub fn find(id: &str) -> Option<&'static Self> {
         BUILTIN_RULES.iter().find(|decl| decl.id == id)

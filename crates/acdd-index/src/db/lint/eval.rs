@@ -315,7 +315,8 @@ fn populate_eval_db(
         let pid = intern_str_id(&tx, &mut path_ids, &mut next_path_id, INSERT_PATH, path)?;
         for node in &typed.facts.nodes {
             let nh = stable_hash64(&node.id) as i64;
-            let details = serde_json::to_string(&node.details)?;
+            let details =
+                serde_json::to_string(&node.navigation_details_with_documentation(&node.details))?;
             tx.execute(
                 "INSERT OR IGNORE INTO nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?6)",

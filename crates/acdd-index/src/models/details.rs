@@ -33,6 +33,7 @@ impl NodeDetailKey {
     pub const ARCH_RULES: &'static str = "arch_rules";
     pub const COGNITIVE_COMPLEXITY: &'static str = "cognitive_complexity";
     pub const MAX_NESTING_DEPTH: &'static str = "max_nesting_depth";
+    pub const STRING_TESTS: &'static str = "string_tests";
     pub const FACT_LIMIT_EXCEEDED: &'static str = "fact_limit_exceeded";
     pub const BINDINGS: &'static str = "bindings";
     pub const REBINDINGS: &'static str = "rebindings";

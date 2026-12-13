@@ -826,7 +826,7 @@ impl SinglePassExtractor<'_> {
             );
         } else if !module_root {
             if let Some(last) = traversal.frames.last_mut() {
-                last.enter_metrics(node, node_kind, context.source, context.offset);
+                last.enter_metrics(node, node_kind, context);
             }
         }
         let node_owner = traversal
@@ -1040,15 +1040,15 @@ impl<'a> ScopeFrame<'a> {
             suspended_at: None,
         }
     }
-    fn enter_metrics(&mut self, node: Syntax<'a>, node_kind: &str, source: &str, offset: usize) {
+    fn enter_metrics(&mut self, node: Syntax<'a>, node_kind: &str, context: &VisitContext<'_>) {
         if let Some(metrics) = &mut self.metrics {
             super::fingerprints::CallableMetricsTracker::enter(
                 metrics,
                 node,
                 node_kind,
                 self.root.id(),
-                source,
-                offset,
+                (context.source, context.offset),
+                context.syntax.as_deref(),
             );
         }
     }
@@ -1165,9 +1165,6 @@ impl<'a> ScopeFrame<'a> {
                 );
             }
         }
-        let metrics = self
-            .metrics
-            .map(|m| (m.cognitive_complexity, m.max_nesting_depth, m.statements));
         ScopePublication {
             root: self.root,
             owner: self.owner,
@@ -1176,7 +1173,9 @@ impl<'a> ScopeFrame<'a> {
             reserved_flow_slot: self.reserved_flow_slot,
             flow: (!(flow.is_empty() && flow.return_position.is_none())).then(|| Box::new(flow)),
             bindings,
-            metrics,
+            metrics: self
+                .metrics
+                .map(super::fingerprints::CallableMetricsTracker::finish),
             module_outputs,
         }
     }
@@ -1200,7 +1199,7 @@ struct ScopePublication<'tree> {
     reserved_flow_slot: bool,
     flow: Option<Box<crate::semantic::ValueFlowFacts>>,
     bindings: ScopeBindings,
-    metrics: Option<(usize, usize, Vec<StatementFingerprint>)>,
+    metrics: Option<super::fingerprints::CallableMetrics>,
     module_outputs: Option<(Vec<crate::semantic::ExportBinding>, serde_json::Value)>,
 }
 
@@ -1520,22 +1519,8 @@ impl ScopePublication<'_> {
         if !node.details.is_object() {
             node.details = json!({});
         }
-        if let Some((cognitive_complexity, max_nesting_depth, statements)) = metrics {
-            if cognitive_complexity > 0 {
-                node.set_detail(
-                    NodeDetailKey::COGNITIVE_COMPLEXITY,
-                    json!(cognitive_complexity),
-                );
-            }
-            if max_nesting_depth > 0 {
-                node.set_detail(NodeDetailKey::MAX_NESTING_DEPTH, json!(max_nesting_depth));
-            }
-            if !statements.is_empty() {
-                facts.statement_fingerprints.push(CallableFingerprints {
-                    node_id: node.id.clone(),
-                    statements,
-                });
-            }
+        if let Some(metrics) = metrics {
+            metrics.publish(node, &mut facts.statement_fingerprints);
         }
         if fact_limit_exceeded {
             node.set_detail(NodeDetailKey::FACT_LIMIT_EXCEEDED, json!(true));

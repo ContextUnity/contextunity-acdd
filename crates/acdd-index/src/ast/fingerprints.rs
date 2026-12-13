@@ -1,6 +1,10 @@
-//! Single-pass AST statement fingerprinting and structural cognitive complexity metrics.
+//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and string-test facts.
 
-use crate::models::{stable_hash64, StatementFingerprint};
+use crate::languages::types::CompiledSyntaxGrammar;
+use crate::models::string_test_facts::StringTests;
+use crate::models::{
+    stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
+};
 use tree_sitter::Node as Syntax;
 
 const NESTED_DECLS: &[&str] = &[
@@ -106,13 +110,14 @@ impl MetricsNodeFrame {
     };
 }
 
-/// Per-callable structural complexity and normalized statement fingerprint tracker.
+/// Per-callable structural complexity, normalized statement fingerprint, and string-test tracker.
 #[derive(Debug, Default)]
 pub(crate) struct CallableMetricsTracker {
     pub(crate) cognitive_complexity: usize,
     pub(crate) max_nesting_depth: usize,
     current_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
+    string_tests: StringTests,
     scratch: String,
     skeleton_scratch: String,
     stack: Vec<MetricsNodeFrame>,
@@ -126,12 +131,15 @@ impl CallableMetricsTracker {
         node: Syntax<'_>,
         kind: &str,
         root_id: usize,
-        source: &str,
-        offset: usize,
+        (source, offset): (&str, usize),
+        grammar: Option<&CompiledSyntaxGrammar>,
     ) {
         let node_id = node.id();
         if node_id == root_id {
             return;
+        }
+        if let Some(grammar) = grammar {
+            super::string_test_facts::observe(grammar, node, source, &mut self.string_tests);
         }
         if is_nested_or_comment(kind) {
             self.stack.push(MetricsNodeFrame {
@@ -219,9 +227,56 @@ impl CallableMetricsTracker {
         }
     }
 
+    /// The finished metrics of the callable, without the walk's scratch state.
+    pub(crate) fn finish(self) -> CallableMetrics {
+        CallableMetrics {
+            cognitive_complexity: self.cognitive_complexity,
+            max_nesting_depth: self.max_nesting_depth,
+            statements: self.statements,
+            string_tests: self.string_tests,
+        }
+    }
+
     fn push_nest(&mut self) {
         self.current_depth = self.current_depth.saturating_add(1);
         self.max_nesting_depth = self.max_nesting_depth.max(self.current_depth);
+    }
+}
+
+/// Finished per-callable metrics awaiting publication onto the callable's node.
+#[derive(Debug)]
+pub(crate) struct CallableMetrics {
+    cognitive_complexity: usize,
+    max_nesting_depth: usize,
+    statements: Vec<StatementFingerprint>,
+    string_tests: StringTests,
+}
+
+impl CallableMetrics {
+    /// Publishes the callable's complexity details, typed string-test facts, and statement fingerprints.
+    pub(crate) fn publish(self, node: &mut Node, fingerprints: &mut Vec<CallableFingerprints>) {
+        if self.cognitive_complexity > 0 {
+            node.set_detail(
+                NodeDetailKey::COGNITIVE_COMPLEXITY,
+                self.cognitive_complexity.into(),
+            );
+        }
+        if self.max_nesting_depth > 0 {
+            node.set_detail(
+                NodeDetailKey::MAX_NESTING_DEPTH,
+                self.max_nesting_depth.into(),
+            );
+        }
+        if self.string_tests.count > 0 {
+            let semantic = node.native_semantic.get_or_insert_with(Default::default);
+            semantic.string_tests = Some(self.string_tests);
+        }
+        if !self.statements.is_empty() {
+            fingerprints.push(CallableFingerprints {
+                node_id: node.id.clone(),
+                statements: self.statements,
+            });
+        }
     }
 }
 

@@ -1,0 +1,124 @@
+//! `fail` / `pass` / `skip` examples of the heuristic rules, in Rust, Python, and TypeScript.
+
+use crate::db::lint::catalog::fixtures::{fixture_file, multi_fixture, single_fixture};
+use acdd_core::lint::RuleExampleFixture;
+
+/// Path classifier deciding through a prefix, suffix, and substring test of `[prefix, suffix, part]`.
+fn python_classifier(name: &str, [prefix, suffix, part]: [&str; 3]) -> String {
+    format!("def {name}(path):\n    if path.startswith(\"{prefix}\"):\n        return 1\n    if path.endswith(\"{suffix}\"):\n        return 2\n    if \"{part}\" in path:\n        return 3\n    return 0\n")
+}
+
+fn rust_classifier(name: &str, [prefix, suffix, part]: [&str; 3]) -> String {
+    format!("pub fn {name}(path: &str) -> u8 {{\n    if path.starts_with(\"{prefix}\") {{\n        1\n    }} else if path.ends_with(\"{suffix}\") {{\n        2\n    }} else if path.contains(\"{part}\") {{\n        3\n    }} else {{\n        0\n    }}\n}}\n")
+}
+
+fn typescript_classifier(name: &str, [prefix, suffix, part]: [&str; 3]) -> String {
+    format!("export function {name}(path: string): number {{\n  if (path.startsWith(\"{prefix}\")) return 1;\n  if (path.endsWith(\"{suffix}\")) return 2;\n  if (path.includes(\"{part}\")) return 3;\n  return 0;\n}}\n")
+}
+
+fn pair(name: &str, files: [(&str, String); 2]) -> RuleExampleFixture {
+    multi_fixture(
+        name,
+        files.map(|(path, code)| fixture_file(path, &code)).into(),
+    )
+}
+
+const GENERATED: [&str; 3] = ["gen/", ".pb.py", "vendor"];
+const ARCHIVED: [&str; 3] = ["old/", ".bak", "archive"];
+const REPEATED: [&str; 3] = [".", ".", "."];
+
+pub(super) fn text_classifier() -> [Vec<RuleExampleFixture>; 3] {
+    let python = python_classifier("classify", GENERATED);
+    let rust = rust_classifier("classify", GENERATED);
+    [
+        vec![
+            single_fixture("python_path_classifier", "app/classify.py", &python),
+            single_fixture("rust_path_classifier", "src/classify.rs", &rust),
+            single_fixture("typescript_path_classifier", "app/classify.ts", &typescript_classifier("classify", GENERATED)),
+        ],
+        vec![
+            single_fixture("python_single_literal_test", "app/single.py", "def is_tests(path):\n    return path.startswith(\"tests/\")\n"),
+            single_fixture("python_tests_against_parameters", "app/params.py", "def classify(path, a, b, c):\n    if path.startswith(a):\n        return 1\n    if path.endswith(b):\n        return 2\n    if c in path:\n        return 3\n    return 0\n"),
+            single_fixture("rust_single_literal_test", "src/single.rs", "pub fn is_tests(path: &str) -> bool {\n    path.starts_with(\"tests/\")\n}\n"),
+            single_fixture("typescript_interpolated_templates", "app/tpl.ts", "export function classify(path: string, k: string): number {\n  if (path.startsWith(`${k}/`)) return 1;\n  if (path.endsWith(`.${k}`)) return 2;\n  if (path.includes(`${k}`)) return 3;\n  return 0;\n}\n"),
+        ],
+        vec![
+            single_fixture("python_test_code_ignored", "tests/test_classify.py", &python),
+            single_fixture("rust_generated_file_ignored", "src/classify.pb.rs", &rust),
+        ],
+    ]
+}
+
+pub(super) fn classifier_overlap() -> [Vec<RuleExampleFixture>; 3] {
+    let python = python_classifier("classify", GENERATED);
+    let rust = rust_classifier("classify", GENERATED);
+    let rust_other = rust_classifier("is_generated", GENERATED);
+    let inline_modules = format!("pub mod a {{\n{rust}}}\npub mod b {{\n{rust_other}}}\n");
+    [
+        vec![
+            pair(
+                "python_modules_share_literals",
+                [
+                    ("app/a.py", python.clone()),
+                    ("lib/b.py", python_classifier("is_generated", GENERATED)),
+                ],
+            ),
+            pair(
+                "rust_files_share_literals",
+                [
+                    ("src/a.rs", rust.clone()),
+                    ("src/lib/b.rs", rust_other.clone()),
+                ],
+            ),
+            single_fixture(
+                "rust_inline_modules_share_literals",
+                "src/lib.rs",
+                &inline_modules,
+            ),
+        ],
+        vec![
+            single_fixture(
+                "python_same_module_pair",
+                "app/both.py",
+                &format!("{python}{}", python_classifier("is_generated", GENERATED)),
+            ),
+            pair(
+                "python_disjoint_literal_sets",
+                [
+                    ("app/a.py", python.clone()),
+                    ("lib/b.py", python_classifier("is_archived", ARCHIVED)),
+                ],
+            ),
+            pair(
+                "python_one_repeated_literal",
+                [
+                    ("app/a.py", python_classifier("classify", REPEATED)),
+                    ("lib/b.py", python_classifier("is_dot", REPEATED)),
+                ],
+            ),
+            pair(
+                "typescript_disjoint_literal_sets",
+                [
+                    ("app/a.ts", typescript_classifier("classify", GENERATED)),
+                    ("lib/b.ts", typescript_classifier("isArchived", ARCHIVED)),
+                ],
+            ),
+        ],
+        vec![
+            pair(
+                "python_test_pair_ignored",
+                [
+                    ("tests/test_a.py", python),
+                    (
+                        "tests/test_b.py",
+                        python_classifier("is_generated", GENERATED),
+                    ),
+                ],
+            ),
+            pair(
+                "rust_generated_pair_ignored",
+                [("src/a.pb.rs", rust), ("src/b.pb.rs", rust_other)],
+            ),
+        ],
+    ]
+}

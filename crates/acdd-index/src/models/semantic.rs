@@ -1,4 +1,5 @@
 use super::details::NodeDetailKey;
+use super::string_test_facts::StringTests;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
@@ -9,6 +10,8 @@ pub struct NodeSemanticEntry {
     pub rebindings: Vec<String>,
     pub param_types: Vec<(String, String)>,
     pub(crate) admitted: u8,
+    /// Typed per-callable string-test facts, projected under [`NodeDetailKey::STRING_TESTS`].
+    pub string_tests: Option<StringTests>,
 }
 
 macro_rules! semantic_fields {
@@ -24,6 +27,9 @@ macro_rules! semantic_fields {
                 self.$field.extend(incoming.$field);
                 self.admitted |= $bit;
             })+
+            if incoming.string_tests.is_some() {
+                self.string_tests = incoming.string_tests;
+            }
         }
     };
 }
@@ -50,6 +56,11 @@ pub(crate) fn take_string_pairs(fields: serde_json::Map<String, Value>) -> Vec<(
 
 impl NodeSemanticEntry {
     semantic_fields!("bindings" => 1 => bindings, "rebindings" => 2 => rebindings, "param_types" => 4 => param_types);
+
+    /// Whether the entry carries no admitted field and no typed fact.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.admitted == 0 && self.string_tests.is_none()
+    }
 
     pub fn binding_names(&self) -> Option<&[String]> {
         self.has(NodeDetailKey::BINDINGS)
@@ -101,22 +112,29 @@ pub(crate) struct NodeSemanticDto<'a> {
     pub rebindings: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub param_types: Option<ParameterTypesView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub string_tests: Option<&'a StringTests>,
 }
 
 impl<'a> NodeSemanticDto<'a> {
     pub fn new(entry: Option<&'a NodeSemanticEntry>) -> Option<Self> {
         let entry = entry?;
-        let has_bindings = entry.has("bindings");
-        let has_rebindings = entry.has("rebindings");
-        let has_param_types = entry.has("param_types");
-        if !has_bindings && !has_rebindings && !has_param_types {
-            return None;
-        }
-        Some(Self {
-            bindings: has_bindings.then_some(entry.bindings.as_slice()),
-            rebindings: has_rebindings.then_some(entry.rebindings.as_slice()),
-            param_types: has_param_types.then_some(ParameterTypesView(entry)),
-        })
+        let view = Self {
+            bindings: entry.binding_names(),
+            rebindings: entry.rebinding_names(),
+            param_types: entry
+                .has("param_types")
+                .then_some(ParameterTypesView(entry)),
+            string_tests: entry.string_tests.as_ref(),
+        };
+        view.has_any().then_some(view)
+    }
+
+    fn has_any(&self) -> bool {
+        self.bindings.is_some()
+            || self.rebindings.is_some()
+            || self.param_types.is_some()
+            || self.string_tests.is_some()
     }
 
     pub fn filtered_for_base(
@@ -133,7 +151,9 @@ impl<'a> NodeSemanticDto<'a> {
         if base.contains_key("param_types") {
             view.param_types = None;
         }
-        (view.bindings.is_some() || view.rebindings.is_some() || view.param_types.is_some())
-            .then_some(view)
+        if base.contains_key(NodeDetailKey::STRING_TESTS) {
+            view.string_tests = None;
+        }
+        view.has_any().then_some(view)
     }
 }

@@ -8,7 +8,8 @@ use super::prototypes::prototype_assignment;
 use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
-use crate::languages::types::SyntaxGrammarSpec;
+use crate::languages::types::{StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec};
+use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
 pub(super) fn ts_symbol_with_parent(
     javascript: bool,
@@ -136,6 +137,8 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     comments: &["comment"],
     mutations: mutations::TS_KINDS,
+    string_literals: Some(&STRING_LITERALS),
+    string_tests: Some(&STRING_TESTS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -181,5 +184,44 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ],
     comments: &["comment"],
     mutations: mutations::JS_KINDS,
+    string_literals: Some(&STRING_LITERALS),
+    string_tests: Some(&STRING_TESTS),
     ..SyntaxGrammarSpec::DEFAULT
+};
+
+/// TS/JS string-literal forms.
+static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
+    kinds: &["string", "template_string"],
+    content: &["string_fragment"],
+    escapes: &["escape_sequence"],
+    interpolations: &["template_substitution"],
+    raw_prefixes: "",
+    byte_prefixes: "",
+    octal_escapes: false,
+    continuation_skips_indent: false,
+    bell_escape: false,
+    utf16_surrogates: true,
+    identity_unknown_escapes: true,
+};
+
+/// TS/JS string-test calls, operators, and switch-case arms.
+static STRING_TESTS: StringTestSpec = StringTestSpec {
+    call: "call_expression",
+    callee_field: "function",
+    args_field: "arguments",
+    member: "member_expression",
+    member_name_field: "property",
+    methods: &[
+        ("startsWith", Prefix),
+        ("endsWith", Suffix),
+        ("includes", Contains),
+    ],
+    comparisons: &["binary_expression"],
+    operators: &[
+        ("===", Equals),
+        ("!==", Equals),
+        ("==", Equals),
+        ("!=", Equals),
+    ],
+    arm: Some(("switch_case", "value")),
 };

@@ -2,6 +2,7 @@ pub mod compact_graph;
 pub mod details;
 pub mod facts;
 pub mod semantic;
+pub mod string_test_facts;
 pub mod tags;
 pub mod types;
 
