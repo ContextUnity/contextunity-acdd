@@ -181,6 +181,8 @@ pub(super) fn evaluate_builtin_rules(
             super::heuristics::collect_error_text_matches(conn, index, arch, violations)?;
         } else if in_memory && id == super::heuristics::RULE_CLASSIFIER_OVERLAP {
             super::heuristics::collect_classifier_overlaps(conn, index, arch, violations)?;
+        } else if in_memory && id == super::heuristics::RULE_LANGUAGE_HARDCODE {
+            super::heuristics::collect_language_hardcode(conn, index, arch, sources, violations)?;
         } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
             run_design_depth_selection(conn, index, arch, Some(id), sources, violations)?;
         }

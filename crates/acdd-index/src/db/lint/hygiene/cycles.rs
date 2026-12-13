@@ -60,6 +60,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
             severity: LintSeverity::Warn,
             path: rep_path.clone(),
             line: Some(*rep_line),
+            column: None,
             message: format!(
                 "dependency cycle of {} nodes (representative: {})",
                 comp.len(),

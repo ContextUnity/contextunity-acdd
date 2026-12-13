@@ -217,6 +217,18 @@ impl VerifiedSourceCache {
             conn.query_row("SELECT digest FROM files WHERE path=?1", [path], |r| {
                 r.get(0)
             })?;
+        self.read_with_digest(conn, root, path, &digest)
+    }
+
+    /// Reads the confined source of `path` and verifies it against `expected_digest`, the digest the caller
+    /// preloaded from the indexed file inventory.
+    pub(crate) fn read_with_digest(
+        &mut self,
+        conn: &Connection,
+        root: &Path,
+        path: &str,
+        expected_digest: &str,
+    ) -> Result<String> {
         let linked_root = self
             .linked_workspaces(conn)?
             .iter()
@@ -244,7 +256,7 @@ impl VerifiedSourceCache {
             "source file unavailable; rebuild index",
             "source exceeds file byte limit",
         )?;
-        if commitments::hash(&bytes) != digest {
+        if commitments::hash(&bytes) != expected_digest {
             bail!("source changed since indexing; update or rebuild index");
         }
         String::from_utf8(bytes).context("source is not UTF-8")

@@ -67,3 +67,22 @@ fn identical_set_partner_selection_is_bounded_per_probe() {
         );
     }
 }
+
+/// A read against a preloaded digest verifies the confined source without querying the `files` inventory.
+#[test]
+fn read_with_digest_verifies_without_querying_files() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::db::schema::initialize_code_map_schema(&conn).unwrap();
+    conn.execute_batch("DROP TABLE files").unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bytes = std::fs::read(root.join("Cargo.toml")).unwrap();
+    let digest = crate::db::commitments::hash(&bytes);
+    let mut cache = crate::db::source::VerifiedSourceCache::new();
+    let source = cache.read_with_digest(&conn, root, "Cargo.toml", &digest);
+    assert_eq!(source.unwrap().as_bytes(), bytes);
+    let stale = cache.read_with_digest(&conn, root, "Cargo.toml", "stale");
+    let stale = stale.unwrap_err().to_string();
+    assert!(stale.contains("source changed since indexing"), "{stale}");
+    let queried = cache.read(&conn, root, "Cargo.toml").unwrap_err();
+    assert!(queried.to_string().contains("files"), "{queried}");
+}

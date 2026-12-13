@@ -30,6 +30,7 @@ fn push_violation(
         severity: LintSeverity::Error,
         path,
         line: Some(line),
+        column: None,
         message,
         invariant: Some("INV-SURFACE-COMPATIBILITY".to_owned()),
         rule_source: None,

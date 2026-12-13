@@ -140,6 +140,7 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
             severity: LintSeverity::Warn,
             path: rel.to_owned(),
             line: Some(line),
+            column: None,
             message: format!(
                 "test assertions weakened vs {baseline} ({})",
                 reasons.join(", ")

@@ -757,6 +757,7 @@ fn push_finding_violation(
         severity,
         path: f.path.clone(),
         line: Some(f.line),
+        column: None,
         message,
         invariant: f
             .invariant

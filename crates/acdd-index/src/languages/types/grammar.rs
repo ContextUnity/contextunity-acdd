@@ -167,6 +167,78 @@ pub struct StringLiteralSpec {
     pub utf16_surrogates: bool,
     /// An unknown escape `\c` is `c`; otherwise it stays verbatim.
     pub identity_unknown_escapes: bool,
+    /// Kind joining adjacent literal fragments into one literal, such as `"a" "b"`.
+    pub concat: Option<&'static str>,
+    /// Tag whose template argument is raw: `String.raw`.
+    pub raw_tag: Option<RawTagSpec>,
+    /// Statement kinds that are documentation when they hold only a literal.
+    pub doc_statements: &'static [&'static str],
+    /// Transparent grouping kinds seen through to the literal of a documentation statement.
+    pub doc_groups: &'static [&'static str],
+    /// Attribute kind and name whose whole subtree is documentation, such as `#[doc = "..."]`.
+    pub doc_attribute: Option<(&'static str, &'static str)>,
+}
+
+/// A template tag matched through syntax fields, so spacing and comments inside it do not matter.
+#[derive(Clone, Copy, Debug)]
+pub struct RawTagSpec {
+    /// Call syntax kind and its callee field.
+    pub call: (&'static str, &'static str),
+    /// Member-access syntax kind of the callee.
+    pub member: &'static str,
+    /// Object field and text, then property field and text, of the member access: `String` and `raw`.
+    pub parts: [(&'static str, &'static str); 2],
+}
+
+/// [`RawTagSpec`] with validated kind and field ids.
+pub(crate) struct CompiledRawTag {
+    pub(crate) call: u16,
+    pub(crate) callee: u16,
+    pub(crate) member: u16,
+    pub(crate) parts: [(u16, &'static str); 2],
+}
+
+impl StringLiteralSpec {
+    fn compile(
+        &self,
+        grammar: &tree_sitter::Language,
+        kind: &dyn Fn(&str) -> anyhow::Result<u16>,
+        assign: &mut dyn FnMut(u16, StringRole, &str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Option<CompiledRawTag>> {
+        for (names, role) in [
+            (self.kinds, StringRole::Literal),
+            (self.concat.as_slice(), StringRole::Concat),
+            (self.doc_statements, StringRole::DocStatement),
+            (self.doc_groups, StringRole::DocGroup),
+            (self.content, StringRole::Content),
+            (self.escapes, StringRole::Escape),
+            (self.interpolations, StringRole::Interpolation),
+        ] {
+            for name in names {
+                assign(kind(name)?, role, name)?;
+            }
+        }
+        if let Some((attribute, name)) = self.doc_attribute {
+            anyhow::ensure!(
+                !name.is_empty(),
+                "SyntaxGrammarSpec doc attribute name is empty"
+            );
+            assign(kind(attribute)?, StringRole::DocAttribute(name), attribute)?;
+        }
+        let Some(tag) = self.raw_tag else {
+            return Ok(None);
+        };
+        let part = |(field, text): (&str, &'static str)| -> anyhow::Result<(u16, &'static str)> {
+            anyhow::ensure!(!text.is_empty(), "SyntaxGrammarSpec raw tag part is empty");
+            Ok((field_id(grammar, field)?, text))
+        };
+        Ok(Some(CompiledRawTag {
+            call: kind(tag.call.0)?,
+            callee: field_id(grammar, tag.call.1)?,
+            member: kind(tag.member)?,
+            parts: [part(tag.parts[0])?, part(tag.parts[1])?],
+        }))
+    }
 }
 
 /// A profile's string-test calls, comparison operators, and optional match/switch arm form.
@@ -358,6 +430,8 @@ pub struct SyntaxGrammarSpec {
     pub string_literals: Option<&'static StringLiteralSpec>,
     /// String-test forms recorded as per-callable string-test facts.
     pub string_tests: Option<&'static StringTestSpec>,
+    /// Syntax tokens (path separators, attribute openers) that a literal in shared code must not repeat.
+    pub syntax_tokens: &'static [&'static str],
 }
 
 impl SyntaxGrammarSpec {
@@ -382,6 +456,7 @@ impl SyntaxGrammarSpec {
         mutations: &[],
         string_literals: None,
         string_tests: None,
+        syntax_tokens: &[],
     };
 }
 
@@ -389,6 +464,7 @@ pub(crate) struct CompiledSyntaxGrammar {
     kinds: Vec<Option<CompiledSyntaxKind>>,
     has_value_flow_selectors: bool,
     string_literals: Option<&'static StringLiteralSpec>,
+    raw_tag: Option<CompiledRawTag>,
     string_tests: Option<CompiledStringTests>,
 }
 
@@ -412,6 +488,10 @@ pub(crate) struct CompiledErrorBinding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StringRole {
     Literal,
+    Concat,
+    DocStatement,
+    DocGroup,
+    DocAttribute(&'static str),
     Content,
     Escape,
     Interpolation,
@@ -616,6 +696,11 @@ impl CompiledSyntaxGrammar {
         self.string_literals
     }
 
+    /// The declared raw template tag.
+    pub(crate) fn raw_tag(&self) -> Option<&CompiledRawTag> {
+        self.raw_tag.as_ref()
+    }
+
     pub(crate) fn string_tests(&self) -> Option<&CompiledStringTests> {
         self.string_tests.as_ref()
     }
@@ -725,18 +810,10 @@ impl SyntaxGrammarSpec {
             compiled.string_role = Some(role);
             Ok(())
         };
-        if let Some(literals) = self.string_literals {
-            for (names, role) in [
-                (literals.kinds, StringRole::Literal),
-                (literals.content, StringRole::Content),
-                (literals.escapes, StringRole::Escape),
-                (literals.interpolations, StringRole::Interpolation),
-            ] {
-                for name in names {
-                    assign_role(kind(name)?, role, name)?;
-                }
-            }
-        }
+        let raw_tag = match self.string_literals {
+            Some(literals) => literals.compile(grammar, &kind, &mut assign_role)?,
+            None => None,
+        };
         anyhow::ensure!(
             self.string_tests.is_none() || self.string_literals.is_some(),
             "SyntaxGrammarSpec declares string tests without string literals"
@@ -749,6 +826,7 @@ impl SyntaxGrammarSpec {
             kinds: compiled_kinds,
             has_value_flow_selectors,
             string_literals: self.string_literals,
+            raw_tag,
             string_tests,
         })
     }

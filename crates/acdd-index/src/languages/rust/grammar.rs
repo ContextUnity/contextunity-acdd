@@ -1,0 +1,57 @@
+//! Rust declarative syntax-grammar spec.
+
+use super::{mutations, string_forms};
+use crate::languages::types::{
+    CallForm, DeclarationRole, ImportKind, SyntaxGrammarSpec, Visibility,
+};
+
+pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
+    declarations: &[("mod_item", "module_declaration")],
+    declaration_roles: &[
+        ("function_item", DeclarationRole::Function),
+        ("function_signature_item", DeclarationRole::Function),
+        ("struct_item", DeclarationRole::Struct),
+        ("enum_item", DeclarationRole::Enum),
+        ("trait_item", DeclarationRole::Trait),
+        ("type_item", DeclarationRole::Type),
+        ("associated_type", DeclarationRole::Type),
+        ("const_item", DeclarationRole::Constant),
+        ("static_item", DeclarationRole::Constant),
+        ("enum_variant", DeclarationRole::Constant),
+        ("impl_item", DeclarationRole::Impl),
+        ("macro_definition", DeclarationRole::Macro),
+    ],
+    references: &[
+        "call_expression",
+        "macro_invocation",
+        "struct_expression",
+        "array_expression",
+        "scoped_identifier",
+        "string_literal",
+        "raw_string_literal",
+    ],
+    call_forms: &[
+        ("call_expression", CallForm::Direct),
+        ("macro_invocation", CallForm::Macro),
+    ],
+    scopes: &[
+        "source_file",
+        "function_item",
+        "function_signature_item",
+        "closure_expression",
+        "impl_item",
+        "trait_item",
+        "mod_item",
+        "struct_item",
+        "enum_item",
+    ],
+    imports: &["use_declaration", "extern_crate_declaration"],
+    import_forms: &[("use_declaration", ImportKind::Module)],
+    comments: &["line_comment", "block_comment"],
+    visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
+    mutations: mutations::KINDS,
+    string_literals: Some(&string_forms::LITERALS),
+    string_tests: Some(&string_forms::TESTS),
+    syntax_tokens: &["::", "#["],
+    ..SyntaxGrammarSpec::DEFAULT
+};

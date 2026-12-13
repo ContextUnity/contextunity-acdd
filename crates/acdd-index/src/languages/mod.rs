@@ -23,6 +23,7 @@ pub mod template;
 pub(crate) mod toml_manifest;
 /// Shared leaf language types, parser pool, and grammar selectors.
 pub mod types;
+pub(crate) mod vocabulary;
 
 pub(crate) use context::file_providers;
 pub use context::LanguageContext;

@@ -4,14 +4,15 @@ use crate::ast::syntax::{field, symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::LanguageProfile;
 use crate::languages::types::{
-    call, workspace_path, AstSearchCapabilities, AstSearchProbe, CallForm, DeclarationRole,
-    ImportKind, ImportPath, LanguageFamily, LanguageFileState, RustFileState, SymbolMetadata,
-    SyntaxContext, SyntaxGrammarSpec, Visibility,
+    call, workspace_path, AstSearchCapabilities, AstSearchProbe,
+    ImportPath, LanguageFamily, LanguageFileState, RustFileState, SymbolMetadata,
+    SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
 mod callable_args;
+mod grammar;
 pub(crate) mod cli_registration;
 mod macros;
 pub(super) mod mutations;
@@ -654,62 +655,12 @@ fn rust_std_members(
     })
 }
 
-static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
-    declarations: &[("mod_item", "module_declaration")],
-    declaration_roles: &[
-        ("function_item", DeclarationRole::Function),
-        ("function_signature_item", DeclarationRole::Function),
-        ("struct_item", DeclarationRole::Struct),
-        ("enum_item", DeclarationRole::Enum),
-        ("trait_item", DeclarationRole::Trait),
-        ("type_item", DeclarationRole::Type),
-        ("associated_type", DeclarationRole::Type),
-        ("const_item", DeclarationRole::Constant),
-        ("static_item", DeclarationRole::Constant),
-        ("enum_variant", DeclarationRole::Constant),
-        ("impl_item", DeclarationRole::Impl),
-        ("macro_definition", DeclarationRole::Macro),
-    ],
-    references: &[
-        "call_expression",
-        "macro_invocation",
-        "struct_expression",
-        "array_expression",
-        "scoped_identifier",
-        "string_literal",
-        "raw_string_literal",
-    ],
-    call_forms: &[
-        ("call_expression", CallForm::Direct),
-        ("macro_invocation", CallForm::Macro),
-    ],
-    scopes: &[
-        "source_file",
-        "function_item",
-        "function_signature_item",
-        "closure_expression",
-        "impl_item",
-        "trait_item",
-        "mod_item",
-        "struct_item",
-        "enum_item",
-    ],
-    imports: &["use_declaration", "extern_crate_declaration"],
-    import_forms: &[("use_declaration", ImportKind::Module)],
-    comments: &["line_comment", "block_comment"],
-    visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
-    mutations: mutations::KINDS,
-    string_literals: Some(&string_forms::LITERALS),
-    string_tests: Some(&string_forms::TESTS),
-    ..SyntaxGrammarSpec::DEFAULT
-};
-
 impl LanguageProfile for Rust {
     fn id(&self) -> &'static str {
         "rust"
     }
     fn syntax_grammar_spec(&self) -> Option<&'static SyntaxGrammarSpec> {
-        Some(&RUST_SPEC)
+        Some(&grammar::RUST_SPEC)
     }
     fn route_extraction_enabled(&self) -> bool {
         false
@@ -1745,7 +1696,7 @@ fn relate_type_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
 
 /// The decoded text of a Rust string literal through the canonical AST string-literal decoder.
 fn unquote_rust_string(node: Syntax<'_>, source: &str) -> Option<String> {
-    let grammar = RUST_SPEC.compile_cached(&node.language()).ok()?;
+    let grammar = grammar::RUST_SPEC.compile_cached(&node.language()).ok()?;
     crate::ast::string_literal::decode_string_literal(&grammar, node, source)
 }
 

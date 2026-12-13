@@ -1,10 +1,13 @@
 //! Language-agnostic heuristic lint rules over persisted per-callable string-test facts.
 
 mod examples;
+mod language_hardcode;
+
+pub(super) use language_hardcode::{collect_language_hardcode, RULE_LANGUAGE_HARDCODE};
 
 use super::catalog::fixtures::builtin_rule;
 use super::design_depth::common::push_violation;
-use super::types::{LintIndexData, LintViolation, StringTestFact};
+use super::types::{ArchSourceProvider, LintIndexData, LintViolation, StringTestFact};
 use acdd_core::lint::{ArchRuleSpec, ArchitectureConfig, LintCategory, ResolvedRule};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -29,22 +32,35 @@ pub(super) fn heuristic_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
             RULE_CLASSIFIER_OVERLAP,
             examples::classifier_overlap(),
         ),
+        builtin_rule(arch, RULE_LANGUAGE_HARDCODE, examples::language_hardcode()),
     ]
 }
 
-/// Runs the heuristic rules of the requested lint categories over facts loaded once per run.
+/// Runs the heuristic rules of the requested lint categories, among the explicitly requested `rule_ids` when
+/// any, over facts loaded once per run; an unrequested rule reads no source and loads no facts.
 pub(super) fn collect_heuristic_violations(
     conn: &Connection,
     index: &mut LintIndexData,
     arch: &ArchitectureConfig,
     categories: &[LintCategory],
+    rule_ids: Option<&[String]>,
+    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    if categories.contains(&LintCategory::Syntax) {
+    let runs = |category: LintCategory, id: &str| {
+        categories.contains(&category)
+            && rule_ids.is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id))
+    };
+    if runs(LintCategory::Arch, RULE_LANGUAGE_HARDCODE) {
+        collect_language_hardcode(conn, index, arch, sources, violations)?;
+    }
+    if runs(LintCategory::Syntax, RULE_TEXT_CLASSIFIER) {
         collect_text_classifiers(conn, index, arch, violations)?;
+    }
+    if runs(LintCategory::Syntax, RULE_ERROR_TEXT_MATCH) {
         collect_error_text_matches(conn, index, arch, violations)?;
     }
-    if categories.contains(&LintCategory::Duplicates) {
+    if runs(LintCategory::Duplicates, RULE_CLASSIFIER_OVERLAP) {
         collect_classifier_overlaps(conn, index, arch, violations)?;
     }
     Ok(())

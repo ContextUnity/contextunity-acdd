@@ -261,15 +261,21 @@ pub(crate) fn collect_pass_through_violations(
 
 struct CallSiteReader<'a> {
     conn: &'a Connection,
+    index: &'a LintIndexData,
     sources: ArchSourceProvider<'a>,
     cache: BTreeMap<String, Option<String>>,
     verified: VerifiedSourceCache,
 }
 
 impl<'a> CallSiteReader<'a> {
-    fn new(conn: &'a Connection, sources: ArchSourceProvider<'a>) -> Self {
+    fn new(
+        conn: &'a Connection,
+        index: &'a LintIndexData,
+        sources: ArchSourceProvider<'a>,
+    ) -> Self {
         Self {
             conn,
+            index,
             sources,
             cache: BTreeMap::new(),
             verified: VerifiedSourceCache::new(),
@@ -285,7 +291,7 @@ impl<'a> CallSiteReader<'a> {
                 can_read
                     .then(|| {
                         self.sources
-                            .read_source(self.conn, &mut self.verified, path)
+                            .read_source(self.conn, &mut self.verified, self.index, path)
                             .ok()
                             .map(|c| c.into_owned())
                     })
@@ -366,7 +372,7 @@ pub(crate) fn collect_test_only_param_violations(
             incoming.entry(edge.dst_hash).or_default().push(edge);
         }
     }
-    let mut reader = CallSiteReader::new(conn, sources);
+    let mut reader = CallSiteReader::new(conn, index, sources);
     for node in sorted_prod_callables(index, nodes) {
         let Some(info) = sig_info.get(&node.hash).filter(|i| !i.params.is_empty()) else {
             continue;
