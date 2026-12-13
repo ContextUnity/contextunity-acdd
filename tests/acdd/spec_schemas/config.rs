@@ -66,10 +66,12 @@ items:
     fs::write(
         root.join(".acdd/lint/01-zones.yaml"),
         "\
-unused_public_api: true
-complexity:
-  severity: warn
-  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+settings:
+  dead_tails.unused_public_api:
+    enabled: true
+  syntax.cognitive_complexity_exceeded:
+    severity: warn
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
 zones:
   core: [\"crates/core/**\"]
   app: [\"src/app/**\"]
@@ -180,9 +182,17 @@ roadmap:
     let pinned = &adapter.specs["pinned"];
     assert_eq!(pinned.prefixes, vec!["PIN"]);
 
-    assert!(adapter.architecture.unused_public_api);
+    assert!(adapter
+        .architecture
+        .settings
+        .rule("dead_tails.unused_public_api")
+        .enabled());
     assert_eq!(
-        adapter.architecture.complexity.invariant.as_deref(),
+        adapter
+            .architecture
+            .settings
+            .rule("syntax.cognitive_complexity_exceeded")
+            .invariant(),
         Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
     );
     assert_eq!(adapter.architecture.zones.len(), 2);
@@ -230,6 +240,18 @@ roadmap:
     let bad_val = validate_workspace(root, None, None, &providers).unwrap();
     assert!(!bad_val.valid, "{bad_val:?}");
     fs::remove_file(root.join(".acdd/lint/03-dup.yaml")).unwrap();
+
+    // Bad built-in settings and removed legacy keys fail validate_workspace closed through the core loader.
+    for bad in [
+        "settings:\n  syntax.cognitive_complexity_exceeded:\n    bogus: 1\n",
+        "settings:\n  ARCH-CORE-LEAF:\n    enabled: false\n",
+        "complexity:\n  max_cognitive_complexity: 30\n",
+    ] {
+        fs::write(root.join(".acdd/lint/03-bad.yaml"), bad).unwrap();
+        let bad_settings = validate_workspace(root, None, None, &providers).unwrap();
+        assert!(!bad_settings.valid, "{bad}: {bad_settings:?}");
+    }
+    fs::remove_file(root.join(".acdd/lint/03-bad.yaml")).unwrap();
 
     // acdd-index docs extractor handles glob spec_paths without acdd-state coupling.
     let sections = extract_with_details_with_zones(
@@ -330,14 +352,14 @@ fn acdd_yaml_specs_lint_and_workflow_fail_closed_matrix() {
             "rules:\n  - id: R1\n    kind: doc_integrity\n",
         ),
         (
-            "conflicting_complexity_scalar",
-            "complexity:\n  severity: warn\n",
-            "complexity:\n  severity: error\n",
+            "conflicting_settings_for_one_rule",
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    severity: warn\n",
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    severity: error\n",
         ),
         (
-            "conflicting_unused_public_api_scalar",
-            "unused_public_api: true\n",
-            "unused_public_api: false\n",
+            "conflicting_unused_public_api_enablement",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: false\n",
         ),
     ];
     for &(label, a_yaml, b_yaml) in lint_collision_cases {

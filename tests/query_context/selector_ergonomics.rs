@@ -121,9 +121,7 @@ fn selector_colon_scoped_suffix_and_one_hop_imports() {
 fn design_depth_lints_matrix() {
     use acdd_core::config::load_adapter;
     use acdd_core::errors::ErrorCode;
-    use acdd_core::lint::{
-        ArchitectureConfig, DesignDepthConfig, LintAllowEntry, LintAllowFile, LintCategory,
-    };
+    use acdd_core::lint::{ArchitectureConfig, LintAllowEntry, LintAllowFile, LintCategory};
     use acdd_index::db::lint::{allow, enforced_invariant_ids, run_lint_with_diff, LintRequest};
 
     // 1. Clean fixture: acyclic modules, deep module, <= 15 source files + non-source docs, test-only cycles.
@@ -241,9 +239,11 @@ fn design_depth_lints_matrix() {
     );
     ws.build();
     let conn = ws.open();
-
-    let mut arch_cfg = ArchitectureConfig::default();
-    arch_cfg.design_depth.invariant = Some("INV-DESIGN-DEPTH-LINTS".to_owned());
+    let arch_cfg = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  arch.design_depth.tangle:\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
+    )])
+    .unwrap();
     let res = run_lint_with_diff(
         &conn,
         &LintRequest {
@@ -301,12 +301,12 @@ fn design_depth_lints_matrix() {
         "own-method / class-init mutates must not trigger field_leak: {items:?}"
     );
 
-    // 3. Disablement by short id + threshold override + allow-baseline suppression.
-    let mut disabled_cfg = arch_cfg.clone();
-    disabled_cfg.design_depth.disabled_rules =
-        vec!["shallow-module".to_owned(), "tangle".to_owned()];
-    disabled_cfg.design_depth.wide_directory_max_entries = 16;
-    disabled_cfg.design_depth.field_leak_enabled = false;
+    // 3. Disablement by exact id + threshold override + allow-baseline suppression.
+    let disabled_cfg = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  arch.design_depth.tangle:\n    enabled: false\n  arch.design_depth.shallow_module:\n    enabled: false\n  arch.design_depth.wide_directory:\n    max_entries: 16\n  arch.design_depth.field_leak:\n    enabled: false\n",
+    )])
+    .unwrap();
     let disabled_res = run_lint_with_diff(
         &conn,
         &LintRequest {
@@ -361,16 +361,23 @@ fn design_depth_lints_matrix() {
     ws.write("acdd.yaml", "preset: index\nlint_dirs:\n  - .acdd/lint\n");
     ws.write(
         ".acdd/lint/design_depth.yaml",
-        "design_depth:\n  tangle_max_members: 5\n  invariant: INV-DESIGN-DEPTH-LINTS\n",
+        "settings:\n  arch.design_depth.tangle:\n    max_members: 5\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
     );
     let loaded = load_adapter(ws.root(), None).unwrap();
-    assert_eq!(loaded.architecture.design_depth.tangle_max_members, 5);
+    assert_eq!(
+        loaded
+            .architecture
+            .settings
+            .rule("arch.design_depth.tangle")
+            .limit("max_members"),
+        5
+    );
     assert!(allow::load_allow_file(ws.root(), None).unwrap().is_some());
 
     // Invalid threshold fails closed
     ws.write(
         ".acdd/lint/design_depth.yaml",
-        "design_depth:\n  tangle_max_members: 0\n",
+        "settings:\n  arch.design_depth.tangle:\n    max_members: 0\n",
     );
     let zero_err = load_adapter(ws.root(), None).unwrap_err();
     assert_eq!(zero_err.code, ErrorCode::WorkflowSchemaInvalid);
@@ -378,22 +385,22 @@ fn design_depth_lints_matrix() {
     // Conflicting design_depth across two files fails closed
     ws.write(
         ".acdd/lint/design_depth.yaml",
-        "design_depth:\n  tangle_max_members: 5\n",
+        "settings:\n  arch.design_depth.tangle:\n    max_members: 5\n",
     );
     ws.write(
         ".acdd/lint/other.yaml",
-        "design_depth:\n  wide_directory_max_entries: 10\n",
+        "settings:\n  arch.design_depth.tangle:\n    max_members: 6\n",
     );
     let conflict_err = load_adapter(ws.root(), None).unwrap_err();
     assert_eq!(conflict_err.code, ErrorCode::WorkflowSchemaInvalid);
 
-    // Invariant binding check via DesignDepthConfig::validate
-    let invalid_inv = DesignDepthConfig {
-        invariant: Some("   ".to_owned()),
-        ..Default::default()
-    };
+    // Empty invariant binding fails closed through the same settings validation.
+    let empty_inv = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  arch.design_depth.tangle:\n    invariant: \"   \"\n",
+    )]);
     assert_eq!(
-        invalid_inv.validate().unwrap_err().code,
+        empty_inv.unwrap_err().code,
         ErrorCode::WorkflowSchemaInvalid
     );
     let _ = enforced_invariant_ids(&conn, &[]);
@@ -646,7 +653,7 @@ fn builtin_universal_rule_pack_matrix() {
     ws.write("acdd.yaml", "preset: index\nlint_dirs:\n  - .acdd/lint\n");
     ws.write(
         ".acdd/lint/rules.yaml",
-        "disabled_rules:\n  - arch.design_depth.pass_through\n",
+        "settings:\n  arch.design_depth.pass_through:\n    enabled: false\n",
     );
     let loaded = load_adapter(ws.root(), None).unwrap();
     let disabled_res = run_lint_with_diff(
@@ -788,7 +795,7 @@ fn builtin_universal_rule_pack_matrix() {
 
 #[test]
 fn complexity_ceiling_overrides_baseline_matrix() {
-    use acdd_core::lint::{ArchitectureConfig, ComplexityLimits, LintCategory};
+    use acdd_core::lint::LintCategory;
     use acdd_index::db::lint::{
         eval_rules, run_lint_with_diff, LintDiffContext, LintRequest, RuleEvalRequest,
     };
@@ -819,12 +826,11 @@ fn complexity_ceiling_overrides_baseline_matrix() {
     }
     ws.build();
     let conn = ws.open();
-    let arch = |ceiling| ArchitectureConfig {
-        complexity: ComplexityLimits {
-            max_cognitive_complexity_ceiling: ceiling,
-            ..Default::default()
-        },
-        ..Default::default()
+    let arch = |ceiling: Option<usize>| {
+        let yaml = ceiling.map_or(String::new(), |c| {
+            format!("settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: {c}\n")
+        });
+        acdd_core::config::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap()
     };
     let reported = |ceiling: Option<usize>, no_baseline: bool| {
         let architecture = arch(ceiling);

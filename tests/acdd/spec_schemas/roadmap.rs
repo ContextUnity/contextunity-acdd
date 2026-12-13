@@ -579,6 +579,13 @@ scope: [src/sibling.rs]
         )
         + "\narchitecture:\n  zones:\n    legacy: [\"src/**\"]\n";
     fs::write(root.join("acdd.yaml"), &primary_cfg_with_sibling_col).unwrap();
+    // The primary also keeps a pre-migration lint file (removed `design_depth:` key).
+    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
+    fs::write(
+        root.join(".acdd/lint/legacy.yaml"),
+        "design_depth:\n  invariant: INV-LEGACY\n",
+    )
+    .unwrap();
 
     let mut legacy_primary = Command::new(env!("CARGO_BIN_EXE_acdd"));
     crate::common::isolate_acdd_env(&mut legacy_primary);
@@ -779,6 +786,8 @@ commands:
 id: AC-901-shared
 title: Shared Active Milestone
 status: planned
+depends_on:
+  - AC-903-done
 doc_type: milestone
 ---
 ### task: shared-task
@@ -787,6 +796,10 @@ target: Shared Task
 scope: [src/lib.rs]
 ```
 ",
+            ),
+            (
+                "docs/milestones/archive/AC-903-done.md",
+                "---\nid: AC-903-done\ntitle: Done Dependency\nstatus: completed\ndoc_type: milestone\n---\n",
             ),
             (
                 "docs/milestones/archive/AC-902-archive.md",
@@ -884,6 +897,37 @@ priority: high
         );
     }
 
+    // The primary checkout keeps a pre-migration lint file (removed `design_depth:` key). Roadmap and
+    // state dependency reads never load another checkout's lint configuration, so the active run's
+    // dependency keeps its real status with no lint error.
+    fs::create_dir_all(root.join(".acdd/lint")).unwrap();
+    fs::write(
+        root.join(".acdd/lint/legacy.yaml"),
+        "design_depth:\n  invariant: INV-LEGACY\n",
+    )
+    .unwrap();
+    let payload = run_roadmap_json(&wt_b, &[]);
+    let deps: Vec<serde_json::Value> = ["waves", "in_progress"]
+        .into_iter()
+        .flat_map(|key| payload[key].as_array().into_iter().flatten())
+        .flat_map(|w| {
+            w["specs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![w.clone()])
+        })
+        .filter(|s| s["spec_id"] == "AC-901-shared")
+        .flat_map(|s| s["depends_on"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert!(
+        !deps.is_empty()
+            && deps
+                .iter()
+                .all(|d| d["status"] != "invalid" && d["satisfied"] == true),
+        "active run dependency must keep its real status: {payload}"
+    );
+    fs::remove_file(root.join(".acdd/lint/legacy.yaml")).unwrap();
+
     // 2. Archive schema-registry cache isolation:
     //    `wt_a` and `wt_b` share the exact same Git HEAD and `docs/milestones` path,
     //    but only `wt_b` declares custom `priority` field used by archived `AC-902-archive`.
@@ -893,7 +937,7 @@ priority: high
         let payload = run_roadmap_json(wt, &["AC-902-archive", "--all"]);
         assert_eq!(
             payload["archived_count"].as_u64(),
-            Some(1),
+            Some(2), // AC-902-archive plus the AC-903-done dependency
             "roadmap AC-902-archive --all from {} must discover archived spec via schema-isolated cache: {payload}",
             wt.display()
         );

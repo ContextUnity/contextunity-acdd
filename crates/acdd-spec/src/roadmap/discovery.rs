@@ -10,7 +10,7 @@ use crate::discovery::{
 };
 use crate::spec::{SpecDocument, SpecStatus};
 use crate::types::RoadmapWorktreeCopy;
-use acdd_core::config::{load_sibling_checkout_adapter, Adapter, SpecConfig, ACDD_CONFIG_FILE};
+use acdd_core::config::{SpecConfig, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_serde_json_hex;
 use acdd_core::fs::canonical_root;
@@ -22,19 +22,6 @@ use std::path::{Path, PathBuf};
 
 type ArchiveFingerprint = Vec<Option<String>>;
 type ArchiveFingerprintMap = BTreeMap<String, Vec<Option<String>>>;
-
-pub(super) fn load_checkout_adapter_for_roadmap(
-    checkout: &Path,
-    current_root: &Path,
-) -> Result<Adapter, AcddError> {
-    let checkout_canon = canonical_root(checkout).unwrap_or_else(|_| checkout.to_path_buf());
-    let current_canon = canonical_root(current_root).unwrap_or_else(|_| current_root.to_path_buf());
-    if checkout_canon != current_canon {
-        load_sibling_checkout_adapter(&checkout_canon)
-    } else {
-        load_ws_adapter(&checkout_canon)
-    }
-}
 
 fn worktree_label(wt_path: &Path, primary_root: &Path) -> String {
     if wt_path == primary_root {
@@ -490,7 +477,7 @@ pub(super) fn discover_specs_across_worktrees(
                 .try_exists()
                 .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?
         {
-            Some(load_checkout_adapter_for_roadmap(wt_path, current_root)?)
+            Some(load_ws_adapter(wt_path)?)
         } else {
             None
         };

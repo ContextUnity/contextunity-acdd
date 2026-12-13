@@ -1,0 +1,627 @@
+//! Built-in lint rule declarations, the `settings:` override layer, and its single resolver.
+
+use super::closed_enums::{schema_invalid, LintCategory, LintSeverity};
+use crate::errors::AcddError;
+use schemars::JsonSchema;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use serde_yaml::Mapping;
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+
+/// Declared type and default of one named rule option (counts are integers `>= 1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKind {
+    /// Count with a declared default.
+    Count(usize),
+    /// Count that is unset unless configured.
+    CountOptional,
+    /// Count that must be configured whenever the rule is enabled.
+    CountRequired,
+    /// List of non-empty names (empty by default).
+    Names,
+}
+
+/// One named option declared by a built-in rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionDecl {
+    pub name: &'static str,
+    pub kind: OptionKind,
+    /// Inclusive upper bound of a count value (counts are `>= 1`).
+    pub max: usize,
+}
+
+impl OptionDecl {
+    /// Human-readable accepted value shape, shared by every option diagnostic.
+    fn expected(&self) -> String {
+        match self.kind {
+            OptionKind::Names => "a list of non-empty strings".to_owned(),
+            _ => format!("an integer in 1..={}", self.max),
+        }
+    }
+
+    /// Check `value` against the declared type and bounds.
+    fn accepts(&self, value: &OptionValue) -> bool {
+        match (self.kind, value) {
+            (OptionKind::Names, OptionValue::Names(names)) => {
+                names.iter().all(|n| !n.trim().is_empty())
+            }
+            (OptionKind::Names, _) | (_, OptionValue::Names(_)) => false,
+            (_, OptionValue::Count(n)) => (1..=self.max).contains(n),
+        }
+    }
+}
+
+/// Declaration of one built-in rule: category, common defaults, options, and constraints.
+#[derive(Debug, Clone, Copy)]
+pub struct RuleDecl {
+    pub id: &'static str,
+    pub category: LintCategory,
+    /// Catalog kind (`builtin` for embedded pack rules, otherwise the engine family).
+    pub kind: &'static str,
+    pub enabled: bool,
+    pub severity: LintSeverity,
+    pub invariant: Option<&'static str>,
+    pub description: &'static str,
+    pub fix: &'static str,
+    pub options: &'static [OptionDecl],
+    /// `(option, floor_option)` pairs: when `option` is set it must be `>=` the effective `floor_option`.
+    pub at_least: &'static [(&'static str, &'static str)],
+}
+
+const fn rule(
+    id: &'static str,
+    category: LintCategory,
+    kind: &'static str,
+    severity: LintSeverity,
+    invariant: Option<&'static str>,
+    description: &'static str,
+    fix: &'static str,
+) -> RuleDecl {
+    RuleDecl {
+        id,
+        category,
+        kind,
+        enabled: true,
+        severity,
+        invariant,
+        description,
+        fix,
+        options: &[],
+        at_least: &[],
+    }
+}
+
+const fn count(name: &'static str, kind: OptionKind) -> OptionDecl {
+    OptionDecl {
+        name,
+        kind,
+        max: MAX_COUNT,
+    }
+}
+
+/// Default upper bound of a count option.
+const MAX_COUNT: usize = 1_000_000;
+/// Upper bound of cognitive complexity options (eval fixtures are generated at the configured score).
+const MAX_COGNITIVE: usize = 1_000;
+
+use LintCategory::{Arch, Cycles, DeadTails, Docs, Duplicates, Syntax};
+use LintSeverity::{Error, Warn};
+
+const PACK: &str = "INV-BUILTIN-RULE-PACK";
+const DEPTH: &str = "INV-DESIGN-DEPTH-LINTS";
+const NO_SHIMS: &str = "INV-NO-DEAD-CODE-SHIMS";
+
+/// The closed set of built-in rules; the single source of built-in rule ids and their defaults.
+#[rustfmt::skip]
+pub const BUILTIN_RULES: &[RuleDecl] = &[
+    rule("syntax.parse", Syntax, "builtin_syntax", Error, None, "Tree-sitter parse error in admitted source file.", "Fix the syntax error at the reported line and column."),
+    rule("syntax.fact_budget_exceeded", Syntax, "builtin_syntax", Warn, None, "Callable exceeds ValueFlow extraction fact budget.", "Split the oversized function into smaller cohesive helpers."),
+    rule("syntax.intra_crate_type_homonym", Syntax, "builtin_syntax", Warn, None, "Duplicate nominal type name within the same crate/module scope.", "Rename or consolidate duplicate type definitions."),
+    RuleDecl {
+        enabled: false,
+        options: &[count("max_file_prod_lines", OptionKind::CountRequired), count("max_file_prod_lines_error", OptionKind::CountOptional)],
+        at_least: &[("max_file_prod_lines_error", "max_file_prod_lines")],
+        ..rule("syntax.file_prod_lines_exceeded", Syntax, "builtin_syntax", Warn, None, "File exceeds configured production line ratchet.", "Split the file along domain seams.")
+    },
+    RuleDecl {
+        options: &[OptionDecl { max: MAX_COGNITIVE, ..count("max_cognitive_complexity", OptionKind::Count(20)) }, OptionDecl { max: MAX_COGNITIVE, ..count("max_cognitive_complexity_ceiling", OptionKind::CountOptional) }],
+        at_least: &[("max_cognitive_complexity_ceiling", "max_cognitive_complexity")],
+        ..rule("syntax.cognitive_complexity_exceeded", Syntax, "builtin", Warn, Some(PACK), "Production callable cognitive complexity exceeds the configured ratchet limit.", "Decompose deeply nested control flow into cohesive domain helpers.")
+    },
+    rule("syntax.weakened_assertion", Syntax, "builtin_diff", Warn, Some("INV-DIFF-SCOPED-LINT"), "Changed test file removed, relaxed, or skipped assertions vs diff baseline.", "Restore removed/relaxed assertions or remove added skip/ignore markers."),
+    RuleDecl {
+        options: &[count("max_members", OptionKind::Count(7))],
+        ..rule("arch.design_depth.tangle", Arch, "builtin", Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")
+    },
+    RuleDecl {
+        options: &[count("min_external_fns", OptionKind::Count(7))],
+        ..rule("arch.design_depth.shallow_module", Arch, "builtin", Warn, Some(DEPTH), "Module exposes many externally called functions relative to hidden helpers.", "Deepen the module behind a narrower facade or merge pass-through helpers.")
+    },
+    RuleDecl {
+        options: &[count("max_entries", OptionKind::Count(15))],
+        ..rule("arch.design_depth.wide_directory", Arch, "builtin", Warn, Some(DEPTH), "Directory contains too many non-generated, non-stub source entries.", "Group related files into cohesive subdirectories.")
+    },
+    RuleDecl {
+        options: &[count("guarded_types", OptionKind::Names)],
+        ..rule("arch.design_depth.field_leak", Arch, "builtin", Warn, Some(DEPTH), "Type field is mutated directly from outside its owning type.", "Encapsulate field mutations inside methods on the owning type.")
+    },
+    RuleDecl {
+        options: &[count("max_lines", OptionKind::Count(5))],
+        ..rule("arch.design_depth.pass_through", Arch, "builtin", Warn, Some(PACK), "Production callable forwards parameters in a single delegation call without adding logic.", "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.")
+    },
+    rule("arch.design_depth.test_only_param", Arch, "builtin", Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
+    rule("duplicates.exact", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.block", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.similar", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.reuse_hint", Duplicates, "builtin_duplicates", Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing."),
+    rule("dead_tails.unreachable", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
+    rule("dead_tails.phantom_tested", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
+    rule("dead_tails.dangling_call", DeadTails, "builtin_graph", Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved internal reference or declare the missing target."),
+    RuleDecl {
+        enabled: false,
+        ..rule("dead_tails.unused_public_api", DeadTails, "builtin_graph", Error, Some(NO_SHIMS), "Unused or test-only public export or item.", "Remove or narrow visibility of the unused public item, or defer it via planned_seams.")
+    },
+    rule("cycles.scc", Cycles, "builtin_cycles", Warn, None, "Strongly connected call or import cycle across modules.", "Break the dependency cycle by inverting or extracting a shared leaf module."),
+    rule("docs.stored_error", Docs, "builtin_docs", Error, None, "Indexing error stored for a non-archive Markdown/MDX document.", "Fix the document frontmatter or markup that failed to index."),
+    rule("docs.broken_symbol_claim", Docs, "builtin_docs", Error, None, "Code claim resolves to no indexed declaration in its target file.", "Correct the symbol name or link target, or remove the stale claim."),
+    rule("docs.stale_symbol_range", Docs, "builtin_docs", Warn, None, "Symbol claim line range no longer matches the indexed declaration.", "Refresh or drop the `#L<start>-L<end>` range on the symbol link."),
+    rule("docs.duplicate_invariant", Docs, "builtin_docs", Error, None, "Invariant ID declared in more than one document.", "Keep one canonical `INV-*` declaration and reference it elsewhere."),
+    rule("docs.orphan_invariant", Docs, "builtin_docs", Warn, None, "Invariant has no verified `governs` link or enforcing `acdd-rule`.", "Link a verified symbol to the invariant or add an enforcing `acdd-rule` block."),
+    rule("docs.invalid_arch_rule", Docs, "builtin_docs", Error, None, "`acdd-rule` block fails ArchRuleSpec validation.", "Fix the `acdd-rule` YAML so it satisfies the ArchRuleSpec schema."),
+    rule("docs.duplicate_rule_id", Docs, "builtin_docs", Error, None, "`acdd-rule` ID is already declared by another rule.", "Rename the rule to a unique ID or remove the duplicate declaration."),
+    rule("docs.unused_arch_zone", Docs, "builtin_docs", Warn, None, "Declared zone is referenced by no rule selector.", "Remove the unused zone or reference it from a rule's zones, from, or to."),
+];
+
+/// Removed top-level lint file keys and the `settings:` replacement each one fails closed with.
+const REMOVED_KEYS: &[(&str, &str)] = &[
+    ("complexity", "configure syntax.fact_budget_exceeded, syntax.intra_crate_type_homonym, syntax.file_prod_lines_exceeded (enabled: true plus max_file_prod_lines / max_file_prod_lines_error), and syntax.cognitive_complexity_exceeded (max_cognitive_complexity / max_cognitive_complexity_ceiling) under 'settings:' keyed by rule id; severity and invariant move to the same entries"),
+    ("design_depth", "configure arch.design_depth.tangle (max_members), .shallow_module (min_external_fns), .wide_directory (max_entries), .field_leak (guarded_types), .pass_through (max_lines), and .test_only_param under 'settings:' keyed by rule id; 'enabled: false' replaces the family and per-rule disable toggles"),
+    ("disabled_rules", "set 'enabled: false' on the exact rule id under 'settings:'"),
+    ("unused_public_api", "set 'enabled: true' on dead_tails.unused_public_api under 'settings:'"),
+];
+
+/// Documentation context lenses and workflow check ids that share the `docs.` rule namespace.
+const NON_RULE_KEYS: &[&str] = &[
+    "docs.adrs",
+    "docs.instructions",
+    "docs.invariants",
+    "docs.links",
+    "docs.specs",
+    "docs.workspace_config",
+];
+
+impl RuleDecl {
+    /// Return the declaration of built-in rule `id`.
+    pub fn find(id: &str) -> Option<&'static Self> {
+        BUILTIN_RULES.iter().find(|decl| decl.id == id)
+    }
+
+    fn option(&self, name: &str) -> Option<&'static OptionDecl> {
+        self.options.iter().find(|opt| opt.name == name)
+    }
+
+    /// Open-ended dotted id namespaces (id up to its last `.`, inclusive) of the built-in rules.
+    pub fn namespaces() -> impl Iterator<Item = &'static str> {
+        BUILTIN_RULES
+            .iter()
+            .filter_map(|decl| decl.id.rfind('.').map(|dot| &decl.id[..=dot]))
+    }
+
+    /// Validate a repository rule id: non-empty and not reserved by a built-in rule.
+    pub fn validate_repository_rule_id(id: &str) -> Result<(), AcddError> {
+        if id.trim().is_empty() {
+            return Err(schema_invalid("arch rule 'id' must not be empty"));
+        }
+        match Self::find(id) {
+            Some(_) => Err(schema_invalid(format!("duplicate rule id '{id}': it is a built-in rule id; rename the repository rule (built-in rules are configured under 'settings:')"))),
+            None => Ok(()),
+        }
+    }
+
+    /// Return `true` for a non-rule key sharing a rule namespace (context lenses and check ids such as `docs.links`).
+    pub fn is_non_rule_key(token: &str) -> bool {
+        NON_RULE_KEYS.contains(&token)
+    }
+}
+
+/// Decode an optional common setting that, when present, must hold a value (an explicit `null` fails).
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// Common settings (`enabled`, `severity`, `invariant`) held by every rule: built-in `settings:` entries
+/// and repository rule entries (`.acdd/lint/` and `acdd-rule` blocks). Unset values take the source's
+/// defaults at resolution (the built-in declaration, or enabled error severity for a repository rule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CommonSettings {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub enabled: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub severity: Option<LintSeverity>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub invariant: Option<String>,
+}
+
+impl CommonSettings {
+    /// The single validator of common settings for every rule source.
+    pub fn validate(&self, ctx: &str) -> Result<(), AcddError> {
+        match self.invariant.as_deref() {
+            Some(v) if v.trim().is_empty() => Err(schema_invalid(format!(
+                "{ctx}.invariant must not be empty when specified"
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Split the common keys out of one flat rule entry and decode them: the single decoder.
+    fn split(mut entry: Mapping) -> Result<(Self, Mapping), serde_yaml::Error> {
+        let mut common = Mapping::new();
+        for key in COMMON_KEYS {
+            if let Some((key, value)) = entry.remove_entry(key) {
+                common.insert(key, value);
+            }
+        }
+        Ok((
+            serde_yaml::from_value(serde_yaml::Value::Mapping(common))?,
+            entry,
+        ))
+    }
+
+    /// Deserialize one flat rule entry: common keys through [`CommonSettings`], the rest through `body`.
+    pub(crate) fn decode_entry<'de, D: Deserializer<'de>, T>(
+        deserializer: D,
+        body: fn(serde_yaml::Value) -> Result<T, serde_yaml::Error>,
+    ) -> Result<(Self, T), D::Error> {
+        let (common, rest) =
+            Self::split(Mapping::deserialize(deserializer)?).map_err(D::Error::custom)?;
+        let body = body(serde_yaml::Value::Mapping(rest)).map_err(D::Error::custom)?;
+        Ok((common, body))
+    }
+}
+
+/// Value of one rule option.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OptionValue {
+    Count(usize),
+    Names(Vec<String>),
+}
+
+/// One `settings:` entry: common overrides, option values, and the declaring lint file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(remote = "Self")]
+#[schemars(rename = "RuleOverride")]
+pub struct RuleOverride {
+    #[serde(flatten, skip_deserializing)]
+    pub common: CommonSettings,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, OptionValue>,
+    pub source: String,
+}
+
+impl Serialize for RuleOverride {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RuleOverride {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (common, over) = CommonSettings::decode_entry(deserializer, Self::deserialize)?;
+        Ok(Self { common, ..over })
+    }
+}
+
+/// One effective setting value and the lint file that overrides it (`None` = declared default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EffectiveSetting {
+    pub name: String,
+    pub value: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// Declared defaults merged with the repository override of one built-in rule.
+#[derive(Debug, Clone, Copy)]
+pub struct ResolvedRule<'a> {
+    pub decl: &'static RuleDecl,
+    over: Option<&'a RuleOverride>,
+}
+
+impl<'a> ResolvedRule<'a> {
+    pub fn enabled(&self) -> bool {
+        self.over
+            .and_then(|o| o.common.enabled)
+            .unwrap_or(self.decl.enabled)
+    }
+
+    pub fn severity(&self) -> LintSeverity {
+        self.over
+            .and_then(|o| o.common.severity)
+            .unwrap_or(self.decl.severity)
+    }
+
+    pub fn invariant(&self) -> Option<&'a str> {
+        self.over
+            .and_then(|o| o.common.invariant.as_deref())
+            .or(self.decl.invariant)
+    }
+
+    /// Effective value of a count option (`None` when optional and unset).
+    pub fn count(&self, name: &str) -> Option<usize> {
+        match self.over.and_then(|o| o.options.get(name)) {
+            Some(OptionValue::Count(n)) => Some(*n),
+            _ => match self.decl.option(name)?.kind {
+                OptionKind::Count(default) => Some(default),
+                _ => None,
+            },
+        }
+    }
+
+    /// Effective value of a count option declared with a default.
+    ///
+    /// Panics when the option is not declared with a default (a declaration bug).
+    pub fn limit(&self, name: &str) -> usize {
+        self.count(name)
+            .unwrap_or_else(|| panic!("option '{name}' of '{}' has no default", self.decl.id))
+    }
+
+    /// Configured name-list option (empty when unset).
+    pub fn names(&self, name: &str) -> &'a [String] {
+        match self.over.and_then(|o| o.options.get(name)) {
+            Some(OptionValue::Names(names)) => names,
+            _ => &[],
+        }
+    }
+
+    /// Lint file that explicitly sets `enabled` for this rule (`None` = declared default).
+    pub fn enabled_source(&self) -> Option<&'a str> {
+        self.over
+            .filter(|o| o.common.enabled.is_some())
+            .map(|o| o.source.as_str())
+    }
+
+    /// Effective enabled state, severity, invariant, and option values with their override sources.
+    pub fn effective(&self) -> Vec<EffectiveSetting> {
+        let src = |overridden: bool| {
+            overridden
+                .then(|| self.over.map(|o| o.source.clone()))
+                .flatten()
+        };
+        let common = self.over.map(|o| &o.common);
+        let mut out = vec![
+            EffectiveSetting {
+                name: "enabled".to_owned(),
+                value: json!(self.enabled()),
+                source: self.enabled_source().map(str::to_owned),
+            },
+            EffectiveSetting {
+                name: "severity".to_owned(),
+                value: json!(self.severity()),
+                source: src(common.is_some_and(|c| c.severity.is_some())),
+            },
+        ];
+        if let Some(inv) = self.invariant() {
+            out.push(EffectiveSetting {
+                name: "invariant".to_owned(),
+                value: json!(inv),
+                source: src(common.is_some_and(|c| c.invariant.is_some())),
+            });
+        }
+        for opt in self.decl.options {
+            let value = match opt.kind {
+                OptionKind::Names => Some(json!(self.names(opt.name))),
+                _ => self.count(opt.name).map(|n| json!(n)),
+            };
+            if let Some(value) = value {
+                out.push(EffectiveSetting {
+                    name: opt.name.to_owned(),
+                    value,
+                    source: src(self.over.is_some_and(|o| o.options.contains_key(opt.name))),
+                });
+            }
+        }
+        out
+    }
+
+    fn validate(&self) -> Result<(), AcddError> {
+        let (id, source) = (self.decl.id, self.over.map_or("", |o| o.source.as_str()));
+        if self.enabled() {
+            if let Some(opt) = self
+                .decl
+                .options
+                .iter()
+                .find(|o| o.kind == OptionKind::CountRequired && self.count(o.name).is_none())
+            {
+                return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{}' is required when the rule is enabled", opt.name)));
+            }
+        }
+        for (upper, floor) in self.decl.at_least {
+            if let (Some(u), Some(f)) = (self.count(upper), self.count(floor)) {
+                if u < f {
+                    return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{upper}' ({u}) must be >= '{floor}' ({f})")));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn unknown_rule_hint(id: &str) -> AcddError {
+    let ids: Vec<&str> = BUILTIN_RULES.iter().map(|d| d.id).collect();
+    schema_invalid(format!("settings key '{id}' is not a built-in rule id; repository rules (.acdd/lint entries and acdd-rule blocks) are configured in their own entry. Built-in rule ids: {}", ids.join(", ")))
+}
+
+const COMMON_KEYS: [&str; 3] = ["enabled", "severity", "invariant"];
+
+fn unknown_option(decl: &RuleDecl, name: &str, ctx: &str) -> AcddError {
+    let valid: Vec<&str> = COMMON_KEYS
+        .into_iter()
+        .chain(decl.options.iter().map(|o| o.name))
+        .collect();
+    schema_invalid(format!(
+        "unknown option '{name}' in {ctx}; valid keys: {}",
+        valid.join(", ")
+    ))
+}
+
+/// Decode one lint file's `settings:` mapping into overrides keyed by built-in rule id.
+///
+/// Decoding only; [`RuleSettings::validate`] is the single validator of ids, options, types, and bounds.
+pub fn parse_settings(
+    source: &str,
+    raw: BTreeMap<String, Mapping>,
+) -> Result<BTreeMap<String, RuleOverride>, AcddError> {
+    let mut out = BTreeMap::new();
+    for (id, mapping) in raw {
+        let decl = RuleDecl::find(&id).ok_or_else(|| unknown_rule_hint(&id))?;
+        let ctx = format!("settings.{id} in '{source}'");
+        let (common, rest) = CommonSettings::split(mapping)
+            .map_err(|err| schema_invalid(format!("invalid {ctx}: {err}")))?;
+        let mut options = BTreeMap::new();
+        for (key, value) in rest {
+            let name = key.as_str().unwrap_or_default().to_owned();
+            let opt = decl
+                .option(&name)
+                .ok_or_else(|| unknown_option(decl, &name, &ctx))?;
+            let value = serde_yaml::from_value(value)
+                .map_err(|_| schema_invalid(format!("{ctx}.{name} must be {}", opt.expected())))?;
+            options.insert(name, value);
+        }
+        let source = source.to_owned();
+        out.insert(
+            id,
+            RuleOverride {
+                common,
+                options,
+                source,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// Return the migration hint for a removed top-level lint key.
+pub fn removed_key_hint(key: &str) -> Option<&'static str> {
+    REMOVED_KEYS
+        .iter()
+        .find(|(removed, _)| *removed == key)
+        .map(|(_, hint)| *hint)
+}
+
+/// Built-in rule overrides from `settings:` keyed by rule id; resolves declared defaults plus overrides.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct RuleSettings(BTreeMap<String, RuleOverride>);
+
+impl From<BTreeMap<String, RuleOverride>> for RuleSettings {
+    fn from(map: BTreeMap<String, RuleOverride>) -> Self {
+        Self(map)
+    }
+}
+
+impl Deref for RuleSettings {
+    type Target = BTreeMap<String, RuleOverride>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for RuleSettings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl RuleSettings {
+    /// Resolve the declared defaults and repository override of built-in rule `id`.
+    ///
+    /// Panics when `id` is not a built-in rule id (callers pass declared ids only).
+    pub fn rule(&self, id: &str) -> ResolvedRule<'_> {
+        let decl = RuleDecl::find(id).unwrap_or_else(|| panic!("'{id}' is not a built-in rule id"));
+        ResolvedRule {
+            decl,
+            over: self.0.get(id),
+        }
+    }
+
+    /// Invariant ids bound by explicit overrides of enabled built-in rules.
+    pub fn override_invariants(&self) -> impl Iterator<Item = &str> + '_ {
+        let enabled = self.0.iter().filter(|(id, _)| self.rule(id).enabled());
+        enabled
+            .filter_map(|(_, over)| over.common.invariant.as_deref().map(str::trim))
+            .filter(|inv| !inv.is_empty())
+    }
+
+    /// Validate every override against its declaration (ids, options, types, bounds, constraints).
+    ///
+    /// The single settings validator: lint file loading and the persisted adapter both end here.
+    pub fn validate(&self) -> Result<(), AcddError> {
+        for (id, over) in &self.0 {
+            let decl = RuleDecl::find(id).ok_or_else(|| unknown_rule_hint(id))?;
+            let ctx = format!("settings.{id} in '{}'", over.source);
+            for (name, value) in &over.options {
+                let opt = decl
+                    .option(name)
+                    .ok_or_else(|| unknown_option(decl, name, &ctx))?;
+                if !opt.accepts(value) {
+                    return Err(schema_invalid(format!(
+                        "{ctx}.{name} must be {}",
+                        opt.expected()
+                    )));
+                }
+            }
+            over.common.validate(&ctx)?;
+            self.rule(id).validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_declarations_are_unique_and_resolve_defaults() {
+        let settings = RuleSettings::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for decl in BUILTIN_RULES {
+            assert!(seen.insert(decl.id), "duplicate built-in id {}", decl.id);
+            let rule = settings.rule(decl.id);
+            assert_eq!(rule.enabled(), decl.enabled);
+            for opt in decl.options {
+                if let OptionKind::Count(default) = opt.kind {
+                    assert_eq!(rule.limit(opt.name), default, "{}", decl.id);
+                    assert!((1..=opt.max).contains(&default), "{}", decl.id);
+                }
+            }
+            for (upper, floor) in decl.at_least {
+                assert!(decl.option(upper).is_some() && decl.option(floor).is_some());
+            }
+        }
+        assert!(RuleDecl::namespaces().all(|ns| ns.ends_with('.')));
+        assert!(NON_RULE_KEYS
+            .iter()
+            .all(|key| RuleDecl::find(key).is_none()));
+    }
+}

@@ -1,7 +1,7 @@
 //! Shared constants and exclusions for design-depth lint evaluators.
 
 use super::super::types::{IndexedNode, LintIndexData, LintViolation};
-use acdd_core::lint::{DesignDepthConfig, LintCategory};
+use acdd_core::lint::{ArchitectureConfig, LintCategory};
 
 pub(crate) const RULE_TANGLE: &str = "arch.design_depth.tangle";
 pub(crate) const RULE_SHALLOW_MODULE: &str = "arch.design_depth.shallow_module";
@@ -9,8 +9,6 @@ pub(crate) const RULE_WIDE_DIRECTORY: &str = "arch.design_depth.wide_directory";
 pub(crate) const RULE_FIELD_LEAK: &str = "arch.design_depth.field_leak";
 pub(crate) const RULE_PASS_THROUGH: &str = "arch.design_depth.pass_through";
 pub(crate) const RULE_TEST_ONLY_PARAM: &str = "arch.design_depth.test_only_param";
-/// Default invariant for the design-depth catalog entries when `design_depth.invariant` is unset.
-pub(crate) const DEFAULT_INVARIANT: &str = "INV-DESIGN-DEPTH-LINTS";
 
 pub(super) fn is_source_language(lang: &str) -> bool {
     !matches!(
@@ -28,7 +26,7 @@ pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> boo
 
 pub(super) fn push_violation(
     violations: &mut Vec<LintViolation>,
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     rule_id: &str,
     loc: (String, Option<usize>, Option<String>, Option<String>),
     message: String,
@@ -38,11 +36,11 @@ pub(super) fn push_violation(
     violations.push(LintViolation {
         category: LintCategory::Arch,
         rule_id: rule_id.to_owned(),
-        severity: cfg.severity,
+        severity: cfg.settings.rule(rule_id).severity(),
         path,
         line,
         message,
-        invariant: cfg.invariant.clone(),
+        invariant: cfg.settings.rule(rule_id).invariant().map(str::to_owned),
         rule_source: None,
         symbol,
         target,

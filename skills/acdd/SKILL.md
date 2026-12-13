@@ -107,14 +107,14 @@ Start every codebase and documentation lookup with ACDD's structural graph and d
   `polish`, or any code review, run `code_map_query(operation="duplicates", level="symbol", min_lines=5, path=...)` (asymmetric Probe-vs-Workspace scan promoting newly introduced `>= 0.80` diff clones to `Error` and surfacing graph-ranked `0.45..0.80` `reuse_hints` plus Diff X-Ray untouched siblings on passing `verify`),
   `code_map_query(operation="dead_tails", path=...)` (workspace-wide without
   `path`/`target` on integration reviews), and `code_map_lint` (`acdd lint`; defaults to
-  `[arch, syntax, docs]`, or `categories: ["arch","duplicates","dead_tails","cycles","syntax","docs"]` / `--categories all`). `syntax` checks stored parser diagnostics (`syntax.parse`), `fact_budget_exceeded`, and `intra_crate_type_homonym` (using `complexity.severity`, while AST `cognitive_complexity` and `max_nesting_depth` are recorded in `node.details` telemetry); `cycles` isolates multi-node non-test/non-archive module `imports` SCCs (enforceable at `error` via `forbid_cycles`); `dead_tails` computes workspace-wide
+  `[arch, syntax, docs]`, or `categories: ["arch","duplicates","dead_tails","cycles","syntax","docs"]` / `--categories all`). `syntax` checks stored parser diagnostics (`syntax.parse`), `fact_budget_exceeded`, and `intra_crate_type_homonym` (severity and thresholds come from the lint `settings:` mapping, while AST `cognitive_complexity` and `max_nesting_depth` are recorded in `node.details` telemetry); `cycles` isolates multi-node non-test/non-archive module `imports` SCCs (enforceable at `error` via `forbid_cycles`); `dead_tails` computes workspace-wide
   production liveness first, then reports `phantom_tested`, `dead_tails` (`unreachable`),
-  `dangling_calls` (`crate::*`/`super::*`/`self::*`), and—when `.acdd/lint/*.yaml` `unused_public_api: true` is configured—`dead_tails.unused_public_api`
+  `dangling_calls` (`crate::*`/`super::*`/`self::*`), and—when the lint `settings:` mapping enables it—`dead_tails.unused_public_api`
   (`error` on unused/test-only `pub use` re-exports and `pub` items lacking non-test
   cross-module production callers). Eliminate or reject new
   clones, phantom-tested dead code, dead tails, dangling calls, unused public compatibility APIs, module import cycles, and `acdd-rule` / doc-integrity lint errors.
-- **Executable `acdd-rule` blocks & `ComplexityLimits`**: Pair machine-enforceable `INV-*` invariants in
-  docs with fenced `acdd-rule` YAML blocks (or `.acdd/lint/*.yaml` `zones`/`rules`/`complexity`)
+- **Executable `acdd-rule` blocks & rule settings**: Pair machine-enforceable `INV-*` invariants in
+  docs with fenced `acdd-rule` YAML blocks (or `.acdd/lint/*.yaml` `zones`/`rules`/`settings`)
   so `code_map_lint` / `code.lint` enforces boundaries and `docs.invariants` surfaces `[ENFORCED]`.
 - **SQL & bounds**: Supply one alias per parameter (`sql` or `query` for read-only
   `SELECT`/`WITH` joins over `path_dictionary` and `node_hash`; see

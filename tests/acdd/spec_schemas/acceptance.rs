@@ -70,8 +70,7 @@ modules:
         ),
         (
             ".acdd/lint/architecture.yaml",
-            r#"unused_public_api: false
-zones:
+            r#"zones:
   billing: ["src/billing/**"]
 rules: []
 "#,

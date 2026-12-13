@@ -1,14 +1,11 @@
 //! Rule example fixture contracts evaluated in memory by `acdd lint eval`.
 
-use crate::errors::{AcddError, ErrorCode};
+use super::closed_enums::schema_invalid;
+use crate::errors::AcddError;
 use crate::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-fn schema_invalid(msg: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
-}
 
 /// Single virtual file inside a [`RuleExampleFixture`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

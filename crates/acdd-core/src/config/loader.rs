@@ -5,6 +5,7 @@ use super::constants::{
     DEFAULT_SPEC_DIGITS, DEFAULT_STATE_DB,
 };
 use super::linked::resolve_linked_workspaces;
+use super::lint_file;
 use super::refs::{
     collect_confined_yaml_files, resolve_and_read_confined_ref, validate_confined_search_dirs,
 };
@@ -17,7 +18,7 @@ use super::schema::{
 use crate::contracts::schema::SchemaDef;
 use crate::errors::{AcddError, ErrorCode};
 use crate::fs::{checked_child, safe_relative};
-use crate::lint::{ArchRuleSpec, ArchitectureConfig, ComplexityLimits, DesignDepthConfig};
+use crate::lint::{ArchitectureConfig, LINT_ALLOW_FILE_NAME};
 use crate::response::ResponsePolicy;
 use crate::subsystems::{SubsystemId, SubsystemRegistry};
 use anyhow::{Context, Result};
@@ -50,23 +51,6 @@ struct ExternalSpecFile {
     fields: Option<SchemaDef>,
     #[serde(default)]
     items: BTreeMap<String, SpecItemConfig>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LintFileConfig {
-    #[serde(default)]
-    zones: BTreeMap<String, Vec<String>>,
-    #[serde(default)]
-    rules: Vec<ArchRuleSpec>,
-    #[serde(default)]
-    complexity: Option<ComplexityLimits>,
-    #[serde(default)]
-    unused_public_api: Option<bool>,
-    #[serde(default)]
-    design_depth: Option<DesignDepthConfig>,
-    #[serde(default)]
-    disabled_rules: Vec<String>,
 }
 
 fn parse_external_spec_yaml(
@@ -110,36 +94,6 @@ pub fn validate_external_spec_yaml(
         },
     )]);
     validate_and_normalize_specs(&mut synthetic)
-}
-
-/// Validate one standalone `.acdd/lint/*.yaml` file's YAML schema and rule syntax (cross-file zones checked on merge).
-pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> std::result::Result<(), AcddError> {
-    let parsed: LintFileConfig = serde_yaml::from_str(yaml)
-        .map_err(|err| config_schema_err(format!("invalid lint file '{rel_path}': {err}")))?;
-    if let Some(ref complexity) = parsed.complexity {
-        complexity.validate()?;
-    }
-    let mut tmp = ArchitectureConfig {
-        zones: parsed.zones,
-        rules: Vec::new(),
-        complexity: parsed.complexity.unwrap_or_default(),
-        unused_public_api: parsed.unused_public_api.unwrap_or(false),
-        design_depth: parsed.design_depth.unwrap_or_default(),
-        disabled_rules: parsed.disabled_rules,
-    };
-    tmp.validate()?;
-    let mut seen_ids = BTreeSet::new();
-    for rule in parsed.rules {
-        if !seen_ids.insert(rule.id.clone()) {
-            return Err(config_schema_err(format!(
-                "duplicate rule id '{}' in lint file '{rel_path}'",
-                rule.id
-            )));
-        }
-        rule.validate(None)?;
-        tmp.rules.push(rule);
-    }
-    Ok(())
 }
 
 fn merge_fields_schema(
@@ -243,7 +197,7 @@ fn resolve_specs_refs(
 fn load_lint_architecture(
     canonical_root: &Path,
     lint_dirs: Option<&[String]>,
-) -> std::result::Result<ArchitectureConfig, AcddError> {
+) -> Result<ArchitectureConfig, AcddError> {
     let files = collect_confined_yaml_files(
         canonical_root,
         lint_dirs,
@@ -251,89 +205,23 @@ fn load_lint_architecture(
         ErrorCode::WorkflowSchemaInvalid,
         "lint",
     )?;
-    let mut merged = ArchitectureConfig::default();
-    let mut seen_rule_ids = BTreeSet::new();
-    let mut complexity_owner: Option<String> = None;
-    let mut unused_api_owner: Option<String> = None;
-    let mut design_depth_owner: Option<String> = None;
-
-    for file in files {
+    let mut sources = Vec::new();
+    for file in &files {
         if Path::new(&file.rel_path)
             .file_name()
             .and_then(|name| name.to_str())
-            == Some(crate::lint::LINT_ALLOW_FILE_NAME)
+            != Some(LINT_ALLOW_FILE_NAME)
         {
-            continue;
-        }
-        let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
-            config_schema_err(format!(
-                "lint file '{}' is not valid UTF-8: {err}",
-                file.rel_path
-            ))
-        })?;
-        let parsed: LintFileConfig = serde_yaml::from_str(yaml).map_err(|err| {
-            config_schema_err(format!("invalid lint file '{}': {err}", file.rel_path))
-        })?;
-        for (zone_name, globs) in parsed.zones {
-            if merged.zones.contains_key(&zone_name) {
-                return Err(config_schema_err(format!(
-                    "duplicate architecture zone '{zone_name}' in '{}'",
+            let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
+                config_schema_err(format!(
+                    "lint file '{}' is not valid UTF-8: {err}",
                     file.rel_path
-                )));
-            }
-            merged.zones.insert(zone_name, globs);
-        }
-        for rule in parsed.rules {
-            if !seen_rule_ids.insert(rule.id.clone()) {
-                return Err(config_schema_err(format!(
-                    "duplicate architecture rule id '{}' in '{}'",
-                    rule.id, file.rel_path
-                )));
-            }
-            merged.rules.push(rule);
-        }
-        if let Some(complexity) = parsed.complexity {
-            if let Some(ref prev) = complexity_owner {
-                return Err(config_schema_err(format!(
-                    "conflicting 'complexity' setting in '{}' (already declared in '{prev}')",
-                    file.rel_path
-                )));
-            }
-            complexity_owner = Some(file.rel_path.clone());
-            merged.complexity = complexity;
-        }
-        if let Some(unused_public_api) = parsed.unused_public_api {
-            if let Some(ref prev) = unused_api_owner {
-                return Err(config_schema_err(format!(
-                    "conflicting 'unused_public_api' setting in '{}' (already declared in '{prev}')",
-                    file.rel_path
-                )));
-            }
-            unused_api_owner = Some(file.rel_path.clone());
-            merged.unused_public_api = unused_public_api;
-        }
-        if let Some(design_depth) = parsed.design_depth {
-            if let Some(ref prev) = design_depth_owner {
-                return Err(config_schema_err(format!(
-                    "conflicting 'design_depth' setting in '{}' (already declared in '{prev}')",
-                    file.rel_path
-                )));
-            }
-            design_depth_owner = Some(file.rel_path.clone());
-            merged.design_depth = design_depth;
-        }
-        for id in parsed.disabled_rules {
-            if id.starts_with("arch.design_depth.") {
-                merged.design_depth.disabled_rules.push(id.clone());
-            } else if id == "syntax.cognitive_complexity_exceeded" {
-                merged.complexity.disabled_rules.push(id.clone());
-            }
-            merged.disabled_rules.push(id);
+                ))
+            })?;
+            sources.push((file.rel_path.as_str(), yaml));
         }
     }
-
-    merged.validate()?;
-    Ok(merged)
+    lint_file::architecture_from_lint_yaml(&sources)
 }
 
 /// Loads and normalizes workspace adapter configuration (logging linked-workspace warnings to stderr).
@@ -348,13 +236,13 @@ pub fn load_adapter(
     Ok(report.adapter)
 }
 
-/// Loads a sibling checkout's adapter configuration for cross-worktree roadmap discovery.
+/// Loads a checkout's adapter for spec, state-routing, and linked-workspace reads (roadmap and spec/state
+/// dependency resolution across checkouts and linked workspaces).
 ///
-/// Strips only the removed pre-AC-006 top-level `architecture:` key before strict
-/// `deny_unknown_fields` validation so a migrated worktree can read a pre-migration
-/// sibling checkout's own `specs` and `linked_workspaces` while still failing closed on
-/// any unrelated unknown key.
-pub fn load_sibling_checkout_adapter(root: &Path) -> std::result::Result<Adapter, AcddError> {
+/// Strips the removed top-level `architecture:` and `profiles_dirs:` keys before strict `deny_unknown_fields`
+/// validation, and never loads `.acdd/lint`: another checkout's lint configuration may predate this
+/// binary's lint schema. Strict lint loading stays on [`load_adapter`] (runtime load and `acdd validate`).
+pub fn load_checkout_adapter(root: &Path) -> std::result::Result<Adapter, AcddError> {
     let report = load_adapter_inner(root, None, true)?;
     for msg in &report.linked_workspace_errors {
         eprintln!("[acdd] {msg}; skipping");
@@ -426,7 +314,7 @@ fn parse_adapter_config_file(
     canonical_root: &Path,
     adapter_path: Option<&Path>,
     selected: Option<&Path>,
-    strip_legacy_architecture: bool,
+    checkout_only: bool,
 ) -> std::result::Result<(AdapterFile, Option<PathBuf>, Option<String>), AcddError> {
     let Some(path) = selected else {
         return Ok((AdapterFile::default(), None, None));
@@ -443,7 +331,7 @@ fn parse_adapter_config_file(
     }
     let explicit_adapter_path = adapter_path.is_some().then(|| canonical.clone());
     let content = fs::read_to_string(&canonical).map_err(|e| config_schema_err(e.to_string()))?;
-    let parsed: AdapterFile = if strip_legacy_architecture {
+    let parsed: AdapterFile = if checkout_only {
         let mut yaml_val: serde_yaml::Value = serde_yaml::from_str(&content)
             .map_err(|e| config_schema_err(format!("invalid acdd.yaml schema: {e}")))?;
         if let Some(map) = yaml_val.as_mapping_mut() {
@@ -463,18 +351,14 @@ fn parse_adapter_config_file(
 fn load_adapter_inner(
     root: &Path,
     adapter_path: Option<&Path>,
-    strip_legacy_architecture: bool,
+    checkout_only: bool,
 ) -> std::result::Result<StrictAdapterReport, AcddError> {
     let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let default_path = canonical_root.join(ACDD_CONFIG_FILE);
     let default_path = default_path.exists().then_some(default_path);
     let selected = adapter_path.or(default_path.as_deref());
-    let (raw, explicit_adapter_path, raw_yaml) = parse_adapter_config_file(
-        &canonical_root,
-        adapter_path,
-        selected,
-        strip_legacy_architecture,
-    )?;
+    let (raw, explicit_adapter_path, raw_yaml) =
+        parse_adapter_config_file(&canonical_root, adapter_path, selected, checkout_only)?;
     let adapter_version = raw.adapter_version.as_ref().map(|v| match v {
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
@@ -510,7 +394,12 @@ fn load_adapter_inner(
     )?;
     let lint_dirs = raw.lint_dirs.clone().unwrap_or_else(default_lint_dirs);
     validate_confined_search_dirs(&lint_dirs, "lint_dirs", ErrorCode::WorkflowSchemaInvalid)?;
-    let architecture = load_lint_architecture(&canonical_root, raw.lint_dirs.as_deref())?;
+    // A checkout-only read serves specs, state routing, and linked workspaces; its lint configuration
+    // may predate this checkout's lint schema, so it is not loaded.
+    let architecture = (!checkout_only)
+        .then(|| load_lint_architecture(&canonical_root, raw.lint_dirs.as_deref()))
+        .transpose()?
+        .unwrap_or_default();
 
     let mut specs = raw.specs.clone().unwrap_or_else(default_specs);
     resolve_specs_refs(

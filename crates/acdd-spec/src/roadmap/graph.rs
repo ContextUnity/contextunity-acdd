@@ -232,8 +232,7 @@ pub(super) fn build_dependency_graph(
         let checkout_override = checkout_wt
             .as_deref()
             .map(|wt| -> Result<_, AcddError> {
-                let adapter =
-                    super::discovery::load_checkout_adapter_for_roadmap(wt, current_root)?;
+                let adapter = load_ws_adapter(wt)?;
                 let linked: BTreeMap<String, PathBuf> = adapter
                     .linked_workspaces
                     .into_iter()
@@ -845,10 +844,7 @@ impl LinkedWsCache {
             Entry::Vacant(entry) => {
                 let collections = match local {
                     Some((root, collections)) if root == checkout => collections.clone(),
-                    Some((root, _)) => {
-                        super::discovery::load_checkout_adapter_for_roadmap(checkout, root)?.specs
-                    }
-                    None => load_ws_adapter(checkout)?.specs,
+                    _ => load_ws_adapter(checkout)?.specs,
                 };
                 let scanned = scan_checkout_specs(
                     checkout,

@@ -5,7 +5,10 @@ use crate::spec::{
     extract_spec_number, format_next_spec_id, parse_spec_for_roadmap, parse_spec_with_collections,
     parse_spec_with_schema, SpecDocument, SpecStatus,
 };
-use acdd_core::config::{load_adapter, Adapter, SpecConfig};
+/// Load the `acdd.yaml` adapter of a checkout or linked workspace for spec, state-routing, and
+/// linked-workspace reads; its lint configuration is not loaded.
+pub use acdd_core::config::load_checkout_adapter as load_ws_adapter;
+use acdd_core::config::SpecConfig;
 use acdd_core::errors::{
     AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_FIELD_UNKNOWN,
     DIAG_SPEC_ITEM_UNKNOWN,
@@ -214,11 +217,6 @@ pub fn is_completed_archive_doc(doc: &SpecDocument) -> bool {
             .closure
             .as_ref()
             .is_none_or(|c| c.status == SpecStatus::Completed)
-}
-
-/// Load the workspace `acdd.yaml` adapter configuration at `ws_root`.
-pub fn load_ws_adapter(ws_root: &Path) -> Result<Adapter, AcddError> {
-    load_adapter(ws_root, None)
 }
 
 /// Resolve a linked workspace alias from `linked_workspaces` or per-spec `repositories:`.

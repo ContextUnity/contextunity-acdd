@@ -131,10 +131,18 @@ fn render_catalog(value: &Value, title: &str) -> String {
         "- **Total:** `{total}` (`{repo}` repository, `{embedded}` embedded)\n"
     ));
     if let Some(disabled) = value.get("disabled_rules").and_then(Value::as_array) {
+        let sources = value.get("disabled_sources");
         let ids: Vec<String> = disabled
             .iter()
             .filter_map(Value::as_str)
-            .map(inline_code)
+            .map(|id| match sources.and_then(|s| text_field(s, id)) {
+                Some(src) => format!(
+                    "{} ({})",
+                    inline_code(id),
+                    escape_text(&format!("override: {src}"))
+                ),
+                None => inline_code(id),
+            })
             .collect();
         if !ids.is_empty() {
             out.push_str(&format!("- **Disabled:** {}\n", ids.join(", ")));
@@ -156,7 +164,7 @@ fn render_catalog(value: &Value, title: &str) -> String {
         let cat = text_field(r, "category").unwrap_or("arch");
         let kind = text_field(r, "kind").unwrap_or("unknown");
         let sev = text_field(r, "severity").unwrap_or("error");
-        let src = text_field(r, "source").unwrap_or("");
+        let src = text_field(r, "source").unwrap_or("unrecorded");
         out.push_str(&format!(
             "- {} ({} / {}, origin: {}, severity: {}, source: {})\n",
             inline_code(id),
@@ -168,6 +176,19 @@ fn render_catalog(value: &Value, title: &str) -> String {
         ));
         if let Some(inv) = text_field(r, "invariant") {
             out.push_str(&format!("  - **Invariant:** {}\n", inline_code(inv)));
+        }
+        let settings = r.get("settings").and_then(Value::as_array);
+        for s in settings.into_iter().flatten() {
+            let name = text_field(s, "name").unwrap_or("unknown");
+            let value = s.get("value").map(Value::to_string).unwrap_or_default();
+            let origin =
+                text_field(s, "source").map_or("default".to_owned(), |f| format!("override: {f}"));
+            out.push_str(&format!(
+                "  - **Setting:** {} = {} ({})\n",
+                inline_code(name),
+                inline_code(&value),
+                escape_text(&origin)
+            ));
         }
         if let Some(desc) = text_field(r, "description") {
             out.push_str(&format!("  - **Description:** {}\n", escape_text(desc)));

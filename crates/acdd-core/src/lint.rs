@@ -1,7 +1,7 @@
 //! Pure leaf architectural, graph hygiene, and documentation lint contracts.
 
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
-use crate::errors::{AcddError, ErrorCode};
+use crate::errors::AcddError;
 use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,82 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+#[macro_use]
+mod closed_enums;
 mod rule_examples;
+mod settings;
+pub(crate) use closed_enums::schema_invalid;
+pub use closed_enums::{LintCategory, LintSeverity};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
-
-fn schema_invalid(msg: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
-}
-
-macro_rules! closed_lint_enum {
-    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $wire:literal),+ $(,)? }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
-        #[serde(rename_all = "snake_case")]
-        $vis enum $name { $($(#[$vmeta])* #[serde(rename = $wire)] $variant),+ }
-
-        impl $name {
-            /// All closed variants of this enum in canonical declaration order.
-            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
-            /// Canonical `snake_case` wire identifier.
-            pub const fn as_str(self) -> &'static str {
-                match self { $(Self::$variant => $wire),+ }
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
-        }
-
-        impl FromStr for $name {
-            type Err = AcddError;
-            fn from_str(raw: &str) -> Result<Self, Self::Err> {
-                match raw {
-                    $($wire => Ok(Self::$variant),)+
-                    other => Err(schema_invalid(format!(
-                        "unknown {} '{other}'; expected one of: {}",
-                        stringify!($name),
-                        Self::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(", ")
-                    ))),
-                }
-            }
-        }
-    };
-}
-
-closed_lint_enum! {
-    /// Closed set of lint categories evaluated by the unified lint engine.
-    pub enum LintCategory {
-        Arch => "arch",
-        Duplicates => "duplicates",
-        DeadTails => "dead_tails",
-        Cycles => "cycles",
-        Syntax => "syntax",
-        Docs => "docs",
-    }
-}
-
-impl LintCategory {
-    /// Default verification categories enabled when callers omit an explicit category filter.
-    pub const DEFAULT_VERIFY: [Self; 3] = [Self::Arch, Self::Syntax, Self::Docs];
-}
-
-closed_lint_enum! {
-    /// Closed diagnostic severity level ordered from lowest (`warn`) to highest (`error`).
-    #[derive(Default)]
-    pub enum LintSeverity {
-        Warn => "warn",
-        #[default]
-        Error => "error",
-    }
-}
-
-impl LintSeverity {
-    /// Return `true` when `self` is at least as severe as `minimum`.
-    pub const fn meets_threshold(self, minimum: Self) -> bool {
-        (self as u8) >= (minimum as u8)
-    }
-}
+use settings::RuleSettings;
+pub use settings::{
+    parse_settings, removed_key_hint, CommonSettings, EffectiveSetting, ResolvedRule, RuleDecl,
+    RuleOverride, BUILTIN_RULES,
+};
 
 closed_lint_enum! {
     /// Closed set of 8 language-agnostic architectural rule primitives.
@@ -223,15 +159,17 @@ impl ZoneSelector {
     }
 }
 
-/// Executable architectural rule specification parsed from `acdd.yaml` or fenced `acdd-rule` blocks.
+/// Executable architectural rule specification parsed from `.acdd/lint/*.yaml` or fenced `acdd-rule` blocks.
+///
+/// The entry stays flat: `enabled`, `severity`, and `invariant` decode into [`CommonSettings`] through
+/// the same decoder as built-in `settings:` entries; every other key is rejected unless declared here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
+#[schemars(rename = "ArchRuleSpec")]
 pub struct ArchRuleSpec {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invariant: Option<String>,
-    #[serde(default)]
-    pub severity: LintSeverity,
+    #[serde(flatten, skip_deserializing)]
+    pub common: CommonSettings,
     pub kind: ArchRuleKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<ZoneSelector>,
@@ -261,18 +199,51 @@ pub struct ArchRuleSpec {
     pub examples: Option<RuleExamples>,
 }
 
+impl Serialize for ArchRuleSpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ArchRuleSpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let (common, spec) = CommonSettings::decode_entry(deserializer, Self::deserialize)?;
+        Ok(Self { common, ..spec })
+    }
+}
+
 impl ArchRuleSpec {
+    /// Invariant this rule names: its trimmed explicit `invariant`, else its id when it is an `INV-*` id.
+    pub fn invariant(&self) -> Option<&str> {
+        self.common
+            .invariant
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.id.starts_with("INV-").then_some(self.id.as_str()))
+    }
+
+    /// Invariant this rule enforces: the single derivation shared by lint and docs (none when disabled).
+    pub fn enforced_invariant(&self) -> Option<&str> {
+        self.enabled().then(|| self.invariant()).flatten()
+    }
+
+    /// Resolved `enabled` (repository rules are enabled unless the entry disables them).
+    pub fn enabled(&self) -> bool {
+        self.common.enabled.unwrap_or(true)
+    }
+
+    /// Resolved `severity` (repository rules default to an error).
+    pub fn severity(&self) -> LintSeverity {
+        self.common.severity.unwrap_or_default()
+    }
+
     /// Validate rule fields, selector non-emptiness, glob syntax, and optional zone references.
     pub fn validate(&self, known_zones: Option<&BTreeSet<String>>) -> Result<(), AcddError> {
-        if self.id.trim().is_empty() {
-            return Err(schema_invalid("arch rule 'id' must not be empty"));
-        }
+        RuleDecl::validate_repository_rule_id(&self.id)?;
         let rule_ctx = format!("rule '{}'", self.id);
-        for (field, opt) in [
-            ("invariant", &self.invariant),
-            ("message", &self.message),
-            ("fix", &self.fix),
-        ] {
+        self.common.validate(&rule_ctx)?;
+        for (field, opt) in [("message", &self.message), ("fix", &self.fix)] {
             if opt.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 return Err(schema_invalid(format!(
                     "{rule_ctx}.{field} must not be empty when specified"
@@ -333,228 +304,6 @@ impl ArchRuleSpec {
     }
 }
 
-/// Default per-function cognitive complexity ratchet threshold (`syntax.cognitive_complexity_exceeded`).
-const DEFAULT_COGNITIVE_COMPLEXITY_LIMIT: usize = 20;
-
-/// Syntax invariant settings evaluated under `LintCategory::Syntax` (`syntax.fact_budget_exceeded`, `syntax.intra_crate_type_homonym`, `syntax.file_prod_lines_exceeded`, and `syntax.cognitive_complexity_exceeded`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct ComplexityLimits {
-    /// Diagnostic severity emitted for syntax invariant violations (such as `syntax.fact_budget_exceeded`).
-    pub severity: LintSeverity,
-    /// Optional invariant ID bound to syntax checks in `enforced_invariant_ids`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub invariant: Option<String>,
-    /// Optional rule IDs (full or short suffix) disabled from syntax evaluation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_rules: Vec<String>,
-    /// Optional maximum non-test production end line per file (`syntax.file_prod_lines_exceeded`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_file_prod_lines: Option<usize>,
-    /// Optional hard-error Git-baseline ratchet ceiling for production end line per file (`syntax.file_prod_lines_exceeded`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_file_prod_lines_error: Option<usize>,
-    /// Optional maximum callable cognitive complexity (`syntax.cognitive_complexity_exceeded`; defaults to 20).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cognitive_complexity: Option<usize>,
-    /// Optional absolute ceiling (`>= 1` and `>=` the effective limit): callables above it are always reported regardless of the Git baseline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_cognitive_complexity_ceiling: Option<usize>,
-}
-
-impl Default for ComplexityLimits {
-    fn default() -> Self {
-        Self {
-            severity: LintSeverity::Warn,
-            invariant: None,
-            disabled_rules: Vec::new(),
-            max_file_prod_lines: None,
-            max_file_prod_lines_error: None,
-            max_cognitive_complexity: None,
-            max_cognitive_complexity_ceiling: None,
-        }
-    }
-}
-
-impl ComplexityLimits {
-    /// Effective per-callable cognitive complexity limit (configured value or [`DEFAULT_COGNITIVE_COMPLEXITY_LIMIT`]).
-    pub fn effective_cognitive_limit(&self) -> usize {
-        self.max_cognitive_complexity
-            .unwrap_or(DEFAULT_COGNITIVE_COMPLEXITY_LIMIT)
-    }
-
-    /// Return `true` when every field matches [`ComplexityLimits::default`].
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Return `true` when `syntax.cognitive_complexity_exceeded` is enabled under this configuration.
-    pub fn is_cognitive_complexity_enabled(&self) -> bool {
-        !self.disabled_rules.iter().any(|d| {
-            let trimmed = d.trim();
-            trimmed == "syntax.cognitive_complexity_exceeded"
-                || trimmed == "cognitive_complexity_exceeded"
-                || trimmed == "cognitive-complexity-exceeded"
-        })
-    }
-
-    /// Validate that any complexity invariant binding is non-empty and numeric thresholds are positive.
-    pub fn validate(&self) -> Result<(), AcddError> {
-        if self
-            .invariant
-            .as_deref()
-            .is_some_and(|v| v.trim().is_empty())
-        {
-            return Err(schema_invalid(
-                "architecture.complexity.invariant must not be empty when specified",
-            ));
-        }
-        validate_non_empty_strings(
-            &self.disabled_rules,
-            "architecture.complexity.disabled_rules",
-        )?;
-        if self.max_file_prod_lines == Some(0) {
-            return Err(schema_invalid(
-                "architecture.complexity.max_file_prod_lines must be >= 1 when specified",
-            ));
-        }
-        if self.max_file_prod_lines_error == Some(0) {
-            return Err(schema_invalid(
-                "architecture.complexity.max_file_prod_lines_error must be >= 1 when specified",
-            ));
-        }
-        if let (Some(warn), Some(err)) = (self.max_file_prod_lines, self.max_file_prod_lines_error)
-        {
-            if err < warn {
-                return Err(schema_invalid(
-                    "architecture.complexity.max_file_prod_lines_error must be >= max_file_prod_lines",
-                ));
-            }
-        }
-        if self.max_cognitive_complexity == Some(0) {
-            return Err(schema_invalid(
-                "architecture.complexity.max_cognitive_complexity must be >= 1 when specified",
-            ));
-        }
-        if let Some(ceiling) = self.max_cognitive_complexity_ceiling {
-            if ceiling == 0 || ceiling < self.effective_cognitive_limit() {
-                return Err(schema_invalid(
-                    "architecture.complexity.max_cognitive_complexity_ceiling must be >= 1 and >= the effective max_cognitive_complexity",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Built-in design-depth lint thresholds and overrides evaluated under `LintCategory::Arch`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct DesignDepthConfig {
-    /// Enable built-in design-depth lint rules (`true` by default).
-    pub enabled: bool,
-    /// Diagnostic severity emitted for design-depth violations (`warn` by default).
-    pub severity: LintSeverity,
-    /// Optional invariant ID bound to design-depth checks in `enforced_invariant_ids`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub invariant: Option<String>,
-    /// Optional rule IDs (full or short suffix) disabled from design-depth evaluation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_rules: Vec<String>,
-    /// Maximum symbol count in a single-module SCC before `arch.design_depth.tangle` triggers (default `7`).
-    pub tangle_max_members: usize,
-    /// Minimum externally called functions before `arch.design_depth.shallow_module` checks depth (default `7`).
-    pub shallow_module_min_external_fns: usize,
-    /// Maximum source files and subdirectories in one directory before `arch.design_depth.wide_directory` triggers (default `15`).
-    pub wide_directory_max_entries: usize,
-    /// Enable `arch.design_depth.field_leak` for cross-type `mutates` edges (`true` by default).
-    pub field_leak_enabled: bool,
-    /// Optional owner type names, qualnames, IDs, or path prefixes guarded by `field_leak` (empty = all non-test types).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub field_leak_guarded_types: Vec<String>,
-    /// Maximum line span for a single-call forwarding function before `arch.design_depth.pass_through` triggers (default `5`).
-    pub pass_through_max_lines: usize,
-}
-
-impl Default for DesignDepthConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            severity: LintSeverity::Warn,
-            invariant: None,
-            disabled_rules: Vec::new(),
-            tangle_max_members: 7,
-            shallow_module_min_external_fns: 7,
-            wide_directory_max_entries: 15,
-            field_leak_enabled: true,
-            field_leak_guarded_types: Vec::new(),
-            pass_through_max_lines: 5,
-        }
-    }
-}
-
-impl DesignDepthConfig {
-    /// Return `true` when every field matches [`DesignDepthConfig::default`].
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// Return `true` when `rule_id` is active under this configuration.
-    pub fn is_rule_enabled(&self, rule_id: &str) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        if rule_id == "arch.design_depth.field_leak" && !self.field_leak_enabled {
-            return false;
-        }
-        let short = rule_id.strip_prefix("arch.design_depth.");
-        !self.disabled_rules.iter().any(|d| {
-            let trimmed = d.trim();
-            trimmed == rule_id
-                || short.is_some_and(|s| trimmed == s || trimmed == s.replace('_', "-"))
-        })
-    }
-
-    /// Validate that thresholds are positive and string bindings are non-empty.
-    pub fn validate(&self) -> Result<(), AcddError> {
-        if self
-            .invariant
-            .as_deref()
-            .is_some_and(|v| v.trim().is_empty())
-        {
-            return Err(schema_invalid(
-                "architecture.design_depth.invariant must not be empty when specified",
-            ));
-        }
-        if self.disabled_rules.iter().any(|r| r.trim().is_empty()) {
-            return Err(schema_invalid(
-                "architecture.design_depth.disabled_rules entries must not be empty",
-            ));
-        }
-        if self.tangle_max_members == 0 {
-            return Err(schema_invalid(
-                "architecture.design_depth.tangle_max_members must be >= 1",
-            ));
-        }
-        if self.shallow_module_min_external_fns == 0 {
-            return Err(schema_invalid(
-                "architecture.design_depth.shallow_module_min_external_fns must be >= 1",
-            ));
-        }
-        if self.wide_directory_max_entries == 0 {
-            return Err(schema_invalid(
-                "architecture.design_depth.wide_directory_max_entries must be >= 1",
-            ));
-        }
-        if self.pass_through_max_lines == 0 {
-            return Err(schema_invalid(
-                "architecture.design_depth.pass_through_max_lines must be >= 1",
-            ));
-        }
-        Ok(())
-    }
-}
-
 /// Loaded lint configuration merged from `.acdd/lint/*.yaml` (configured via `lint_dirs:`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -565,43 +314,15 @@ pub struct ArchitectureConfig {
     /// Static architectural rules declared in `.acdd/lint/*.yaml`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ArchRuleSpec>,
-    /// Structural complexity thresholds evaluated under `LintCategory::Syntax`.
-    #[serde(default, skip_serializing_if = "ComplexityLimits::is_default")]
-    pub complexity: ComplexityLimits,
-    /// Opt-in flag enabling `dead_tails.unused_public_api` checks (disabled by default for libraries).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub unused_public_api: bool,
-    /// Built-in design-depth thresholds and overrides evaluated under `LintCategory::Arch`.
-    #[serde(default, skip_serializing_if = "DesignDepthConfig::is_default")]
-    pub design_depth: DesignDepthConfig,
-    /// Optional embedded universal rule IDs disabled at the repository level.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled_rules: Vec<String>,
+    /// Built-in rule overrides from `settings:` keyed by built-in rule id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: RuleSettings,
 }
 
 impl ArchitectureConfig {
-    /// Return `true` when no zones, rules, custom complexity thresholds, or opt-in flags are configured.
+    /// Return `true` when no zones, rules, or settings overrides are configured.
     pub fn is_empty(&self) -> bool {
-        self.zones.is_empty()
-            && self.rules.is_empty()
-            && self.complexity.is_default()
-            && !self.unused_public_api
-            && self.design_depth.is_default()
-            && self.disabled_rules.is_empty()
-    }
-
-    /// Return `true` when an embedded universal rule `rule_id` is enabled under this configuration.
-    pub fn is_builtin_rule_enabled(&self, rule_id: &str) -> bool {
-        if self.disabled_rules.iter().any(|d| d.trim() == rule_id) {
-            return false;
-        }
-        if rule_id.starts_with("arch.design_depth.") {
-            return self.design_depth.is_rule_enabled(rule_id);
-        }
-        if rule_id == "syntax.cognitive_complexity_exceeded" {
-            return self.complexity.is_cognitive_complexity_enabled();
-        }
-        true
+        self.zones.is_empty() && self.rules.is_empty() && self.settings.is_empty()
     }
 
     /// Return the deterministic set of declared zone names.
@@ -609,11 +330,9 @@ impl ArchitectureConfig {
         self.zones.keys().cloned().collect()
     }
 
-    /// Validate all declared zones, glob patterns, complexity limits, rule ID uniqueness, and zone references.
+    /// Validate all declared zones, glob patterns, settings overrides, rule ID uniqueness, and zone references.
     pub fn validate(&self) -> Result<(), AcddError> {
-        self.complexity.validate()?;
-        self.design_depth.validate()?;
-        validate_non_empty_strings(&self.disabled_rules, "architecture.disabled_rules")?;
+        self.settings.validate()?;
         for (zone_name, globs) in &self.zones {
             if zone_name.trim().is_empty() {
                 return Err(schema_invalid("architecture.zones name must not be empty"));
@@ -949,6 +668,7 @@ fn validate_zone_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::errors::ErrorCode;
     use serde_json::json;
 
     #[test]
@@ -1125,27 +845,6 @@ rules:
         let schema = lint_check_input_schema();
         schema.validate_schema("$").unwrap();
         let _json_schema = schemars::schema_for!(ArchitectureConfig);
-
-        assert!(ComplexityLimits {
-            max_file_prod_lines_error: Some(0),
-            ..ComplexityLimits::default()
-        }
-        .validate()
-        .is_err());
-        assert!(ComplexityLimits {
-            max_file_prod_lines: Some(800),
-            max_file_prod_lines_error: Some(400),
-            ..ComplexityLimits::default()
-        }
-        .validate()
-        .is_err());
-        assert!(ComplexityLimits {
-            max_file_prod_lines: Some(800),
-            max_file_prod_lines_error: Some(1200),
-            ..ComplexityLimits::default()
-        }
-        .validate()
-        .is_ok());
 
         for (label, val, expect_ok) in [
             ("empty", json!({}), true),

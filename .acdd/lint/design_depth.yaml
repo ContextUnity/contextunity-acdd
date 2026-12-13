@@ -1,2 +1,9 @@
-design_depth:
-  invariant: INV-DESIGN-DEPTH-LINTS
+settings:
+  arch.design_depth.tangle:
+    invariant: INV-DESIGN-DEPTH-LINTS
+  arch.design_depth.shallow_module:
+    invariant: INV-DESIGN-DEPTH-LINTS
+  arch.design_depth.wide_directory:
+    invariant: INV-DESIGN-DEPTH-LINTS
+  arch.design_depth.field_leak:
+    invariant: INV-DESIGN-DEPTH-LINTS

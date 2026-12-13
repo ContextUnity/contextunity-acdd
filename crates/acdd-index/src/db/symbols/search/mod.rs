@@ -182,13 +182,13 @@ fn search_rules_bucket(
             continue;
         }
         let msg = rule.message.as_deref().unwrap_or("");
-        let inv = rule.invariant.as_deref().unwrap_or("");
+        let inv = rule.common.invariant.as_deref().unwrap_or("");
         if needle.is_empty()
             || rule.id.to_ascii_lowercase().contains(needle)
             || msg.to_ascii_lowercase().contains(needle)
             || inv.to_ascii_lowercase().contains(needle)
         {
-            hits.push(json!({"id": rule.id, "kind": "arch_rule", "message": rule.message, "invariant": rule.invariant}));
+            hits.push(json!({"id": rule.id, "kind": "arch_rule", "message": rule.message, "invariant": rule.common.invariant}));
         }
     }
     let like = format!("%{needle}%");

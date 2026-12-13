@@ -92,13 +92,6 @@ fn is_rule_id_ref(token: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
     }
-    const DOTTED_PREFIXES: &[&str] = &[
-        "arch.design_depth.",
-        "syntax.",
-        "dead_tails.",
-        "duplicates.",
-        "cycles.",
-    ];
     const FILE_EXTS: &[&str] = &[
         ".rs", ".py", ".ts", ".js", ".md", ".yaml", ".yml", ".json", ".toml", ".sh", ".html",
         ".css", ".txt", ".sqlite",
@@ -106,14 +99,19 @@ fn is_rule_id_ref(token: &str) -> bool {
     if FILE_EXTS.iter().any(|ext| token.ends_with(ext)) {
         return false;
     }
-    DOTTED_PREFIXES.iter().any(|prefix| {
-        token.strip_prefix(prefix).is_some_and(|rest| {
-            !rest.is_empty()
-                && rest
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    use acdd_core::lint::RuleDecl;
+    if RuleDecl::is_non_rule_key(token) {
+        return false;
+    }
+    RuleDecl::find(token).is_some()
+        || RuleDecl::namespaces().any(|prefix| {
+            token.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            })
         })
-    })
 }
 
 struct DocSectionEntryInput<'a> {
@@ -758,6 +756,27 @@ fn append_wikilinks(content: &str, start_line: usize, citations: &mut Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_references_derive_from_builtin_declarations() {
+        for (token, expected) in [
+            ("arch.design_depth.tangle", true),
+            ("syntax.cognitive_complexity_exceeded", true),
+            ("dead_tails.some_future_rule", true),
+            ("docs.duplicate_rule_id", true),
+            ("ARCH-CORE-LEAF", true),
+            ("docs.duplicat_rule_id", true),
+            ("docs.links", false),
+            ("docs.workspace_config", false),
+            ("syntax.rs", false),
+            ("config.loader", false),
+        ] {
+            assert_eq!(is_rule_id_ref(token), expected, "{token}");
+        }
+        for decl in acdd_core::lint::BUILTIN_RULES {
+            assert!(is_rule_id_ref(decl.id), "{}", decl.id);
+        }
+    }
 
     #[test]
     fn default_doc_type_classifies_configured_spec_paths_and_exclusions() {

@@ -742,7 +742,7 @@ fn rule_catalog_and_docs_check_matrix() {
     );
     workspace.write(
         ".acdd/lint/rules.yaml",
-        "zones:\n  core:\n    - \"src/**\"\ndisabled_rules:\n  - arch.design_depth.pass_through\nrules:\n  - id: ARCH-LOCAL-SAMPLE\n    invariant: INV-TEST-LOCAL\n    severity: error\n    kind: ast_pattern\n    from:\n      zones: [core]\n    ast_pattern: \"todo!()\"\n    fix: \"Remove todo!()\"\n",
+        "zones:\n  core:\n    - \"src/**\"\nsettings:\n  arch.design_depth.pass_through:\n    enabled: false\nrules:\n  - id: ARCH-LOCAL-SAMPLE\n    invariant: INV-TEST-LOCAL\n    severity: error\n    kind: ast_pattern\n    from:\n      zones: [core]\n    ast_pattern: \"todo!()\"\n    fix: \"Remove todo!()\"\n  - id: ARCH-LOCAL-OFF\n    enabled: false\n    kind: forbid_cycles\n",
     );
     let updated_val: Value =
         serde_json::from_slice(&run_cli_json(&workspace, &["lint", "--list-rules"]).stdout)
@@ -757,12 +757,42 @@ fn rule_catalog_and_docs_check_matrix() {
     assert!(!updated_rules
         .iter()
         .any(|r| r["id"] == "arch.design_depth.pass_through"));
-    assert!(updated_val["disabled_rules"]
-        .as_array()
-        .is_some_and(|d| d.contains(&json!("arch.design_depth.pass_through"))));
+    // Disabled built-ins name the lint file that disables them; `.acdd/lint` rules carry no source
+    // (active or disabled) until their declaring file and line are recorded.
+    assert_eq!(
+        updated_val["disabled_rules"],
+        json!([
+            "ARCH-LOCAL-OFF",
+            "arch.design_depth.pass_through",
+            "dead_tails.unused_public_api",
+            "syntax.file_prod_lines_exceeded"
+        ])
+    );
+    assert_eq!(
+        updated_val["disabled_sources"],
+        json!({"arch.design_depth.pass_through": ".acdd/lint/rules.yaml"})
+    );
+    assert!(repo_rule.get("source").is_none(), "{repo_rule}");
     assert!(updated_rules
         .iter()
         .any(|r| r["id"] == "arch.design_depth.test_only_param"));
+    let cognitive = updated_rules
+        .iter()
+        .find(|r| r["id"] == "syntax.cognitive_complexity_exceeded")
+        .expect("embedded cognitive rule in catalog");
+    assert!(cognitive["settings"].as_array().unwrap().iter().any(|s| {
+        s["name"] == "max_cognitive_complexity" && s["value"] == 20 && s.get("source").is_none()
+    }));
+    let human_rules = run_cli(&workspace, &["lint", "--list-rules"]);
+    let human_text = String::from_utf8_lossy(&human_rules.stdout);
+    for needle in [
+        "**Setting:** `max_cognitive_complexity` = `20` (default)",
+        "`arch.design_depth.pass_through` (override: .acdd/lint/rules.yaml)",
+        "`ARCH-LOCAL-OFF`,",
+        "source: `unrecorded`",
+    ] {
+        assert!(human_text.contains(needle), "{needle}: {human_text}");
+    }
 
     // 3. acdd docs check verification matrix
     let ok_check = run_cli(&workspace, &["docs", "check"]);

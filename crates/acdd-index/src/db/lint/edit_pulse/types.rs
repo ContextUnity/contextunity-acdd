@@ -99,10 +99,12 @@ pub(super) struct LiveDocFile {
     pub(super) anchors: HashSet<String>,
 }
 
-pub(super) fn severity_priority(severity: LintSeverity) -> u8 {
+/// Pulse priority of a finding at its resolved `severity`: errors rank first, warnings keep the
+/// finding family's own rank (`PRIORITY_WARN_RULE` for rule findings, advisory ranks for clones/hints).
+pub(super) fn severity_priority(severity: LintSeverity, warn_priority: u8) -> u8 {
     match severity {
         LintSeverity::Error => PRIORITY_SYNTAX_OR_ERROR,
-        LintSeverity::Warn => PRIORITY_WARN_RULE,
+        LintSeverity::Warn => warn_priority,
     }
 }
 

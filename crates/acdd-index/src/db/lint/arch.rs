@@ -1,5 +1,5 @@
 use super::catalog::rules::{
-    edge_matches_rule, rule_invariant_id, selector_has_internal_criteria, selector_matches_file,
+    edge_matches_rule, selector_has_internal_criteria, selector_matches_file,
     selector_matches_node, LoadedRule,
 };
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
@@ -149,12 +149,12 @@ fn push_arch_violation(
     violations.push(LintViolation {
         category: LintCategory::Arch,
         rule_id: loaded.spec.id.clone(),
-        severity: loaded.spec.severity,
+        severity: loaded.spec.severity(),
         path,
         line,
         message: full_msg,
-        invariant: rule_invariant_id(&loaded.spec),
-        rule_source: Some(loaded.source.clone()),
+        invariant: loaded.spec.invariant().map(str::to_owned),
+        rule_source: loaded.source.clone(),
         symbol,
         target,
         suggestion: None,
@@ -757,11 +757,10 @@ fn eval_forbid_cycles(
                 }
             }
         }
-        if !any_in_scope {
+        // Sampled in-scope cycle edges always set `best_loc`.
+        let Some((path, line)) = best_loc.filter(|_| any_in_scope) else {
             continue;
-        }
-        let (path, line) =
-            best_loc.unwrap_or_else(|| (loaded.source.path.clone(), loaded.source.line));
+        };
         let msg = format!(
             "dependency cycle across modules/zones: {}",
             names.join(" <-> ")
