@@ -1,9 +1,8 @@
-//! Detects weakened test assertions and added skip markers against the Git baseline for diff-scoped lint.
+//! Detects weakened test assertions and added skip markers against the baseline revision.
 
-use crate::db::lint::duplicates::LintDiffContext;
+use super::baseline_source::BaselineSource;
 use crate::db::lint::types::{LintIndexData, LintViolation};
 use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
-use std::path::Path;
 
 #[derive(Default)]
 struct AssertionStats {
@@ -80,38 +79,26 @@ impl AssertionStats {
     }
 }
 
+/// Reports each changed test file of `paths` whose `current` source has fewer assertions or more skip markers than
+/// its `baseline` revision.
 pub(in crate::db::lint) fn collect_weakened_assertion_violations(
     index: &LintIndexData,
-    diff: &LintDiffContext<'_>,
-    root: &Path,
+    paths: &[&str],
+    baseline: &BaselineSource<'_>,
+    current: impl Fn(&str) -> Option<String>,
     violations: &mut Vec<LintViolation>,
 ) {
-    let baseline = diff.baseline_ref.unwrap_or("HEAD");
-    let mut test_files: Vec<&str> = Vec::new();
-    for rel in diff.diff_paths {
-        let is_test = index.is_file_test(rel) || crate::models::is_test(rel);
-        if !is_test {
-            continue;
-        }
-        if acdd_core::fs::checked_child(root, Path::new(rel)).is_ok_and(|abs| abs.is_file()) {
-            test_files.push(rel.as_str());
-        }
-    }
-    if test_files.is_empty() {
-        return;
-    }
-    let pairs: Vec<(&str, &str)> = test_files.iter().map(|rel| (baseline, *rel)).collect();
-    let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &pairs) else {
-        return;
-    };
-    for (rel, blob_res) in test_files.into_iter().zip(blobs) {
-        let Ok(Some(baseline_src)) = blob_res else {
-            continue;
+    let label = baseline.label();
+    let tests: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|rel| index.is_file_test(rel) || crate::models::is_test(rel))
+        .collect();
+    baseline.read(&tests, |rel, baseline_src| {
+        let (Some(baseline_src), Some(current_src)) = (baseline_src, current(rel)) else {
+            return;
         };
-        let Ok(current_src) = acdd_core::fs::read_confined_utf8(root, Path::new(rel)) else {
-            continue;
-        };
-        let base = AssertionStats::from_source(&baseline_src);
+        let base = AssertionStats::from_source(baseline_src);
         let curr = AssertionStats::from_source(&current_src);
         let mut reasons = Vec::new();
         if curr.total < base.total {
@@ -127,7 +114,7 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
             reasons.push(format!("skip markers {} -> {}", base.skips, curr.skips));
         }
         if reasons.is_empty() {
-            continue;
+            return;
         }
         let line = curr
             .line
@@ -142,10 +129,10 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
             line: Some(line),
             column: None,
             message: format!(
-                "test assertions weakened vs {baseline} ({})",
+                "test assertions weakened vs {label} ({})",
                 reasons.join(", ")
             ),
-            invariant: Some("INV-DIFF-SCOPED-LINT".to_owned()),
+            invariant: None,
             rule_source: None,
             symbol: None,
             target: None,
@@ -157,6 +144,7 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
                 "Restore removed/relaxed assertions or remove added skip/ignore markers."
                     .to_owned(),
             ),
+            escalated: false,
         });
-    }
+    });
 }

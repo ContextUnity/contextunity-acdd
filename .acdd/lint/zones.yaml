@@ -5,6 +5,34 @@ settings:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
   syntax.intra_crate_type_homonym:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+    examples:
+      fail:
+        - name: same_type_name_in_two_files
+          files:
+            - { path: app/orders.py, code: "class Record:\n    pass\n" }
+            - { path: app/invoices.py, code: "class Record:\n    pass\n" }
+        - name: same_struct_name_in_two_rust_files
+          files:
+            - { path: crates/billing/src/a.rs, code: "pub struct Item {\n    pub id: u32,\n}\n" }
+            - { path: crates/billing/src/b.rs, code: "pub struct Item {\n    pub name: String,\n}\n" }
+      pass:
+        - name: distinct_type_names
+          files:
+            - { path: app/orders.py, code: "class Order:\n    pass\n" }
+            - { path: app/invoices.py, code: "class Invoice:\n    pass\n" }
+        - name: same_name_in_different_crates
+          files:
+            - { path: crates/billing/src/a.rs, code: "pub struct Item {\n    pub id: u32,\n}\n" }
+            - { path: crates/catalog/src/a.rs, code: "pub struct Item {\n    pub name: String,\n}\n" }
+      skip:
+        - name: function_local_types
+          files:
+            - { path: app/orders.py, code: "def build():\n    class Record:\n        pass\n    return Record\n" }
+            - { path: app/invoices.py, code: "def make():\n    class Record:\n        pass\n    return Record\n" }
+        - name: test_files
+          files:
+            - { path: tests/test_orders.py, code: "class Record:\n    pass\n" }
+            - { path: tests/test_invoices.py, code: "class Record:\n    pass\n" }
   syntax.file_prod_lines_exceeded:
     enabled: true
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY

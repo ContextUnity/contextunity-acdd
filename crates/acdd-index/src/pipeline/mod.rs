@@ -24,6 +24,24 @@ pub use cold::{
 pub use delta::delta_with_test_hooks;
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
 
+/// Typed facts of one in-memory source, extracted exactly as an index build extracts a file (in-memory rule evals).
+pub(crate) fn extract_source_facts(
+    file: &crate::models::FileEntry,
+    source: &str,
+    known_zones: Option<&std::collections::BTreeSet<String>>,
+) -> anyhow::Result<crate::typed_facts::TypedFacts> {
+    let registry =
+        crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
+    shared::extract_typed_source_with_digest(
+        file,
+        source,
+        &file.digest,
+        &registry,
+        &[],
+        known_zones,
+    )
+}
+
 /// Typed indexing store facade over the cold and incremental delta pipelines.
 pub struct CodeMapStore<'a> {
     worktree: &'a std::path::Path,

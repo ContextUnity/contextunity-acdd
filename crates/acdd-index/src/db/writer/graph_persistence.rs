@@ -43,12 +43,12 @@ pub(super) struct PreparedGraph<'a> {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct PreparedDependency<'a> {
-    pub(super) owner: &'a str,
-    pub(super) target_hash: Option<i64>,
-    pub(super) kind: &'a str,
-    pub(super) symbol: &'a str,
-    pub(super) resolution: &'a str,
+pub(crate) struct PreparedDependency<'a> {
+    pub(crate) owner: &'a str,
+    pub(crate) target_hash: Option<i64>,
+    pub(crate) kind: &'a str,
+    pub(crate) symbol: &'a str,
+    pub(crate) resolution: &'a str,
 }
 
 pub(super) struct PreparedEdge<'a> {
@@ -334,7 +334,7 @@ struct StoredEdge<'a> {
     first: usize,
 }
 
-fn prepare_dependencies<'a>(
+pub(crate) fn prepare_dependencies<'a>(
     graph: &'a CompactGraph,
     facts: &'a BTreeMap<String, TypedFacts>,
     dependency_owners: Option<&std::collections::BTreeSet<String>>,

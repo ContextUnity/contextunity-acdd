@@ -15,6 +15,7 @@ pub mod edit_pulse;
 
 pub mod eval;
 
+mod registry;
 mod syntax;
 mod types;
 
@@ -44,6 +45,7 @@ pub(crate) use duplicates::{
 };
 pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use eval::{eval_rules, RuleEvalRequest};
+use hygiene::baseline_source::BaselineSource;
 pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
 pub use syntax::syntax_paged;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
@@ -76,16 +78,11 @@ pub fn run_lint_with_diff(
     let mut violations: Vec<LintViolation> = Vec::new();
     let need_rules =
         categories.contains(&LintCategory::Arch) || categories.contains(&LintCategory::Docs);
-    let loaded_rules = if need_rules {
-        let mut loaded = catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?;
-        for v in loaded.violations.drain(..) {
-            if categories.contains(&v.category) && index.scope.in_scope(&v.path) {
-                violations.push(v);
-            }
-        }
-        loaded.rules
+    let (loaded_rules, rule_loading) = if need_rules {
+        let loaded = catalog::rules::load_all_rules(conn, arch_cfg.as_ref())?;
+        (loaded.rules, loaded.violations)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     let active_rules: Vec<&catalog::rules::LoadedRule> = loaded_rules
@@ -97,20 +94,31 @@ pub fn run_lint_with_diff(
         })
         .collect();
 
-    let need_doc_findings = categories.contains(&LintCategory::Docs)
-        || (categories.contains(&LintCategory::Arch)
-            && active_rules
-                .iter()
-                .any(|r| r.spec.kind == ArchRuleKind::DocIntegrity));
+    let requested = |id: &BuiltinRuleId| {
+        categories.contains(&id.decl().category)
+            && request
+                .rule_ids
+                .is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id.as_str()))
+    };
+    // Document findings feed the document rules and the `docs.*` finding rules; the pass runs when one of them does.
+    let integrity_rules = (active_rules.iter()).any(|r| r.spec.kind == ArchRuleKind::DocIntegrity);
+    let doc_rule_runs = (BuiltinRuleId::ALL.iter()).any(|&id| {
+        requested(&id)
+            && registry::shares_document_findings(id)
+            && arch_cfg.settings.rule(id).enabled()
+    });
+    let need_doc_findings =
+        doc_rule_runs || (categories.contains(&LintCategory::Arch) && integrity_rules);
     let scoped_doc_findings = if need_doc_findings {
         let enforced = catalog::rules::enforced_set_from_rules(arch_cfg.as_ref(), &loaded_rules);
-        docs_lint::collect_scoped_doc_findings(conn, &index, &enforced, request.workspace_root)?
+        let root = request.workspace_root;
+        docs_lint::collect_scoped_doc_findings(conn, &index, &enforced, root)?
     } else {
         Vec::new()
     };
 
     let doc_integrity_covered = if categories.contains(&LintCategory::Arch) {
-        let covered = arch::evaluate_arch_rules(
+        arch::evaluate_arch_rules(
             conn,
             &mut index,
             arch_cfg.as_ref(),
@@ -118,76 +126,34 @@ pub fn run_lint_with_diff(
             &scoped_doc_findings,
             ArchSourceProvider::Disk(request.workspace_root),
             &mut violations,
-        )?;
-        design_depth::collect_design_depth_violations(
-            conn,
-            &mut index,
-            arch_cfg.as_ref(),
-            &mut violations,
-        )?;
-        covered
+        )?
     } else {
         HashSet::new()
     };
-    if categories.contains(&LintCategory::Docs) {
-        docs_lint::evaluate_docs_lint(
-            &scoped_doc_findings,
-            &doc_integrity_covered,
-            &mut violations,
-        );
-    }
-    if categories.contains(&LintCategory::Syntax) {
-        syntax::collect_syntax_violations(
-            conn,
-            &index,
-            arch_cfg.as_ref(),
-            request.workspace_root,
-            diff,
-            &mut violations,
-        )?;
-    }
-    heuristics::collect_heuristic_violations(
-        conn,
-        &mut index,
-        arch_cfg.as_ref(),
-        &categories,
-        request.rule_ids,
-        ArchSourceProvider::Disk(request.workspace_root),
-        &mut violations,
-    )?;
     let run_dups = categories.contains(&LintCategory::Duplicates);
-    let run_diff_reuse_hints =
+    let reuse_hints_only =
         !run_dups && request.categories.is_none() && diff.is_some_and(|d| !d.diff_paths.is_empty());
-    let mut diff_reuse_hints: Vec<String> = Vec::new();
-    if run_dups || run_diff_reuse_hints {
-        diff_reuse_hints = duplicates::collect_duplicate_violations(
-            conn,
-            &index.scope,
-            diff,
-            request.workspace_root,
-            !run_dups,
-            &mut violations,
-        )?;
-    }
-    if categories.contains(&LintCategory::DeadTails) {
-        let deferred_public_seams = diff.map_or(&[][..], |d| d.deferred_public_seams);
-        hygiene::dead_tails::collect_dead_tails_violations(
-            conn,
-            &index.scope,
-            request.workspace_root,
-            arch_cfg
-                .settings
-                .rule(BuiltinRuleId::DeadTailsUnusedPublicApi)
-                .enabled(),
-            deferred_public_seams,
-            &mut violations,
-        )?;
-    }
-    if categories.contains(&LintCategory::Cycles) {
-        hygiene::cycles::collect_cycle_violations(conn, &index.scope, &mut violations)?;
-    }
+    let mut cx = registry::Cx {
+        conn,
+        index: &mut index,
+        arch: arch_cfg.as_ref(),
+        sources: ArchSourceProvider::Disk(request.workspace_root),
+        diff,
+        baseline: request.workspace_root.map_or(BaselineSource::None, |root| {
+            BaselineSource::Git(root, diff.and_then(|d| d.baseline_ref))
+        }),
+        docs: registry::DocInputs {
+            findings: &scoped_doc_findings,
+            covered: &doc_integrity_covered,
+            rule_loading: &rule_loading,
+        },
+        reuse_hints: Vec::new(),
+    };
+    let ids = (BuiltinRuleId::ALL.iter().copied().filter(requested))
+        .chain(reuse_hints_only.then_some(BuiltinRuleId::DuplicatesReuseHint));
+    registry::run(&mut cx, ids, &mut violations)?;
+    let diff_reuse_hints = std::mem::take(&mut cx.reuse_hints);
 
-    apply_builtin_settings(arch_cfg.as_ref(), &mut violations);
     violations.retain(|v| !index.scope.is_excluded_linked_workspace(&v.path));
     if request.paths.is_some() {
         violations.retain(|v| index.scope.in_scope(&v.path));
@@ -275,28 +241,6 @@ pub fn run_lint_with_diff(
         response["diff_reuse_hints"] = json!(diff_reuse_hints);
     }
     Ok(response)
-}
-
-/// Apply `settings:` overrides to built-in findings: drop disabled rules and replace the severity and invariant
-/// of findings that carry the declared default (escalated findings such as ratchet errors keep their severity).
-fn apply_builtin_settings(arch: &ArchitectureConfig, violations: &mut Vec<LintViolation>) {
-    violations.retain_mut(|v| {
-        let Ok(id) = v.rule_id.parse::<BuiltinRuleId>() else {
-            return true;
-        };
-        let (decl, rule) = (id.decl(), arch.settings.rule(id));
-        if v.severity == decl.severity {
-            v.severity = rule.severity();
-        }
-        if let Some(inv) = arch
-            .settings
-            .get(decl.id)
-            .and_then(|o| o.common.invariant.as_deref())
-        {
-            v.invariant = Some(inv.to_owned());
-        }
-        rule.enabled()
-    });
 }
 
 fn resolve_categories(requested: Option<&[LintCategory]>) -> Vec<LintCategory> {

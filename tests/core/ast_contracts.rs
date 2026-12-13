@@ -185,7 +185,6 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     assert_eq!(NodeDetailKey::FACT_LIMIT_EXCEEDED, "fact_limit_exceeded");
 }
 
-#[cfg(feature = "lang-rust")]
 #[test]
 fn language_hardcode_zone_option_validates_against_declared_zones() {
     let rule = "arch.language_hardcode";
@@ -293,6 +292,7 @@ fn language_hardcode_zone_option_validates_against_declared_zones() {
         .is_empty());
 }
 
+#[cfg(feature = "lang-rust")]
 #[test]
 fn single_pass_ast_cognitive_metrics_and_statement_fingerprints_contract() {
     let rust_src = r#"

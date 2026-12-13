@@ -1,25 +1,29 @@
 //! In-memory rule evaluation over per-rule `fail` / `pass` / `skip` example fixtures.
 
 use super::arch;
+use super::catalog::embedded_examples::embedded_examples;
 use super::catalog::rules::{self, LoadedRule};
-use super::docs_lint;
+use super::docs_lint::{self, DocIntegrityFinding};
 use super::edit_pulse::types::EditPulseLinkFn;
-use super::syntax;
+use super::hygiene::baseline_source::BaselineSource;
+use super::registry;
 use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 use crate::db::schema::SCHEMA_DDL;
+use crate::db::writer::graph_persistence::prepare_dependencies;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
-use crate::models::{
-    compact_graph::CompactGraph, stable_hash64, tags::LanguageId, tags::NodeKind, Facts, Node,
-};
+use crate::models::FileEntry;
+use crate::models::{compact_graph::CompactGraph, stable_hash64};
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, BuiltinRuleId, RuleExampleFixture};
+use acdd_core::lint::{
+    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, RuleExampleFixture, RuleExamples,
+};
 use acdd_core::path_policy::normalize_rel_path;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 /// Request parameters for evaluating rule example fixtures strictly in memory.
@@ -55,6 +59,9 @@ impl FixtureExpectation {
     }
 }
 
+/// `expected` and `actual` of an item reporting embedded examples that do not apply to the resolved settings.
+const NOT_APPLICABLE: &str = "not_applicable";
+
 #[derive(Debug, Clone, Serialize)]
 struct FixtureEvalResult {
     rule_id: String,
@@ -69,7 +76,51 @@ struct FixtureEvalResult {
     detail: Option<String>,
 }
 
-/// Evaluate all `examples` fixtures on loaded rules strictly in memory via SQLite `:memory:`.
+impl FixtureEvalResult {
+    fn not_applicable(rule_id: &str, reason: String) -> Self {
+        Self {
+            rule_id: rule_id.to_owned(),
+            expected: NOT_APPLICABLE,
+            actual: NOT_APPLICABLE,
+            passed: true,
+            name: None,
+            paths: Vec::new(),
+            violations_count: 0,
+            detail: Some(reason),
+        }
+    }
+
+    fn applicable(&self) -> bool {
+        self.actual != NOT_APPLICABLE
+    }
+}
+
+/// The rule a fixture is evaluated for: a repository rule, or a built-in rule through the evaluator registry.
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Repository(&'a LoadedRule),
+    Builtin(BuiltinRuleId),
+}
+
+impl Target<'_> {
+    fn id(&self) -> &str {
+        match self {
+            Self::Repository(rule) => &rule.spec.id,
+            Self::Builtin(id) => id.as_str(),
+        }
+    }
+}
+
+struct EvalCx<'a> {
+    arch: &'a ArchitectureConfig,
+    known_zones: BTreeSet<String>,
+    link_fn: EditPulseLinkFn,
+}
+
+/// Evaluate all `examples` fixtures of repository rules and built-in rules strictly in memory via SQLite `:memory:`.
+///
+/// A built-in rule runs its repository-declared `settings:` examples and its embedded examples (built here, from its
+/// resolved settings, and only for enabled rules), with or without a code map.
 pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
     let conn_opt = request.reader.map(|r| r.conn());
     let arch_owned = match (conn_opt, request.architecture) {
@@ -81,47 +132,32 @@ pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
         Some(conn) => rules::load_all_rules(conn, &arch_owned)?.rules,
         None => rules::enabled_config_rules(&arch_owned),
     };
+    let selected = |id: &str| {
+        let ids = request.rule_ids;
+        ids.is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id))
+    };
+    let cx = EvalCx {
+        known_zones: arch_owned.zone_names(),
+        arch: &arch_owned,
+        link_fn: request.link_fn,
+    };
 
-    let selected: Vec<&LoadedRule> = loaded
-        .iter()
-        .filter(|r| {
-            request
-                .rule_ids
-                .is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id == &r.spec.id))
-        })
-        .collect();
-
-    let known_zones = arch_owned.zone_names();
     let mut results = Vec::new();
-    let mut rules_evaluated = 0usize;
-    let mut rules_without_examples = 0usize;
-
-    for loaded_rule in selected {
-        let Some(examples) = &loaded_rule.spec.examples else {
-            rules_without_examples += 1;
-            continue;
-        };
-        rules_evaluated += 1;
-        for (expectation, list) in [
-            (FixtureExpectation::Fail, &examples.fail),
-            (FixtureExpectation::Pass, &examples.pass),
-            (FixtureExpectation::Skip, &examples.skip),
-        ] {
-            for fixture in list {
-                results.push(eval_single_fixture(
-                    &arch_owned,
-                    &known_zones,
-                    loaded_rule,
-                    expectation,
-                    fixture,
-                    request.link_fn,
-                )?);
-            }
+    let (mut rules_evaluated, mut rules_without_examples) = (0usize, 0usize);
+    for plan in example_plans(&loaded, &arch_owned, selected) {
+        let rule_results = evaluate_plan(&cx, plan)?;
+        match rule_results.len() {
+            0 => rules_without_examples += 1,
+            _ => rules_evaluated += usize::from(rule_results.iter().any(|r| r.applicable())),
         }
+        results.extend(rule_results);
     }
 
-    let fixtures_total = results.len();
-    let fixtures_passed = results.iter().filter(|r| r.passed).count();
+    let fixtures_total = results.iter().filter(|r| r.applicable()).count();
+    let fixtures_passed = results
+        .iter()
+        .filter(|r| r.applicable() && r.passed)
+        .count();
 
     Ok(json!({
         "mode": "lint_eval",
@@ -130,112 +166,163 @@ pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
             "rules_without_examples": rules_without_examples,
             "fixtures_total": fixtures_total,
             "fixtures_passed": fixtures_passed,
+            "fixtures_not_applicable": results.len() - fixtures_total,
             "errors": fixtures_total - fixtures_passed,
         },
         "items": results,
     }))
 }
 
-fn eval_single_fixture(
+/// A rule with its example sets (declared, then embedded), or the reason its embedded examples do not apply.
+type Plan<'a> = (Target<'a>, Vec<RuleExamples>, Option<String>);
+
+/// The plans of the selected repository rules and enabled built-in rules; embedded examples are built here.
+fn example_plans<'a>(
+    loaded: &'a [LoadedRule],
     arch: &ArchitectureConfig,
-    known_zones: &BTreeSet<String>,
-    loaded_rule: &LoadedRule,
+    selected: impl Fn(&str) -> bool,
+) -> Vec<Plan<'a>> {
+    let repository = loaded
+        .iter()
+        .filter(|r| r.spec.kind != ArchRuleKind::Builtin && selected(&r.spec.id));
+    let mut plans: Vec<Plan<'a>> = repository
+        .map(|rule| {
+            let examples = rule.spec.examples.iter().cloned().collect();
+            (Target::Repository(rule), examples, None)
+        })
+        .collect();
+    let declares = |path: &str, code: &str, name: &str| {
+        let facts = fixture_file_facts(path, code, false, &BTreeSet::new());
+        facts.is_ok_and(|(_, t)| {
+            t.facts.errors.is_empty() && t.facts.nodes.iter().any(|n| n.name == name)
+        })
+    };
+    for &id in BuiltinRuleId::ALL {
+        let rule = arch.settings.rule(id);
+        if !rule.enabled() || !selected(id.as_str()) {
+            continue;
+        }
+        let mut examples: Vec<RuleExamples> = rule.examples().into_iter().cloned().collect();
+        let mut reason = None;
+        match embedded_examples(arch, id, &declares) {
+            Some(Ok(embedded)) => examples.push(embedded),
+            Some(Err(why)) => reason = Some(why),
+            None => {}
+        }
+        plans.push((Target::Builtin(id), examples, reason));
+    }
+    plans
+}
+
+/// Evaluates every fixture of one rule, with one `not_applicable` item when its embedded examples do not apply.
+fn evaluate_plan(
+    cx: &EvalCx<'_>,
+    (target, example_sets, reason): Plan<'_>,
+) -> Result<Vec<FixtureEvalResult>> {
+    let mut results = Vec::new();
+    for examples in &example_sets {
+        let buckets = [
+            (FixtureExpectation::Fail, &examples.fail),
+            (FixtureExpectation::Pass, &examples.pass),
+            (FixtureExpectation::Skip, &examples.skip),
+        ];
+        for (expectation, fixtures) in buckets {
+            for fixture in fixtures {
+                results.push(eval_single_fixture(cx, target, expectation, fixture)?);
+            }
+        }
+    }
+    results.extend(reason.map(|why| FixtureEvalResult::not_applicable(target.id(), why)));
+    Ok(results)
+}
+
+fn eval_single_fixture(
+    cx: &EvalCx<'_>,
+    target: Target<'_>,
     expectation: FixtureExpectation,
     fixture: &RuleExampleFixture,
-    link_fn: EditPulseLinkFn,
 ) -> Result<FixtureEvalResult> {
     let mut catalog: BTreeMap<String, TypedFacts> = BTreeMap::new();
     let mut in_memory_sources: BTreeMap<String, String> = BTreeMap::new();
     let mut file_langs: Vec<(String, String, bool)> = Vec::new();
     let mut paths = Vec::new();
 
+    for file in &fixture.baseline_files {
+        normalize_rel_path(&file.path).with_context(|| {
+            format!(
+                "baseline path '{}' is not a workspace-relative path",
+                file.path
+            )
+        })?;
+    }
     for (raw_path, code) in fixture.resolved_files() {
-        let norm = normalize_rel_path(raw_path).unwrap_or_else(|| raw_path.to_owned());
+        let norm = normalize_rel_path(raw_path).with_context(|| {
+            format!("example path '{raw_path}' is not a workspace-relative path")
+        })?;
         paths.push(norm.clone());
         in_memory_sources.insert(norm.clone(), code.to_owned());
         let is_doc = norm.ends_with(".md") || norm.ends_with(".mdx");
-        let (language, facts) = if is_doc {
-            let sections = crate::docs::extract_with_details_with_zones(
-                &norm,
-                code,
-                0.0,
-                &[],
-                Some(known_zones),
-            )?;
-            let mut docs = Vec::with_capacity(sections.len());
-            let mut nodes = Vec::with_capacity(sections.len());
-            for (doc, details) in sections {
-                let line = details["line"].as_u64().unwrap_or(1) as usize;
-                let end_line = details["end_line"].as_u64().unwrap_or(line as u64) as usize;
-                nodes.push(Node {
-                    native_semantic: None,
-                    id: doc.doc_id.clone(),
-                    kind: NodeKind::Document,
-                    name: doc.section_title.clone(),
-                    qualname: doc.doc_id.clone(),
-                    path: doc.path.clone(),
-                    line,
-                    end_line,
-                    is_test: false,
-                    language: LanguageId::Markdown,
-                    generated: false,
-                    details,
-                });
-                docs.push(doc);
-            }
-            let f = Facts {
-                docs,
-                nodes,
-                ..Default::default()
-            };
-            ("markdown".to_owned(), TypedFacts::from_public(f))
-        } else if let Some(lang) = crate::languages::for_path(Path::new(&norm)).map(|p| p.id()) {
-            (
-                lang.to_owned(),
-                crate::ast::extract_typed(&norm, lang, code)?,
-            )
-        } else {
-            ("unknown".to_owned(), TypedFacts::default())
-        };
+        let (language, facts) = fixture_file_facts(&norm, code, is_doc, &cx.known_zones)?;
         file_langs.push((norm.clone(), language, is_doc));
         catalog.insert(norm, facts);
     }
 
-    let graph = link_fn(&catalog, None, None, &DependencyRegistry::default());
+    let graph = (cx.link_fn)(&catalog, None, None, &DependencyRegistry::default());
     let mut conn = Connection::open_in_memory()?;
     populate_eval_db(&mut conn, &file_langs, &catalog, &graph)?;
 
     let scope = LintScope::from_request(&conn, None, None)?;
     let mut index = LintIndexData::load_base(&conn, scope)?;
-    let doc_findings = if loaded_rule.spec.kind == ArchRuleKind::DocIntegrity {
-        let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(loaded_rule));
-        docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced, None)?
-    } else {
-        Vec::new()
-    };
+    let arch = cx.arch;
+    let sources = ArchSourceProvider::InMemory(&in_memory_sources);
     let mut violations = Vec::new();
-    arch::evaluate_arch_rules(
-        &conn,
-        &mut index,
-        arch,
-        &[loaded_rule],
-        &doc_findings,
-        ArchSourceProvider::InMemory(&in_memory_sources),
-        &mut violations,
-    )?;
-    if loaded_rule.spec.id == BuiltinRuleId::SyntaxCognitiveComplexityExceeded.as_str() {
-        let mut scores = syntax::CognitiveScores::new();
-        for file in &fixture.baseline_files {
-            let norm = normalize_rel_path(&file.path).unwrap_or_else(|| file.path.clone());
-            syntax::insert_cognitive_scores(&mut scores, &norm, &file.code);
+    match target {
+        Target::Repository(rule) => {
+            let doc_findings = if rule.spec.kind == ArchRuleKind::DocIntegrity {
+                let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(rule));
+                docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced, None)?
+            } else {
+                Vec::new()
+            };
+            let rules = [rule];
+            arch::evaluate_arch_rules(
+                &conn,
+                &mut index,
+                arch,
+                &rules,
+                &doc_findings,
+                sources,
+                &mut violations,
+            )?;
         }
-        let baseline = (!fixture.baseline_files.is_empty()).then_some(&scores);
-        syntax::evaluate_builtin_complexity_rule(&conn, &index, arch, baseline, &mut violations)?;
+        Target::Builtin(id) => {
+            let (findings, rule_loading) = builtin_doc_inputs(&conn, &index, arch, id)?;
+            let covered = HashSet::new();
+            let mut run = registry::Cx {
+                conn: &conn,
+                index: &mut index,
+                arch,
+                sources,
+                diff: None,
+                baseline: if fixture.baseline_files.is_empty() {
+                    BaselineSource::None
+                } else {
+                    BaselineSource::Files(&fixture.baseline_files)
+                },
+                docs: registry::DocInputs {
+                    findings: &findings,
+                    covered: &covered,
+                    rule_loading: &rule_loading,
+                },
+                reuse_hints: Vec::new(),
+            };
+            registry::run(&mut run, [id], &mut violations)?;
+        }
     }
 
     let matched: Vec<&LintViolation> = violations
         .iter()
-        .filter(|v| v.rule_id == loaded_rule.spec.id)
+        .filter(|v| v.rule_id == target.id())
         .collect();
     let count = matched.len();
     let passed = expectation.matches(count);
@@ -260,7 +347,7 @@ fn eval_single_fixture(
     });
 
     Ok(FixtureEvalResult {
-        rule_id: loaded_rule.spec.id.clone(),
+        rule_id: target.id().to_owned(),
         expected: expectation.as_str(),
         actual,
         passed,
@@ -269,6 +356,55 @@ fn eval_single_fixture(
         violations_count: count,
         detail,
     })
+}
+
+/// The document and rule-loading findings built-in rule `id` reports, each collected only for the family reporting it
+/// (the registry's family selection, as in live lint), so a fixture of another rule never runs those passes.
+fn builtin_doc_inputs(
+    conn: &Connection,
+    index: &LintIndexData,
+    arch: &ArchitectureConfig,
+    id: BuiltinRuleId,
+) -> Result<(Vec<DocIntegrityFinding>, Vec<LintViolation>)> {
+    let findings = if registry::shares_document_findings(id) {
+        let enforced = rules::enforced_set_from_rules(arch, &[]);
+        docs_lint::collect_scoped_doc_findings(conn, index, &enforced, None)?
+    } else {
+        Vec::new()
+    };
+    let loading = registry::reports_rule_loading(id).then(|| rules::load_all_rules(conn, arch));
+    Ok((
+        findings,
+        loading
+            .transpose()?
+            .map(|l| l.violations)
+            .unwrap_or_default(),
+    ))
+}
+
+/// The language and facts of one fixture file, extracted by the producer live indexing uses (so its diagnostics,
+/// document sections, and invariants match); files without a language profile have none.
+fn fixture_file_facts(
+    norm: &str,
+    code: &str,
+    is_doc: bool,
+    zones: &BTreeSet<String>,
+) -> Result<(String, TypedFacts)> {
+    let profile = crate::languages::for_path(Path::new(norm)).map(|p| p.id());
+    let Some(language) = is_doc.then_some("markdown").or(profile) else {
+        return Ok(("unknown".to_owned(), TypedFacts::default()));
+    };
+    let file = FileEntry {
+        path: norm.to_owned(),
+        digest: "eval".to_owned(),
+        bytes: code.len() as u64,
+        mtime_ns: 0,
+        identity: [0; 3],
+        language: language.to_owned(),
+        is_doc,
+    };
+    let typed = crate::pipeline::extract_source_facts(&file, code, Some(zones))?;
+    Ok((language.to_owned(), typed))
 }
 
 fn intern_str_id(
@@ -310,6 +446,22 @@ fn populate_eval_db(
              VALUES (?1, 'indexed', 'eval', 0, ?2, ?3, 0, ?4)",
             params![path, lang, file_is_test, stable_hash64(path) as i64],
         )?;
+        tx.execute(
+            "INSERT INTO local_facts(path, source_digest, language, is_test, generated, facts_blob)
+             VALUES (?1, 'eval', ?2, ?3, 0, ?4)",
+            params![
+                path,
+                lang,
+                file_is_test,
+                crate::typed_facts::encode_facts(&catalog[path])?
+            ],
+        )?;
+        for error in &catalog[path].facts.errors {
+            tx.execute(
+                "INSERT INTO errors VALUES(?1, ?2, ?3)",
+                params![error.path, error.line as i64, error.message],
+            )?;
+        }
     }
     let mut node_id_seq = 1i64;
     let graph_ranks = crate::db::writer::entrypoints::cold_ranks(graph, catalog);
@@ -432,6 +584,61 @@ fn populate_eval_db(
             params![pid, cov.line as i64, expr_id, cov.status.as_str(), ev_id],
         )?;
     }
+    let endpoint = |id: &str| Some(stable_hash64(id) as i64);
+    let resolved: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|e| (endpoint(e.src.as_ref()), endpoint(e.dst.as_ref())))
+        .collect();
+    let dependencies = prepare_dependencies(graph, catalog, None, &resolved)?;
+    for rows in dependencies.chunk_by(|a, b| a.owner == b.owner) {
+        let owner = intern_str_id(
+            &tx,
+            &mut path_ids,
+            &mut next_path_id,
+            INSERT_PATH,
+            rows[0].owner,
+        )?;
+        for (ordinal, row) in rows.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO dependencies VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    owner,
+                    ordinal as i64,
+                    row.target_hash,
+                    row.kind,
+                    row.symbol,
+                    row.resolution
+                ],
+            )?;
+        }
+    }
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Built-in eval runs the document-findings and rule-loading passes only for a fixture of the family reporting
+    /// them: with the tables those passes read dropped, preparing another rule's fixture still succeeds.
+    #[test]
+    fn builtin_eval_skips_document_passes_of_other_families() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        populate_eval_db(&mut conn, &[], &BTreeMap::new(), &CompactGraph::default())?;
+        let index = LintIndexData::load_base(&conn, LintScope::from_request(&conn, None, None)?)?;
+        conn.execute_batch("DROP TABLE errors; DROP TABLE nodes")?;
+        let arch = ArchitectureConfig::default();
+        for (id, runs) in [
+            (BuiltinRuleId::SyntaxCognitiveComplexityExceeded, false),
+            (BuiltinRuleId::DuplicatesExact, false),
+            (BuiltinRuleId::DocsStoredError, true),
+            (BuiltinRuleId::DocsUnusedArchZone, true),
+        ] {
+            let prepared = builtin_doc_inputs(&conn, &index, &arch, id);
+            assert_eq!(prepared.is_err(), runs, "{id}");
+        }
+        Ok(())
+    }
 }

@@ -1,6 +1,7 @@
 //! Built-in lint rule declarations, the `settings:` override layer, and its single resolver.
 
 use super::closed_enums::{schema_invalid, LintCategory, LintSeverity};
+use super::rule_examples::RuleExamples;
 use crate::errors::AcddError;
 use schemars::JsonSchema;
 use serde::de::Error as _;
@@ -414,6 +415,9 @@ pub struct RuleOverride {
     pub common: CommonSettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, OptionValue>,
+    /// Repository-declared `fail` / `pass` / `skip` examples evaluated by `acdd lint eval`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub examples: Option<RuleExamples>,
     pub source: String,
 }
 
@@ -479,6 +483,11 @@ impl<'a> ResolvedRule<'a> {
     /// Effective value of a count option; an option that is neither configured nor defaulted is unbounded.
     pub fn limit(&self, name: RuleOption) -> usize {
         self.count(name).unwrap_or(usize::MAX)
+    }
+
+    /// Repository-declared examples of this rule.
+    pub fn examples(&self) -> Option<&'a RuleExamples> {
+        self.over.and_then(|o| o.examples.as_ref())
     }
 
     /// Configured name-list option (empty when unset).
@@ -574,6 +583,7 @@ const COMMON_KEYS: [&str; 3] = ["enabled", "severity", "invariant"];
 fn unknown_option(decl: &RuleDecl, name: &str, ctx: &str) -> AcddError {
     let valid: Vec<&str> = COMMON_KEYS
         .into_iter()
+        .chain(["examples"])
         .chain(decl.options.iter().map(|o| o.name.as_str()))
         .collect();
     schema_invalid(format!(
@@ -593,8 +603,13 @@ pub fn parse_settings(
     for (id, mapping) in raw {
         let decl = RuleDecl::find(&id).ok_or_else(|| unknown_rule_hint(&id))?;
         let ctx = format!("settings.{id} in '{source}'");
-        let (common, rest) = CommonSettings::split(mapping)
+        let (common, mut rest) = CommonSettings::split(mapping)
             .map_err(|err| schema_invalid(format!("invalid {ctx}: {err}")))?;
+        let examples = rest
+            .remove("examples")
+            .map(serde_yaml::from_value)
+            .transpose()
+            .map_err(|err| schema_invalid(format!("invalid {ctx}.examples: {err}")))?;
         let mut options = BTreeMap::new();
         for (key, value) in rest {
             let name = key.as_str().unwrap_or_default().to_owned();
@@ -611,6 +626,7 @@ pub fn parse_settings(
             RuleOverride {
                 common,
                 options,
+                examples,
                 source,
             },
         );
@@ -730,6 +746,9 @@ impl RuleSettings {
                 }
             }
             over.common.validate(&ctx)?;
+            if let Some(examples) = &over.examples {
+                examples.validate(&format!("{ctx}.examples"))?;
+            }
             self.rule(rule_id).validate()?;
         }
         Ok(())

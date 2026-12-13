@@ -13,7 +13,7 @@ use crate::models::{
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::contracts::facts::{EntrypointCategory, TestRole, Visibility};
 pub use acdd_core::lint::RuleSource;
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 use anyhow::{ensure, Context as _, Result};
 use rusqlite::Connection;
@@ -47,6 +47,49 @@ pub struct LintViolation {
     pub suggestion: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// Rule-specific escalation of a built-in finding: keeps its severity when the rule's settings are applied.
+    #[serde(skip)]
+    pub escalated: bool,
+}
+
+/// Base for struct update: every optional field unset; the caller sets the category, rule, severity, path, message.
+impl Default for LintViolation {
+    fn default() -> Self {
+        Self {
+            category: LintCategory::Syntax,
+            rule_id: String::new(),
+            severity: LintSeverity::Warn,
+            path: String::new(),
+            line: None,
+            column: None,
+            message: String::new(),
+            invariant: None,
+            rule_source: None,
+            symbol: None,
+            target: None,
+            suggestion: None,
+            fix: None,
+            escalated: false,
+        }
+    }
+}
+
+impl LintViolation {
+    /// The finding with its built-in rule's resolved severity (a rule-specific escalation keeps its own) and
+    /// invariant; `None` when that rule is disabled. A finding of another rule is kept as it is.
+    pub(super) fn with_rule_settings(mut self, arch: &ArchitectureConfig) -> Option<Self> {
+        let Ok(id) = self.rule_id.parse::<BuiltinRuleId>() else {
+            return Some(self);
+        };
+        let rule = arch.settings.rule(id);
+        if !self.escalated {
+            self.severity = rule.severity();
+        }
+        if let Some(invariant) = rule.invariant() {
+            self.invariant = Some(invariant.to_owned());
+        }
+        rule.enabled().then_some(self)
+    }
 }
 
 /// Source provider for architecture rule evaluation (`Disk` for live lint, `InMemory` for evals).
@@ -56,15 +99,23 @@ pub(super) enum ArchSourceProvider<'a> {
     InMemory(&'a BTreeMap<String, String>),
 }
 
-impl ArchSourceProvider<'_> {
+impl<'a> ArchSourceProvider<'a> {
+    /// The workspace root of disk sources (`None` for in-memory sources).
+    pub(super) fn root(&self) -> Option<&'a std::path::Path> {
+        match *self {
+            Self::Disk(root) => root,
+            Self::InMemory(_) => None,
+        }
+    }
+
     /// The source of `path`; a disk read is verified against the digest preloaded in `index`.
-    pub(super) fn read_source<'a>(
-        &'a self,
+    pub(super) fn read_source<'s>(
+        &'s self,
         conn: &Connection,
         cache: &mut crate::db::source::VerifiedSourceCache,
         index: &LintIndexData,
         path: &str,
-    ) -> Result<std::borrow::Cow<'a, str>> {
+    ) -> Result<std::borrow::Cow<'s, str>> {
         match self {
             Self::InMemory(map) => Ok(std::borrow::Cow::Borrowed(
                 map.get(path)

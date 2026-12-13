@@ -82,7 +82,6 @@ pub(super) fn evaluate_arch_rules(
 
     let mut source_cache = VerifiedSourceCache::new();
     let mut ast_rules: Vec<&LoadedRule> = Vec::new();
-    let mut builtin_rules: Vec<&LoadedRule> = Vec::new();
     for &loaded in rules {
         let spec = &loaded.spec;
         match spec.kind {
@@ -121,7 +120,7 @@ pub(super) fn evaluate_arch_rules(
                 &mut doc_integrity_covered,
             ),
             ArchRuleKind::AstPattern => ast_rules.push(loaded),
-            ArchRuleKind::Builtin => builtin_rules.push(loaded),
+            ArchRuleKind::Builtin => {}
         }
     }
     eval_ast_patterns_batched(
@@ -131,14 +130,6 @@ pub(super) fn evaluate_arch_rules(
         &ast_rules,
         sources,
         &mut source_cache,
-        violations,
-    )?;
-    super::design_depth::evaluate_builtin_rules(
-        conn,
-        index,
-        arch,
-        &builtin_rules,
-        sources,
         violations,
     )?;
     Ok(doc_integrity_covered)

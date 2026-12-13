@@ -27,7 +27,7 @@ const GENERATED: [&str; 3] = ["gen/", ".pb.py", "vendor"];
 const ARCHIVED: [&str; 3] = ["old/", ".bak", "archive"];
 const REPEATED: [&str; 3] = [".", ".", "."];
 
-pub(super) fn text_classifier() -> [Vec<RuleExampleFixture>; 3] {
+pub(in crate::db::lint) fn text_classifier() -> [Vec<RuleExampleFixture>; 3] {
     let python = python_classifier("classify", GENERATED);
     let rust = rust_classifier("classify", GENERATED);
     [
@@ -49,7 +49,7 @@ pub(super) fn text_classifier() -> [Vec<RuleExampleFixture>; 3] {
     ]
 }
 
-pub(super) fn classifier_overlap() -> [Vec<RuleExampleFixture>; 3] {
+pub(in crate::db::lint) fn classifier_overlap() -> [Vec<RuleExampleFixture>; 3] {
     let python = python_classifier("classify", GENERATED);
     let rust = rust_classifier("classify", GENERATED);
     let rust_other = rust_classifier("is_generated", GENERATED);
@@ -126,7 +126,7 @@ pub(super) fn classifier_overlap() -> [Vec<RuleExampleFixture>; 3] {
 const PYTHON_ERROR_TEXT: &str = "def run(path):\n    try:\n        open(path)\n    except OSError as error:\n        if str(error).startswith(\"No such file\"):\n            return 1\n    return 0\n";
 const RUST_ERROR_TEXT: &str = "pub fn run(result: Result<u8, std::io::Error>) -> u8 {\n    match result {\n        Ok(value) => value,\n        Err(error) => u8::from(error.to_string().contains(\"not found\")),\n    }\n}\n";
 
-pub(super) fn error_text_match() -> [Vec<RuleExampleFixture>; 3] {
+pub(in crate::db::lint) fn error_text_match() -> [Vec<RuleExampleFixture>; 3] {
     [
         vec![
             single_fixture("python_error_text_prefix", "app/run.py", PYTHON_ERROR_TEXT),
@@ -150,7 +150,7 @@ const RUST_KIND: &str = "pub const KIND: &str = \"function_item\";\n";
 const PYTHON_LANGUAGE: &str = "LANGUAGE = \"rust\"\n";
 
 /// Examples run with every fixture file taken as a member of the configured zones.
-pub(super) fn language_hardcode() -> [Vec<RuleExampleFixture>; 3] {
+pub(in crate::db::lint) fn language_hardcode() -> [Vec<RuleExampleFixture>; 3] {
     [
         vec![
             single_fixture("rust_node_kind", "src/kind.rs", RUST_KIND),

@@ -278,3 +278,11 @@ fn encoded_empty_map_is_stored_but_not_selected() {
     );
     assert_eq!(live_detail_keys(&stored, None), vec![NodeDetailKey::Async]);
 }
+
+/// Rule loading and the catalog build no example fixtures: embedded rules carry none, the eval seam builds them.
+#[test]
+fn embedded_rule_pack_carries_no_example_fixtures() {
+    let rules =
+        super::rules::embedded_universal_rules(&acdd_core::lint::ArchitectureConfig::default());
+    assert!(!rules.is_empty() && rules.iter().all(|rule| rule.examples.is_none()));
+}

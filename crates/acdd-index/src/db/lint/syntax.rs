@@ -1,4 +1,4 @@
-use super::duplicates::LintDiffContext;
+use super::hygiene::baseline_source::BaselineSource;
 use super::types::{
     is_archived_path, manifest_package_scope, workspace_dependency_registry, LintIndexData,
     LintScope, LintViolation,
@@ -89,39 +89,8 @@ pub fn syntax_paged(conn: &Connection, target: &str, options: &QueryOptions) -> 
         "generation": generation,
     }))
 }
-pub(super) fn collect_syntax_violations(
-    conn: &Connection,
-    index: &LintIndexData,
-    arch: &ArchitectureConfig,
-    workspace_root: Option<&Path>,
-    diff: Option<&LintDiffContext<'_>>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let baseline_ref = diff.and_then(|d| d.baseline_ref);
-    collect_parse_violations(conn, &index.scope, violations)?;
-    collect_fact_budget_violations(conn, index, arch, violations)?;
-    collect_type_homonym_violations(conn, index, arch, workspace_root, violations)?;
-    collect_file_prod_lines_violations(
-        conn,
-        index,
-        arch,
-        workspace_root,
-        baseline_ref,
-        violations,
-    )?;
-    let complexity_baseline = workspace_root
-        .filter(|_| !diff.is_some_and(|d| d.no_baseline))
-        .map(|root| (root, baseline_ref));
-    collect_cognitive_complexity_violations(conn, index, arch, complexity_baseline, violations)?;
-    if let (Some(d), Some(root)) = (diff.filter(|d| !d.diff_paths.is_empty()), workspace_root) {
-        super::hygiene::weakened_assertions::collect_weakened_assertion_violations(
-            index, d, root, violations,
-        );
-    }
-    Ok(())
-}
 
-fn collect_parse_violations(
+pub(super) fn collect_parse_violations(
     conn: &Connection,
     scope: &LintScope,
     violations: &mut Vec<LintViolation>,
@@ -165,6 +134,7 @@ fn collect_parse_violations(
             target: None,
             suggestion: None,
             fix: None,
+            escalated: false,
         });
     }
     Ok(())
@@ -173,7 +143,7 @@ fn collect_parse_violations(
 fn push_syntax(
     violations: &mut Vec<LintViolation>,
     rule: &ResolvedRule<'_>,
-    severity: LintSeverity,
+    escalated: bool,
     loc: (&str, usize, &str),
     message: String,
     advice: (Option<&str>, Option<String>),
@@ -181,7 +151,11 @@ fn push_syntax(
     violations.push(LintViolation {
         category: LintCategory::Syntax,
         rule_id: rule.decl.id.to_owned(),
-        severity,
+        severity: if escalated {
+            LintSeverity::Error
+        } else {
+            rule.severity()
+        },
         path: loc.0.to_owned(),
         line: Some(loc.1),
         column: None,
@@ -192,6 +166,7 @@ fn push_syntax(
         target: None,
         suggestion: advice.0.map(str::to_owned),
         fix: advice.1,
+        escalated,
     });
 }
 
@@ -240,7 +215,7 @@ where
     Ok(())
 }
 
-fn collect_fact_budget_violations(
+pub(super) fn collect_fact_budget_violations(
     conn: &Connection,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
@@ -263,7 +238,7 @@ fn collect_fact_budget_violations(
                 push_syntax(
                     violations,
                     &rule,
-                    rule.severity(),
+                    false,
                     (path, line, qualname),
                     format!("callable '{qualname}' exceeded ValueFlow fact extraction budget"),
                     (Some("Split oversized callable so static value-flow analysis stays within budget."), None),
@@ -296,7 +271,7 @@ fn package_bucket_for_node(
 
 /// Function-local types cannot be reached by suffix resolution from other files, so only
 /// module-scope nominal types participate in homonym detection.
-fn collect_type_homonym_violations(
+pub(super) fn collect_type_homonym_violations(
     conn: &Connection,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
@@ -376,7 +351,7 @@ fn collect_type_homonym_violations(
                 continue;
             }
             push_syntax(
-                violations, &rule, rule.severity(), (&path, line, &qualname),
+                violations, &rule, false, (&path, line, &qualname),
                 format!("type '{name}' ({qualname}) is declared in {distinct_file_count} distinct files inside '{scope_label}'"),
                 (Some("Disambiguate intra-crate type homonyms so suffix resolution stays unique."), None),
             );
@@ -385,42 +360,11 @@ fn collect_type_homonym_violations(
     Ok(())
 }
 
-fn load_git_baseline_blobs<F>(
-    workspace_root: Option<&Path>,
-    baseline_ref: Option<&str>,
-    paths: &[&str],
-    mut on_source: F,
-) where
-    F: FnMut(&str, Option<&str>),
-{
-    let Some(root) = workspace_root else {
-        return;
-    };
-    if paths.is_empty() || acdd_core::git::ensure_git_repo(root).is_err() {
-        return;
-    }
-    let bref = baseline_ref.unwrap_or("HEAD");
-    let unborn_head = bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
-    if unborn_head {
-        for &path in paths {
-            on_source(path, None);
-        }
-        return;
-    }
-    let specs: Vec<(&str, &str)> = paths.iter().map(|&p| (bref, p)).collect();
-    if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) {
-        for (&path, blob_res) in paths.iter().zip(blobs) {
-            on_source(path, blob_res.ok().flatten().as_deref());
-        }
-    }
-}
-
-fn collect_file_prod_lines_violations(
+pub(super) fn collect_file_prod_lines_violations(
     conn: &Connection,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    workspace_root: Option<&Path>,
-    baseline_ref: Option<&str>,
+    baseline: &BaselineSource<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let rule = arch
@@ -463,7 +407,7 @@ fn collect_file_prod_lines_violations(
             .iter()
             .filter_map(|(path, &max_end)| (max_end > err_limit).then_some(path.as_str()))
             .collect();
-        load_git_baseline_blobs(workspace_root, baseline_ref, &over_err, |path, src| {
+        baseline.read(&over_err, |path, src| {
             let base_end = src.and_then(|source| {
                 let lang = crate::languages::for_path(Path::new(path))?;
                 let typed = crate::ast::extract_typed(path, lang.id(), source).ok()?;
@@ -487,22 +431,19 @@ fn collect_file_prod_lines_violations(
             .filter(|&err_limit| max_end > err_limit)
             .and_then(|err_limit| baseline_max_end.get(path).map(|base| (err_limit, *base)))
             .filter(|(_, base_end)| base_end.is_none_or(|b| max_end > b));
-        let (severity, detail) = if let Some((err_limit, base_end)) = ratchet_error {
+        let (escalated, detail) = if let Some((err_limit, base_end)) = ratchet_error {
             let base_desc =
                 base_end.map_or_else(|| "new file".to_owned(), |b| format!("baseline {b}"));
-            (
-                LintSeverity::Error,
-                format!("error ratchet {err_limit}, {base_desc}"),
-            )
+            (true, format!("error ratchet {err_limit}, {base_desc}"))
         } else if let Some(limit) = rule
             .count(RuleOption::MaxFileProdLines)
             .filter(|&l| max_end > l)
         {
-            (rule.severity(), format!("limit {limit}"))
+            (false, format!("limit {limit}"))
         } else {
             continue;
         };
-        pending.push((path.as_str(), max_end, severity, detail));
+        pending.push((path.as_str(), max_end, escalated, detail));
     }
     if pending.is_empty() {
         return Ok(());
@@ -510,12 +451,12 @@ fn collect_file_prod_lines_violations(
     // One batched file-domain pass for every violating file (no per-file graph loads).
     let paths: Vec<&str> = pending.iter().map(|(path, ..)| *path).collect();
     let reports = classify_files(conn, &paths, arch, &QueryBudget::new(conn))?;
-    for (path, max_end, severity, detail) in pending {
+    for (path, max_end, escalated, detail) in pending {
         let report = &reports[path];
         push_syntax(
             violations,
             &rule,
-            severity,
+            escalated,
             (path, max_end, path),
             format!(
                 "file '{path}' reaches production line {max_end} ({detail}, file domain {})",
@@ -536,7 +477,7 @@ pub(crate) type CognitiveScores = BTreeMap<(String, String), usize>;
 type OverLimitCallable = (String, String, usize, usize);
 
 /// Record the cognitive-complexity score of every callable extracted from `source` into `scores`.
-pub(crate) fn insert_cognitive_scores(scores: &mut CognitiveScores, path: &str, source: &str) {
+fn insert_cognitive_scores(scores: &mut CognitiveScores, path: &str, source: &str) {
     let Some(lang) = crate::languages::for_path(Path::new(path)) else {
         return;
     };
@@ -555,14 +496,13 @@ pub(crate) fn insert_cognitive_scores(scores: &mut CognitiveScores, path: &str, 
 }
 
 fn load_baseline_cognitive_scores(
-    root: &Path,
-    baseline_ref: Option<&str>,
+    baseline: &BaselineSource<'_>,
     mut paths: Vec<&str>,
 ) -> CognitiveScores {
     let mut scores = CognitiveScores::new();
     paths.sort_unstable();
     paths.dedup();
-    load_git_baseline_blobs(Some(root), baseline_ref, &paths, |path, src| {
+    baseline.read(&paths, |path, src| {
         if let Some(source) = src {
             insert_cognitive_scores(&mut scores, path, source);
         }
@@ -601,41 +541,31 @@ fn over_limit_callables(
     Ok(over_limit)
 }
 
-fn collect_cognitive_complexity_violations(
+pub(super) fn collect_cognitive_complexity_violations(
     conn: &Connection,
     index: &LintIndexData,
     arch: &ArchitectureConfig,
-    baseline_source: Option<(&Path, Option<&str>)>,
+    baseline_source: &BaselineSource<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let cognitive = arch
         .settings
         .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
     let over_limit = over_limit_callables(conn, index, arch)?;
-    let baseline = baseline_source
-        .filter(|(root, _)| !over_limit.is_empty() && acdd_core::git::ensure_git_repo(root).is_ok())
-        .map(|(root, baseline_ref)| {
-            // Only callables inside the growth-only band need Git baseline blobs.
-            let ratchet = over_limit
-                .iter()
-                .filter(|c| !above_ceiling(&cognitive, c.3))
-                .map(|c| c.1.as_str());
-            load_baseline_cognitive_scores(root, baseline_ref, ratchet.collect())
-        });
+    let has_baseline = match *baseline_source {
+        BaselineSource::None => false,
+        BaselineSource::Git(root, _) => acdd_core::git::ensure_git_repo(root).is_ok(),
+        BaselineSource::Files(_) => true,
+    };
+    let baseline = (has_baseline && !over_limit.is_empty()).then(|| {
+        // Only callables inside the growth-only band need baseline sources.
+        let ratchet = over_limit
+            .iter()
+            .filter(|c| !above_ceiling(&cognitive, c.3))
+            .map(|c| c.1.as_str());
+        load_baseline_cognitive_scores(baseline_source, ratchet.collect())
+    });
     report_cognitive_complexity(arch, over_limit, baseline.as_ref(), violations);
-    Ok(())
-}
-
-/// Evaluate `syntax.cognitive_complexity_exceeded` for in-memory rule evals against optional fixture baseline scores.
-pub(crate) fn evaluate_builtin_complexity_rule(
-    conn: &Connection,
-    index: &LintIndexData,
-    arch: &ArchitectureConfig,
-    baseline: Option<&CognitiveScores>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let over_limit = over_limit_callables(conn, index, arch)?;
-    report_cognitive_complexity(arch, over_limit, baseline, violations);
     Ok(())
 }
 
@@ -675,7 +605,7 @@ fn report_cognitive_complexity(
         push_syntax(
             violations,
             &rule,
-            rule.severity(),
+            false,
             (&path, line, &qualname),
             message,
             (
