@@ -8,6 +8,9 @@ depends_on:
 guidance:
   hitl: pro
 owners:
+  - Cargo.toml
+  - crates/acdd-core/Cargo.toml
+  - Cargo.lock
   - crates/acdd-core/src/
   - crates/acdd-index/src/
   - crates/acdd-spec/src/discovery.rs
@@ -317,13 +320,17 @@ status: planned
 
 ```yaml
 task_ref: rule-sources-and-emitted-ids
-target: "Record each repository rule's declaring file and the line of its rule entry for .acdd/lint/*.yaml and acdd-rule blocks through one position owner, a pure function in the acdd-core lint contract module that takes the rule YAML text and a base line and that both the lint-file loader and crates/acdd-index/src/docs.rs call (docs.rs keeps only the Markdown fence discovery), make emitted duplicates.* and docs.* rule ids come from the built-in declarations the catalog lists, and remove the dead routes_to, dispatches, and listens_to edge kinds from entrypoint and dead_tails queries"
+target: "Record each repository rule's declaring file and exact start line (and zone key start lines) for .acdd/lint/*.yaml and acdd-rule blocks in block and flow layouts through one position owner in crates/acdd-core/src/lint/positions.rs reading the unsafe-libyaml event stream (same parser serde_yaml uses, confined unsafe with RAII cleanup; serde_yaml keeps deserialising; SingleRule keeps fence_line + 1; enclosing-key fallback only when an entry has no own event; docs.rs keeps only Markdown fence discovery), make emitted duplicates.* and docs.* rule ids come from the built-in declarations the catalog lists, and remove the dead routes_to, dispatches, and listens_to edge kinds from entrypoint and dead_tails queries"
 contract_revision: 1
 depends_on:
   - details-key-selector
 tags: [default]
 scope:
+  - Cargo.toml
+  - crates/acdd-core/Cargo.toml
+  - Cargo.lock
   - crates/acdd-core/src/config/
+  - crates/acdd-core/src/lint.rs
   - crates/acdd-core/src/lint/
   - crates/acdd-index/src/db/lint/
   - crates/acdd-index/src/db/writer/entrypoints.rs
@@ -334,7 +341,11 @@ scope:
 status: planned
 ```
 
-- **Wave**: `6` | **Budget**: `~300` net prod LOC (blackboard #1307 F2, #1311 G4; +50 for the typed rule-id handles below). Today config rules report `acdd.yaml:1` and block rules report the enclosing section heading; both report the line of the rule entry itself after this task. The one position scan covers every layout a rule entry can have: a mapping with a top-level `rules:` sequence (`.acdd/lint/*.yaml`), and the root sequence and single root mapping that `acdd-rule` blocks accept (a single mapping reports the block start line). The position owner lives in the core lint contract module rather than in the index so that `AR-010` moves it with the lint contracts into `acdd-lint` (blackboard #1318).
+- **Wave**: `6` | **Budget**: `540` net prod LOC (kept per blackboard #1472; originally `~300` + 50 per #1307 F2 / #1311 G4). Today config rules report `acdd.yaml:1` and block rules report the enclosing section heading; both report the rule entry's start line after this task. The position owner lives in `crates/acdd-core/src/lint/positions.rs` rather than in the index so that `AR-010` moves it with the lint contracts into `acdd-lint` (blackboard #1318).
+- **Owner decision 2026-12-13 (blackboard #1476, approving option 1A from #1475; supersedes the hand-written scanner contract of #1455/#1467)**:
+  - *Protected-path authorization (exactly two lines, zero `Cargo.lock` diff)*: `Cargo.toml` (`[workspace.dependencies]` adds `unsafe-libyaml = "0.2"`) and `crates/acdd-core/Cargo.toml` (`[dependencies]` adds `unsafe-libyaml = { workspace = true }`). `unsafe-libyaml 0.2.11` is already present in `Cargo.lock` via `serde_yaml`; no `Cargo.lock` change is permitted.
+  - *Mechanism*: Replace the hand-written line scanner in `crates/acdd-core/src/lint/positions.rs` with positions read from the `unsafe-libyaml` event stream (same parser `serde_yaml` uses; `serde_yaml` keeps deserialising). Confine all `unsafe` to `crates/acdd-core/src/lint/positions.rs` with RAII cleanup (`Drop` releasing parser and event handles).
+  - *Position contract*: Exact 1-based start line (`base_line + event.start_mark.line`) for every rule entry and zone key across both block and flow layouts (including single/multi-line flow, next-line flow, root flow, quoted and escaped keys, and aliases; dash-alone block items report the rule mapping's start line from `YAML_MAPPING_START_EVENT.start_mark.line`). `SingleRule` (single root mapping in `acdd-rule`, with or without `id`) keeps `base_line` (`fence_line + 1`). Enclosing-key (`rules:`/`zones:`) or `base_line` fallback applies only when an entry has no own event in the stream (e.g. merge key `<<: *base`). `None` / `RuleSource::LINT_CONFIG` applies only to programmatic configs without recorded sources.
 - **Folded from rule-settings-layer reviews (blackboard #1321 A2, #1324 D4, #1325)**:
   - A `.acdd/lint` rule's declaring file and line also appear as the source of its explicit disable. The catalog lists disabled rules once, as `{id, source}` entries, replacing the parallel `disabled_rules` and `disabled_sources` fields. CLI, MCP, and human output change together.
   - Emitted built-in rule ids are named through typed handles to the built-in declarations (a declaration constant or a closed id type), never through string literals or ids built by formatting. This covers index `RULE_*` literals and ids such as the pulse's `duplicates.<match type>`. A misspelled id is then a compile error, and the settings lookups by string id and option name that panic on unknown input disappear.

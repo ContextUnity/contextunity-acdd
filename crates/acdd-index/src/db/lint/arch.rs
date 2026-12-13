@@ -63,7 +63,10 @@ pub(super) fn evaluate_arch_rules(
 
     let needs_doc_nodes = rules.iter().any(|r| {
         r.spec.kind == ArchRuleKind::DocIntegrity
-            && r.spec.from.as_ref().is_some_and(ZoneSelector::has_node_scope)
+            && r.spec
+                .from
+                .as_ref()
+                .is_some_and(ZoneSelector::has_node_scope)
     });
     if needs_graph || needs_doc_nodes {
         index.ensure_nodes(conn)?;
@@ -896,6 +899,7 @@ fn eval_must_implement(
         if let Some(trait_name) = impl_node.impl_trait.as_deref() {
             let clean = trait_name.split('<').next().unwrap_or(trait_name).trim();
             let sym_ok = !to_sel.has_path_scope()
+                && !to_sel.has_node_fact_predicates()
                 && !direct_edges_by_src.contains_key(&impl_node.hash)
                 && to_sel
                     .symbols

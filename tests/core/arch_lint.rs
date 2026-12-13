@@ -3278,7 +3278,7 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
 fn selector_fact_predicates_validate_fail_closed_and_select_through_real_producers_matrix() {
     use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
     use acdd_core::contracts::facts::{
-        EdgeKind, EntrypointCategory, NodeKind, TestRole, Visibility,
+        EdgeKind, EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility,
     };
     use acdd_index::db::lint::{eval_rules, RuleEvalRequest};
 
@@ -3286,7 +3286,7 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         format!("rules:\n  - id: R1\n    kind: forbid_dependency\n    {top}\n    from: {{ {from} }}\n    to: {{ symbols: [\"callee\"] }}\n")
     };
     // 1. Unknown values fail closed, listing the valid ones, through every ingress that owns selector parsing.
-    let vocabularies: [(&str, Vec<&str>); 5] = [
+    let vocabularies: [(&str, Vec<&str>); 6] = [
         (
             "node_kinds",
             NodeKind::ALL.iter().map(|v| v.as_str()).collect(),
@@ -3302,6 +3302,10 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         (
             "entrypoint_categories",
             EntrypointCategory::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+        (
+            "details_keys",
+            NodeDetailKey::ALL.iter().map(|v| v.as_str()).collect(),
         ),
         (
             "edge_kinds",
@@ -3333,16 +3337,20 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         assert!(validate_lint_file_yaml("t.yaml", &rule("", "paths: [\"src/**\"]")).is_ok());
     }
     // A selector with only the new predicates is a valid, non-empty selector.
-    for (key, valid) in &vocabularies[..4] {
+    for (key, valid) in &vocabularies[..5] {
         let yaml = rule("", &format!("{key}: [{}]", valid[0]));
         validate_lint_file_yaml("t.yaml", &yaml).unwrap();
+    }
+    // Wire names are case-sensitive, and an empty list is no positive criterion.
+    for from in ["details_keys: [Async]", "details_keys: []"] {
+        validate_lint_file_yaml("t.yaml", &rule("", from)).unwrap_err();
     }
     // acdd-rule documentation blocks decode through the same selector type.
     ws.write("acdd.yaml", "roots: [.]\n");
     ws.write("src/app.py", "def callee():\n    return 1\n");
     ws.write(
         "docs/rules.md",
-        "# Rules\n\n```acdd-rule\nid: DOC-BAD\nkind: forbid_dependency\nfrom: { node_kinds: [bogus_value] }\nto: { symbols: [callee] }\n```\n",
+        "# Rules\n\n```acdd-rule\nid: DOC-BAD\nkind: forbid_dependency\nfrom: { node_kinds: [bogus_value] }\nto: { symbols: [callee] }\n```\n\n```acdd-rule\nid: DOC-BAD-KEY\nkind: forbid_dependency\nfrom: { details_keys: [bogus_key] }\nto: { symbols: [callee] }\n```\n",
     );
     ws.build();
     let conn = ws.open();
@@ -3365,6 +3373,7 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     assert!(
         message.contains("docs.stored_error")
             && message.contains("bogus_value")
+            && message.contains("bogus_key")
             && message.contains("`function`"),
         "{message}"
     );
@@ -3381,6 +3390,11 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     let fastapi_plain = "from fastapi import FastAPI\napp = FastAPI()\n\ndef helper():\n    return 1\n\ndef hello():\n    return helper()\n";
     let fastapi_registered = fastapi_plain.replace("def hello", "@app.get(\"/hello\")\ndef hello");
     let fastapi_registered = fastapi_registered.as_str();
+    let py_async = "def callee():\n    return 1\n\nasync def shown():\n    return callee()\n";
+    let rust_decorated = "fn helper() {}\n#[inline]\nfn m() { helper(); }\n";
+    let rust_plain = "fn helper() {}\nfn m() { helper(); }\n";
+    let rust_semantic = "fn helper() {}\nfn m(x: u32) { let x = 2; helper(); }\n";
+    let rust_wild = "fn helper() {}\nfn m(_: i32) { helper(); }\n";
     // (selector, path, fail source, pass source): the pass source differs only in the selected fact.
     let rows = [
         ("node_kinds: [method]", "src/app.py", py, py_no_class),
@@ -3421,6 +3435,39 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
             fastapi_registered,
             fastapi_plain,
         ),
+        // Persisted details keys: present keys match, stripped values (`async: false`) and absent keys do not.
+        ("details_keys: [async]", "src/app.py", py_async, py_no_class),
+        (
+            "details_keys: [decorators, async]",
+            "src/lib.rs",
+            rust_decorated,
+            rust_plain,
+        ),
+        (
+            "details_keys: [entrypoint]",
+            "src/main.rs",
+            rust_main,
+            rust_other,
+        ),
+        // Typed semantic keys persist with the node, so each selects a typed, shadowing caller.
+        (
+            "details_keys: [bindings]",
+            "src/lib.rs",
+            rust_semantic,
+            rust_wild,
+        ),
+        (
+            "details_keys: [rebindings]",
+            "src/lib.rs",
+            rust_semantic,
+            rust_wild,
+        ),
+        (
+            "details_keys: [param_types]",
+            "src/lib.rs",
+            rust_wild,
+            rust_plain,
+        ),
     ];
     let mut yaml = String::from("rules:\n");
     for (i, (selector, path, fail, pass)) in rows.iter().enumerate() {
@@ -3432,13 +3479,26 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
         yaml.push_str(&format!("  - id: SEL-{i}\n    kind: forbid_dependency\n    include_tests: true\n    from: {{ paths: [\"src/**\", \"tests/**\"], {selector} }}\n    to: {{ symbols: [\"callee\", \"helper\"] }}\n    examples:\n      fail:\n        - path: {path}\n          code: |\n{}      pass:\n        - path: {path}\n          code: |\n{}", indent(fail), indent(pass)));
     }
     yaml.push_str("  - id: SEL-EXT\n    kind: forbid_dependency\n    from: { paths: [\"src/**\"], node_kinds: [method] }\n    to: { external_symbols: [\"std::fs\"] }\n    examples:\n      fail:\n        - path: src/io.rs\n          code: \"struct S;\\nimpl S { fn m(&self) { let _ = std::fs::read(\\\"a\\\"); } }\\n\"\n      pass:\n        - path: src/io.rs\n          code: \"fn f() { let _ = std::fs::read(\\\"a\\\"); }\\n\"\n");
+    // must_implement applies the whole target selector: an unresolved trait satisfies a name-only target, never one with details_keys.
+    let unresolved_impl = "pub struct Candidate;\nimpl Needed for Candidate {}\n";
+    for (id, target, side) in [
+        ("MI-NAME", "symbols: [Needed]", "pass"),
+        (
+            "MI-KEYS",
+            "symbols: [Needed], details_keys: [async]",
+            "fail",
+        ),
+    ] {
+        yaml.push_str(&format!("  - id: {id}\n    kind: must_implement\n    from: {{ paths: [\"src/**\"] }}\n    to: {{ {target} }}\n    examples:\n      {side}:\n        - path: src/lib.rs\n          code: {unresolved_impl:?}\n"));
+    }
     // doc_integrity honors node facts: a document file has no function node, so that selector claims nothing.
     let doc = "# Arch\n> - INV-UNENFORCED-EVAL: rule without executable backing.\n";
-    for (id, kind, side) in [
-        ("SEL-DOC-DOCUMENT", "document", "fail"),
-        ("SEL-DOC-FUNCTION", "function", "pass"),
+    for (id, selector, side) in [
+        ("SEL-DOC-DOCUMENT", "node_kinds: [document]", "fail"),
+        ("SEL-DOC-FUNCTION", "node_kinds: [function]", "pass"),
+        ("SEL-DOC-KEYS", "details_keys: [async]", "pass"),
     ] {
-        yaml.push_str(&format!("  - id: {id}\n    severity: error\n    kind: doc_integrity\n    from: {{ paths: [\"docs/**\"], node_kinds: [{kind}] }}\n    examples:\n      {side}:\n        - path: docs/arch.md\n          code: {doc:?}\n"));
+        yaml.push_str(&format!("  - id: {id}\n    severity: error\n    kind: doc_integrity\n    from: {{ paths: [\"docs/**\"], {selector} }}\n    examples:\n      {side}:\n        - path: docs/arch.md\n          code: {doc:?}\n"));
     }
     let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
     let eval = eval_rules(&RuleEvalRequest {
@@ -3450,12 +3510,101 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     .unwrap();
     assert_eq!(
         eval["summary"]["fixtures_total"],
-        2 * rows.len() + 4,
+        2 * rows.len() + 7,
         "{eval:#}"
     );
     assert_eq!(
         eval["summary"]["fixtures_passed"],
-        2 * rows.len() + 4,
+        2 * rows.len() + 7,
         "{eval:#}"
+    );
+}
+
+/// Stored `nodes.details` with a blank (null, "", [], {}) typed semantic value never selects `details_keys`; a
+/// populated control does. The real extractors cannot emit these raw values, so the rows are written to storage.
+#[test]
+fn persisted_lint_ignores_blank_typed_semantic_values_in_stored_details() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    let blanks = [
+        ("raw_null", "null"),
+        ("raw_empty_str", "\"\""),
+        ("raw_empty_list", "[]"),
+        ("raw_empty_map", "{}"),
+    ];
+    let control = r#"{"bindings":["v"],"rebindings":["v"],"param_types":{"x":"u32"}}"#;
+    let callees: Vec<String> = blanks
+        .iter()
+        .map(|(name, _)| (*name).to_owned())
+        .chain(["raw_value".to_owned()])
+        .collect();
+    let raw = callees
+        .iter()
+        .map(|name| format!("pub fn {name}() {{}}\n"))
+        .collect::<String>();
+    let user = callees
+        .iter()
+        .map(|name| format!("    crate::raw::{name}();\n"))
+        .collect::<String>();
+    let ws = Workspace::with_files(&[
+        ("src/lib.rs", "pub mod raw;\npub mod user;\n"),
+        ("src/raw.rs", raw.as_str()),
+        (
+            "src/user.rs",
+            format!("pub fn user() {{\n{user}}}\n").as_str(),
+        ),
+    ]);
+    ws.build();
+    let conn = rusqlite::Connection::open(ws.db()).unwrap();
+    for (name, blank) in blanks {
+        let details =
+            format!(r#"{{"bindings":{blank},"rebindings":{blank},"param_types":{blank}}}"#);
+        conn.execute(
+            "UPDATE nodes SET details=?1 WHERE name=?2",
+            [details.as_str(), name],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "UPDATE nodes SET details=?1 WHERE name='raw_value'",
+        [control],
+    )
+    .unwrap();
+    let mut yaml = String::from("rules:\n");
+    for key in ["bindings", "rebindings", "param_types"] {
+        for name in &callees {
+            yaml.push_str(&format!("  - id: RAW-{key}-{name}\n    kind: forbid_dependency\n    from: {{ paths: [\"src/user.rs\"] }}\n    to: {{ symbols: [{name}], details_keys: [{key}] }}\n"));
+        }
+    }
+    let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
+    let lint = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&arch),
+            workspace_root: Some(ws.root()),
+            page: &page(100, 0, None),
+        },
+        None,
+    )
+    .unwrap();
+    let hits: BTreeSet<&str> = lint["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["rule_id"].as_str())
+        .filter(|id| id.starts_with("RAW-"))
+        .collect();
+    let expected: BTreeSet<String> = ["bindings", "rebindings", "param_types"]
+        .iter()
+        .map(|key| format!("RAW-{key}-raw_value"))
+        .collect();
+    assert_eq!(
+        hits,
+        expected.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        "{lint:#}"
     );
 }

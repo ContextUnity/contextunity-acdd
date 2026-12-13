@@ -1080,6 +1080,17 @@ mod tests {
     );
 }
 
+use acdd_core::contracts::facts::NodeDetailKey as TypedKey;
+const TYPED_KEYS: [(TypedKey, &str); 3] = [
+    (TypedKey::Bindings, "BINDINGS"),
+    (TypedKey::Rebindings, "REBINDINGS"),
+    (TypedKey::ParamTypes, "PARAM_TYPES"),
+];
+/// Findings a typed-key rule must produce: the wildcard caller carries only `param_types`.
+fn typed_expected(key_name: &str, caller: &str) -> bool {
+    caller == "shadow" || (caller == "wild" && key_name == "PARAM_TYPES")
+}
+
 #[test]
 fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     // 1. Fresh git repo with unborn HEAD returns cleanly without signature findings.
@@ -1378,7 +1389,15 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     // enclosing-symbol external selector, and explicit confidence filter across
     // persisted run_lint_with_diff and live SQLite/RAM evaluate_edit_pulse.
     let parity_ws = Workspace::with_files(&[
-        ("src/lib.rs", "pub mod owner;\npub mod ext_sel;\n"),
+        ("src/lib.rs", "pub mod owner;\npub mod ext_sel;\npub mod typed;\npub mod raw;\n"),
+        (
+            "src/raw.rs",
+            "pub fn raw_null() {}\npub fn raw_empty_str() {}\npub fn raw_empty_list() {}\npub fn raw_empty_map() {}\npub fn raw_value() {}\n",
+        ),
+        (
+            "src/typed.rs",
+            "pub fn sink() {}\npub fn wild(_: i32) { sink(); }\npub fn shadow(x: i32) { let x = x + 1; sink(); let _ = x; }\npub fn plain() { sink(); }\npub fn raw_user() {\n    crate::raw::raw_null();\n    crate::raw::raw_empty_str();\n    crate::raw::raw_empty_list();\n    crate::raw::raw_empty_map();\n    crate::raw::raw_value();\n}\n",
+        ),
         ("src/owner.rs", "pub fn target(x: i32) -> i32 { x + 1 }\n"),
         (
             "src/ext_sel.rs",
@@ -1386,7 +1405,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         ),
         (
             "app.py",
-            "class Box:\n    count = 0\n    def update(self):\n        self.count = 1\nclass TargetA:\n    def maybe_target(self):\n        return 1\nclass TargetB:\n    def maybe_target(self):\n        return 2\ndef dispatch(obj: TargetA | TargetB):\n    return obj.maybe_target()\n",
+            "class Box:\n    count = 0\n    def update(self):\n        self.count = 1\nclass TargetA:\n    def maybe_target(self):\n        return 1\nclass TargetB:\n    def maybe_target(self):\n        return 2\ndef dispatch(obj: TargetA | TargetB):\n    return obj.maybe_target()\nasync def go():\n    return dispatch(None)\n",
         ),
     ]);
     parity_ws.build();
@@ -1500,6 +1519,47 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             Some(from),
             Some(to),
         ));
+    }
+    // details_keys: a persisted key selects, a key Python never emits matches nothing, on every surface.
+    for (id, key) in [
+        (
+            "DETAILS-KEY-ASYNC-ADMITS",
+            acdd_core::contracts::facts::NodeDetailKey::Async,
+        ),
+        (
+            "DETAILS-KEY-IMPL-TRAIT-EXCLUDES",
+            acdd_core::contracts::facts::NodeDetailKey::ImplTrait,
+        ),
+    ] {
+        let mut from = zone_paths(&["app.py"]);
+        from.details_keys = vec![key];
+        let mut to = zone_paths(&["app.py"]);
+        to.symbols = vec!["dispatch".into()];
+        parity_arch.rules.push(rule(
+            id,
+            LintSeverity::Error,
+            ArchRuleKind::ForbidDependency,
+            Some(from),
+            Some(to),
+        ));
+    }
+    // Typed semantic keys: a wildcard caller stores only `param_types` (empty bindings/rebindings are absent),
+    // a typed shadowing caller stores all three.
+    for (key, key_name) in TYPED_KEYS {
+        for caller in ["wild", "shadow", "plain"] {
+            let mut from = zone_paths(&["src/typed.rs"]);
+            from.symbols = vec![caller.into()];
+            from.details_keys = vec![key];
+            let mut to = zone_paths(&["src/typed.rs"]);
+            to.symbols = vec!["sink".into()];
+            parity_arch.rules.push(rule(
+                &format!("TYPED-{key_name}-{caller}"),
+                LintSeverity::Error,
+                ArchRuleKind::ForbidDependency,
+                Some(from),
+                Some(to),
+            ));
+        }
     }
 
     let parity_conn = LockedCodeMapSession::open_strict_readonly_snapshot(
@@ -1620,10 +1680,126 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         (2, 0),
         "node_kinds must select the function caller only in persisted lint"
     );
+    assert_eq!(
+        (
+            persisted_count("DETAILS-KEY-ASYNC-ADMITS"),
+            persisted_count("DETAILS-KEY-IMPL-TRAIT-EXCLUDES")
+        ),
+        (1, 0),
+        "details_keys must select only nodes carrying the persisted key"
+    );
+    for (_, key_name) in TYPED_KEYS {
+        for caller in ["wild", "shadow", "plain"] {
+            assert_eq!(
+                persisted_count(&format!("TYPED-{key_name}-{caller}")) > 0,
+                typed_expected(key_name, caller),
+                "persisted typed {key_name} on {caller}"
+            );
+        }
+    }
+    // Stored blank typed values (null, "", [], {}) are absent and a populated control is present, on persisted lint
+    // and on the SQLite-live pulse reading the unmodified tracked `src/raw.rs` nodes. Real extractors cannot emit
+    // these raw values, so they are written to a copy of the index that the strict snapshot never sees.
+    let raw_db = parity_ws.root().join(".acdd/raw-details.sqlite");
+    fs::copy(parity_ws.db(), &raw_db).unwrap();
+    let raw_conn = Connection::open(&raw_db).unwrap();
+    let populated = r#"{"bindings":["v"],"rebindings":["v"],"param_types":{"x":"u32"}}"#;
+    let mut raw_arch = ArchitectureConfig::default();
+    for (name, blank) in [
+        ("raw_null", "null"),
+        ("raw_empty_str", "\"\""),
+        ("raw_empty_list", "[]"),
+        ("raw_empty_map", "{}"),
+        ("raw_value", ""),
+    ] {
+        let details = if blank.is_empty() {
+            populated.to_owned()
+        } else {
+            format!(r#"{{"bindings":{blank},"rebindings":{blank},"param_types":{blank}}}"#)
+        };
+        raw_conn
+            .execute(
+                "UPDATE nodes SET details=?1 WHERE name=?2",
+                [details.as_str(), name],
+            )
+            .unwrap();
+        for (key, key_name) in TYPED_KEYS {
+            let mut from = zone_paths(&["src/typed.rs"]);
+            from.symbols = vec!["raw_user".into()];
+            let mut to = zone_paths(&["src/raw.rs"]);
+            to.symbols = vec![name.into()];
+            to.details_keys = vec![key];
+            raw_arch.rules.push(rule(
+                &format!("RAW-{key_name}-{name}"),
+                LintSeverity::Error,
+                ArchRuleKind::ForbidDependency,
+                Some(from),
+                Some(to),
+            ));
+        }
+    }
+    drop(raw_conn);
+    let raw_reader = acdd_index::db::CodeMapReader::open_raw_confined_readonly(&raw_db).unwrap();
+    let raw_lint = raw_reader
+        .run_lint_with_diff(
+            &acdd_index::db::lint::LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[acdd_core::lint::LintCategory::Arch]),
+                rule_ids: None,
+                minimum_severity: Some(acdd_core::lint::LintSeverity::Warn),
+                architecture: Some(&raw_arch),
+                workspace_root: Some(parity_ws.root()),
+                page: &page,
+            },
+            None,
+        )
+        .unwrap();
+    let raw_live = evaluate_edit_pulse(&EditPulseRequest {
+        workspace_root: parity_ws.root(),
+        paths: &[String::from("src/typed.rs")],
+        reader: Some(&raw_reader),
+        architecture: Some(&raw_arch),
+        policy: &policy,
+        git_baseline: None,
+        adapter: None,
+        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+    })
+    .unwrap();
+    let persisted_raw: Vec<&str> = raw_lint["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["rule_id"].as_str())
+        .filter(|id| id.starts_with("RAW-"))
+        .collect();
+    for (_, key_name) in TYPED_KEYS {
+        for name in [
+            "raw_null",
+            "raw_empty_str",
+            "raw_empty_list",
+            "raw_empty_map",
+            "raw_value",
+        ] {
+            let id = format!("RAW-{key_name}-{name}");
+            let expected = name == "raw_value";
+            assert_eq!(
+                persisted_raw.contains(&id.as_str()),
+                expected,
+                "persisted {id}"
+            );
+            let live = raw_live.findings.iter().any(|f| f.message.contains(&id));
+            assert_eq!(live, expected, "sqlite-live {id}: {:?}", raw_live.findings);
+        }
+    }
     for (mode, conn_opt) in [("db", Some(parity_conn.reader())), ("ram", None)] {
         let rep = evaluate_edit_pulse(&EditPulseRequest {
             workspace_root: parity_ws.root(),
-            paths: &[String::from("src/ext_sel.rs"), String::from("app.py")],
+            paths: &[
+                String::from("src/ext_sel.rs"),
+                String::from("app.py"),
+                String::from("src/typed.rs"),
+            ],
             reader: conn_opt,
             architecture: Some(&parity_arch),
             policy: &policy,
@@ -1656,6 +1832,22 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             "{mode} live pulse must apply node_kinds like persisted lint: {:?}",
             rep.findings
         );
+        assert!(
+            live_count("DETAILS-KEY-ASYNC-ADMITS") > 0
+                && live_count("DETAILS-KEY-IMPL-TRAIT-EXCLUDES") == 0,
+            "{mode} live pulse must apply details_keys like persisted lint: {:?}",
+            rep.findings
+        );
+        for (_, key_name) in TYPED_KEYS {
+            for caller in ["wild", "shadow", "plain"] {
+                assert_eq!(
+                    live_count(&format!("TYPED-{key_name}-{caller}")) > 0,
+                    typed_expected(key_name, caller),
+                    "{mode} live pulse typed {key_name} on {caller}: {:?}",
+                    rep.findings
+                );
+            }
+        }
         assert!(
             !rep.findings
                 .iter()

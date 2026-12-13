@@ -1,6 +1,6 @@
 use super::rules::{edge_kind_and_confidence_match_rule, selector_matches_node};
-use crate::db::lint::types::IndexedNode;
-use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind};
+use crate::db::lint::types::{IndexedNode, NodeLintDetails};
+use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind, NodeDetailKey};
 use acdd_core::lint::{ArchRuleSpec, ZoneSelector};
 use std::collections::BTreeMap;
 
@@ -76,6 +76,11 @@ fn node_fact_predicates_require_every_listed_fact() {
         impl_trait: None,
         test_role: role.parse().ok(),
         entrypoint: entry.parse().ok(),
+        details_keys: vec![],
+    };
+    let keyed = |keys: &[NodeDetailKey]| IndexedNode {
+        details_keys: keys.to_vec(),
+        ..node("function", None, "", "")
     };
     let zones = BTreeMap::new();
     // (selector yaml, node, expected)
@@ -140,6 +145,28 @@ fn node_fact_predicates_require_every_listed_fact() {
             node("function", Some(false), "", ""),
             false,
         ),
+        // details_keys: any listed key (OR), ANDed with other fields; a node lacking every listed key never matches.
+        (
+            "details_keys: [async]",
+            keyed(&[NodeDetailKey::Async]),
+            true,
+        ),
+        ("details_keys: [async]", keyed(&[]), false),
+        (
+            "details_keys: [async, route_path]",
+            keyed(&[NodeDetailKey::RoutePath]),
+            true,
+        ),
+        (
+            "details_keys: [async]",
+            keyed(&[NodeDetailKey::ImplTrait]),
+            false,
+        ),
+        (
+            "node_kinds: [method]\ndetails_keys: [async]",
+            keyed(&[NodeDetailKey::Async]),
+            false,
+        ),
     ];
     for (yaml, node, expected) in rows {
         let selector: ZoneSelector = serde_yaml::from_str(yaml).unwrap();
@@ -150,4 +177,104 @@ fn node_fact_predicates_require_every_listed_fact() {
             "{yaml}"
         );
     }
+}
+
+/// Persisted details decode every closed key, not a fixed subset; stripped, null, legacy, and unknown keys never count.
+#[test]
+fn persisted_details_keys_cover_every_closed_key_and_ignore_stripped_values() {
+    use NodeDetailKey::{
+        Async, Bindings, GenericImpl, IsAbstract, ParamTypes, Rebindings, RoutePath,
+    };
+    for (raw, expected) in [
+        (r#"{"async":true}"#, vec![Async]),
+        // Legal JSON whitespace around the object never drops its facts.
+        (" \n\t{\"async\":true}\n", vec![Async]),
+        // Stored typed semantic keys and retained false flags are real persisted facts.
+        (r#"{"bindings":["a"]}"#, vec![Bindings]),
+        (r#"{"rebindings":["a"]}"#, vec![Rebindings]),
+        (r#"{"param_types":{"x":"u32"}}"#, vec![ParamTypes]),
+        (r#"{"generic_impl":false}"#, vec![GenericImpl]),
+        (r#"{"route_path":"/items"}"#, vec![RoutePath]),
+        (r#"{"is_abstract":true}"#, vec![IsAbstract]),
+        (
+            r#"{"async":false,"x":null,"signature":"","decorators":[],"column":3,"value_flow":{},"visibility":"public","bogus":1}"#,
+            vec![],
+        ),
+        ("{}", vec![]),
+        ("not json", vec![]),
+    ] {
+        assert_eq!(NodeLintDetails::parse(raw).details_keys, expected, "{raw}");
+    }
+}
+
+/// Every typed semantic key is absent when stored blank (null, "", [], {}) and present with a value; a raw entry
+/// on a live node outranks the native semantic field exactly as the storage encoder serializes it.
+#[test]
+fn typed_semantic_keys_follow_one_presence_rule_with_stored_over_native_precedence() {
+    use crate::models::{details::live_detail_keys, semantic::NodeSemanticEntry};
+    use serde_json::json;
+    let native = NodeSemanticEntry {
+        bindings: vec!["a".into()],
+        rebindings: vec!["a".into()],
+        param_types: vec![("x".into(), "u32".into())],
+        admitted: 7,
+        ..Default::default()
+    };
+    for key in [
+        NodeDetailKey::Bindings,
+        NodeDetailKey::Rebindings,
+        NodeDetailKey::ParamTypes,
+    ] {
+        let wire = key.as_str();
+        for blank in [json!(null), json!(""), json!([]), json!({})] {
+            let raw = json!({ wire: blank });
+            let parsed = NodeLintDetails::parse(&raw.to_string()).details_keys;
+            assert!(parsed.is_empty(), "{raw}");
+            // A raw blank entry suppresses the native fallback; the key stays absent.
+            assert!(
+                !live_detail_keys(&raw, Some(&native)).contains(&key),
+                "{raw}"
+            );
+        }
+        let raw = json!({ wire: ["v"] });
+        assert_eq!(
+            NodeLintDetails::parse(&raw.to_string()).details_keys,
+            vec![key]
+        );
+        let both = live_detail_keys(&raw, Some(&native));
+        assert_eq!(both.iter().filter(|k| **k == key).count(), 1, "{raw}");
+        // Without a raw entry the native field counts only when admitted and non-empty.
+        assert!(live_detail_keys(&json!({}), Some(&native)).contains(&key));
+        let empty = NodeSemanticEntry::default();
+        assert!(live_detail_keys(&json!({}), Some(&empty)).is_empty());
+    }
+}
+
+/// The storage encoder keeps an otherwise-admissible empty map in `nodes.details`; selector projection treats it as absent.
+#[test]
+fn encoded_empty_map_is_stored_but_not_selected() {
+    use crate::models::{details::live_detail_keys, types::Node};
+    use serde_json::json;
+    let node = Node {
+        id: "n".into(),
+        path: "src/lib.rs".into(),
+        language: crate::models::tags::LanguageId::Rust,
+        kind: crate::models::tags::NodeKind::Function,
+        name: "n".into(),
+        qualname: "n".into(),
+        line: 1,
+        end_line: 1,
+        is_test: false,
+        generated: false,
+        details: json!({ "template_binding": {}, "async": true }),
+        native_semantic: None,
+    };
+    let stored = serde_json::to_value(node.navigation_details_with_doc_fields(None, None)).unwrap();
+    assert_eq!(stored, json!({ "template_binding": {}, "async": true }));
+    let raw = stored.to_string();
+    assert_eq!(
+        NodeLintDetails::parse(&raw).details_keys,
+        vec![NodeDetailKey::Async]
+    );
+    assert_eq!(live_detail_keys(&stored, None), vec![NodeDetailKey::Async]);
 }

@@ -1,5 +1,5 @@
-use super::details::NodeDetailKey;
 use super::string_test_facts::StringTests;
+use acdd_core::contracts::facts::NodeDetailKey;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
