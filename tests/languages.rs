@@ -168,8 +168,10 @@ fn string_test_facts_extract_decode_and_round_trip_per_profile() {
         return 4
     if p == "\a" or p == "\\a" or p == "\uD83D\uDE00" or p == b"\u0041" or p == "\x+1" or p == "\u{+41}":
         return 5
+    if p == "" == "z1" or p == "{long}" == "z2":
+        return 6
     return 0
-"#.to_owned(), owned(&[(Equals, "é"), (Equals, "\u{8}\u{c}\u{b}A"), (Equals, "a    b"), (Prefix, "c/"), (Equals, "one"), (Equals, "two"), (Equals, "x"), (Equals, "y"), (Equals, "m1"), (Contains, "m1"), (Contains, "m2"), (Equals, "m2"), (Equals, "\u{7}"), (Equals, "\\a"), (Equals, "\\u0041")])),
+"#.replace("{long}", &"L".repeat(78)), owned(&[(Equals, "é"), (Equals, "\u{8}\u{c}\u{b}A"), (Equals, "a    b"), (Prefix, "c/"), (Equals, "one"), (Equals, "two"), (Equals, "x"), (Equals, "y"), (Equals, "m1"), (Contains, "m1"), (Contains, "m2"), (Equals, "m2"), (Equals, "\u{7}"), (Equals, "\\a"), (Equals, "\\u0041"), (Equals, "z1"), (Equals, "z2")])),
         ("esc.ts", "typescript", r#"export function classify(p: string): number {
   if (p === "\uD83D\uDE00" || p === "\b\f\v" || p === "\uDE00" || p.startsWith(/* lead */ "c/")) return 1;
   if (p === "\q" || p === "q" || p === "\a") return 2;
@@ -179,6 +181,121 @@ fn string_test_facts_extract_decode_and_round_trip_per_profile() {
         ("a.sh", "bash","classify() {\n  [ \"$1\" = \"x\" ]\n}\n".to_owned(), Vec::new()),
         ("many.py", "python", format!("def classify(p):\n{many}    return 0\n"), (0..32).map(|i| (Equals, format!("v{i}"))).collect()),
     ];
+    // Each operator pairs with its own operands whether or not a neighboring literal is admitted:
+    // (first operator, second operator, tests for [admitted, rejected] middle literal x outer literals on
+    // [neither side, right, left, both sides]).
+    type Cells<'a> = [[&'a [(StringTestForm, &'a str)]; 4]; 2];
+    let (m, l, r) = ("m", "l", "r");
+    let chains: [(&str, &str, Cells); 4] = [
+        (
+            "!=",
+            "==",
+            [
+                [
+                    &[(Equals, m)],
+                    &[(Equals, m), (Equals, r)],
+                    &[(Equals, l), (Equals, m)],
+                    &[(Equals, l), (Equals, m)],
+                ],
+                [
+                    &[],
+                    &[(Equals, r)],
+                    &[(Equals, l)],
+                    &[(Equals, l), (Equals, r)],
+                ],
+            ],
+        ),
+        (
+            "in",
+            "not in",
+            [
+                [
+                    &[(Contains, m)],
+                    &[(Contains, m), (Contains, r)],
+                    &[(Contains, l), (Contains, m)],
+                    &[(Contains, l), (Contains, m)],
+                ],
+                [
+                    &[],
+                    &[(Contains, r)],
+                    &[(Contains, l)],
+                    &[(Contains, l), (Contains, r)],
+                ],
+            ],
+        ),
+        (
+            "!=",
+            "in",
+            [
+                [
+                    &[(Equals, m), (Contains, m)],
+                    &[(Equals, m), (Contains, m)],
+                    &[(Equals, l), (Contains, m)],
+                    &[(Equals, l), (Contains, m)],
+                ],
+                [
+                    &[],
+                    &[(Contains, r)],
+                    &[(Equals, l)],
+                    &[(Equals, l), (Contains, r)],
+                ],
+            ],
+        ),
+        (
+            "in",
+            "==",
+            [
+                [
+                    &[(Contains, m), (Equals, m)],
+                    &[(Contains, m), (Equals, m)],
+                    &[(Contains, l), (Equals, m)],
+                    &[(Contains, l), (Equals, m)],
+                ],
+                [
+                    &[],
+                    &[(Equals, r)],
+                    &[(Contains, l)],
+                    &[(Contains, l), (Equals, r)],
+                ],
+            ],
+        ),
+    ];
+    let long_literal = format!("\"{}\"", "L".repeat(78));
+    let long = long_literal.as_str();
+    let outer = [
+        ("p", "q"),
+        ("p", "\"r\""),
+        ("\"l\"", "q"),
+        ("\"l\"", "\"r\""),
+    ];
+    let mut rows = rows;
+    for (first, second, cells) in chains {
+        for (middle, by_outer) in [("\"m\"", cells[0]), ("\"\"", cells[1]), (long, cells[1])] {
+            for ((left, right), expected) in outer.iter().zip(by_outer) {
+                let source = format!(
+                    "def classify(p, q):\n    return {left} {first} {middle} {second} {right}\n"
+                );
+                rows.push(("chain.py", "python", source, owned(expected)));
+            }
+        }
+    }
+    for (left, op, right, expected) in [
+        ("\"\"", "==", "\"r\"", (Equals, r)),
+        (long, "==", "\"r\"", (Equals, r)),
+        ("\"\"", "in", "\"r\"", (Contains, r)),
+        (long, "in", "\"r\"", (Contains, r)),
+        ("\"l\"", "==", "\"\"", (Equals, l)),
+        ("\"l\"", "==", long, (Equals, l)),
+        ("\"l\"", "in", "\"\"", (Contains, l)),
+        ("\"l\"", "in", long, (Contains, l)),
+    ] {
+        rows.push((
+            "pair.py",
+            "python",
+            format!("def classify(p):\n    return {left} {op} {right}\n"),
+            owned(&[expected]),
+        ));
+    }
     for (path, language, source, expected) in rows {
         let typed = acdd_index::ast::extract_typed(path, language, &source).unwrap();
         let mut untabled = Vec::new();
@@ -227,6 +344,209 @@ fn string_test_facts_extract_decode_and_round_trip_per_profile() {
             serde_json::to_value(&extracted).unwrap(),
             "{path} boundary projection"
         );
+    }
+}
+
+/// A string test is marked as error text only when a declared conversion renders a name bound by a declared
+/// error-binding form of the same callable; the mark survives the binary codec.
+#[cfg(all(
+    feature = "lang-python",
+    feature = "lang-rust",
+    feature = "lang-typescript"
+))]
+#[test]
+fn string_test_error_text_marks_declared_conversions_of_bound_errors_per_profile() {
+    use acdd_index::models::string_test_facts::StringTests;
+    use acdd_index::typed_facts::binary::{BinaryDecode, BinaryEncode};
+    use acdd_index::typed_facts::TypedFacts;
+
+    // (path, language, source, expected (literal, is error text) in source order)
+    let rows = [
+        (
+            "a.rs",
+            "rust",
+            r#"fn classify(r: Result<u8, E>, s: &str) -> u8 {
+    match r {
+        Ok(value) => if value.to_string().contains("a") { 1 } else { 0 },
+        Err(error) => {
+            if error.to_string().starts_with("b") || error.to_string() == "c" { return 2; }
+            if s.starts_with("d") || error.to_string().to_lowercase().contains("e") { return 3; }
+            0
+        }
+    }
+}
+"#,
+            vec![
+                ("a", false),
+                ("b", true),
+                ("c", true),
+                ("d", false),
+                ("e", false),
+            ],
+        ),
+        (
+            "a.py",
+            "python",
+            r#"def classify(p, error):
+    if str(p).startswith("a") or str(error) == "b":
+        return 1
+    try:
+        run()
+    except OSError as err:
+        if str(err).startswith("c") or "d" in str(err) or repr(err) == "e" or err.args == "f":
+            return 2
+    except ValueError:
+        if str(ValueError) == "g":
+            return 3
+    return 0
+"#,
+            vec![
+                ("a", false),
+                ("b", false),
+                ("c", true),
+                ("d", true),
+                ("e", true),
+                ("f", false),
+                ("g", false),
+            ],
+        ),
+        (
+            "a.ts",
+            "typescript",
+            r#"export function classify(s: string, e: Error): number {
+  if (s.startsWith("a")) return 1;
+  try { run(); } catch (err) {
+    if (err.message.startsWith("b") || err.toString() === "c" || String(err).includes("d")) return 2;
+    if (err.code === "e" || e.message === "f") return 3;
+  }
+  return 0;
+}
+"#,
+            vec![
+                ("a", false),
+                ("b", true),
+                ("c", true),
+                ("d", true),
+                ("e", false),
+                ("f", false),
+            ],
+        ),
+        (
+            "b.rs",
+            "rust",
+            r#"fn classify(r: Result<u8, E>) -> u8 {
+    match r {
+        Err(/* caught */ error) => {
+            if error.to_string() == "a" { return 1; }
+            if (error.to_string()) == "c" { return 3; }
+            if match ((error.to_string())) { "d" => true, _ => false } { return 4; }
+            match error.to_string().as_str() { "b" => 2, _ => 0 }
+        }
+        _ => 0,
+    }
+}
+"#,
+            vec![("a", true), ("c", true), ("d", true), ("b", false)],
+        ),
+        (
+            "b.py",
+            "python",
+            r#"def classify(err, normal):
+    if str(err) == "a":
+        return 1
+    try:
+        run()
+    except OSError as err:
+        if normal == "b" == str(err) or str(err) == "c" == normal or "d" == str(err):
+            return 2
+        if normal == "e" == normal or (str(err)) == "f" or str((err)) == "g":
+            return 3
+        if normal in "h" in str(err) or normal == "i" in str(err) or normal != "" in str(err):
+            return 4
+        if str(err) != "" == "j" or "k" != "" == str(err) or "" == "m" == str(err):
+            return 5
+    return 0
+"#,
+            vec![
+                ("a", true),
+                ("b", true),
+                ("c", true),
+                ("d", true),
+                ("e", false),
+                ("f", true),
+                ("g", true),
+                ("h", true),
+                ("i", false),
+                ("i", true),
+                ("j", false),
+                ("k", false),
+                ("m", true),
+            ],
+        ),
+        (
+            "b.ts",
+            "typescript",
+            r#"function helper() { try { run(); } catch (error) { return 1; } return 0; }
+export function classify(error: Error, e: Error): number {
+  if (error.message === "a") return 1;
+  try { run(); } catch (/* caught */ err) {
+    switch (err.message) { case "b": return 2; default: break; }
+    switch (e.message) { case "d": return 3; default: break; }
+    switch ((err.message)) { case "e": return 4; default: break; }
+    if ((err.message).includes("f") || (err.message) === "g" || (err).message === "h") return 5;
+  }
+  return 0;
+}
+"#,
+            vec![
+                ("a", false),
+                ("b", true),
+                ("d", false),
+                ("e", true),
+                ("f", true),
+                ("g", true),
+                ("h", true),
+            ],
+        ),
+        (
+            "c.js",
+            "javascript",
+            r#"export function classify(e) {
+  try { run(); } catch (err) {
+    switch ((err.message)) { case "a": return 1; default: break; }
+    if ((err.message) === "b" || (e.message) === "c") return 2;
+  }
+  return 0;
+}
+"#,
+            vec![("a", true), ("b", true), ("c", false)],
+        ),
+    ];
+    for (path, language, source, expected) in rows {
+        let typed = acdd_index::ast::extract_typed(path, language, source).unwrap();
+        let tests_of = |facts: &TypedFacts| -> StringTests {
+            let node = facts.facts.nodes.iter().find(|n| n.name == "classify");
+            node.unwrap()
+                .native_semantic
+                .as_ref()
+                .unwrap()
+                .string_tests
+                .clone()
+                .unwrap()
+        };
+        let tests = tests_of(&typed);
+        let actual: Vec<_> = tests
+            .tests
+            .iter()
+            .map(|t| (t.literal.as_str(), t.error_text))
+            .collect();
+        assert_eq!(actual, expected, "{language} error text marks");
+        let marked = expected.iter().filter(|(_, marked)| *marked).count();
+        assert_eq!(tests.error_texts, marked, "{language} error text count");
+        let mut bytes = Vec::new();
+        typed.encode(&mut bytes);
+        let decoded = TypedFacts::decode(&bytes, &mut 0).unwrap();
+        assert_eq!(tests_of(&decoded), tests, "{language} codec round trip");
     }
 }
 

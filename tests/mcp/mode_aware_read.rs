@@ -301,6 +301,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "arch.design_depth.test_only_param",
             "syntax.cognitive_complexity_exceeded",
             "syntax.text_classifier",
+            "syntax.error_text_match",
             "duplicates.classifier_overlap"
         ])
     );

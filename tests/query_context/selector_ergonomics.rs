@@ -1270,6 +1270,9 @@ fn heuristic_classifier_rules_live_lint_matrix() {
         ws.write(format!("dense/{module}.py"), &source);
     }
     ws.write("app/mixed.py", "def forward(p, group):\n    return p == \"one\" in group and p.startswith(\"two\")\n\n\ndef backward(p, group):\n    return p in \"one\" == group and p.startswith(\"two\")\n");
+    // A rejected empty or oversized middle literal never hides the admissible literal beside it.
+    let long = "L".repeat(78);
+    ws.write("app/rejected.py", &format!("def empty_kept(p):\n    return p != \"\" in \"empty-kept\" or p == \"e1\" or p == \"e2\"\n\n\ndef long_kept(p):\n    return p != \"{long}\" not in \"long-kept\" or p == \"k1\" or p == \"k2\"\n\n\ndef before_after(p):\n    return \"before\" != \"\" == \"after\" or p == \"b1\"\n\n\ndef before_after_long(p):\n    return \"before\" != \"{long}\" == \"after\" or p == \"l1\"\n"));
     ws.build();
     let conn = ws.open();
     let page = options(100);
@@ -1334,6 +1337,10 @@ fn heuristic_classifier_rules_live_lint_matrix() {
             (text, "app/mixed.py"),
             (text, "app/own.py"),
             (text, "app/paths.py"),
+            (text, "app/rejected.py"),
+            (text, "app/rejected.py"),
+            (text, "app/rejected.py"),
+            (text, "app/rejected.py"),
             (text, "lib/dots.py"),
             (text, "lib/other.py"),
             (text, "src/lib.rs"),
@@ -1363,7 +1370,14 @@ fn heuristic_classifier_rules_live_lint_matrix() {
             "overlap names {first} and {second}: {messages:#?}"
         );
     }
-    for name in ["'app.mixed.forward'", "'app.mixed.backward'"] {
+    for name in [
+        "'app.mixed.forward'",
+        "'app.mixed.backward'",
+        "'app.rejected.empty_kept'",
+        "'app.rejected.long_kept'",
+        "'app.rejected.before_after'",
+        "'app.rejected.before_after_long'",
+    ] {
         assert!(
             outside_sat
                 .iter()
@@ -1469,5 +1483,76 @@ fn heuristic_classifier_rules_live_lint_matrix() {
     assert!(
         findings(None, None, Some(&stricter)).is_empty(),
         "settings override thresholds and enablement"
+    );
+}
+
+#[test]
+fn heuristic_error_text_match_live_lint_matrix() {
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+
+    let python = "def run(path):\n    try:\n        open(path)\n    except OSError as error:\n        if str(error).startswith(\"No such file\"):\n            return 1\n    return 0\n";
+    let rust = "pub fn run(result: Result<u8, std::io::Error>) -> u8 {\n    match result {\n        Ok(value) => value,\n        Err(error) => u8::from(error.to_string().contains(\"not found\")),\n    }\n}\n";
+    let typescript = "export function run(path: string): number {\n  try {\n    return path.length;\n  } catch (error) {\n    return error.message === \"timeout\" ? 1 : 2;\n  }\n}\n";
+    let ws = Workspace::new();
+    ws.write("app/run.py", python);
+    ws.write("src/run.rs", rust);
+    ws.write("web/run.ts", typescript);
+    ws.write("tests/test_run.py", python);
+    ws.write("app/run_pb2.py", python);
+    ws.write(
+        "app/value.py",
+        "def run(value):\n    return str(value).startswith(\"x\")\n",
+    );
+    ws.write("web/code.ts", "export function run(p: string): number {\n  try {\n    return p.length;\n  } catch (error) {\n    return error.code === \"ENOENT\" ? 1 : 2;\n  }\n}\n");
+    ws.build();
+    let conn = ws.open();
+    let page = options(100);
+    let paths = |architecture| {
+        let request = LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(acdd_core::lint::LintCategory::ALL),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture,
+            workspace_root: Some(ws.root()),
+            page: &page,
+        };
+        let result = run_lint_with_diff(&conn, &request, None).unwrap();
+        let mut found: Vec<String> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["rule_id"] == "syntax.error_text_match")
+            .map(|v| v["path"].as_str().unwrap().to_owned())
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(paths(None), ["app/run.py", "src/run.rs", "web/run.ts"]);
+    let disabled = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "e.yaml",
+        "settings:\n  syntax.error_text_match:\n    enabled: false\n",
+    )])
+    .unwrap();
+    assert!(
+        paths(Some(&disabled)).is_empty(),
+        "disabled rule reports nothing"
+    );
+    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let eval = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
+        reader: Some(&reader),
+        architecture: None,
+        rule_ids: Some(&["syntax.error_text_match".to_owned()]),
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(
+        (
+            eval["summary"]["fixtures_total"].as_u64(),
+            eval["summary"]["errors"].as_u64()
+        ),
+        (Some(9), Some(0)),
+        "embedded fail/pass/skip examples hold: {eval:#?}"
     );
 }

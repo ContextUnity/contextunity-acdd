@@ -17,12 +17,18 @@ pub enum StringTestForm {
 pub struct StringTest {
     pub form: StringTestForm,
     pub literal: String,
+    /// The tested string is an error rendered as text.
+    #[serde(default)]
+    pub error_text: bool,
 }
 
-/// String tests of one callable: the true test count plus a bounded sample of the tests.
+/// String tests of one callable: the true test counts plus a bounded sample of the tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StringTests {
     pub count: usize,
+    /// How many of the `count` tests are of rendered error text.
+    #[serde(default)]
+    pub error_texts: usize,
     pub tests: Vec<StringTest>,
 }
 
@@ -30,8 +36,17 @@ impl StringTests {
     /// Counts `test` and stores it while fewer than `RuleDecl::MAX_STORED_STRING_TESTS` are stored.
     pub(crate) fn push(&mut self, test: StringTest) {
         self.count += 1;
+        self.error_texts += usize::from(test.error_text);
         if self.tests.len() < acdd_core::lint::RuleDecl::MAX_STORED_STRING_TESTS {
             self.tests.push(test);
+        }
+    }
+
+    /// Marks the tests at the sorted, distinct `ordinals` as testing rendered error text.
+    pub(crate) fn mark_error_texts(&mut self, ordinals: &[usize]) {
+        self.error_texts = ordinals.len();
+        for (ordinal, test) in self.tests.iter_mut().enumerate() {
+            test.error_text = ordinals.binary_search(&ordinal).is_ok();
         }
     }
 }

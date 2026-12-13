@@ -1,4 +1,5 @@
 mod declarations;
+mod error_text;
 pub(crate) mod fingerprints;
 /// Low-level AST file extraction entrypoint.
 pub mod parse;

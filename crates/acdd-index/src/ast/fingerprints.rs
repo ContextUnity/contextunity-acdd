@@ -1,5 +1,6 @@
 //! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and string-test facts.
 
+use super::string_test_facts::StringTestCollector;
 use crate::languages::types::CompiledSyntaxGrammar;
 use crate::models::string_test_facts::StringTests;
 use crate::models::{
@@ -117,7 +118,7 @@ pub(crate) struct CallableMetricsTracker {
     pub(crate) max_nesting_depth: usize,
     current_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
-    string_tests: StringTests,
+    string_tests: StringTestCollector,
     scratch: String,
     skeleton_scratch: String,
     stack: Vec<MetricsNodeFrame>,
@@ -233,7 +234,7 @@ impl CallableMetricsTracker {
             cognitive_complexity: self.cognitive_complexity,
             max_nesting_depth: self.max_nesting_depth,
             statements: self.statements,
-            string_tests: self.string_tests,
+            string_tests: self.string_tests.finish(),
         }
     }
 

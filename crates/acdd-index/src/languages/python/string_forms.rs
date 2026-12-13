@@ -1,6 +1,6 @@
-//! Python string-literal forms and string-test calls and operators (match arms undeclared).
+//! Python string-literal forms, string-test calls and operators (match arms undeclared), and error-to-text conversions.
 
-use crate::languages::types::{StringLiteralSpec, StringTestSpec};
+use crate::languages::types::{ErrorBindingSpec, ErrorTextSpec, StringLiteralSpec, StringTestSpec};
 use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
 pub(super) static LITERALS: StringLiteralSpec = StringLiteralSpec {
@@ -32,4 +32,22 @@ pub(super) static TESTS: StringTestSpec = StringTestSpec {
         ("not in", Contains),
     ],
     arm: None,
+    arm_subject: None,
+    errors: Some(&ERRORS),
+};
+
+/// `except Type as error` binds an error; `str(error)` and `repr(error)` render one.
+pub(super) static ERRORS: ErrorTextSpec = ErrorTextSpec {
+    name_kind: "identifier",
+    groups: &["parenthesized_expression"],
+    bindings: &[ErrorBindingSpec {
+        kind: "as_pattern",
+        parent: Some("except_clause"),
+        name_kind: "as_pattern_target",
+        tag: None,
+        after: "as",
+    }],
+    methods: &[],
+    functions: &["str", "repr"],
+    properties: &[],
 };

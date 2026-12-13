@@ -320,7 +320,7 @@ macro_rules! validated_struct_codec {
 
 struct_codecs! {
     NodeSemanticEntry { bindings, rebindings, param_types, admitted, string_tests };
-    crate::models::string_test_facts::StringTests { count, tests }; crate::models::string_test_facts::StringTest { form, literal };
+    crate::models::string_test_facts::StringTests { count, error_texts, tests }; crate::models::string_test_facts::StringTest { form, literal, error_text };
     crate::languages::manifests::semantic::FileActivationSignals { syntax_attributes };
     Node { id, kind, name, qualname, path, line, end_line, is_test, language, generated, details, native_semantic };
     Edge { src, dst, kind, path, line, evidence, confidence };

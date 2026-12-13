@@ -11,6 +11,7 @@ use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(in crate::db::lint) const RULE_TEXT_CLASSIFIER: &str = "syntax.text_classifier";
+pub(in crate::db::lint) const RULE_ERROR_TEXT_MATCH: &str = "syntax.error_text_match";
 pub(in crate::db::lint) const RULE_CLASSIFIER_OVERLAP: &str = "duplicates.classifier_overlap";
 
 /// Overlapping partners reported per in-scope callable; the last finding counts the unlisted rest.
@@ -22,6 +23,7 @@ const MAX_CANDIDATES: usize = 256;
 pub(super) fn heuristic_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
     vec![
         builtin_rule(arch, RULE_TEXT_CLASSIFIER, examples::text_classifier()),
+        builtin_rule(arch, RULE_ERROR_TEXT_MATCH, examples::error_text_match()),
         builtin_rule(
             arch,
             RULE_CLASSIFIER_OVERLAP,
@@ -40,6 +42,7 @@ pub(super) fn collect_heuristic_violations(
 ) -> Result<()> {
     if categories.contains(&LintCategory::Syntax) {
         collect_text_classifiers(conn, index, arch, violations)?;
+        collect_error_text_matches(conn, index, arch, violations)?;
     }
     if categories.contains(&LintCategory::Duplicates) {
         collect_classifier_overlaps(conn, index, arch, violations)?;
@@ -47,20 +50,34 @@ pub(super) fn collect_heuristic_violations(
     Ok(())
 }
 
-/// The enabled rule `id` with its `min_literal_tests`, after loading the run's string-test facts.
+/// The enabled rule `id`, after loading the run's string-test facts.
 fn enabled_rule<'a>(
     conn: &Connection,
     index: &mut LintIndexData,
     arch: &'a ArchitectureConfig,
     id: &str,
-) -> Result<Option<(ResolvedRule<'a>, usize)>> {
+) -> Result<Option<ResolvedRule<'a>>> {
     let rule = arch.settings.rule(id);
     if !rule.enabled() {
         return Ok(None);
     }
     index.ensure_string_tests(conn)?;
-    let min_tests = rule.limit("min_literal_tests");
-    Ok(Some((rule, min_tests)))
+    Ok(Some(rule))
+}
+
+/// Reports each in-scope callable `message` describes (`None` skips it) at the callable's location.
+fn report_callables(
+    (index, arch, id): (&LintIndexData, &ArchitectureConfig, &str),
+    violations: &mut Vec<LintViolation>,
+    message: impl Fn(&StringTestFact) -> Option<String>,
+) {
+    let fix = arch.settings.rule(id).decl.fix;
+    let facts = index.string_tests.iter().flatten();
+    for fact in facts.filter(|fact| index.scope.in_scope(&fact.path)) {
+        if let Some(message) = message(fact) {
+            push_violation(violations, arch, id, fact.loc(), message, fix);
+        }
+    }
 }
 
 /// `syntax.text_classifier`: in-scope callables performing at least `min_literal_tests` string-literal tests.
@@ -70,25 +87,37 @@ pub(super) fn collect_text_classifiers(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let Some((rule, min_tests)) = enabled_rule(conn, index, arch, RULE_TEXT_CLASSIFIER)? else {
+    let Some(rule) = enabled_rule(conn, index, arch, RULE_TEXT_CLASSIFIER)? else {
         return Ok(());
     };
-    let fix = rule.decl.fix;
-    for fact in index.string_tests.iter().flatten() {
-        if fact.tests.count >= min_tests && index.scope.in_scope(&fact.path) {
-            let message = format!(
+    let min_tests = rule.limit("min_literal_tests");
+    report_callables((index, arch, RULE_TEXT_CLASSIFIER), violations, |fact| {
+        (fact.tests.count >= min_tests).then(|| {
+            format!(
                 "callable '{}' decides through {} string-literal tests",
                 fact.qualname, fact.tests.count
-            );
-            push_violation(
-                violations,
-                arch,
-                RULE_TEXT_CLASSIFIER,
-                fact.loc(),
-                message,
-                fix,
-            );
-        }
+            )
+        })
+    });
+    Ok(())
+}
+
+/// `syntax.error_text_match`: in-scope callables testing an error rendered as text against string literals.
+pub(super) fn collect_error_text_matches(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    arch: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    if enabled_rule(conn, index, arch, RULE_ERROR_TEXT_MATCH)?.is_some() {
+        report_callables((index, arch, RULE_ERROR_TEXT_MATCH), violations, |fact| {
+            (fact.tests.error_texts > 0).then(|| {
+                format!(
+                    "callable '{}' branches on error text through {} string-literal tests",
+                    fact.qualname, fact.tests.error_texts
+                )
+            })
+        });
     }
     Ok(())
 }
@@ -230,11 +259,12 @@ pub(super) fn collect_classifier_overlaps(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let Some((rule, min_tests)) = enabled_rule(conn, index, arch, RULE_CLASSIFIER_OVERLAP)? else {
+    let Some(rule) = enabled_rule(conn, index, arch, RULE_CLASSIFIER_OVERLAP)? else {
         return Ok(());
     };
     let fix = rule.decl.fix;
     let facts = index.string_tests.as_deref().unwrap_or_default();
+    let min_tests = rule.limit("min_literal_tests");
     let min_percent = rule.limit("min_overlap_percent");
     let in_scope = |i: usize| index.scope.in_scope(&facts[i].path);
     let literals = LiteralIndex::new(facts, min_tests, min_percent, in_scope);

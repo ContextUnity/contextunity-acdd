@@ -122,3 +122,26 @@ pub(super) fn classifier_overlap() -> [Vec<RuleExampleFixture>; 3] {
         ],
     ]
 }
+
+const PYTHON_ERROR_TEXT: &str = "def run(path):\n    try:\n        open(path)\n    except OSError as error:\n        if str(error).startswith(\"No such file\"):\n            return 1\n    return 0\n";
+const RUST_ERROR_TEXT: &str = "pub fn run(result: Result<u8, std::io::Error>) -> u8 {\n    match result {\n        Ok(value) => value,\n        Err(error) => u8::from(error.to_string().contains(\"not found\")),\n    }\n}\n";
+
+pub(super) fn error_text_match() -> [Vec<RuleExampleFixture>; 3] {
+    [
+        vec![
+            single_fixture("python_error_text_prefix", "app/run.py", PYTHON_ERROR_TEXT),
+            single_fixture("rust_error_text_contains", "src/run.rs", RUST_ERROR_TEXT),
+            single_fixture("typescript_error_message_test", "app/run.ts", "export function run(path: string): number {\n  try {\n    return path.length;\n  } catch (error) {\n    return error.message.includes(\"timeout\") ? 1 : 2;\n  }\n}\n"),
+        ],
+        vec![
+            single_fixture("python_non_error_conversion", "app/value.py", "def run(value):\n    return 1 if str(value).startswith(\"x\") else 0\n"),
+            single_fixture("python_undeclared_conversion", "app/args.py", "def run(path):\n    try:\n        open(path)\n    except OSError as error:\n        return 1 if error.args[0] == \"missing\" else 0\n"),
+            single_fixture("rust_non_error_conversion", "src/value.rs", "pub fn run(result: Result<u8, u8>) -> bool {\n    match result {\n        Ok(value) => value.to_string().contains(\"7\"),\n        Err(_) => false,\n    }\n}\n"),
+            single_fixture("typescript_error_code_test", "app/code.ts", "export function run(path: string): number {\n  try {\n    return path.length;\n  } catch (error) {\n    return error.code === \"ENOENT\" ? 1 : 2;\n  }\n}\n"),
+        ],
+        vec![
+            single_fixture("python_test_code_ignored", "tests/test_run.py", PYTHON_ERROR_TEXT),
+            single_fixture("rust_generated_file_ignored", "src/run.pb.rs", RUST_ERROR_TEXT),
+        ],
+    ]
+}
