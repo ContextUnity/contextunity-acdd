@@ -177,6 +177,8 @@ pub(super) fn evaluate_builtin_rules(
         }
         if in_memory && id == super::heuristics::RULE_TEXT_CLASSIFIER {
             super::heuristics::collect_text_classifiers(conn, index, arch, violations)?;
+        } else if in_memory && id == super::heuristics::RULE_ERROR_TEXT_MATCH {
+            super::heuristics::collect_error_text_matches(conn, index, arch, violations)?;
         } else if in_memory && id == super::heuristics::RULE_CLASSIFIER_OVERLAP {
             super::heuristics::collect_classifier_overlaps(conn, index, arch, violations)?;
         } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {

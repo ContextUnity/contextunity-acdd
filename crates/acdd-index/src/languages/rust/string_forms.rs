@@ -1,6 +1,6 @@
-//! Rust string-literal forms and string-test calls, operators, and match arms.
+//! Rust string-literal forms, string-test calls, operators, and match arms, and error-to-text conversions.
 
-use crate::languages::types::{StringLiteralSpec, StringTestSpec};
+use crate::languages::types::{ErrorBindingSpec, ErrorTextSpec, StringLiteralSpec, StringTestSpec};
 use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
 pub(super) static LITERALS: StringLiteralSpec = StringLiteralSpec {
@@ -32,4 +32,22 @@ pub(super) static TESTS: StringTestSpec = StringTestSpec {
     comparisons: &["binary_expression"],
     operators: &[("==", Equals), ("!=", Equals)],
     arm: Some(("match_arm", "pattern")),
+    arm_subject: Some(("match_expression", "value")),
+    errors: Some(&ERRORS),
+};
+
+/// `Err(error)` patterns bind errors; `error.to_string()` renders one.
+pub(super) static ERRORS: ErrorTextSpec = ErrorTextSpec {
+    name_kind: "identifier",
+    groups: &["parenthesized_expression"],
+    bindings: &[ErrorBindingSpec {
+        kind: "tuple_struct_pattern",
+        parent: None,
+        name_kind: "identifier",
+        tag: Some(("type", "Err")),
+        after: "(",
+    }],
+    methods: &["to_string"],
+    functions: &[],
+    properties: &[],
 };

@@ -9,10 +9,12 @@ fn identical_set_partner_selection_is_bounded_per_probe() {
     const PER_MODULE: usize = 512;
     let tests = StringTests {
         count: 3,
+        error_texts: 0,
         tests: ["x", "y", "z"]
             .map(|literal| StringTest {
                 form: StringTestForm::Equals,
                 literal: literal.to_owned(),
+                error_text: false,
             })
             .into(),
     };

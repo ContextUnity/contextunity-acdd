@@ -496,6 +496,23 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "lang-rust")]
+    #[test]
+    fn error_binding_token_must_exist_in_the_grammar() {
+        let rust = profiles().find(|profile| profile.id() == "rust").unwrap();
+        let mut spec = *rust.syntax_grammar_spec().unwrap();
+        let mut tests = *spec.string_tests.unwrap();
+        let mut errors = *tests.errors.unwrap();
+        let mut binding = errors.bindings[0];
+        binding.after = "no-such-token";
+        errors.bindings = Box::leak(Box::new([binding]));
+        tests.errors = Some(Box::leak(Box::new(errors)));
+        spec.string_tests = Some(Box::leak(Box::new(tests)));
+        let failure = spec.compile(&rust.grammar("probe.rs")).err().unwrap();
+        assert!(failure
+            .to_string()
+            .contains("unknown anonymous token 'no-such-token'"));
+    }
     #[test]
     fn language_context_gates_syntax_rules_by_persisted_activation_signals() {
         let rule = SyntaxRule {

@@ -22,7 +22,7 @@ impl std::error::Error for SourceSnapshotMismatch {}
 
 /// Current index semantics version combining the contract epoch and language profile digest.
 pub const INDEX_SEMANTICS_VERSION: &str = concat!(
-    "17:specs-contract-v1:",
+    "18:specs-contract-v1:",
     env!("ACDD_LANGUAGE_PROFILE_DIGEST")
 );
 
@@ -684,10 +684,9 @@ impl Serialize for NavigationDetails<'_> {
             if semantic.has(NodeDetailKey::PARAM_TYPES) && !has_detail(NodeDetailKey::PARAM_TYPES) {
                 map.serialize_entry(NodeDetailKey::PARAM_TYPES, &ParameterTypesView(semantic))?;
             }
-            if let Some(tests) = semantic.string_tests.as_ref() {
-                if !has_detail(NodeDetailKey::STRING_TESTS) {
-                    map.serialize_entry(NodeDetailKey::STRING_TESTS, tests)?;
-                }
+            let tests = semantic.string_tests.as_ref();
+            if let Some(tests) = tests.filter(|_| !has_detail(NodeDetailKey::STRING_TESTS)) {
+                map.serialize_entry(NodeDetailKey::STRING_TESTS, tests)?;
             }
         }
         for (key, value) in [

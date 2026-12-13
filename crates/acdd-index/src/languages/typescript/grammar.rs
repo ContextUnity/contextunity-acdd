@@ -8,7 +8,9 @@ use super::prototypes::prototype_assignment;
 use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
-use crate::languages::types::{StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec};
+use crate::languages::types::{
+    ErrorBindingSpec, ErrorTextSpec, StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec,
+};
 use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
 pub(super) fn ts_symbol_with_parent(
@@ -224,4 +226,22 @@ static STRING_TESTS: StringTestSpec = StringTestSpec {
         ("!=", Equals),
     ],
     arm: Some(("switch_case", "value")),
+    arm_subject: Some(("switch_statement", "value")),
+    errors: Some(&ERROR_TEXT),
+};
+
+/// TS/JS `catch (error)` binds an error; `error.message`, `error.toString()`, and `String(error)` render one.
+static ERROR_TEXT: ErrorTextSpec = ErrorTextSpec {
+    name_kind: "identifier",
+    groups: &["parenthesized_expression"],
+    bindings: &[ErrorBindingSpec {
+        kind: "catch_clause",
+        parent: None,
+        name_kind: "identifier",
+        tag: None,
+        after: "(",
+    }],
+    methods: &["toString"],
+    functions: &["String"],
+    properties: &["message"],
 };

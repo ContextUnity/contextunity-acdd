@@ -161,6 +161,7 @@ pub const BUILTIN_RULES: &[RuleDecl] = &[
         options: &[count("min_literal_tests", OptionKind::Count(3))],
         ..rule("syntax.text_classifier", Syntax, "builtin", Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
     },
+    rule("syntax.error_text_match", Syntax, "builtin", Warn, Some(HEURISTIC), "Production callable branches on string-literal tests of an error rendered as text.", "Return or match a typed error (an enum or error code) instead of testing the rendered message."),
     RuleDecl {
         options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count("min_literal_tests", OptionKind::Count(3)) }, OptionDecl { max: 100, ..count("min_overlap_percent", OptionKind::Count(60)) }],
         ..rule("duplicates.classifier_overlap", Duplicates, "builtin", Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
