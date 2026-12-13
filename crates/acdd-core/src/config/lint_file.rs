@@ -112,5 +112,6 @@ pub fn architecture_from_lint_yaml(
         }
     }
     merged.validate()?;
+    merged.settings.validate_zones(&merged.zone_names())?;
     Ok(merged)
 }

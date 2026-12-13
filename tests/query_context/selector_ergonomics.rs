@@ -1556,3 +1556,264 @@ fn heuristic_error_text_match_live_lint_matrix() {
         "embedded fail/pass/skip examples hold: {eval:#?}"
     );
 }
+
+#[test]
+fn heuristic_language_hardcode_live_lint_matrix() {
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+
+    const RULE: &str = "arch.language_hardcode";
+    let rust = "pub const KIND: &str = \"function_item\";\npub const RAW: &str = r\"fn\";\npub const SEP: &str = \"::\";\npub const ESCAPED: &str = \"\\u{66}n\";\npub const PAREN: &str = (\"fn\");\npub const ID: &str = \"rust\";\npub const PLAIN: &str = \"quarterly report\";\npub const PUNCT: &str = \"{\";\n// \"fn\" in a comment\n#[cfg(test)]\nmod tests {\n    const IN_TEST: &str = \"fn\";\n}\n";
+    let python = "\"\"\"function_definition\"\"\"\nLANGUAGE = \"rust\"\nESCAPED = \"d\\x65f\"\nBYTES = b\"def\"\nPLAIN = \"hello\"\n\n\ndef run():\n    \"def\"\n    return 1\n";
+    let typescript = "export const A = 'class';\nexport const T = (k: string) => `class${k}`;\nexport const P = \"plain text\";\nexport const U = `class`;\n";
+    let ws = Workspace::new();
+    ws.write("app/kinds.rs", rust);
+    ws.write("app/lang.py", python);
+    ws.write("app/kw.ts", typescript);
+    ws.write("profile/kinds.rs", rust);
+    ws.write("tests/test_kinds.py", python);
+    ws.write("app/kinds.pb.rs", rust);
+    // Documentation, pattern, attribute, concatenated, raw-tagged, CRLF-continued, TSX, and same-line literal forms.
+    ws.write("app/forms.rs", "#![doc = \"function_item\"]\n#[doc = \"function_item\"]\n#[doc(alias = \"struct_item\")]\n#[cfg(feature = \"rust\")]\npub fn k(x: &str) -> u8 {\n    match x {\n        \"function_item\" => 1,\n        \"impl_item\" | \"trait_item\" => 2,\n        _ => 0,\n    }\n}\npub const PAIR: (&str, &str) = (\"fn\", \"fn\");\npub const CONT: &str = \"d\\\r\n    ef\";\n");
+    ws.write("app/forms.py", "\"\"\"function_definition\"\"\"\n(\"function_definition\")\n\"function_\" \"definition\"\nX = \"def\" \"initely\"\nY = \"function_\" \"definition\"\nZ = f\"{X}\" \"def\"\nB = b\"de\" b\"f\"\nM = b\"de\" \"f\"\n\n\ndef f(k):\n    match k:\n        case \"function_definition\":\n            return 1\n    return k\nW = \"d\\\r\nef\"\n");
+    ws.write("app/forms.ts", "type K = \"function_item\";\nexport const A = String.raw`\\u0064ef`;\nexport const B = String.raw`class`;\nexport const C = `\\u0064ef`;\nexport const D = String.raw`a${A}`;\nexport const E = \"d\\\r\nef\";\nexport const F = String . raw`\\u0064ef`;\nexport const G = String /* c */ . raw`\\u0064ef`;\n");
+    ws.write("app/forms.js", "export const A = String.raw`\\u0064ef`;\nexport const B = String . raw`\\u0064ef`;\nexport const C = String /* c */ . raw`\\u0064ef`;\nexport const D = `\\u0064ef`;\n");
+    ws.write(
+        "app/forms.tsx",
+        "export const J = [<br key={\"jsx_self_closing_element\"} />, <p>{\"jsx_element\"}</p>];\n",
+    );
+    ws.write(
+        "app/broken.rs",
+        "pub const X: &str = \"fn\";\nfn broken( {\n",
+    );
+    ws.write(
+        "profile/go.rs",
+        "pub const GO: &str = \"type_switch_statement\";\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let page = options(100);
+    type Found = Vec<(String, u64, u64, String)>;
+    let lint = |rule: &str,
+                target: Option<&str>,
+                architecture: Option<&acdd_core::lint::ArchitectureConfig>|
+     -> Result<Found, String> {
+        let request = LintRequest {
+            target,
+            paths: None,
+            categories: Some(acdd_core::lint::LintCategory::ALL),
+            rule_ids: Some(&[rule.to_owned()]),
+            minimum_severity: None,
+            architecture,
+            workspace_root: Some(ws.root()),
+            page: &page,
+        };
+        let result = run_lint_with_diff(&conn, &request, None).map_err(|e| e.to_string())?;
+        let mut found: Found = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let message = v["message"].as_str().unwrap().to_owned();
+                (
+                    v["path"].as_str().unwrap().to_owned(),
+                    v["line"].as_u64().unwrap(),
+                    v["column"].as_u64().unwrap_or(0),
+                    message,
+                )
+            })
+            .collect();
+        found.sort();
+        Ok(found)
+    };
+    let findings = |target: Option<&str>,
+                    architecture: Option<&acdd_core::lint::ArchitectureConfig>| {
+        lint(RULE, target, architecture).unwrap()
+    };
+    let configured = |settings: &str| {
+        let yaml = format!("zones:\n  shared:\n    - \"app/**\"\n  profile:\n    - \"profile/**\"\nsettings:\n  {RULE}:\n{settings}");
+        acdd_core::config::lint_file::architecture_from_lint_yaml(&[("z.yaml", &yaml)]).unwrap()
+    };
+    let located = |found: &Found| -> Vec<(String, u64)> {
+        found.iter().map(|(p, l, _, _)| (p.clone(), *l)).collect()
+    };
+
+    assert!(
+        findings(None, None).is_empty(),
+        "no zone configured reports nothing"
+    );
+    let flagged = configured("    zones: [shared]\n");
+    let found = findings(None, Some(&flagged));
+    let expected: Vec<(&str, u64)> = vec![
+        ("app/forms.js", 4),
+        ("app/forms.py", 5),
+        ("app/forms.py", 7),
+        ("app/forms.py", 13),
+        ("app/forms.py", 16),
+        ("app/forms.rs", 4),
+        ("app/forms.rs", 7),
+        ("app/forms.rs", 8),
+        ("app/forms.rs", 8),
+        ("app/forms.rs", 12),
+        ("app/forms.rs", 12),
+        ("app/forms.rs", 13),
+        ("app/forms.ts", 1),
+        ("app/forms.ts", 3),
+        ("app/forms.ts", 4),
+        ("app/forms.ts", 6),
+        ("app/forms.tsx", 1),
+        ("app/forms.tsx", 1),
+        ("app/kinds.rs", 1),
+        ("app/kinds.rs", 2),
+        ("app/kinds.rs", 3),
+        ("app/kinds.rs", 4),
+        ("app/kinds.rs", 5),
+        ("app/kinds.rs", 6),
+        ("app/kw.ts", 1),
+        ("app/kw.ts", 4),
+        ("app/lang.py", 2),
+        ("app/lang.py", 3),
+        ("app/lang.py", 4),
+    ];
+    let expected: Vec<(String, u64)> = expected
+        .into_iter()
+        .map(|(p, l)| (p.to_owned(), l))
+        .collect();
+    assert_eq!(
+        located(&found),
+        expected,
+        "zone files only, no test code, generated or unparsable files, comments, documentation strings or attributes, plain, punctuation, interpolated, or mixed byte literals: {found:#?}"
+    );
+    let message = |path: &str, line: u64| {
+        found
+            .iter()
+            .find(|(p, l, _, _)| p == path && *l == line)
+            .unwrap()
+            .3
+            .clone()
+    };
+    let pair = found.iter().filter(|f| f.0 == "app/forms.rs" && f.1 == 12);
+    let pair: Vec<_> = pair
+        .map(|f| (f.2, f.3.contains("\"fn\" repeats")))
+        .collect();
+    assert_eq!(pair, [(33, true), (39, true)], "one finding per occurrence");
+    for (_, _, _, text) in found.iter().filter(|f| f.0 == "app/forms.tsx") {
+        assert!(
+            text.contains("grammar node kind of javascript, typescript"),
+            "{text}"
+        );
+    }
+    for (path, line, needle) in [
+        ("app/kinds.rs", 1, "grammar node kind of rust"),
+        ("app/kinds.rs", 2, "keyword of rust"),
+        ("app/kinds.rs", 4, "keyword of rust"),
+        ("app/kinds.rs", 3, "syntax token of rust"),
+        ("app/kinds.rs", 6, "language id of rust"),
+        ("app/lang.py", 2, "language id of rust"),
+        ("app/lang.py", 3, "keyword of python"),
+        ("app/kw.ts", 1, "keyword of "),
+        (
+            "app/forms.ts",
+            3,
+            "grammar node kind of javascript, typescript, vue; keyword of ",
+        ),
+        ("app/forms.js", 4, "\"def\""),
+        ("app/forms.ts", 4, "\"def\""),
+        ("app/forms.ts", 6, "\"def\""),
+        ("app/forms.py", 5, "\"function_definition\""),
+        ("app/forms.py", 7, "\"def\""),
+        ("app/forms.py", 16, "\"def\""),
+        ("app/forms.rs", 4, "language id of rust"),
+        ("app/forms.rs", 13, "\"def\""),
+    ] {
+        let text = message(path, line);
+        assert!(text.contains(needle), "{path}:{line} {needle} in {text}");
+    }
+    assert!(
+        message("app/lang.py", 3).contains("\"def\""),
+        "an escaped literal is reported in decoded form"
+    );
+    let scoped = findings(Some("app/lang.py"), Some(&flagged));
+    assert_eq!(
+        located(&scoped),
+        [
+            ("app/lang.py".to_owned(), 2),
+            ("app/lang.py".to_owned(), 3),
+            ("app/lang.py".to_owned(), 4)
+        ]
+    );
+
+    let both = findings(None, Some(&configured("    zones: [shared, profile]\n")));
+    assert!(both.iter().any(|(p, _, _, _)| p == "profile/kinds.rs"));
+    assert_eq!(
+        both.iter().any(|(p, _, _, _)| p == "profile/go.rs"),
+        cfg!(feature = "lang-go"),
+        "a compiled-out grammar contributes no vocabulary"
+    );
+    let parse = lint("syntax.parse", Some("app/broken.rs"), Some(&flagged)).unwrap();
+    assert_eq!(located(&parse), [("app/broken.rs".to_owned(), 2)]);
+    assert!(findings(None, Some(&configured("    zones: []\n"))).is_empty());
+    assert!(findings(
+        None,
+        Some(&configured("    enabled: false\n    zones: [shared]\n"))
+    )
+    .is_empty());
+
+    let reader = acdd_index::db::CodeMapReader::open(&ws.db_path(), ws.root()).unwrap();
+    let eval = acdd_index::db::lint::eval_rules(&acdd_index::db::lint::RuleEvalRequest {
+        reader: Some(&reader),
+        architecture: None,
+        rule_ids: Some(&[RULE.to_owned()]),
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(
+        (
+            eval["summary"]["fixtures_total"].as_u64(),
+            eval["summary"]["errors"].as_u64()
+        ),
+        (Some(10), Some(0)),
+        "embedded fail/pass/skip examples hold: {eval:#?}"
+    );
+
+    // Without an explicit architecture the persisted adapter's is read, its zone names validated as in the merge.
+    drop(reader);
+    let writer = rusqlite::Connection::open(ws.db_path()).unwrap();
+    let persist = |architecture: &serde_json::Value| {
+        let raw: String = writer
+            .query_row(
+                "SELECT value FROM metadata WHERE key='adapter'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut adapter: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        adapter["architecture"] = architecture.clone();
+        writer
+            .execute(
+                "UPDATE metadata SET value=?1 WHERE key='adapter'",
+                [adapter.to_string()],
+            )
+            .unwrap();
+    };
+    let mut persisted = serde_json::to_value(&flagged).unwrap();
+    persist(&persisted);
+    assert_eq!(
+        findings(None, None),
+        found,
+        "a persisted declared zone round-trips"
+    );
+    persisted["zones"].as_object_mut().unwrap().remove("shared");
+    persist(&persisted);
+    let rejected = lint(RULE, None, None).unwrap_err();
+    assert!(
+        rejected.contains("undeclared zone 'shared'; declared zones: profile"),
+        "{rejected}"
+    );
+
+    // Source changed since indexing: the rule fails closed on the preloaded digest, while an explicitly selected
+    // unrelated rule never starts its source pass.
+    ws.write("app/forms.rs", "pub const CHANGED: &str = \"fn\";\n");
+    let stale = lint(RULE, None, Some(&flagged)).unwrap_err();
+    assert!(stale.contains("source changed since indexing"), "{stale}");
+    assert!(lint("syntax.text_classifier", None, Some(&flagged)).is_ok());
+}

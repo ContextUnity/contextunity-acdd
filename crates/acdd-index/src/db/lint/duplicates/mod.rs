@@ -215,6 +215,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 severity,
                 path: first_path.clone(),
                 line: Some(first_loc.line),
+                column: None,
                 message: format!(
                     "{} duplicate of '{}' ({} lines across {} locations)",
                     g.match_type,
@@ -261,6 +262,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
             severity: LintSeverity::Warn,
             path: hint.probe_path.clone(),
             line: Some(hint.probe_line),
+            column: None,
             message,
             invariant: None,
             rule_source: None,

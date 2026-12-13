@@ -7,7 +7,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use serde_yaml::Mapping;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 
 /// Declared type and default of one named rule option (counts are integers `>= 1`).
@@ -21,6 +21,8 @@ pub enum OptionKind {
     CountRequired,
     /// List of non-empty names (empty by default).
     Names,
+    /// List of declared zone names, checked against the merged zones (empty by default).
+    Zones,
 }
 
 /// One named option declared by a built-in rule.
@@ -37,6 +39,7 @@ impl OptionDecl {
     fn expected(&self) -> String {
         match self.kind {
             OptionKind::Names => "a list of non-empty strings".to_owned(),
+            OptionKind::Zones => "a list of declared zone names".to_owned(),
             _ => format!("an integer in 1..={}", self.max),
         }
     }
@@ -44,10 +47,10 @@ impl OptionDecl {
     /// Check `value` against the declared type and bounds.
     fn accepts(&self, value: &OptionValue) -> bool {
         match (self.kind, value) {
-            (OptionKind::Names, OptionValue::Names(names)) => {
+            (OptionKind::Names | OptionKind::Zones, OptionValue::Names(names)) => {
                 names.iter().all(|n| !n.trim().is_empty())
             }
-            (OptionKind::Names, _) | (_, OptionValue::Names(_)) => false,
+            (OptionKind::Names | OptionKind::Zones, _) | (_, OptionValue::Names(_)) => false,
             (_, OptionValue::Count(n)) => (1..=self.max).contains(n),
         }
     }
@@ -165,6 +168,10 @@ pub const BUILTIN_RULES: &[RuleDecl] = &[
     RuleDecl {
         options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count("min_literal_tests", OptionKind::Count(3)) }, OptionDecl { max: 100, ..count("min_overlap_percent", OptionKind::Count(60)) }],
         ..rule("duplicates.classifier_overlap", Duplicates, "builtin", Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
+    },
+    RuleDecl {
+        options: &[count("zones", OptionKind::Zones)],
+        ..rule("arch.language_hardcode", Arch, "builtin", Warn, Some(HEURISTIC), "String literal in a configured zone equals a grammar node kind, keyword, language id, or profile-declared syntax token.", "Read the language knowledge from the language profile or loaded grammar instead of repeating it as a literal in language-agnostic code.")
     },
     rule("dead_tails.unreachable", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
     rule("dead_tails.phantom_tested", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
@@ -442,7 +449,7 @@ impl<'a> ResolvedRule<'a> {
         }
         for opt in self.decl.options {
             let value = match opt.kind {
-                OptionKind::Names => Some(json!(self.names(opt.name))),
+                OptionKind::Names | OptionKind::Zones => Some(json!(self.names(opt.name))),
                 _ => self.count(opt.name).map(|n| json!(n)),
             };
             if let Some(value) = value {
@@ -583,6 +590,40 @@ impl RuleSettings {
         enabled
             .filter_map(|(_, over)| over.common.invariant.as_deref().map(str::trim))
             .filter(|inv| !inv.is_empty())
+    }
+
+    /// `(rule id, option name, zone)` of every zone named by a zone-list option of an override.
+    pub fn zone_refs(&self) -> impl Iterator<Item = (&str, &'static str, &str)> + '_ {
+        self.0.keys().flat_map(|id| {
+            let options = RuleDecl::find(id).into_iter().flat_map(|decl| decl.options);
+            let zones = options.filter(|opt| opt.kind == OptionKind::Zones);
+            zones.flat_map(|opt| {
+                let names = self.rule(id).names(opt.name);
+                names
+                    .iter()
+                    .map(|zone| (id.as_str(), opt.name, zone.as_str()))
+            })
+        })
+    }
+
+    /// Check that every zone-list option names a zone of `known`, listing the declared zones otherwise.
+    pub fn validate_zones(&self, known: &BTreeSet<String>) -> Result<(), AcddError> {
+        let mut undeclared = self
+            .zone_refs()
+            .filter(|(_, _, zone)| !known.contains(*zone));
+        let Some((id, option, zone)) = undeclared.next() else {
+            return Ok(());
+        };
+        let mut declared = known
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if declared.is_empty() {
+            declared = "(none)".to_owned();
+        }
+        let source = &self.0[id].source;
+        Err(schema_invalid(format!("settings.{id}.{option} in '{source}' names undeclared zone '{zone}'; declared zones: {declared}")))
     }
 
     /// Validate every override against its declaration (ids, options, types, bounds, constraints).

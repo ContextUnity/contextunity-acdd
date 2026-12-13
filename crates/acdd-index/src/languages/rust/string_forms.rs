@@ -15,6 +15,11 @@ pub(super) static LITERALS: StringLiteralSpec = StringLiteralSpec {
     bell_escape: false,
     utf16_surrogates: false,
     identity_unknown_escapes: false,
+    concat: None,
+    raw_tag: None,
+    doc_statements: &[],
+    doc_groups: &[],
+    doc_attribute: Some(("attribute", "doc")),
 };
 
 pub(super) static TESTS: StringTestSpec = StringTestSpec {

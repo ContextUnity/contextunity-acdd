@@ -24,23 +24,26 @@ pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> boo
         || index.scope.is_excluded_linked_workspace(&node.path)
 }
 
-/// Pushes a finding of built-in rule `rule_id` at its declared category and resolved severity and invariant.
-pub(in crate::db::lint) fn push_violation(
-    violations: &mut Vec<LintViolation>,
+/// Pushes a finding of built-in rule `rule_id` at its declared category and resolved severity and invariant,
+/// returning it for rule-specific fields such as its column.
+pub(in crate::db::lint) fn push_violation<'v>(
+    violations: &'v mut Vec<LintViolation>,
     cfg: &ArchitectureConfig,
     rule_id: &str,
     loc: (String, Option<usize>, Option<String>, Option<String>),
     message: String,
     suggestion: &str,
-) {
+) -> &'v mut LintViolation {
     let (path, line, symbol, target) = loc;
     let rule = cfg.settings.rule(rule_id);
+    let pushed = violations.len();
     violations.push(LintViolation {
         category: rule.decl.category,
         rule_id: rule_id.to_owned(),
         severity: rule.severity(),
         path,
         line,
+        column: None,
         message,
         invariant: rule.invariant().map(str::to_owned),
         rule_source: None,
@@ -49,4 +52,5 @@ pub(in crate::db::lint) fn push_violation(
         suggestion: Some(suggestion.to_owned()),
         fix: Some(suggestion.to_owned()),
     });
+    &mut violations[pushed]
 }

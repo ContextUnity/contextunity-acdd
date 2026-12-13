@@ -12,7 +12,7 @@ use crate::models::{
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context as _, Result};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,6 +45,9 @@ pub struct LintViolation {
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// 1-based column telling apart findings of one rule on the same line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariant: Option<String>,
@@ -68,10 +71,12 @@ pub(super) enum ArchSourceProvider<'a> {
 }
 
 impl ArchSourceProvider<'_> {
+    /// The source of `path`; a disk read is verified against the digest preloaded in `index`.
     pub(super) fn read_source<'a>(
         &'a self,
         conn: &Connection,
         cache: &mut crate::db::source::VerifiedSourceCache,
+        index: &LintIndexData,
         path: &str,
     ) -> Result<std::borrow::Cow<'a, str>> {
         match self {
@@ -80,7 +85,12 @@ impl ArchSourceProvider<'_> {
                     .map(String::as_str)
                     .ok_or_else(|| anyhow::anyhow!("missing in-memory source for '{path}'"))?,
             )),
-            Self::Disk(Some(root)) => Ok(std::borrow::Cow::Owned(cache.read(conn, root, path)?)),
+            Self::Disk(Some(root)) => {
+                let file = index.files.get(path);
+                let file = file.with_context(|| format!("'{path}' is not indexed"))?;
+                let source = cache.read_with_digest(conn, root, path, &file.digest)?;
+                Ok(std::borrow::Cow::Owned(source))
+            }
             Self::Disk(None) => unreachable!(),
         }
     }
@@ -332,6 +342,8 @@ const STRING_TEST_FACTS_SQL: &str = "WITH RECURSIVE up(start, cur, kind, depth) 
 pub(super) struct IndexedFile {
     pub(super) language: Option<String>,
     pub(super) is_test: bool,
+    /// Indexed content digest that a verified source read must match.
+    pub(super) digest: String,
 }
 
 #[derive(Debug, Clone)]
@@ -427,7 +439,7 @@ impl LintIndexData {
         let mut files = BTreeMap::new();
         {
             let mut stmt =
-                conn.prepare("SELECT path, language, is_test FROM files ORDER BY path")?;
+                conn.prepare("SELECT path, language, is_test, digest FROM files ORDER BY path")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let path: String = row.get(0)?;
@@ -438,6 +450,7 @@ impl LintIndexData {
                     IndexedFile {
                         language,
                         is_test: is_test != 0,
+                        digest: row.get(3)?,
                     },
                 );
             }

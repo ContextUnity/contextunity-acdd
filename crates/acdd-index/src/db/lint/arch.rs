@@ -152,6 +152,7 @@ fn push_arch_violation(
         severity: loaded.spec.severity(),
         path,
         line,
+        column: None,
         message: full_msg,
         invariant: loaded.spec.invariant().map(str::to_owned),
         rule_source: loaded.source.clone(),
@@ -1185,7 +1186,7 @@ fn eval_ast_patterns_batched(
         match_limit,
         timeout,
         true,
-        |path| sources.read_source(conn, source_cache, path),
+        |path| sources.read_source(conn, source_cache, index, path),
         |path, line| index.is_test_location(path, line),
         |loaded, path, line, matched_text| {
             let msg = format!("forbidden AST pattern match `{matched_text}`");

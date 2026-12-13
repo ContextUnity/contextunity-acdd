@@ -9,7 +9,7 @@ use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
 use crate::languages::types::{
-    ErrorBindingSpec, ErrorTextSpec, StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec,
+    ErrorBindingSpec, ErrorTextSpec, RawTagSpec, StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec,
 };
 use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
@@ -141,6 +141,7 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     mutations: mutations::TS_KINDS,
     string_literals: Some(&STRING_LITERALS),
     string_tests: Some(&STRING_TESTS),
+    syntax_tokens: &["=>"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -188,6 +189,7 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     mutations: mutations::JS_KINDS,
     string_literals: Some(&STRING_LITERALS),
     string_tests: Some(&STRING_TESTS),
+    syntax_tokens: &["=>"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -204,6 +206,15 @@ static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
     bell_escape: false,
     utf16_surrogates: true,
     identity_unknown_escapes: true,
+    concat: None,
+    raw_tag: Some(RawTagSpec {
+        call: ("call_expression", "function"),
+        member: "member_expression",
+        parts: [("object", "String"), ("property", "raw")],
+    }),
+    doc_statements: &[],
+    doc_groups: &[],
+    doc_attribute: None,
 };
 
 /// TS/JS string-test calls, operators, and switch-case arms.

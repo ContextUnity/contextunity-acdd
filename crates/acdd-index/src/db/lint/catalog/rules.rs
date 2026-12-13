@@ -60,6 +60,7 @@ pub(in crate::db::lint) fn resolve_architecture<'a>(
             let cfg: ArchitectureConfig = serde_json::from_value(arch_val.clone())
                 .context("invalid persisted adapter architecture")?;
             cfg.validate()?;
+            cfg.settings.validate_zones(&cfg.zone_names())?;
             return Ok(Cow::Owned(cfg));
         }
     }
@@ -124,6 +125,7 @@ fn doc_rule_violation(
         severity: LintSeverity::Error,
         path: source.path.clone(),
         line: Some(source.line),
+        column: None,
         message,
         invariant,
         rule_source: Some(source),
@@ -222,6 +224,7 @@ pub(in crate::db::lint) fn load_all_rules(
     append_embedded_rules(arch, &mut seen_ids, &mut out.rules);
 
     let mut referenced_zones: BTreeSet<&str> = BTreeSet::new();
+    referenced_zones.extend(arch.settings.zone_refs().map(|(_, _, zone)| zone));
     for loaded in &out.rules {
         for zone in &loaded.spec.zones {
             referenced_zones.insert(zone.as_str());
@@ -245,6 +248,7 @@ pub(in crate::db::lint) fn load_all_rules(
                 severity: LintSeverity::Warn,
                 path: RuleSource::LINT_CONFIG.to_owned(),
                 line: None,
+                column: None,
                 message: format!(
                     "declared architecture zone '{zone}' is not referenced by any lint configuration rule or indexed acdd-rule block"
                 ),

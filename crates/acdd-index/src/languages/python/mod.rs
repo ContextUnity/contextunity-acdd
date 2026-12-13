@@ -181,6 +181,7 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     mutations: mutations::KINDS,
     string_literals: Some(&string_forms::LITERALS),
     string_tests: Some(&string_forms::TESTS),
+    syntax_tokens: &["@"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 

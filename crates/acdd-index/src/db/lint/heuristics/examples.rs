@@ -145,3 +145,56 @@ pub(super) fn error_text_match() -> [Vec<RuleExampleFixture>; 3] {
         ],
     ]
 }
+
+const RUST_KIND: &str = "pub const KIND: &str = \"function_item\";\n";
+const PYTHON_LANGUAGE: &str = "LANGUAGE = \"rust\"\n";
+
+/// Examples run with every fixture file taken as a member of the configured zones.
+pub(super) fn language_hardcode() -> [Vec<RuleExampleFixture>; 3] {
+    [
+        vec![
+            single_fixture("rust_node_kind", "src/kind.rs", RUST_KIND),
+            single_fixture(
+                "rust_syntax_token",
+                "src/sep.rs",
+                "pub const SEPARATOR: &str = \"::\";\n",
+            ),
+            single_fixture("python_language_id", "app/lang.py", PYTHON_LANGUAGE),
+            single_fixture(
+                "typescript_keyword",
+                "app/keyword.ts",
+                "export const KEYWORD = \"class\";\n",
+            ),
+        ],
+        vec![
+            single_fixture(
+                "rust_unrelated_literal",
+                "src/title.rs",
+                "pub const TITLE: &str = \"quarterly report\";\n",
+            ),
+            single_fixture(
+                "python_unrelated_literal",
+                "app/title.py",
+                "TITLE = \"quarterly report\"\n",
+            ),
+            single_fixture(
+                "typescript_interpolated_template",
+                "app/tpl.ts",
+                "export const kind = (k: string) => `class${k}`;\n",
+            ),
+        ],
+        vec![
+            single_fixture(
+                "python_test_code_ignored",
+                "tests/test_lang.py",
+                PYTHON_LANGUAGE,
+            ),
+            single_fixture("rust_generated_file_ignored", "src/kind.pb.rs", RUST_KIND),
+            single_fixture(
+                "python_documentation_string_ignored",
+                "app/doc.py",
+                "def run():\n    \"function_definition\"\n    return 1\n",
+            ),
+        ],
+    ]
+}

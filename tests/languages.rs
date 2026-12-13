@@ -178,6 +178,12 @@ fn string_test_facts_extract_decode_and_round_trip_per_profile() {
   return 0;
 }
 "#.to_owned(), owned(&[(Equals, "\u{1F600}"), (Equals, "\u{8}\u{c}\u{b}"), (Prefix, "c/"), (Equals, "q"), (Equals, "q"), (Equals, "a")])),
+        // Adjacent fragments join into one literal unless one interpolates or byte and text fragments mix.
+        ("concat.py", "python", "def classify(p, k):\n    if p == \"a\" \"b\" or p == b\"o\" b\"k\" or p == f\"{k}\" \"x\" or p == b\"m\" \"n\":\n        return 1\n    return 0\n".to_owned(), owned(&[(Equals, "ab"), (Equals, "ok")])),
+        // An escaped CRLF line break continues the line like an escaped LF.
+        ("crlf.rs", "rust", "fn classify(p: &str) -> u8 {\n    if p == \"a\\\r\n        b\" { return 1; }\n    0\n}\n".to_owned(), owned(&[(Equals, "ab")])),
+        ("crlf.py", "python", "def classify(p):\n    if p == \"a\\\r\n    b\":\n        return 1\n    return 0\n".to_owned(), owned(&[(Equals, "a    b")])),
+        ("crlf.ts", "typescript", "export function classify(p: string): number {\n  if (p === \"a\\\r\nb\") return 1;\n  return 0;\n}\n".to_owned(), owned(&[(Equals, "ab")])),
         ("a.sh", "bash","classify() {\n  [ \"$1\" = \"x\" ]\n}\n".to_owned(), Vec::new()),
         ("many.py", "python", format!("def classify(p):\n{many}    return 0\n"), (0..32).map(|i| (Equals, format!("v{i}"))).collect()),
     ];

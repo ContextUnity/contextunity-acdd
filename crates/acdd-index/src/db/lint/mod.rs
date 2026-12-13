@@ -149,6 +149,8 @@ pub fn run_lint_with_diff(
         &mut index,
         arch_cfg.as_ref(),
         &categories,
+        request.rule_ids,
+        ArchSourceProvider::Disk(request.workspace_root),
         &mut violations,
     )?;
     let run_dups = categories.contains(&LintCategory::Duplicates);
@@ -197,6 +199,7 @@ pub fn run_lint_with_diff(
             .cmp(&a.severity)
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.line.unwrap_or(0).cmp(&b.line.unwrap_or(0)))
+            .then_with(|| a.column.cmp(&b.column))
             .then_with(|| a.rule_id.cmp(&b.rule_id))
             .then_with(|| a.message.cmp(&b.message))
             .then_with(|| a.symbol.cmp(&b.symbol))
