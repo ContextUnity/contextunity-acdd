@@ -1,7 +1,7 @@
-use acdd_core::contracts::facts::EntrypointCategory;
 use super::template_loaders;
 use crate::ast::syntax::{field, scope_bindings, text, ScopeBindings};
 use crate::models::Facts;
+use acdd_core::contracts::facts::EntrypointCategory;
 use std::collections::{HashMap, HashSet};
 pub(crate) use template_loaders::{BindingWriteCollector, BindingWrites};
 use tree_sitter::Node as Syntax;

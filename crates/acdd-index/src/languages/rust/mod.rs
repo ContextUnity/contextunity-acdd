@@ -4,22 +4,21 @@ use crate::ast::syntax::{field, symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::LanguageProfile;
 use crate::languages::types::{
-    call, workspace_path, AstSearchCapabilities, AstSearchProbe,
-    ImportPath, LanguageFamily, LanguageFileState, RustFileState, SymbolMetadata,
-    SyntaxContext, SyntaxGrammarSpec,
+    call, workspace_path, AstSearchCapabilities, AstSearchProbe, ImportPath, LanguageFamily,
+    LanguageFileState, RustFileState, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
 };
 use crate::models::{Facts, ReceiverHint, Reference};
 use std::path::Path;
 
 mod callable_args;
-mod grammar;
 pub(crate) mod cli_registration;
+mod grammar;
 mod macros;
 pub(super) mod mutations;
 mod params;
-mod string_forms;
 pub(crate) mod patterns;
 mod registrations;
+mod string_forms;
 pub(crate) mod value_flow;
 pub(crate) mod visibility;
 use callable_args::{

@@ -1,4 +1,3 @@
-use acdd_core::contracts::facts::TestRole;
 use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
 use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
@@ -11,6 +10,7 @@ use crate::languages::types::{
     SyntaxContext, SyntaxGrammarSpec, TypeScriptFileState,
 };
 use crate::models::{Facts, Node, ReceiverHint};
+use acdd_core::contracts::facts::TestRole;
 use std::collections::HashMap;
 use std::path::Path;
 

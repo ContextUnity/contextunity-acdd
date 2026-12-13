@@ -77,7 +77,7 @@ State operations map symmetrically across the flat CLI and five state MCP tools 
 | Blackboard | `acdd_blackboard(action: "read \| post \| wait")` | `acdd blackboard --action read\|post\|wait` | Scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing and bounded wait |
 
 - **Optional `worktree` selector**: supported across all 17 built-in MCP tools and `<domain>_<name>` plugin tools (see [CLI reference](cli.md) and [MCP tools](mcp-tools.md)). Out-of-workflow `roadmap` and `draft` actions are excluded from MCP `acdd_state` and fail closed with redirect hints to CLI `acdd roadmap` and `acdd draft`.
-- **Enforced invariants (`[ENFORCED]`)**: in Tier 6 `ClaimResp.context_lenses`, `docs.invariants` marks invariants backed by `.acdd/lint/*.yaml` `rules` or `acdd-rule` blocks with `[ENFORCED]`.
+- **Enforced invariants (`[ENFORCED]`)**: in Tier 6 `ClaimResp.context_lenses`, `docs.invariants` marks invariants backed by `.acdd/lint/*.yaml` `rules`, `settings:` `invariant` entries, or `acdd-rule` blocks with `[ENFORCED]`.
 - **Scoped vs. workspace lint checks**: `code.lint` runs scoped to the task's files on task gates and workspace-wide on root gates, binding `index_generation` and `live_files_digest` into `execution_digest`.
 
 ---
