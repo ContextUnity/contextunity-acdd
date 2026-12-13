@@ -80,6 +80,52 @@ fn acdd_lint_gate_blocking_scoping_freshness_enforced_and_docs_profile() {
         .expect_err("invalid category must fail closed");
     assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid);
 
+    // 1b. No code index: docs.invariants derives [ENFORCED] from enabled `.acdd/lint` rules only.
+    let no_db = Workspace::with_files(&[
+        ("acdd.yaml", "roots: [src, docs]\n"),
+        (
+            ".acdd/lint/rules.yaml",
+            "rules:\n  - {id: INV-ON-LINT, kind: forbid_dependency, from: {paths: [src/a/**]}, to: {paths: [src/b/**]}}\n  - {id: INV-OFF-LINT, enabled: false, kind: forbid_dependency, from: {paths: [src/b/**]}, to: {paths: [src/a/**]}}\n",
+        ),
+        (
+            "docs/architecture/rules.md",
+            "# Rules\n\n> - INV-ON-LINT: a must not use b.\n> - INV-OFF-LINT: b must not use a.\n",
+        ),
+    ]);
+    let no_db_adapter = acdd_core::config::load_adapter(no_db.root(), None).unwrap();
+    let no_db_items = build_domain_providers(no_db.root(), &no_db_adapter, None, Vec::new())
+        .unwrap()
+        .provide_context(
+            "docs.invariants",
+            &acdd_core::ports::DomainContextReq {
+                run_id: acdd_core::contracts::ids::RunId::new("no-db").unwrap(),
+                node_cursor: "t1.build".parse().unwrap(),
+                gate_id: acdd_core::contracts::ids::GateId::new("build").unwrap(),
+                workspace_root: no_db.root().to_path_buf(),
+                worktree: no_db.root().to_path_buf(),
+                admitted_scope: Vec::new(),
+                target: None,
+                max_bytes: 16_384,
+                path_policy: Default::default(),
+                baseline_ref: None,
+                candidate_tree: None,
+                candidate_object_dir: None,
+                rejected_claim_trees: Vec::new(),
+                reserved_task_scopes: Vec::new(),
+                lens_globs: Vec::new(),
+                citation_text: None,
+                params: Value::Null,
+            },
+        )
+        .unwrap();
+    for (id, enforced) in [("INV-ON-LINT", true), ("INV-OFF-LINT", false)] {
+        let item = no_db_items["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|i| i["id"] == id))
+            .unwrap_or_else(|| panic!("{id} in no-index docs.invariants: {no_db_items}"));
+        assert_eq!(item["enforced"] == true, enforced, "{id}: {item}");
+    }
+
     // 2. Host CodeDomainProvider + DocsDomainProvider: task scoping, gate blocking, [ENFORCED], and freshness drift.
     let ws = Workspace::with_files(&[
         (
@@ -1393,7 +1439,7 @@ pub fn new_masked_clone(x: i32) -> i32 {
         fs::write(root.join("acdd.yaml"), "lint_dirs:\n  - .acdd/lint\n").unwrap();
         fs::write(
             root.join(".acdd/lint/zones.yaml"),
-            "complexity:\n  severity: warn\n  max_file_prod_lines: 10\n  max_file_prod_lines_error: 20\nzones:\n  src:\n    - \"src/**\"\n",
+            "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    max_file_prod_lines: 10\n    max_file_prod_lines_error: 20\nzones:\n  src:\n    - \"src/**\"\n",
         )
         .unwrap();
         let existing_monolith = providers

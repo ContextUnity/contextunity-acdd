@@ -14,13 +14,15 @@ use super::duplicates::{
 use super::types::{is_archived_path, is_test_context_path};
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use crate::typed_facts::TypedFacts;
+use acdd_core::lint::ArchitectureConfig;
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
+use rusqlite::Connection;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use types::{
-    EditPulseFinding, EditPulseReport, LiveCodeFile, LiveDocFile, MAX_PULSE_LINES, PRIORITY_CLONE,
-    PRIORITY_REUSE_HINT, PRIORITY_SYNTAX_OR_ERROR,
+    severity_priority, EditPulseFinding, EditPulseReport, LiveCodeFile, LiveDocFile,
+    MAX_PULSE_LINES, PRIORITY_CLONE, PRIORITY_REUSE_HINT, PRIORITY_WARN_RULE,
 };
 
 fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize)>) {
@@ -41,6 +43,91 @@ fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize
     let file_is_test =
         is_test_context_path(rel) || (non_module_total > 0 && non_module_total == non_module_test);
     (file_is_test, test_spans)
+}
+
+/// Live `syntax.parse` finding at the resolved severity priority (`None` priority = rule disabled).
+fn parse_finding(
+    priority: Option<u8>,
+    rel: &str,
+    line: usize,
+    message: String,
+) -> Option<EditPulseFinding> {
+    priority.map(|p| EditPulseFinding::new(p, "syntax", rel.to_owned(), line, message))
+}
+
+/// Clone and reuse-hint advisories for the live files, honoring the resolved `duplicates.*` enablement and severity.
+fn push_duplicate_advisories(
+    conn: Option<&Connection>,
+    live_code: &[LiveCodeFile],
+    suppressed_paths: &HashSet<String>,
+    arch: &ArchitectureConfig,
+    findings: &mut Vec<EditPulseFinding>,
+) {
+    let dirty_paths: Vec<String> = live_code.iter().map(|f| f.path.clone()).collect();
+    let dirty_set: HashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
+    let live_overlays: Vec<LiveDuplicateFile<'_>> = live_code
+        .iter()
+        .map(|f| LiveDuplicateFile {
+            path: &f.path,
+            typed: &f.typed,
+            unchanged_callables: f.unchanged_callables.as_ref(),
+        })
+        .collect();
+    let scan = DuplicateScanRequest {
+        scope: "",
+        probe_paths: Some(&dirty_paths),
+        min_lines: 5,
+    };
+    let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
+    let Ok(dups) =
+        collect_symbol_duplicates_with_live(conn, &scan, &live_overlays, &suppressed_refs)
+    else {
+        return;
+    };
+    let clone_groups = dups.groups.iter().filter_map(|group| {
+        let rule = arch
+            .settings
+            .rule(&format!("duplicates.{}", group.match_type));
+        let priority = severity_priority(rule.severity(), PRIORITY_CLONE);
+        rule.enabled().then_some((group, priority))
+    });
+    for (group, priority) in clone_groups.take(MAX_PULSE_LINES) {
+        let loc = group
+            .locations
+            .iter()
+            .find(|l| dirty_set.contains(dups.candidates[l.candidate_idx].path.as_str()))
+            .or_else(|| group.locations.first());
+        if let Some(loc) = loc {
+            let cand = &dups.candidates[loc.candidate_idx];
+            findings.push(EditPulseFinding::new(
+                priority,
+                "clone",
+                cand.path.clone(),
+                loc.line,
+                format!(
+                    "{} duplicate `{}` ({} lines across {} locations)",
+                    group.match_type,
+                    cand.name,
+                    group.line_count,
+                    group.locations.len()
+                ),
+            ));
+        }
+    }
+    let reuse = arch.settings.rule("duplicates.reuse_hint");
+    let hint_limit = if reuse.enabled() { 2 } else { 0 };
+    for hint in dups.reuse_hints.iter().take(hint_limit) {
+        findings.push(EditPulseFinding::new(
+            severity_priority(reuse.severity(), PRIORITY_REUSE_HINT),
+            "reuse_hint",
+            hint.probe_path.clone(),
+            hint.probe_line,
+            format!(
+                "reuse candidate `{}` in {}:{} ({} callers)",
+                hint.owner_name, hint.owner_path, hint.owner_line, hint.inbound_callers
+            ),
+        ));
+    }
 }
 
 /// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot.
@@ -105,6 +192,10 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
     let conn = request.reader.map(|r| r.conn());
     let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
     let known_zones = arch_cfg.zone_names();
+    let parse = arch_cfg.settings.rule("syntax.parse");
+    let parse_priority = parse
+        .enabled()
+        .then(|| severity_priority(parse.severity(), PRIORITY_WARN_RULE));
 
     let mut live_code: Vec<LiveCodeFile> = Vec::new();
     let mut base_typed_by_idx: Vec<Option<TypedFacts>> = Vec::new();
@@ -139,25 +230,18 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         };
         let typed = match crate::ast::extract_typed(&rel, lang, &source) {
             Ok(typed) => {
-                for err in &typed.facts.errors {
-                    report.findings.push(EditPulseFinding::new(
-                        PRIORITY_SYNTAX_OR_ERROR,
-                        "syntax",
-                        rel.clone(),
-                        err.line,
-                        err.message.clone(),
-                    ));
-                }
+                report
+                    .findings
+                    .extend(typed.facts.errors.iter().filter_map(|err| {
+                        parse_finding(parse_priority, &rel, err.line, err.message.clone())
+                    }));
                 typed
             }
             Err(err) => {
-                report.findings.push(EditPulseFinding::new(
-                    PRIORITY_SYNTAX_OR_ERROR,
-                    "syntax",
-                    rel,
-                    1,
-                    format!("parse error while extracting live AST: {err}"),
-                ));
+                let message = format!("parse error while extracting live AST: {err}");
+                report
+                    .findings
+                    .extend(parse_finding(parse_priority, &rel, 1, message));
                 continue;
             }
         };
@@ -197,61 +281,13 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         if !sig_pairs.is_empty() {
             signatures::evaluate_signature_changes(conn, &sig_pairs, &mut report.findings)?;
         }
-        let dirty_paths: Vec<String> = live_code.iter().map(|f| f.path.clone()).collect();
-        let dirty_set: HashSet<&str> = dirty_paths.iter().map(String::as_str).collect();
-        let live_overlays: Vec<LiveDuplicateFile<'_>> = live_code
-            .iter()
-            .map(|f| LiveDuplicateFile {
-                path: &f.path,
-                typed: &f.typed,
-                unchanged_callables: f.unchanged_callables.as_ref(),
-            })
-            .collect();
-        let scan = DuplicateScanRequest {
-            scope: "",
-            probe_paths: Some(&dirty_paths),
-            min_lines: 5,
-        };
-        let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
-        if let Ok(dups) =
-            collect_symbol_duplicates_with_live(conn, &scan, &live_overlays, &suppressed_refs)
-        {
-            for group in dups.groups.iter().take(MAX_PULSE_LINES) {
-                let loc = group
-                    .locations
-                    .iter()
-                    .find(|l| dirty_set.contains(dups.candidates[l.candidate_idx].path.as_str()))
-                    .or_else(|| group.locations.first());
-                if let Some(loc) = loc {
-                    let cand = &dups.candidates[loc.candidate_idx];
-                    report.findings.push(EditPulseFinding::new(
-                        PRIORITY_CLONE,
-                        "clone",
-                        cand.path.clone(),
-                        loc.line,
-                        format!(
-                            "{} duplicate `{}` ({} lines across {} locations)",
-                            group.match_type,
-                            cand.name,
-                            group.line_count,
-                            group.locations.len()
-                        ),
-                    ));
-                }
-            }
-            for hint in dups.reuse_hints.iter().take(2) {
-                report.findings.push(EditPulseFinding::new(
-                    PRIORITY_REUSE_HINT,
-                    "reuse_hint",
-                    hint.probe_path.clone(),
-                    hint.probe_line,
-                    format!(
-                        "reuse candidate `{}` in {}:{} ({} callers)",
-                        hint.owner_name, hint.owner_path, hint.owner_line, hint.inbound_callers
-                    ),
-                ));
-            }
-        }
+        push_duplicate_advisories(
+            conn,
+            &live_code,
+            &suppressed_paths,
+            &arch_cfg,
+            &mut report.findings,
+        );
     }
 
     if !live_docs.is_empty() || (!live_code.is_empty() && conn.is_some()) {

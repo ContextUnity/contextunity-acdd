@@ -120,7 +120,10 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
 
     let ws = Workspace::with_files(&[
         ("acdd.yaml", "roots: [src]\n"),
-        (".acdd/lint/rules.yaml", "unused_public_api: true\n"),
+        (
+            ".acdd/lint/rules.yaml",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+        ),
         (
             "src/lib.rs",
             "pub fn accepted_one() -> i32 { 1 }\npub fn accepted_two() -> i32 { 2 }\n",
@@ -287,7 +290,10 @@ fn outgoing_seams_defers_declared_public_api_on_task_gates_only() {
             "acdd.yaml",
             "roots: [src]\nspecs:\n  milestones:\n    path: docs/milestones\n",
         ),
-        (".acdd/lint/rules.yaml", "unused_public_api: true\n"),
+        (
+            ".acdd/lint/rules.yaml",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+        ),
         (
             ".acdd/workflows/default.yaml",
             r#"version: 2
@@ -711,7 +717,7 @@ fn inplace_first_claim_ratchet_preserves_initial_tree_on_reclaim() {
         ),
         (
             ".acdd/lint/rules.yaml",
-            "complexity:\n  severity: warn\n  max_file_prod_lines: 5\n  max_file_prod_lines_error: 10\n",
+            "settings:\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    max_file_prod_lines: 5\n    max_file_prod_lines_error: 10\n",
         ),
         (
             ".acdd/workflows/default.yaml",

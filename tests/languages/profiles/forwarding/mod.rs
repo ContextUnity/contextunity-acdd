@@ -403,10 +403,11 @@ fn inline_rust_mod_exports_forward_from_crate_root_without_unused_public_api_reg
         .unwrap();
     assert_eq!(leaked_status, "unresolved");
 
-    let arch = acdd_core::lint::ArchitectureConfig {
-        unused_public_api: true,
-        ..Default::default()
-    };
+    let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+    )])
+    .unwrap();
     let opts = acdd_core::response::QueryOptions {
         limit: 100,
         offset: 0,

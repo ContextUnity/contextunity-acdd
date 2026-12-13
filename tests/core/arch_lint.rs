@@ -187,6 +187,11 @@ rules:
     severity: warn
     kind: forbid_cycles
     zones: ["core", "app"]
+  - id: INV-OFF-CFG
+    invariant: INV-OFF-CFG
+    enabled: false
+    kind: forbid_cycles
+    zones: ["core"]
 "#,
     );
 
@@ -392,6 +397,11 @@ doc_type: architecture
   kind: doc_integrity
   from: { paths: ["docs/broken_claim.md"] }
   message: "doc gate"
+- id: INV-OFF-DOC
+  invariant: INV-OFF-DOC
+  enabled: false
+  kind: forbid_cycles
+  zones: ["core"]
 ```
 "#,
     );
@@ -622,10 +632,12 @@ doc_type: architecture
         governs_count, 1,
         "expected unique governs edge for GoodProvider"
     );
-    // Every arch violation carries invariant + rule_source { path, line }.
+    // Arch violations carry a recorded rule_source { path, line } unless the rule is lint configuration.
     for item in items.iter().filter(|it| it["category"] == "arch") {
-        assert!(item["rule_source"]["path"].as_str().is_some(), "{item}");
-        assert!(item["rule_source"]["line"].as_u64().is_some(), "{item}");
+        let src = &item["rule_source"];
+        let recorded =
+            src["path"].as_str().is_some_and(|p| p != "acdd.yaml") && src["line"].is_u64();
+        assert!(src.is_null() || recorded, "{item}");
     }
 
     // 3. enforced_invariant_ids returns both config and doc rule invariants
@@ -641,6 +653,10 @@ doc_type: architecture
             enforced.contains(expected),
             "missing {expected} in {enforced:?}"
         );
+    }
+    // Disabled config and block rules enforce nothing (same rule set as live lint).
+    for disabled in ["INV-OFF-CFG", "INV-OFF-DOC"] {
+        assert!(!enforced.contains(disabled), "{disabled}: {enforced:?}");
     }
 
     // 4. Scope filtering, category non-leak, --rule doc_integrity filtering, [linked] validation & pagination
@@ -725,8 +741,11 @@ doc_type: architecture
     let mut strict_zone_arch = adapter.architecture.clone();
     strict_zone_arch.rules.push(acdd_core::lint::ArchRuleSpec {
         id: "INV-MUST-IMPL-ZONE".to_owned(),
-        invariant: Some("INV-MUST-IMPL-ZONE".to_owned()),
-        severity: LintSeverity::Error,
+        common: acdd_core::lint::CommonSettings {
+            invariant: Some("INV-MUST-IMPL-ZONE".to_owned()),
+            severity: Some(LintSeverity::Error),
+            ..Default::default()
+        },
         kind: acdd_core::lint::ArchRuleKind::MustImplement,
         from: Some(acdd_core::lint::ZoneSelector {
             paths: vec!["src/providers/**".to_owned()],
@@ -1128,9 +1147,11 @@ fn structural_complexity_homonym_unused_zone_and_enforced_invariant_contract_mat
     ws.write("acdd.yaml", "roots: [.]\n");
     ws.write(
         ".acdd/lint/arch.yaml",
-        r#"complexity:
-  severity: warn
-  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+        r#"settings:
+  syntax.fact_budget_exceeded:
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+  syntax.intra_crate_type_homonym:
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
 zones:
   used_zone: ["src/clean/**"]
   unused_zone: ["src/unused/**"]
@@ -1214,13 +1235,11 @@ doc_type: architecture
             acdd_index::db::schema::SCHEMA_DDL
         ))
         .unwrap();
-    let mem_cfg = acdd_core::lint::ArchitectureConfig {
-        complexity: acdd_core::lint::ComplexityLimits {
-            invariant: Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY".to_owned()),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let mem_cfg = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  syntax.fact_budget_exceeded:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n",
+    )])
+    .unwrap();
     let mem_lint = run_lint_with_diff(
         &mem_conn,
         &LintRequest {
@@ -1695,10 +1714,11 @@ fn main() {
         "dead_tails.unused_public_api must be opt-in (false by default): {default_disabled:?}"
     );
 
-    let opt_in_arch = acdd_core::lint::ArchitectureConfig {
-        unused_public_api: true,
-        ..Default::default()
-    };
+    let opt_in_arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+    )])
+    .unwrap();
     let res = run_lint_with_diff(
         &conn,
         &LintRequest {
@@ -2210,9 +2230,13 @@ docs:
     );
     ws.write(
         ".acdd/lint/complexity.yaml",
-        r#"complexity:
-  severity: error
-  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+        r#"settings:
+  syntax.fact_budget_exceeded:
+    severity: error
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
+  syntax.intra_crate_type_homonym:
+    severity: error
+    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
 "#,
     );
     ws.write(
@@ -2602,7 +2626,7 @@ fn complexity_limits_file_prod_lines_contract_matrix() {
     );
     ws.write(
         ".acdd/lint/zones.yaml",
-        "complexity:\n  severity: warn\n  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n  max_file_prod_lines: 10\n  max_cognitive_complexity: 5\n",
+        "settings:\n  syntax.fact_budget_exceeded:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n  syntax.intra_crate_type_homonym:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n    max_file_prod_lines: 10\n  syntax.cognitive_complexity_exceeded:\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n    max_cognitive_complexity: 5\n",
     );
     ws.build();
     let conn = ws.open();
@@ -2825,7 +2849,10 @@ rules:
         "pub fn bad_env() { let _ = std::env::var(\"HOME\"); }\n",
     );
     ws.write("src/main.rs", "pub fn main() {}\n");
-    ws.write("docs/architecture/arch.md", "# Arch\n");
+    ws.write(
+        "docs/architecture/arch.md",
+        "# Arch\n\n```acdd-rule\nid: TEST-NO-FS\nkind: forbid_dependency\nfrom: { paths: [crates/core/**] }\nto: { external_symbols: [std::env] }\n```\n",
+    );
     ws.build();
     let conn = ws.open();
     let lint_res = run_lint_with_diff(
@@ -2833,7 +2860,7 @@ rules:
         &LintRequest {
             target: None,
             paths: None,
-            categories: Some(&[LintCategory::Arch]),
+            categories: Some(&[LintCategory::Arch, LintCategory::Docs]),
             rule_ids: None,
             minimum_severity: None,
             architecture: Some(&arch),
@@ -2854,6 +2881,34 @@ rules:
         .find(|v| v["rule_id"] == "TEST-AST-BAN")
         .unwrap();
     assert!(ast_item.get("fix").is_none());
+    // Lint-configuration declarations carry no fabricated location; the acdd-rule block keeps its path:line.
+    let by_rule = |id: &str| {
+        items
+            .iter()
+            .find(|v| v["rule_id"] == id)
+            .unwrap_or_else(|| panic!("{id}: {items:#?}"))
+    };
+    let dup = by_rule("docs.duplicate_rule_id");
+    assert_eq!(
+        dup["rule_source"],
+        json!({"path": "docs/architecture/arch.md", "line": 3})
+    );
+    assert!(
+        dup["message"]
+            .as_str()
+            .unwrap()
+            .contains("already declared in lint configuration"),
+        "{dup}"
+    );
+    let zone = by_rule("docs.unused_arch_zone");
+    assert_eq!(
+        (&zone["path"], &zone["target"]),
+        (&json!("lint configuration"), &json!("app"))
+    );
+    for item in [fs_item, dup, zone] {
+        assert!(!item.to_string().contains("acdd.yaml"), "{item}");
+    }
+    assert!(fs_item.get("rule_source").is_none() && zone.get("rule_source").is_none());
 
     let reader =
         acdd_index::db::CodeMapReader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root())
@@ -2867,6 +2922,7 @@ rules:
     );
     assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR");
     assert_eq!(warnings[0]["rule_id"], "TEST-UNMATCHED");
+    assert!(warnings[0].get("path").is_none() && warnings[0].get("line").is_none());
 }
 
 #[test]
@@ -2882,28 +2938,28 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
     };
     let cases = [
         (
-            "complexity:\n  max_cognitive_complexity_ceiling: 60\n".to_owned(),
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: 60\n".to_owned(),
             true,
         ),
         (
-            "complexity:\n  max_cognitive_complexity_ceiling: 20\n".to_owned(),
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: 20\n".to_owned(),
             true,
         ),
         (
-            "complexity:\n  max_cognitive_complexity: 30\n  max_cognitive_complexity_ceiling: 30\n"
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity: 30\n    max_cognitive_complexity_ceiling: 30\n"
                 .to_owned(),
             true,
         ),
         (
-            "complexity:\n  max_cognitive_complexity_ceiling: 0\n".to_owned(),
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: 0\n".to_owned(),
             false,
         ),
         (
-            "complexity:\n  max_cognitive_complexity_ceiling: 15\n".to_owned(),
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity_ceiling: 15\n".to_owned(),
             false,
         ),
         (
-            "complexity:\n  max_cognitive_complexity: 30\n  max_cognitive_complexity_ceiling: 25\n"
+            "settings:\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity: 30\n    max_cognitive_complexity_ceiling: 25\n"
                 .to_owned(),
             false,
         ),
@@ -2920,8 +2976,9 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
         ),
     ];
     for (yaml, valid) in cases {
-        let arch: acdd_core::lint::ArchitectureConfig = serde_yaml::from_str(&yaml).unwrap();
-        assert_eq!(arch.validate().is_ok(), valid, "{yaml}");
+        let loaded =
+            acdd_core::config::lint_file::architecture_from_lint_yaml(&[("t.yaml", &yaml)]);
+        assert_eq!(loaded.is_ok(), valid, "{yaml}");
     }
 }
 
@@ -2932,7 +2989,7 @@ fn design_depth_pass_through_and_field_leak_seam_matrix() {
     ws.write("acdd.yaml", "roots: [.]\n");
     ws.write(
         ".acdd/lint/design_depth.yaml",
-        "design_depth:\n  invariant: INV-DESIGN-DEPTH-LINTS\n",
+        "settings:\n  arch.design_depth.field_leak:\n    invariant: INV-DESIGN-DEPTH-LINTS\n",
     );
     ws.write(
         "crates/lib/src/lib.rs",
@@ -3091,4 +3148,128 @@ mod nest {
             "persisted visibility and Mutates edges of {field}"
         );
     }
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_index::db::lint::{eval_rules, rule_catalog, RuleEvalRequest};
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    let mut nested = String::from("def nested(items):\n    total = 0\n");
+    for i in 0..7 {
+        nested.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+    }
+    nested.push_str(&format!(
+        "{}total += 1\n    return total\n",
+        "    ".repeat(8)
+    ));
+    ws.write("app/nested.py", &nested);
+    ws.write("app/forbidden.py", "def f():\n    forbidden()\n");
+    ws.build();
+    let conn = ws.open();
+
+    let reader = acdd_index::db::CodeMapReader::open(&ws.db(), ws.root()).unwrap();
+    let cognitive = "syntax.cognitive_complexity_exceeded";
+    let repo_rule = |enabled: bool| {
+        format!("rules:\n  - id: ARCH-NO-FORBIDDEN\n    enabled: {enabled}\n    kind: ast_pattern\n    from: {{ paths: [\"app/**\"], languages: [\"python\"] }}\n    ast_pattern: \"forbidden()\"\n    examples:\n      fail:\n        - path: app/x.py\n          code: \"forbidden()\\n\"\n")
+    };
+    let raised = format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 40\n");
+    let off = format!("settings:\n  {cognitive}:\n    enabled: false\n");
+    // (label, lint yaml, cognitive finding expected, repository rule finding expected)
+    let cases = [
+        ("defaults", repo_rule(true), true, true),
+        (
+            "limit_raised",
+            format!("{raised}{}", repo_rule(true)),
+            false,
+            true,
+        ),
+        (
+            "rule_disabled",
+            format!("{off}{}", repo_rule(true)),
+            false,
+            true,
+        ),
+        ("repository_rule_disabled", repo_rule(false), true, false),
+    ];
+    for (label, yaml, cognitive_expected, repo_expected) in cases {
+        let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
+        let res = run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Syntax, LintCategory::Arch]),
+                rule_ids: None,
+                minimum_severity: None,
+                architecture: Some(&arch),
+                workspace_root: Some(ws.root()),
+                page: &page(100, 0, None),
+            },
+            None,
+        )
+        .unwrap();
+        let reported = |id: &str| {
+            res["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["rule_id"] == id)
+        };
+        assert_eq!(reported(cognitive), cognitive_expected, "{label}: {res}");
+        assert_eq!(
+            reported("ARCH-NO-FORBIDDEN"),
+            repo_expected,
+            "{label}: {res}"
+        );
+
+        let catalog = rule_catalog(Some(&reader), Some(&arch), None, None, None).unwrap();
+        let active = |id: &str| catalog.rules.iter().any(|r| r.id == id);
+        let disabled = |id: &str| catalog.disabled_rules.iter().any(|d| d == id);
+        assert_eq!(
+            active(cognitive),
+            cognitive_expected || label == "limit_raised",
+            "{label}"
+        );
+        assert_eq!(disabled(cognitive), label == "rule_disabled", "{label}");
+        assert_eq!(active("ARCH-NO-FORBIDDEN"), repo_expected, "{label}");
+        assert_eq!(disabled("ARCH-NO-FORBIDDEN"), !repo_expected, "{label}");
+
+        let eval = eval_rules(&RuleEvalRequest {
+            reader: None,
+            architecture: Some(&arch),
+            rule_ids: None,
+            link_fn: acdd_index::linker::link_compact_with_typed_registry,
+        })
+        .unwrap();
+        assert_eq!(
+            eval["summary"]["rules_evaluated"],
+            u64::from(repo_expected),
+            "{label}: {eval}"
+        );
+        assert_eq!(eval["summary"]["errors"], 0, "{label}: {eval}");
+    }
+
+    // The catalog shows effective values and the declaring file for overrides, defaults without a source.
+    let setting = |yaml: &str, name: &str| {
+        let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
+        let catalog = rule_catalog(None, Some(&arch), None, None, None).unwrap();
+        let entry = catalog.rules.iter().find(|r| r.id == cognitive).unwrap();
+        entry
+            .settings
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| (s.value.clone(), s.source.clone()))
+    };
+    assert_eq!(
+        setting("", "max_cognitive_complexity"),
+        Some((json!(20), None))
+    );
+    assert_eq!(
+        setting(&raised, "max_cognitive_complexity"),
+        Some((json!(40), Some("t.yaml".to_owned())))
+    );
 }

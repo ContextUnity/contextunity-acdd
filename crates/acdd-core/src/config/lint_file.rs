@@ -1,0 +1,116 @@
+//! Standalone `.acdd/lint/*.yaml` parsing, per-file validation, and cross-file merging into one `ArchitectureConfig`.
+
+use crate::errors::AcddError;
+use crate::lint::{
+    parse_settings, removed_key_hint, schema_invalid, ArchRuleSpec, ArchitectureConfig,
+    RuleOverride,
+};
+use serde::Deserialize;
+use serde_yaml::{Mapping, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LintFileConfig {
+    #[serde(default)]
+    zones: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    rules: Vec<ArchRuleSpec>,
+    #[serde(default)]
+    settings: BTreeMap<String, Mapping>,
+}
+
+struct ParsedLintFile {
+    zones: BTreeMap<String, Vec<String>>,
+    rules: Vec<ArchRuleSpec>,
+    settings: BTreeMap<String, RuleOverride>,
+}
+
+/// Parse one lint file; removed legacy keys fail closed with their `settings:` migration hint.
+fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddError> {
+    let mut value: Value = serde_yaml::from_str(yaml)
+        .map_err(|err| schema_invalid(format!("invalid lint file '{rel_path}': {err}")))?;
+    if value.is_null() {
+        value = Value::Mapping(Mapping::new());
+    }
+    for key in value
+        .as_mapping()
+        .into_iter()
+        .flat_map(Mapping::keys)
+        .filter_map(Value::as_str)
+    {
+        if let Some(hint) = removed_key_hint(key) {
+            return Err(schema_invalid(format!(
+                "lint file '{rel_path}': top-level '{key}' was removed; {hint}"
+            )));
+        }
+    }
+    let raw: LintFileConfig = serde_yaml::from_value(value)
+        .map_err(|err| schema_invalid(format!("invalid lint file '{rel_path}': {err}")))?;
+    Ok(ParsedLintFile {
+        zones: raw.zones,
+        rules: raw.rules,
+        settings: parse_settings(rel_path, raw.settings)?,
+    })
+}
+
+/// Validate one standalone `.acdd/lint/*.yaml` file's YAML schema, settings, and rule syntax (cross-file zones checked on merge).
+pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> Result<(), AcddError> {
+    let parsed = parse_lint_file(rel_path, yaml)?;
+    let tmp = ArchitectureConfig {
+        zones: parsed.zones,
+        settings: parsed.settings.into(),
+        ..ArchitectureConfig::default()
+    };
+    tmp.validate()?;
+    let mut seen_ids = BTreeSet::new();
+    for rule in parsed.rules {
+        if !seen_ids.insert(rule.id.clone()) {
+            return Err(schema_invalid(format!(
+                "duplicate rule id '{}' in lint file '{rel_path}'",
+                rule.id
+            )));
+        }
+        rule.validate(None)?;
+    }
+    Ok(())
+}
+
+/// Merge `(rel_path, yaml)` lint file sources into one validated architecture: the single production merge path.
+pub fn architecture_from_lint_yaml(
+    files: &[(&str, &str)],
+) -> Result<ArchitectureConfig, AcddError> {
+    let mut merged = ArchitectureConfig::default();
+    let mut seen_rule_ids = BTreeSet::new();
+    for &(rel_path, yaml) in files {
+        let parsed = parse_lint_file(rel_path, yaml)?;
+        for (zone_name, globs) in parsed.zones {
+            if merged.zones.contains_key(&zone_name) {
+                return Err(schema_invalid(format!(
+                    "duplicate architecture zone '{zone_name}' in '{rel_path}'"
+                )));
+            }
+            merged.zones.insert(zone_name, globs);
+        }
+        for rule in parsed.rules {
+            if !seen_rule_ids.insert(rule.id.clone()) {
+                return Err(schema_invalid(format!(
+                    "duplicate architecture rule id '{}' in '{rel_path}'",
+                    rule.id
+                )));
+            }
+            merged.rules.push(rule);
+        }
+        for (id, over) in parsed.settings {
+            if let Some(prev) = merged.settings.get(&id) {
+                return Err(schema_invalid(format!(
+                    "conflicting settings for '{id}' in '{rel_path}' (already declared in '{}')",
+                    prev.source
+                )));
+            }
+            merged.settings.insert(id, over);
+        }
+    }
+    merged.validate()?;
+    Ok(merged)
+}

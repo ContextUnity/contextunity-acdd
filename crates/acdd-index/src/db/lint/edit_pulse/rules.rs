@@ -10,12 +10,13 @@ use super::super::arch::{
     run_ast_pattern_rules_on_files, AstPatternFileCandidate,
 };
 use super::super::catalog::rules::{
-    edge_kind_and_confidence_match_rule, load_all_rules, selector_has_internal_criteria,
-    selector_matches_node, LoadedRule,
+    edge_kind_and_confidence_match_rule, load_all_rules, resolve_architecture,
+    selector_has_internal_criteria, selector_matches_node, LoadedRule,
 };
 use super::super::types::{extract_external_module_from_evidence, ExternalOccurrence, IndexedNode};
 use super::types::{
     is_test_line, severity_priority, EditPulseFinding, EditPulseLinkFn, LiveCodeFile,
+    PRIORITY_WARN_RULE,
 };
 use crate::languages::dependency_registry::{is_dependency_manifest_filename, DependencyRegistry};
 use crate::models::details::NodeDetailKey;
@@ -34,41 +35,14 @@ pub(super) fn resolve_live_rules(
     conn: Option<&Connection>,
     explicit: Option<&ArchitectureConfig>,
 ) -> Result<(ArchitectureConfig, Vec<LoadedRule>)> {
-    let mut cfg = explicit.cloned().unwrap_or_default();
-    if let Some(c) = conn {
-        if explicit.is_none() {
-            if let Ok(adapter_json) = c.query_row(
-                "SELECT value FROM metadata WHERE key = 'adapter'",
-                [],
-                |row| row.get::<_, String>(0),
-            ) {
-                if let Ok(val) = serde_json::from_str::<Value>(&adapter_json) {
-                    if let Some(arch_val) = val.get("architecture") {
-                        if let Ok(arch) =
-                            serde_json::from_value::<ArchitectureConfig>(arch_val.clone())
-                        {
-                            cfg = arch;
-                        }
-                    }
-                }
-            }
-        }
-        let loaded = load_all_rules(c, &cfg)?;
-        return Ok((cfg, loaded.rules));
-    }
-    let loaded = cfg
-        .rules
-        .iter()
-        .cloned()
-        .map(|spec| LoadedRule {
-            spec,
-            source: super::super::types::RuleSource {
-                path: "acdd.yaml".to_owned(),
-                line: 1,
-            },
-        })
-        .collect();
-    Ok((cfg, loaded))
+    let Some(c) = conn else {
+        let cfg = explicit.cloned().unwrap_or_default();
+        let loaded = super::super::catalog::rules::enabled_config_rules(&cfg);
+        return Ok((cfg, loaded));
+    };
+    let cfg = resolve_architecture(c, explicit)?.into_owned();
+    let loaded = load_all_rules(c, &cfg)?;
+    Ok((cfg, loaded.rules))
 }
 
 pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
@@ -114,12 +88,7 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
 }
 
 fn format_rule_msg(spec: &ArchRuleSpec, detail: &str) -> String {
-    match spec
-        .invariant
-        .as_deref()
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-    {
+    match spec.common.invariant.as_deref() {
         Some(inv) => format!("[{} ({inv})] {detail}", spec.id),
         None => format!("[{}] {detail}", spec.id),
     }
@@ -418,7 +387,7 @@ fn evaluate_ast_pattern_rules(
                 }
             }
             out.push(EditPulseFinding::new(
-                severity_priority(spec.severity),
+                severity_priority(spec.severity(), PRIORITY_WARN_RULE),
                 "rule",
                 path,
                 line,
@@ -530,7 +499,7 @@ fn evaluate_dependency_and_owner_rules(
             };
             if let Some(detail) = detail {
                 out.push(EditPulseFinding::new(
-                    severity_priority(spec.severity),
+                    severity_priority(spec.severity(), PRIORITY_WARN_RULE),
                     "rule",
                     src.path.clone(),
                     edge.line.max(1),
@@ -586,7 +555,7 @@ fn evaluate_dependency_and_owner_rules(
                 check_external_rule_violation(spec, allow_only, single_owner, &ext)
             {
                 out.push(EditPulseFinding::new(
-                    severity_priority(spec.severity),
+                    severity_priority(spec.severity(), PRIORITY_WARN_RULE),
                     "rule",
                     cov_path,
                     cov.line.max(1),

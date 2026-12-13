@@ -105,17 +105,16 @@ pub(super) fn collect_configured_enforced_ids(
     worktree_adapter: &Adapter,
     enforced_ids: &mut BTreeSet<String>,
 ) {
-    for spec in &worktree_adapter.architecture.rules {
-        if let Some(inv) = spec
-            .invariant
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| spec.id.starts_with("INV-").then_some(spec.id.as_str()))
-        {
-            enforced_ids.insert(inv.to_owned());
-        }
-    }
+    let arch = &worktree_adapter.architecture;
+    let rules = arch
+        .rules
+        .iter()
+        .filter_map(|spec| spec.enforced_invariant());
+    enforced_ids.extend(
+        rules
+            .chain(arch.settings.override_invariants())
+            .map(str::to_owned),
+    );
 }
 
 pub(super) fn collect_filesystem_invariants(

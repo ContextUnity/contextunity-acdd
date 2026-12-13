@@ -1,74 +1,169 @@
+use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
 use acdd_core::errors::ErrorCode;
-use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, ComplexityLimits, LintSeverity};
+use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, CommonSettings, LintSeverity};
 use acdd_index::ast;
+use acdd_index::docs::extract_with_details_with_zones;
 use acdd_index::models::details::NodeDetailKey;
 use acdd_index::typed_facts::{decode_facts, encode_facts, TypedFacts};
 
 #[test]
-fn architecture_complexity_limits_contract_and_locked_rule_kinds() {
+fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     assert_eq!(ArchRuleKind::ALL.len(), 9);
 
     let default_cfg = ArchitectureConfig::default();
     assert!(default_cfg.is_empty());
-    assert!(!default_cfg.unused_public_api);
     default_cfg.validate().unwrap();
-    assert_eq!(default_cfg.complexity.severity, LintSeverity::Warn);
-    assert_eq!(default_cfg.complexity.invariant, None);
+    let cognitive = default_cfg
+        .settings
+        .rule("syntax.cognitive_complexity_exceeded");
+    assert_eq!(cognitive.severity(), LintSeverity::Warn);
+    assert_eq!(cognitive.limit("max_cognitive_complexity"), 20);
+    assert_eq!(cognitive.count("max_cognitive_complexity_ceiling"), None);
+    for opt_in in [
+        "dead_tails.unused_public_api",
+        "syntax.file_prod_lines_exceeded",
+    ] {
+        assert!(!default_cfg.settings.rule(opt_in).enabled(), "{opt_in}");
+    }
+    let tangle = default_cfg.settings.rule("arch.design_depth.tangle");
+    assert_eq!(tangle.invariant(), Some("INV-DESIGN-DEPTH-LINTS"));
+    assert_eq!(tangle.limit("max_members"), 7);
 
-    let custom_yaml = r#"
-unused_public_api: true
-complexity:
-  severity: error
-  invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
-  max_file_prod_lines: 1200
-  max_cognitive_complexity: 42
-"#;
-    let custom: ArchitectureConfig = serde_yaml::from_str(custom_yaml).unwrap();
+    let custom = architecture_from_lint_yaml(&[(
+        "a.yaml",
+        "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n  syntax.file_prod_lines_exceeded:\n    enabled: true\n    severity: error\n    invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY\n    max_file_prod_lines: 1200\n  syntax.cognitive_complexity_exceeded:\n    max_cognitive_complexity: 42\n  arch.design_depth.field_leak:\n    guarded_types: [Account]\n",
+    )])
+    .unwrap();
     assert!(!custom.is_empty());
-    assert!(custom.unused_public_api);
-    custom.validate().unwrap();
-    assert_eq!(custom.complexity.severity, LintSeverity::Error);
+    assert!(custom
+        .settings
+        .rule("dead_tails.unused_public_api")
+        .enabled());
+    let file_lines = custom.settings.rule("syntax.file_prod_lines_exceeded");
+    assert!(file_lines.enabled());
+    assert_eq!(file_lines.severity(), LintSeverity::Error);
     assert_eq!(
-        custom.complexity.invariant.as_deref(),
+        file_lines.invariant(),
         Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
     );
-    assert_eq!(custom.complexity.max_file_prod_lines, Some(1200));
-    assert_eq!(custom.complexity.max_cognitive_complexity, Some(42));
-
-    for (label, zero_yaml) in [
-        ("zero_file_lines", "complexity:\n  max_file_prod_lines: 0\n"),
-        (
-            "zero_cognitive",
-            "complexity:\n  max_cognitive_complexity: 0\n",
-        ),
-    ] {
-        let cfg: ArchitectureConfig = serde_yaml::from_str(zero_yaml).unwrap();
-        let err = cfg
-            .validate()
-            .expect_err(&format!("{label}: expected validation failure for 0"));
-        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{err}");
-    }
-
-    for (label, bad_yaml) in [
-        ("legacy_nesting", "complexity:\n  max_nesting_depth: 5\n"),
-        ("legacy_fanout", "complexity:\n  max_fanout: 30\n"),
-    ] {
-        assert!(
-            serde_yaml::from_str::<ArchitectureConfig>(bad_yaml).is_err(),
-            "{label}: expected deserialization failure for removed legacy complexity key"
-        );
-    }
-
-    let empty_inv: ArchitectureConfig =
-        serde_yaml::from_str("complexity:\n  invariant: \"   \"\n").unwrap();
-    let err = empty_inv
-        .validate()
-        .expect_err("empty_invariant: expected validation failure");
-    assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{err}");
-
+    assert_eq!(file_lines.count("max_file_prod_lines"), Some(1200));
+    assert_eq!(file_lines.count("max_file_prod_lines_error"), None);
+    let cognitive = custom.settings.rule("syntax.cognitive_complexity_exceeded");
+    assert_eq!(cognitive.limit("max_cognitive_complexity"), 42);
+    assert_eq!(
+        custom
+            .settings
+            .rule("arch.design_depth.field_leak")
+            .names("guarded_types"),
+        ["Account"]
+    );
+    let sources: Vec<_> = cognitive
+        .effective()
+        .into_iter()
+        .map(|s| (s.name, s.source))
+        .collect();
     assert!(
-        serde_yaml::from_str::<ComplexityLimits>("unknown_limit: 1\n").is_err(),
-        "ComplexityLimits must deny unknown fields"
+        sources.contains(&("severity".to_owned(), None)),
+        "{sources:?}"
+    );
+    assert!(
+        sources.contains(&(
+            "max_cognitive_complexity".to_owned(),
+            Some("a.yaml".to_owned())
+        )),
+        "{sources:?}"
+    );
+
+    let cognitive = "syntax.cognitive_complexity_exceeded";
+    let file_lines = "syntax.file_prod_lines_exceeded";
+    let invalid: &[(&str, String, &str)] = &[
+        ("unknown_rule_id", "settings:\n  syntax.nope:\n    enabled: false\n".into(), "not a built-in rule id"),
+        ("repository_rule_id", "rules:\n  - id: ARCH-X\n    kind: forbid_cycles\nsettings:\n  ARCH-X:\n    enabled: false\n".into(), "repository rules"),
+        ("unknown_option", format!("settings:\n  {cognitive}:\n    bogus: 1\n"), "unknown option 'bogus'"),
+        ("string_count", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: ten\n"), "an integer in 1..=1000"),
+        ("zero_count", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 0\n"), "an integer in 1..=1000"),
+        ("count_above_bound", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity_ceiling: 18446744073709551615\n"), "an integer in 1..=1000"),
+        ("repository_id_is_builtin", "rules:\n  - id: syntax.parse\n    kind: forbid_cycles\n".into(), "built-in rule id"),
+        ("names_wrong_type", "settings:\n  arch.design_depth.field_leak:\n    guarded_types: 5\n".into(), "list of non-empty strings"),
+        ("ceiling_below_limit", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 30\n    max_cognitive_complexity_ceiling: 25\n"), "must be >="),
+        ("error_below_warn", format!("settings:\n  {file_lines}:\n    max_file_prod_lines: 800\n    max_file_prod_lines_error: 400\n"), "must be >="),
+        ("opt_in_without_limit", format!("settings:\n  {file_lines}:\n    enabled: true\n"), "'max_file_prod_lines' is required"),
+        ("empty_invariant", format!("settings:\n  {cognitive}:\n    invariant: \"  \"\n"), "invariant must not be empty"),
+        ("legacy_complexity", "complexity:\n  max_cognitive_complexity: 30\n".into(), "'complexity' was removed"),
+        ("legacy_design_depth", "design_depth:\n  tangle_max_members: 5\n".into(), "'design_depth' was removed"),
+        ("legacy_disabled_rules", "disabled_rules:\n  - syntax.parse\n".into(), "'disabled_rules' was removed"),
+        ("legacy_unused_public_api", "unused_public_api: true\n".into(), "'unused_public_api' was removed"),
+    ];
+    for (label, yaml, needle) in invalid {
+        let err = architecture_from_lint_yaml(&[("bad.yaml", yaml)])
+            .expect_err(&format!("{label}: expected failure"));
+        assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
+        assert!(err.to_string().contains(needle), "{label}: {err}");
+        // Per-file `acdd validate` reaches the same validator with the same diagnostic.
+        let file_err = validate_lint_file_yaml("bad.yaml", yaml).expect_err(label);
+        assert_eq!(file_err.to_string(), err.to_string(), "{label}");
+    }
+    // One common-settings decoder: a null or wrong-typed common value fails with the decoder's own
+    // message for a built-in `settings:` entry, a `.acdd/lint` rule entry, and an `acdd-rule` block.
+    for common in [
+        "enabled: null",
+        "enabled: \"no\"",
+        "severity: null",
+        "severity: fatal",
+        "invariant: null",
+        "invariant: [x]",
+    ] {
+        let decoded = serde_yaml::from_str::<serde_yaml::Value>(common).unwrap();
+        let expected = serde_yaml::from_value::<CommonSettings>(decoded)
+            .unwrap_err()
+            .to_string();
+        let builtin = format!("settings:\n  {cognitive}:\n    {common}\n");
+        let repository = format!("rules:\n  - id: R1\n    kind: forbid_cycles\n    {common}\n");
+        for yaml in [&builtin, &repository] {
+            let err = architecture_from_lint_yaml(&[("bad.yaml", yaml)]).unwrap_err();
+            assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{yaml}");
+            assert!(err.to_string().contains(&expected), "{expected} <- {err}");
+            let file_err = validate_lint_file_yaml("bad.yaml", yaml).unwrap_err();
+            assert_eq!(file_err.to_string(), err.to_string(), "{yaml}");
+        }
+        let block = format!("# R\n\n```acdd-rule\nid: R1\nkind: forbid_cycles\n{common}\n```\n");
+        let docs = extract_with_details_with_zones("docs/r.md", &block, 0.0, &[], None).unwrap();
+        let message = docs[0].1["arch_rule_errors"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(message.contains(&expected), "{expected} <- {message}");
+    }
+    // Repository rules resolve their own defaults and persist the same flat entry shape.
+    let rules = architecture_from_lint_yaml(&[(
+        "r.yaml",
+        "rules:\n  - id: R1\n    kind: forbid_cycles\n  - id: R2\n    kind: forbid_cycles\n    enabled: false\n    severity: warn\n",
+    )])
+    .unwrap();
+    assert!(rules.rules[0].enabled() && rules.rules[0].severity() == LintSeverity::Error);
+    assert!(!rules.rules[1].enabled() && rules.rules[1].severity() == LintSeverity::Warn);
+    let persisted = serde_json::to_value(&rules).unwrap();
+    assert_eq!(persisted["rules"][1]["enabled"], false, "{persisted}");
+    assert_eq!(
+        serde_json::from_value::<ArchitectureConfig>(persisted).unwrap(),
+        rules
+    );
+
+    // The persisted adapter path validates through the same owner (no input-sized fixture work).
+    let persisted: ArchitectureConfig = serde_json::from_value(serde_json::json!({
+        "settings": {cognitive: {"options": {"max_cognitive_complexity_ceiling": 18446744073709551615u64}, "source": "x.yaml"}}
+    }))
+    .unwrap();
+    assert!(persisted
+        .validate()
+        .unwrap_err()
+        .to_string()
+        .contains("1..=1000"));
+
+    let both = format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 30\n");
+    let err = architecture_from_lint_yaml(&[("a.yaml", &both), ("b.yaml", &both)]).unwrap_err();
+    assert!(
+        err.to_string().contains("a.yaml") && err.to_string().contains("b.yaml"),
+        "{err}"
     );
 
     assert_eq!(NodeDetailKey::COGNITIVE_COMPLEXITY, "cognitive_complexity");

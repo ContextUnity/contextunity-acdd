@@ -11,7 +11,7 @@ use crate::db::{
     reader::selectors::path_bounds,
 };
 use crate::models::tags::EdgeKind;
-use acdd_core::{lint::ComplexityLimits, response::QueryOptions};
+use acdd_core::{lint::ArchitectureConfig, response::QueryOptions};
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
 use rusqlite::Connection;
@@ -319,10 +319,13 @@ fn split_plan(
 pub(crate) fn classify_files(
     conn: &Connection,
     paths: &[impl AsRef<str> + Serialize],
-    complexity: &ComplexityLimits,
+    arch: &ArchitectureConfig,
     budget: &QueryBudget<'_>,
 ) -> Result<BTreeMap<String, FileDomainReport>> {
-    let complexity_limit = complexity.effective_cognitive_limit();
+    let complexity_limit = arch
+        .settings
+        .rule(crate::db::lint::RULE_COGNITIVE_COMPLEXITY)
+        .limit("max_cognitive_complexity");
     let mut by_path: BTreeMap<String, Vec<NodeSummary>> = paths
         .iter()
         .map(|p| (p.as_ref().to_owned(), Vec::new()))
@@ -389,7 +392,7 @@ pub(super) fn analyze_file_domains(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let arch = crate::db::lint::load_validated_architecture_and_rules(conn)?.arch;
-    let reports = classify_files(conn, &paths, &arch.complexity, budget)?;
+    let reports = classify_files(conn, &paths, &arch, budget)?;
     let exact_file = paths.len() == 1 && paths[0] == scope;
     let count = |c| reports.values().filter(|r| r.classification == c).count();
     let summary = json!({

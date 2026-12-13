@@ -1,6 +1,8 @@
 use crate::common::Workspace;
 use crate::{reader, writer};
-use acdd_core::lint::{ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintSeverity, ZoneSelector};
+use acdd_core::lint::{
+    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, CommonSettings, LintSeverity, ZoneSelector,
+};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::acquire_exclusive_bounded;
 use acdd_index::db::cache::exclusive_lock;
@@ -87,8 +89,10 @@ fn rule(
 ) -> ArchRuleSpec {
     ArchRuleSpec {
         id: id.into(),
-        invariant: None,
-        severity,
+        common: CommonSettings {
+            severity: Some(severity),
+            ..Default::default()
+        },
         kind,
         from,
         to,
@@ -899,7 +903,7 @@ mod tests {
     assert!(report
         .findings
         .iter()
-        .any(|f| f.kind == "clone" && f.path == "src/probe.rs"));
+        .any(|f| f.kind == "clone" && f.priority == 1 && f.path == "src/probe.rs"));
     assert!(report
         .findings
         .iter()
@@ -934,6 +938,62 @@ mod tests {
     assert!(hints[1].message.contains("owner_mid_fn") && hints[1].message.contains("1 callers"));
 
     assert_pulse_priority_and_omissions(&report.findings, &report.lines);
+
+    // Resolved built-in settings apply on the snapshot and RAM paths alike; repository rules still run.
+    // Disabled built-ins emit nothing; an error severity lifts clone/reuse advisories to the error rank.
+    let disabled = "settings:\n  syntax.parse: {enabled: false}\n  duplicates.exact: {enabled: false}\n  duplicates.similar: {enabled: false}\n  duplicates.block: {enabled: false}\n  duplicates.reuse_hint: {enabled: false}\n";
+    let errors = "settings:\n  duplicates.exact: {severity: error}\n  duplicates.similar: {severity: error}\n  duplicates.block: {severity: error}\n  duplicates.reuse_hint: {severity: error}\n";
+    // A dirty clone owner gives the RAM path (no DB) a live clone pair as well.
+    ws.write(
+        "src/owner_clone.rs",
+        &format!("pub fn template_live(x: i32) -> i32 {{\n{body_clone}}}\n"),
+    );
+    let resolved_paths: Vec<String> = paths
+        .iter()
+        .cloned()
+        .chain(["src/owner_clone.rs".into()])
+        .collect();
+    for (yaml, advisory_priority) in [(disabled, None), (errors, Some(0u8))] {
+        let mut resolved =
+            acdd_core::config::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)]).unwrap();
+        resolved.rules = arch.rules.clone();
+        for reader in [Some(conn.reader()), None] {
+            let resolved_report = evaluate_edit_pulse(&EditPulseRequest {
+                workspace_root: ws.root(),
+                paths: &resolved_paths,
+                reader,
+                architecture: Some(&resolved),
+                policy: &policy,
+                git_baseline: Some("HEAD"),
+                adapter: None,
+                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            })
+            .unwrap();
+            let findings = &resolved_report.findings;
+            let advisories: Vec<u8> = findings
+                .iter()
+                .filter(|f| matches!(f.kind.as_str(), "clone" | "reuse_hint"))
+                .map(|f| f.priority)
+                .collect();
+            let ctx = format!("reader={} {yaml}: {findings:?}", reader.is_some());
+            match advisory_priority {
+                None => assert!(
+                    advisories.is_empty() && !findings.iter().any(|f| f.kind == "syntax"),
+                    "{ctx}"
+                ),
+                Some(p) => assert!(
+                    !advisories.is_empty() && advisories.iter().all(|&a| a == p),
+                    "{ctx}"
+                ),
+            }
+            assert!(
+                findings
+                    .iter()
+                    .any(|f| f.kind == "rule" && f.message.contains("ERR-PAT")),
+                "{ctx}"
+            );
+        }
+    }
 
     // F3: indexed-then-deleted clone owner is suppressed from stale DB clones, and
     // nested anchored .gitignore + custom Adapter spec/plan exclusions with broken syntax are
@@ -1202,6 +1262,34 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             .any(|f| f.kind == "signature_changed" && f.path == "src/new_untracked.rs"),
         "untracked new files must not emit signature_changed"
     );
+
+    // Repository rule `enabled: false` is honored by the DB-backed and the RAM-only pulse alike.
+    let mut disabled_arch = arch.clone();
+    disabled_arch.rules[3].common.enabled = Some(false);
+    for reader in [Some(conn.reader()), None] {
+        let report = evaluate_edit_pulse(&EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &check_paths,
+            reader,
+            architecture: Some(&disabled_arch),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        })
+        .unwrap();
+        let fired = |id: &str| {
+            report
+                .findings
+                .iter()
+                .any(|f| f.kind == "rule" && f.message.contains(id))
+        };
+        assert!(!fired("NO-BLACK-BOX"), "disabled rule fired: {report:?}");
+        assert!(
+            fired("SINGLE-OWNER"),
+            "enabled rule must still fire: {report:?}"
+        );
+    }
 
     // RAM-only fallback (conn: None): single-file rules still run cleanly without SQLite.
     let ram_report = evaluate_edit_pulse(&EditPulseRequest {

@@ -3,15 +3,15 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 pub(crate) use common::{
-    DEFAULT_INVARIANT, RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE,
-    RULE_TEST_ONLY_PARAM, RULE_WIDE_DIRECTORY,
+    RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE, RULE_TEST_ONLY_PARAM,
+    RULE_WIDE_DIRECTORY,
 };
 
 use super::catalog::rules::LoadedRule;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::NodeKind;
-use acdd_core::lint::{ArchitectureConfig, DesignDepthConfig};
+use acdd_core::lint::ArchitectureConfig;
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
 use petgraph::graphmap::DiGraphMap;
@@ -98,12 +98,12 @@ fn load_generated_and_stub_exclusions(conn: &Connection) -> GeneratedStubExclusi
 fn run_design_depth_selection(
     conn: &Connection,
     index: &mut LintIndexData,
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     only_rule: Option<&str>,
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let want = |id: &str| cfg.is_rule_enabled(id) && only_rule.is_none_or(|r| r == id);
+    let want = |id: &str| cfg.settings.rule(id).enabled() && only_rule.is_none_or(|r| r == id);
     let need_wide = want(RULE_WIDE_DIRECTORY);
     let need_shallow = want(RULE_SHALLOW_MODULE);
     let need_graph = need_shallow
@@ -160,21 +160,13 @@ fn run_design_depth_selection(
 pub(super) fn collect_design_depth_violations(
     conn: &Connection,
     index: &mut LintIndexData,
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let cfg = DesignDepthConfig {
-        invariant: Some(
-            cfg.invariant
-                .clone()
-                .unwrap_or_else(|| DEFAULT_INVARIANT.to_owned()),
-        ),
-        ..cfg.clone()
-    };
     run_design_depth_selection(
         conn,
         index,
-        &cfg,
+        cfg,
         None,
         ArchSourceProvider::Disk(None),
         violations,
@@ -198,11 +190,7 @@ pub(super) fn evaluate_builtin_rules(
             continue;
         }
         if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
-            let cfg = DesignDepthConfig {
-                invariant: loaded.spec.invariant.clone(),
-                ..arch.design_depth.clone()
-            };
-            run_design_depth_selection(conn, index, &cfg, Some(id), sources, violations)?;
+            run_design_depth_selection(conn, index, arch, Some(id), sources, violations)?;
         }
     }
     Ok(())
@@ -233,7 +221,7 @@ fn collect_tangles(
     index: &LintIndexData,
     nodes: &HashMap<i64, super::types::IndexedNode>,
     edges: &[super::types::IndexedEdge],
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
     let mut graph = DiGraphMap::<i64, ()>::new();
@@ -269,7 +257,9 @@ fn collect_tangles(
                 .then_with(|| a.id.cmp(&b.id))
         });
         let modules: BTreeSet<&str> = members.iter().map(|n| n.path.as_str()).collect();
-        if modules.len() <= 1 && members.len() <= cfg.tangle_max_members {
+        if modules.len() <= 1
+            && members.len() <= cfg.settings.rule(RULE_TANGLE).limit("max_members")
+        {
             continue;
         }
         let rep = members[0];
@@ -308,7 +298,7 @@ fn collect_shallow_modules(
     nodes: &HashMap<i64, super::types::IndexedNode>,
     edges: &[super::types::IndexedEdge],
     exclusions: &GeneratedStubExclusions,
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
     let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -379,7 +369,13 @@ fn collect_shallow_modules(
             }
         }
         let shown_count = shown_names.len();
-        if shown_count > cfg.shallow_module_min_external_fns && hidden_count <= shown_count {
+        if shown_count
+            > cfg
+                .settings
+                .rule(RULE_SHALLOW_MODULE)
+                .limit("min_external_fns")
+            && hidden_count <= shown_count
+        {
             shown_names.sort();
             push_violation(
                 violations,
@@ -402,7 +398,7 @@ fn collect_shallow_modules(
 fn collect_wide_directory(
     index: &LintIndexData,
     exclusions: &GeneratedStubExclusions,
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
     let mut dir_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -444,7 +440,9 @@ fn collect_wide_directory(
     }
 
     for (dir, entries) in dir_entries {
-        if entries.len() <= cfg.wide_directory_max_entries || !index.scope.in_scope(&dir) {
+        if entries.len() <= cfg.settings.rule(RULE_WIDE_DIRECTORY).limit("max_entries")
+            || !index.scope.in_scope(&dir)
+        {
             continue;
         }
         let display_dir = if dir.is_empty() { "." } else { dir.as_str() };
@@ -463,7 +461,7 @@ fn collect_wide_directory(
                 "wide directory '{}' has {} source entries (max {}): [{}]",
                 display_dir,
                 sorted.len(),
-                cfg.wide_directory_max_entries,
+                cfg.settings.rule(RULE_WIDE_DIRECTORY).limit("max_entries"),
                 format_preview(&sorted, DIR_PREVIEW_CAP)
             ),
             "Group related files into cohesive subdirectories.",
@@ -526,7 +524,7 @@ fn collect_field_leaks(
     index: &LintIndexData,
     nodes: &HashMap<i64, super::types::IndexedNode>,
     edges: &[super::types::IndexedEdge],
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
     let (field_owner, direct_type_methods) = type_membership(index, nodes, edges);
@@ -553,8 +551,9 @@ fn collect_field_leaks(
         if is_within_encapsulation(caller, field, owner, &direct_type_methods) {
             continue;
         }
-        if !cfg.field_leak_guarded_types.is_empty()
-            && !cfg.field_leak_guarded_types.iter().any(|g| {
+        let guarded = cfg.settings.rule(RULE_FIELD_LEAK).names("guarded_types");
+        if !guarded.is_empty()
+            && !guarded.iter().any(|g| {
                 owner.name == *g
                     || owner.qualname == *g
                     || owner.id == *g

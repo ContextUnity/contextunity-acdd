@@ -220,19 +220,24 @@ See the [built-in rule reference](/docs/state/mcp-tools/#built-in-lint-rule-ids)
 Tune or disable built-in rules in `.acdd/lint/*.yaml`:
 
 ```yaml
-complexity:
-  max_cognitive_complexity: 20      # default
-  max_cognitive_complexity_ceiling: 60  # always reported, even when unchanged in Git
-  max_file_prod_lines: 1000         # warn above this (unset = off)
-  max_file_prod_lines_error: 1200   # error when a file is new or grew past this
-
-design_depth:
-  tangle_max_members: 7
-  wide_directory_max_entries: 15
-  pass_through_max_lines: 5
-  disabled_rules: [test_only_param]
-
-disabled_rules: [cycles.scc]        # exact built-in rule IDs
+settings:
+  syntax.cognitive_complexity_exceeded:
+    max_cognitive_complexity: 20      # default
+    max_cognitive_complexity_ceiling: 60  # always reported, even when unchanged in Git
+  syntax.file_prod_lines_exceeded:
+    enabled: true                     # opt-in
+    max_file_prod_lines: 1000         # warn above this
+    max_file_prod_lines_error: 1200   # error when a file is new or grew past this
+  arch.design_depth.tangle:
+    max_members: 7
+  arch.design_depth.wide_directory:
+    max_entries: 15
+  arch.design_depth.pass_through:
+    max_lines: 5
+  arch.design_depth.test_only_param:
+    enabled: false                    # exact built-in rule IDs
+  cycles.scc:
+    enabled: false
 ```
 
 To adopt lint on a legacy codebase, record today's findings once with `acdd lint --categories all --write-allow` into `.acdd/lint/allow.yaml` (or point `--allow-file` elsewhere). Baselined findings stay quiet while new ones still fail.

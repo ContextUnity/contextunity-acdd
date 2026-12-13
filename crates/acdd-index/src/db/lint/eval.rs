@@ -5,7 +5,7 @@ use super::catalog::rules::{self, LoadedRule};
 use super::docs_lint;
 use super::edit_pulse::types::EditPulseLinkFn;
 use super::syntax;
-use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation, RuleSource};
+use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 use crate::db::schema::SCHEMA_DDL;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
@@ -78,18 +78,7 @@ pub fn eval_rules(request: &RuleEvalRequest<'_>) -> Result<Value> {
     };
     let loaded = match conn_opt {
         Some(conn) => rules::load_all_rules(conn, &arch_owned)?.rules,
-        None => arch_owned
-            .rules
-            .iter()
-            .cloned()
-            .map(|spec| LoadedRule {
-                spec,
-                source: RuleSource {
-                    path: "acdd.yaml".to_owned(),
-                    line: 1,
-                },
-            })
-            .collect(),
+        None => rules::enabled_config_rules(&arch_owned),
     };
 
     let selected: Vec<&LoadedRule> = loaded
@@ -218,7 +207,7 @@ fn eval_single_fixture(
     let scope = LintScope::from_request(&conn, None, None)?;
     let mut index = LintIndexData::load_base(&conn, scope)?;
     let doc_findings = if loaded_rule.spec.kind == ArchRuleKind::DocIntegrity {
-        let enforced = docs_lint::enforced_set_from_rules(std::slice::from_ref(loaded_rule));
+        let enforced = rules::enforced_set_from_rules(arch, std::slice::from_ref(loaded_rule));
         docs_lint::collect_scoped_doc_findings(&conn, &index, &enforced, None)?
     } else {
         Vec::new()
@@ -240,13 +229,7 @@ fn eval_single_fixture(
             syntax::insert_cognitive_scores(&mut scores, &norm, &file.code);
         }
         let baseline = (!fixture.baseline_files.is_empty()).then_some(&scores);
-        syntax::evaluate_builtin_complexity_rule(
-            &conn,
-            &index,
-            &arch.complexity,
-            baseline,
-            &mut violations,
-        )?;
+        syntax::evaluate_builtin_complexity_rule(&conn, &index, arch, baseline, &mut violations)?;
     }
 
     let matched: Vec<&LintViolation> = violations

@@ -26,6 +26,16 @@ pub struct RuleSource {
     pub line: usize,
 }
 
+impl RuleSource {
+    /// Location-free origin of lint-configuration rules and zones, whose file and line are not recorded.
+    pub(crate) const LINT_CONFIG: &'static str = "lint configuration";
+
+    /// `path:line` of the recorded declaration.
+    pub(crate) fn location(&self) -> String {
+        format!("{}:{}", self.path, self.line)
+    }
+}
+
 /// Structured diagnostic emitted by [`super::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LintViolation {

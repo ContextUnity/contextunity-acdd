@@ -4,8 +4,9 @@ use crate::db::lint::types::{
 };
 use crate::models::details::NodeDetailKey;
 use acdd_core::lint::{
-    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintCategory,
-    LintSeverity, RuleExampleFile, RuleExampleFixture, RuleExamples, ZoneSelector,
+    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, CommonSettings,
+    EffectiveSetting, LintCategory, LintSeverity, RuleExampleFile, RuleExampleFixture,
+    RuleExamples, ZoneSelector, BUILTIN_RULES,
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -16,12 +17,16 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone)]
 pub(in crate::db::lint) struct LoadedRule {
     pub(in crate::db::lint) spec: ArchRuleSpec,
-    pub(in crate::db::lint) source: RuleSource,
+    /// Recorded declaration; `None` for lint-configuration rules (location not recorded).
+    pub(in crate::db::lint) source: Option<RuleSource>,
 }
 
+#[derive(Default)]
 pub(in crate::db::lint) struct RuleLoadResult {
     pub(in crate::db::lint) rules: Vec<LoadedRule>,
     pub(in crate::db::lint) violations: Vec<LintViolation>,
+    /// Repository rules switched off with `enabled: false`, keyed by id with their declaring source.
+    pub(in crate::db::lint) disabled: BTreeMap<String, Option<String>>,
 }
 
 /// Canonical validated architecture config and active rules projection.
@@ -128,22 +133,38 @@ fn doc_rule_violation(
     }
 }
 
+impl RuleLoadResult {
+    /// Record a repository rule as seen and keep it active, or list it as disabled when `enabled: false`.
+    fn push_repository(&mut self, loaded: LoadedRule, seen_ids: &mut SeenRuleIds) {
+        seen_ids.insert(loaded.spec.id.clone(), loaded.source.clone());
+        if loaded.spec.enabled() {
+            self.rules.push(loaded);
+        } else {
+            let source = loaded.source.as_ref().map(RuleSource::location);
+            self.disabled.insert(loaded.spec.id, source);
+        }
+    }
+}
+
+/// Declared rule ids with their recorded declaration (`None`: lint configuration).
+type SeenRuleIds = BTreeMap<String, Option<RuleSource>>;
+
 fn push_config_rules(
     arch: &ArchitectureConfig,
-    seen_ids: &mut BTreeMap<String, RuleSource>,
-    rules: &mut Vec<LoadedRule>,
+    seen_ids: &mut SeenRuleIds,
+    result: &mut RuleLoadResult,
 ) {
     for spec in &arch.rules {
-        let source = RuleSource {
-            path: "acdd.yaml".to_owned(),
-            line: 1,
-        };
-        seen_ids.insert(spec.id.clone(), source.clone());
-        rules.push(LoadedRule {
-            spec: spec.clone(),
-            source,
-        });
+        let spec = spec.clone();
+        result.push_repository(LoadedRule { spec, source: None }, seen_ids);
     }
+}
+
+/// Enabled repository rules declared in lint configuration (no indexed `acdd-rule` blocks, no embedded rules).
+pub(in crate::db::lint) fn enabled_config_rules(arch: &ArchitectureConfig) -> Vec<LoadedRule> {
+    let mut out = RuleLoadResult::default();
+    push_config_rules(arch, &mut BTreeMap::new(), &mut out);
+    out.rules
 }
 
 pub(in crate::db::lint) fn load_all_rules(
@@ -151,17 +172,15 @@ pub(in crate::db::lint) fn load_all_rules(
     arch: &ArchitectureConfig,
 ) -> Result<RuleLoadResult> {
     let known_zones = arch.zone_names();
-    let mut seen_ids: BTreeMap<String, RuleSource> = BTreeMap::new();
-    let mut rules = Vec::new();
-    let mut violations = Vec::new();
-
-    push_config_rules(arch, &mut seen_ids, &mut rules);
+    let mut seen_ids = SeenRuleIds::new();
+    let mut out = RuleLoadResult::default();
+    push_config_rules(arch, &mut seen_ids, &mut out);
 
     for (source, rule_val) in load_indexed_doc_rules(conn)? {
         let spec = match serde_json::from_value::<ArchRuleSpec>(rule_val) {
             Ok(spec) => spec,
             Err(err) => {
-                violations.push(doc_rule_violation(
+                out.violations.push(doc_rule_violation(
                     "docs.invalid_arch_rule",
                     source,
                     format!("invalid persisted acdd-rule: {err}"),
@@ -171,34 +190,38 @@ pub(in crate::db::lint) fn load_all_rules(
             }
         };
         if let Err(err) = spec.validate(Some(&known_zones)) {
-            violations.push(doc_rule_violation(
+            out.violations.push(doc_rule_violation(
                 "docs.invalid_arch_rule",
                 source,
                 format!("invalid acdd-rule '{}': {err}", spec.id),
-                rule_invariant_id(&spec),
+                spec.invariant().map(str::to_owned),
             ));
             continue;
         }
         if let Some(first_source) = seen_ids.get(&spec.id) {
-            violations.push(doc_rule_violation(
+            out.violations.push(doc_rule_violation(
                 "docs.duplicate_rule_id",
                 source,
                 format!(
-                    "duplicate arch rule id '{}' (already declared at {}:{})",
-                    spec.id, first_source.path, first_source.line
+                    "duplicate arch rule id '{}' (already declared {})",
+                    spec.id,
+                    first_source.as_ref().map_or_else(
+                        || format!("in {}", RuleSource::LINT_CONFIG),
+                        |s| format!("at {}", s.location())
+                    )
                 ),
-                rule_invariant_id(&spec),
+                spec.invariant().map(str::to_owned),
             ));
             continue;
         }
-        seen_ids.insert(spec.id.clone(), source.clone());
-        rules.push(LoadedRule { spec, source });
+        let source = Some(source);
+        out.push_repository(LoadedRule { spec, source }, &mut seen_ids);
     }
 
-    append_embedded_rules(arch, &mut seen_ids, &mut rules);
+    append_embedded_rules(arch, &mut seen_ids, &mut out.rules);
 
     let mut referenced_zones: BTreeSet<&str> = BTreeSet::new();
-    for loaded in &rules {
+    for loaded in &out.rules {
         for zone in &loaded.spec.zones {
             referenced_zones.insert(zone.as_str());
         }
@@ -215,32 +238,28 @@ pub(in crate::db::lint) fn load_all_rules(
     }
     for zone in &known_zones {
         if !referenced_zones.contains(zone.as_str()) {
-            let source = RuleSource {
-                path: "acdd.yaml".to_owned(),
-                line: 1,
-            };
-            violations.push(LintViolation {
+            out.violations.push(LintViolation {
                 category: LintCategory::Docs,
                 rule_id: "docs.unused_arch_zone".to_owned(),
                 severity: LintSeverity::Warn,
-                path: source.path.clone(),
-                line: Some(source.line),
+                path: RuleSource::LINT_CONFIG.to_owned(),
+                line: None,
                 message: format!(
-                    "declared architecture zone '{zone}' is not referenced by any rule in acdd.yaml or indexed acdd-rule blocks"
+                    "declared architecture zone '{zone}' is not referenced by any lint configuration rule or indexed acdd-rule block"
                 ),
                 invariant: None,
-                rule_source: Some(source),
+                rule_source: None,
                 symbol: None,
                 target: Some(zone.clone()),
                 suggestion: Some(format!(
-                    "Reference zone '{zone}' in an acdd.yaml or acdd-rule rule, or remove the unused zone."
+                    "Reference zone '{zone}' in a lint configuration or acdd-rule rule, or remove the unused zone."
                 )),
                 fix: None,
             });
         }
     }
 
-    Ok(RuleLoadResult { rules, violations })
+    Ok(out)
 }
 
 /// Emit validation warnings for any loaded architecture rule whose selectors match zero indexed files.
@@ -256,52 +275,12 @@ pub fn collect_unmatched_rule_selector_warnings(
     while let Some(row) = rows.next()? {
         files.push((row.get(0)?, row.get(1)?));
     }
-    let matches_globs = |globs: &[String]| -> bool {
-        let sel = ZoneSelector {
-            paths: globs.to_vec(),
-            ..Default::default()
-        };
-        files.iter().any(|(p, _)| sel.matches_path(p, &arch.zones))
-    };
     let mut warnings = Vec::new();
     for rule in &loaded.rules {
-        let mut unmatched = Vec::new();
-        for (label, sel_opt) in [
-            ("from", rule.spec.from.as_ref()),
-            ("to", rule.spec.to.as_ref()),
-        ] {
-            if let Some(sel) = sel_opt {
-                if (sel.has_path_scope() || !sel.languages.is_empty())
-                    && !files
-                        .iter()
-                        .any(|(p, l)| selector_matches_file(sel, p, &arch.zones, l.as_deref()))
-                {
-                    unmatched.push(label);
-                }
-            }
-        }
-        if !rule.spec.zones.is_empty() {
-            let sel = ZoneSelector {
-                zones: rule.spec.zones.clone(),
-                ..Default::default()
-            };
-            if !files.iter().any(|(p, _)| sel.matches_path(p, &arch.zones)) {
-                unmatched.push("zones");
-            }
-        }
-        for (label, globs) in [
-            ("owner_paths", &rule.spec.owner_paths),
-            ("entrypoints", &rule.spec.entrypoints),
-        ] {
-            if !globs.is_empty() && !matches_globs(globs) {
-                unmatched.push(label);
-            }
-        }
+        let unmatched = unmatched_selectors(&rule.spec, &files, &arch.zones);
         if !unmatched.is_empty() {
-            warnings.push(serde_json::json!({
+            let mut warning = serde_json::json!({
                 "code": "UNMATCHED_RULE_SELECTOR",
-                "path": rule.source.path,
-                "line": rule.source.line,
                 "rule_id": rule.spec.id,
                 "selectors": unmatched,
                 "message": format!(
@@ -309,59 +288,91 @@ pub fn collect_unmatched_rule_selector_warnings(
                     rule.spec.id,
                     unmatched.join(", ")
                 ),
-            }));
+            });
+            if let Some(source) = &rule.source {
+                warning["path"] = serde_json::json!(source.path);
+                warning["line"] = serde_json::json!(source.line);
+            }
+            warnings.push(warning);
         }
     }
     Ok(warnings)
 }
 
-/// Returns all invariant IDs backed by `acdd.yaml` `architecture.rules`, indexed `acdd-rule` blocks, or `architecture.complexity.invariant`.
+/// Labels of the rule's selectors that match none of the indexed `(path, language)` files.
+fn unmatched_selectors(
+    spec: &ArchRuleSpec,
+    files: &[(String, Option<String>)],
+    zones: &BTreeMap<String, Vec<String>>,
+) -> Vec<&'static str> {
+    let mut unmatched = Vec::new();
+    for (label, sel) in [("from", spec.from.as_ref()), ("to", spec.to.as_ref())] {
+        let Some(sel) = sel.filter(|s| s.has_path_scope() || !s.languages.is_empty()) else {
+            continue;
+        };
+        if !files
+            .iter()
+            .any(|(p, l)| selector_matches_file(sel, p, zones, l.as_deref()))
+        {
+            unmatched.push(label);
+        }
+    }
+    let scoped = |zone_ids: &[String], paths: &[String]| ZoneSelector {
+        zones: zone_ids.to_vec(),
+        paths: paths.to_vec(),
+        ..Default::default()
+    };
+    for (label, sel) in [
+        ("zones", scoped(&spec.zones, &[])),
+        ("owner_paths", scoped(&[], &spec.owner_paths)),
+        ("entrypoints", scoped(&[], &spec.entrypoints)),
+    ] {
+        let declared = !sel.zones.is_empty() || !sel.paths.is_empty();
+        if declared && !files.iter().any(|(p, _)| sel.matches_path(p, zones)) {
+            unmatched.push(label);
+        }
+    }
+    unmatched
+}
+
+/// Returns the invariant IDs enforced by the rule set live lint evaluates: the caller's lint-config
+/// `config_rules` with the indexed architecture's zones and settings, indexed `acdd-rule` blocks, and
+/// embedded rules (disabled rules excluded), plus explicit built-in `settings:` invariants.
 pub fn enforced_invariant_ids(
     conn: &Connection,
     config_rules: &[ArchRuleSpec],
 ) -> Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    for spec in config_rules {
-        if let Some(inv) = rule_invariant_id(spec) {
-            ids.insert(inv);
-        }
-    }
-    for (_, rule_val) in load_indexed_doc_rules(conn)? {
-        if let Ok(spec) = serde_json::from_value::<ArchRuleSpec>(rule_val) {
-            if let Some(inv) = rule_invariant_id(&spec) {
-                ids.insert(inv);
-            }
-        }
-    }
-    let arch = resolve_architecture(conn, None)?;
-    if let Some(inv) = arch.complexity.invariant.as_deref() {
-        let trimmed = inv.trim();
-        if !trimmed.is_empty() {
-            ids.insert(trimmed.to_owned());
-        }
-    }
-    if arch.design_depth.enabled {
-        if let Some(inv) = arch.design_depth.invariant.as_deref() {
-            let trimmed = inv.trim();
-            if !trimmed.is_empty() {
-                ids.insert(trimmed.to_owned());
-            }
-        }
-    }
-    Ok(ids)
+    let mut arch = resolve_architecture(conn, None)?.into_owned();
+    arch.rules = config_rules.to_vec();
+    let loaded = load_all_rules(conn, &arch)?;
+    Ok(enforced_set_from_rules(&arch, &loaded.rules))
+}
+
+/// Invariants enforced by loaded (enabled) rules plus explicit built-in `settings:` invariants:
+/// the single derivation of the enforced set shared by live lint, eval, and docs context.
+pub(in crate::db::lint) fn enforced_set_from_rules(
+    arch: &ArchitectureConfig,
+    rules: &[LoadedRule],
+) -> BTreeSet<String> {
+    let mut ids: BTreeSet<String> = rules
+        .iter()
+        .filter_map(|r| r.spec.enforced_invariant().map(str::to_owned))
+        .collect();
+    ids.extend(arch.settings.override_invariants().map(str::to_owned));
+    ids
 }
 
 fn append_embedded_rules(
     arch: &ArchitectureConfig,
-    seen_ids: &mut BTreeMap<String, RuleSource>,
+    seen_ids: &mut SeenRuleIds,
     rules: &mut Vec<LoadedRule>,
 ) {
     for spec in embedded_universal_rules(arch) {
-        if !seen_ids.contains_key(&spec.id) && arch.is_builtin_rule_enabled(&spec.id) {
-            let source = RuleSource {
+        if !seen_ids.contains_key(&spec.id) && spec.enabled() {
+            let source = Some(RuleSource {
                 path: "<embedded>".to_owned(),
                 line: 1,
-            };
+            });
             seen_ids.insert(spec.id.clone(), source.clone());
             rules.push(LoadedRule { spec, source });
         }
@@ -418,17 +429,18 @@ fn unchanged_callable_fixture(name: &str, score: usize) -> RuleExampleFixture {
 }
 
 fn builtin_rule(
+    arch: &ArchitectureConfig,
     id: &str,
-    severity: LintSeverity,
-    invariant: &str,
-    message: &str,
-    fix: &str,
     [fail, pass, skip]: [Vec<RuleExampleFixture>; 3],
 ) -> ArchRuleSpec {
+    let rule = arch.settings.rule(id);
     ArchRuleSpec {
         id: id.to_owned(),
-        invariant: Some(invariant.to_owned()),
-        severity,
+        common: CommonSettings {
+            enabled: Some(rule.enabled()),
+            severity: Some(rule.severity()),
+            invariant: rule.invariant().map(str::to_owned),
+        },
         kind: ArchRuleKind::Builtin,
         from: None,
         to: None,
@@ -440,22 +452,13 @@ fn builtin_rule(
         confidences: Vec::new(),
         include_tests: false,
         ast_pattern: None,
-        message: Some(message.to_owned()),
-        fix: Some(fix.to_owned()),
+        message: Some(rule.decl.description.to_owned()),
+        fix: Some(rule.decl.fix.to_owned()),
         examples: Some(RuleExamples { fail, pass, skip }),
     }
 }
 
 pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
-    let dd_sev = arch.design_depth.severity;
-    let dd_inv = arch
-        .design_depth
-        .invariant
-        .as_deref()
-        .unwrap_or(crate::db::lint::design_depth::DEFAULT_INVARIANT);
-    let pack_inv = "INV-BUILTIN-RULE-PACK";
-    let cc_inv = arch.complexity.invariant.as_deref().unwrap_or(pack_inv);
-
     let shallow_fail_mod: String = (0..8)
         .map(|i| format!("def api_{i}():\n    return {i}\n"))
         .collect();
@@ -484,8 +487,13 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             "def simple(x):\n    return x + 1\n",
         )],
     );
-    if let Some(ceiling) = arch.complexity.max_cognitive_complexity_ceiling {
-        let limit = arch.complexity.effective_cognitive_limit();
+    let cognitive = arch
+        .settings
+        .rule(crate::db::lint::syntax::RULE_COGNITIVE_COMPLEXITY);
+    if let (Some(ceiling), Some(limit)) = (
+        cognitive.count("max_cognitive_complexity_ceiling"),
+        cognitive.count("max_cognitive_complexity"),
+    ) {
         cc_fail.push(unchanged_callable_fixture(
             "ceiling_overrides_baseline",
             ceiling + 1,
@@ -500,9 +508,7 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
 
     vec![
         builtin_rule(
-            crate::db::lint::design_depth::RULE_TANGLE, dd_sev, dd_inv,
-            "Cross-module dependency cycle or oversized intra-module SCC detected.",
-            "Break circular module dependencies or extract shared abstractions into a lower layer.",
+            arch, crate::db::lint::design_depth::RULE_TANGLE,
             [vec![multi_fixture("cross_module_cycle", vec![
                 fixture_file("app/a.py", "from app.b import ping_b\ndef ping_a():\n    return ping_b()\n"),
                 fixture_file("app/b.py", "from app.a import ping_a\ndef ping_b():\n    return ping_a()\n"),
@@ -517,9 +523,7 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             ])]],
         ),
         builtin_rule(
-            crate::db::lint::design_depth::RULE_SHALLOW_MODULE, dd_sev, dd_inv,
-            "Module exposes many externally called functions relative to hidden helpers.",
-            "Deepen the module behind a narrower facade or merge pass-through helpers.",
+            arch, crate::db::lint::design_depth::RULE_SHALLOW_MODULE,
             [vec![multi_fixture("many_external_fns", vec![
                 fixture_file("app/shallow.py", &shallow_fail_mod),
                 fixture_file("app/consumer.py", &shallow_caller),
@@ -531,26 +535,20 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             vec![single_fixture("stub_file_excluded", "app/stubs.pyi", &shallow_fail_mod)]],
         ),
         builtin_rule(
-            crate::db::lint::design_depth::RULE_WIDE_DIRECTORY, dd_sev, dd_inv,
-            "Directory contains too many non-generated, non-stub source entries.",
-            "Group related files into cohesive subdirectories.",
+            arch, crate::db::lint::design_depth::RULE_WIDE_DIRECTORY,
             [vec![multi_fixture("sixteen_source_files", wide_fail)],
             vec![single_fixture("two_files", "app/one.py", "def one():\n    return 1\n")],
             vec![multi_fixture("non_source_docs_excluded", wide_skip)]],
         ),
         builtin_rule(
-            crate::db::lint::design_depth::RULE_FIELD_LEAK, dd_sev, dd_inv,
-            "Type field is mutated directly from outside its owning type.",
-            "Encapsulate field mutations inside methods on the owning type.",
+            arch, crate::db::lint::design_depth::RULE_FIELD_LEAK,
             [vec![single_fixture("external_python_write", "app/account.py", "class Account:\n    balance = 0\ndef reset(a: Account):\n    a.balance = 0\n"),
                   single_fixture("external_rust_write", "app/account.rs", "pub struct Account { pub balance: i64 }\npub fn reset(a: &mut Account) { a.balance = 0; }\n")],
             vec![single_fixture("own_method_mutation", "app/account.py", "class Account:\n    balance = 0\n    def deposit(self, n):\n        self.balance += n\n")],
             vec![single_fixture("test_mutation_ignored", "tests/test_account.py", "def test_acc(acc):\n    acc.balance = 10\n")]],
         ),
         builtin_rule(
-            crate::db::lint::design_depth::RULE_PASS_THROUGH, dd_sev, pack_inv,
-            "Production callable forwards parameters in a single delegation call without adding logic.",
-            "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.",
+            arch, crate::db::lint::design_depth::RULE_PASS_THROUGH,
             [vec![single_fixture("single_call_wrapper", "app/wrap.py", "def inner(x):\n    return x + 1\ndef wrapper(x):\n    return inner(x)\n"),
                   single_fixture("rust_pub_crate_lifetime_wrapper", "src/wrap.rs", "fn inner(s: &str, n: usize) -> usize {\n    s.len() + n\n}\npub(crate) fn wrapper(s: &'_ str, n: usize) -> usize {\n    inner(s, n)\n}\n"),
                   single_fixture("rust_pub_lifetime_wrapper", "src/wrap2.rs", "fn inner(s: &str, n: usize) -> usize {\n    s.len() + n\n}\npub fn wrapper(s: &'_ str, n: usize) -> usize {\n    inner(s, n)\n}\n"),
@@ -569,9 +567,7 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             vec![single_fixture("test_wrapper_ignored", "tests/test_wrap.py", "def inner(x):\n    return x\ndef test_wrapper(x):\n    return inner(x)\n")]],
         ),
         builtin_rule(
-            crate::db::lint::design_depth::RULE_TEST_ONLY_PARAM, dd_sev, pack_inv,
-            "Production callable parameter is only ever passed from test callers.",
-            "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait.",
+            arch, crate::db::lint::design_depth::RULE_TEST_ONLY_PARAM,
             [vec![multi_fixture("test_only_kwarg", vec![
                 fixture_file("app/calc.py", "def compute(x, test_hook=None):\n    return x + 1\ndef prod():\n    return compute(1)\n"),
                 fixture_file("tests/test_calc.py", "from app.calc import compute\ndef test_compute():\n    return compute(1, test_hook=lambda: 0)\n"),
@@ -595,20 +591,12 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             vec![single_fixture("test_helper_ignored", "tests/test_helper.py", "def helper(x, flag=False):\n    return x\n")]],
         ),
         builtin_rule(
-            crate::db::lint::syntax::RULE_COGNITIVE_COMPLEXITY, arch.complexity.severity, cc_inv,
-            "Production callable cognitive complexity exceeds the configured ratchet limit.",
-            "Decompose deeply nested control flow into cohesive domain helpers.",
+            arch, crate::db::lint::syntax::RULE_COGNITIVE_COMPLEXITY,
             [cc_fail,
             cc_pass,
             vec![single_fixture("test_nested_ignored", "tests/test_nested.py", &deep_nest)]],
         ),
     ]
-}
-
-pub(in crate::db::lint) fn rule_invariant_id(spec: &ArchRuleSpec) -> Option<String> {
-    spec.invariant
-        .clone()
-        .or_else(|| spec.id.starts_with("INV-").then(|| spec.id.clone()))
 }
 
 pub(crate) fn selector_matches_file(
@@ -748,13 +736,18 @@ pub struct RuleCatalogEntry {
     pub severity: LintSeverity,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariant: Option<String>,
-    pub source: String,
+    /// Declaring `path:line` (`<embedded>` for built-ins); absent for `.acdd/lint` rules until recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selectors: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<String>,
+    /// Effective built-in settings with override sources (empty for repository rules).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<EffectiveSetting>,
 }
 
 /// Canonical rule catalog payload.
@@ -766,6 +759,9 @@ pub struct RuleCatalog {
     pub embedded_count: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disabled_rules: Vec<String>,
+    /// Declaring source of each explicitly disabled rule (rules off by declaration have none).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub disabled_sources: BTreeMap<String, String>,
     pub rules: Vec<RuleCatalogEntry>,
 }
 
@@ -797,8 +793,11 @@ fn spec_selectors_value(spec: &ArchRuleSpec) -> Option<Value> {
     (!map.is_empty()).then_some(Value::Object(map))
 }
 
-fn entry_from_loaded_rule(loaded: &LoadedRule) -> RuleCatalogEntry {
-    let is_embedded = loaded.source.path == "<embedded>";
+fn entry_from_loaded_rule(arch: &ArchitectureConfig, loaded: &LoadedRule) -> RuleCatalogEntry {
+    let is_embedded = loaded
+        .source
+        .as_ref()
+        .is_some_and(|s| s.path == "<embedded>");
     RuleCatalogEntry {
         id: loaded.spec.id.clone(),
         origin: if is_embedded {
@@ -808,43 +807,56 @@ fn entry_from_loaded_rule(loaded: &LoadedRule) -> RuleCatalogEntry {
         },
         category: spec_category(&loaded.spec),
         kind: loaded.spec.kind.as_str().to_owned(),
-        severity: loaded.spec.severity,
-        invariant: rule_invariant_id(&loaded.spec),
+        severity: loaded.spec.severity(),
+        invariant: loaded.spec.invariant().map(str::to_owned),
         source: if is_embedded {
-            "<embedded>".to_owned()
+            Some("<embedded>".to_owned())
         } else {
-            format!("{}:{}", loaded.source.path, loaded.source.line)
+            loaded.source.as_ref().map(RuleSource::location)
         },
         selectors: spec_selectors_value(&loaded.spec),
         description: loaded.spec.message.clone(),
         fix: loaded.spec.fix.clone(),
+        settings: if is_embedded {
+            arch.settings.rule(&loaded.spec.id).effective()
+        } else {
+            Vec::new()
+        },
     }
 }
 
 pub(crate) fn build_rule_catalog_from_loaded(
     arch: &ArchitectureConfig,
     loaded: Vec<LoadedRule>,
+    mut disabled: BTreeMap<String, Option<String>>,
 ) -> RuleCatalog {
-    let mut seen_ids: BTreeSet<String> = loaded.iter().map(|r| r.spec.id.clone()).collect();
-    let mut disabled_rules: Vec<String> = embedded_universal_rules(arch)
-        .into_iter()
-        .filter(|spec| !seen_ids.contains(&spec.id) && !arch.is_builtin_rule_enabled(&spec.id))
-        .map(|spec| spec.id)
-        .collect();
-    let mut entries: Vec<RuleCatalogEntry> = loaded.iter().map(entry_from_loaded_rule).collect();
-    let engine_entries =
-        super::engine_catalog::builtin_engine_entries(arch, &seen_ids, &mut disabled_rules);
-    for e in &engine_entries {
-        seen_ids.insert(e.id.clone());
+    let seen_ids: BTreeSet<String> = loaded.iter().map(|r| r.spec.id.clone()).collect();
+    for decl in BUILTIN_RULES.iter().filter(|d| !seen_ids.contains(d.id)) {
+        let rule = arch.settings.rule(decl.id);
+        if !rule.enabled() {
+            disabled.insert(decl.id.to_owned(), rule.enabled_source().map(str::to_owned));
+        }
     }
-    entries.extend(engine_entries);
+    let mut entries: Vec<RuleCatalogEntry> = loaded
+        .iter()
+        .map(|rule| entry_from_loaded_rule(arch, rule))
+        .collect();
+    entries.extend(super::engine_catalog::builtin_engine_entries(
+        arch, &seen_ids,
+    ));
     entries.sort_by(|a, b| a.id.cmp(&b.id));
-    disabled_rules.sort();
-    disabled_rules.dedup();
-    finalize_catalog(entries, disabled_rules)
+    let disabled_sources = disabled
+        .iter()
+        .filter_map(|(id, src)| src.clone().map(|s| (id.clone(), s)))
+        .collect();
+    finalize_catalog(entries, disabled.into_keys().collect(), disabled_sources)
 }
 
-fn finalize_catalog(rules: Vec<RuleCatalogEntry>, disabled_rules: Vec<String>) -> RuleCatalog {
+fn finalize_catalog(
+    rules: Vec<RuleCatalogEntry>,
+    disabled_rules: Vec<String>,
+    disabled_sources: BTreeMap<String, String>,
+) -> RuleCatalog {
     let repository_count = rules.iter().filter(|r| r.origin == "repository").count();
     let embedded_count = rules.len().saturating_sub(repository_count);
     RuleCatalog {
@@ -853,6 +865,7 @@ fn finalize_catalog(rules: Vec<RuleCatalogEntry>, disabled_rules: Vec<String>) -
         repository_count,
         embedded_count,
         disabled_rules,
+        disabled_sources,
         rules,
     }
 }
@@ -862,16 +875,15 @@ pub(in crate::db::lint) fn load_rules_without_db(
     doc_rules: Vec<LoadedRule>,
 ) -> RuleCatalog {
     let mut seen_ids = BTreeMap::new();
-    let mut rules = Vec::new();
-    push_config_rules(arch, &mut seen_ids, &mut rules);
+    let mut out = RuleLoadResult::default();
+    push_config_rules(arch, &mut seen_ids, &mut out);
     for loaded in doc_rules {
         if !seen_ids.contains_key(&loaded.spec.id) {
-            seen_ids.insert(loaded.spec.id.clone(), loaded.source.clone());
-            rules.push(loaded);
+            out.push_repository(loaded, &mut seen_ids);
         }
     }
-    append_embedded_rules(arch, &mut seen_ids, &mut rules);
-    build_rule_catalog_from_loaded(arch, rules)
+    append_embedded_rules(arch, &mut seen_ids, &mut out.rules);
+    build_rule_catalog_from_loaded(arch, out.rules, out.disabled)
 }
 
 /// Build the canonical rule catalog over repository and embedded rules with optional filters.
@@ -890,8 +902,8 @@ pub fn rule_catalog(
     };
     let catalog = match conn {
         Some(c) => {
-            let loaded = load_all_rules(c, resolved_arch.as_ref())?.rules;
-            build_rule_catalog_from_loaded(resolved_arch.as_ref(), loaded)
+            let loaded = load_all_rules(c, resolved_arch.as_ref())?;
+            build_rule_catalog_from_loaded(resolved_arch.as_ref(), loaded.rules, loaded.disabled)
         }
         None => load_rules_without_db(resolved_arch.as_ref(), Vec::new()),
     };
@@ -904,5 +916,9 @@ pub fn rule_catalog(
                 && minimum_severity.is_none_or(|min| entry.severity.meets_threshold(min))
         })
         .collect();
-    Ok(finalize_catalog(filtered, catalog.disabled_rules))
+    Ok(finalize_catalog(
+        filtered,
+        catalog.disabled_rules,
+        catalog.disabled_sources,
+    ))
 }

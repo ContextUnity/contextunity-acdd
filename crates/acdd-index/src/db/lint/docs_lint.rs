@@ -1,4 +1,4 @@
-use super::catalog::rules::{rule_invariant_id, selector_matches_file, LoadedRule};
+use super::catalog::rules::{selector_matches_file, LoadedRule};
 use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::{paging, reader::sql as reader, source};
@@ -723,13 +723,6 @@ fn collect_doc_findings(
     Ok(findings)
 }
 
-pub(super) fn enforced_set_from_rules(rules: &[LoadedRule]) -> BTreeSet<String> {
-    rules
-        .iter()
-        .filter_map(|r| rule_invariant_id(&r.spec))
-        .collect()
-}
-
 pub(super) fn collect_scoped_doc_findings(
     conn: &Connection,
     index: &LintIndexData,
@@ -768,8 +761,8 @@ fn push_finding_violation(
         invariant: f
             .invariant
             .clone()
-            .or_else(|| rule.and_then(|r| rule_invariant_id(&r.spec))),
-        rule_source: rule.map(|r| r.source.clone()),
+            .or_else(|| rule.and_then(|r| r.spec.invariant().map(str::to_owned))),
+        rule_source: rule.and_then(|r| r.source.clone()),
         symbol: f.symbol.clone(),
         target: f.target.clone(),
         suggestion: None,
@@ -792,8 +785,8 @@ pub(super) fn evaluate_doc_integrity_rule(
             }
         }
         let severity = match f.kind {
-            "orphan_invariant" | "stale_doc_sections" => rule.spec.severity,
-            _ => f.default_severity.max(rule.spec.severity),
+            "orphan_invariant" | "stale_doc_sections" => rule.spec.severity(),
+            _ => f.default_severity.max(rule.spec.severity()),
         };
         covered.insert((f.path.clone(), f.line, f.kind.to_owned()));
         push_finding_violation(
@@ -861,139 +854,4 @@ pub(crate) fn document_diagnostics_paged(
         .take(options.limit)
         .collect();
     Ok(paging::value(items, total, options, generation))
-}
-
-/// Verify `acdd-rule` blocks, inline rule ID references, and error-rule invariant documentation across workspace Markdown.
-pub fn collect_doc_catalog_errors(
-    root: &Path,
-    adapter: &crate::scanner::Adapter,
-) -> Result<Vec<String>> {
-    let known_zones = adapter.architecture.zone_names();
-    let spec_paths: Vec<String> = adapter
-        .specs
-        .values()
-        .filter_map(|s| s.path.clone())
-        .collect();
-    let ignored: BTreeSet<String> = adapter
-        .ignored_names
-        .iter()
-        .cloned()
-        .chain(
-            ["target", ".git", ".worktrees", ".acdd"]
-                .into_iter()
-                .map(str::to_owned),
-        )
-        .collect();
-    let files = crate::scanner::workspace_files(
-        root,
-        crate::scanner::WalkOptions {
-            sort_by_name: true,
-            ..Default::default()
-        },
-        move |name| !ignored.contains(name.to_string_lossy().as_ref()),
-    );
-    let mut errors = Vec::new();
-    let mut doc_rules = Vec::new();
-    let mut declared_invs = BTreeSet::new();
-    let mut rule_refs: Vec<(String, usize, String)> = Vec::new();
-
-    for abs_path in files {
-        let Ok(rel_path) = abs_path.strip_prefix(root) else {
-            continue;
-        };
-        let rel_owned = rel_path.to_string_lossy().replace('\\', "/");
-        let rel = rel_owned.as_str();
-        if !acdd_core::fs::is_doc_path(rel)
-            || is_archived_path(rel)
-            || (!rel.starts_with("docs/") && rel != "README.md" && rel != "INSTALL.md")
-        {
-            continue;
-        }
-        let Ok(src) = acdd_core::fs::read_confined_utf8(root, Path::new(rel)) else {
-            continue;
-        };
-        let Ok(sections) = crate::docs::extract_with_details_with_zones(
-            rel,
-            &src,
-            0.0,
-            &spec_paths,
-            Some(&known_zones),
-        ) else {
-            continue;
-        };
-        for (_, details) in sections {
-            if let Some(errs) = details.get("arch_rule_errors").and_then(Value::as_array) {
-                for err in errs {
-                    let line = err.get("line").and_then(Value::as_u64).unwrap_or(1);
-                    let msg = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("invalid acdd-rule");
-                    errors.push(format!("{rel}:{line}: {msg}"));
-                }
-            }
-            if details.get("is_spec_doc").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if let Some(rules_arr) = details.get("arch_rules").and_then(Value::as_array) {
-                for item in rules_arr {
-                    let line = item.get("line").and_then(Value::as_u64).unwrap_or(1) as usize;
-                    if let Ok(spec) = serde_json::from_value::<acdd_core::lint::ArchRuleSpec>(
-                        item.get("rule").unwrap_or(item).clone(),
-                    ) {
-                        doc_rules.push(super::catalog::rules::LoadedRule {
-                            spec,
-                            source: super::types::RuleSource {
-                                path: rel.to_owned(),
-                                line,
-                            },
-                        });
-                    }
-                }
-            }
-            if let Some(invs) = details.get("declared_invariants").and_then(Value::as_array) {
-                for inv in invs {
-                    if let Some(id) = inv.get("id").and_then(Value::as_str) {
-                        declared_invs.insert(id.to_owned());
-                    }
-                }
-            }
-            if let Some(refs) = details.get("rule_refs").and_then(Value::as_array) {
-                for r in refs {
-                    if let Some(id) = r.get("id").and_then(Value::as_str) {
-                        let line = r.get("line").and_then(Value::as_u64).unwrap_or(1) as usize;
-                        rule_refs.push((rel.to_owned(), line, id.to_owned()));
-                    }
-                }
-            }
-        }
-    }
-
-    let catalog = super::catalog::rules::load_rules_without_db(&adapter.architecture, doc_rules);
-    let known_rule_ids: BTreeSet<&str> = catalog
-        .rules
-        .iter()
-        .map(|r| r.id.as_str())
-        .chain(catalog.disabled_rules.iter().map(String::as_str))
-        .collect();
-    for (rel, line, ref_id) in rule_refs {
-        if !known_rule_ids.contains(ref_id.as_str()) {
-            errors.push(format!(
-                "{rel}:{line}: referenced unknown lint rule '{ref_id}'"
-            ));
-        }
-    }
-    for entry in &catalog.rules {
-        if entry.origin == "repository" && entry.severity == LintSeverity::Error {
-            if let Some(inv_id) = &entry.invariant {
-                if !declared_invs.contains(inv_id) {
-                    errors.push(format!(
-                        "{}: error-severity rule '{}' references invariant '{}' which has no documentation section",
-                        entry.source, entry.id, inv_id
-                    ));
-                }
-            }
-        }
-    }
-    Ok(errors)
 }

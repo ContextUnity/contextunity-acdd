@@ -736,7 +736,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
             .unwrap_or_else(|| panic!("missing rule {id} in .acdd/lint/rules.yaml"))
     };
     let sqlite_rule = find_rule("ARCH-HOST-SQLITE-CONFINED");
-    assert_eq!(sqlite_rule.severity, acdd_core::lint::LintSeverity::Error);
+    assert_eq!(sqlite_rule.severity(), acdd_core::lint::LintSeverity::Error);
     assert_eq!(
         sqlite_rule.kind,
         acdd_core::lint::ArchRuleKind::ForbidDependency
@@ -765,7 +765,7 @@ fn inv_host_sqlite_parser_isolation_and_workspace_services_fences() {
     }
 
     let parser_rule = find_rule("ARCH-HOST-PARSER-FREE");
-    assert_eq!(parser_rule.severity, acdd_core::lint::LintSeverity::Error);
+    assert_eq!(parser_rule.severity(), acdd_core::lint::LintSeverity::Error);
     assert_eq!(
         parser_rule.kind,
         acdd_core::lint::ArchRuleKind::ForbidDependency

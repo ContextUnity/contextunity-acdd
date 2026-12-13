@@ -1,0 +1,81 @@
+//! Closed lint category and severity enums plus the `closed_lint_enum!` generator shared by lint contracts.
+
+use crate::errors::{AcddError, ErrorCode};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+pub(crate) fn schema_invalid(msg: impl Into<String>) -> AcddError {
+    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
+}
+
+macro_rules! closed_lint_enum {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $wire:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        $vis enum $name { $($(#[$vmeta])* #[serde(rename = $wire)] $variant),+ }
+
+        impl $name {
+            /// All closed variants of this enum in canonical declaration order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+            /// Canonical `snake_case` wire identifier.
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $wire),+ }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
+        }
+
+        impl FromStr for $name {
+            type Err = AcddError;
+            fn from_str(raw: &str) -> Result<Self, Self::Err> {
+                match raw {
+                    $($wire => Ok(Self::$variant),)+
+                    other => Err(schema_invalid(format!(
+                        "unknown {} '{other}'; expected one of: {}",
+                        stringify!($name),
+                        Self::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(", ")
+                    ))),
+                }
+            }
+        }
+    };
+}
+
+closed_lint_enum! {
+    /// Closed set of lint categories evaluated by the unified lint engine.
+    pub enum LintCategory {
+        Arch => "arch",
+        Duplicates => "duplicates",
+        DeadTails => "dead_tails",
+        Cycles => "cycles",
+        Syntax => "syntax",
+        Docs => "docs",
+    }
+}
+
+impl LintCategory {
+    /// Default verification categories enabled when callers omit an explicit category filter.
+    pub const DEFAULT_VERIFY: [Self; 3] = [Self::Arch, Self::Syntax, Self::Docs];
+}
+
+closed_lint_enum! {
+    /// Closed diagnostic severity level ordered from lowest (`warn`) to highest (`error`).
+    #[derive(Default)]
+    pub enum LintSeverity {
+        Warn => "warn",
+        #[default]
+        Error => "error",
+    }
+}
+
+impl LintSeverity {
+    /// Return `true` when `self` is at least as severe as `minimum`.
+    pub const fn meets_threshold(self, minimum: Self) -> bool {
+        (self as u8) >= (minimum as u8)
+    }
+}

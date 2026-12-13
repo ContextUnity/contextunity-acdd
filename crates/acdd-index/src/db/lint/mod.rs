@@ -6,6 +6,7 @@ mod catalog;
 mod hygiene;
 
 mod design_depth;
+mod docs_catalog;
 mod docs_lint;
 mod duplicates;
 pub mod edit_pulse;
@@ -30,7 +31,7 @@ pub use catalog::rules::{
 pub(crate) use catalog::rules::{
     load_validated_architecture_and_rules, selector_matches_file, ValidatedArchitectureRules,
 };
-pub use docs_lint::collect_doc_catalog_errors;
+pub use docs_catalog::collect_doc_catalog_errors;
 pub(crate) use docs_lint::document_diagnostics_paged;
 pub use duplicates::LintDiffContext;
 pub(crate) use duplicates::{
@@ -41,6 +42,7 @@ pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use eval::{eval_rules, RuleEvalRequest};
 pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
 pub use syntax::syntax_paged;
+pub(crate) use syntax::RULE_COGNITIVE_COMPLEXITY;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
 /// Request parameters for [`run_lint_with_diff`].
@@ -98,13 +100,7 @@ pub fn run_lint_with_diff(
                 .iter()
                 .any(|r| r.spec.kind == ArchRuleKind::DocIntegrity));
     let scoped_doc_findings = if need_doc_findings {
-        let mut enforced = docs_lint::enforced_set_from_rules(&loaded_rules);
-        if let Some(inv) = arch_cfg.complexity.invariant.as_deref() {
-            let trimmed = inv.trim();
-            if !trimmed.is_empty() {
-                enforced.insert(trimmed.to_owned());
-            }
-        }
+        let enforced = catalog::rules::enforced_set_from_rules(arch_cfg.as_ref(), &loaded_rules);
         docs_lint::collect_scoped_doc_findings(conn, &index, &enforced, request.workspace_root)?
     } else {
         Vec::new()
@@ -123,7 +119,7 @@ pub fn run_lint_with_diff(
         design_depth::collect_design_depth_violations(
             conn,
             &mut index,
-            &arch_cfg.design_depth,
+            arch_cfg.as_ref(),
             &mut violations,
         )?;
         covered
@@ -141,7 +137,7 @@ pub fn run_lint_with_diff(
         syntax::collect_syntax_violations(
             conn,
             &index,
-            &arch_cfg.complexity,
+            arch_cfg.as_ref(),
             request.workspace_root,
             diff,
             &mut violations,
@@ -167,7 +163,10 @@ pub fn run_lint_with_diff(
             conn,
             &index.scope,
             request.workspace_root,
-            arch_cfg.unused_public_api,
+            arch_cfg
+                .settings
+                .rule("dead_tails.unused_public_api")
+                .enabled(),
             deferred_public_seams,
             &mut violations,
         )?;
@@ -176,6 +175,7 @@ pub fn run_lint_with_diff(
         hygiene::cycles::collect_cycle_violations(conn, &index.scope, &mut violations)?;
     }
 
+    apply_builtin_settings(arch_cfg.as_ref(), &mut violations);
     violations.retain(|v| !index.scope.is_excluded_linked_workspace(&v.path));
     if request.paths.is_some() {
         violations.retain(|v| index.scope.in_scope(&v.path));
@@ -262,6 +262,28 @@ pub fn run_lint_with_diff(
         response["diff_reuse_hints"] = json!(diff_reuse_hints);
     }
     Ok(response)
+}
+
+/// Apply `settings:` overrides to built-in findings: drop disabled rules and replace the severity and invariant
+/// of findings that carry the declared default (escalated findings such as ratchet errors keep their severity).
+fn apply_builtin_settings(arch: &ArchitectureConfig, violations: &mut Vec<LintViolation>) {
+    violations.retain_mut(|v| {
+        let Some(decl) = acdd_core::lint::RuleDecl::find(&v.rule_id) else {
+            return true;
+        };
+        let rule = arch.settings.rule(decl.id);
+        if v.severity == decl.severity {
+            v.severity = rule.severity();
+        }
+        if let Some(inv) = arch
+            .settings
+            .get(decl.id)
+            .and_then(|o| o.common.invariant.as_deref())
+        {
+            v.invariant = Some(inv.to_owned());
+        }
+        rule.enabled()
+    });
 }
 
 fn resolve_categories(requested: Option<&[LintCategory]>) -> Vec<LintCategory> {

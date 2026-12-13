@@ -10,7 +10,7 @@ use super::common::{
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
-use acdd_core::lint::DesignDepthConfig;
+use acdd_core::lint::ArchitectureConfig;
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -194,7 +194,7 @@ pub(crate) fn collect_pass_through_violations(
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
     let sig_info = load_callable_sig_info(conn);
@@ -241,7 +241,7 @@ pub(crate) fn collect_pass_through_violations(
         let Some(callees) = outbound_calls.get(&node.hash) else {
             continue;
         };
-        if span > cfg.pass_through_max_lines
+        if span > cfg.settings.rule(RULE_PASS_THROUGH).limit("max_lines")
             || info.cognitive_complexity > 0
             || info.params.is_empty()
             || callees.len() != 1
@@ -353,7 +353,7 @@ pub(crate) fn collect_test_only_param_violations(
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
-    cfg: &DesignDepthConfig,
+    cfg: &ArchitectureConfig,
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) {
