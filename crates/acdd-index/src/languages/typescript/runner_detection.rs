@@ -3,8 +3,8 @@
 use super::scope_facts::collect_pattern_binding_names;
 use crate::ast::syntax::{field, scope_bindings, text, Syntax};
 use crate::languages::context::FileContext;
-use acdd_core::contracts::facts::TestRole;
 use crate::languages::manifests;
+use acdd_core::contracts::facts::TestRole;
 
 fn type_only_import(node: Syntax<'_>) -> bool {
     let mut cursor = node.walk();

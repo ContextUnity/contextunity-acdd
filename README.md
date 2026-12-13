@@ -82,7 +82,7 @@ owner_paths: ["src/http_client/**"]
 ```
 ````
 
-Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint) · [built-in rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids) · [lint configuration](docs/reference/configuration.md#architectural-zones-rules-design-depth-and-complexity-limits-lint_dirs--acddlintyaml).
+Rules: [`acdd lint`](docs/reference/cli.md#unified-architectural-and-documentation-lint-acdd-lint) · [built-in rule IDs](docs/reference/mcp-tools.md#built-in-lint-rule-ids) · [lint configuration](docs/reference/configuration.md#architectural-zones-rules-and-built-in-rule-settings-lint_dirs--acddlintyaml).
 
 ---
 

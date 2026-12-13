@@ -1,10 +1,10 @@
-use crate::models::tags::EntrypointBase;
 use super::lexical::lexical_binding_owner;
 use super::syntax_operations;
 use crate::ast::relations;
 use crate::ast::syntax::{scope_bindings, text, Syntax};
 use crate::languages::manifests::syntax::{RegistrationCategory, SyntaxOperation, SyntaxRule};
 use crate::languages::types::SyntaxContext;
+use crate::models::tags::EntrypointBase;
 use crate::models::{Edge, Facts, Node};
 use serde_json::json;
 

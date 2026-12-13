@@ -116,7 +116,7 @@ gate uses one primary proof/execution contract:
   `docs.specs` in `src/state_bridge/docs_domain/`, or `spec.deltas_applied` in
   `SpecDomainProvider` (`src/state_bridge/spec_domain.rs`)).
   (`docs.invariants` stamps `"enforced": true` / `[ENFORCED]` on invariants backed
-  by `acdd-rule`, `.acdd/lint/*.yaml` `rules`, or `.acdd/lint/*.yaml` `complexity.invariant`.)
+  by `acdd-rule`, `.acdd/lint/*.yaml` `rules`, or `.acdd/lint/*.yaml` `settings:` `invariant` entries.)
 - **Container gate** (`mode: linear | parallel`, `gates: [...]`): Groups sequential
   or parallel child gates under dotted hierarchical cursors (e.g.,
   `blueprint_synthesis.synthesize` -> `blueprint_synthesis.review`).

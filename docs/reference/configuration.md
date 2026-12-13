@@ -102,7 +102,7 @@ Changing workflow, state, or output formatting settings does **not** trigger a c
 - **Rebuilds the code index**: `roots`, `docs`, `ignore`, `sensitive`, `limits`, `linked_workspaces`, `owners`, `aliases`, `lint_dirs` (and `.acdd/lint/*.yaml` contents), and `adapter_version`.
 - **Never rebuilds the code index**: `specs` (and its `workflow`, `prefixes`, `digits`, `roadmap`), `specs_dirs`, `workflows_dirs`, `roadmap`, `state_db`, `retain_traces`, `modules`, `preset`, `response`, and `debug`.
 
-### Architectural zones, rules, design-depth, and complexity limits (`lint_dirs:` & `.acdd/lint/*.yaml`)
+### Architectural zones, rules, and built-in rule settings (`lint_dirs:` & `.acdd/lint/*.yaml`)
 
 Architectural zones, static `ArchRuleSpec` boundary rules, and the `settings:` mapping for built-in rules live in external YAML files under `lint_dirs:` (default `[".acdd/lint"]`; every `*.yaml` file except `allow.yaml` is loaded and merged deterministically with fail-closed duplicate-zone/rule/settings checks; inline `architecture:` in `acdd.yaml` is rejected by strict schema validation):
 

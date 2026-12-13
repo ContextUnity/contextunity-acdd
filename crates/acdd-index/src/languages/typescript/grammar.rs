@@ -9,7 +9,8 @@ use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
 use crate::languages::types::{
-    ErrorBindingSpec, ErrorTextSpec, RawTagSpec, StringLiteralSpec, StringTestSpec, SyntaxGrammarSpec,
+    ErrorBindingSpec, ErrorTextSpec, RawTagSpec, StringLiteralSpec, StringTestSpec,
+    SyntaxGrammarSpec,
 };
 use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
 
