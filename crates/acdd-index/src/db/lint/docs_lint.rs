@@ -6,7 +6,7 @@ use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
-use acdd_core::lint::{ArchRuleKind, LintCategory, LintSeverity};
+use acdd_core::lint::{ArchRuleKind, BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -44,7 +44,7 @@ pub(super) struct TargetCandidateNode {
 #[derive(Debug, Clone)]
 pub(super) struct DocIntegrityFinding {
     kind: &'static str,
-    rule_id: &'static str,
+    rule_id: BuiltinRuleId,
     default_severity: LintSeverity,
     path: String,
     line: usize,
@@ -58,7 +58,7 @@ pub(super) struct DocIntegrityFinding {
 impl DocIntegrityFinding {
     fn new(
         kind: &'static str,
-        rule_id: &'static str,
+        rule_id: BuiltinRuleId,
         default_severity: LintSeverity,
         path: String,
         line: usize,
@@ -362,7 +362,7 @@ fn collect_stored_doc_errors(
         }
         findings.push(DocIntegrityFinding::new(
             "stored_doc_error",
-            "docs.stored_error",
+            BuiltinRuleId::DocsStoredError,
             LintSeverity::Error,
             path,
             line.max(1) as usize,
@@ -461,7 +461,7 @@ fn check_symbol_claims(
     let claim_json = |c: &SymbolClaimRef| json!({"name": c.name, "target_path": c.target_path, "start_line": c.start_line, "end_line": c.end_line});
     let push_claim = |findings: &mut Vec<DocIntegrityFinding>,
                       kind: &'static str,
-                      rule_id: &'static str,
+                      rule_id: BuiltinRuleId,
                       sev: LintSeverity,
                       c: &SymbolClaimRef,
                       msg: String,
@@ -511,7 +511,7 @@ fn check_symbol_claims(
             push_claim(
                 findings,
                 "dead_doc_symbol",
-                "docs.broken_symbol_claim",
+                BuiltinRuleId::DocsBrokenSymbolClaim,
                 LintSeverity::Error,
                 claim,
                 msg,
@@ -575,7 +575,7 @@ fn check_symbol_claims(
             push_claim(
                 findings,
                 "stale_doc_sections",
-                "docs.stale_symbol_range",
+                BuiltinRuleId::DocsStaleSymbolRange,
                 LintSeverity::Warn,
                 claim,
                 msg,
@@ -604,7 +604,7 @@ fn check_duplicate_and_orphan_invariants(
             }
             let mut f = DocIntegrityFinding::new(
                 "duplicate_invariant",
-                "docs.duplicate_invariant",
+                BuiltinRuleId::DocsDuplicateInvariant,
                 LintSeverity::Error,
                 dup.doc_path.clone(),
                 dup.line,
@@ -644,7 +644,7 @@ fn check_duplicate_and_orphan_invariants(
         if !governed_hashes.contains(&node_hash) && !enforced_invariants.contains(&inv.id) {
             let mut f = DocIntegrityFinding::new(
                 "orphan_invariant",
-                "docs.orphan_invariant",
+                BuiltinRuleId::DocsOrphanInvariant,
                 LintSeverity::Warn,
                 inv.doc_path.clone(),
                 inv.line,
@@ -820,7 +820,7 @@ pub(super) fn evaluate_docs_lint(
                 violations,
                 f,
                 LintCategory::Docs,
-                f.rule_id.to_owned(),
+                f.rule_id.to_string(),
                 f.default_severity,
                 None,
             );

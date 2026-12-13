@@ -185,13 +185,13 @@ roadmap:
     assert!(adapter
         .architecture
         .settings
-        .rule("dead_tails.unused_public_api")
+        .rule(acdd_core::lint::BuiltinRuleId::DeadTailsUnusedPublicApi)
         .enabled());
     assert_eq!(
         adapter
             .architecture
             .settings
-            .rule("syntax.cognitive_complexity_exceeded")
+            .rule(acdd_core::lint::BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
             .invariant(),
         Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
     );

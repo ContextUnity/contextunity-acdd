@@ -1,14 +1,7 @@
 //! Shared constants and exclusions for design-depth lint evaluators.
 
 use super::super::types::{IndexedNode, LintIndexData, LintViolation};
-use acdd_core::lint::ArchitectureConfig;
-
-pub(crate) const RULE_TANGLE: &str = "arch.design_depth.tangle";
-pub(crate) const RULE_SHALLOW_MODULE: &str = "arch.design_depth.shallow_module";
-pub(crate) const RULE_WIDE_DIRECTORY: &str = "arch.design_depth.wide_directory";
-pub(crate) const RULE_FIELD_LEAK: &str = "arch.design_depth.field_leak";
-pub(crate) const RULE_PASS_THROUGH: &str = "arch.design_depth.pass_through";
-pub(crate) const RULE_TEST_ONLY_PARAM: &str = "arch.design_depth.test_only_param";
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
 
 pub(super) fn is_source_language(lang: &str) -> bool {
     !matches!(
@@ -29,7 +22,7 @@ pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> boo
 pub(in crate::db::lint) fn push_violation<'v>(
     violations: &'v mut Vec<LintViolation>,
     cfg: &ArchitectureConfig,
-    rule_id: &str,
+    rule_id: BuiltinRuleId,
     loc: (String, Option<usize>, Option<String>, Option<String>),
     message: String,
     suggestion: &str,
@@ -39,7 +32,7 @@ pub(in crate::db::lint) fn push_violation<'v>(
     let pushed = violations.len();
     violations.push(LintViolation {
         category: rule.decl.category,
-        rule_id: rule_id.to_owned(),
+        rule_id: rule_id.to_string(),
         severity: rule.severity(),
         path,
         line,

@@ -2,7 +2,7 @@
 
 use crate::db::lint::duplicates::LintDiffContext;
 use crate::db::lint::types::{LintIndexData, LintViolation};
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use std::path::Path;
 
 #[derive(Default)]
@@ -136,7 +136,7 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
             .unwrap_or(1);
         violations.push(LintViolation {
             category: LintCategory::Syntax,
-            rule_id: "syntax.weakened_assertion".to_owned(),
+            rule_id: BuiltinRuleId::SyntaxWeakenedAssertion.to_string(),
             severity: LintSeverity::Warn,
             path: rel.to_owned(),
             line: Some(line),

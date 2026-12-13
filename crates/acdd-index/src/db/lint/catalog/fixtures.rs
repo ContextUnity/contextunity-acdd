@@ -1,7 +1,7 @@
 //! Constructors of embedded rule pack entries and their `fail` / `pass` / `skip` example fixtures.
 
 use acdd_core::lint::{
-    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, CommonSettings, RuleExampleFile,
+    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, CommonSettings, RuleExampleFile,
     RuleExampleFixture, RuleExamples,
 };
 
@@ -38,12 +38,12 @@ pub(in crate::db::lint) fn single_fixture(
 
 pub(in crate::db::lint) fn builtin_rule(
     arch: &ArchitectureConfig,
-    id: &str,
+    id: BuiltinRuleId,
     [fail, pass, skip]: [Vec<RuleExampleFixture>; 3],
 ) -> ArchRuleSpec {
     let rule = arch.settings.rule(id);
     ArchRuleSpec {
-        id: id.to_owned(),
+        id: id.to_string(),
         common: CommonSettings {
             enabled: Some(rule.enabled()),
             severity: Some(rule.severity()),

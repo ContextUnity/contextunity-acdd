@@ -2,8 +2,8 @@
 
 use crate::errors::AcddError;
 use crate::lint::{
-    parse_settings, removed_key_hint, schema_invalid, ArchRuleSpec, ArchitectureConfig,
-    RuleOverride, RuleSettings,
+    parse_settings, removed_key_hint, rule_entry_lines, schema_invalid, zone_key_lines,
+    ArchRuleSpec, ArchitectureConfig, RuleLayout, RuleOverride, RuleSettings, RuleSource,
 };
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
@@ -76,6 +76,29 @@ pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> Result<(), AcddErr
     Ok(())
 }
 
+/// Declaring `path:line` of the zones and rules of one lint file (entries without a recorded position are omitted).
+fn declared_sources(
+    rel_path: &str,
+    yaml: &str,
+    parsed: &ParsedLintFile,
+) -> (BTreeMap<String, RuleSource>, BTreeMap<String, RuleSource>) {
+    let declared = |line| RuleSource {
+        path: rel_path.to_owned(),
+        line,
+    };
+    let zones = zone_key_lines(yaml, 1, parsed.zones.keys())
+        .into_iter()
+        .map(|(zone, line)| (zone, declared(line)));
+    let rule_lines = rule_entry_lines(yaml, 1, parsed.rules.len(), RuleLayout::RulesSection);
+    let rules = parsed.rules.iter().zip(rule_lines);
+    (
+        zones.collect(),
+        rules
+            .map(|(rule, line)| (rule.id.clone(), declared(line)))
+            .collect(),
+    )
+}
+
 /// Merge `(rel_path, yaml)` lint file sources into one validated architecture: the single production merge path.
 pub fn architecture_from_lint_yaml(
     files: &[(&str, &str)],
@@ -84,6 +107,9 @@ pub fn architecture_from_lint_yaml(
     let mut seen_rule_ids = BTreeSet::new();
     for &(rel_path, yaml) in files {
         let parsed = parse_lint_file(rel_path, yaml)?;
+        let (zone_sources, rule_sources) = declared_sources(rel_path, yaml, &parsed);
+        merged.zone_sources.extend(zone_sources);
+        merged.rule_sources.extend(rule_sources);
         for (zone_name, globs) in parsed.zones {
             if merged.zones.contains_key(&zone_name) {
                 return Err(schema_invalid(format!(

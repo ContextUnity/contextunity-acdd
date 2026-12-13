@@ -5,7 +5,7 @@ mod types;
 
 use super::types::{is_archived_path, is_test_context_path, LintScope, LintViolation};
 use crate::db::reader::selectors as reader;
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashSet};
@@ -17,7 +17,8 @@ pub(in crate::db::lint) use similarity::collect_symbol_duplicates_with_live;
 pub use types::LintDiffContext;
 pub(in crate::db::lint) use types::LiveDuplicateFile;
 pub(crate) use types::{
-    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, FileDuplicateGroup, ReuseHint,
+    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, FileDuplicateGroup, MatchType,
+    ReuseHint,
 };
 
 pub(crate) fn format_duplicate_suggestion(
@@ -204,21 +205,23 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 && g.locations
                     .iter()
                     .any(|l| changed_members.contains(&l.candidate_idx));
-            let severity = if has_changed_member && matches!(g.match_type, "exact" | "similar") {
+            let severity = if has_changed_member
+                && matches!(g.match_type, MatchType::Exact | MatchType::Similar)
+            {
                 LintSeverity::Error
             } else {
                 LintSeverity::Warn
             };
             violations.push(LintViolation {
                 category: LintCategory::Duplicates,
-                rule_id: format!("duplicates.{}", g.match_type),
+                rule_id: g.match_type.rule_id().to_string(),
                 severity,
                 path: first_path.clone(),
                 line: Some(first_loc.line),
                 column: None,
                 message: format!(
                     "{} duplicate of '{}' ({} lines across {} locations)",
-                    g.match_type,
+                    g.match_type.as_str(),
                     rep.name,
                     g.line_count,
                     g.locations.len()
@@ -258,7 +261,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         };
         violations.push(LintViolation {
             category: LintCategory::Duplicates,
-            rule_id: "duplicates.reuse_hint".to_owned(),
+            rule_id: BuiltinRuleId::DuplicatesReuseHint.to_string(),
             severity: LintSeverity::Warn,
             path: hint.probe_path.clone(),
             line: Some(hint.probe_line),

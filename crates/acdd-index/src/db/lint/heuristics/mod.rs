@@ -3,19 +3,17 @@
 mod examples;
 mod language_hardcode;
 
-pub(super) use language_hardcode::{collect_language_hardcode, RULE_LANGUAGE_HARDCODE};
+pub(super) use language_hardcode::collect_language_hardcode;
 
 use super::catalog::fixtures::builtin_rule;
 use super::design_depth::common::push_violation;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation, StringTestFact};
-use acdd_core::lint::{ArchRuleSpec, ArchitectureConfig, LintCategory, ResolvedRule};
+use acdd_core::lint::{
+    ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, LintCategory, ResolvedRule, RuleOption,
+};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-pub(in crate::db::lint) const RULE_TEXT_CLASSIFIER: &str = "syntax.text_classifier";
-pub(in crate::db::lint) const RULE_ERROR_TEXT_MATCH: &str = "syntax.error_text_match";
-pub(in crate::db::lint) const RULE_CLASSIFIER_OVERLAP: &str = "duplicates.classifier_overlap";
 
 /// Overlapping partners reported per in-scope callable; the last finding counts the unlisted rest.
 const MAX_PARTNERS: usize = 8;
@@ -25,14 +23,26 @@ const MAX_CANDIDATES: usize = 256;
 /// Embedded rule pack entries of the heuristic rules with their `fail` / `pass` / `skip` examples.
 pub(super) fn heuristic_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
     vec![
-        builtin_rule(arch, RULE_TEXT_CLASSIFIER, examples::text_classifier()),
-        builtin_rule(arch, RULE_ERROR_TEXT_MATCH, examples::error_text_match()),
         builtin_rule(
             arch,
-            RULE_CLASSIFIER_OVERLAP,
+            BuiltinRuleId::SyntaxTextClassifier,
+            examples::text_classifier(),
+        ),
+        builtin_rule(
+            arch,
+            BuiltinRuleId::SyntaxErrorTextMatch,
+            examples::error_text_match(),
+        ),
+        builtin_rule(
+            arch,
+            BuiltinRuleId::DuplicatesClassifierOverlap,
             examples::classifier_overlap(),
         ),
-        builtin_rule(arch, RULE_LANGUAGE_HARDCODE, examples::language_hardcode()),
+        builtin_rule(
+            arch,
+            BuiltinRuleId::ArchLanguageHardcode,
+            examples::language_hardcode(),
+        ),
     ]
 }
 
@@ -47,20 +57,23 @@ pub(super) fn collect_heuristic_violations(
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let runs = |category: LintCategory, id: &str| {
+    let runs = |category: LintCategory, id: BuiltinRuleId| {
         categories.contains(&category)
-            && rule_ids.is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id))
+            && rule_ids.is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id.as_str()))
     };
-    if runs(LintCategory::Arch, RULE_LANGUAGE_HARDCODE) {
+    if runs(LintCategory::Arch, BuiltinRuleId::ArchLanguageHardcode) {
         collect_language_hardcode(conn, index, arch, sources, violations)?;
     }
-    if runs(LintCategory::Syntax, RULE_TEXT_CLASSIFIER) {
+    if runs(LintCategory::Syntax, BuiltinRuleId::SyntaxTextClassifier) {
         collect_text_classifiers(conn, index, arch, violations)?;
     }
-    if runs(LintCategory::Syntax, RULE_ERROR_TEXT_MATCH) {
+    if runs(LintCategory::Syntax, BuiltinRuleId::SyntaxErrorTextMatch) {
         collect_error_text_matches(conn, index, arch, violations)?;
     }
-    if runs(LintCategory::Duplicates, RULE_CLASSIFIER_OVERLAP) {
+    if runs(
+        LintCategory::Duplicates,
+        BuiltinRuleId::DuplicatesClassifierOverlap,
+    ) {
         collect_classifier_overlaps(conn, index, arch, violations)?;
     }
     Ok(())
@@ -71,7 +84,7 @@ fn enabled_rule<'a>(
     conn: &Connection,
     index: &mut LintIndexData,
     arch: &'a ArchitectureConfig,
-    id: &str,
+    id: BuiltinRuleId,
 ) -> Result<Option<ResolvedRule<'a>>> {
     let rule = arch.settings.rule(id);
     if !rule.enabled() {
@@ -83,7 +96,7 @@ fn enabled_rule<'a>(
 
 /// Reports each in-scope callable `message` describes (`None` skips it) at the callable's location.
 fn report_callables(
-    (index, arch, id): (&LintIndexData, &ArchitectureConfig, &str),
+    (index, arch, id): (&LintIndexData, &ArchitectureConfig, BuiltinRuleId),
     violations: &mut Vec<LintViolation>,
     message: impl Fn(&StringTestFact) -> Option<String>,
 ) {
@@ -103,18 +116,22 @@ pub(super) fn collect_text_classifiers(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let Some(rule) = enabled_rule(conn, index, arch, RULE_TEXT_CLASSIFIER)? else {
+    let Some(rule) = enabled_rule(conn, index, arch, BuiltinRuleId::SyntaxTextClassifier)? else {
         return Ok(());
     };
-    let min_tests = rule.limit("min_literal_tests");
-    report_callables((index, arch, RULE_TEXT_CLASSIFIER), violations, |fact| {
-        (fact.tests.count >= min_tests).then(|| {
-            format!(
-                "callable '{}' decides through {} string-literal tests",
-                fact.qualname, fact.tests.count
-            )
-        })
-    });
+    let min_tests = rule.limit(RuleOption::MinLiteralTests);
+    report_callables(
+        (index, arch, BuiltinRuleId::SyntaxTextClassifier),
+        violations,
+        |fact| {
+            (fact.tests.count >= min_tests).then(|| {
+                format!(
+                    "callable '{}' decides through {} string-literal tests",
+                    fact.qualname, fact.tests.count
+                )
+            })
+        },
+    );
     Ok(())
 }
 
@@ -125,15 +142,19 @@ pub(super) fn collect_error_text_matches(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    if enabled_rule(conn, index, arch, RULE_ERROR_TEXT_MATCH)?.is_some() {
-        report_callables((index, arch, RULE_ERROR_TEXT_MATCH), violations, |fact| {
-            (fact.tests.error_texts > 0).then(|| {
-                format!(
-                    "callable '{}' branches on error text through {} string-literal tests",
-                    fact.qualname, fact.tests.error_texts
-                )
-            })
-        });
+    if enabled_rule(conn, index, arch, BuiltinRuleId::SyntaxErrorTextMatch)?.is_some() {
+        report_callables(
+            (index, arch, BuiltinRuleId::SyntaxErrorTextMatch),
+            violations,
+            |fact| {
+                (fact.tests.error_texts > 0).then(|| {
+                    format!(
+                        "callable '{}' branches on error text through {} string-literal tests",
+                        fact.qualname, fact.tests.error_texts
+                    )
+                })
+            },
+        );
     }
     Ok(())
 }
@@ -275,13 +296,19 @@ pub(super) fn collect_classifier_overlaps(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let Some(rule) = enabled_rule(conn, index, arch, RULE_CLASSIFIER_OVERLAP)? else {
+    let Some(rule) = enabled_rule(
+        conn,
+        index,
+        arch,
+        BuiltinRuleId::DuplicatesClassifierOverlap,
+    )?
+    else {
         return Ok(());
     };
     let fix = rule.decl.fix;
     let facts = index.string_tests.as_deref().unwrap_or_default();
-    let min_tests = rule.limit("min_literal_tests");
-    let min_percent = rule.limit("min_overlap_percent");
+    let min_tests = rule.limit(RuleOption::MinLiteralTests);
+    let min_percent = rule.limit(RuleOption::MinOverlapPercent);
     let in_scope = |i: usize| index.scope.in_scope(&facts[i].path);
     let literals = LiteralIndex::new(facts, min_tests, min_percent, in_scope);
     for probe in (0..facts.len()).filter(|&i| literals.set_of[i].is_some() && in_scope(i)) {
@@ -301,7 +328,7 @@ pub(super) fn collect_classifier_overlaps(
             push_violation(
                 violations,
                 arch,
-                RULE_CLASSIFIER_OVERLAP,
+                BuiltinRuleId::DuplicatesClassifierOverlap,
                 first.loc(),
                 message,
                 fix,

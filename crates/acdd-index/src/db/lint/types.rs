@@ -6,37 +6,21 @@ use crate::db::reader::{
 };
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
+    details::persisted_detail_keys,
     details::{NodeDetailFlags, NodeDetailKey},
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
-    details::persisted_detail_keys,
 };
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::contracts::facts::{EntrypointCategory, TestRole, Visibility};
+pub use acdd_core::lint::RuleSource;
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 use anyhow::{ensure, Context as _, Result};
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-/// Indexed documentation origin for an architectural rule.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleSource {
-    pub path: String,
-    pub line: usize,
-}
-
-impl RuleSource {
-    /// Location-free origin of lint-configuration rules and zones, whose file and line are not recorded.
-    pub(crate) const LINT_CONFIG: &'static str = "lint configuration";
-
-    /// `path:line` of the recorded declaration.
-    pub(crate) fn location(&self) -> String {
-        format!("{}:{}", self.path, self.line)
-    }
-}
 
 /// Structured diagnostic emitted by [`super::run_lint_with_diff`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

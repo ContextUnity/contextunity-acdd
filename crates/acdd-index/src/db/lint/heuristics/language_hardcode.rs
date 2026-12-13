@@ -7,12 +7,10 @@ use crate::db::lint::types::{
 };
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::vocabulary::{loaded, Knowledge};
-use acdd_core::lint::{ArchitectureConfig, ZoneSelector};
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption, ZoneSelector};
 use anyhow::{bail, Result};
 use rusqlite::Connection;
 use std::collections::BTreeMap;
-
-pub(in crate::db::lint) const RULE_LANGUAGE_HARDCODE: &str = "arch.language_hardcode";
 
 /// Reports each constant string literal of a production file in a zone of the rule's `zones` option that equals
 /// a grammar node kind, keyword, language id, or declared syntax token of a loaded language, one finding per
@@ -25,16 +23,19 @@ pub(in crate::db::lint) fn collect_language_hardcode(
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let rule = arch.settings.rule(RULE_LANGUAGE_HARDCODE);
+    let rule = arch.settings.rule(BuiltinRuleId::ArchLanguageHardcode);
     let in_memory = matches!(sources, ArchSourceProvider::InMemory(_));
-    if !rule.enabled() || (rule.names("zones").is_empty() && !in_memory) {
+    if !rule.enabled() || (rule.names(RuleOption::Zones).is_empty() && !in_memory) {
         return Ok(());
     }
     if matches!(sources, ArchSourceProvider::Disk(None)) {
-        bail!("rule '{RULE_LANGUAGE_HARDCODE}' requires workspace_root for digest-verified source reads");
+        bail!(
+            "rule '{}' requires workspace_root for digest-verified source reads",
+            BuiltinRuleId::ArchLanguageHardcode
+        );
     }
     let zones = ZoneSelector {
-        zones: rule.names("zones").to_vec(),
+        zones: rule.names(RuleOption::Zones).to_vec(),
         ..ZoneSelector::default()
     };
     let vocabulary = loaded();
@@ -79,8 +80,15 @@ pub(in crate::db::lint) fn collect_language_hardcode(
             );
             let loc = (path.clone(), Some(line), None, None);
             let fix = rule.decl.fix;
-            push_violation(violations, arch, RULE_LANGUAGE_HARDCODE, loc, message, fix).column =
-                Some(column);
+            push_violation(
+                violations,
+                arch,
+                BuiltinRuleId::ArchLanguageHardcode,
+                loc,
+                message,
+                fix,
+            )
+            .column = Some(column);
         })?;
     }
     Ok(())

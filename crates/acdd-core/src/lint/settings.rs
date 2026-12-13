@@ -8,7 +8,86 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use serde_yaml::Mapping;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::ops::{Deref, DerefMut};
+use std::str::FromStr;
+
+closed_lint_enum! {
+    /// Catalog kind of a built-in rule: `builtin` for embedded pack rules, otherwise the engine family.
+    pub enum BuiltinRuleKind {
+        Builtin => "builtin",
+        BuiltinSyntax => "builtin_syntax",
+        BuiltinDiff => "builtin_diff",
+        BuiltinDuplicates => "builtin_duplicates",
+        BuiltinGraph => "builtin_graph",
+        BuiltinCycles => "builtin_cycles",
+        BuiltinDocs => "builtin_docs",
+    }
+}
+
+closed_lint_enum! {
+    /// Closed handle of every built-in rule, in [`BUILTIN_RULES`] order: the id every emitter and settings lookup uses.
+    pub enum BuiltinRuleId {
+        SyntaxParse => "syntax.parse",
+        SyntaxFactBudgetExceeded => "syntax.fact_budget_exceeded",
+        SyntaxIntraCrateTypeHomonym => "syntax.intra_crate_type_homonym",
+        SyntaxFileProdLinesExceeded => "syntax.file_prod_lines_exceeded",
+        SyntaxCognitiveComplexityExceeded => "syntax.cognitive_complexity_exceeded",
+        SyntaxWeakenedAssertion => "syntax.weakened_assertion",
+        DesignDepthTangle => "arch.design_depth.tangle",
+        DesignDepthShallowModule => "arch.design_depth.shallow_module",
+        DesignDepthWideDirectory => "arch.design_depth.wide_directory",
+        DesignDepthFieldLeak => "arch.design_depth.field_leak",
+        DesignDepthPassThrough => "arch.design_depth.pass_through",
+        DesignDepthTestOnlyParam => "arch.design_depth.test_only_param",
+        DuplicatesExact => "duplicates.exact",
+        DuplicatesBlock => "duplicates.block",
+        DuplicatesSimilar => "duplicates.similar",
+        DuplicatesReuseHint => "duplicates.reuse_hint",
+        SyntaxTextClassifier => "syntax.text_classifier",
+        SyntaxErrorTextMatch => "syntax.error_text_match",
+        DuplicatesClassifierOverlap => "duplicates.classifier_overlap",
+        ArchLanguageHardcode => "arch.language_hardcode",
+        DeadTailsUnreachable => "dead_tails.unreachable",
+        DeadTailsPhantomTested => "dead_tails.phantom_tested",
+        DeadTailsDanglingCall => "dead_tails.dangling_call",
+        DeadTailsUnusedPublicApi => "dead_tails.unused_public_api",
+        CyclesScc => "cycles.scc",
+        DocsStoredError => "docs.stored_error",
+        DocsBrokenSymbolClaim => "docs.broken_symbol_claim",
+        DocsStaleSymbolRange => "docs.stale_symbol_range",
+        DocsDuplicateInvariant => "docs.duplicate_invariant",
+        DocsOrphanInvariant => "docs.orphan_invariant",
+        DocsInvalidArchRule => "docs.invalid_arch_rule",
+        DocsDuplicateRuleId => "docs.duplicate_rule_id",
+        DocsUnusedArchZone => "docs.unused_arch_zone",
+    }
+}
+
+impl BuiltinRuleId {
+    /// Declaration of this rule (`BUILTIN_RULES` lists the rules in variant order).
+    pub fn decl(self) -> &'static RuleDecl {
+        &BUILTIN_RULES[self as usize]
+    }
+}
+
+closed_lint_enum! {
+    /// Closed handle of every named rule option declared by a built-in rule.
+    pub enum RuleOption {
+        MaxFileProdLines => "max_file_prod_lines",
+        MaxFileProdLinesError => "max_file_prod_lines_error",
+        MaxCognitiveComplexity => "max_cognitive_complexity",
+        MaxCognitiveComplexityCeiling => "max_cognitive_complexity_ceiling",
+        MaxMembers => "max_members",
+        MinExternalFns => "min_external_fns",
+        MaxEntries => "max_entries",
+        GuardedTypes => "guarded_types",
+        MaxLines => "max_lines",
+        MinLiteralTests => "min_literal_tests",
+        MinOverlapPercent => "min_overlap_percent",
+        Zones => "zones",
+    }
+}
 
 /// Declared type and default of one named rule option (counts are integers `>= 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +107,7 @@ pub enum OptionKind {
 /// One named option declared by a built-in rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OptionDecl {
-    pub name: &'static str,
+    pub name: RuleOption,
     pub kind: OptionKind,
     /// Inclusive upper bound of a count value (counts are `>= 1`).
     pub max: usize,
@@ -62,7 +141,7 @@ pub struct RuleDecl {
     pub id: &'static str,
     pub category: LintCategory,
     /// Catalog kind (`builtin` for embedded pack rules, otherwise the engine family).
-    pub kind: &'static str,
+    pub kind: BuiltinRuleKind,
     pub enabled: bool,
     pub severity: LintSeverity,
     pub invariant: Option<&'static str>,
@@ -70,13 +149,13 @@ pub struct RuleDecl {
     pub fix: &'static str,
     pub options: &'static [OptionDecl],
     /// `(option, floor_option)` pairs: when `option` is set it must be `>=` the effective `floor_option`.
-    pub at_least: &'static [(&'static str, &'static str)],
+    pub at_least: &'static [(RuleOption, RuleOption)],
 }
 
 const fn rule(
     id: &'static str,
     category: LintCategory,
-    kind: &'static str,
+    kind: BuiltinRuleKind,
     severity: LintSeverity,
     invariant: Option<&'static str>,
     description: &'static str,
@@ -96,7 +175,7 @@ const fn rule(
     }
 }
 
-const fn count(name: &'static str, kind: OptionKind) -> OptionDecl {
+const fn count(name: RuleOption, kind: OptionKind) -> OptionDecl {
     OptionDecl {
         name,
         kind,
@@ -119,76 +198,76 @@ const HEURISTIC: &str = "INV-HEURISTIC-RULES-LANGUAGE-AGNOSTIC";
 
 /// The closed set of built-in rules; the single source of built-in rule ids and their defaults.
 #[rustfmt::skip]
-pub const BUILTIN_RULES: &[RuleDecl] = &[
-    rule("syntax.parse", Syntax, "builtin_syntax", Error, None, "Tree-sitter parse error in admitted source file.", "Fix the syntax error at the reported line and column."),
-    rule("syntax.fact_budget_exceeded", Syntax, "builtin_syntax", Warn, None, "Callable exceeds ValueFlow extraction fact budget.", "Split the oversized function into smaller cohesive helpers."),
-    rule("syntax.intra_crate_type_homonym", Syntax, "builtin_syntax", Warn, None, "Duplicate nominal type name within the same crate/module scope.", "Rename or consolidate duplicate type definitions."),
+const BUILTIN_RULES: &[RuleDecl] = &[
+    rule("syntax.parse", Syntax, BuiltinRuleKind::BuiltinSyntax, Error, None, "Tree-sitter parse error in admitted source file.", "Fix the syntax error at the reported line and column."),
+    rule("syntax.fact_budget_exceeded", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "Callable exceeds ValueFlow extraction fact budget.", "Split the oversized function into smaller cohesive helpers."),
+    rule("syntax.intra_crate_type_homonym", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "Duplicate nominal type name within the same crate/module scope.", "Rename or consolidate duplicate type definitions."),
     RuleDecl {
         enabled: false,
-        options: &[count("max_file_prod_lines", OptionKind::CountRequired), count("max_file_prod_lines_error", OptionKind::CountOptional)],
-        at_least: &[("max_file_prod_lines_error", "max_file_prod_lines")],
-        ..rule("syntax.file_prod_lines_exceeded", Syntax, "builtin_syntax", Warn, None, "File exceeds configured production line ratchet.", "Split the file along domain seams.")
+        options: &[count(RuleOption::MaxFileProdLines, OptionKind::CountRequired), count(RuleOption::MaxFileProdLinesError, OptionKind::CountOptional)],
+        at_least: &[(RuleOption::MaxFileProdLinesError, RuleOption::MaxFileProdLines)],
+        ..rule("syntax.file_prod_lines_exceeded", Syntax, BuiltinRuleKind::BuiltinSyntax, Warn, None, "File exceeds configured production line ratchet.", "Split the file along domain seams.")
     },
     RuleDecl {
-        options: &[OptionDecl { max: MAX_COGNITIVE, ..count("max_cognitive_complexity", OptionKind::Count(20)) }, OptionDecl { max: MAX_COGNITIVE, ..count("max_cognitive_complexity_ceiling", OptionKind::CountOptional) }],
-        at_least: &[("max_cognitive_complexity_ceiling", "max_cognitive_complexity")],
-        ..rule("syntax.cognitive_complexity_exceeded", Syntax, "builtin", Warn, Some(PACK), "Production callable cognitive complexity exceeds the configured ratchet limit.", "Decompose deeply nested control flow into cohesive domain helpers.")
+        options: &[OptionDecl { max: MAX_COGNITIVE, ..count(RuleOption::MaxCognitiveComplexity, OptionKind::Count(20)) }, OptionDecl { max: MAX_COGNITIVE, ..count(RuleOption::MaxCognitiveComplexityCeiling, OptionKind::CountOptional) }],
+        at_least: &[(RuleOption::MaxCognitiveComplexityCeiling, RuleOption::MaxCognitiveComplexity)],
+        ..rule("syntax.cognitive_complexity_exceeded", Syntax, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable cognitive complexity exceeds the configured ratchet limit.", "Decompose deeply nested control flow into cohesive domain helpers.")
     },
-    rule("syntax.weakened_assertion", Syntax, "builtin_diff", Warn, Some("INV-DIFF-SCOPED-LINT"), "Changed test file removed, relaxed, or skipped assertions vs diff baseline.", "Restore removed/relaxed assertions or remove added skip/ignore markers."),
+    rule("syntax.weakened_assertion", Syntax, BuiltinRuleKind::BuiltinDiff, Warn, Some("INV-DIFF-SCOPED-LINT"), "Changed test file removed, relaxed, or skipped assertions vs diff baseline.", "Restore removed/relaxed assertions or remove added skip/ignore markers."),
     RuleDecl {
-        options: &[count("max_members", OptionKind::Count(7))],
-        ..rule("arch.design_depth.tangle", Arch, "builtin", Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")
-    },
-    RuleDecl {
-        options: &[count("min_external_fns", OptionKind::Count(7))],
-        ..rule("arch.design_depth.shallow_module", Arch, "builtin", Warn, Some(DEPTH), "Module exposes many externally called functions relative to hidden helpers.", "Deepen the module behind a narrower facade or merge pass-through helpers.")
+        options: &[count(RuleOption::MaxMembers, OptionKind::Count(7))],
+        ..rule("arch.design_depth.tangle", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Cross-module dependency cycle or oversized intra-module SCC detected.", "Break circular module dependencies or extract shared abstractions into a lower layer.")
     },
     RuleDecl {
-        options: &[count("max_entries", OptionKind::Count(15))],
-        ..rule("arch.design_depth.wide_directory", Arch, "builtin", Warn, Some(DEPTH), "Directory contains too many non-generated, non-stub source entries.", "Group related files into cohesive subdirectories.")
+        options: &[count(RuleOption::MinExternalFns, OptionKind::Count(7))],
+        ..rule("arch.design_depth.shallow_module", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Module exposes many externally called functions relative to hidden helpers.", "Deepen the module behind a narrower facade or merge pass-through helpers.")
     },
     RuleDecl {
-        options: &[count("guarded_types", OptionKind::Names)],
-        ..rule("arch.design_depth.field_leak", Arch, "builtin", Warn, Some(DEPTH), "Type field is mutated directly from outside its owning type.", "Encapsulate field mutations inside methods on the owning type.")
+        options: &[count(RuleOption::MaxEntries, OptionKind::Count(15))],
+        ..rule("arch.design_depth.wide_directory", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Directory contains too many non-generated, non-stub source entries.", "Group related files into cohesive subdirectories.")
     },
     RuleDecl {
-        options: &[count("max_lines", OptionKind::Count(5))],
-        ..rule("arch.design_depth.pass_through", Arch, "builtin", Warn, Some(PACK), "Production callable forwards parameters in a single delegation call without adding logic.", "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.")
-    },
-    rule("arch.design_depth.test_only_param", Arch, "builtin", Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
-    rule("duplicates.exact", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
-    rule("duplicates.block", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
-    rule("duplicates.similar", Duplicates, "builtin_duplicates", Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
-    rule("duplicates.reuse_hint", Duplicates, "builtin_duplicates", Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing."),
-    RuleDecl {
-        options: &[count("min_literal_tests", OptionKind::Count(3))],
-        ..rule("syntax.text_classifier", Syntax, "builtin", Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
-    },
-    rule("syntax.error_text_match", Syntax, "builtin", Warn, Some(HEURISTIC), "Production callable branches on string-literal tests of an error rendered as text.", "Return or match a typed error (an enum or error code) instead of testing the rendered message."),
-    RuleDecl {
-        options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count("min_literal_tests", OptionKind::Count(3)) }, OptionDecl { max: 100, ..count("min_overlap_percent", OptionKind::Count(60)) }],
-        ..rule("duplicates.classifier_overlap", Duplicates, "builtin", Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
+        options: &[count(RuleOption::GuardedTypes, OptionKind::Names)],
+        ..rule("arch.design_depth.field_leak", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Type field is mutated directly from outside its owning type.", "Encapsulate field mutations inside methods on the owning type.")
     },
     RuleDecl {
-        options: &[count("zones", OptionKind::Zones)],
-        ..rule("arch.language_hardcode", Arch, "builtin", Warn, Some(HEURISTIC), "String literal in a configured zone equals a grammar node kind, keyword, language id, or profile-declared syntax token.", "Read the language knowledge from the language profile or loaded grammar instead of repeating it as a literal in language-agnostic code.")
+        options: &[count(RuleOption::MaxLines, OptionKind::Count(5))],
+        ..rule("arch.design_depth.pass_through", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable forwards parameters in a single delegation call without adding logic.", "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.")
     },
-    rule("dead_tails.unreachable", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
-    rule("dead_tails.phantom_tested", DeadTails, "builtin_graph", Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
-    rule("dead_tails.dangling_call", DeadTails, "builtin_graph", Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved internal reference or declare the missing target."),
+    rule("arch.design_depth.test_only_param", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
+    rule("duplicates.exact", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.block", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.similar", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
+    rule("duplicates.reuse_hint", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing."),
+    RuleDecl {
+        options: &[count(RuleOption::MinLiteralTests, OptionKind::Count(3))],
+        ..rule("syntax.text_classifier", Syntax, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
+    },
+    rule("syntax.error_text_match", Syntax, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Production callable branches on string-literal tests of an error rendered as text.", "Return or match a typed error (an enum or error code) instead of testing the rendered message."),
+    RuleDecl {
+        options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count(RuleOption::MinLiteralTests, OptionKind::Count(3)) }, OptionDecl { max: 100, ..count(RuleOption::MinOverlapPercent, OptionKind::Count(60)) }],
+        ..rule("duplicates.classifier_overlap", Duplicates, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::Zones, OptionKind::Zones)],
+        ..rule("arch.language_hardcode", Arch, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "String literal in a configured zone equals a grammar node kind, keyword, language id, or profile-declared syntax token.", "Read the language knowledge from the language profile or loaded grammar instead of repeating it as a literal in language-agnostic code.")
+    },
+    rule("dead_tails.unreachable", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
+    rule("dead_tails.phantom_tested", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
+    rule("dead_tails.dangling_call", DeadTails, BuiltinRuleKind::BuiltinGraph, Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved internal reference or declare the missing target."),
     RuleDecl {
         enabled: false,
-        ..rule("dead_tails.unused_public_api", DeadTails, "builtin_graph", Error, Some(NO_SHIMS), "Unused or test-only public export or item.", "Remove or narrow visibility of the unused public item, or defer it via planned_seams.")
+        ..rule("dead_tails.unused_public_api", DeadTails, BuiltinRuleKind::BuiltinGraph, Error, Some(NO_SHIMS), "Unused or test-only public export or item.", "Remove or narrow visibility of the unused public item, or defer it via planned_seams.")
     },
-    rule("cycles.scc", Cycles, "builtin_cycles", Warn, None, "Strongly connected call or import cycle across modules.", "Break the dependency cycle by inverting or extracting a shared leaf module."),
-    rule("docs.stored_error", Docs, "builtin_docs", Error, None, "Indexing error stored for a non-archive Markdown/MDX document.", "Fix the document frontmatter or markup that failed to index."),
-    rule("docs.broken_symbol_claim", Docs, "builtin_docs", Error, None, "Code claim resolves to no indexed declaration in its target file.", "Correct the symbol name or link target, or remove the stale claim."),
-    rule("docs.stale_symbol_range", Docs, "builtin_docs", Warn, None, "Symbol claim line range no longer matches the indexed declaration.", "Refresh or drop the `#L<start>-L<end>` range on the symbol link."),
-    rule("docs.duplicate_invariant", Docs, "builtin_docs", Error, None, "Invariant ID declared in more than one document.", "Keep one canonical `INV-*` declaration and reference it elsewhere."),
-    rule("docs.orphan_invariant", Docs, "builtin_docs", Warn, None, "Invariant has no verified `governs` link or enforcing `acdd-rule`.", "Link a verified symbol to the invariant or add an enforcing `acdd-rule` block."),
-    rule("docs.invalid_arch_rule", Docs, "builtin_docs", Error, None, "`acdd-rule` block fails ArchRuleSpec validation.", "Fix the `acdd-rule` YAML so it satisfies the ArchRuleSpec schema."),
-    rule("docs.duplicate_rule_id", Docs, "builtin_docs", Error, None, "`acdd-rule` ID is already declared by another rule.", "Rename the rule to a unique ID or remove the duplicate declaration."),
-    rule("docs.unused_arch_zone", Docs, "builtin_docs", Warn, None, "Declared zone is referenced by no rule selector.", "Remove the unused zone or reference it from a rule's zones, from, or to."),
+    rule("cycles.scc", Cycles, BuiltinRuleKind::BuiltinCycles, Warn, None, "Strongly connected call or import cycle across modules.", "Break the dependency cycle by inverting or extracting a shared leaf module."),
+    rule("docs.stored_error", Docs, BuiltinRuleKind::BuiltinDocs, Error, None, "Indexing error stored for a non-archive Markdown/MDX document.", "Fix the document frontmatter or markup that failed to index."),
+    rule("docs.broken_symbol_claim", Docs, BuiltinRuleKind::BuiltinDocs, Error, None, "Code claim resolves to no indexed declaration in its target file.", "Correct the symbol name or link target, or remove the stale claim."),
+    rule("docs.stale_symbol_range", Docs, BuiltinRuleKind::BuiltinDocs, Warn, None, "Symbol claim line range no longer matches the indexed declaration.", "Refresh or drop the `#L<start>-L<end>` range on the symbol link."),
+    rule("docs.duplicate_invariant", Docs, BuiltinRuleKind::BuiltinDocs, Error, None, "Invariant ID declared in more than one document.", "Keep one canonical `INV-*` declaration and reference it elsewhere."),
+    rule("docs.orphan_invariant", Docs, BuiltinRuleKind::BuiltinDocs, Warn, None, "Invariant has no verified `governs` link or enforcing `acdd-rule`.", "Link a verified symbol to the invariant or add an enforcing `acdd-rule` block."),
+    rule("docs.invalid_arch_rule", Docs, BuiltinRuleKind::BuiltinDocs, Error, None, "`acdd-rule` block fails ArchRuleSpec validation.", "Fix the `acdd-rule` YAML so it satisfies the ArchRuleSpec schema."),
+    rule("docs.duplicate_rule_id", Docs, BuiltinRuleKind::BuiltinDocs, Error, None, "`acdd-rule` ID is already declared by another rule.", "Rename the rule to a unique ID or remove the duplicate declaration."),
+    rule("docs.unused_arch_zone", Docs, BuiltinRuleKind::BuiltinDocs, Warn, None, "Declared zone is referenced by no rule selector.", "Remove the unused zone or reference it from a rule's zones, from, or to."),
 ];
 
 /// Removed top-level lint file keys and the `settings:` replacement each one fails closed with.
@@ -219,7 +298,7 @@ impl RuleDecl {
     }
 
     fn option(&self, name: &str) -> Option<&'static OptionDecl> {
-        self.options.iter().find(|opt| opt.name == name)
+        self.options.iter().find(|opt| opt.name.as_str() == name)
     }
 
     /// Open-ended dotted id namespaces (id up to its last `.`, inclusive) of the built-in rules.
@@ -387,27 +466,24 @@ impl<'a> ResolvedRule<'a> {
     }
 
     /// Effective value of a count option (`None` when optional and unset).
-    pub fn count(&self, name: &str) -> Option<usize> {
-        match self.over.and_then(|o| o.options.get(name)) {
+    pub fn count(&self, name: RuleOption) -> Option<usize> {
+        match self.over.and_then(|o| o.options.get(name.as_str())) {
             Some(OptionValue::Count(n)) => Some(*n),
-            _ => match self.decl.option(name)?.kind {
+            _ => match self.decl.option(name.as_str())?.kind {
                 OptionKind::Count(default) => Some(default),
                 _ => None,
             },
         }
     }
 
-    /// Effective value of a count option declared with a default.
-    ///
-    /// Panics when the option is not declared with a default (a declaration bug).
-    pub fn limit(&self, name: &str) -> usize {
-        self.count(name)
-            .unwrap_or_else(|| panic!("option '{name}' of '{}' has no default", self.decl.id))
+    /// Effective value of a count option; an option that is neither configured nor defaulted is unbounded.
+    pub fn limit(&self, name: RuleOption) -> usize {
+        self.count(name).unwrap_or(usize::MAX)
     }
 
     /// Configured name-list option (empty when unset).
-    pub fn names(&self, name: &str) -> &'a [String] {
-        match self.over.and_then(|o| o.options.get(name)) {
+    pub fn names(&self, name: RuleOption) -> &'a [String] {
+        match self.over.and_then(|o| o.options.get(name.as_str())) {
             Some(OptionValue::Names(names)) => names,
             _ => &[],
         }
@@ -454,9 +530,11 @@ impl<'a> ResolvedRule<'a> {
             };
             if let Some(value) = value {
                 out.push(EffectiveSetting {
-                    name: opt.name.to_owned(),
+                    name: opt.name.as_str().to_owned(),
                     value,
-                    source: src(self.over.is_some_and(|o| o.options.contains_key(opt.name))),
+                    source: src(self
+                        .over
+                        .is_some_and(|o| o.options.contains_key(opt.name.as_str()))),
                 });
             }
         }
@@ -475,7 +553,7 @@ impl<'a> ResolvedRule<'a> {
                 return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{}' is required when the rule is enabled", opt.name)));
             }
         }
-        for (upper, floor) in self.decl.at_least {
+        for &(upper, floor) in self.decl.at_least {
             if let (Some(u), Some(f)) = (self.count(upper), self.count(floor)) {
                 if u < f {
                     return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{upper}' ({u}) must be >= '{floor}' ({f})")));
@@ -496,7 +574,7 @@ const COMMON_KEYS: [&str; 3] = ["enabled", "severity", "invariant"];
 fn unknown_option(decl: &RuleDecl, name: &str, ctx: &str) -> AcddError {
     let valid: Vec<&str> = COMMON_KEYS
         .into_iter()
-        .chain(decl.options.iter().map(|o| o.name))
+        .chain(decl.options.iter().map(|o| o.name.as_str()))
         .collect();
     schema_invalid(format!(
         "unknown option '{name}' in {ctx}; valid keys: {}",
@@ -574,19 +652,19 @@ impl DerefMut for RuleSettings {
 
 impl RuleSettings {
     /// Resolve the declared defaults and repository override of built-in rule `id`.
-    ///
-    /// Panics when `id` is not a built-in rule id (callers pass declared ids only).
-    pub fn rule(&self, id: &str) -> ResolvedRule<'_> {
-        let decl = RuleDecl::find(id).unwrap_or_else(|| panic!("'{id}' is not a built-in rule id"));
+    pub fn rule(&self, id: BuiltinRuleId) -> ResolvedRule<'_> {
         ResolvedRule {
-            decl,
-            over: self.0.get(id),
+            decl: id.decl(),
+            over: self.0.get(id.as_str()),
         }
     }
 
     /// Invariant ids bound by explicit overrides of enabled built-in rules.
     pub fn override_invariants(&self) -> impl Iterator<Item = &str> + '_ {
-        let enabled = self.0.iter().filter(|(id, _)| self.rule(id).enabled());
+        let enabled = self.0.iter().filter(|(id, _)| {
+            id.parse::<BuiltinRuleId>()
+                .is_ok_and(|id| self.rule(id).enabled())
+        });
         enabled
             .filter_map(|(_, over)| over.common.invariant.as_deref().map(str::trim))
             .filter(|inv| !inv.is_empty())
@@ -594,14 +672,18 @@ impl RuleSettings {
 
     /// `(rule id, option name, zone)` of every zone named by a zone-list option of an override.
     pub fn zone_refs(&self) -> impl Iterator<Item = (&str, &'static str, &str)> + '_ {
-        self.0.keys().flat_map(|id| {
-            let options = RuleDecl::find(id).into_iter().flat_map(|decl| decl.options);
+        let keyed = self
+            .0
+            .keys()
+            .filter_map(|key| Some((key.as_str(), key.parse::<BuiltinRuleId>().ok()?)));
+        keyed.flat_map(move |(key, id)| {
+            let options = id.decl().options.iter();
             let zones = options.filter(|opt| opt.kind == OptionKind::Zones);
-            zones.flat_map(|opt| {
+            zones.flat_map(move |opt| {
                 let names = self.rule(id).names(opt.name);
                 names
                     .iter()
-                    .map(|zone| (id.as_str(), opt.name, zone.as_str()))
+                    .map(move |zone| (key, opt.name.as_str(), zone.as_str()))
             })
         })
     }
@@ -631,7 +713,10 @@ impl RuleSettings {
     /// The single settings validator: lint file loading and the persisted adapter both end here.
     pub fn validate(&self) -> Result<(), AcddError> {
         for (id, over) in &self.0 {
-            let decl = RuleDecl::find(id).ok_or_else(|| unknown_rule_hint(id))?;
+            let rule_id = id
+                .parse::<BuiltinRuleId>()
+                .map_err(|_| unknown_rule_hint(id))?;
+            let decl = rule_id.decl();
             let ctx = format!("settings.{id} in '{}'", over.source);
             for (name, value) in &over.options {
                 let opt = decl
@@ -645,7 +730,7 @@ impl RuleSettings {
                 }
             }
             over.common.validate(&ctx)?;
-            self.rule(id).validate()?;
+            self.rule(rule_id).validate()?;
         }
         Ok(())
     }
@@ -658,10 +743,14 @@ mod tests {
     #[test]
     fn builtin_declarations_are_unique_and_resolve_defaults() {
         let settings = RuleSettings::default();
+        assert_eq!(BuiltinRuleId::ALL.len(), BUILTIN_RULES.len());
         let mut seen = std::collections::BTreeSet::new();
-        for decl in BUILTIN_RULES {
+        for (index, decl) in BUILTIN_RULES.iter().enumerate() {
             assert!(seen.insert(decl.id), "duplicate built-in id {}", decl.id);
-            let rule = settings.rule(decl.id);
+            let id = BuiltinRuleId::ALL[index];
+            assert_eq!(id.decl().id, id.as_str(), "typed handle {id} out of order");
+            assert_eq!(id.as_str().parse::<BuiltinRuleId>().ok(), Some(id));
+            let rule = settings.rule(id);
             assert_eq!(rule.enabled(), decl.enabled);
             for opt in decl.options {
                 if let OptionKind::Count(default) = opt.kind {
@@ -669,8 +758,10 @@ mod tests {
                     assert!((1..=opt.max).contains(&default), "{}", decl.id);
                 }
             }
-            for (upper, floor) in decl.at_least {
-                assert!(decl.option(upper).is_some() && decl.option(floor).is_some());
+            for &(upper, floor) in decl.at_least {
+                assert!(
+                    decl.option(upper.as_str()).is_some() && decl.option(floor.as_str()).is_some()
+                );
             }
         }
         assert!(RuleDecl::namespaces().all(|ns| ns.ends_with('.')));

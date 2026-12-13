@@ -13,17 +13,19 @@ use std::str::FromStr;
 
 #[macro_use]
 mod closed_enums;
+mod positions;
 mod rule_examples;
 mod selector;
 mod settings;
 pub(crate) use closed_enums::schema_invalid;
 pub use closed_enums::{LintCategory, LintSeverity};
+pub use positions::{rule_entry_lines, zone_key_lines, RuleLayout, RuleSource};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
 pub use selector::ZoneSelector;
 use selector::{validate_scope_globs, validate_zone_refs};
 pub use settings::{
-    parse_settings, removed_key_hint, CommonSettings, EffectiveSetting, ResolvedRule, RuleDecl,
-    RuleOverride, RuleSettings, BUILTIN_RULES,
+    parse_settings, removed_key_hint, BuiltinRuleId, BuiltinRuleKind, CommonSettings,
+    EffectiveSetting, ResolvedRule, RuleDecl, RuleOption, RuleOverride, RuleSettings,
 };
 
 closed_lint_enum! {
@@ -199,6 +201,12 @@ pub struct ArchitectureConfig {
     /// Built-in rule overrides from `settings:` keyed by built-in rule id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: RuleSettings,
+    /// Declaring file and line of each repository rule, keyed by rule id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rule_sources: BTreeMap<String, RuleSource>,
+    /// Declaring file and line of each zone, keyed by zone name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub zone_sources: BTreeMap<String, RuleSource>,
 }
 
 impl ArchitectureConfig {

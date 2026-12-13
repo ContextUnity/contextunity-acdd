@@ -1,5 +1,5 @@
 use crate::models::DocSection;
-use acdd_core::lint::ArchRuleSpec;
+use acdd_core::lint::{rule_entry_lines, ArchRuleSpec, RuleLayout};
 use acdd_core::path_policy::normalize_rel_path;
 use acdd_spec::frontmatter::split_frontmatter;
 use anyhow::Result;
@@ -469,70 +469,47 @@ fn parse_acdd_rule_block(
     arch_rules: &mut Vec<Value>,
     arch_rule_errors: &mut Vec<Value>,
 ) {
-    let raw_value = match serde_yaml::from_str::<serde_yaml::Value>(yaml) {
-        Ok(value) => value,
+    let mut error = |line: usize, message: String| {
+        arch_rule_errors.push(json!({"line": line, "message": message}));
+    };
+    let mut layout = RuleLayout::SingleRule;
+    let items = match serde_yaml::from_str::<serde_yaml::Value>(yaml) {
+        Ok(serde_yaml::Value::Sequence(items)) if items.is_empty() => {
+            error(
+                start_line,
+                "invalid acdd-rule YAML: empty rule sequence".to_owned(),
+            );
+            return;
+        }
+        Ok(serde_yaml::Value::Sequence(items)) => {
+            layout = RuleLayout::RootSequence;
+            items
+        }
+        Ok(other) => vec![other],
         Err(err) => {
-            arch_rule_errors.push(json!({
-                "line": start_line,
-                "message": format!("invalid acdd-rule YAML: {err}"),
-            }));
+            error(start_line, format!("invalid acdd-rule YAML: {err}"));
             return;
         }
     };
-    let specs: Vec<ArchRuleSpec> = match raw_value {
-        serde_yaml::Value::Sequence(items) => {
-            if items.is_empty() {
-                arch_rule_errors.push(json!({
-                    "line": start_line,
-                    "message": "invalid acdd-rule YAML: empty rule sequence",
-                }));
-                return;
-            }
-            let mut parsed = Vec::with_capacity(items.len());
-            for item in items {
-                match serde_yaml::from_value::<ArchRuleSpec>(item) {
-                    Ok(spec) => parsed.push(spec),
-                    Err(err) => {
-                        arch_rule_errors.push(json!({
-                            "line": start_line,
-                            "message": format!("invalid acdd-rule schema: {err}"),
-                        }));
-                        return;
-                    }
-                }
-            }
-            parsed
-        }
-        other => match serde_yaml::from_value::<ArchRuleSpec>(other) {
-            Ok(spec) => vec![spec],
+    let lines = rule_entry_lines(yaml, start_line + 1, items.len(), layout);
+    for (item, line) in items.into_iter().zip(lines) {
+        let spec = match serde_yaml::from_value::<ArchRuleSpec>(item) {
+            Ok(spec) => spec,
             Err(err) => {
-                arch_rule_errors.push(json!({
-                    "line": start_line,
-                    "message": format!("invalid acdd-rule schema: {err}"),
-                }));
-                return;
+                error(line, format!("invalid acdd-rule schema: {err}"));
+                continue;
             }
-        },
-    };
-    for spec in specs {
+        };
         if let Err(err) = spec.validate(known_zones) {
-            arch_rule_errors.push(json!({
-                "line": start_line,
-                "message": format!("invalid acdd-rule '{}': {err}", spec.id),
-            }));
-            continue;
+            error(line, format!("invalid acdd-rule '{}': {err}", spec.id));
+        } else if !seen_rule_ids.insert(spec.id.clone()) {
+            error(
+                line,
+                format!("duplicate acdd-rule id '{}' in document", spec.id),
+            );
+        } else {
+            arch_rules.push(json!({"line": line, "rule": spec}));
         }
-        if !seen_rule_ids.insert(spec.id.clone()) {
-            arch_rule_errors.push(json!({
-                "line": start_line,
-                "message": format!("duplicate acdd-rule id '{}' in document", spec.id),
-            }));
-            continue;
-        }
-        arch_rules.push(json!({
-            "line": start_line,
-            "rule": spec,
-        }));
     }
 }
 
@@ -773,8 +750,8 @@ mod tests {
         ] {
             assert_eq!(is_rule_id_ref(token), expected, "{token}");
         }
-        for decl in acdd_core::lint::BUILTIN_RULES {
-            assert!(is_rule_id_ref(decl.id), "{}", decl.id);
+        for id in acdd_core::lint::BuiltinRuleId::ALL {
+            assert!(is_rule_id_ref(id.as_str()), "{id}");
         }
     }
 

@@ -2,16 +2,12 @@
 
 pub(crate) mod common;
 pub(crate) mod universal;
-pub(crate) use common::{
-    RULE_FIELD_LEAK, RULE_PASS_THROUGH, RULE_SHALLOW_MODULE, RULE_TANGLE, RULE_TEST_ONLY_PARAM,
-    RULE_WIDE_DIRECTORY,
-};
 
 use super::catalog::rules::LoadedRule;
 use super::types::{is_generated_path, ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::{EdgeKind, NodeKind};
-use acdd_core::lint::ArchitectureConfig;
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
 use petgraph::graphmap::DiGraphMap;
@@ -85,17 +81,20 @@ fn run_design_depth_selection(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
-    only_rule: Option<&str>,
+    only_rule: Option<BuiltinRuleId>,
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let want = |id: &str| cfg.settings.rule(id).enabled() && only_rule.is_none_or(|r| r == id);
-    let need_wide = want(RULE_WIDE_DIRECTORY);
-    let need_shallow = want(RULE_SHALLOW_MODULE);
+    let want =
+        |id: BuiltinRuleId| cfg.settings.rule(id).enabled() && only_rule.is_none_or(|r| r == id);
+    let need_wide = want(BuiltinRuleId::DesignDepthWideDirectory);
+    let need_shallow = want(BuiltinRuleId::DesignDepthShallowModule);
     let need_graph = need_shallow
-        || want(RULE_TANGLE)
-        || want(RULE_FIELD_LEAK)
-        || (only_rule.is_some() && (want(RULE_PASS_THROUGH) || want(RULE_TEST_ONLY_PARAM)));
+        || want(BuiltinRuleId::DesignDepthTangle)
+        || want(BuiltinRuleId::DesignDepthFieldLeak)
+        || (only_rule.is_some()
+            && (want(BuiltinRuleId::DesignDepthPassThrough)
+                || want(BuiltinRuleId::DesignDepthTestOnlyParam)));
     if !need_wide && !need_graph {
         return Ok(());
     }
@@ -116,7 +115,7 @@ fn run_design_depth_selection(
     let nodes = index.nodes.as_ref().expect("nodes initialized");
     let edges = index.edges.as_deref().expect("edges initialized");
 
-    if want(RULE_TANGLE) {
+    if want(BuiltinRuleId::DesignDepthTangle) {
         collect_tangles(index, nodes, edges, cfg, violations);
     }
     if need_shallow {
@@ -129,13 +128,13 @@ fn run_design_depth_selection(
             violations,
         );
     }
-    if want(RULE_FIELD_LEAK) {
+    if want(BuiltinRuleId::DesignDepthFieldLeak) {
         collect_field_leaks(index, nodes, edges, cfg, violations);
     }
-    if only_rule.is_some() && want(RULE_PASS_THROUGH) {
+    if only_rule.is_some() && want(BuiltinRuleId::DesignDepthPassThrough) {
         universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
     }
-    if only_rule.is_some() && want(RULE_TEST_ONLY_PARAM) {
+    if only_rule.is_some() && want(BuiltinRuleId::DesignDepthTestOnlyParam) {
         universal::collect_test_only_param_violations(
             conn, index, nodes, edges, cfg, sources, violations,
         );
@@ -170,20 +169,27 @@ pub(super) fn evaluate_builtin_rules(
 ) -> Result<()> {
     let in_memory = matches!(sources, ArchSourceProvider::InMemory(_));
     for loaded in rules {
-        let id = loaded.spec.id.as_str();
+        let Ok(id) = loaded.spec.id.parse::<BuiltinRuleId>() else {
+            continue;
+        };
         // Cognitive complexity is evaluated by `syntax` (live) and `eval` (fixtures with baselines).
-        if id == super::syntax::RULE_COGNITIVE_COMPLEXITY {
+        if id == BuiltinRuleId::SyntaxCognitiveComplexityExceeded {
             continue;
         }
-        if in_memory && id == super::heuristics::RULE_TEXT_CLASSIFIER {
+        if in_memory && id == BuiltinRuleId::SyntaxTextClassifier {
             super::heuristics::collect_text_classifiers(conn, index, arch, violations)?;
-        } else if in_memory && id == super::heuristics::RULE_ERROR_TEXT_MATCH {
+        } else if in_memory && id == BuiltinRuleId::SyntaxErrorTextMatch {
             super::heuristics::collect_error_text_matches(conn, index, arch, violations)?;
-        } else if in_memory && id == super::heuristics::RULE_CLASSIFIER_OVERLAP {
+        } else if in_memory && id == BuiltinRuleId::DuplicatesClassifierOverlap {
             super::heuristics::collect_classifier_overlaps(conn, index, arch, violations)?;
-        } else if in_memory && id == super::heuristics::RULE_LANGUAGE_HARDCODE {
+        } else if in_memory && id == BuiltinRuleId::ArchLanguageHardcode {
             super::heuristics::collect_language_hardcode(conn, index, arch, sources, violations)?;
-        } else if in_memory || matches!(id, RULE_PASS_THROUGH | RULE_TEST_ONLY_PARAM) {
+        } else if in_memory
+            || matches!(
+                id,
+                BuiltinRuleId::DesignDepthPassThrough | BuiltinRuleId::DesignDepthTestOnlyParam
+            )
+        {
             run_design_depth_selection(conn, index, arch, Some(id), sources, violations)?;
         }
     }
@@ -252,7 +258,11 @@ fn collect_tangles(
         });
         let modules: BTreeSet<&str> = members.iter().map(|n| n.path.as_str()).collect();
         if modules.len() <= 1
-            && members.len() <= cfg.settings.rule(RULE_TANGLE).limit("max_members")
+            && members.len()
+                <= cfg
+                    .settings
+                    .rule(BuiltinRuleId::DesignDepthTangle)
+                    .limit(RuleOption::MaxMembers)
         {
             continue;
         }
@@ -264,7 +274,7 @@ fn collect_tangles(
         push_violation(
             violations,
             cfg,
-            RULE_TANGLE,
+            BuiltinRuleId::DesignDepthTangle,
             (rep.path.clone(), Some(rep.line), Some(rep.id.clone()), None),
             format!(
                 "symbol tangle of {} symbols across {} module(s): [{}]",
@@ -366,15 +376,15 @@ fn collect_shallow_modules(
         if shown_count
             > cfg
                 .settings
-                .rule(RULE_SHALLOW_MODULE)
-                .limit("min_external_fns")
+                .rule(BuiltinRuleId::DesignDepthShallowModule)
+                .limit(RuleOption::MinExternalFns)
             && hidden_count <= shown_count
         {
             shown_names.sort();
             push_violation(
                 violations,
                 cfg,
-                RULE_SHALLOW_MODULE,
+                BuiltinRuleId::DesignDepthShallowModule,
                 (module.path.clone(), Some(module.line), Some(module.id.clone()), None),
                 format!(
                     "shallow module '{}' exposes {} externally called functions while hiding {}: [{}]",
@@ -434,7 +444,11 @@ fn collect_wide_directory(
     }
 
     for (dir, entries) in dir_entries {
-        if entries.len() <= cfg.settings.rule(RULE_WIDE_DIRECTORY).limit("max_entries")
+        if entries.len()
+            <= cfg
+                .settings
+                .rule(BuiltinRuleId::DesignDepthWideDirectory)
+                .limit(RuleOption::MaxEntries)
             || !index.scope.in_scope(&dir)
         {
             continue;
@@ -444,7 +458,7 @@ fn collect_wide_directory(
         push_violation(
             violations,
             cfg,
-            RULE_WIDE_DIRECTORY,
+            BuiltinRuleId::DesignDepthWideDirectory,
             (
                 display_dir.to_owned(),
                 None,
@@ -455,7 +469,9 @@ fn collect_wide_directory(
                 "wide directory '{}' has {} source entries (max {}): [{}]",
                 display_dir,
                 sorted.len(),
-                cfg.settings.rule(RULE_WIDE_DIRECTORY).limit("max_entries"),
+                cfg.settings
+                    .rule(BuiltinRuleId::DesignDepthWideDirectory)
+                    .limit(RuleOption::MaxEntries),
                 format_preview(&sorted, DIR_PREVIEW_CAP)
             ),
             "Group related files into cohesive subdirectories.",
@@ -545,7 +561,10 @@ fn collect_field_leaks(
         if is_within_encapsulation(caller, field, owner, &direct_type_methods) {
             continue;
         }
-        let guarded = cfg.settings.rule(RULE_FIELD_LEAK).names("guarded_types");
+        let guarded = cfg
+            .settings
+            .rule(BuiltinRuleId::DesignDepthFieldLeak)
+            .names(RuleOption::GuardedTypes);
         if !guarded.is_empty()
             && !guarded.iter().any(|g| {
                 owner.name == *g
@@ -559,7 +578,7 @@ fn collect_field_leaks(
         push_violation(
             violations,
             cfg,
-            RULE_FIELD_LEAK,
+            BuiltinRuleId::DesignDepthFieldLeak,
             (
                 edge.path.clone(),
                 Some(edge.line),

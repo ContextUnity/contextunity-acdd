@@ -1,6 +1,6 @@
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::db::traversal::cycles::collect_import_cycle_components;
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeSet, HashMap};
@@ -56,7 +56,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
         let (rep_id, rep_path, rep_line) = nodes_in_scc[0];
         violations.push(LintViolation {
             category: LintCategory::Cycles,
-            rule_id: "cycles.scc".to_owned(),
+            rule_id: BuiltinRuleId::CyclesScc.to_string(),
             severity: LintSeverity::Warn,
             path: rep_path.clone(),
             line: Some(*rep_line),

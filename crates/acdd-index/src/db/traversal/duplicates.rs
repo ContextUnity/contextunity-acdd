@@ -106,7 +106,7 @@ pub fn duplicates_paged(
                 "name": rep.name,
                 "kind": rep.kind,
                 "line_count": g.line_count,
-                "match_type": g.match_type,
+                "match_type": g.match_type.as_str(),
                 "locations": locations,
                 "duplicate_count": g.locations.len(),
                 "duplicated_lines": g.duplicated_lines,

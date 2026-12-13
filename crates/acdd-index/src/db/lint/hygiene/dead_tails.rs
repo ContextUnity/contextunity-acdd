@@ -8,7 +8,7 @@ use crate::models::{
 };
 use crate::semantic::types::ValueExpr;
 use crate::typed_facts::{decode_facts, FlowState};
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -450,7 +450,7 @@ fn load_dead_tails_graph(
         let mut stmt = conn.prepare(&format!(
             "SELECT src_hash, kind, dst_hash
              FROM edges
-             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', 'routes_to', 'dispatches', 'listens_to', 'exports')",
+             WHERE kind IN ('{calls}', '{refs}', '{possible}', '{impls}', '{inherits}', '{bases}', '{contains}', '{handles}', '{ref_doc}', '{docs}', '{gov}', 'exports')",
             calls = EdgeKind::Calls.as_str(),
             refs = EdgeKind::References.as_str(),
             possible = EdgeKind::PossibleCalls.as_str(),
@@ -468,11 +468,7 @@ fn load_dead_tails_graph(
             let src: i64 = row.get(0)?;
             let kind_str: String = row.get(1)?;
             let dst: i64 = row.get(2)?;
-            if matches!(
-                kind_str.as_str(),
-                "routes_to" | "dispatches" | "listens_to" | "exports"
-            ) && src != dst
-            {
+            if kind_str == "exports" && src != dst {
                 if let Some(src_node) = nodes.get(&src) {
                     if !src_node.is_test_ctx && nodes.contains_key(&dst) {
                         non_callable_prod_targets.insert(dst);
@@ -1120,12 +1116,12 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
 
     for (rule_id, label, items) in [
         (
-            "dead_tails.phantom_tested",
+            BuiltinRuleId::DeadTailsPhantomTested,
             "phantom_tested production callable (reachable only from tests)",
             &report.phantom_nodes,
         ),
         (
-            "dead_tails.unreachable",
+            BuiltinRuleId::DeadTailsUnreachable,
             "dead_tail unreachable production callable",
             &report.dead_tail_nodes,
         ),
@@ -1137,7 +1133,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
             }
             violations.push(LintViolation {
                 category: LintCategory::DeadTails,
-                rule_id: rule_id.to_owned(),
+                rule_id: rule_id.to_string(),
                 severity: LintSeverity::Warn,
                 path: node.path.clone(),
                 line: Some(node.line.max(1) as usize),
@@ -1159,7 +1155,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
         }
         violations.push(LintViolation {
             category: LintCategory::DeadTails,
-            rule_id: "dead_tails.dangling_call".to_owned(),
+            rule_id: BuiltinRuleId::DeadTailsDanglingCall.to_string(),
             severity: LintSeverity::Error,
             path: d.path,
             line: None,

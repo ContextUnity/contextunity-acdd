@@ -13,7 +13,7 @@ use crate::models::{
     compact_graph::CompactGraph, stable_hash64, tags::LanguageId, tags::NodeKind, Facts, Node,
 };
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, RuleExampleFixture};
+use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, BuiltinRuleId, RuleExampleFixture};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::{params, Connection};
@@ -223,7 +223,7 @@ fn eval_single_fixture(
         ArchSourceProvider::InMemory(&in_memory_sources),
         &mut violations,
     )?;
-    if loaded_rule.spec.id == syntax::RULE_COGNITIVE_COMPLEXITY {
+    if loaded_rule.spec.id == BuiltinRuleId::SyntaxCognitiveComplexityExceeded.as_str() {
         let mut scores = syntax::CognitiveScores::new();
         for file in &fixture.baseline_files {
             let norm = normalize_rel_path(&file.path).unwrap_or_else(|| file.path.clone());
