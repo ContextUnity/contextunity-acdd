@@ -545,7 +545,7 @@ doc_type: architecture
     for (path, owned) in read_surface_rows {
         for rule_id in [
             "ARCH-READ-SURFACE-NO-WRITE",
-            "ARCH-READ-SURFACE-NO-FILE-CREATE-STD",
+            "ARCH-READ-SURFACE-NO-FILE-CREATE",
             "ARCH-READ-SURFACE-NO-OPEN-APPEND",
         ] {
             let fired = read_items
@@ -3738,4 +3738,410 @@ fn persisted_lint_ignores_blank_typed_semantic_values_in_stored_details() {
         expected.iter().map(String::as_str).collect::<BTreeSet<_>>(),
         "{lint:#}"
     );
+}
+
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-python",
+    feature = "lang-typescript"
+))]
+#[test]
+fn ast_pattern_combinators_and_node_scope_match_exact_spans_across_languages_matrix() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_index::db::lint::{eval_rules, RuleEvalRequest};
+
+    let call = |line: u64, text: &str| (line, text.to_owned());
+    let (any, bar, foo) = ("['foo($$$)', 'bar($$$)']", "'bar($$$)'", "'foo($$$)'");
+    // (rule id, combinator, expected (line, matched text)) over `foo(); bar()` and `foo(bar())`.
+    let combinators = [
+        (
+            "ANY",
+            "{ any_of: ['foo($$$)', 'bar($$$)', 'foo($$$)'] }".to_owned(),
+            vec![
+                call(1, "foo()"),
+                call(1, "bar()"),
+                call(2, "foo(bar())"),
+                call(2, "bar()"),
+            ],
+        ),
+        (
+            "NOT",
+            format!("{{ any_of: {any}, not: {bar} }}"),
+            vec![call(1, "foo()"), call(2, "foo(bar())")],
+        ),
+        (
+            "INSIDE",
+            format!("{{ pattern: {bar}, inside: {foo} }}"),
+            vec![call(2, "bar()")],
+        ),
+        (
+            "HAS",
+            format!("{{ pattern: {foo}, has: {bar} }}"),
+            vec![call(2, "foo(bar())")],
+        ),
+        (
+            "ALL",
+            format!("{{ any_of: {any}, not: {bar}, has: {bar} }}"),
+            vec![call(2, "foo(bar())")],
+        ),
+        (
+            "NESTED",
+            format!("{{ pattern: {bar}, inside: {{ pattern: {foo}, has: {bar} }} }}"),
+            vec![call(2, "bar()")],
+        ),
+    ];
+    let langs = [
+        ("rust", "rs", "fn a() { foo(); bar(); }\nfn b() { foo(bar()); }\n", "fn target() {\n    foo();\n}\nfn other() {\n    foo();\n}\n#[cfg(test)]\nmod tests {\n    fn target() {\n        foo();\n    }\n}\n"),
+        ("python", "py", "def a(): foo(); bar()\ndef b(): foo(bar())\n", "def target():\n    foo()\ndef other():\n    foo()\n"),
+        ("typescript", "ts", "function a() { foo(); bar(); }\nfunction b() { foo(bar()); }\n", "function target() {\n  foo();\n}\nfunction other() {\n  foo();\n}\n"),
+    ];
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    let mut yaml = String::from("rules:\n");
+    for (lang, ext, combo_src, scoped_src) in langs {
+        let (p, s) = match lang {
+            "rust" => ("fn ", "() { foo(); }"),
+            "python" => ("def ", "(): foo()"),
+            _ => ("function ", "() { foo(); }"),
+        };
+        let (fail, pass) = (format!("{p}target{s}\n"), format!("{p}other{s}\n"));
+        ws.write(format!("src/combo_{ext}/m.{ext}"), combo_src);
+        ws.write(format!("src/scoped_{ext}/m.{ext}"), scoped_src);
+        for (name, pattern, _) in &combinators {
+            yaml.push_str(&format!("  - id: {name}-{lang}\n    kind: ast_pattern\n    from: {{ paths: [\"src/combo_{ext}/**\"], languages: [\"{lang}\"] }}\n    ast_pattern: {pattern}\n"));
+        }
+        let scoped_ids = if lang == "rust" {
+            vec![("SCOPED", false), ("TESTS", true)]
+        } else {
+            vec![("SCOPED", false)]
+        };
+        for (id, include_tests) in scoped_ids {
+            yaml.push_str(&format!("  - id: {id}-{lang}\n    kind: ast_pattern\n    include_tests: {include_tests}\n    from: {{ paths: [\"src/scoped_{ext}/**\"], languages: [\"{lang}\"], symbols: [target], node_kinds: [function] }}\n    ast_pattern: 'foo($$$)'\n    examples:\n      fail:\n        - path: src/scoped_{ext}/x.{ext}\n          code: {fail:?}\n      pass:\n        - path: src/scoped_{ext}/y.{ext}\n          code: {pass:?}\n"));
+        }
+    }
+    ws.write(
+        "src/scoped_rs/multi.rs",
+        "fn target() {} fn other() { foo(\n1); }\n",
+    );
+    ws.write(".acdd/lint/t.yaml", &yaml);
+    ws.build();
+    let conn = ws.open();
+    let res = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &page(100, 0, None),
+        },
+        None,
+    )
+    .unwrap();
+    let hits = |rule: &str| -> Vec<(u64, String)> {
+        let text = |m: &str| m.split('`').nth(1).unwrap_or_default().to_owned();
+        let mut found: Vec<_> = res["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["rule_id"] == rule)
+            .map(|v| {
+                (
+                    v["line"].as_u64().unwrap(),
+                    text(v["message"].as_str().unwrap()),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    for (lang, ..) in langs {
+        for (name, _, want) in &combinators {
+            let mut want = want.clone();
+            want.sort();
+            assert_eq!(hits(&format!("{name}-{lang}")), want, "{name}-{lang}");
+        }
+        assert_eq!(
+            hits(&format!("SCOPED-{lang}")),
+            vec![call(2, "foo()")],
+            "{lang}: {res}"
+        );
+    }
+    assert_eq!(
+        hits("TESTS-rust"),
+        vec![call(2, "foo()"), call(10, "foo()")],
+        "{res}"
+    );
+
+    let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
+    let eval = eval_rules(&RuleEvalRequest {
+        reader: None,
+        architecture: Some(&arch),
+        rule_ids: None,
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(eval["summary"]["fixtures_total"], 8, "{eval}");
+    assert_eq!(eval["summary"]["errors"], 0, "{eval}");
+}
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn ast_pattern_strict_limits_fail_closed_on_every_leaf_and_plain_strings_keep_catalog_shape() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+    use acdd_index::db::lint::rule_catalog;
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write(
+        "src/big.rs",
+        &format!("fn big() {{\n{}    g();\n}}\n", "    f();\n".repeat(10_001)),
+    );
+    ws.build();
+    let conn = ws.open();
+    // (label, ast_pattern, strict lint must fail closed naming the rule and file)
+    let cases = [
+        ("plain_string", "'g($$$)'", false),
+        ("plain_leaf_limit", "'f($$$)'", true),
+        (
+            "not_leaf_limit",
+            "{ pattern: 'g($$$)', not: 'f($$$)' }",
+            true,
+        ),
+        (
+            "inside_leaf_limit",
+            "{ pattern: 'g($$$)', inside: 'f($$$)' }",
+            true,
+        ),
+        (
+            "has_leaf_limit",
+            "{ pattern: 'g($$$)', has: 'f($$$)' }",
+            true,
+        ),
+        (
+            "any_of_leaf_limit",
+            "{ any_of: ['g($$$)', 'f($$$)'] }",
+            true,
+        ),
+        ("uncompilable_leaf", "{ any_of: ['g($$$)', '((('] }", true),
+    ];
+    for (label, pattern, fails) in cases {
+        let yaml = format!("rules:\n  - id: R-{label}\n    kind: ast_pattern\n    from: {{ paths: [\"src/**\"], languages: [rust] }}\n    ast_pattern: {pattern}\n");
+        let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
+        let outcome = run_lint_with_diff(
+            &conn,
+            &LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[LintCategory::Arch]),
+                rule_ids: None,
+                minimum_severity: None,
+                architecture: Some(&arch),
+                workspace_root: Some(ws.root()),
+                page: &page(100, 0, None),
+            },
+            None,
+        );
+        assert_eq!(outcome.is_err(), fails, "{label}: {outcome:?}");
+        if fails {
+            let err = outcome.unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("R-{label}")) && err.contains("src/big.rs"),
+                "{label}: {err}"
+            );
+        }
+        let catalog = rule_catalog(None, Some(&arch), None, None, None).unwrap();
+        let shown = &catalog
+            .rules
+            .iter()
+            .find(|r| r.id == format!("R-{label}"))
+            .unwrap()
+            .selectors;
+        let expected = serde_yaml::from_str::<serde_json::Value>(pattern).unwrap();
+        assert_eq!(shown.as_ref().unwrap()["ast_pattern"], expected, "{label}");
+    }
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn ast_pattern_strict_grammar_compile_failure_names_rule_and_file() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write("src/a.ts", "foo(1);\n");
+    ws.write("src/b.tsx", "foo(1);\n");
+    ws.build();
+    let yaml = "rules:\n  - id: TS-BAD\n    kind: ast_pattern\n    from: { paths: [\"src/*\"], languages: [typescript] }\n    ast_pattern: { any_of: ['foo($$$)', '<Foo>bar'] }\n";
+    let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
+    let err = run_lint_with_diff(
+        &ws.open(),
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&arch),
+            workspace_root: Some(ws.root()),
+            page: &page(100, 0, None),
+        },
+        None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("TS-BAD") && err.contains("src/b.tsx"), "{err}");
+}
+
+#[test]
+fn malformed_ast_pattern_shapes_report_rule_id_and_field_in_lint_files_and_acdd_rule_blocks() {
+    use acdd_core::config::lint_file::validate_lint_file_yaml;
+
+    let deep_path = format!(
+        "ast_pattern{} nests combinators deeper than 16 levels",
+        ".not".repeat(16)
+    );
+    let deep = (0..16).fold("{ pattern: x }".to_owned(), |inner, _| {
+        format!("{{ pattern: x, not: {inner} }}")
+    });
+    // (ast_pattern YAML, diagnostic fragment, exact lint-file and fenced-block messages for the parser-level row, which names no rule id)
+    let rows = vec![
+        (
+            "42",
+            "ast_pattern must be a pattern string or an object",
+            None,
+        ),
+        (
+            "{ pattern: 7 }",
+            "ast_pattern.pattern must be a string",
+            None,
+        ),
+        (
+            "{ any_of: 'foo()' }",
+            "ast_pattern.any_of must be a list",
+            None,
+        ),
+        (
+            "{ pattern: 'foo()', not: 42 }",
+            "ast_pattern.not must be a pattern string or an object",
+            None,
+        ),
+        (
+            "{ any_of: ['a'], pattern: null }",
+            "ast_pattern.pattern must not be null",
+            None,
+        ),
+        (
+            "{ pattern: 'a', any_of: null }",
+            "ast_pattern.any_of must not be null",
+            None,
+        ),
+        (
+            "{ pattern: 'a', not: null }",
+            "ast_pattern.not must not be null",
+            None,
+        ),
+        (
+            "{ pattern: 'a', inside: null }",
+            "ast_pattern.inside must not be null",
+            None,
+        ),
+        (
+            "{ any_of: ['a', { pattern: 'b', has: null }] }",
+            "ast_pattern.any_of[1].has must not be null",
+            None,
+        ),
+        ("'   '", "ast_pattern must not be an empty pattern", None),
+        (
+            "{ any_of: ['foo()', { pattern: 'bar()', not: { pattern: '  ' } }] }",
+            "ast_pattern.any_of[1].not.pattern must not be empty",
+            None,
+        ),
+        (
+            "{ any_of: ['foo()', { pattern: 'bar()', not: { any_of: [] } }] }",
+            "ast_pattern.any_of[1].not.any_of must not be empty",
+            None,
+        ),
+        (
+            "{ any_of: ['foo()', { has: 'bar()' }] }",
+            "ast_pattern.any_of[1] requires 'pattern' or a non-empty 'any_of'",
+            None,
+        ),
+        (
+            "{ pattern: 'a', any_of: ['b'] }",
+            "ast_pattern sets both 'pattern' and 'any_of'",
+            None,
+        ),
+        (
+            "{ pattern: 'foo()', inside: { bogus: 'bar()' } }",
+            "ast_pattern.inside.bogus is an unknown field",
+            None,
+        ),
+        (
+            "{ pattern: 'foo()', inside: { ? [bogus, nested] : 'bar()' } }",
+            "ast_pattern.inside keys must be strings",
+            None,
+        ),
+        (
+            "{ pattern: 'foo()', inside: { !key pattern: 'bar()' } }",
+            "ast_pattern.inside keys must be strings",
+            None,
+        ),
+        (
+            "{ pattern: 'foo()', inside: !pattern 'bar()' }",
+            "ast_pattern.inside must be a pattern string or an object",
+            None,
+        ),
+        (deep.as_str(), deep_path.as_str(), None),
+        (
+            "{ pattern: 'foo()', inside: { pattern: 'bar()', pattern: 'baz()' } }",
+            "ast_pattern.inside: duplicate entry with key \"pattern\" at line",
+            Some((
+                "invalid lint file 't.yaml': rules[0].ast_pattern.inside: duplicate entry with key \"pattern\" at line 5 column 46",
+                "invalid acdd-rule YAML: ast_pattern.inside: duplicate entry with key \"pattern\" at line 4 column 42",
+            )),
+        ),
+    ];
+    let zones = BTreeSet::new();
+    for (pattern, expected, exact) in rows {
+        let yaml = format!("rules:\n  - id: R-SHAPE\n    kind: ast_pattern\n    from: {{ paths: [\"src/**\"] }}\n    ast_pattern: {pattern}\n");
+        let lint_err = validate_lint_file_yaml("t.yaml", &yaml)
+            .unwrap_err()
+            .to_string();
+        let doc = format!("# Rules\n\n```acdd-rule\nid: R-SHAPE\nkind: ast_pattern\nfrom: {{ paths: [\"src/**\"] }}\nast_pattern: {pattern}\n```\n");
+        let extracted =
+            docs::extract_with_details_with_zones("docs/r.md", &doc, 0.0, &[], Some(&zones))
+                .unwrap();
+        let block_errors = &extracted[0].1["arch_rule_errors"];
+        let block_err = block_errors
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            lint_err.contains(expected),
+            "lint file {pattern}: {lint_err}"
+        );
+        assert!(
+            block_err.contains(expected),
+            "acdd-rule {pattern}: {block_err}"
+        );
+        match exact {
+            // Parser-level rejection happens before the rule id exists: exact source locations.
+            Some((lint_location, block_location)) => {
+                assert!(lint_err.contains(lint_location), "{lint_err}");
+                assert!(block_err.contains(block_location), "{block_err}");
+                assert_eq!(block_errors[0]["line"], 3, "{block_err}");
+            }
+            None => {
+                assert!(lint_err.contains("rule 'R-SHAPE'"), "{lint_err}");
+                assert!(block_err.contains("rule 'R-SHAPE'"), "{block_err}");
+            }
+        }
+    }
 }

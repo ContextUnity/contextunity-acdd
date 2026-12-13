@@ -287,6 +287,8 @@ fn structural_match(
 pub struct SearchPage {
     /// Match records returned for this page.
     pub items: Vec<serde_json::Value>,
+    /// Exact byte span of each item, in the same order.
+    pub spans: Vec<Range<usize>>,
     /// Number of matching syntax nodes observed while producing the page.
     pub matched: usize,
     /// Whether the syntax tree was fully traversed for this query.
@@ -296,13 +298,28 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
-    fn limited(items: Vec<serde_json::Value>, matched: usize) -> Self {
+    fn new(
+        items: Vec<serde_json::Value>,
+        spans: Vec<Range<usize>>,
+        matched: usize,
+        complete: bool,
+        work_limited: bool,
+    ) -> Self {
         Self {
             items,
+            spans,
             matched,
-            complete: false,
-            work_limited: true,
+            complete,
+            work_limited,
         }
+    }
+
+    fn limited(items: Vec<serde_json::Value>, matched: usize) -> Self {
+        Self::new(items, Vec::new(), matched, false, true)
+    }
+
+    fn empty() -> Self {
+        Self::new(Vec::new(), Vec::new(), 0, true, false)
     }
 }
 
@@ -763,12 +780,13 @@ fn match_prepared_tree(
     let capabilities = profile.ast_search_capabilities();
     let mut stack = vec![tree.root_node()];
     let mut matches = Vec::new();
+    let mut spans = Vec::new();
     let mut matched_count = 0;
     let mut visited = 0;
     while let Some(n) = stack.pop() {
         visited += 1;
         if !budget.step() || (bounded && visited > 100_000) {
-            return Ok(SearchPage::limited(matches, matched_count));
+            return Ok(SearchPage::new(matches, spans, matched_count, false, true));
         }
         let mut captures = serde_json::Map::new();
         let matched = structural_match(
@@ -785,27 +803,18 @@ fn match_prepared_tree(
             },
         );
         if budget.exhausted {
-            return Ok(SearchPage::limited(matches, matched_count));
+            return Ok(SearchPage::new(matches, spans, matched_count, false, true));
         }
         if matched {
             matched_count += 1;
             if matched_count > offset {
                 if matches.len() == limit {
-                    return Ok(SearchPage {
-                        items: matches,
-                        matched: matched_count,
-                        complete: false,
-                        work_limited: false,
-                    });
+                    return Ok(SearchPage::new(matches, spans, matched_count, false, false));
                 }
                 matches.push(json!({"path":path,"line":n.start_position().row+1,"end_line":n.end_position().row+1,"text":text(n,source),"captures":captures}));
+                spans.push(n.byte_range());
                 if !bounded && matches.len() >= limit {
-                    return Ok(SearchPage {
-                        items: matches,
-                        matched: matched_count,
-                        complete: false,
-                        work_limited: false,
-                    });
+                    return Ok(SearchPage::new(matches, spans, matched_count, false, false));
                 }
             }
         }
@@ -813,12 +822,7 @@ fn match_prepared_tree(
         let children: Vec<_> = n.named_children(&mut c).collect();
         stack.extend(children.into_iter().rev());
     }
-    Ok(SearchPage {
-        items: matches,
-        matched: matched_count,
-        complete: true,
-        work_limited: false,
-    })
+    Ok(SearchPage::new(matches, spans, matched_count, true, false))
 }
 
 /// Evaluates multiple same-language `PreparedAstMatcher`s against `source`, parsing at most once.
@@ -864,12 +868,7 @@ pub fn search_matchers_in_source(
             .expect("variant prepared above")
             .1;
         if !source_satisfies_anchors(matcher.profile.id(), &variant.required_anchors, source) {
-            pages[idx] = Some(SearchPage {
-                items: Vec::new(),
-                matched: 0,
-                complete: true,
-                work_limited: false,
-            });
+            pages[idx] = Some(SearchPage::empty());
         } else {
             active_indices.push(idx);
         }
@@ -1025,12 +1024,7 @@ impl PreparedAstMatcher {
             .expect("variant prepared above")
             .1;
         if !source_satisfies_anchors(self.profile.id(), &variant.required_anchors, source) {
-            return Ok(SearchPage {
-                items: Vec::new(),
-                matched: 0,
-                complete: true,
-                work_limited: false,
-            });
+            return Ok(SearchPage::empty());
         }
         if !budget.prepare_parser(&mut self.parser) {
             return Ok(SearchPage::limited(Vec::new(), 0));

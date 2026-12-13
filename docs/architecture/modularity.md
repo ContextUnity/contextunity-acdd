@@ -110,7 +110,7 @@ The shared body traversal replaces recursive declaration-body binding, value-flo
 > - INV-SINGLE-OWNER: Shared workspace configuration (`acdd_core::config`), error taxonomy (`acdd_core::errors`), path confinement and brace-aware glob matching (`acdd_core::{fs, path_policy}`), advisory locking (`acdd_core::platform::lock`), system/telemetry primitives (`acdd_core::{platform::{sys, telemetry}, format}`), and `validate`/`WhenExpr` (`acdd_state`) have one canonical owner with zero downstream duplicates. [`glob_matches`](../../crates/acdd-core/src/path_policy.rs) [`load_adapter`](../../crates/acdd-core/src/config/loader.rs)
 > - INV-CANONICAL-WALK-OWNER: Directory walks and gitignore-syntax matching (sensitive policies, search globs) are built only by `acdd_index::scanner`; no other module constructs `ignore` walkers, gitignore, or override matchers (`ARCH-WALK-SINGLE-OWNER` in `.acdd/lint/rules.yaml`). [`workspace_files`](../../crates/acdd-index/src/scanner/traverse.rs) [`PathPatterns`](../../crates/acdd-index/src/scanner/traverse.rs)
 > - INV-CANONICAL-PATH-NORMALIZATION: Workspace-relative path and pattern normalization goes through `acdd_core::path_policy`; production code does not hand-roll `trim_start_matches("./")` prefix trimming (`ARCH-PATH-NORMALIZE-SINGLE-OWNER`). [`normalize_rel_path`](../../crates/acdd-core/src/path_policy.rs) [`normalize_rel_path_or_root`](../../crates/acdd-core/src/path_policy.rs)
-> - INV-NO-FS-TESTS-IN-CRATE-SRC: Filesystem and tempdir tests live in canonical `tests/` binaries; in `src/` and crate sources, inline tests included, only `acdd_core::fs` calls `std::env::temp_dir()`, only the `acdd-state` test-support harness uses `tempfile`, and `ScopedTempDir::create` is confined to its production owners (`acdd_core::{fs,git}`, `acdd_index` `db/reader/open.rs`, `acdd_state` `git_ops/{commit,exec,integrate,snapshot}.rs`, `usecases/queries.rs`, and `harness.rs`) (`ARCH-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER-QUALIFIED`, `ARCH-TEMPFILE-SINGLE-OWNER`). [`temp_dir_root`](../../crates/acdd-core/src/fs.rs) [`RunHarness`](../../crates/acdd-state/src/harness.rs)
+> - INV-NO-FS-TESTS-IN-CRATE-SRC: Filesystem and tempdir tests live in canonical `tests/` binaries; in `src/` and crate sources, inline tests included, only `acdd_core::fs` calls `std::env::temp_dir()`, only the `acdd-state` test-support harness uses `tempfile`, and `ScopedTempDir::create` is confined to its production owners (`acdd_core::{fs,git}`, `acdd_index` `db/reader/open.rs`, `acdd_state` `git_ops/{commit,exec,integrate,snapshot}.rs`, `usecases/queries.rs`, and `harness.rs`) (`ARCH-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER`, `ARCH-TEMPFILE-SINGLE-OWNER`). [`temp_dir_root`](../../crates/acdd-core/src/fs.rs) [`RunHarness`](../../crates/acdd-state/src/harness.rs)
 > - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git.rs` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git.rs)
 > - INV-SURFACE-COMPATIBILITY: Preserve active CLI/MCP wire and DTO contracts and `ErrorCode` semantics without mirror `Mcp*` clone structs or duplicate `ClaimResp` Markdown renderers, while forbidding dead or test-only `pub` / `pub use` compatibility shims across internal workspace crates. [`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown/mod.rs)
 > - INV-NO-DEAD-CODE-SHIMS: Ban `#![allow(dead_code, unused_imports)]`, `#[allow(dead_code)]`, `#[expect(dead_code)]`, legacy re-export shims (`src/core/*`, `src/db/*`), `>= 5`-line clones, `phantom_tested` dead code, `dead_tails`, `dangling_calls`, and opt-in `dead_tails.unused_public_api` violations. [`collect_dead_tails`](../../crates/acdd-index/src/db/lint/hygiene/dead_tails.rs)
@@ -131,21 +131,29 @@ from:
   paths: ["src/**", "crates/**"]
   exclude_paths: ["crates/acdd-core/src/git.rs"]
   languages: ["rust"]
-ast_pattern: 'Command::new("git")'
+ast_pattern:
+  any_of:
+    - 'Command::new("git")'
+    - 'std::process::Command::new("git")'
 include_tests: false
-```
-
-```acdd-rule
-id: INV-GIT-SINGLE-OWNER-QUALIFIED
-invariant: INV-GIT-SINGLE-OWNER
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  exclude_paths: ["crates/acdd-core/src/git.rs"]
-  languages: ["rust"]
-ast_pattern: 'std::process::Command::new("git")'
-include_tests: false
+examples:
+  fail:
+    - name: short
+      path: "src/sample.rs"
+      code: |
+        pub fn f() { let _ = Command::new("git"); }
+    - name: qualified
+      path: "src/sample.rs"
+      code: |
+        pub fn f() { let _ = std::process::Command::new("git"); }
+  pass:
+    - path: "src/sample.rs"
+      code: |
+        pub fn g() -> usize { 1 }
+  skip:
+    - path: "crates/acdd-core/src/git.rs"
+      code: |
+        pub fn owner() { let _ = Command::new("git"); }
 ```
 
 Host transport and presentation callers (`src/cli`, `src/mcp`, `src/engine`) open the code-map through `WorkspaceServices` (`open_locked_codemap`, `open_or_rebuild_codemap`, `open_strict_readonly_codemap`). `src/mcp/server/admission.rs` is the MCP connection-cache owner and opens it directly. `src/mcp/tools/code_tools.rs` (delta-read snapshot with the request-root fallback) and `src/engine/guide.rs` (`src/engine` cannot import `src/state_bridge` under `ARCH-ENGINE-PURE`) are tracked exceptions excluded from these rules; routing them through `WorkspaceServices` is debt to remove in a follow-up. `src/state_bridge/**` is the composition root itself and is outside these rules.
@@ -159,15 +167,23 @@ from:
   paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
   exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
   languages: ["rust"]
-ast_pattern: "CodeMapReader::$OPEN($$$ARGS)"
+ast_pattern:
+  any_of:
+    - "CodeMapReader::$OPEN($$$ARGS)"
+    - "acdd_index::db::CodeMapReader::$OPEN($$$ARGS)"
 include_tests: false
 message: "Host callers open the code-map through WorkspaceServices instead of constructing CodeMapReader directly"
 fix: "Call WorkspaceServices::open_locked_codemap, open_or_rebuild_codemap, or open_strict_readonly_codemap instead of CodeMapReader::open*."
 examples:
   fail:
-    - path: "src/cli/sample.rs"
+    - name: short
+      path: "src/cli/sample.rs"
       code: |
         pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = CodeMapReader::open_locked(db, root); }
+    - name: qualified
+      path: "src/cli/sample.rs"
+      code: |
+        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = acdd_index::db::CodeMapReader::open(db, root); }
   pass:
     - path: "src/cli/sample.rs"
       code: |
@@ -179,30 +195,6 @@ examples:
 ```
 
 ```acdd-rule
-id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-QUALIFIED
-invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
-  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
-  languages: ["rust"]
-ast_pattern: "acdd_index::db::CodeMapReader::$OPEN($$$ARGS)"
-include_tests: false
-message: "Host callers open the code-map through WorkspaceServices instead of constructing CodeMapReader directly"
-fix: "Call WorkspaceServices::open_locked_codemap, open_or_rebuild_codemap, or open_strict_readonly_codemap instead of acdd_index::db::CodeMapReader::open*."
-examples:
-  fail:
-    - path: "src/cli/sample.rs"
-      code: |
-        pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = acdd_index::db::CodeMapReader::open(db, root); }
-  pass:
-    - path: "src/cli/sample.rs"
-      code: |
-        pub fn good(services: &Services) { let _ = services.open_locked_codemap(); }
-```
-
-```acdd-rule
 id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-SESSION
 invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
 severity: error
@@ -211,43 +203,31 @@ from:
   paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
   exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
   languages: ["rust"]
-ast_pattern: "LockedCodeMapSession::$OPEN($$$ARGS)"
+ast_pattern:
+  any_of:
+    - "LockedCodeMapSession::$OPEN($$$ARGS)"
+    - "acdd_index::db::LockedCodeMapSession::$OPEN($$$ARGS)"
 include_tests: false
 message: "Host callers open code-map sessions through WorkspaceServices instead of constructing LockedCodeMapSession directly"
 fix: "Call WorkspaceServices::open_strict_readonly_codemap or open_or_rebuild_codemap instead of LockedCodeMapSession::open*."
 examples:
   fail:
-    - path: "src/cli/sample.rs"
+    - name: short
+      path: "src/cli/sample.rs"
       code: |
         pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = LockedCodeMapSession::open_strict_readonly_snapshot(db, root, None); }
-  pass:
-    - path: "src/cli/sample.rs"
-      code: |
-        pub fn good(services: &Services) { let _ = services.open_strict_readonly_codemap(); }
-```
-
-```acdd-rule
-id: INV-WORKSPACE-SERVICES-SINGLE-OWNER-SESSION-QUALIFIED
-invariant: INV-WORKSPACE-SERVICES-SINGLE-OWNER
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
-  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
-  languages: ["rust"]
-ast_pattern: "acdd_index::db::LockedCodeMapSession::$OPEN($$$ARGS)"
-include_tests: false
-message: "Host callers open code-map sessions through WorkspaceServices instead of constructing LockedCodeMapSession directly"
-fix: "Call WorkspaceServices::open_strict_readonly_codemap or open_or_rebuild_codemap instead of acdd_index::db::LockedCodeMapSession::open*."
-examples:
-  fail:
-    - path: "src/cli/sample.rs"
+    - name: qualified
+      path: "src/cli/sample.rs"
       code: |
         pub fn bad(db: &std::path::Path, root: &std::path::Path) { let _ = acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(db, root, None); }
   pass:
     - path: "src/cli/sample.rs"
       code: |
         pub fn good(services: &Services) { let _ = services.open_strict_readonly_codemap(); }
+  skip:
+    - path: "src/mcp/server/admission.rs"
+      code: |
+        pub fn owner(db: &std::path::Path, root: &std::path::Path) { let _ = LockedCodeMapSession::open_strict_readonly_snapshot(db, root, None); }
 ```
 
 ```acdd-rule
@@ -258,44 +238,39 @@ kind: ast_pattern
 from:
   paths: ["src/**", "crates/**"]
   languages: ["rust"]
-ast_pattern: "#[allow(dead_code)]"
+ast_pattern:
+  any_of:
+    - "#[allow(dead_code)]"
+    - "#![allow(dead_code)]"
+    - "#[expect(dead_code)]"
+    - "#![expect(dead_code)]"
 include_tests: false
-```
-
-```acdd-rule
-id: INV-NO-DEAD-CODE-SHIMS-INNER
-invariant: INV-NO-DEAD-CODE-SHIMS
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#![allow(dead_code)]"
-include_tests: false
-```
-
-```acdd-rule
-id: INV-NO-DEAD-CODE-SHIMS-EXPECT
-invariant: INV-NO-DEAD-CODE-SHIMS
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#[expect(dead_code)]"
-include_tests: false
-```
-
-```acdd-rule
-id: INV-NO-DEAD-CODE-SHIMS-EXPECT-INNER
-invariant: INV-NO-DEAD-CODE-SHIMS
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#![expect(dead_code)]"
-include_tests: false
+examples:
+  fail:
+    - name: outer_allow
+      path: "src/sample.rs"
+      code: |
+        #[allow(dead_code)]
+        fn f() {}
+    - name: inner_allow
+      path: "src/sample.rs"
+      code: |
+        #![allow(dead_code)]
+        fn f() {}
+    - name: outer_expect
+      path: "src/sample.rs"
+      code: |
+        #[expect(dead_code)]
+        fn f() {}
+    - name: inner_expect
+      path: "src/sample.rs"
+      code: |
+        #![expect(dead_code)]
+        fn f() {}
+  pass:
+    - path: "src/sample.rs"
+      code: |
+        pub fn g() -> usize { 1 }
 ```
 
 ```acdd-rule
@@ -316,42 +291,40 @@ kind: ast_pattern
 from:
   paths: ["src/**", "crates/**"]
   languages: ["rust"]
-ast_pattern: "#[allow(private_interfaces)]"
+ast_pattern:
+  any_of:
+    - "#[allow(private_interfaces)]"
+    - "#![allow(private_interfaces)]"
+    - "#[expect(private_interfaces)]"
+    - "#![expect(private_interfaces)]"
 include_tests: false
-message: "Do not silence private_interfaces compiler warnings with #[allow(private_interfaces)]; keep pub(crate) internal traits private or expose typed wrappers"
-```
-
-```acdd-rule
-id: ARCH-NO-PRIVATE-INTERFACES-ESCAPE-INNER
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#![allow(private_interfaces)]"
-include_tests: false
-```
-
-```acdd-rule
-id: ARCH-NO-PRIVATE-INTERFACES-ESCAPE-EXPECT
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#[expect(private_interfaces)]"
-include_tests: false
-```
-
-```acdd-rule
-id: ARCH-NO-PRIVATE-INTERFACES-ESCAPE-EXPECT-INNER
-severity: error
-kind: ast_pattern
-from:
-  paths: ["src/**", "crates/**"]
-  languages: ["rust"]
-ast_pattern: "#![expect(private_interfaces)]"
-include_tests: false
+message: "Do not silence private_interfaces compiler warnings with #[allow(private_interfaces)] or #[expect(private_interfaces)]; keep pub(crate) internal traits private or expose typed wrappers"
+examples:
+  fail:
+    - name: outer_allow
+      path: "src/sample.rs"
+      code: |
+        #[allow(private_interfaces)]
+        pub fn f() {}
+    - name: inner_allow
+      path: "src/sample.rs"
+      code: |
+        #![allow(private_interfaces)]
+        pub fn f() {}
+    - name: outer_expect
+      path: "src/sample.rs"
+      code: |
+        #[expect(private_interfaces)]
+        pub fn f() {}
+    - name: inner_expect
+      path: "src/sample.rs"
+      code: |
+        #![expect(private_interfaces)]
+        pub fn f() {}
+  pass:
+    - path: "src/sample.rs"
+      code: |
+        pub fn g() -> usize { 1 }
 ```
 
 ```acdd-rule

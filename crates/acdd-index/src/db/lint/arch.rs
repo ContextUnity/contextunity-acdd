@@ -1,5 +1,6 @@
+use super::ast_pattern::eval_ast_patterns_batched;
 use super::catalog::rules::{
-    edge_matches_rule, selector_has_internal_criteria, selector_matches_file,
+    edge_matches_rule, push_arch_violation, selector_has_internal_criteria, selector_matches_file,
     selector_matches_node, LoadedRule,
 };
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
@@ -7,17 +8,14 @@ use super::types::{
     is_archived_path, is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge,
     IndexedNode, LintIndexData, LintViolation,
 };
-use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher};
-use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::EdgeKind;
 use acdd_core::lint::{
-    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintCategory,
-    ZoneSelector,
+    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, ZoneSelector,
 };
 use acdd_core::path_policy::glob_matches;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use petgraph::graphmap::DiGraphMap;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -61,14 +59,17 @@ pub(super) fn evaluate_arch_rules(
             )
     });
 
-    let needs_doc_nodes = rules.iter().any(|r| {
-        r.spec.kind == ArchRuleKind::DocIntegrity
-            && r.spec
-                .from
-                .as_ref()
-                .is_some_and(ZoneSelector::has_node_scope)
+    let needs_scoped_nodes = rules.iter().any(|r| {
+        matches!(
+            r.spec.kind,
+            ArchRuleKind::DocIntegrity | ArchRuleKind::AstPattern
+        ) && r
+            .spec
+            .from
+            .as_ref()
+            .is_some_and(ZoneSelector::has_node_scope)
     });
-    if needs_graph || needs_doc_nodes {
+    if needs_graph || needs_scoped_nodes {
         index.ensure_nodes(conn)?;
     }
     if needs_graph {
@@ -141,36 +142,6 @@ pub(super) fn evaluate_arch_rules(
         violations,
     )?;
     Ok(doc_integrity_covered)
-}
-
-fn push_arch_violation(
-    violations: &mut Vec<LintViolation>,
-    loaded: &LoadedRule,
-    path: String,
-    line: Option<usize>,
-    message: String,
-    symbol: Option<String>,
-    target: Option<String>,
-) {
-    let full_msg = match &loaded.spec.message {
-        Some(custom) if !custom.trim().is_empty() => format!("{custom}: {message}"),
-        _ => message,
-    };
-    violations.push(LintViolation {
-        category: LintCategory::Arch,
-        rule_id: loaded.spec.id.clone(),
-        severity: loaded.spec.severity(),
-        path,
-        line,
-        column: None,
-        message: full_msg,
-        invariant: loaded.spec.invariant().map(str::to_owned),
-        rule_source: loaded.source.clone(),
-        symbol,
-        target,
-        suggestion: None,
-        fix: loaded.spec.fix.clone(),
-    });
 }
 
 fn push_edge_violation(
@@ -973,222 +944,4 @@ fn eval_must_implement(
             );
         }
     }
-}
-
-pub(super) fn compile_ast_matcher(
-    lang: &str,
-    pattern: &str,
-    sample: Option<&str>,
-    explicit_langs: bool,
-    first_compile_err: &mut Option<anyhow::Error>,
-) -> Result<Option<PreparedAstMatcher>> {
-    let compiled = PreparedAstMatcher::new(lang, pattern).and_then(|mut m| {
-        if let Some(path) = sample {
-            m.required_anchors(path)?;
-        }
-        Ok(m)
-    });
-    match compiled {
-        Ok(m) => Ok(Some(m)),
-        Err(err) if explicit_langs => Err(err),
-        Err(err) => {
-            if first_compile_err.is_none() {
-                *first_compile_err = Some(err);
-            }
-            Ok(None)
-        }
-    }
-}
-
-struct CompiledAstRule<'a> {
-    loaded: &'a LoadedRule,
-    pattern: &'a str,
-    matcher: PreparedAstMatcher,
-}
-
-pub(super) struct AstPatternFileCandidate<'a> {
-    pub(super) path: &'a str,
-    pub(super) lang: &'a str,
-    pub(super) file_is_test: bool,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn run_ast_pattern_rules_on_files<'a>(
-    arch: &ArchitectureConfig,
-    ast_rules: &[&'a LoadedRule],
-    candidates: &[AstPatternFileCandidate<'a>],
-    match_limit: usize,
-    timeout: std::time::Duration,
-    strict_errors: bool,
-    mut read_source: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>>,
-    mut is_test_line: impl FnMut(&str, usize) -> bool,
-    mut on_match: impl FnMut(&'a LoadedRule, &'a str, usize, &str),
-) -> Result<()> {
-    let mut by_lang_rules: BTreeMap<&str, Vec<CompiledAstRule<'a>>> = BTreeMap::new();
-    let mut by_lang_files: BTreeMap<&str, BTreeMap<&'a str, Vec<usize>>> = BTreeMap::new();
-
-    for &loaded in ast_rules {
-        let spec = &loaded.spec;
-        let Some(from_sel) = &spec.from else {
-            continue;
-        };
-        let Some(pattern) = spec.ast_pattern.as_deref() else {
-            continue;
-        };
-        let mut files_by_lang: BTreeMap<&str, Vec<&'a str>> = BTreeMap::new();
-        for cand in candidates {
-            if !spec.include_tests && cand.file_is_test {
-                continue;
-            }
-            if crate::languages::by_id(cand.lang).is_none() {
-                continue;
-            }
-            if selector_matches_file(from_sel, cand.path, &arch.zones, Some(cand.lang)) {
-                files_by_lang.entry(cand.lang).or_default().push(cand.path);
-            }
-        }
-
-        let explicit_langs = !from_sel.languages.is_empty();
-        let mut compiled_any = false;
-        let mut first_compile_err: Option<anyhow::Error> = None;
-
-        for (lang, paths) in files_by_lang {
-            let Some(matcher) = compile_ast_matcher(
-                lang,
-                pattern,
-                paths.first().copied(),
-                explicit_langs,
-                &mut first_compile_err,
-            )?
-            else {
-                continue;
-            };
-            compiled_any = true;
-            let rule_vec = by_lang_rules.entry(lang).or_default();
-            let rule_slot = rule_vec.len();
-            rule_vec.push(CompiledAstRule {
-                loaded,
-                pattern,
-                matcher,
-            });
-            let lang_files = by_lang_files.entry(lang).or_default();
-            for path in paths {
-                lang_files.entry(path).or_default().push(rule_slot);
-            }
-        }
-        if strict_errors && !compiled_any {
-            if let Some(err) = first_compile_err {
-                return Err(err);
-            }
-        }
-    }
-
-    for (lang, mut rules_for_lang) in by_lang_rules {
-        let Some(file_map) = by_lang_files.get(lang) else {
-            continue;
-        };
-        for (&path, rule_slots) in file_map {
-            let source = read_source(path)?;
-            let mut active_set: Vec<bool> = vec![false; rules_for_lang.len()];
-            for &slot in rule_slots {
-                active_set[slot] = true;
-            }
-            let mut slot_by_matcher_idx: Vec<usize> = Vec::with_capacity(rule_slots.len());
-            let mut active_matchers: Vec<&mut PreparedAstMatcher> =
-                Vec::with_capacity(rule_slots.len());
-            for (slot, rule) in rules_for_lang.iter_mut().enumerate() {
-                if active_set[slot] {
-                    slot_by_matcher_idx.push(slot);
-                    active_matchers.push(&mut rule.matcher);
-                }
-            }
-            let deadline = std::time::Instant::now() + timeout;
-            let matches = search_matchers_in_source(
-                &mut active_matchers,
-                &source,
-                path,
-                match_limit,
-                deadline,
-            )?;
-            for entry in matches {
-                let rule_entry = &rules_for_lang[slot_by_matcher_idx[entry.matcher_index]];
-                let spec = &rule_entry.loaded.spec;
-                if strict_errors && entry.page.work_limited {
-                    bail!(
-                        "ast_pattern rule '{}' hit AST search work limit/timeout on '{}'",
-                        spec.id,
-                        path
-                    );
-                }
-                if strict_errors && !entry.page.complete {
-                    bail!(
-                        "ast_pattern rule '{}' returned incomplete AST search results (limit {match_limit}) on '{}'",
-                        spec.id,
-                        path
-                    );
-                }
-                for item in entry.page.items {
-                    let line = item["line"].as_u64().unwrap_or(1) as usize;
-                    if !spec.include_tests && is_test_line(path, line) {
-                        continue;
-                    }
-                    let matched_text = item["text"].as_str().unwrap_or(rule_entry.pattern).trim();
-                    on_match(rule_entry.loaded, path, line, matched_text);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn eval_ast_patterns_batched(
-    conn: &Connection,
-    index: &LintIndexData,
-    arch: &ArchitectureConfig,
-    ast_rules: &[&LoadedRule],
-    sources: ArchSourceProvider<'_>,
-    source_cache: &mut VerifiedSourceCache,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let (match_limit, timeout) = (SEARCH_MATCH_HORIZON, std::time::Duration::from_secs(2));
-    if ast_rules.is_empty() {
-        return Ok(());
-    }
-    if matches!(sources, ArchSourceProvider::Disk(None)) {
-        bail!(
-            "ast_pattern rule '{}' requires workspace_root for digest-verified source reads",
-            ast_rules[0].spec.id
-        );
-    }
-
-    let candidates: Vec<AstPatternFileCandidate<'_>> = index
-        .files
-        .iter()
-        .filter_map(|(path, info)| {
-            let lang = (!is_archived_path(path) && index.scope.in_scope(path))
-                .then_some(info.language.as_deref())
-                .flatten()?;
-            Some(AstPatternFileCandidate {
-                path: path.as_str(),
-                lang,
-                file_is_test: index.is_file_test(path),
-            })
-        })
-        .collect();
-
-    run_ast_pattern_rules_on_files(
-        arch,
-        ast_rules,
-        &candidates,
-        match_limit,
-        timeout,
-        true,
-        |path| sources.read_source(conn, source_cache, index, path),
-        |path, line| index.is_test_location(path, line),
-        |loaded, path, line, matched_text| {
-            let msg = format!("forbidden AST pattern match `{matched_text}`");
-            let p = path.to_owned();
-            push_arch_violation(violations, loaded, p, Some(line), msg, None, None);
-        },
-    )
 }

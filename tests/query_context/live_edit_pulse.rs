@@ -1,7 +1,8 @@
 use crate::common::Workspace;
 use crate::{reader, writer};
 use acdd_core::lint::{
-    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, CommonSettings, LintSeverity, ZoneSelector,
+    ArchRuleKind, ArchRuleSpec, ArchitectureConfig, AstPatternSpec, CommonSettings, LintSeverity,
+    ZoneSelector,
 };
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::acquire_exclusive_bounded;
@@ -235,7 +236,7 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         Some(zone_paths(&["src/*.rs"])),
         None,
     );
-    ast_rule.ast_pattern = Some("$X.unwrap()".into());
+    ast_rule.ast_pattern = Some(AstPatternSpec::Pattern("$X.unwrap()".into()));
     arch.rules.push(ast_rule);
 
     let denied_reads = codemap_session
@@ -812,7 +813,7 @@ mod tests {
         Some(zone_paths(&["src/**"])),
         None,
     );
-    err_pat.ast_pattern = Some("std::hint::black_box($P)".into());
+    err_pat.ast_pattern = Some(AstPatternSpec::Pattern("std::hint::black_box($P)".into()));
     let mut warn_pat = rule(
         "WARN-PAT",
         LintSeverity::Warn,
@@ -820,7 +821,7 @@ mod tests {
         Some(zone_paths(&["src/**"])),
         None,
     );
-    warn_pat.ast_pattern = Some("extra_x();".into());
+    warn_pat.ast_pattern = Some(AstPatternSpec::Pattern("extra_x();".into()));
     let mut test_pat = rule(
         "TEST-IGN",
         LintSeverity::Warn,
@@ -828,7 +829,7 @@ mod tests {
         Some(zone_paths(&["src/**"])),
         None,
     );
-    test_pat.ast_pattern = Some("eprintln!($P)".into());
+    test_pat.ast_pattern = Some(AstPatternSpec::Pattern("eprintln!($P)".into()));
     arch.rules.extend([err_pat, warn_pat, test_pat]);
 
     let conn =
@@ -1208,7 +1209,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(zone_paths(&["src/**"])),
         None,
     );
-    ast_rule.ast_pattern = Some("std::hint::black_box($P)".into());
+    ast_rule.ast_pattern = Some(AstPatternSpec::Pattern("std::hint::black_box($P)".into()));
     forbid_ext.message = Some("no std::fs in pure core".into());
     allow_only.message = Some("ui only depends on allowed".into());
     let arch = ArchitectureConfig {
@@ -2060,5 +2061,107 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
         !dropped_root.exists(),
         "dropped Workspace left behind temp dir: {}",
         dropped_root.display()
+    );
+}
+
+#[test]
+fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_and_degrade_non_strict(
+) {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write(
+        "src/m.rs",
+        "fn target() {\n    foo(); bar();\n    foo(bar());\n}\nfn other() {\n    foo();\n}\n#[cfg(test)]\nmod tests {\n    fn target() {\n        foo();\n    }\n}\n",
+    );
+    ws.write("src/big.rs", &"fn big() { bar(); }\n".repeat(70));
+    let yaml = "rules:
+  - id: SCOPED
+    kind: ast_pattern
+    from: { paths: [\"src/m.rs\"], languages: [rust], symbols: [target] }
+    ast_pattern: { any_of: ['foo($$$)', 'bar($$$)'], not: 'bar($$$)' }
+  - id: BAD-LEAF
+    kind: ast_pattern
+    from: { paths: [\"src/m.rs\"], languages: [rust] }
+    ast_pattern: { any_of: ['foo($$$)', '((('] }
+  - id: LIMITED
+    kind: ast_pattern
+    from: { paths: [\"src/big.rs\"], languages: [rust] }
+    ast_pattern: { pattern: 'foo($$$)', not: 'bar($$$)' }
+";
+    let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
+    let report = evaluate_edit_pulse(&EditPulseRequest {
+        workspace_root: ws.root(),
+        paths: &[String::from("src/m.rs"), String::from("src/big.rs")],
+        reader: None,
+        architecture: Some(&arch),
+        policy: &WorkspacePathPolicy::default(),
+        git_baseline: None,
+        adapter: None,
+        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+    })
+    .expect("non-strict live pulse degrades instead of failing on match limits");
+    let mut hits: Vec<(usize, &str)> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "rule" && f.message.contains("[SCOPED]"))
+        .map(|f| (f.line, f.message.rsplit('`').nth(1).unwrap()))
+        .collect();
+    hits.sort();
+    assert_eq!(
+        hits,
+        [(2, "foo()"), (3, "foo(bar())")],
+        "{:?}",
+        report.findings
+    );
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair() {
+    use acdd_core::config::lint_file::architecture_from_lint_yaml;
+
+    let ws = Workspace::new();
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write("src/a.ts", "foo(1);\n");
+    ws.write("src/b.tsx", "foo(1);\n");
+    let yaml = "rules:
+  - id: TS-BAD
+    kind: ast_pattern
+    from: { paths: [\"src/*\"], languages: [typescript] }
+    ast_pattern: { any_of: ['foo($$$)', '<Foo>bar'] }
+  - id: TS-OK
+    kind: ast_pattern
+    from: { paths: [\"src/*\"], languages: [typescript] }
+    ast_pattern: 'foo($$$)'
+";
+    let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
+    let report = evaluate_edit_pulse(&EditPulseRequest {
+        workspace_root: ws.root(),
+        paths: &[String::from("src/a.ts"), String::from("src/b.tsx")],
+        reader: None,
+        architecture: Some(&arch),
+        policy: &WorkspacePathPolicy::default(),
+        git_baseline: None,
+        adapter: None,
+        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+    })
+    .expect("a grammar-specific compile failure must not abort the pulse");
+    let hit = |rule: &str, path: &str| {
+        report
+            .findings
+            .iter()
+            .any(|f| f.path == path && f.message.contains(&format!("[{rule}]")))
+    };
+    assert!(
+        hit("TS-OK", "src/a.ts") && hit("TS-OK", "src/b.tsx"),
+        "{:?}",
+        report.findings
+    );
+    assert!(
+        hit("TS-BAD", "src/a.ts") && !hit("TS-BAD", "src/b.tsx"),
+        "{:?}",
+        report.findings
     );
 }

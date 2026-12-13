@@ -167,7 +167,7 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
 
 > - INV-DELTA-NO-SOURCE-IO: Delta relinking and dependency-frontier logic (`crates/acdd-index/src/db/writer/delta*.rs`) consumes stored facts and indexes; it never opens workspace source files, so framework semantics come from parser-owned facts.
 
-`ARCH-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
+`ARCH-L2-HOTPATH-NO-REGEX-NEW` and its `-QUALIFIED` variant (which differ in path scope) ban `Regex::new` in `crates/acdd-index` production code; `crates/acdd-index/src/reader/search.rs` is the named owner that compiles the caller-supplied `acdd_read` search pattern once per request.
 
 ```acdd-rule
 - id: ARCH-L2-LINKER-BOUNDARY-ENTRY
@@ -216,6 +216,11 @@ Manifest `call_to_file` rules reuse the Python lexical import/literal owners and
         code: |
           use regex::Regex;
           pub fn bad(s: &str) -> bool { Regex::new("a+").unwrap().is_match(s) }
+      - name: bare_form_in_reader_search_is_not_excluded
+        path: "crates/acdd-index/src/reader/search.rs"
+        code: |
+          use regex::Regex;
+          pub fn bad(p: &str) -> bool { Regex::new(p).is_ok() }
     pass:
       - path: "crates/acdd-index/src/sample.rs"
         code: |

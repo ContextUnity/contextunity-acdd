@@ -142,6 +142,13 @@ include_tests: false
 message: "Spawn git only through acdd_core::git"
 ```
 
+`ast_pattern` also accepts a combinator object: one primary `pattern` or non-empty `any_of` list (one rule instead of a `-SHORT`/`-QUALIFIED` pair), narrowed by `not` (drop matches that also match), `inside` (keep matches enclosed by another match), and `has` (keep matches enclosing another match). Combinators compare exact byte spans, so same-line siblings never exclude each other. A `from` selector with `symbols`, `decorators`, `node_kinds`, `visibility`, `test_roles`, `entrypoint_categories`, or `details_keys` keeps only matches inside a matching indexed node:
+```yaml
+ast_pattern:
+  any_of: ['Command::new("git")', 'std::process::Command::new("git")']
+  not: 'Command::new("git").arg("--version")'
+```
+
 #### 6. `forbid_cycles`
 Rejects dependency cycles across specified zones/depths (`depth >= 1`):
 ```yaml

@@ -193,7 +193,8 @@ rules:
     from:
       zones: [index, spec, state, bridge_docs, bridge_spec]
       languages: ["rust"]
-    ast_pattern: "std::fs::read_to_string($P)"
+    ast_pattern:
+      any_of: ["std::fs::read_to_string($P)", "fs::read_to_string($P)"]
     message: "Use acdd_core::fs::open_confined or read_confined_utf8 instead of raw std::fs::read_to_string"
     fix: "Replace std::fs::read_to_string(...) with acdd_core::fs::read_confined_utf8(root, rel_path)."
     examples:
@@ -201,6 +202,10 @@ rules:
         - path: "crates/acdd-index/src/sample.rs"
           code: |
             pub fn bad() { let _ = std::fs::read_to_string("a"); }
+        - name: short
+          path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn bad() { let _ = fs::read_to_string("a"); }
       pass:
         - path: "crates/acdd-index/src/sample.rs"
           code: |
@@ -209,15 +214,6 @@ rules:
         - path: "src/cli/sample.rs"
           code: |
             pub fn outside_zone() { let _ = std::fs::read_to_string("a"); }
-
-  - id: ARCH-INDEX-CONFINED-MANIFEST-READ-SHORT
-    severity: error
-    kind: ast_pattern
-    from:
-      zones: [index, spec, state, bridge_docs, bridge_spec]
-      languages: ["rust"]
-    ast_pattern: "fs::read_to_string($P)"
-    message: "Use acdd_core::fs::open_confined or read_confined_utf8 instead of raw fs::read_to_string"
 
   - id: ARCH-FORMAT-LEAF
     severity: error
@@ -306,22 +302,27 @@ rules:
         - "crates/acdd-state/src/runner/**"
         - "src/mcp/server/session.rs"
       languages: ["rust"]
-    ast_pattern: "Command::new($PROGRAM)"
+    ast_pattern:
+      any_of: ["Command::new($PROGRAM)", "std::process::Command::new($PROGRAM)"]
     message: "Subprocess spawning is confined to acdd_core::{git,platform::sys}, acdd_state::runner, and mcp::server"
-
-  - id: ARCH-SUBPROCESS-CONFINED-QUALIFIED
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: ["src/**", "crates/**"]
-      exclude_paths:
-        - "crates/acdd-core/src/git.rs"
-        - "crates/acdd-core/src/platform/sys.rs"
-        - "crates/acdd-state/src/runner/**"
-        - "src/mcp/server/session.rs"
-      languages: ["rust"]
-    ast_pattern: "std::process::Command::new($PROGRAM)"
-    message: "Subprocess spawning is confined to acdd_core::{git,platform::sys}, acdd_state::runner, and mcp::server"
+    examples:
+      fail:
+        - name: short
+          path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn f() { let _ = Command::new("git"); }
+        - name: qualified
+          path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn f() { let _ = std::process::Command::new("git"); }
+      pass:
+        - path: "crates/acdd-index/src/sample.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-core/src/git.rs"
+          code: |
+            pub fn owner() { let _ = Command::new("git"); }
 
   - id: ARCH-TEMPDIR-SINGLE-OWNER
     invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
@@ -356,7 +357,8 @@ rules:
         - "crates/acdd-state/src/harness.rs"
         - "crates/*/tests/**"
       languages: ["rust"]
-    ast_pattern: "ScopedTempDir::create($NAME)"
+    ast_pattern:
+      any_of: ["ScopedTempDir::create($NAME)", "$PATH::ScopedTempDir::create($NAME)"]
     message: "ScopedTempDir construction is confined to the named production owners (acdd-core fs/git, acdd-index reader/open, acdd-state git_ops and usecases/queries, harness); move tempdir tests into canonical tests/ binaries"
     fix: "Move the filesystem test into a canonical tests/ binary or crates/acdd-state/tests/state_integration.rs."
     examples:
@@ -371,6 +373,12 @@ rules:
                     drop(dir);
                 }
             }
+        - name: qualified
+          path: "src/cli/sample.rs"
+          code: |
+            pub fn qualified() {
+                let _dir = acdd_core::fs::ScopedTempDir::create("sample").unwrap();
+            }
       pass:
         - path: "crates/acdd-index/src/scanner/sample.rs"
           code: |
@@ -381,41 +389,6 @@ rules:
             pub fn owner() {
                 let _dir = ScopedTempDir::create("owner").unwrap();
             }
-
-  - id: ARCH-SCOPED-TEMPDIR-SINGLE-OWNER-QUALIFIED
-    invariant: INV-NO-FS-TESTS-IN-CRATE-SRC
-    severity: error
-    kind: ast_pattern
-    include_tests: true
-    from:
-      paths: ["src/**", "crates/**"]
-      exclude_paths:
-        - "crates/acdd-core/src/fs.rs"
-        - "crates/acdd-core/src/git.rs"
-        - "crates/acdd-index/src/db/reader/open.rs"
-        - "crates/acdd-state/src/git_ops/commit.rs"
-        - "crates/acdd-state/src/git_ops/exec.rs"
-        - "crates/acdd-state/src/git_ops/integrate.rs"
-        - "crates/acdd-state/src/git_ops/snapshot.rs"
-        - "crates/acdd-state/src/usecases/queries.rs"
-        - "crates/acdd-state/src/harness.rs"
-        - "crates/*/tests/**"
-      languages: ["rust"]
-    ast_pattern: "$PATH::ScopedTempDir::create($NAME)"
-    message: "ScopedTempDir construction is confined to the named production owners (acdd-core fs/git, acdd-index reader/open, acdd-state git_ops and usecases/queries, harness); move tempdir tests into canonical tests/ binaries"
-    fix: "Move the filesystem test into a canonical tests/ binary or crates/acdd-state/tests/state_integration.rs."
-    examples:
-      fail:
-        - path: "src/cli/sample.rs"
-          code: |
-            pub fn qualified() {
-                let _dir = acdd_core::fs::ScopedTempDir::create("sample").unwrap();
-            }
-      pass:
-        - path: "src/cli/sample.rs"
-          code: |
-            pub fn plain() -> usize { 1 }
-      skip:
         - path: "crates/acdd-state/src/usecases/queries.rs"
           code: |
             pub fn owner() {
@@ -454,20 +427,27 @@ rules:
         - "crates/acdd-index/src/db/**"
         - "crates/acdd-state/src/store/sqlite/**"
       languages: ["rust"]
-    ast_pattern: "Connection::open($PATH)"
+    ast_pattern:
+      any_of: ["Connection::open($PATH)", "rusqlite::Connection::open($PATH)"]
     message: "Open SQLite databases via confined_database_open_path + SQLITE_OPEN_NOFOLLOW owners"
-
-  - id: ARCH-SQLITE-NO-UNCONFINED-OPEN-QUALIFIED
-    severity: error
-    kind: ast_pattern
-    from:
-      paths: ["src/**", "crates/**"]
-      exclude_paths:
-        - "crates/acdd-index/src/db/**"
-        - "crates/acdd-state/src/store/sqlite/**"
-      languages: ["rust"]
-    ast_pattern: "rusqlite::Connection::open($PATH)"
-    message: "Open SQLite databases via confined_database_open_path + SQLITE_OPEN_NOFOLLOW owners"
+    examples:
+      fail:
+        - name: short
+          path: "src/cli/sample.rs"
+          code: |
+            pub fn f() { let _ = Connection::open("a"); }
+        - name: qualified
+          path: "src/cli/sample.rs"
+          code: |
+            pub fn f() { let _ = rusqlite::Connection::open("a"); }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "crates/acdd-index/src/db/sample.rs"
+          code: |
+            pub fn owner() { let _ = Connection::open("a"); }
 
   - id: ARCH-DOCS-INTEGRITY-STRICT
     invariant: INV-AR003-CANONICAL-INVARIANT-AUTHORITY
@@ -693,64 +673,89 @@ rules:
         - "crates/acdd-index/src/db/lint/**"
         - "crates/acdd-index/src/db/source.rs"
       languages: ["rust"]
-    ast_pattern: "std::fs::write($P, $C)"
+    ast_pattern:
+      any_of: ["std::fs::write($P, $C)", "fs::write($P, $C)"]
     message: &read_surface_message "Read/query surfaces return results through the response envelope and never write files (INV-READ-SURFACES-RESPONSE-ONLY)"
-
-  - id: ARCH-READ-SURFACE-NO-WRITE-SHORT
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "fs::write($P, $C)"
-    message: *read_surface_message
+    examples:
+      fail:
+        - name: qualified
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { std::fs::write("a", "b").unwrap(); }
+        - name: short
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { fs::write("a", "b").unwrap(); }
+      pass:
+        - path: "src/cli/lint.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "src/engine/init.rs"
+          code: |
+            pub fn owner() { std::fs::write("a", "b").unwrap(); }
 
   - id: ARCH-READ-SURFACE-NO-FILE-CREATE
     invariant: INV-READ-SURFACES-RESPONSE-ONLY
     severity: error
     kind: ast_pattern
     from: *read_surfaces
-    ast_pattern: "File::create($P)"
+    ast_pattern:
+      any_of: ["File::create($P)", "fs::File::create($P)", "std::fs::File::create($P)"]
     message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-FS
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "fs::File::create($P)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-STD
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "std::fs::File::create($P)"
-    message: *read_surface_message
+    examples:
+      fail:
+        - name: bare
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = File::create("a"); }
+        - name: fs
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = fs::File::create("a"); }
+        - name: std
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = std::fs::File::create("a"); }
+      pass:
+        - path: "src/cli/lint.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "src/engine/init.rs"
+          code: |
+            pub fn owner() { let _ = File::create("a"); }
 
   - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW
     invariant: INV-READ-SURFACES-RESPONSE-ONLY
     severity: error
     kind: ast_pattern
     from: *read_surfaces
-    ast_pattern: "File::create_new($P)"
+    ast_pattern:
+      any_of: ["File::create_new($P)", "fs::File::create_new($P)", "std::fs::File::create_new($P)"]
     message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW-FS
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "fs::File::create_new($P)"
-    message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-FILE-CREATE-NEW-STD
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "std::fs::File::create_new($P)"
-    message: *read_surface_message
+    examples:
+      fail:
+        - name: bare
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = File::create_new("a"); }
+        - name: fs
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = fs::File::create_new("a"); }
+        - name: std
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { let _ = std::fs::File::create_new("a"); }
+      pass:
+        - path: "src/cli/lint.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "src/engine/init.rs"
+          code: |
+            pub fn owner() { let _ = File::create_new("a"); }
 
   - id: ARCH-READ-SURFACE-NO-OPEN-CREATE-NEW
     invariant: INV-READ-SURFACES-RESPONSE-ONLY
@@ -789,16 +794,27 @@ rules:
     severity: error
     kind: ast_pattern
     from: *read_surfaces
-    ast_pattern: "acdd_core::fs::atomic_write($P, $C, $F)"
+    ast_pattern:
+      any_of: ["acdd_core::fs::atomic_write($P, $C, $F)", "atomic_write($P, $C, $F)"]
     message: *read_surface_message
-
-  - id: ARCH-READ-SURFACE-NO-ATOMIC-WRITE-SHORT
-    invariant: INV-READ-SURFACES-RESPONSE-ONLY
-    severity: error
-    kind: ast_pattern
-    from: *read_surfaces
-    ast_pattern: "atomic_write($P, $C, $F)"
-    message: *read_surface_message
+    examples:
+      fail:
+        - name: qualified
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { acdd_core::fs::atomic_write("a", b"c", 0); }
+        - name: short
+          path: "src/cli/lint.rs"
+          code: |
+            pub fn f() { atomic_write("a", b"c", 0); }
+      pass:
+        - path: "src/cli/lint.rs"
+          code: |
+            pub fn g() -> usize { 1 }
+      skip:
+        - path: "src/engine/init.rs"
+          code: |
+            pub fn owner() { atomic_write("a", b"c", 0); }
 
   - id: ARCH-STATE-CONTEXT-NO-GIT-OR-REVIEW-SIGNALS
     invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES
