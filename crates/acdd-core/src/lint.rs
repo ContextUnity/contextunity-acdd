@@ -13,10 +13,12 @@ use std::str::FromStr;
 
 #[macro_use]
 mod closed_enums;
+mod ast_pattern;
 mod positions;
 mod rule_examples;
 mod selector;
 mod settings;
+pub use ast_pattern::AstPatternSpec;
 pub(crate) use closed_enums::schema_invalid;
 pub use closed_enums::{LintCategory, LintSeverity};
 pub use positions::{rule_entry_lines, zone_key_lines, RuleLayout, RuleSource};
@@ -74,7 +76,7 @@ pub struct ArchRuleSpec {
     #[serde(default)]
     pub include_tests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ast_pattern: Option<String>,
+    pub ast_pattern: Option<AstPatternSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,14 +175,10 @@ impl ArchRuleSpec {
                 }
             }
             ArchRuleKind::AstPattern => {
-                if self.from.is_none()
-                    || self
-                        .ast_pattern
-                        .as_deref()
-                        .is_none_or(|p| p.trim().is_empty())
-                {
+                let (Some(_), Some(pattern)) = (&self.from, &self.ast_pattern) else {
                     return Err(schema_invalid(format!("{rule_ctx} (ast_pattern) requires 'from' selector and non-empty 'ast_pattern'")));
-                }
+                };
+                pattern.validate(&format!("{rule_ctx}.ast_pattern"))?;
             }
             ArchRuleKind::ForbidCycles | ArchRuleKind::DocIntegrity | ArchRuleKind::Builtin => {}
         }
@@ -625,6 +623,9 @@ rules:
             ("single_owner_missing_owners", "rules:\n  - id: r1\n    kind: single_owner\n    to: { external_symbols: [\"rusqlite\"] }\n"),
             ("boundary_missing_entrypoints", "rules:\n  - id: r1\n    kind: boundary_entry\n    to: { paths: [\"src/**\"] }\n"),
             ("ast_pattern_missing_pattern", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n"),
+            ("ast_pattern_empty_any_of", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n    ast_pattern: { any_of: [] }\n"),
+            ("ast_pattern_modifier_only", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n    ast_pattern: { not: foo }\n"),
+            ("ast_pattern_null_not", "rules:\n  - id: r1\n    kind: ast_pattern\n    from: { paths: [\"src/**\"] }\n    ast_pattern: { pattern: foo, not: null }\n"),
             ("forbid_cycles_zero_depth", "rules:\n  - id: r1\n    kind: forbid_cycles\n    depth: 0\n"),
         ];
         for &(label, yaml) in bad_configs {

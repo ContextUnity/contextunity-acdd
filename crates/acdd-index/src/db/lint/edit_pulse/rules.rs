@@ -7,11 +7,13 @@
 use super::super::arch::{
     check_dependency_edge_violation, check_external_rule_violation,
     check_single_owner_edge_violation, external_source_matches_selector,
-    run_ast_pattern_rules_on_files, AstPatternFileCandidate,
+};
+use super::super::ast_pattern::{
+    run_ast_pattern_rules_on_files, scoped_node_covers, AstPatternFileCandidate,
 };
 use super::super::catalog::rules::{
     edge_kind_and_confidence_match_rule, load_all_rules, resolve_architecture,
-    selector_has_internal_criteria, selector_matches_node, LoadedRule,
+    selector_has_internal_criteria, LoadedRule,
 };
 use super::super::types::{
     extract_external_module_from_evidence, ExternalOccurrence, IndexedNode, NodeLintDetails,
@@ -350,26 +352,17 @@ fn evaluate_ast_pattern_rules(
             let file = live_by_path[path];
             is_test_line(&file.test_spans, file.file_is_test, line)
         },
+        |from, path, lines| {
+            let file = live_by_path[path];
+            let covers = scoped_node_covers(from, &arch.zones, Some(file.lang), lines);
+            file.typed
+                .facts
+                .nodes
+                .iter()
+                .any(|n| covers(&node_to_indexed(n)))
+        },
         |loaded, path, line, matched_text| {
             let spec = &loaded.spec;
-            if let Some(from_sel) = &spec.from {
-                if from_sel.has_node_scope() {
-                    let file = live_by_path[path];
-                    let matched_node = file.typed.facts.nodes.iter().any(|n| {
-                        line >= n.line.max(1)
-                            && line <= n.end_line.max(n.line).max(1)
-                            && selector_matches_node(
-                                from_sel,
-                                &node_to_indexed(n),
-                                &arch.zones,
-                                Some(file.lang),
-                            )
-                    });
-                    if !matched_node {
-                        return;
-                    }
-                }
-            }
             out.push(EditPulseFinding::new(
                 severity_priority(spec.severity(), PRIORITY_WARN_RULE),
                 "rule",

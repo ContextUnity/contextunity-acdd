@@ -136,6 +136,36 @@ fn doc_rule_violation(
     }
 }
 
+pub(in crate::db::lint) fn push_arch_violation(
+    violations: &mut Vec<LintViolation>,
+    loaded: &LoadedRule,
+    path: String,
+    line: Option<usize>,
+    message: String,
+    symbol: Option<String>,
+    target: Option<String>,
+) {
+    let full_msg = match &loaded.spec.message {
+        Some(custom) if !custom.trim().is_empty() => format!("{custom}: {message}"),
+        _ => message,
+    };
+    violations.push(LintViolation {
+        category: LintCategory::Arch,
+        rule_id: loaded.spec.id.clone(),
+        severity: loaded.spec.severity(),
+        path,
+        line,
+        column: None,
+        message: full_msg,
+        invariant: loaded.spec.invariant().map(str::to_owned),
+        rule_source: loaded.source.clone(),
+        symbol,
+        target,
+        suggestion: None,
+        fix: loaded.spec.fix.clone(),
+    });
+}
+
 impl RuleLoadResult {
     /// Record a repository rule as seen and keep it active, or list it as disabled when `enabled: false`.
     fn push_repository(&mut self, loaded: LoadedRule, seen_ids: &mut SeenRuleIds) {

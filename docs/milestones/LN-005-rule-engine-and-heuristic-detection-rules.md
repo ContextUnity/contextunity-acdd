@@ -389,6 +389,8 @@ scope:
   - crates/acdd-core/src/lint/
   - crates/acdd-core/src/config/
   - crates/acdd-index/src/db/lint/
+  - crates/acdd-index/src/models/details.rs
+  - src/format/lint.rs
   - .acdd/lint/
   - docs/
   - tests/
