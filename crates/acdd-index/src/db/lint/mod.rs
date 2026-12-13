@@ -18,7 +18,9 @@ mod syntax;
 mod types;
 
 use super::paging;
-use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, LintCategory, LintSeverity};
+use acdd_core::lint::{
+    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity,
+};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -43,7 +45,6 @@ pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
 pub use eval::{eval_rules, RuleEvalRequest};
 pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
 pub use syntax::syntax_paged;
-pub(crate) use syntax::RULE_COGNITIVE_COMPLEXITY;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
 /// Request parameters for [`run_lint_with_diff`].
@@ -175,7 +176,7 @@ pub fn run_lint_with_diff(
             request.workspace_root,
             arch_cfg
                 .settings
-                .rule("dead_tails.unused_public_api")
+                .rule(BuiltinRuleId::DeadTailsUnusedPublicApi)
                 .enabled(),
             deferred_public_seams,
             &mut violations,
@@ -279,10 +280,10 @@ pub fn run_lint_with_diff(
 /// of findings that carry the declared default (escalated findings such as ratchet errors keep their severity).
 fn apply_builtin_settings(arch: &ArchitectureConfig, violations: &mut Vec<LintViolation>) {
     violations.retain_mut(|v| {
-        let Some(decl) = acdd_core::lint::RuleDecl::find(&v.rule_id) else {
+        let Ok(id) = v.rule_id.parse::<BuiltinRuleId>() else {
             return true;
         };
-        let rule = arch.settings.rule(decl.id);
+        let (decl, rule) = (id.decl(), arch.settings.rule(id));
         if v.severity == decl.severity {
             v.severity = rule.severity();
         }

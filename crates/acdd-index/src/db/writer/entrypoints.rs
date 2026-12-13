@@ -25,7 +25,7 @@ pub(super) fn add_delta_candidates(
     replace_files: &BTreeSet<String>,
 ) -> Result<()> {
     conn.execute(
-        "INSERT OR IGNORE INTO entrypoint_candidates SELECT dst_hash FROM changed_edge_keys WHERE kind IN ('handles','routes_to','dispatches','listens_to')",
+        "INSERT OR IGNORE INTO entrypoint_candidates SELECT dst_hash FROM changed_edge_keys WHERE kind='handles'",
         [],
     )?;
     conn.execute(
@@ -94,25 +94,17 @@ pub(crate) fn cold_ranks<'a>(
         .collect();
     let mut ranks: hashbrown::HashMap<&str, Option<i64>> = hashbrown::HashMap::new();
     for edge in &graph.edges {
-        if !matches!(
-            edge.kind.as_str(),
-            "handles" | "routes_to" | "dispatches" | "listens_to"
-        ) {
+        if edge.kind.as_str() != EdgeKind::Handles.as_str() {
             continue;
         }
         let current = ranks.entry(edge.dst.as_ref()).or_insert(None);
         if edge.confidence.as_str() != "exact" {
             continue;
         }
-        let rank = match edge.kind.as_str() {
-            "routes_to" => Some(EntrypointCategory::HttpRoute.rank()),
-            "dispatches" | "listens_to" => Some(EntrypointCategory::EventHandler.rank()),
-            "handles" => sources
-                .get(edge.src.as_ref())
-                .copied()
-                .map(EntrypointCategory::rank),
-            _ => None,
-        };
+        let rank = sources
+            .get(edge.src.as_ref())
+            .copied()
+            .map(EntrypointCategory::rank);
         if let Some(rank) = rank {
             *current = Some(current.map_or(rank, |existing| existing.min(rank)));
         }
@@ -130,10 +122,6 @@ pub(super) fn project(conn: &Connection) -> Result<BTreeSet<String>> {
         "(node_hash INTEGER PRIMARY KEY, rank INTEGER NOT NULL) WITHOUT ROWID",
     )?;
     let (handles, exact) = (EdgeKind::Handles.as_str(), EdgeConfidence::Exact.as_str());
-    let (route, event) = (
-        EntrypointCategory::HttpRoute.rank(),
-        EntrypointCategory::EventHandler.rank(),
-    );
     let registration_rank = REGISTRATIONS
         .iter()
         .map(|(kind, category)| format!("WHEN '{}' THEN {}", kind.as_str(), category.rank()))
@@ -144,7 +132,7 @@ pub(super) fn project(conn: &Connection) -> Result<BTreeSet<String>> {
         .map(|(kind, _)| format!("'{}'", kind.as_str()))
         .collect::<Vec<_>>()
         .join(",");
-    let statement = format!("INSERT INTO entrypoint_graph_rank SELECT edge.dst_hash,min(CASE edge.kind WHEN 'routes_to' THEN {route} WHEN 'dispatches' THEN {event} WHEN 'listens_to' THEN {event} ELSE CASE source.kind {registration_rank} END END) FROM entrypoint_candidates candidate JOIN edges edge ON edge.dst_hash=candidate.node_hash AND edge.kind IN ('{handles}','routes_to','dispatches','listens_to') JOIN nodes source ON source.node_hash=edge.src_hash WHERE (edge.kind IN ('routes_to','dispatches','listens_to') OR (edge.kind='{handles}' AND source.kind IN ({registration_kinds}))) AND EXISTS (SELECT 1 FROM edge_occurrences occurrence JOIN coverage_evidence confidence ON confidence.evidence_id=occurrence.confidence_id WHERE occurrence.src_hash=edge.src_hash AND occurrence.dst_hash=edge.dst_hash AND occurrence.kind=edge.kind AND confidence.evidence='{exact}') GROUP BY edge.dst_hash");
+    let statement = format!("INSERT INTO entrypoint_graph_rank SELECT edge.dst_hash,min(CASE source.kind {registration_rank} END) FROM entrypoint_candidates candidate JOIN edges edge ON edge.dst_hash=candidate.node_hash AND edge.kind='{handles}' JOIN nodes source ON source.node_hash=edge.src_hash WHERE source.kind IN ({registration_kinds}) AND EXISTS (SELECT 1 FROM edge_occurrences occurrence JOIN coverage_evidence confidence ON confidence.evidence_id=occurrence.confidence_id WHERE occurrence.src_hash=edge.src_hash AND occurrence.dst_hash=edge.dst_hash AND occurrence.kind=edge.kind AND confidence.evidence='{exact}') GROUP BY edge.dst_hash");
     conn.execute(&statement, [])?;
     let mut statement = conn.prepare(
         "SELECT n.node_hash,n.details,p.path,graph.rank,n.id

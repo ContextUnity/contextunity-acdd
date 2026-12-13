@@ -14,7 +14,7 @@ use super::duplicates::{
 use super::types::{is_archived_path, is_test_context_path};
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use crate::typed_facts::TypedFacts;
-use acdd_core::lint::ArchitectureConfig;
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -85,9 +85,7 @@ fn push_duplicate_advisories(
         return;
     };
     let clone_groups = dups.groups.iter().filter_map(|group| {
-        let rule = arch
-            .settings
-            .rule(&format!("duplicates.{}", group.match_type));
+        let rule = arch.settings.rule(group.match_type.rule_id());
         let priority = severity_priority(rule.severity(), PRIORITY_CLONE);
         rule.enabled().then_some((group, priority))
     });
@@ -106,7 +104,7 @@ fn push_duplicate_advisories(
                 loc.line,
                 format!(
                     "{} duplicate `{}` ({} lines across {} locations)",
-                    group.match_type,
+                    group.match_type.as_str(),
                     cand.name,
                     group.line_count,
                     group.locations.len()
@@ -114,7 +112,7 @@ fn push_duplicate_advisories(
             ));
         }
     }
-    let reuse = arch.settings.rule("duplicates.reuse_hint");
+    let reuse = arch.settings.rule(BuiltinRuleId::DuplicatesReuseHint);
     let hint_limit = if reuse.enabled() { 2 } else { 0 };
     for hint in dups.reuse_hints.iter().take(hint_limit) {
         findings.push(EditPulseFinding::new(
@@ -192,7 +190,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
     let conn = request.reader.map(|r| r.conn());
     let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
     let known_zones = arch_cfg.zone_names();
-    let parse = arch_cfg.settings.rule("syntax.parse");
+    let parse = arch_cfg.settings.rule(BuiltinRuleId::SyntaxParse);
     let parse_priority = parse
         .enabled()
         .then(|| severity_priority(parse.severity(), PRIORITY_WARN_RULE));

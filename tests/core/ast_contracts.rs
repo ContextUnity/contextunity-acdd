@@ -1,7 +1,9 @@
 use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
 use acdd_core::config::{policy, read_policy_from_value, Adapter};
 use acdd_core::errors::ErrorCode;
-use acdd_core::lint::{ArchRuleKind, ArchitectureConfig, CommonSettings, LintSeverity};
+use acdd_core::lint::{
+    ArchRuleKind, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity, RuleOption,
+};
 use acdd_index::ast;
 use acdd_index::docs::extract_with_details_with_zones;
 use acdd_index::models::details::NodeDetailKey;
@@ -16,19 +18,25 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     default_cfg.validate().unwrap();
     let cognitive = default_cfg
         .settings
-        .rule("syntax.cognitive_complexity_exceeded");
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
     assert_eq!(cognitive.severity(), LintSeverity::Warn);
-    assert_eq!(cognitive.limit("max_cognitive_complexity"), 20);
-    assert_eq!(cognitive.count("max_cognitive_complexity_ceiling"), None);
+    assert_eq!(cognitive.limit(RuleOption::MaxCognitiveComplexity), 20);
+    assert_eq!(
+        cognitive.count(RuleOption::MaxCognitiveComplexityCeiling),
+        None
+    );
     for opt_in in [
         "dead_tails.unused_public_api",
         "syntax.file_prod_lines_exceeded",
     ] {
-        assert!(!default_cfg.settings.rule(opt_in).enabled(), "{opt_in}");
+        assert!(
+            !default_cfg.settings.rule(opt_in.parse().unwrap()).enabled(),
+            "{opt_in}"
+        );
     }
-    let tangle = default_cfg.settings.rule("arch.design_depth.tangle");
+    let tangle = default_cfg.settings.rule(BuiltinRuleId::DesignDepthTangle);
     assert_eq!(tangle.invariant(), Some("INV-DESIGN-DEPTH-LINTS"));
-    assert_eq!(tangle.limit("max_members"), 7);
+    assert_eq!(tangle.limit(RuleOption::MaxMembers), 7);
 
     let custom = architecture_from_lint_yaml(&[(
         "a.yaml",
@@ -38,24 +46,28 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     assert!(!custom.is_empty());
     assert!(custom
         .settings
-        .rule("dead_tails.unused_public_api")
+        .rule(BuiltinRuleId::DeadTailsUnusedPublicApi)
         .enabled());
-    let file_lines = custom.settings.rule("syntax.file_prod_lines_exceeded");
+    let file_lines = custom
+        .settings
+        .rule(BuiltinRuleId::SyntaxFileProdLinesExceeded);
     assert!(file_lines.enabled());
     assert_eq!(file_lines.severity(), LintSeverity::Error);
     assert_eq!(
         file_lines.invariant(),
         Some("INV-BOUNDED-STRUCTURAL-COMPLEXITY")
     );
-    assert_eq!(file_lines.count("max_file_prod_lines"), Some(1200));
-    assert_eq!(file_lines.count("max_file_prod_lines_error"), None);
-    let cognitive = custom.settings.rule("syntax.cognitive_complexity_exceeded");
-    assert_eq!(cognitive.limit("max_cognitive_complexity"), 42);
+    assert_eq!(file_lines.count(RuleOption::MaxFileProdLines), Some(1200));
+    assert_eq!(file_lines.count(RuleOption::MaxFileProdLinesError), None);
+    let cognitive = custom
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
+    assert_eq!(cognitive.limit(RuleOption::MaxCognitiveComplexity), 42);
     assert_eq!(
         custom
             .settings
-            .rule("arch.design_depth.field_leak")
-            .names("guarded_types"),
+            .rule(BuiltinRuleId::DesignDepthFieldLeak)
+            .names(RuleOption::GuardedTypes),
         ["Account"]
     );
     let sources: Vec<_> = cognitive
@@ -215,7 +227,7 @@ fn language_hardcode_zone_option_validates_against_declared_zones() {
         match failure {
             None => {
                 let cfg = merged.expect(label);
-                let effective = cfg.settings.rule(rule).effective();
+                let effective = cfg.settings.rule(rule.parse().unwrap()).effective();
                 assert_eq!(effective.last().unwrap().name, "zones", "{label}");
             }
             Some(needle) => {
@@ -264,15 +276,20 @@ fn language_hardcode_zone_option_validates_against_declared_zones() {
     ];
     let files: Vec<(&str, &str)> = split.iter().map(|(p, y)| (*p, y.as_str())).collect();
     let cfg = architecture_from_lint_yaml(&files).unwrap();
-    assert_eq!(cfg.settings.rule(rule).names("zones"), ["other"]);
+    assert_eq!(
+        cfg.settings
+            .rule(rule.parse().unwrap())
+            .names(RuleOption::Zones),
+        ["other"]
+    );
     assert_eq!(
         cfg.settings.zone_refs().collect::<Vec<_>>(),
         [(rule, "zones", "other")]
     );
     assert!(ArchitectureConfig::default()
         .settings
-        .rule(rule)
-        .names("zones")
+        .rule(rule.parse().unwrap())
+        .names(RuleOption::Zones)
         .is_empty());
 }
 
@@ -509,4 +526,117 @@ pub fn method_b(y: Foo) {
         timed_out[0].page.work_limited,
         "expired deadline must report work_limited"
     );
+}
+
+#[test]
+fn rule_and_zone_sources_record_declaring_lines_for_every_layout() {
+    let yaml = "# header\nzones:\n  app:\n    - \"src/**\"\n  \"quoted\":\n    - \"q/**\"\nrules:\n  - id: LINT-A\n    kind: forbid_cycles\n  - id: LINT-B\n    message: |\n      rules:\n      - id: fake\n    kind: forbid_cycles\n";
+    let cfg = architecture_from_lint_yaml(&[(".acdd/lint/r.yaml", yaml)]).unwrap();
+    let at = |line| acdd_core::lint::RuleSource {
+        path: ".acdd/lint/r.yaml".to_owned(),
+        line,
+    };
+    let rules: Vec<_> = cfg.rule_sources.iter().collect();
+    assert_eq!(
+        rules,
+        [
+            (&"LINT-A".to_owned(), &at(8)),
+            (&"LINT-B".to_owned(), &at(10))
+        ]
+    );
+    let zones: Vec<_> = cfg.zone_sources.iter().collect();
+    assert_eq!(
+        zones,
+        [(&"app".to_owned(), &at(3)), (&"quoted".to_owned(), &at(5))]
+    );
+    let persisted: ArchitectureConfig =
+        serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
+    assert_eq!(persisted, cfg);
+
+    // Every layout reports each rule's and zone's own start line: flow (inline, next-line, root),
+    // quoted and escaped keys, and plain scalars holding quotes or dashes before later entries.
+    let at = |path: &str, line| acdd_core::lint::RuleSource {
+        path: path.to_owned(),
+        line,
+    };
+    let plain = "rules:\n- id: P\n  kind: forbid_cycles\n  message: Example, \"unfinished\n- id: P2\n  kind: forbid_cycles\n  message: Example - 'unfinished\nzones:\n  plain_zone: [\"p/**\"]\n";
+    for (path, yaml, want_rules, want_zones) in [
+        ("f.yaml", "# c\nzones: { flow_zone: [\"a/**\"] }\nrules: [{id: F, kind: forbid_cycles}]\n", vec![("F", 3)], vec![("flow_zone", 2)]),
+        ("q.yaml", "--- # header\n\"zones\":\n  \"api\\u003Aedge\":\n    - \"a/**\"\n\"\\u0072ules\":\n  - id: Q\n    kind: forbid_cycles\n... # end\n", vec![("Q", 6)], vec![("api:edge", 3)]),
+        ("n.yaml", "zones:\n  {\n  flow_zone: [\"a/**\"]\n  }\nrules:\n  [\n  {id: N, kind: forbid_cycles},\n  {id: N2, kind: forbid_cycles}\n  ]\n", vec![("N", 7), ("N2", 8)], vec![("flow_zone", 3)]),
+        ("r.yaml", "# root flow\n{\nrules: [{id: RF, kind: forbid_cycles}],\nzones: {root_zone: [\"u/**\"]}\n}\n", vec![("RF", 3)], vec![("root_zone", 4)]),
+        ("p.yaml", plain, vec![("P", 2), ("P2", 5)], vec![("plain_zone", 9)]),
+        // Aliased keys resolve to their anchored scalar and keep their own alias line.
+        ("ar.yaml", "zones:\n  &section rules: [\"src/**\"]\n*section:\n  - id: ALIAS-RULE\n    kind: forbid_cycles\n", vec![("ALIAS-RULE", 4)], vec![("rules", 2)]),
+        ("as.yaml", "rules:\n  - id: ALIAS-ZONE\n    kind: forbid_cycles\n    message: &key alias_zone\n  - id: ZONE-CONTROL\n    kind: forbid_cycles\n    message: &section zones\n*section:\n  *key : [\"src/**\"]\n  direct: [\"src/**\"]\n", vec![("ALIAS-ZONE", 2), ("ZONE-CONTROL", 5)], vec![("alias_zone", 9), ("direct", 10)]),
+        ("ak.yaml", "rules:\n  - id: ALIAS-ZONE\n    kind: forbid_cycles\n    message: &key alias_zone\nzones:\n  *key : [\"src/**\"]\n  direct: [\"src/**\"]\n", vec![("ALIAS-ZONE", 2)], vec![("alias_zone", 6), ("direct", 7)]),
+    ] {
+        let cfg = architecture_from_lint_yaml(&[(path, yaml)]).unwrap();
+        for (id, line) in want_rules {
+            assert_eq!(cfg.rule_sources[id], at(path, line), "{path} {id}");
+        }
+        for (zone, line) in want_zones {
+            assert_eq!(cfg.zone_sources[zone], at(path, line), "{path} {zone}");
+        }
+    }
+
+    // acdd-rule blocks report each entry's own start line; a single mapping reports fence_line + 1.
+    let header = "# R\n\n```acdd-rule\n--- # header\n- id: R1\n  kind: forbid_cycles\n- id: R2\n  kind: forbid_cycles\n... # end\n```\n";
+    let flow_root =
+        "# R\n\n```acdd-rule\n[{id: R1, kind: forbid_cycles}, {id: R2, kind: not_a_kind}]\n```\n";
+    let single =
+        "# R\n\n```acdd-rule\nid: INVALID-MAP\nkind: no_such_kind\nrules:\n  - unexpected\n```\n";
+    let quoted_flow = "# R\n\n```acdd-rule\n[{id: R1, kind: forbid_cycles, message: \"a\n- id: fake\n b\"},\n {id: R2, kind: not_a_kind}]\n```\n";
+    let plain_flow = "# R\n\n```acdd-rule\n[{id: R1, kind: forbid_cycles, message: plain\n- continuation}, {id: R2, kind: not_a_kind}]\n```\n";
+    let multiline_flow = "# R\n\n```acdd-rule\n[\n  {id: R1, kind: forbid_cycles},\n  {id: R2, kind: not_a_kind}\n]\n```\n";
+    let plain_block = "# R\n\n```acdd-rule\n- id: R1\n  kind: forbid_cycles\n  message: Example - 'unfinished\n- id: R2\n  kind: not_a_kind\n- id: R3\n  kind: forbid_cycles\n  message: |\n    - id: fake\n- id: R4\n  kind: not_a_kind\n```\n";
+    let dash_alone = "# R\n\n```acdd-rule\n-\n  id: R1\n  kind: forbid_cycles\n-\n  id: R2\n  kind: not_a_kind\n```\n";
+    let single_no_id = "# R\n\n```acdd-rule\nkind: forbid_cycles\nrules:\n  - unexpected\n```\n";
+    for (doc, want_rules, want_errors) in [
+        (quoted_flow, vec![4], vec![7]),
+        (plain_flow, vec![4], vec![5]),
+        (multiline_flow, vec![5], vec![6]),
+        (plain_block, vec![4, 9], vec![7, 13]),
+        (dash_alone, vec![5], vec![8]),
+        (single, vec![], vec![4]),
+        (single_no_id, vec![], vec![4]),
+        (header, vec![5, 7], vec![]),
+        (flow_root, vec![4], vec![4]),
+    ] {
+        let docs = extract_with_details_with_zones("docs/r.md", doc, 0.0, &[], None).unwrap();
+        let lines = |key: &str| -> Vec<u64> {
+            docs[0].1[key].as_array().map_or(vec![], |entries| {
+                entries
+                    .iter()
+                    .map(|e| e["line"].as_u64().unwrap())
+                    .collect()
+            })
+        };
+        assert_eq!(lines("arch_rules"), want_rules, "{doc}");
+        assert_eq!(lines("arch_rule_errors"), want_errors, "{doc}");
+    }
+
+    // A multi-rule acdd-rule block reports each entry's own line (fence on line 3, YAML from line 4).
+    let block = "# R\n\n```acdd-rule\n- id: R1\n  kind: forbid_cycles\n- id: R2\n  kind: not_a_kind\n- id: R1\n  kind: forbid_cycles\n- id: R3\n  kind: forbid_cycles\n```\n";
+    let docs = extract_with_details_with_zones("docs/r.md", block, 0.0, &[], None).unwrap();
+    let details = &docs[0].1;
+    let rule_lines: Vec<_> = details["arch_rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["rule"]["id"].as_str().unwrap(),
+                r["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(rule_lines, [("R1", 4), ("R3", 10)]);
+    let error_lines: Vec<_> = details["arch_rule_errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["line"].as_u64().unwrap())
+        .collect();
+    assert_eq!(error_lines, [6, 8]);
 }

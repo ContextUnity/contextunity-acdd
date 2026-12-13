@@ -4,14 +4,12 @@ use super::super::types::{
     manifest_package_scope, workspace_dependency_registry, ArchSourceProvider, IndexedEdge,
     IndexedNode, LintIndexData, LintViolation,
 };
-use super::common::{
-    is_node_excluded, is_source_language, push_violation, RULE_PASS_THROUGH, RULE_TEST_ONLY_PARAM,
-};
+use super::common::{is_node_excluded, is_source_language, push_violation};
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::EdgeKind;
-use acdd_core::lint::ArchitectureConfig;
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -242,7 +240,11 @@ pub(crate) fn collect_pass_through_violations(
         let Some(callees) = outbound_calls.get(&node.hash) else {
             continue;
         };
-        if span > cfg.settings.rule(RULE_PASS_THROUGH).limit("max_lines")
+        if span
+            > cfg
+                .settings
+                .rule(BuiltinRuleId::DesignDepthPassThrough)
+                .limit(RuleOption::MaxLines)
             || info.cognitive_complexity > 0
             || info.params.is_empty()
             || callees.len() != 1
@@ -252,7 +254,7 @@ pub(crate) fn collect_pass_through_violations(
         push_violation(
             violations,
             cfg,
-            RULE_PASS_THROUGH,
+            BuiltinRuleId::DesignDepthPassThrough,
             (node.path.clone(), Some(node.line), Some(node.id.clone()), None),
             format!("pass-through callable '{}' forwards parameters in {span} lines with a single delegation call", node.qualname),
             "Inline the pass-through wrapper into callers or deepen it with meaningful domain logic.",
@@ -393,7 +395,7 @@ pub(crate) fn collect_test_only_param_violations(
                 push_violation(
                     violations,
                     cfg,
-                    RULE_TEST_ONLY_PARAM,
+                    BuiltinRuleId::DesignDepthTestOnlyParam,
                     (node.path.clone(), Some(node.line), Some(node.id.clone()), Some(param_name.clone())),
                     format!("parameter '{param_name}' on production callable '{}' is only ever passed from test callers", node.qualname),
                     "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait.",

@@ -131,11 +131,10 @@ fn render_catalog(value: &Value, title: &str) -> String {
         "- **Total:** `{total}` (`{repo}` repository, `{embedded}` embedded)\n"
     ));
     if let Some(disabled) = value.get("disabled_rules").and_then(Value::as_array) {
-        let sources = value.get("disabled_sources");
         let ids: Vec<String> = disabled
             .iter()
-            .filter_map(Value::as_str)
-            .map(|id| match sources.and_then(|s| text_field(s, id)) {
+            .filter_map(|entry| Some((text_field(entry, "id")?, text_field(entry, "source"))))
+            .map(|(id, source)| match source {
                 Some(src) => format!(
                     "{} ({})",
                     inline_code(id),

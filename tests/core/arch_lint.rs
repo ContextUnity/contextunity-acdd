@@ -2891,7 +2891,7 @@ rules:
     let dup = by_rule("docs.duplicate_rule_id");
     assert_eq!(
         dup["rule_source"],
-        json!({"path": "docs/architecture/arch.md", "line": 3})
+        json!({"path": "docs/architecture/arch.md", "line": 4})
     );
     assert!(
         dup["message"]
@@ -2923,6 +2923,137 @@ rules:
     assert_eq!(warnings[0]["code"], "UNMATCHED_RULE_SELECTOR");
     assert_eq!(warnings[0]["rule_id"], "TEST-UNMATCHED");
     assert!(warnings[0].get("path").is_none() && warnings[0].get("line").is_none());
+}
+
+#[test]
+fn lint_file_rule_and_zone_sources_reach_violations_warnings_and_catalog() {
+    let yaml = "zones:\n  app:\n    - \"src/**\"\n  spare:\n    - \"nowhere/**\"\nrules:\n  - id: LINT-A\n    kind: forbid_dependency\n    from: { zones: [app] }\n    to: { external_symbols: [std::env] }\n  - id: LINT-B\n    kind: forbid_dependency\n    from: { paths: [\"missing/**\"] }\n    to: { external_symbols: [std::fs] }\n";
+    let flow_yaml = "# flow\nzones: {\n  flow_zone: [\"flow/**\"]\n}\nrules: [\n  {id: LINT-F, kind: forbid_dependency, from: { paths: [\"missing-flow/**\"] }, to: { external_symbols: [std::fs] }},\n  {id: LINT-OFF, kind: forbid_cycles, enabled: false}\n]\n";
+    let quoted_yaml = "--- # header\n\"zones\":\n  \"api:edge\":\n    - \"edge/**\"\n";
+    let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[
+        (".acdd/lint/rules.yaml", yaml),
+        (".acdd/lint/flow.yaml", flow_yaml),
+        (".acdd/lint/quoted.yaml", quoted_yaml),
+    ])
+    .unwrap();
+    let ws = Workspace::new();
+    ws.write(
+        "src/main.rs",
+        "pub fn main() { let _ = std::env::var(\"X\"); }\n",
+    );
+    ws.write(
+        "docs/architecture/arch.md",
+        "# Arch\n\n```acdd-rule\nid: LINT-A\nkind: forbid_cycles\n```\n\n```acdd-rule\n--- # header\n- id: LINT-F\n  kind: forbid_cycles\n```\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let res = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Arch, LintCategory::Docs]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: Some(&arch),
+            workspace_root: Some(ws.root()),
+            page: &page(50, 0, None),
+        },
+        None,
+    )
+    .unwrap();
+    let items = res["items"].as_array().unwrap();
+    let by_rule = |id: &str| {
+        items
+            .iter()
+            .find(|v| v["rule_id"] == id)
+            .unwrap_or_else(|| panic!("{id}: {items:#?}"))
+    };
+    let lint_a = by_rule("LINT-A");
+    assert_eq!(
+        lint_a["rule_source"],
+        json!({"path": ".acdd/lint/rules.yaml", "line": 7})
+    );
+    let dup = by_rule("docs.duplicate_rule_id");
+    assert!(
+        dup["message"]
+            .as_str()
+            .unwrap()
+            .contains("already declared at .acdd/lint/rules.yaml:7"),
+        "{dup}"
+    );
+    let zone_at = |target: &str| {
+        let zone = items
+            .iter()
+            .find(|v| v["rule_id"] == "docs.unused_arch_zone" && v["target"] == target)
+            .unwrap_or_else(|| panic!("{target}: {items:#?}"));
+        (zone["path"].clone(), zone["line"].clone())
+    };
+    assert_eq!(zone_at("spare"), (json!(".acdd/lint/rules.yaml"), json!(4)));
+    assert_eq!(
+        zone_at("flow_zone"),
+        (json!(".acdd/lint/flow.yaml"), json!(3))
+    );
+    assert_eq!(
+        zone_at("api:edge"),
+        (json!(".acdd/lint/quoted.yaml"), json!(3))
+    );
+    let flow_dup = items
+        .iter()
+        .find(|v| {
+            v["rule_id"] == "docs.duplicate_rule_id" && v["message"].to_string().contains("LINT-F")
+        })
+        .unwrap_or_else(|| panic!("{items:#?}"));
+    assert!(
+        flow_dup["message"]
+            .as_str()
+            .unwrap()
+            .contains("already declared at .acdd/lint/flow.yaml:6"),
+        "{flow_dup}"
+    );
+    assert_eq!(
+        flow_dup["rule_source"],
+        json!({"path": "docs/architecture/arch.md", "line": 10})
+    );
+
+    let reader =
+        acdd_index::db::CodeMapReader::open(&ws.root().join(".acdd/code-map.sqlite"), ws.root())
+            .unwrap();
+    let warnings =
+        acdd_index::db::lint::collect_unmatched_rule_selector_warnings(&reader, &arch).unwrap();
+    let located: Vec<_> = warnings
+        .iter()
+        .map(|w| (w["rule_id"].clone(), w["path"].clone(), w["line"].clone()))
+        .collect();
+    assert_eq!(
+        located,
+        [
+            (json!("LINT-B"), json!(".acdd/lint/rules.yaml"), json!(11)),
+            (json!("LINT-F"), json!(".acdd/lint/flow.yaml"), json!(6)),
+        ],
+        "{warnings:?}"
+    );
+
+    let catalog =
+        acdd_index::db::lint::rule_catalog(Some(&reader), Some(&arch), None, None, None).unwrap();
+    let source = |id: &str| {
+        catalog
+            .rules
+            .iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.source.clone())
+    };
+    assert_eq!(source("LINT-A").as_deref(), Some(".acdd/lint/rules.yaml:7"));
+    assert_eq!(
+        source("LINT-B").as_deref(),
+        Some(".acdd/lint/rules.yaml:11")
+    );
+    assert_eq!(source("LINT-F").as_deref(), Some(".acdd/lint/flow.yaml:6"));
+    let off = catalog.disabled_rules.iter().find(|d| d.id == "LINT-OFF");
+    assert_eq!(
+        off.and_then(|d| d.source.as_deref()),
+        Some(".acdd/lint/flow.yaml:7")
+    );
 }
 
 #[test]
@@ -3228,7 +3359,7 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
 
         let catalog = rule_catalog(Some(&reader), Some(&arch), None, None, None).unwrap();
         let active = |id: &str| catalog.rules.iter().any(|r| r.id == id);
-        let disabled = |id: &str| catalog.disabled_rules.iter().any(|d| d == id);
+        let disabled = |id: &str| catalog.disabled_rules.iter().any(|d| d.id == id);
         assert_eq!(
             active(cognitive),
             cognitive_expected || label == "limit_raised",

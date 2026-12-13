@@ -1,7 +1,7 @@
 use crate::db::lint::hygiene::dead_tails::DeadTailsNode;
 use crate::db::lint::types::{LintScope, LintViolation};
 use crate::models::tags::NodeKind;
-use acdd_core::lint::{LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct ModuleExport {
@@ -26,7 +26,7 @@ fn push_violation(
 ) {
     violations.push(LintViolation {
         category: LintCategory::DeadTails,
-        rule_id: "dead_tails.unused_public_api".to_owned(),
+        rule_id: BuiltinRuleId::DeadTailsUnusedPublicApi.to_string(),
         severity: LintSeverity::Error,
         path,
         line: Some(line),

@@ -1,4 +1,5 @@
 use crate::models::StatementFingerprint;
+use acdd_core::lint::BuiltinRuleId;
 use std::collections::BTreeSet;
 
 pub(crate) struct FileDuplicateGroup {
@@ -27,10 +28,36 @@ pub(crate) struct DuplicateLocation {
     pub(crate) end_line: usize,
 }
 
+/// How the members of a duplicate group match; each kind is reported by its own built-in rule.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MatchType {
+    Exact,
+    Block,
+    Similar,
+}
+
+impl MatchType {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Block => "block",
+            Self::Similar => "similar",
+        }
+    }
+
+    pub(crate) const fn rule_id(self) -> BuiltinRuleId {
+        match self {
+            Self::Exact => BuiltinRuleId::DuplicatesExact,
+            Self::Block => BuiltinRuleId::DuplicatesBlock,
+            Self::Similar => BuiltinRuleId::DuplicatesSimilar,
+        }
+    }
+}
+
 pub(crate) struct DuplicateGroup {
     pub(crate) rep_idx: usize,
     pub(crate) line_count: usize,
-    pub(crate) match_type: &'static str,
+    pub(crate) match_type: MatchType,
     pub(crate) locations: Vec<DuplicateLocation>,
     pub(crate) duplicated_lines: usize,
 }

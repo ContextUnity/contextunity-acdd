@@ -368,8 +368,8 @@ fn design_depth_lints_matrix() {
         loaded
             .architecture
             .settings
-            .rule("arch.design_depth.tangle")
-            .limit("max_members"),
+            .rule(acdd_core::lint::BuiltinRuleId::DesignDepthTangle)
+            .limit(acdd_core::lint::RuleOption::MaxMembers),
         5
     );
     assert!(allow::load_allow_file(ws.root(), None).unwrap().is_some());

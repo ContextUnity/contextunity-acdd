@@ -11,7 +11,10 @@ use crate::db::{
     reader::selectors::path_bounds,
 };
 use crate::models::tags::EdgeKind;
-use acdd_core::{lint::ArchitectureConfig, response::QueryOptions};
+use acdd_core::{
+    lint::{ArchitectureConfig, BuiltinRuleId, RuleOption},
+    response::QueryOptions,
+};
 use anyhow::Result;
 use petgraph::unionfind::UnionFind;
 use rusqlite::Connection;
@@ -324,8 +327,8 @@ pub(crate) fn classify_files(
 ) -> Result<BTreeMap<String, FileDomainReport>> {
     let complexity_limit = arch
         .settings
-        .rule(crate::db::lint::RULE_COGNITIVE_COMPLEXITY)
-        .limit("max_cognitive_complexity");
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded)
+        .limit(RuleOption::MaxCognitiveComplexity);
     let mut by_path: BTreeMap<String, Vec<NodeSummary>> = paths
         .iter()
         .map(|p| (p.as_ref().to_owned(), Vec::new()))

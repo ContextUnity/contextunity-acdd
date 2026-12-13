@@ -68,7 +68,7 @@ impl DocRuleFacts {
             .rules
             .iter()
             .map(|r| r.id.as_str())
-            .chain(catalog.disabled_rules.iter().map(String::as_str))
+            .chain(catalog.disabled_rules.iter().map(|d| d.id.as_str()))
             .collect();
         for (rel, line, ref_id) in &self.rule_refs {
             if !known_rule_ids.contains(ref_id.as_str()) {

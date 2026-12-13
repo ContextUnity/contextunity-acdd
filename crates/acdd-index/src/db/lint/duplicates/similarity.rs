@@ -3,7 +3,7 @@ use super::provenance::{
 };
 use super::types::{
     effective_stmt_hash, path_matches_probe, DuplicateCandidate, DuplicateGroup, DuplicateLocation,
-    DuplicateScanRequest, LiveDuplicateFile, ReuseHint, SymbolDuplicateReport,
+    DuplicateScanRequest, LiveDuplicateFile, MatchType, ReuseHint, SymbolDuplicateReport,
 };
 use crate::db::lint::types::{is_archived_path, is_test_context_path, load_test_line_spans};
 use crate::models::{
@@ -169,7 +169,7 @@ fn dedup_sort_and_count_locations(
 fn push_symbol_group(
     candidates: &[DuplicateCandidate],
     indices: &[usize],
-    match_type: &'static str,
+    match_type: MatchType,
     counted_duplicate_locations: &mut HashSet<(String, usize)>,
     whole_symbol_duplicate_members: &mut HashSet<usize>,
     result_groups: &mut Vec<DuplicateGroup>,
@@ -369,7 +369,7 @@ fn coalesce_block_window_matches(
             result_groups.push(DuplicateGroup {
                 rep_idx: locations[0].candidate_idx,
                 line_count,
-                match_type: "block",
+                match_type: MatchType::Block,
                 locations,
                 duplicated_lines: line_count * dup_line_locations,
             });
@@ -593,7 +593,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
             push_symbol_group(
                 &raw_candidates,
                 &indices,
-                "exact",
+                MatchType::Exact,
                 &mut counted_duplicate_locations,
                 &mut whole_symbol_duplicate_members,
                 &mut result_groups,
@@ -690,7 +690,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
             push_symbol_group(
                 &raw_candidates,
                 &group,
-                "similar",
+                MatchType::Similar,
                 &mut counted_duplicate_locations,
                 &mut whole_symbol_duplicate_members,
                 &mut result_groups,
@@ -739,7 +739,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                     .name
                     .cmp(&raw_candidates[b.rep_idx].name)
             })
-            .then_with(|| a.match_type.cmp(b.match_type))
+            .then_with(|| a.match_type.cmp(&b.match_type))
             .then_with(|| {
                 let path_a = a
                     .locations

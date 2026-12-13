@@ -757,22 +757,19 @@ fn rule_catalog_and_docs_check_matrix() {
     assert!(!updated_rules
         .iter()
         .any(|r| r["id"] == "arch.design_depth.pass_through"));
-    // Disabled built-ins name the lint file that disables them; `.acdd/lint` rules carry no source
-    // (active or disabled) until their declaring file and line are recorded.
+    // One `disabled_rules` list of `{id, source}`: a built-in names the lint file that disables it, a
+    // `.acdd/lint` rule its declaring `path:line`, and a rule off by declaration has no source.
     assert_eq!(
         updated_val["disabled_rules"],
         json!([
-            "ARCH-LOCAL-OFF",
-            "arch.design_depth.pass_through",
-            "dead_tails.unused_public_api",
-            "syntax.file_prod_lines_exceeded"
+            {"id": "ARCH-LOCAL-OFF", "source": ".acdd/lint/rules.yaml:16"},
+            {"id": "arch.design_depth.pass_through", "source": ".acdd/lint/rules.yaml"},
+            {"id": "dead_tails.unused_public_api"},
+            {"id": "syntax.file_prod_lines_exceeded"}
         ])
     );
-    assert_eq!(
-        updated_val["disabled_sources"],
-        json!({"arch.design_depth.pass_through": ".acdd/lint/rules.yaml"})
-    );
-    assert!(repo_rule.get("source").is_none(), "{repo_rule}");
+    assert!(updated_val.get("disabled_sources").is_none());
+    assert_eq!(repo_rule["source"], ".acdd/lint/rules.yaml:8");
     assert!(updated_rules
         .iter()
         .any(|r| r["id"] == "arch.design_depth.test_only_param"));
@@ -788,8 +785,9 @@ fn rule_catalog_and_docs_check_matrix() {
     for needle in [
         "**Setting:** `max_cognitive_complexity` = `20` (default)",
         "`arch.design_depth.pass_through` (override: .acdd/lint/rules.yaml)",
-        "`ARCH-LOCAL-OFF`,",
-        "source: `unrecorded`",
+        "`ARCH-LOCAL-OFF` (override: .acdd/lint/rules.yaml:16)",
+        "`dead_tails.unused_public_api`, `syntax.file_prod_lines_exceeded`",
+        "source: `.acdd/lint/rules.yaml:8`",
     ] {
         assert!(human_text.contains(needle), "{needle}: {human_text}");
     }
@@ -811,7 +809,9 @@ fn rule_catalog_and_docs_check_matrix() {
     assert!(!missing_inv.status.success());
     let missing_inv_err = String::from_utf8_lossy(&missing_inv.stderr);
     assert!(
-        missing_inv_err.contains("ARCH-LOCAL-SAMPLE") && missing_inv_err.contains("INV-TEST-LOCAL"),
+        missing_inv_err.contains("ARCH-LOCAL-SAMPLE")
+            && missing_inv_err.contains("INV-TEST-LOCAL")
+            && missing_inv_err.contains(".acdd/lint/rules.yaml:8"),
         "expected missing invariant error, got: {missing_inv_err}"
     );
 

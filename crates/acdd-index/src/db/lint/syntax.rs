@@ -11,7 +11,9 @@ use crate::models::{
     details::NodeDetailKey,
     tags::{EdgeKind, NodeKind},
 };
-use acdd_core::lint::{ArchitectureConfig, LintCategory, LintSeverity, ResolvedRule};
+use acdd_core::lint::{
+    ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity, ResolvedRule, RuleOption,
+};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, ToSql};
@@ -151,7 +153,7 @@ fn collect_parse_violations(
         let message: String = row.get(2)?;
         violations.push(LintViolation {
             category: LintCategory::Syntax,
-            rule_id: "syntax.parse".to_owned(),
+            rule_id: BuiltinRuleId::SyntaxParse.to_string(),
             severity: LintSeverity::Error,
             path,
             line: Some(line.max(1) as usize),
@@ -244,7 +246,7 @@ fn collect_fact_budget_violations(
     arch: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let rule = arch.settings.rule(RULE_FACT_BUDGET);
+    let rule = arch.settings.rule(BuiltinRuleId::SyntaxFactBudgetExceeded);
     if !rule.enabled() {
         return Ok(());
     }
@@ -301,7 +303,9 @@ fn collect_type_homonym_violations(
     workspace_root: Option<&Path>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let rule = arch.settings.rule(RULE_TYPE_HOMONYM);
+    let rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxIntraCrateTypeHomonym);
     if !rule.enabled() {
         return Ok(());
     }
@@ -419,8 +423,10 @@ fn collect_file_prod_lines_violations(
     baseline_ref: Option<&str>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let rule = arch.settings.rule(RULE_FILE_PROD_LINES);
-    let max_error = rule.count("max_file_prod_lines_error");
+    let rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxFileProdLinesExceeded);
+    let max_error = rule.count(RuleOption::MaxFileProdLinesError);
     if !rule.enabled() {
         return Ok(());
     }
@@ -488,7 +494,10 @@ fn collect_file_prod_lines_violations(
                 LintSeverity::Error,
                 format!("error ratchet {err_limit}, {base_desc}"),
             )
-        } else if let Some(limit) = rule.count("max_file_prod_lines").filter(|&l| max_end > l) {
+        } else if let Some(limit) = rule
+            .count(RuleOption::MaxFileProdLines)
+            .filter(|&l| max_end > l)
+        {
             (rule.severity(), format!("limit {limit}"))
         } else {
             continue;
@@ -520,11 +529,6 @@ fn collect_file_prod_lines_violations(
     }
     Ok(())
 }
-
-pub(crate) const RULE_COGNITIVE_COMPLEXITY: &str = "syntax.cognitive_complexity_exceeded";
-const RULE_FACT_BUDGET: &str = "syntax.fact_budget_exceeded";
-const RULE_TYPE_HOMONYM: &str = "syntax.intra_crate_type_homonym";
-const RULE_FILE_PROD_LINES: &str = "syntax.file_prod_lines_exceeded";
 
 /// Baseline cognitive-complexity scores keyed by `(path, qualname)`.
 pub(crate) type CognitiveScores = BTreeMap<(String, String), usize>;
@@ -572,11 +576,13 @@ fn over_limit_callables(
     arch: &ArchitectureConfig,
 ) -> Result<Vec<OverLimitCallable>> {
     let mut over_limit = Vec::new();
-    let rule = arch.settings.rule(RULE_COGNITIVE_COMPLEXITY);
+    let rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
     if !rule.enabled() {
         return Ok(over_limit);
     }
-    let limit = rule.limit("max_cognitive_complexity");
+    let limit = rule.limit(RuleOption::MaxCognitiveComplexity);
     for_each_prod_node_with_detail_key(
         conn,
         index,
@@ -602,7 +608,9 @@ fn collect_cognitive_complexity_violations(
     baseline_source: Option<(&Path, Option<&str>)>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let cognitive = arch.settings.rule(RULE_COGNITIVE_COMPLEXITY);
+    let cognitive = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
     let over_limit = over_limit_callables(conn, index, arch)?;
     let baseline = baseline_source
         .filter(|(root, _)| !over_limit.is_empty() && acdd_core::git::ensure_git_repo(root).is_ok())
@@ -632,7 +640,7 @@ pub(crate) fn evaluate_builtin_complexity_rule(
 }
 
 fn above_ceiling(rule: &ResolvedRule<'_>, score: usize) -> bool {
-    rule.count("max_cognitive_complexity_ceiling")
+    rule.count(RuleOption::MaxCognitiveComplexityCeiling)
         .is_some_and(|ceiling| score > ceiling)
 }
 
@@ -643,13 +651,15 @@ fn report_cognitive_complexity(
     baseline: Option<&CognitiveScores>,
     violations: &mut Vec<LintViolation>,
 ) {
-    let rule = arch.settings.rule(RULE_COGNITIVE_COMPLEXITY);
-    let limit = rule.limit("max_cognitive_complexity");
+    let rule = arch
+        .settings
+        .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
+    let limit = rule.limit(RuleOption::MaxCognitiveComplexity);
     for (qualname, path, line, score) in over_limit {
         let message = match baseline {
             _ if above_ceiling(&rule, score) => format!(
                 "callable '{qualname}' has cognitive complexity {score} (limit {limit}, ceiling {})",
-                rule.count("max_cognitive_complexity_ceiling").unwrap_or(limit)
+                rule.count(RuleOption::MaxCognitiveComplexityCeiling).unwrap_or(limit)
             ),
             Some(scores) => match scores.get(&(path.clone(), qualname.clone())).copied() {
                 Some(base) if score <= base => continue,
