@@ -207,8 +207,9 @@ fn render_eval(value: &Value, title: &str) -> String {
         let total = u64_field(summary, "fixtures_total").unwrap_or(0);
         let passed = u64_field(summary, "fixtures_passed").unwrap_or(0);
         let errors = u64_field(summary, "errors").unwrap_or(0);
+        let n_a = u64_field(summary, "fixtures_not_applicable").unwrap_or(0);
         out.push_str(&format!(
-            "- **Summary:** `{passed}/{total}` fixture(s) passed, `{errors}` failed (`{rules}` rule(s) evaluated, `{skipped}` without examples)\n\n"
+            "- **Summary:** `{passed}/{total}` fixture(s) passed, `{errors}` failed, `{n_a}` not applicable (`{rules}` rule(s) evaluated, `{skipped}` without examples)\n\n"
         ));
     }
     let items = value
@@ -218,7 +219,12 @@ fn render_eval(value: &Value, title: &str) -> String {
         .unwrap_or(&[]);
     for item in items {
         let passed = item.get("passed").and_then(Value::as_bool).unwrap_or(false);
-        let status = if passed { "PASS" } else { "FAIL" };
+        let not_applicable = text_field(item, "actual") == Some("not_applicable");
+        let status = match (passed, not_applicable) {
+            (_, true) => "N/A",
+            (true, _) => "PASS",
+            _ => "FAIL",
+        };
         let rule_id = text_field(item, "rule_id").unwrap_or("unknown");
         let expected = text_field(item, "expected").unwrap_or("?");
         let actual = text_field(item, "actual").unwrap_or("?");

@@ -1142,9 +1142,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
                 invariant: None,
                 rule_source: None,
                 symbol: Some(node.qualname.clone()),
-                target: None,
-                suggestion: None,
-                fix: None,
+                ..Default::default()
             });
         }
     }
@@ -1164,9 +1162,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
             invariant: None,
             rule_source: None,
             symbol: Some(d.symbol),
-            target: None,
-            suggestion: None,
-            fix: None,
+            ..Default::default()
         });
     }
 

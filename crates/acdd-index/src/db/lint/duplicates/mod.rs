@@ -205,17 +205,16 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 && g.locations
                     .iter()
                     .any(|l| changed_members.contains(&l.candidate_idx));
-            let severity = if has_changed_member
-                && matches!(g.match_type, MatchType::Exact | MatchType::Similar)
-            {
-                LintSeverity::Error
-            } else {
-                LintSeverity::Warn
-            };
+            let escalated =
+                has_changed_member && matches!(g.match_type, MatchType::Exact | MatchType::Similar);
             violations.push(LintViolation {
                 category: LintCategory::Duplicates,
                 rule_id: g.match_type.rule_id().to_string(),
-                severity,
+                severity: if escalated {
+                    LintSeverity::Error
+                } else {
+                    LintSeverity::Warn
+                },
                 path: first_path.clone(),
                 line: Some(first_loc.line),
                 column: None,
@@ -232,6 +231,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
                 target: None,
                 suggestion: Some(suggestion),
                 fix: None,
+                escalated,
             });
         }
     }
@@ -273,6 +273,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
             target: Some(hint.owner_path.clone()),
             suggestion: Some(suggestion.clone()),
             fix: Some(suggestion),
+            escalated: false,
         });
     }
     Ok(diff_reuse_hints)

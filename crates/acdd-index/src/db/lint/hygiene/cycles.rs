@@ -74,6 +74,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
                 "Use code_map_query with operation 'slice' to inspect cycle boundaries.".to_owned(),
             ),
             fix: None,
+            escalated: false,
         });
     }
     Ok(())

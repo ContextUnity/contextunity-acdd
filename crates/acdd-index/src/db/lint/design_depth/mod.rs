@@ -3,8 +3,9 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 
-use super::catalog::rules::LoadedRule;
-use super::types::{is_generated_path, ArchSourceProvider, LintIndexData, LintViolation};
+use super::types::{
+    is_generated_path, ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
+};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::{EdgeKind, NodeKind};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
@@ -77,130 +78,100 @@ fn load_generated_and_stub_exclusions(conn: &Connection) -> GeneratedStubExclusi
     }
 }
 
-fn run_design_depth_selection(
+/// Loads the graph facts once per run, then runs `collect` over them.
+fn with_graph(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    collect: impl FnOnce(&LintIndexData, &HashMap<i64, IndexedNode>, &[IndexedEdge]),
+) -> Result<()> {
+    index.ensure_nodes(conn)?;
+    index.ensure_edges(conn)?;
+    let nodes = index.nodes.as_ref().expect("nodes initialized");
+    let edges = index.edges.as_deref().expect("edges initialized");
+    collect(index, nodes, edges);
+    Ok(())
+}
+
+/// `arch.design_depth.wide_directory`.
+pub(super) fn wide_directory(
+    conn: &Connection,
+    index: &LintIndexData,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) {
+    let exclusions = load_generated_and_stub_exclusions(conn);
+    collect_wide_directory(index, &exclusions, cfg, violations);
+}
+
+/// `arch.design_depth.shallow_module`.
+pub(super) fn shallow_module(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
-    only_rule: Option<BuiltinRuleId>,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    let exclusions = load_generated_and_stub_exclusions(conn);
+    with_graph(conn, index, |index, nodes, edges| {
+        collect_shallow_modules(index, nodes, edges, &exclusions, cfg, violations);
+    })
+}
+
+/// `arch.design_depth.tangle`.
+pub(super) fn tangle(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    with_graph(conn, index, |index, nodes, edges| {
+        collect_tangles(index, nodes, edges, cfg, violations);
+    })
+}
+
+/// `arch.design_depth.field_leak`.
+pub(super) fn field_leak(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    with_graph(conn, index, |index, nodes, edges| {
+        collect_field_leaks(index, nodes, edges, cfg, violations);
+    })
+}
+
+/// `arch.design_depth.pass_through`.
+pub(super) fn pass_through(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    cfg: &ArchitectureConfig,
+    violations: &mut Vec<LintViolation>,
+) -> Result<()> {
+    with_graph(conn, index, |index, nodes, edges| {
+        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
+    })
+}
+
+/// `arch.design_depth.test_only_param`.
+pub(super) fn test_only_param(
+    conn: &Connection,
+    index: &mut LintIndexData,
+    cfg: &ArchitectureConfig,
     sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
-    let want =
-        |id: BuiltinRuleId| cfg.settings.rule(id).enabled() && only_rule.is_none_or(|r| r == id);
-    let need_wide = want(BuiltinRuleId::DesignDepthWideDirectory);
-    let need_shallow = want(BuiltinRuleId::DesignDepthShallowModule);
-    let need_graph = need_shallow
-        || want(BuiltinRuleId::DesignDepthTangle)
-        || want(BuiltinRuleId::DesignDepthFieldLeak)
-        || (only_rule.is_some()
-            && (want(BuiltinRuleId::DesignDepthPassThrough)
-                || want(BuiltinRuleId::DesignDepthTestOnlyParam)));
-    if !need_wide && !need_graph {
-        return Ok(());
-    }
-    let exclusions = (need_wide || need_shallow).then(|| load_generated_and_stub_exclusions(conn));
-    if need_wide {
-        collect_wide_directory(
-            index,
-            exclusions.as_ref().expect("exclusions"),
-            cfg,
-            violations,
-        );
-    }
-    if !need_graph {
-        return Ok(());
-    }
-    let _ = index.ensure_nodes(conn)?;
-    let _ = index.ensure_edges(conn)?;
-    let nodes = index.nodes.as_ref().expect("nodes initialized");
-    let edges = index.edges.as_deref().expect("edges initialized");
-
-    if want(BuiltinRuleId::DesignDepthTangle) {
-        collect_tangles(index, nodes, edges, cfg, violations);
-    }
-    if need_shallow {
-        collect_shallow_modules(
-            index,
-            nodes,
-            edges,
-            exclusions.as_ref().expect("exclusions"),
-            cfg,
-            violations,
-        );
-    }
-    if want(BuiltinRuleId::DesignDepthFieldLeak) {
-        collect_field_leaks(index, nodes, edges, cfg, violations);
-    }
-    if only_rule.is_some() && want(BuiltinRuleId::DesignDepthPassThrough) {
-        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
-    }
-    if only_rule.is_some() && want(BuiltinRuleId::DesignDepthTestOnlyParam) {
+    with_graph(conn, index, |index, nodes, edges| {
         universal::collect_test_only_param_violations(
             conn, index, nodes, edges, cfg, sources, violations,
         );
-    }
-    Ok(())
-}
-
-pub(super) fn collect_design_depth_violations(
-    conn: &Connection,
-    index: &mut LintIndexData,
-    cfg: &ArchitectureConfig,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    run_design_depth_selection(
-        conn,
-        index,
-        cfg,
-        None,
-        ArchSourceProvider::Disk(None),
-        violations,
-    )
-}
-
-/// Evaluate embedded `ArchRuleKind::Builtin` rules from `arch::evaluate_arch_rules`.
-pub(super) fn evaluate_builtin_rules(
-    conn: &Connection,
-    index: &mut LintIndexData,
-    arch: &ArchitectureConfig,
-    rules: &[&LoadedRule],
-    sources: ArchSourceProvider<'_>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let in_memory = matches!(sources, ArchSourceProvider::InMemory(_));
-    for loaded in rules {
-        let Ok(id) = loaded.spec.id.parse::<BuiltinRuleId>() else {
-            continue;
-        };
-        // Cognitive complexity is evaluated by `syntax` (live) and `eval` (fixtures with baselines).
-        if id == BuiltinRuleId::SyntaxCognitiveComplexityExceeded {
-            continue;
-        }
-        if in_memory && id == BuiltinRuleId::SyntaxTextClassifier {
-            super::heuristics::collect_text_classifiers(conn, index, arch, violations)?;
-        } else if in_memory && id == BuiltinRuleId::SyntaxErrorTextMatch {
-            super::heuristics::collect_error_text_matches(conn, index, arch, violations)?;
-        } else if in_memory && id == BuiltinRuleId::DuplicatesClassifierOverlap {
-            super::heuristics::collect_classifier_overlaps(conn, index, arch, violations)?;
-        } else if in_memory && id == BuiltinRuleId::ArchLanguageHardcode {
-            super::heuristics::collect_language_hardcode(conn, index, arch, sources, violations)?;
-        } else if in_memory
-            || matches!(
-                id,
-                BuiltinRuleId::DesignDepthPassThrough | BuiltinRuleId::DesignDepthTestOnlyParam
-            )
-        {
-            run_design_depth_selection(conn, index, arch, Some(id), sources, violations)?;
-        }
-    }
-    Ok(())
+    })
 }
 
 fn edge_nodes<'a>(
     index: &LintIndexData,
-    nodes: &'a HashMap<i64, super::types::IndexedNode>,
-    edge: &super::types::IndexedEdge,
-) -> Option<(&'a super::types::IndexedNode, &'a super::types::IndexedNode)> {
+    nodes: &'a HashMap<i64, IndexedNode>,
+    edge: &IndexedEdge,
+) -> Option<(&'a IndexedNode, &'a IndexedNode)> {
     let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
     if is_node_excluded(index, src) || is_node_excluded(index, dst) {
         return None;
@@ -219,8 +190,8 @@ fn format_preview(items: &[String], cap: usize) -> String {
 
 fn collect_tangles(
     index: &LintIndexData,
-    nodes: &HashMap<i64, super::types::IndexedNode>,
-    edges: &[super::types::IndexedEdge],
+    nodes: &HashMap<i64, IndexedNode>,
+    edges: &[IndexedEdge],
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
@@ -245,8 +216,7 @@ fn collect_tangles(
     }
 
     for comp in kosaraju_cycle_sccs(&graph) {
-        let mut members: Vec<&super::types::IndexedNode> =
-            comp.iter().filter_map(|h| nodes.get(h)).collect();
+        let mut members: Vec<&IndexedNode> = comp.iter().filter_map(|h| nodes.get(h)).collect();
         if members.is_empty() || !members.iter().any(|n| index.scope.in_scope(&n.path)) {
             continue;
         }
@@ -290,7 +260,7 @@ fn collect_tangles(
 fn is_shallow_member_excluded(
     index: &LintIndexData,
     exclusions: &GeneratedStubExclusions,
-    member: &super::types::IndexedNode,
+    member: &IndexedNode,
 ) -> bool {
     is_node_excluded(index, member)
         || exclusions.stub_node_hashes.contains(&member.hash)
@@ -299,8 +269,8 @@ fn is_shallow_member_excluded(
 
 fn collect_shallow_modules(
     index: &LintIndexData,
-    nodes: &HashMap<i64, super::types::IndexedNode>,
-    edges: &[super::types::IndexedEdge],
+    nodes: &HashMap<i64, IndexedNode>,
+    edges: &[IndexedEdge],
     exclusions: &GeneratedStubExclusions,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
@@ -318,7 +288,7 @@ fn collect_shallow_modules(
         }
     }
 
-    let mut modules: Vec<&super::types::IndexedNode> = nodes
+    let mut modules: Vec<&IndexedNode> = nodes
         .values()
         .filter(|n| {
             matches!(n.kind.as_str(), "module" | "namespace")
@@ -483,9 +453,9 @@ fn collect_wide_directory(
 /// or the field is known module-private and the caller lives in the same file. Restricted
 /// (`pub(crate)`-like) and missing field visibility are treated as exported.
 fn is_within_encapsulation(
-    caller: &super::types::IndexedNode,
-    field: &super::types::IndexedNode,
-    owner: &super::types::IndexedNode,
+    caller: &IndexedNode,
+    field: &IndexedNode,
+    owner: &IndexedNode,
     direct_type_methods: &HashSet<(i64, i64)>,
 ) -> bool {
     let receiver_base = caller
@@ -507,8 +477,8 @@ fn is_within_encapsulation(
 /// `(type, callable)` pairs declared directly inside a type.
 fn type_membership(
     index: &LintIndexData,
-    nodes: &HashMap<i64, super::types::IndexedNode>,
-    edges: &[super::types::IndexedEdge],
+    nodes: &HashMap<i64, IndexedNode>,
+    edges: &[IndexedEdge],
 ) -> (HashMap<i64, i64>, HashSet<(i64, i64)>) {
     let mut field_owner: HashMap<i64, i64> = HashMap::new();
     let mut direct_type_methods: HashSet<(i64, i64)> = HashSet::new();
@@ -532,8 +502,8 @@ fn type_membership(
 
 fn collect_field_leaks(
     index: &LintIndexData,
-    nodes: &HashMap<i64, super::types::IndexedNode>,
-    edges: &[super::types::IndexedEdge],
+    nodes: &HashMap<i64, IndexedNode>,
+    edges: &[IndexedEdge],
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {

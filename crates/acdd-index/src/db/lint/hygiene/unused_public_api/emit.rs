@@ -32,12 +32,13 @@ fn push_violation(
         line: Some(line),
         column: None,
         message,
-        invariant: Some("INV-SURFACE-COMPATIBILITY".to_owned()),
+        invariant: None,
         rule_source: None,
         symbol: Some(symbol),
         target: None,
         suggestion: Some(suggestion.to_owned()),
         fix: None,
+        escalated: false,
     });
 }
 

@@ -21,7 +21,7 @@ pub use delta as delta_persist;
 pub mod delta_queries;
 mod dictionary;
 pub(crate) mod entrypoints;
-mod graph_persistence;
+pub(crate) mod graph_persistence;
 mod ingest;
 mod node_domain;
 pub mod pipeline_session;

@@ -178,30 +178,6 @@ impl NodeDetailFlags {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{is_cfg_test_attribute, NodeDetailFlags};
-
-    #[test]
-    fn cfg_test_attribute_and_schema_derive_flags_match_contract() {
-        for (attr, expected) in [
-            ("#[cfg(test)]", true),
-            ("#[cfg(all(test, target_os = \"linux\"))]", true),
-            ("#[cfg(any(test, feature = \"nonexistent\"))]", true),
-            ("#[cfg(not(test))]", false),
-            ("#[cfg(all(not(test), unix))]", false),
-            ("#[cfg(feature = \"test\")]", false),
-            ("#[cfg_attr(test, allow(dead_code))]", false),
-        ] {
-            assert_eq!(is_cfg_test_attribute(attr), expected, "{attr}");
-        }
-        let flags = NodeDetailFlags::from_json(
-            r##"{"is_public":true,"decorators":["#[derive(serde::Serialize)]"]}"##,
-        );
-        assert!(flags.is_public && flags.has_schema_derive);
-    }
-}
-
 /// Whether a details entry counts as stored: non-persisted keys, null, empty strings, lists and maps, and a
 /// `false` `async`/`default_export` flag are absent; every other value, including other `false` flags, is present.
 pub(crate) fn is_present(key: &str, value: &Value) -> bool {
@@ -270,4 +246,28 @@ pub(crate) fn live_detail_keys(
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_cfg_test_attribute, NodeDetailFlags};
+
+    #[test]
+    fn cfg_test_attribute_and_schema_derive_flags_match_contract() {
+        for (attr, expected) in [
+            ("#[cfg(test)]", true),
+            ("#[cfg(all(test, target_os = \"linux\"))]", true),
+            ("#[cfg(any(test, feature = \"nonexistent\"))]", true),
+            ("#[cfg(not(test))]", false),
+            ("#[cfg(all(not(test), unix))]", false),
+            ("#[cfg(feature = \"test\")]", false),
+            ("#[cfg_attr(test, allow(dead_code))]", false),
+        ] {
+            assert_eq!(is_cfg_test_attribute(attr), expected, "{attr}");
+        }
+        let flags = NodeDetailFlags::from_json(
+            r##"{"is_public":true,"decorators":["#[derive(serde::Serialize)]"]}"##,
+        );
+        assert!(flags.is_public && flags.has_schema_derive);
+    }
 }

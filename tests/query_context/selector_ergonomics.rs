@@ -1608,7 +1608,7 @@ fn heuristic_language_hardcode_live_lint_matrix() {
             page: &page,
         };
         let result = run_lint_with_diff(&conn, &request, None).map_err(|e| e.to_string())?;
-        let mut found: Found = result["items"]
+        let found: Found = result["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -1622,7 +1622,6 @@ fn heuristic_language_hardcode_live_lint_matrix() {
                 )
             })
             .collect();
-        found.sort();
         Ok(found)
     };
     let findings = |target: Option<&str>,

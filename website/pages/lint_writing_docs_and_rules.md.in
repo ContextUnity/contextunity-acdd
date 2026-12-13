@@ -254,6 +254,8 @@ To adopt lint on a legacy codebase, record today's findings once with `acdd lint
 
 Give a repository rule `fix:` guidance and `examples:` fixtures, then run `acdd lint eval [--rule <ID>]`. Each fixture is indexed into an in-memory database and must produce the expected outcome (`fail` reports the rule, `pass` and `skip` do not); any mismatch exits `1`, so a broken rule fails CI before it misleads an agent.
 
+Built-in rules take examples too: declare `examples:` (the same `fail` / `pass` / `skip` fixtures, multi-file `files:` lists and `baseline_files:` for ratchet rules) under the rule's id in `settings:`, and `acdd lint eval` runs them for every rule family with the rule's resolved settings. The built-in pack's own examples run as well, with or without an index; they follow your option values, or show as `not_applicable` when a configured value is outside what the example can demonstrate. A disabled rule is not evaluated.
+
 ### Live-edit pulse for agent hooks
 
 `acdd lint --live-edit <PATH>...` checks freshly edited files in RAM against a read-only index snapshot, typically from a `PostToolUse` hook. It never writes to SQLite, prints nothing when the edit is clean, and otherwise returns a short prioritized digest: syntax errors and `error` rule hits, local clones, warnings, changed public signatures with their callers and tests, reuse hints, and broken doc links.

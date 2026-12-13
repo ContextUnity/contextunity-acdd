@@ -1,16 +1,13 @@
 //! Language-agnostic heuristic lint rules over persisted per-callable string-test facts.
 
-mod examples;
+pub(in crate::db::lint) mod examples;
 mod language_hardcode;
 
 pub(super) use language_hardcode::collect_language_hardcode;
 
-use super::catalog::fixtures::builtin_rule;
 use super::design_depth::common::push_violation;
-use super::types::{ArchSourceProvider, LintIndexData, LintViolation, StringTestFact};
-use acdd_core::lint::{
-    ArchRuleSpec, ArchitectureConfig, BuiltinRuleId, LintCategory, ResolvedRule, RuleOption,
-};
+use super::types::{LintIndexData, LintViolation, StringTestFact};
+use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, ResolvedRule, RuleOption};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -19,65 +16,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 const MAX_PARTNERS: usize = 8;
 /// Prefix-bucket entries scored per in-scope callable, bounding candidate pairs of literals shared widely.
 const MAX_CANDIDATES: usize = 256;
-
-/// Embedded rule pack entries of the heuristic rules with their `fail` / `pass` / `skip` examples.
-pub(super) fn heuristic_rules(arch: &ArchitectureConfig) -> Vec<ArchRuleSpec> {
-    vec![
-        builtin_rule(
-            arch,
-            BuiltinRuleId::SyntaxTextClassifier,
-            examples::text_classifier(),
-        ),
-        builtin_rule(
-            arch,
-            BuiltinRuleId::SyntaxErrorTextMatch,
-            examples::error_text_match(),
-        ),
-        builtin_rule(
-            arch,
-            BuiltinRuleId::DuplicatesClassifierOverlap,
-            examples::classifier_overlap(),
-        ),
-        builtin_rule(
-            arch,
-            BuiltinRuleId::ArchLanguageHardcode,
-            examples::language_hardcode(),
-        ),
-    ]
-}
-
-/// Runs the heuristic rules of the requested lint categories, among the explicitly requested `rule_ids` when
-/// any, over facts loaded once per run; an unrequested rule reads no source and loads no facts.
-pub(super) fn collect_heuristic_violations(
-    conn: &Connection,
-    index: &mut LintIndexData,
-    arch: &ArchitectureConfig,
-    categories: &[LintCategory],
-    rule_ids: Option<&[String]>,
-    sources: ArchSourceProvider<'_>,
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let runs = |category: LintCategory, id: BuiltinRuleId| {
-        categories.contains(&category)
-            && rule_ids.is_none_or(|ids| ids.is_empty() || ids.iter().any(|r| r == id.as_str()))
-    };
-    if runs(LintCategory::Arch, BuiltinRuleId::ArchLanguageHardcode) {
-        collect_language_hardcode(conn, index, arch, sources, violations)?;
-    }
-    if runs(LintCategory::Syntax, BuiltinRuleId::SyntaxTextClassifier) {
-        collect_text_classifiers(conn, index, arch, violations)?;
-    }
-    if runs(LintCategory::Syntax, BuiltinRuleId::SyntaxErrorTextMatch) {
-        collect_error_text_matches(conn, index, arch, violations)?;
-    }
-    if runs(
-        LintCategory::Duplicates,
-        BuiltinRuleId::DuplicatesClassifierOverlap,
-    ) {
-        collect_classifier_overlaps(conn, index, arch, violations)?;
-    }
-    Ok(())
-}
 
 /// The enabled rule `id`, after loading the run's string-test facts.
 fn enabled_rule<'a>(
