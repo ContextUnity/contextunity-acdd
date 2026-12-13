@@ -1,8 +1,12 @@
 //! Public signature diff detection and batched external caller / covering test lookup.
 
 use super::types::{is_test_line, EditPulseFinding, LiveCodeFile, PRIORITY_SIGNATURE_CHANGED};
-use crate::models::{details::NodeDetailKey, tags::NodeKind};
+use crate::models::{
+    details::NodeDetailKey,
+    tags::{EdgeKind, NodeKind},
+};
 use crate::typed_facts::TypedFacts;
+use acdd_core::contracts::facts::TestRole;
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -43,7 +47,7 @@ fn public_callable_signatures<'a>(
             continue;
         }
         let explicit_is_public = node.details.get("is_public").and_then(Value::as_bool);
-        let is_public = super::super::arch::is_public_by_language_default(
+        let is_public = super::super::types::is_public_by_language_default(
             explicit_is_public,
             node.language.as_str(),
         ) || node.details.get("visibility").and_then(Value::as_str)
@@ -111,7 +115,7 @@ pub(super) fn evaluate_signature_changes(
                 .map(|c| (c.path, c.qualname))
                 .collect::<Vec<_>>(),
         )?;
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "WITH RECURSIVE
              req_targets AS (
                  SELECT DISTINCT
@@ -133,7 +137,7 @@ pub(super) fn evaluate_signature_changes(
                      0 AS sort_depth
                  FROM req_targets rt
                  JOIN edges e ON e.dst_hash = rt.target_hash
-                   AND e.kind IN ('calls', 'possible_calls', 'imports', 'implements', 'overrides')
+                   AND e.kind IN ({direct})
                  JOIN nodes caller ON caller.node_hash = e.src_hash AND caller.is_test = 0
                  JOIN path_dictionary cp ON cp.path_id = caller.path_id
                  WHERE caller.path_id != rt.target_path_id
@@ -144,7 +148,7 @@ pub(super) fn evaluate_signature_changes(
                  UNION
                  SELECT w.target_path, w.target_qualname, e.src_hash, w.depth + 1
                  FROM inbound_walk w
-                 JOIN edges e ON e.dst_hash = w.node_hash AND e.kind IN ('calls', 'possible_calls')
+                 JOIN edges e ON e.dst_hash = w.node_hash AND e.kind IN ({walk})
                  WHERE w.depth < 6
              ),
              covering AS (
@@ -158,14 +162,17 @@ pub(super) fn evaluate_signature_changes(
                  JOIN path_dictionary tp ON tp.path_id = tc.path_id
                  WHERE w.depth > 0
                    AND tc.is_test = 1
-                   AND json_extract(tc.details, '$.test_role') = 'test_case'
+                   AND json_extract(tc.details, '$.test_role') = '{test_case}'
                  GROUP BY w.target_path, w.target_qualname, item_label
              )
              SELECT 'caller' AS kind, target_path, target_qualname, item_label, sort_depth FROM direct_ext_callers
              UNION ALL
              SELECT 'test' AS kind, target_path, target_qualname, item_label, sort_depth FROM covering
-             ORDER BY target_path, target_qualname, kind, sort_depth, item_label",
-        )?;
+            ORDER BY target_path, target_qualname, kind, sort_depth, item_label",
+            test_case = TestRole::TestCase,
+            direct = [EdgeKind::Calls, EdgeKind::PossibleCalls, EdgeKind::Imports, EdgeKind::Implements, EdgeKind::Overrides].map(|k| format!("'{k}'")).join(", "),
+            walk = [EdgeKind::Calls, EdgeKind::PossibleCalls].map(|k| format!("'{k}'")).join(", "),
+        ))?;
         let rows = stmt.query_map([&req_json], |row| {
             Ok((
                 row.get::<_, String>(0)?,

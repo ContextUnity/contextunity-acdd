@@ -6,7 +6,7 @@ use crate::db::lint::docs_lint::{
     load_symbol_claim_targets_for_paths, match_symbol_claim, SymbolClaimRef, SymbolClaimTargets,
     TargetCandidateNode,
 };
-use crate::models::tags::NodeKind;
+use crate::models::tags::{EdgeKind, NodeKind};
 use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -372,19 +372,21 @@ fn check_broken_incoming_doc_edges(
     let live_map: HashMap<&str, &LiveCodeFile> =
         live_code.iter().map(|c| (c.path.as_str(), c)).collect();
     let paths_json = serde_json::to_string(&live_code.iter().map(|c| &c.path).collect::<Vec<_>>())?;
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT tp.path, target.id, target.kind, target.qualname, target.line,
                 e.kind, dp.path, doc.line
          FROM json_each(?1) req
          JOIN path_dictionary tp ON tp.path = req.value
          JOIN nodes target ON target.path_id = tp.path_id
-         JOIN edges e ON e.dst_hash = target.node_hash AND e.kind IN ('documents', 'governs')
+         JOIN edges e ON e.dst_hash = target.node_hash AND e.kind IN ('{documents}', '{governs}')
          JOIN nodes doc ON doc.node_hash = e.src_hash
          JOIN path_dictionary dp ON dp.path_id = doc.path_id
          WHERE dp.path NOT LIKE 'archive/%'
            AND dp.path NOT LIKE '%/archive/%'
          ORDER BY tp.path, target.line, dp.path, doc.line",
-    )?;
+        documents = EdgeKind::Documents,
+        governs = EdgeKind::Governs,
+    ))?;
     let rows = stmt.query_map([&paths_json], |row| {
         Ok((
             row.get::<_, String>(0)?,

@@ -1,5 +1,9 @@
 use super::types::{effective_stmt_hash, path_matches_probe, SymbolDuplicateReport};
-use crate::models::{details::NodeDetailKey, tags::NodeKind, StatementFingerprint};
+use crate::models::{
+    details::NodeDetailKey,
+    tags::{EdgeKind, NodeKind},
+    StatementFingerprint,
+};
 use crate::typed_facts::TypedFacts;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -42,7 +46,7 @@ pub(in crate::db::lint) fn method_impl_traits(typed: &TypedFacts) -> HashMap<&st
         .collect();
     let mut method_impl_trait: HashMap<&str, &str> = HashMap::new();
     for edge in &typed.facts.edges {
-        if edge.kind == "contains" {
+        if edge.kind == EdgeKind::Contains.as_str() {
             if let Some(&tr) = impl_trait_by_owner.get(edge.src.as_str()) {
                 method_impl_trait.insert(edge.dst.as_str(), tr);
             }

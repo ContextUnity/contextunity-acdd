@@ -1,6 +1,7 @@
 //! Persist effective entrypoint categories after graph resolution.
 
 use crate::models::compact_graph::CompactGraph;
+use crate::models::tags::{EdgeConfidence, EdgeKind, EntrypointCategory, NodeKind};
 use crate::typed_facts::TypedFacts;
 use anyhow::Result;
 use rusqlite::{params, Connection};
@@ -34,49 +35,61 @@ pub(super) fn add_delta_candidates(
     Ok(())
 }
 
+/// Registration node kinds whose `handles` edges make their target an entrypoint of the paired category.
+const REGISTRATIONS: [(NodeKind, EntrypointCategory); 5] = [
+    (NodeKind::MainRegistration, EntrypointCategory::Main),
+    (NodeKind::Route, EntrypointCategory::HttpRoute),
+    (NodeKind::ToolRegistration, EntrypointCategory::McpTool),
+    (
+        NodeKind::CliCommandRegistration,
+        EntrypointCategory::CliCommand,
+    ),
+    (
+        NodeKind::EventHandlerRegistration,
+        EntrypointCategory::EventHandler,
+    ),
+];
+
+fn registration_category(kind: &str) -> Option<EntrypointCategory> {
+    REGISTRATIONS
+        .iter()
+        .find(|(registration, _)| registration.as_str() == kind)
+        .map(|&(_, category)| category)
+}
+
 pub(super) fn rank(category: &str) -> Option<i64> {
-    match category {
-        "test" => Some(0),
-        "main" => Some(1),
-        "http_route" => Some(2),
-        "mcp_tool" => Some(3),
-        "cli_command" => Some(4),
-        "event_handler" => Some(5),
-        _ => None,
-    }
+    EntrypointCategory::parse(category).map(EntrypointCategory::rank)
 }
 
 pub(super) fn category(rank: i64) -> Option<&'static str> {
-    [
-        "test",
-        "main",
-        "http_route",
-        "mcp_tool",
-        "cli_command",
-        "event_handler",
-    ]
-    .get(rank as usize)
-    .copied()
+    EntrypointCategory::from_rank(rank).map(EntrypointCategory::as_str)
+}
+
+/// Effective category: the strongest of the node's intrinsic base and its exact graph registration.
+pub(crate) fn effective_category(
+    entrypoint_base: Option<&Value>,
+    graph_rank: Option<i64>,
+) -> Option<&'static str> {
+    entrypoint_base
+        .and_then(Value::as_str)
+        .and_then(rank)
+        .into_iter()
+        .chain(graph_rank)
+        .min()
+        .and_then(category)
 }
 
 /// Resolve graph categories before cold node insertion, using exact occurrences.
-pub(super) fn cold_ranks<'a>(
+pub(crate) fn cold_ranks<'a>(
     graph: &'a CompactGraph,
     facts: &BTreeMap<String, TypedFacts>,
 ) -> hashbrown::HashMap<&'a str, Option<i64>> {
-    let sources: hashbrown::HashMap<&str, &str> = facts
+    let sources: hashbrown::HashMap<&str, EntrypointCategory> = facts
         .values()
         .flat_map(|file| {
-            file.nodes
-                .iter()
-                .filter_map(|node| match node.kind.as_str() {
-                    "main_registration"
-                    | "route"
-                    | "tool_registration"
-                    | "cli_command_registration"
-                    | "event_handler_registration" => Some((node.id.as_str(), node.kind.as_str())),
-                    _ => None,
-                })
+            file.nodes.iter().filter_map(|node| {
+                Some((node.id.as_str(), registration_category(node.kind.as_str())?))
+            })
         })
         .collect();
     let mut ranks: hashbrown::HashMap<&str, Option<i64>> = hashbrown::HashMap::new();
@@ -92,16 +105,12 @@ pub(super) fn cold_ranks<'a>(
             continue;
         }
         let rank = match edge.kind.as_str() {
-            "routes_to" => Some(2),
-            "dispatches" | "listens_to" => Some(5),
-            "handles" => sources.get(edge.src.as_ref()).and_then(|kind| match *kind {
-                "main_registration" => Some(1),
-                "route" => Some(2),
-                "tool_registration" => Some(3),
-                "cli_command_registration" => Some(4),
-                "event_handler_registration" => Some(5),
-                _ => None,
-            }),
+            "routes_to" => Some(EntrypointCategory::HttpRoute.rank()),
+            "dispatches" | "listens_to" => Some(EntrypointCategory::EventHandler.rank()),
+            "handles" => sources
+                .get(edge.src.as_ref())
+                .copied()
+                .map(EntrypointCategory::rank),
             _ => None,
         };
         if let Some(rank) = rank {
@@ -120,11 +129,22 @@ pub(super) fn project(conn: &Connection) -> Result<BTreeSet<String>> {
         "entrypoint_graph_rank",
         "(node_hash INTEGER PRIMARY KEY, rank INTEGER NOT NULL) WITHOUT ROWID",
     )?;
-    let kind_rank = "CASE occurrence.kind WHEN 'routes_to' THEN 2 WHEN 'dispatches' THEN 5 WHEN 'listens_to' THEN 5 ELSE CASE source.kind WHEN 'main_registration' THEN 1 WHEN 'route' THEN 2 WHEN 'tool_registration' THEN 3 WHEN 'cli_command_registration' THEN 4 WHEN 'event_handler_registration' THEN 5 END END";
-    let graph_filter = "(occurrence.kind IN ('routes_to','dispatches','listens_to') OR (occurrence.kind='handles' AND source.kind IN ('main_registration','route','tool_registration','cli_command_registration','event_handler_registration')))";
-    let edge_rank = kind_rank.replace("occurrence.kind", "edge.kind");
-    let edge_filter = graph_filter.replace("occurrence.kind", "edge.kind");
-    let statement = format!("INSERT INTO entrypoint_graph_rank SELECT edge.dst_hash,min({edge_rank}) FROM entrypoint_candidates candidate JOIN edges edge ON edge.dst_hash=candidate.node_hash AND edge.kind IN ('handles','routes_to','dispatches','listens_to') JOIN nodes source ON source.node_hash=edge.src_hash WHERE {edge_filter} AND EXISTS (SELECT 1 FROM edge_occurrences occurrence JOIN coverage_evidence confidence ON confidence.evidence_id=occurrence.confidence_id WHERE occurrence.src_hash=edge.src_hash AND occurrence.dst_hash=edge.dst_hash AND occurrence.kind=edge.kind AND confidence.evidence='exact') GROUP BY edge.dst_hash");
+    let (handles, exact) = (EdgeKind::Handles.as_str(), EdgeConfidence::Exact.as_str());
+    let (route, event) = (
+        EntrypointCategory::HttpRoute.rank(),
+        EntrypointCategory::EventHandler.rank(),
+    );
+    let registration_rank = REGISTRATIONS
+        .iter()
+        .map(|(kind, category)| format!("WHEN '{}' THEN {}", kind.as_str(), category.rank()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let registration_kinds = REGISTRATIONS
+        .iter()
+        .map(|(kind, _)| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(",");
+    let statement = format!("INSERT INTO entrypoint_graph_rank SELECT edge.dst_hash,min(CASE edge.kind WHEN 'routes_to' THEN {route} WHEN 'dispatches' THEN {event} WHEN 'listens_to' THEN {event} ELSE CASE source.kind {registration_rank} END END) FROM entrypoint_candidates candidate JOIN edges edge ON edge.dst_hash=candidate.node_hash AND edge.kind IN ('{handles}','routes_to','dispatches','listens_to') JOIN nodes source ON source.node_hash=edge.src_hash WHERE (edge.kind IN ('routes_to','dispatches','listens_to') OR (edge.kind='{handles}' AND source.kind IN ({registration_kinds}))) AND EXISTS (SELECT 1 FROM edge_occurrences occurrence JOIN coverage_evidence confidence ON confidence.evidence_id=occurrence.confidence_id WHERE occurrence.src_hash=edge.src_hash AND occurrence.dst_hash=edge.dst_hash AND occurrence.kind=edge.kind AND confidence.evidence='{exact}') GROUP BY edge.dst_hash");
     conn.execute(&statement, [])?;
     let mut statement = conn.prepare(
         "SELECT n.node_hash,n.details,p.path,graph.rank,n.id
@@ -177,18 +197,11 @@ pub(super) fn project(conn: &Connection) -> Result<BTreeSet<String>> {
                 .and_then(|ranks| ranks.get(&id))
                 .copied()
         };
-        let category = intrinsic.into_iter().chain(graph_rank).min().and_then(|r| {
-            [
-                "test",
-                "main",
-                "http_route",
-                "mcp_tool",
-                "cli_command",
-                "event_handler",
-            ]
-            .get(r as usize)
-            .copied()
-        });
+        let category = intrinsic
+            .into_iter()
+            .chain(graph_rank)
+            .min()
+            .and_then(category);
         if details.get("entrypoint").and_then(Value::as_str) == category {
             continue;
         }

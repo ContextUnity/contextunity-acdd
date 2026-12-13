@@ -3273,3 +3273,189 @@ fn settings_overrides_and_disabled_repository_rules_reach_lint_catalog_and_eval(
         Some((json!(40), Some("t.yaml".to_owned())))
     );
 }
+
+#[test]
+fn selector_fact_predicates_validate_fail_closed_and_select_through_real_producers_matrix() {
+    use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
+    use acdd_core::contracts::facts::{
+        EdgeKind, EntrypointCategory, NodeKind, TestRole, Visibility,
+    };
+    use acdd_index::db::lint::{eval_rules, RuleEvalRequest};
+
+    let rule = |top: &str, from: &str| {
+        format!("rules:\n  - id: R1\n    kind: forbid_dependency\n    {top}\n    from: {{ {from} }}\n    to: {{ symbols: [\"callee\"] }}\n")
+    };
+    // 1. Unknown values fail closed, listing the valid ones, through every ingress that owns selector parsing.
+    let vocabularies: [(&str, Vec<&str>); 5] = [
+        (
+            "node_kinds",
+            NodeKind::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+        (
+            "visibility",
+            Visibility::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+        (
+            "test_roles",
+            TestRole::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+        (
+            "entrypoint_categories",
+            EntrypointCategory::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+        (
+            "edge_kinds",
+            EdgeKind::ALL.iter().map(|v| v.as_str()).collect(),
+        ),
+    ];
+    let ws = Workspace::new();
+    for (key, valid) in &vocabularies {
+        let yaml = if *key == "edge_kinds" {
+            rule("edge_kinds: [bogus_value]", "paths: [\"src/**\"]")
+        } else {
+            rule("", &format!("paths: [\"src/**\"], {key}: [bogus_value]"))
+        };
+        let errors = [
+            architecture_from_lint_yaml(&[("t.yaml", &yaml)])
+                .unwrap_err()
+                .to_string(),
+            validate_lint_file_yaml("t.yaml", &yaml)
+                .unwrap_err()
+                .to_string(),
+        ];
+        for message in errors {
+            assert!(message.contains("bogus_value"), "{key}: {message}");
+            assert!(
+                valid.iter().all(|name| message.contains(name)),
+                "{key}: {message}"
+            );
+        }
+        assert!(validate_lint_file_yaml("t.yaml", &rule("", "paths: [\"src/**\"]")).is_ok());
+    }
+    // A selector with only the new predicates is a valid, non-empty selector.
+    for (key, valid) in &vocabularies[..4] {
+        let yaml = rule("", &format!("{key}: [{}]", valid[0]));
+        validate_lint_file_yaml("t.yaml", &yaml).unwrap();
+    }
+    // acdd-rule documentation blocks decode through the same selector type.
+    ws.write("acdd.yaml", "roots: [.]\n");
+    ws.write("src/app.py", "def callee():\n    return 1\n");
+    ws.write(
+        "docs/rules.md",
+        "# Rules\n\n```acdd-rule\nid: DOC-BAD\nkind: forbid_dependency\nfrom: { node_kinds: [bogus_value] }\nto: { symbols: [callee] }\n```\n",
+    );
+    ws.build();
+    let conn = ws.open();
+    let lint = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: None,
+            categories: Some(&[LintCategory::Docs]),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &page(50, 0, None),
+        },
+        None,
+    )
+    .unwrap();
+    let message = lint["items"].to_string();
+    assert!(
+        message.contains("docs.stored_error")
+            && message.contains("bogus_value")
+            && message.contains("`function`"),
+        "{message}"
+    );
+
+    // 2. Each predicate selects exactly the intended facts emitted by the real producers.
+    let py = "def callee():\n    return 1\n\ndef _hidden():\n    return callee()\n\ndef shown():\n    return callee()\n\nclass K:\n    def m(self):\n        return callee()\n";
+    let py_no_class = py.split("\nclass K").next().unwrap();
+    let py_public_only = "def callee():\n    return 1\n\ndef shown():\n    return callee()\n";
+    let py_private_only = "def callee():\n    return 1\n\ndef _hidden():\n    return callee()\n";
+    let tests_helper = "def callee():\n    return 1\n\ndef helper():\n    return callee()\n";
+    let tests_case = "def callee():\n    return 1\n\ndef test_case_fn():\n    return callee()\n";
+    let rust_main = "fn helper() {}\nfn main() { helper(); }\nfn other() { helper(); }\n";
+    let rust_other = "fn helper() {}\nfn main() {}\nfn other() { helper(); }\n";
+    let fastapi_plain = "from fastapi import FastAPI\napp = FastAPI()\n\ndef helper():\n    return 1\n\ndef hello():\n    return helper()\n";
+    let fastapi_registered = fastapi_plain.replace("def hello", "@app.get(\"/hello\")\ndef hello");
+    let fastapi_registered = fastapi_registered.as_str();
+    // (selector, path, fail source, pass source): the pass source differs only in the selected fact.
+    let rows = [
+        ("node_kinds: [method]", "src/app.py", py, py_no_class),
+        (
+            "visibility: [private]",
+            "src/app.py",
+            py_private_only,
+            py_public_only,
+        ),
+        (
+            "visibility: [public]",
+            "src/app.py",
+            py_public_only,
+            py_private_only,
+        ),
+        (
+            "test_roles: [test_helper]",
+            "tests/test_app.py",
+            tests_helper,
+            tests_case,
+        ),
+        (
+            "test_roles: [test_case]",
+            "tests/test_app.py",
+            tests_case,
+            tests_helper,
+        ),
+        (
+            "entrypoint_categories: [main]",
+            "src/main.rs",
+            rust_main,
+            rust_other,
+        ),
+        // Registration-derived category: the persisted index projects it from the `handles` edge.
+        (
+            "entrypoint_categories: [http_route]",
+            "src/app.py",
+            fastapi_registered,
+            fastapi_plain,
+        ),
+    ];
+    let mut yaml = String::from("rules:\n");
+    for (i, (selector, path, fail, pass)) in rows.iter().enumerate() {
+        let indent = |code: &str| {
+            code.lines()
+                .map(|l| format!("            {l}\n"))
+                .collect::<String>()
+        };
+        yaml.push_str(&format!("  - id: SEL-{i}\n    kind: forbid_dependency\n    include_tests: true\n    from: {{ paths: [\"src/**\", \"tests/**\"], {selector} }}\n    to: {{ symbols: [\"callee\", \"helper\"] }}\n    examples:\n      fail:\n        - path: {path}\n          code: |\n{}      pass:\n        - path: {path}\n          code: |\n{}", indent(fail), indent(pass)));
+    }
+    yaml.push_str("  - id: SEL-EXT\n    kind: forbid_dependency\n    from: { paths: [\"src/**\"], node_kinds: [method] }\n    to: { external_symbols: [\"std::fs\"] }\n    examples:\n      fail:\n        - path: src/io.rs\n          code: \"struct S;\\nimpl S { fn m(&self) { let _ = std::fs::read(\\\"a\\\"); } }\\n\"\n      pass:\n        - path: src/io.rs\n          code: \"fn f() { let _ = std::fs::read(\\\"a\\\"); }\\n\"\n");
+    // doc_integrity honors node facts: a document file has no function node, so that selector claims nothing.
+    let doc = "# Arch\n> - INV-UNENFORCED-EVAL: rule without executable backing.\n";
+    for (id, kind, side) in [
+        ("SEL-DOC-DOCUMENT", "document", "fail"),
+        ("SEL-DOC-FUNCTION", "function", "pass"),
+    ] {
+        yaml.push_str(&format!("  - id: {id}\n    severity: error\n    kind: doc_integrity\n    from: {{ paths: [\"docs/**\"], node_kinds: [{kind}] }}\n    examples:\n      {side}:\n        - path: docs/arch.md\n          code: {doc:?}\n"));
+    }
+    let arch = architecture_from_lint_yaml(&[("t.yaml", &yaml)]).unwrap();
+    let eval = eval_rules(&RuleEvalRequest {
+        reader: None,
+        architecture: Some(&arch),
+        rule_ids: None,
+        link_fn: acdd_index::linker::link_compact_with_typed_registry,
+    })
+    .unwrap();
+    assert_eq!(
+        eval["summary"]["fixtures_total"],
+        2 * rows.len() + 4,
+        "{eval:#}"
+    );
+    assert_eq!(
+        eval["summary"]["fixtures_passed"],
+        2 * rows.len() + 4,
+        "{eval:#}"
+    );
+}

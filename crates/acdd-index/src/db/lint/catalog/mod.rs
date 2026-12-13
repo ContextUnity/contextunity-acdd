@@ -3,3 +3,5 @@
 pub(super) mod engine_catalog;
 pub(super) mod fixtures;
 pub(super) mod rules;
+#[cfg(test)]
+mod tests;

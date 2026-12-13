@@ -5,7 +5,7 @@ use super::diagnostics::{diagnostic_reason, is_query_budget_exhaustion, resoluti
 use super::sql::rows;
 use super::types::{OverviewAspect, OverviewOptions};
 use crate::models::details::NodeDetailKey;
-use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
+use crate::models::tags::{CoverageStatus, EdgeKind, EntrypointCategory, NodeKind};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -208,11 +208,22 @@ pub fn overview_for_path(
     )
 }
 
-// Compute a module once for each path and aggregate graph statistics in SQLite.
-const TOPOLOGY_CTES: &str = r#"
+/// Compute a module once for each path and aggregate graph statistics in SQLite.
+fn topology_ctes() -> String {
+    let adapters = [
+        EntrypointCategory::McpTool,
+        EntrypointCategory::CliCommand,
+        EntrypointCategory::HttpRoute,
+    ]
+    .map(|category| format!("'{category}'"))
+    .join(",");
+    let (component, table) = (NodeKind::Component, NodeKind::Table);
+    let (queries, mutates) = (EdgeKind::QueriesTable, EdgeKind::MutatesTable);
+    format!(
+        r#"
 WITH RECURSIVE
 parts(path_id,component,rest,module,depth) AS (
- SELECT DISTINCT n.path_id,n.kind='component',p.path,'',0
+ SELECT DISTINCT n.path_id,n.kind='{component}',p.path,'',0
  FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id
  UNION ALL
  SELECT path_id,component,
@@ -231,7 +242,7 @@ path_modules AS MATERIALIZED (
 ),
 mapped AS MATERIALIZED (
  SELECT n.node_hash,n.kind,json_extract(n.details,'$.entrypoint') AS entrypoint,pm.module
- FROM nodes n JOIN path_modules pm ON pm.path_id=n.path_id AND pm.component=(n.kind='component')
+ FROM nodes n JOIN path_modules pm ON pm.path_id=n.path_id AND pm.component=(n.kind='{component}')
 ),
 edge_kinds AS MATERIALIZED (
  SELECT s.module AS source,t.module AS target,e.kind,count(*) AS count
@@ -239,14 +250,14 @@ edge_kinds AS MATERIALIZED (
  GROUP BY s.module,t.module,e.kind
 ),
 node_stats AS (
- SELECT module,count(*) AS symbols,sum(kind='table') AS tables,count(entrypoint) AS entrypoints,
- sum(CASE WHEN entrypoint IN ('mcp_tool','cli_command','http_route') THEN 1 ELSE 0 END) AS adapters
+ SELECT module,count(*) AS symbols,sum(kind='{table}') AS tables,count(entrypoint) AS entrypoints,
+ sum(CASE WHEN entrypoint IN ({adapters}) THEN 1 ELSE 0 END) AS adapters
  FROM mapped GROUP BY module
 ),
 source_stats AS (
  SELECT source AS module,sum(CASE WHEN source=target THEN count ELSE 0 END) AS internal,
  sum(CASE WHEN source<>target THEN count ELSE 0 END) AS outbound,
- sum(CASE WHEN kind IN ('queries_table','mutates_table') THEN count ELSE 0 END) AS table_queries
+ sum(CASE WHEN kind IN ('{queries}','{mutates}') THEN count ELSE 0 END) AS table_queries
  FROM edge_kinds GROUP BY source
 ),
 target_stats AS (SELECT target AS module,sum(count) AS inbound FROM edge_kinds WHERE source<>target GROUP BY target),
@@ -262,11 +273,14 @@ stats AS (
  FROM node_stats n LEFT JOIN source_stats s ON s.module=n.module
  LEFT JOIN target_stats t ON t.module=n.module LEFT JOIN neighbors ON neighbors.module=n.module
 )
-"#;
+"#
+    )
+}
 
 fn module_topology(conn: &Connection, options: &QueryOptions, _generation: &str) -> Result<Value> {
+    let topology_ctes = topology_ctes();
     let modules_sql = format!(
-        "{TOPOLOGY_CTES}
+        "{topology_ctes}
       SELECT module,
         CASE WHEN adapters>0 OR (inbound=0 AND outbound>0) THEN 'adapter_or_entrypoint'
              WHEN outbound=0 AND inbound>0 THEN 'foundation'
@@ -281,7 +295,7 @@ fn module_topology(conn: &Connection, options: &QueryOptions, _generation: &str)
       FROM stats ORDER BY module"
     );
     let edges_sql = format!(
-        "{TOPOLOGY_CTES},
+        "{topology_ctes},
       ranked AS (
         SELECT source,target,kind,count,sum(count) OVER (PARTITION BY source,target) AS total,
         row_number() OVER (PARTITION BY source,target ORDER BY count DESC,kind) AS rank

@@ -7,9 +7,10 @@ use crate::db::reader::{
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
-    tags::{CoverageStatus, NodeKind},
+    tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
 };
 use acdd_core::config::LinkedWorkspace;
+use acdd_core::contracts::facts::{EntrypointCategory, TestRole, Visibility};
 use acdd_core::lint::{LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
 use anyhow::{ensure, Context as _, Result};
@@ -315,20 +316,22 @@ impl StringTestFact {
 }
 
 /// Non-test, non-generated nodes carrying string-test facts with the nearest module that `contains` them.
-const STRING_TEST_FACTS_SQL: &str = "WITH RECURSIVE up(start, cur, kind, depth) AS (
+fn string_test_facts_sql() -> String {
+    format!(
+        "WITH RECURSIVE up(start, cur, kind, depth) AS (
         SELECT n.node_hash, n.node_hash, n.kind, 0 FROM nodes n
-        WHERE n.is_test = 0 AND n.generated = 0 AND n.kind NOT IN ('module', 'file')
+        WHERE n.is_test = 0 AND n.generated = 0 AND n.kind NOT IN ('{module}', 'file')
           AND n.details LIKE '%\"string_tests\"%'
         UNION ALL
         SELECT up.start, e.src_hash, s.kind, up.depth + 1 FROM up
-        JOIN edges e ON e.dst_hash = up.cur AND e.kind = 'contains'
+        JOIN edges e ON e.dst_hash = up.cur AND e.kind = '{contains}'
         JOIN nodes s ON s.node_hash = e.src_hash
         WHERE up.depth < 32
-          AND (up.depth = 0 OR up.kind NOT IN ('module', 'module_declaration', 'namespace'))
+          AND (up.depth = 0 OR up.kind NOT IN ('{module}', '{module_decl}', '{namespace}'))
     ),
     owner(start, module, depth) AS (
         SELECT start, cur, MIN(depth) FROM up
-        WHERE depth > 0 AND kind IN ('module', 'module_declaration', 'namespace') GROUP BY start
+        WHERE depth > 0 AND kind IN ('{module}', '{module_decl}', '{namespace}') GROUP BY start
     )
     SELECT n.qualname, p.path, n.line, json_extract(n.details, '$.string_tests'), m.id
     FROM nodes n
@@ -336,7 +339,13 @@ const STRING_TEST_FACTS_SQL: &str = "WITH RECURSIVE up(start, cur, kind, depth) 
     LEFT JOIN owner o ON o.start = n.node_hash
     LEFT JOIN nodes m ON m.node_hash = o.module
     WHERE n.node_hash IN (SELECT start FROM up WHERE depth = 0)
-    ORDER BY p.path, n.line, n.id";
+    ORDER BY p.path, n.line, n.id",
+        contains = EdgeKind::Contains.as_str(),
+        module = NodeKind::Module.as_str(),
+        module_decl = NodeKind::ModuleDeclaration.as_str(),
+        namespace = NodeKind::Namespace.as_str(),
+    )
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct IndexedFile {
@@ -363,16 +372,18 @@ pub(super) struct IndexedNode {
     pub(super) decorators: Vec<String>,
     pub(super) receiver_type: Option<String>,
     pub(super) impl_trait: Option<String>,
+    pub(super) test_role: Option<TestRole>,
+    pub(super) entrypoint: Option<EntrypointCategory>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct IndexedEdge {
     pub(super) src_hash: i64,
     pub(super) dst_hash: i64,
-    pub(super) kind: String,
+    pub(super) kind: EdgeKind,
     pub(super) path: String,
     pub(super) line: usize,
-    pub(super) confidence: String,
+    pub(super) confidence: EdgeConfidence,
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +484,16 @@ impl LintIndexData {
         self.files.get(path).and_then(|f| f.language.as_deref())
     }
 
+    /// Whether any loaded node of `path` satisfies `pred`; requires `ensure_nodes` to have run.
+    pub(super) fn any_file_node(&self, path: &str, pred: impl Fn(&IndexedNode) -> bool) -> bool {
+        let (Some(nodes), Some(by_path)) = (&self.nodes, &self.nodes_by_path) else {
+            return false;
+        };
+        by_path
+            .get(path)
+            .is_some_and(|hashes| hashes.iter().filter_map(|h| nodes.get(h)).any(pred))
+    }
+
     pub(super) fn is_file_test(&self, path: &str) -> bool {
         self.files.get(path).is_some_and(|f| f.is_test) || is_test_context_path(path)
     }
@@ -528,8 +549,7 @@ impl LintIndexData {
                     row.get(10)?,
                     row.get(11)?,
                 );
-                let (decorators, receiver_type, impl_trait, explicit_is_public) =
-                    parse_node_lint_details(&details_raw);
+                let details = NodeLintDetails::parse(&details_raw);
                 by_path.entry(path.clone()).or_default().push(hash);
                 map.insert(
                     hash,
@@ -543,12 +563,14 @@ impl LintIndexData {
                         line: line.max(1) as usize,
                         end_line: end_line.max(line).max(1) as usize,
                         is_test: is_test != 0,
-                        explicit_is_public,
+                        explicit_is_public: details.explicit_is_public,
                         language,
                         generated: generated != 0,
-                        decorators,
-                        receiver_type,
-                        impl_trait,
+                        decorators: details.decorators,
+                        receiver_type: details.receiver_type,
+                        impl_trait: details.impl_trait,
+                        test_role: details.test_role,
+                        entrypoint: details.entrypoint,
                     },
                 );
             }
@@ -565,7 +587,7 @@ impl LintIndexData {
         if self.string_tests.is_none() {
             let _budget = QueryBudget::new(conn);
             let mut facts = Vec::new();
-            let mut stmt = conn.prepare(STRING_TEST_FACTS_SQL)?;
+            let mut stmt = conn.prepare(&string_test_facts_sql())?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let (qualname, path, line): (String, String, i64) =
@@ -615,10 +637,10 @@ impl LintIndexData {
                 list.push(IndexedEdge {
                     src_hash: row.get(0)?,
                     dst_hash: row.get(1)?,
-                    kind: row.get(2)?,
+                    kind: row.get::<_, String>(2)?.parse()?,
                     path: row.get(3)?,
                     line: row.get::<_, i64>(4)?.max(1) as usize,
-                    confidence: row.get(5)?,
+                    confidence: row.get::<_, String>(5)?.parse()?,
                 });
             }
             self.edges = Some(list);
@@ -695,40 +717,79 @@ impl LintIndexData {
     }
 }
 
-pub(super) fn parse_node_lint_details(
-    raw: &str,
-) -> (Vec<String>, Option<String>, Option<String>, Option<bool>) {
-    if !raw.starts_with('{')
-        || (!raw.contains(NodeDetailKey::DECORATORS)
-            && !raw.contains("receiver_type")
-            && !raw.contains(NodeDetailKey::IMPL_TRAIT)
-            && !raw.contains(NodeDetailKey::IS_PUBLIC))
-    {
-        return (Vec::new(), None, None, None);
+/// Lint-relevant facts persisted in a node's details.
+#[derive(Default)]
+pub(super) struct NodeLintDetails {
+    pub(super) decorators: Vec<String>,
+    pub(super) receiver_type: Option<String>,
+    pub(super) impl_trait: Option<String>,
+    pub(super) explicit_is_public: Option<bool>,
+    pub(super) test_role: Option<TestRole>,
+    pub(super) entrypoint: Option<EntrypointCategory>,
+}
+
+impl NodeLintDetails {
+    pub(super) fn parse(raw: &str) -> Self {
+        let keys = [
+            NodeDetailKey::DECORATORS,
+            NodeDetailKey::RECEIVER_TYPE,
+            NodeDetailKey::IMPL_TRAIT,
+            NodeDetailKey::IS_PUBLIC,
+            NodeDetailKey::TEST_ROLE,
+            NodeDetailKey::ENTRYPOINT,
+        ];
+        if !raw.starts_with('{') || !keys.iter().any(|key| raw.contains(key)) {
+            return Self::default();
+        }
+        serde_json::from_str::<Value>(raw)
+            .map_or_else(|_| Self::default(), |val| Self::from_value(&val))
     }
-    let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return (Vec::new(), None, None, None);
-    };
-    let decorators = val
-        .get(NodeDetailKey::DECORATORS)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let receiver_type = val
-        .get("receiver_type")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let impl_trait = val
-        .get(NodeDetailKey::IMPL_TRAIT)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let explicit_is_public = val.get(NodeDetailKey::IS_PUBLIC).and_then(Value::as_bool);
-    (decorators, receiver_type, impl_trait, explicit_is_public)
+
+    /// Facts of an already-decoded details object (live nodes carry the intrinsic `entrypoint_base`).
+    pub(super) fn from_value(val: &Value) -> Self {
+        let text = |key| val.get(key).and_then(Value::as_str);
+        Self {
+            decorators: val
+                .get(NodeDetailKey::DECORATORS)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            receiver_type: text(NodeDetailKey::RECEIVER_TYPE).map(str::to_owned),
+            impl_trait: text(NodeDetailKey::IMPL_TRAIT).map(str::to_owned),
+            explicit_is_public: val.get(NodeDetailKey::IS_PUBLIC).and_then(Value::as_bool),
+            test_role: text(NodeDetailKey::TEST_ROLE).and_then(TestRole::parse),
+            entrypoint: text(NodeDetailKey::ENTRYPOINT)
+                .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
+                .and_then(EntrypointCategory::parse),
+        }
+    }
+}
+
+/// Whether a declaration is exported; an absent extractor flag resolves through the language default.
+pub(super) fn is_public_by_language_default(
+    explicit_is_public: Option<bool>,
+    language: &str,
+) -> bool {
+    explicit_is_public.unwrap_or_else(|| !crate::languages::emits_visibility(language))
+}
+
+impl IndexedNode {
+    pub(super) fn visibility(&self) -> Visibility {
+        if self.is_public() {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        }
+    }
+
+    pub(super) fn is_public(&self) -> bool {
+        is_public_by_language_default(self.explicit_is_public, &self.language)
+    }
 }
 
 pub(super) fn is_type_declaration(kind: &str) -> bool {

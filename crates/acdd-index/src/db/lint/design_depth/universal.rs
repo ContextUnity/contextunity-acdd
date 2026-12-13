@@ -10,6 +10,7 @@ use super::common::{
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::details::NodeDetailKey;
+use crate::models::tags::EdgeKind;
 use acdd_core::lint::ArchitectureConfig;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -203,7 +204,7 @@ pub(crate) fn collect_pass_through_violations(
     let mut boundary_facades: HashSet<i64> = HashSet::new();
     let registry = workspace_dependency_registry(conn, None);
     for edge in edges {
-        if matches!(edge.kind.as_str(), "calls" | "possible_calls")
+        if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
             && edge.src_hash != edge.dst_hash
         {
             if is_boundary_facade_call(index, nodes, registry.as_ref(), edge) {
@@ -213,7 +214,7 @@ pub(crate) fn collect_pass_through_violations(
                 .entry(edge.src_hash)
                 .or_default()
                 .insert(edge.dst_hash);
-        } else if edge.kind == "contains"
+        } else if edge.kind == EdgeKind::Contains
             && nodes
                 .get(&edge.src_hash)
                 .is_some_and(|owner| owner.impl_trait.is_some())
@@ -366,7 +367,7 @@ pub(crate) fn collect_test_only_param_violations(
     let sig_info = load_callable_sig_info(conn);
     let mut incoming: HashMap<i64, Vec<&IndexedEdge>> = HashMap::new();
     for edge in edges {
-        if matches!(edge.kind.as_str(), "calls" | "possible_calls")
+        if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
             && edge.src_hash != edge.dst_hash
         {
             incoming.entry(edge.dst_hash).or_default().push(edge);

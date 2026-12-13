@@ -1,3 +1,4 @@
+use crate::models::tags::EntrypointBase;
 use super::lexical::lexical_binding_owner;
 use super::syntax_operations;
 use crate::ast::relations;
@@ -149,7 +150,7 @@ pub(super) fn decorator_candidates(ctx: &SyntaxContext<'_, '_>, facts: &mut Fact
     }
 }
 
-pub(super) fn protocol_entrypoint_role(node: Syntax<'_>, name: &str) -> Option<&'static str> {
+pub(super) fn protocol_entrypoint_role(node: Syntax<'_>, name: &str) -> Option<EntrypointBase> {
     if node.kind() != "function_definition" {
         return None;
     }
@@ -207,7 +208,7 @@ pub(super) fn protocol_entrypoint_role(node: Syntax<'_>, name: &str) -> Option<&
         "module" => matches!(name, "__getattr__" | "__dir__"),
         _ => false,
     };
-    is_protocol.then_some("python_protocol")
+    is_protocol.then_some(EntrypointBase::Protocol)
 }
 
 pub(super) fn module_assignment(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {

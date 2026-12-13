@@ -4,6 +4,7 @@ use crate::db::lint::types::{
     is_archived_path, IndexedEdge, IndexedNode, LintViolation, RuleSource,
 };
 use crate::models::details::NodeDetailKey;
+use crate::models::tags::{EdgeConfidence, EdgeKind};
 use acdd_core::lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig,
     EffectiveSetting, LintCategory, LintSeverity, RuleDecl, RuleExampleFixture, ZoneSelector,
@@ -60,7 +61,6 @@ pub(in crate::db::lint) fn resolve_architecture<'a>(
             let cfg: ArchitectureConfig = serde_json::from_value(arch_val.clone())
                 .context("invalid persisted adapter architecture")?;
             cfg.validate()?;
-            cfg.settings.validate_zones(&cfg.zone_names())?;
             return Ok(Cow::Owned(cfg));
         }
     }
@@ -582,6 +582,7 @@ pub(in crate::db::lint) fn selector_has_internal_criteria(selector: &ZoneSelecto
         || !selector.symbols.is_empty()
         || !selector.decorators.is_empty()
         || !selector.languages.is_empty()
+        || selector.has_node_fact_predicates()
 }
 
 pub(in crate::db::lint) fn selector_matches_node(
@@ -607,7 +608,12 @@ pub(in crate::db::lint) fn selector_matches_node(
     if !selector.decorators.is_empty() && !node_matches_decorators(node, &selector.decorators) {
         return false;
     }
-    true
+    selector.matches_node_facts(
+        &node.kind,
+        node.visibility(),
+        node.test_role,
+        node.entrypoint,
+    )
 }
 
 pub(in crate::db::lint) fn node_matches_symbols(node: &IndexedNode, symbols: &[String]) -> bool {
@@ -638,45 +644,46 @@ fn node_matches_decorators(node: &IndexedNode, decorators: &[String]) -> bool {
 }
 
 pub(in crate::db::lint) fn edge_kind_and_confidence_match_rule(
-    kind: &str,
-    confidence: &str,
+    kind: EdgeKind,
+    confidence: EdgeConfidence,
     rule: &ArchRuleSpec,
 ) -> bool {
     let kind_ok = if rule.edge_kinds.is_empty() {
         match rule.kind {
-            ArchRuleKind::ForbidCycles => matches!(kind, "calls" | "imports"),
-            ArchRuleKind::MustImplement => {
-                matches!(kind, "implements" | "inherits" | "bases" | "extends")
-            }
+            ArchRuleKind::ForbidCycles => matches!(kind, EdgeKind::Calls | EdgeKind::Imports),
+            ArchRuleKind::MustImplement => matches!(
+                kind,
+                EdgeKind::Implements | EdgeKind::Inherits | EdgeKind::Bases | EdgeKind::Extends
+            ),
             _ => matches!(
                 kind,
-                "imports"
-                    | "calls"
-                    | "possible_calls"
-                    | "references"
-                    | "inherits"
-                    | "implements"
-                    | "bases"
-                    | "overrides"
-                    | "extends"
+                EdgeKind::Imports
+                    | EdgeKind::Calls
+                    | EdgeKind::PossibleCalls
+                    | EdgeKind::References
+                    | EdgeKind::Inherits
+                    | EdgeKind::Implements
+                    | EdgeKind::Bases
+                    | EdgeKind::Overrides
+                    | EdgeKind::Extends
             ),
         }
     } else {
-        rule.edge_kinds.iter().any(|k| k.as_str() == kind)
+        rule.edge_kinds.contains(&kind)
     };
     if !kind_ok {
         return false;
     }
     if rule.confidences.is_empty() {
-        matches!(confidence, "exact" | "inferred")
-            || (kind == "possible_calls" && confidence == "possible")
+        matches!(confidence, EdgeConfidence::Exact | EdgeConfidence::Inferred)
+            || (kind == EdgeKind::PossibleCalls && confidence == EdgeConfidence::Possible)
     } else {
-        rule.confidences.iter().any(|c| c.as_str() == confidence)
+        rule.confidences.contains(&confidence)
     }
 }
 
 pub(in crate::db::lint) fn edge_matches_rule(edge: &IndexedEdge, rule: &ArchRuleSpec) -> bool {
-    edge_kind_and_confidence_match_rule(&edge.kind, &edge.confidence, rule)
+    edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, rule)
 }
 
 /// Canonical rule catalog entry exposed across CLI, MCP, guide, docs check, and website.

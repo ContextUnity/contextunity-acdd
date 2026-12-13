@@ -8,7 +8,7 @@ use super::types::{
 use crate::db::lint::types::{is_archived_path, is_test_context_path, load_test_line_spans};
 use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
-    tags::NodeKind,
+    tags::{EdgeKind, NodeKind},
     StatementFingerprint,
 };
 use anyhow::Result;
@@ -435,14 +435,14 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
         let mut stmt = conn.prepare(&format!(
             "SELECT n.id, n.name, n.qualname, n.kind, n.line, n.end_line, p.path,
                     COALESCE(json_extract(n.details, '$.signature'), ''),
-                    (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = 'calls') AS inbound_callers,
+                    (SELECT COUNT(DISTINCT e.src_hash) FROM edges e WHERE e.dst_hash = n.node_hash AND e.kind = '{calls}') AS inbound_callers,
                     COALESCE(
                         json_extract(n.details, '$.{impl_trait}'),
                         (SELECT json_extract(owner.details, '$.{impl_trait}')
                          FROM edges e_own
                          JOIN nodes owner ON owner.node_hash = e_own.src_hash
                          WHERE e_own.dst_hash = n.node_hash
-                           AND e_own.kind = 'contains'
+                           AND e_own.kind = '{contains}'
                            AND owner.kind = '{impl_kind}'
                          LIMIT 1)
                     ) AS resolved_impl_trait
@@ -453,6 +453,8 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                AND (?1 = 1 OR (n.is_test = 0 AND n.generated = 0 AND COALESCE(f.is_test, 0) = 0))
              ORDER BY p.path, n.line",
             impl_trait = NodeDetailKey::IMPL_TRAIT,
+            calls = EdgeKind::Calls.as_str(),
+            contains = EdgeKind::Contains.as_str(),
             impl_kind = NodeKind::Impl.as_str(),
             function = NodeKind::Function.as_str(),
             method = NodeKind::Method.as_str(),

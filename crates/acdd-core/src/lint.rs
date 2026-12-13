@@ -1,8 +1,9 @@
 //! Pure leaf architectural, graph hygiene, and documentation lint contracts.
 
+use crate::contracts::facts::{EdgeConfidence, EdgeKind};
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::AcddError;
-use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
+use crate::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,14 +14,16 @@ use std::str::FromStr;
 #[macro_use]
 mod closed_enums;
 mod rule_examples;
+mod selector;
 mod settings;
 pub(crate) use closed_enums::schema_invalid;
 pub use closed_enums::{LintCategory, LintSeverity};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
-use settings::RuleSettings;
+pub use selector::ZoneSelector;
+use selector::{validate_scope_globs, validate_zone_refs};
 pub use settings::{
     parse_settings, removed_key_hint, CommonSettings, EffectiveSetting, ResolvedRule, RuleDecl,
-    RuleOverride, BUILTIN_RULES,
+    RuleOverride, RuleSettings, BUILTIN_RULES,
 };
 
 closed_lint_enum! {
@@ -35,127 +38,6 @@ closed_lint_enum! {
         DocIntegrity => "doc_integrity",
         AstPattern => "ast_pattern",
         Builtin => "builtin",
-    }
-}
-
-closed_lint_enum! {
-    /// Closed graph edge kind selector matching `crates/acdd-index` `EdgeKind` wire names.
-    pub enum LintEdgeKind {
-        Calls => "calls",
-        PossibleCalls => "possible_calls",
-        Imports => "imports",
-        Contains => "contains",
-        References => "references",
-        Inherits => "inherits",
-        Implements => "implements",
-        Bases => "bases",
-        Decorates => "decorates",
-        Handles => "handles",
-        Mutates => "mutates",
-        Registers => "registers",
-        Governs => "governs",
-        Documents => "documents",
-        ReferencesDoc => "references_doc",
-        Overrides => "overrides",
-        Extends => "extends",
-    }
-}
-
-closed_lint_enum! {
-    /// Closed edge confidence selector matching `crates/acdd-index` `EdgeConfidence` wire names.
-    pub enum LintEdgeConfidence {
-        Exact => "exact",
-        Inferred => "inferred",
-        Possible => "possible",
-        Heuristic => "heuristic",
-    }
-}
-
-/// Language-agnostic selector matching zones, path globs, symbols, external prefixes, decorators, or languages.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ZoneSelector {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub zones: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclude_paths: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub symbols: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_symbols: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub decorators: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub languages: Vec<String>,
-}
-
-impl ZoneSelector {
-    /// Return `true` when no positive selector criteria are configured.
-    pub fn is_empty(&self) -> bool {
-        self.zones.is_empty()
-            && self.paths.is_empty()
-            && self.symbols.is_empty()
-            && self.external_symbols.is_empty()
-            && self.decorators.is_empty()
-            && self.languages.is_empty()
-    }
-
-    /// Return `true` when this selector constrains files via `zones` or `paths`.
-    pub fn has_path_scope(&self) -> bool {
-        !self.zones.is_empty() || !self.paths.is_empty()
-    }
-
-    /// Return `true` when `rel_path` is invalid or matches any glob in `exclude_paths`.
-    pub fn is_excluded(&self, rel_path: &str) -> bool {
-        let Some(norm) = normalize_rel_path(rel_path) else {
-            return true;
-        };
-        self.exclude_paths
-            .iter()
-            .any(|pat| glob_matches(pat, &norm))
-    }
-
-    /// Return `true` when `rel_path` matches a `paths` or referenced `zones` glob and is not excluded.
-    pub fn matches_path(&self, rel_path: &str, zones: &BTreeMap<String, Vec<String>>) -> bool {
-        let Some(norm) = normalize_rel_path(rel_path) else {
-            return false;
-        };
-        if self
-            .exclude_paths
-            .iter()
-            .any(|pat| glob_matches(pat, &norm))
-        {
-            return false;
-        }
-        if self.paths.iter().any(|pat| glob_matches(pat, &norm)) {
-            return true;
-        }
-        self.zones.iter().any(|zone_name| {
-            zones
-                .get(zone_name)
-                .is_some_and(|globs| globs.iter().any(|pat| glob_matches(pat, &norm)))
-        })
-    }
-
-    /// Validate all selector fields, glob syntax, and optional zone references against `known_zones`.
-    pub fn validate(
-        &self,
-        known_zones: Option<&BTreeSet<String>>,
-        ctx: &str,
-    ) -> Result<(), AcddError> {
-        if self.is_empty() {
-            return Err(schema_invalid(format!("{ctx} selector must not be empty")));
-        }
-        validate_zone_refs(&self.zones, known_zones, &format!("{ctx}.zones"))?;
-        validate_scope_globs(&self.paths, &format!("{ctx}.paths"))?;
-        validate_scope_globs(&self.exclude_paths, &format!("{ctx}.exclude_paths"))?;
-        validate_non_empty_strings(&self.symbols, &format!("{ctx}.symbols"))?;
-        validate_non_empty_strings(&self.external_symbols, &format!("{ctx}.external_symbols"))?;
-        validate_non_empty_strings(&self.decorators, &format!("{ctx}.decorators"))?;
-        validate_non_empty_strings(&self.languages, &format!("{ctx}.languages"))?;
-        Ok(())
     }
 }
 
@@ -184,9 +66,9 @@ pub struct ArchRuleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub edge_kinds: Vec<LintEdgeKind>,
+    pub edge_kinds: Vec<EdgeKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub confidences: Vec<LintEdgeConfidence>,
+    pub confidences: Vec<EdgeConfidence>,
     #[serde(default)]
     pub include_tests: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -345,6 +227,7 @@ impl ArchitectureConfig {
             validate_scope_globs(globs, &format!("architecture.zones.{zone_name}"))?;
         }
         let known_zones = self.zone_names();
+        self.settings.validate_zones(&known_zones)?;
         let mut seen_ids = BTreeSet::new();
         for rule in &self.rules {
             if !seen_ids.insert(rule.id.as_str()) {
@@ -627,44 +510,6 @@ pub fn lint_check_input_schema() -> SchemaDef {
     root
 }
 
-fn validate_non_empty_strings(items: &[String], ctx: &str) -> Result<(), AcddError> {
-    for item in items {
-        if item.trim().is_empty() {
-            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
-        }
-    }
-    Ok(())
-}
-
-fn validate_scope_globs(globs: &[String], ctx: &str) -> Result<(), AcddError> {
-    for glob in globs {
-        if !is_valid_scope_glob(glob) {
-            return Err(schema_invalid(format!(
-                "{ctx} contains invalid workspace-relative glob '{glob}'"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn validate_zone_refs(
-    zones: &[String],
-    known_zones: Option<&BTreeSet<String>>,
-    ctx: &str,
-) -> Result<(), AcddError> {
-    for zone in zones {
-        if zone.trim().is_empty() {
-            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
-        }
-        if known_zones.is_some_and(|known| !known.contains(zone)) {
-            return Err(schema_invalid(format!(
-                "{ctx} references unknown zone '{zone}'"
-            )));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,14 +549,6 @@ mod tests {
         );
         for &k in ArchRuleKind::ALL {
             assert_eq!(k.as_str().parse::<ArchRuleKind>().unwrap(), k);
-        }
-        assert_eq!(LintEdgeKind::ALL.len(), 17);
-        for &ek in LintEdgeKind::ALL {
-            assert_eq!(ek.as_str().parse::<LintEdgeKind>().unwrap(), ek);
-        }
-        assert_eq!(LintEdgeConfidence::ALL.len(), 4);
-        for &ec in LintEdgeConfidence::ALL {
-            assert_eq!(ec.as_str().parse::<LintEdgeConfidence>().unwrap(), ec);
         }
     }
 

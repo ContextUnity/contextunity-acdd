@@ -3,6 +3,7 @@
 use super::scope_facts::collect_pattern_binding_names;
 use crate::ast::syntax::{field, scope_bindings, text, Syntax};
 use crate::languages::context::FileContext;
+use acdd_core::contracts::facts::TestRole;
 use crate::languages::manifests;
 
 fn type_only_import(node: Syntax<'_>) -> bool {
@@ -221,7 +222,7 @@ pub(super) fn callback_runner(
     node: Syntax<'_>,
     source: &str,
     file: &FileContext,
-) -> Option<&'static str> {
+) -> Option<TestRole> {
     let ts_state = file.state.typescript()?;
     if ts_state.test_case_imports.is_empty() && ts_state.test_fixture_imports.is_empty() {
         return None;
@@ -250,10 +251,10 @@ pub(super) fn callback_runner(
                 return None;
             }
             if ts_state.test_case_imports.contains(local) {
-                return Some("test_case");
+                return Some(TestRole::TestCase);
             }
             if ts_state.test_fixture_imports.contains(local) {
-                return Some("test_fixture");
+                return Some(TestRole::TestFixture);
             }
             return None;
         }
