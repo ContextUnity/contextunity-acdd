@@ -613,6 +613,7 @@ pub(in crate::db::lint) fn selector_matches_node(
         node.visibility(),
         node.test_role,
         node.entrypoint,
+        &node.details_keys,
     )
 }
 

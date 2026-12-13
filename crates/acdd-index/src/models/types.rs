@@ -522,7 +522,7 @@ impl Node {
             .and_then(|v| v.as_str().map(str::to_owned));
         let receiver_hint = self
             .details
-            .get(NodeDetailKey::RECEIVER_HINT)
+            .get(RECEIVER_HINT)
             .and_then(|v| v.as_str().map(str::to_owned));
         let param_types = self
             .semantic_entry(NodeDetailKey::PARAM_TYPES)
@@ -564,10 +564,7 @@ impl Node {
                     NodeDetailKey::RECEIVER_TYPE,
                     meta.receiver_type.map(Value::String),
                 ),
-                (
-                    NodeDetailKey::RECEIVER_HINT,
-                    meta.receiver_hint.map(Value::String),
-                ),
+                (RECEIVER_HINT, meta.receiver_hint.map(Value::String)),
             ] {
                 if let Some(value) = value {
                     details.insert(key.into(), value);
@@ -578,6 +575,10 @@ impl Node {
         }
     }
 }
+
+/// Test-only semantic-meta key; no production emitter, so it is not part of the closed detail vocabulary.
+#[cfg(test)]
+const RECEIVER_HINT: &str = "receiver_hint";
 
 pub(crate) struct NavigationDetails<'a> {
     node: &'a Node,
@@ -1008,7 +1009,7 @@ mod tests {
             NodeDetailKey::REBINDINGS,
             NodeDetailKey::RECEIVER,
             NodeDetailKey::RECEIVER_TYPE,
-            NodeDetailKey::RECEIVER_HINT,
+            RECEIVER_HINT,
             NodeDetailKey::PARAM_TYPES,
         ] {
             assert!(node.detail_get(key).is_none());

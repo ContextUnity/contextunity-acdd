@@ -8,6 +8,7 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::{NodeDetailFlags, NodeDetailKey},
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
+    details::persisted_detail_keys,
 };
 use acdd_core::config::LinkedWorkspace;
 use acdd_core::contracts::facts::{EntrypointCategory, TestRole, Visibility};
@@ -374,6 +375,7 @@ pub(super) struct IndexedNode {
     pub(super) impl_trait: Option<String>,
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
+    pub(super) details_keys: Vec<NodeDetailKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -571,6 +573,7 @@ impl LintIndexData {
                         impl_trait: details.impl_trait,
                         test_role: details.test_role,
                         entrypoint: details.entrypoint,
+                        details_keys: details.details_keys,
                     },
                 );
             }
@@ -726,23 +729,18 @@ pub(super) struct NodeLintDetails {
     pub(super) explicit_is_public: Option<bool>,
     pub(super) test_role: Option<TestRole>,
     pub(super) entrypoint: Option<EntrypointCategory>,
+    pub(super) details_keys: Vec<NodeDetailKey>,
 }
 
 impl NodeLintDetails {
     pub(super) fn parse(raw: &str) -> Self {
-        let keys = [
-            NodeDetailKey::DECORATORS,
-            NodeDetailKey::RECEIVER_TYPE,
-            NodeDetailKey::IMPL_TRAIT,
-            NodeDetailKey::IS_PUBLIC,
-            NodeDetailKey::TEST_ROLE,
-            NodeDetailKey::ENTRYPOINT,
-        ];
-        if !raw.starts_with('{') || !keys.iter().any(|key| raw.contains(key)) {
-            return Self::default();
-        }
-        serde_json::from_str::<Value>(raw)
-            .map_or_else(|_| Self::default(), |val| Self::from_value(&val))
+        serde_json::from_str::<Value>(raw).map_or_else(
+            |_| Self::default(),
+            |val| Self {
+                details_keys: persisted_detail_keys(&val),
+                ..Self::from_value(&val)
+            },
+        )
     }
 
     /// Facts of an already-decoded details object (live nodes carry the intrinsic `entrypoint_base`).
@@ -766,6 +764,7 @@ impl NodeLintDetails {
             entrypoint: text(NodeDetailKey::ENTRYPOINT)
                 .or_else(|| text(NodeDetailKey::ENTRYPOINT_BASE))
                 .and_then(EntrypointCategory::parse),
+            ..Self::default()
         }
     }
 }

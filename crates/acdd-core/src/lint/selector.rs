@@ -1,7 +1,7 @@
 //! Language-agnostic lint selector: schema, matching of paths, and validation.
 
 use super::closed_enums::schema_invalid;
-use crate::contracts::facts::{EntrypointCategory, NodeKind, TestRole, Visibility};
+use crate::contracts::facts::{EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility};
 use crate::errors::AcddError;
 use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
 use schemars::JsonSchema;
@@ -38,6 +38,9 @@ pub struct ZoneSelector {
     /// Effective entrypoint categories; nodes that are not entrypoints never match.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entrypoint_categories: Vec<EntrypointCategory>,
+    /// Persisted details keys; a node matches when it carries any listed key. Unknown keys fail closed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details_keys: Vec<NodeDetailKey>,
 }
 
 impl ZoneSelector {
@@ -57,12 +60,13 @@ impl ZoneSelector {
         !self.symbols.is_empty() || !self.decorators.is_empty() || self.has_node_fact_predicates()
     }
 
-    /// Return `true` when the selector constrains node kind, visibility, test role, or entrypoint category.
+    /// Return `true` when the selector constrains node kind, visibility, test role, entrypoint category, or details key.
     pub fn has_node_fact_predicates(&self) -> bool {
         !(self.node_kinds.is_empty()
             && self.visibility.is_empty()
             && self.test_roles.is_empty()
-            && self.entrypoint_categories.is_empty())
+            && self.entrypoint_categories.is_empty()
+            && self.details_keys.is_empty())
     }
 
     /// Return `true` when every configured node-fact predicate lists the node's fact.
@@ -72,6 +76,7 @@ impl ZoneSelector {
         visibility: Visibility,
         test_role: Option<TestRole>,
         entrypoint: Option<EntrypointCategory>,
+        details_keys: &[NodeDetailKey],
     ) -> bool {
         (self.node_kinds.is_empty() || self.node_kinds.iter().any(|k| k.as_str() == kind))
             && (self.visibility.is_empty() || self.visibility.contains(&visibility))
@@ -79,6 +84,8 @@ impl ZoneSelector {
                 || test_role.is_some_and(|r| self.test_roles.contains(&r)))
             && (self.entrypoint_categories.is_empty()
                 || entrypoint.is_some_and(|c| self.entrypoint_categories.contains(&c)))
+            && (self.details_keys.is_empty()
+                || self.details_keys.iter().any(|k| details_keys.contains(k)))
     }
 
     /// Return `true` when this selector constrains files via `zones` or `paths`.

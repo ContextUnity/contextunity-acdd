@@ -21,6 +21,7 @@ use super::types::{
     PRIORITY_WARN_RULE,
 };
 use crate::languages::dependency_registry::{is_dependency_manifest_filename, DependencyRegistry};
+use crate::models::details::live_detail_keys;
 use crate::models::tags::{CoverageStatus, LanguageId, NodeKind};
 use crate::models::{Facts, Node};
 use crate::typed_facts::TypedFacts;
@@ -66,6 +67,7 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         impl_trait: details.impl_trait,
         test_role: details.test_role,
         entrypoint: details.entrypoint,
+        details_keys: live_detail_keys(&node.details, node.native_semantic.as_deref()),
     }
 }
 

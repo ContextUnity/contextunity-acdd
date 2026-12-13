@@ -46,21 +46,21 @@ mod tests {
             assert!(EdgeKind::ALL.contains(&variant));
         }
         assert_eq!(EdgeKind::parse("nonexistent_edge_kind"), None);
+        assert_eq!(NodeDetailKey::parse("visibility"), None);
         for (actual, expected) in [
             (NodeDetailKey::SIGNATURE, "signature"),
             (NodeDetailKey::DOC, "doc"),
-            (NodeDetailKey::VISIBILITY, "visibility"),
             (NodeDetailKey::PARAMS, "params"),
-            (NodeDetailKey::RETURNS, "returns"),
             (NodeDetailKey::ASYNC, "async"),
-            (NodeDetailKey::EXPORT, "export"),
-            (NodeDetailKey::STATIC, "static"),
-            (NodeDetailKey::CATEGORY, "category"),
             (NodeDetailKey::DEFAULT_EXPORT, "default_export"),
             (NodeDetailKey::RETURN_TYPE, "return_type"),
             (NodeDetailKey::RULE, "rule"),
         ] {
             assert_eq!(actual, expected);
+            assert_eq!(
+                NodeDetailKey::parse(expected).map(NodeDetailKey::as_str),
+                Some(expected)
+            );
         }
     }
 }
