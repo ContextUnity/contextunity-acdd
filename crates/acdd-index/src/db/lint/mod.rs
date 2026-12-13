@@ -3,6 +3,7 @@
 pub mod allow;
 mod arch;
 mod catalog;
+mod heuristics;
 mod hygiene;
 
 mod design_depth;
@@ -143,6 +144,13 @@ pub fn run_lint_with_diff(
             &mut violations,
         )?;
     }
+    heuristics::collect_heuristic_violations(
+        conn,
+        &mut index,
+        arch_cfg.as_ref(),
+        &categories,
+        &mut violations,
+    )?;
     let run_dups = categories.contains(&LintCategory::Duplicates);
     let run_diff_reuse_hints =
         !run_dups && request.categories.is_none() && diff.is_some_and(|d| !d.diff_paths.is_empty());

@@ -1,7 +1,7 @@
 //! Shared constants and exclusions for design-depth lint evaluators.
 
 use super::super::types::{IndexedNode, LintIndexData, LintViolation};
-use acdd_core::lint::{ArchitectureConfig, LintCategory};
+use acdd_core::lint::ArchitectureConfig;
 
 pub(crate) const RULE_TANGLE: &str = "arch.design_depth.tangle";
 pub(crate) const RULE_SHALLOW_MODULE: &str = "arch.design_depth.shallow_module";
@@ -24,7 +24,8 @@ pub(super) fn is_node_excluded(index: &LintIndexData, node: &IndexedNode) -> boo
         || index.scope.is_excluded_linked_workspace(&node.path)
 }
 
-pub(super) fn push_violation(
+/// Pushes a finding of built-in rule `rule_id` at its declared category and resolved severity and invariant.
+pub(in crate::db::lint) fn push_violation(
     violations: &mut Vec<LintViolation>,
     cfg: &ArchitectureConfig,
     rule_id: &str,
@@ -33,14 +34,15 @@ pub(super) fn push_violation(
     suggestion: &str,
 ) {
     let (path, line, symbol, target) = loc;
+    let rule = cfg.settings.rule(rule_id);
     violations.push(LintViolation {
-        category: LintCategory::Arch,
+        category: rule.decl.category,
         rule_id: rule_id.to_owned(),
-        severity: cfg.settings.rule(rule_id).severity(),
+        severity: rule.severity(),
         path,
         line,
         message,
-        invariant: cfg.settings.rule(rule_id).invariant().map(str::to_owned),
+        invariant: rule.invariant().map(str::to_owned),
         rule_source: None,
         symbol,
         target,

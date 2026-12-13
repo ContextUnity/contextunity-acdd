@@ -1178,3 +1178,296 @@ fn field_leak_flags_external_typed_writes_and_excludes_owner_methods_across_lang
     ];
     assert_eq!(occurrences, expected, "persisted mutates occurrences");
 }
+
+#[test]
+fn heuristic_classifier_rules_live_lint_matrix() {
+    use acdd_core::lint::ArchitectureConfig;
+    use acdd_index::db::lint::{run_lint_with_diff, LintRequest};
+
+    let python = |name: &str, [prefix, suffix, part]: [&str; 3]| {
+        format!("def {name}(path):\n    if path.startswith(\"{prefix}\"):\n        return 1\n    if path.endswith(\"{suffix}\"):\n        return 2\n    if \"{part}\" in path:\n        return 3\n    return 0\n")
+    };
+    let rust = |name: &str| {
+        format!("    pub fn {name}(path: &str) -> u8 {{\n        if path.starts_with(\"rs/\") {{ 1 }} else if path.ends_with(\".rs\") {{ 2 }} else if path.contains(\"target\") {{ 3 }} else {{ 0 }}\n    }}\n")
+    };
+    let typescript = |name: &str| {
+        format!("export function {name}(path: string): number {{\n  if (path.startsWith(\"ts/\")) return 1;\n  if (path.endsWith(\".ts\")) return 2;\n  switch (path) {{ case \"node_modules\": return 3; default: return 0; }}\n}}\n")
+    };
+    let generated = ["gen/", ".pb.py", "vendor"];
+    let ws = Workspace::new();
+    ws.write("app/paths.py", &python("classify", generated));
+    ws.write("lib/other.py", &python("is_generated", generated));
+    ws.write(
+        "app/own.py",
+        &python("is_archived", ["old/", ".bak", "archive"]),
+    );
+    ws.write("app/dots.py", &python("classify", [".", ".", "."]));
+    ws.write("lib/dots.py", &python("is_dot", [".", ".", "."]));
+    ws.write(
+        "app/single.py",
+        "def is_tests(path):\n    return path.startswith(\"tests/\")\n",
+    );
+    ws.write("app/config.py", "def classify(path, a, b, c):\n    if path.startswith(a):\n        return 1\n    if path.endswith(b):\n        return 2\n    if c in path:\n        return 3\n    return 0\n");
+    ws.write("app/generated_pb2.py", &python("classify", generated));
+    ws.write(
+        "app/names.py",
+        "def collect(path):\n    string_tests = [path]\n    return string_tests\n",
+    );
+    ws.write("tests/test_paths.py", &python("classify", generated));
+    ws.write(
+        "src/lib.rs",
+        &format!(
+            "pub mod a {{\n{}}}\npub mod b {{\n{}{}}}\n",
+            rust("classify"),
+            rust("is_rust"),
+            rust("is_crate")
+        ),
+    );
+    ws.write("web/a.ts", &typescript("classify"));
+    ws.write("web/b.ts", &typescript("isTs"));
+    ws.write("web/tpl.ts", "export function classify(p: string, k: string): number {\n  if (p.startsWith(`${k}/`) || p.endsWith(`.${k}`) || p.includes(`${k}`)) return 1;\n  return 0;\n}\n");
+    ws.write(
+        "app/chain.py",
+        "def compare(p, q, r):\n    return \"a\" < p == q or \"b\" < q == r or \"c\" < r == p\n",
+    );
+    ws.write("web/lead.ts", "export function lead(p: string): boolean {\n  return p.startsWith(/* a */ \"la/\") || p.endsWith(/* b */ \".lb\") || p.includes(/* c */ \"lc\");\n}\n");
+    let equals = |name: &str, literals: &[String]| {
+        let tests: Vec<String> = literals.iter().map(|l| format!("p == \"{l}\"")).collect();
+        format!("def {name}(p):\n    return {}\n", tests.join(" or "))
+    };
+    let lits = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    ws.write(
+        "rank/p.py",
+        &equals("probe", &lits(&["r1", "r2", "r3", "r4", "r5"])),
+    );
+    ws.write("rank/x.py", &equals("exact", &lits(&["r1", "r2", "r3"])));
+    for i in 0..9 {
+        let near = lits(&["r1", "r2", "r3", "r4", &format!("y{i}")]);
+        ws.write(format!("rank/y{i}.py"), &equals("near", &near));
+    }
+    let big: Vec<String> = (0..32).map(|i| format!("l{i}")).collect();
+    ws.write("big/a.py", &equals("wide", &big));
+    ws.write("big/b.py", &equals("wide", &big));
+    for i in 0..20 {
+        let unique = lits(&["pop", &format!("u{i}a"), &format!("u{i}b")]);
+        ws.write(format!("pop/m{i}.py"), &equals("popular", &unique));
+    }
+    ws.write(
+        "pop/twin.py",
+        &equals("twin", &lits(&["pop", "u0a", "u0b"])),
+    );
+    for i in 0..33 {
+        ws.write(
+            format!("sat/s{i}.py"),
+            &python("classify", ["s/", ".s", "sat"]),
+        );
+    }
+    for module in ["a", "b"] {
+        let source: String = (0..33)
+            .map(|i| python(&format!("classify{i}"), ["t/", ".t", "dense"]))
+            .collect::<Vec<_>>()
+            .join("\n");
+        ws.write(format!("dense/{module}.py"), &source);
+    }
+    ws.write("app/mixed.py", "def forward(p, group):\n    return p == \"one\" in group and p.startswith(\"two\")\n\n\ndef backward(p, group):\n    return p in \"one\" == group and p.startswith(\"two\")\n");
+    ws.build();
+    let conn = ws.open();
+    let page = options(100);
+    let findings = |target: Option<&str>,
+                    paths: Option<&[String]>,
+                    architecture: Option<&ArchitectureConfig>| {
+        let request = LintRequest {
+            target,
+            paths,
+            categories: Some(acdd_core::lint::LintCategory::ALL),
+            rule_ids: None,
+            minimum_severity: None,
+            architecture,
+            workspace_root: Some(ws.root()),
+            page: &page,
+        };
+        let result = run_lint_with_diff(&conn, &request, None).unwrap();
+        let mut found: Vec<(String, String, String)> = result["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| {
+                v["rule_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("classifier"))
+            })
+            .map(|v| {
+                let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+                (text("rule_id"), text("path"), text("message"))
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let located = |found: &[(String, String, String)], prefix: &str| -> Vec<(String, String)> {
+        found
+            .iter()
+            .filter(|(_, p, _)| p.starts_with(prefix))
+            .map(|(r, p, _)| (r.clone(), p.clone()))
+            .collect()
+    };
+    let pairs = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(r, p)| ((*r).to_owned(), (*p).to_owned()))
+            .collect()
+    };
+    let (overlap, text) = ("duplicates.classifier_overlap", "syntax.text_classifier");
+
+    let unsaturated: Vec<String> = ["app", "lib", "src", "web", "tests"]
+        .map(str::to_owned)
+        .into();
+    let outside_sat = findings(None, Some(&unsaturated), None);
+    assert_eq!(
+        located(&outside_sat, ""),
+        pairs(&[
+            (overlap, "app/paths.py"),
+            (overlap, "src/lib.rs"),
+            (overlap, "src/lib.rs"),
+            (overlap, "web/a.ts"),
+            (text, "app/dots.py"),
+            (text, "app/mixed.py"),
+            (text, "app/mixed.py"),
+            (text, "app/own.py"),
+            (text, "app/paths.py"),
+            (text, "lib/dots.py"),
+            (text, "lib/other.py"),
+            (text, "src/lib.rs"),
+            (text, "src/lib.rs"),
+            (text, "src/lib.rs"),
+            (text, "web/a.ts"),
+            (text, "web/b.ts"),
+            (text, "web/lead.ts"),
+        ]),
+        "single-literal, parameter, interpolated, generated, test, same-module, and one-literal sets report no overlap: {outside_sat:#?}"
+    );
+    let messages: Vec<&str> = outside_sat
+        .iter()
+        .filter(|(r, _, _)| r == overlap)
+        .map(|(_, _, m)| m.as_str())
+        .collect();
+    for (first, second) in [
+        ("app.paths.classify", "lib.other.is_generated"),
+        ("a.classify", "b.is_rust"),
+        ("a.classify", "b.is_crate"),
+        ("web.a.classify", "web.b.isTs"),
+    ] {
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains(first) && m.contains(second)),
+            "overlap names {first} and {second}: {messages:#?}"
+        );
+    }
+    for name in ["'app.mixed.forward'", "'app.mixed.backward'"] {
+        assert!(
+            outside_sat
+                .iter()
+                .any(|(r, _, m)| r == text && m.contains(name) && m.contains(" 3 string")),
+            "a literal under two declared forms counts once per form in either order: {name}"
+        );
+    }
+
+    let scoped = findings(Some("app/paths.py"), None, None);
+    assert_eq!(
+        located(&scoped, ""),
+        pairs(&[(overlap, "app/paths.py"), (text, "app/paths.py")]),
+        "scoped lint pairs against unchanged modules"
+    );
+    let saturated = findings(Some("sat/s7.py"), None, None);
+    let saturated_overlaps: Vec<_> = saturated.iter().filter(|(r, _, _)| r == overlap).collect();
+    assert_eq!(saturated_overlaps.len(), 8, "{saturated:#?}");
+    assert!(
+        saturated_overlaps
+            .iter()
+            .any(|(_, _, m)| m.contains("24 more overlapping callables not listed")),
+        "{saturated:#?}"
+    );
+    let (dense_paths, overlap_only) = (["dense".to_owned()], [overlap.to_owned()]);
+    let dense = run_lint_with_diff(
+        &conn,
+        &LintRequest {
+            target: None,
+            paths: Some(&dense_paths),
+            categories: Some(acdd_core::lint::LintCategory::ALL),
+            rule_ids: Some(&overlap_only),
+            minimum_severity: None,
+            architecture: None,
+            workspace_root: Some(ws.root()),
+            page: &page,
+        },
+        None,
+    )
+    .unwrap();
+    let suffixes: Vec<&str> = dense["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["message"].as_str()?.split("; ").nth(1))
+        .collect();
+    assert_eq!(
+        dense["total"], 264,
+        "two 33-callable modules cap each probe once per pair"
+    );
+    assert!(
+        !suffixes.is_empty()
+            && suffixes
+                .iter()
+                .all(|s| *s == "25 more overlapping callables not listed"),
+        "exact unlisted counts: {suffixes:#?}"
+    );
+
+    let ranked = findings(Some("rank/p.py"), None, None);
+    let ranked_overlaps: Vec<&str> = ranked
+        .iter()
+        .filter(|(r, _, _)| r == overlap)
+        .map(|(_, _, m)| m.as_str())
+        .collect();
+    assert_eq!(ranked_overlaps.len(), 8, "{ranked:#?}");
+    for needle in [
+        "'rank.x.exact'",
+        "(3 of 3 literals shared)",
+        "2 more overlapping callables not listed",
+    ] {
+        assert!(
+            ranked_overlaps.iter().any(|m| m.contains(needle)),
+            "a 3-of-3 partner outranks saturating 4-of-5 partners: {needle} in {ranked:#?}"
+        );
+    }
+    let popular = findings(Some("pop/m0.py"), None, None);
+    assert_eq!(
+        popular
+            .iter()
+            .filter(|(r, _, _)| r == overlap)
+            .map(|(_, _, m)| m.contains("'pop.twin.twin'"))
+            .collect::<Vec<_>>(),
+        [true],
+        "a literal shared by every classifier pairs only the qualifying twin: {popular:#?}"
+    );
+    let boundary = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "b.yaml",
+        "settings:\n  duplicates.classifier_overlap:\n    min_literal_tests: 32\n",
+    )])
+    .unwrap();
+    let widest = findings(Some("big/a.py"), None, Some(&boundary));
+    assert!(
+        widest
+            .iter()
+            .any(|(r, _, m)| r == overlap && m.contains("(32 of 32 literals shared)")),
+        "the largest admissible overlap threshold still matches stored literals: {widest:#?}"
+    );
+
+    let stricter = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+        "t.yaml",
+        "settings:\n  syntax.text_classifier:\n    min_literal_tests: 33\n  duplicates.classifier_overlap:\n    enabled: false\n",
+    )])
+    .unwrap();
+    assert!(
+        findings(None, None, Some(&stricter)).is_empty(),
+        "settings override thresholds and enablement"
+    );
+}

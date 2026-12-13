@@ -1,12 +1,13 @@
+use super::fixtures::{builtin_rule, fixture_file, multi_fixture, single_fixture};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{
     is_archived_path, IndexedEdge, IndexedNode, LintViolation, RuleSource,
 };
 use crate::models::details::NodeDetailKey;
 use acdd_core::lint::{
-    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, CommonSettings,
-    EffectiveSetting, LintCategory, LintSeverity, RuleExampleFile, RuleExampleFixture,
-    RuleExamples, ZoneSelector, BUILTIN_RULES,
+    external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig,
+    EffectiveSetting, LintCategory, LintSeverity, RuleDecl, RuleExampleFixture, ZoneSelector,
+    BUILTIN_RULES,
 };
 use anyhow::{Context, Result};
 use rusqlite::Connection;
@@ -379,30 +380,6 @@ fn append_embedded_rules(
     }
 }
 
-fn fixture_file(path: &str, code: &str) -> RuleExampleFile {
-    RuleExampleFile {
-        path: path.to_owned(),
-        code: code.to_owned(),
-    }
-}
-
-fn multi_fixture(name: &str, files: Vec<RuleExampleFile>) -> RuleExampleFixture {
-    RuleExampleFixture {
-        name: Some(name.to_owned()),
-        files,
-        ..Default::default()
-    }
-}
-
-fn single_fixture(name: &str, path: &str, code: &str) -> RuleExampleFixture {
-    RuleExampleFixture {
-        name: Some(name.to_owned()),
-        path: Some(path.to_owned()),
-        code: Some(code.to_owned()),
-        ..Default::default()
-    }
-}
-
 /// Python callable of cognitive complexity exactly `score`: a nested `if` chain plus flat `if`s.
 fn python_callable_with_score(score: usize) -> String {
     let depth = (0..).take_while(|k| (k + 1) * (k + 2) / 2 <= score).count();
@@ -425,36 +402,6 @@ fn unchanged_callable_fixture(name: &str, score: usize) -> RuleExampleFixture {
     RuleExampleFixture {
         baseline_files: vec![fixture_file("./app/nested.py", &code)],
         ..single_fixture(name, "app/nested.py", &code)
-    }
-}
-
-fn builtin_rule(
-    arch: &ArchitectureConfig,
-    id: &str,
-    [fail, pass, skip]: [Vec<RuleExampleFixture>; 3],
-) -> ArchRuleSpec {
-    let rule = arch.settings.rule(id);
-    ArchRuleSpec {
-        id: id.to_owned(),
-        common: CommonSettings {
-            enabled: Some(rule.enabled()),
-            severity: Some(rule.severity()),
-            invariant: rule.invariant().map(str::to_owned),
-        },
-        kind: ArchRuleKind::Builtin,
-        from: None,
-        to: None,
-        owner_paths: Vec::new(),
-        entrypoints: Vec::new(),
-        zones: Vec::new(),
-        depth: None,
-        edge_kinds: Vec::new(),
-        confidences: Vec::new(),
-        include_tests: false,
-        ast_pattern: None,
-        message: Some(rule.decl.description.to_owned()),
-        fix: Some(rule.decl.fix.to_owned()),
-        examples: Some(RuleExamples { fail, pass, skip }),
     }
 }
 
@@ -506,7 +453,7 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
         }
     }
 
-    vec![
+    let mut rules = vec![
         builtin_rule(
             arch, crate::db::lint::design_depth::RULE_TANGLE,
             [vec![multi_fixture("cross_module_cycle", vec![
@@ -596,7 +543,9 @@ pub(crate) fn embedded_universal_rules(arch: &ArchitectureConfig) -> Vec<ArchRul
             cc_pass,
             vec![single_fixture("test_nested_ignored", "tests/test_nested.py", &deep_nest)]],
         ),
-    ]
+    ];
+    rules.extend(crate::db::lint::heuristics::heuristic_rules(arch));
+    rules
 }
 
 pub(crate) fn selector_matches_file(
@@ -768,7 +717,9 @@ pub struct RuleCatalog {
 fn spec_category(spec: &ArchRuleSpec) -> LintCategory {
     match spec.kind {
         ArchRuleKind::DocIntegrity => LintCategory::Docs,
-        ArchRuleKind::Builtin if spec.id.starts_with("syntax.") => LintCategory::Syntax,
+        ArchRuleKind::Builtin => {
+            RuleDecl::find(&spec.id).map_or(LintCategory::Arch, |d| d.category)
+        }
         _ => LintCategory::Arch,
     }
 }

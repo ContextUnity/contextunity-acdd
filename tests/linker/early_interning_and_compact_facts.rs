@@ -127,7 +127,7 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
         let extracted =
             ast::extract_typed_with_registry(path, language, source, &registry).unwrap();
         let encoded = encode_facts(&extracted).unwrap();
-        assert!(encoded.starts_with(b"ACDD-LOCAL-FACTS\0\x06"));
+        assert!(encoded.starts_with(b"ACDD-LOCAL-FACTS\0\x07"));
         let mut decoded = decode_facts(&encoded).unwrap();
         if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
             let skels = decode_statement_skeletons(&skel_blob).unwrap();

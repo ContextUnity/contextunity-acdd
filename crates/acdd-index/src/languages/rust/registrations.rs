@@ -595,7 +595,7 @@ impl<'a> FileAnalyzer<'a> {
                     col: p.column,
                     kind: PendingKind::Route {
                         method,
-                        path: rp.as_ref().to_owned(),
+                        path: rp.clone(),
                         handler: Some(h),
                     },
                 });
@@ -808,10 +808,10 @@ fn parse_attr_args(
             && is_str(slot[2])
         {
             if let Some(v) = super::unquote_rust_string(slot[2], src) {
-                map.insert(text(slot[0], src).to_owned(), v.into_owned());
+                map.insert(text(slot[0], src).to_owned(), v);
             }
         } else if slot.len() == 1 && is_str(slot[0]) {
-            pos.push(super::unquote_rust_string(slot[0], src).map(|v| v.into_owned()));
+            pos.push(super::unquote_rust_string(slot[0], src));
         } else if !slot.is_empty() {
             pos.push(None);
         }

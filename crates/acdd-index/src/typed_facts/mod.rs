@@ -19,7 +19,7 @@ pub use skeletons::{
     decode_statement_skeleton_tuples, decode_statement_skeletons, encode_statement_skeletons,
 };
 
-pub(crate) const LOCAL_FACTS_BINARY_MAGIC: &[u8] = b"ACDD-LOCAL-FACTS\0\x06";
+pub(crate) const LOCAL_FACTS_BINARY_MAGIC: &[u8] = b"ACDD-LOCAL-FACTS\0\x07";
 
 pub(crate) fn compressed_facts_payload(blob: &[u8]) -> Option<&[u8]> {
     blob.strip_prefix(LOCAL_FACTS_BINARY_MAGIC)

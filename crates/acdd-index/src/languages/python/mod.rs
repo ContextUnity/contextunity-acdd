@@ -141,6 +141,7 @@ mod metadata;
 mod module_exports;
 pub(super) mod mutations;
 mod projections;
+mod string_forms;
 mod syntax_operations;
 mod template_loaders;
 
@@ -178,6 +179,8 @@ static PYTHON_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     imports: &["import_from_statement", "import_statement"],
     comments: &["comment"],
     mutations: mutations::KINDS,
+    string_literals: Some(&string_forms::LITERALS),
+    string_tests: Some(&string_forms::TESTS),
     ..SyntaxGrammarSpec::DEFAULT
 };
 

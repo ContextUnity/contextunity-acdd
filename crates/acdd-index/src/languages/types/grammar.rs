@@ -1,3 +1,4 @@
+use crate::models::string_test_facts::StringTestForm;
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// Typed declaration role mapped onto [`crate::models::tags::NodeKind`].
@@ -141,6 +142,99 @@ pub enum Visibility {
     Package,
 }
 
+/// A profile's string-literal forms, declared independently of its string tests.
+#[derive(Clone, Copy, Debug)]
+pub struct StringLiteralSpec {
+    /// String-literal syntax kinds.
+    pub kinds: &'static [&'static str],
+    /// Literal child kinds holding constant text (escape sequences included verbatim).
+    pub content: &'static [&'static str],
+    /// Literal child kinds holding one escape sequence.
+    pub escapes: &'static [&'static str],
+    /// Literal child kinds interpolating a value; such a literal is not a constant.
+    pub interpolations: &'static [&'static str],
+    /// Prefix letters (before the opening delimiter) marking a raw literal whose escapes stay verbatim.
+    pub raw_prefixes: &'static str,
+    /// Prefix letters marking a byte literal whose decoded bytes must be UTF-8.
+    pub byte_prefixes: &'static str,
+    /// `\ooo` (one to three octal digits) is an escape; otherwise only `\0` is.
+    pub octal_escapes: bool,
+    /// An escaped line break also skips the next line's leading whitespace.
+    pub continuation_skips_indent: bool,
+    /// `\a` is the bell character.
+    pub bell_escape: bool,
+    /// `\u` escapes are UTF-16 code units: a high and a low surrogate join, and a lone surrogate is invalid.
+    pub utf16_surrogates: bool,
+    /// An unknown escape `\c` is `c`; otherwise it stays verbatim.
+    pub identity_unknown_escapes: bool,
+}
+
+/// A profile's string-test calls, comparison operators, and optional match/switch arm form.
+#[derive(Clone, Copy, Debug)]
+pub struct StringTestSpec {
+    /// Call syntax kind of a method call.
+    pub call: &'static str,
+    /// Field holding the callee of a call.
+    pub callee_field: &'static str,
+    /// Field holding the argument list of a call.
+    pub args_field: &'static str,
+    /// Member-access syntax kind of a method callee.
+    pub member: &'static str,
+    /// Field of the member access holding the method name.
+    pub member_name_field: &'static str,
+    /// Method names testing the receiver against their first literal argument.
+    pub methods: &'static [(&'static str, StringTestForm)],
+    /// Comparison syntax kinds whose operator token may test a string against a literal operand.
+    pub comparisons: &'static [&'static str],
+    /// Operator tokens of string tests.
+    pub operators: &'static [(&'static str, StringTestForm)],
+    /// Match/switch arm kind and the field holding its pattern; a literal pattern is an equality test.
+    pub arm: Option<(&'static str, &'static str)>,
+}
+
+impl StringTestSpec {
+    fn compile(
+        &self,
+        grammar: &tree_sitter::Language,
+        kind: &dyn Fn(&str) -> anyhow::Result<u16>,
+        assign: &mut dyn FnMut(u16, StringRole, &str) -> anyhow::Result<()>,
+    ) -> anyhow::Result<CompiledStringTests> {
+        let field = |name: &str| {
+            grammar
+                .field_id_for_name(name)
+                .map(std::num::NonZeroU16::get)
+                .ok_or_else(|| anyhow::anyhow!("SyntaxGrammarSpec names unknown field '{name}'"))
+        };
+        assign(kind(self.call)?, StringRole::Call, self.call)?;
+        assign(kind(self.member)?, StringRole::Member, self.member)?;
+        for name in self.comparisons {
+            assign(kind(name)?, StringRole::Comparison, name)?;
+        }
+        for (name, form) in self.operators {
+            let id = grammar.id_for_node_kind(name, false);
+            anyhow::ensure!(
+                grammar.node_kind_for_id(id) == Some(name) && !grammar.node_kind_is_named(id),
+                "SyntaxGrammarSpec names unknown operator token '{name}'"
+            );
+            assign(id, StringRole::Operator(*form), name)?;
+        }
+        let arm_pattern = match self.arm {
+            Some((arm, pattern)) => {
+                assign(kind(arm)?, StringRole::Arm, arm)?;
+                Some(field(pattern)?)
+            }
+            None => None,
+        };
+        Ok(CompiledStringTests {
+            callee: field(self.callee_field)?,
+            args: field(self.args_field)?,
+            member_name: field(self.member_name_field)?,
+            arm_pattern,
+            methods: self.methods,
+        })
+    }
+}
+
 /// Declarative syntax categories for profiles using the shared extractor.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SyntaxGrammarSpec {
@@ -178,6 +272,10 @@ pub struct SyntaxGrammarSpec {
     pub visibility_modifiers: &'static [(&'static str, Visibility)],
     /// Kinds passed to the mutation relation hook.
     pub mutations: &'static [&'static str],
+    /// String-literal forms decoded by the canonical AST literal decoder.
+    pub string_literals: Option<&'static StringLiteralSpec>,
+    /// String-test forms recorded as per-callable string-test facts.
+    pub string_tests: Option<&'static StringTestSpec>,
 }
 
 impl SyntaxGrammarSpec {
@@ -200,12 +298,39 @@ impl SyntaxGrammarSpec {
         conditionals: &[],
         visibility_modifiers: &[],
         mutations: &[],
+        string_literals: None,
+        string_tests: None,
     };
 }
 
 pub(crate) struct CompiledSyntaxGrammar {
     kinds: Vec<Option<CompiledSyntaxKind>>,
     has_value_flow_selectors: bool,
+    string_literals: Option<&'static StringLiteralSpec>,
+    string_tests: Option<CompiledStringTests>,
+}
+
+/// Role of a syntax kind in string literals and string tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StringRole {
+    Literal,
+    Content,
+    Escape,
+    Interpolation,
+    Call,
+    Member,
+    Comparison,
+    Operator(StringTestForm),
+    Arm,
+}
+
+/// [`StringTestSpec`] with validated field ids.
+pub(crate) struct CompiledStringTests {
+    pub(crate) callee: u16,
+    pub(crate) args: u16,
+    pub(crate) member_name: u16,
+    pub(crate) arm_pattern: Option<u16>,
+    pub(crate) methods: &'static [(&'static str, StringTestForm)],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +340,7 @@ pub(crate) struct CompiledSyntaxKind {
     import_kind: Option<ImportKind>,
     call_form: Option<CallForm>,
     visibility: Option<Visibility>,
+    string_role: Option<StringRole>,
     flags: u16,
 }
 
@@ -380,6 +506,19 @@ impl CompiledSyntaxGrammar {
     pub(crate) fn has_value_flow_selectors(&self) -> bool {
         self.has_value_flow_selectors
     }
+
+    /// The string-literal or string-test role of `kind_id`, when the profile declares one.
+    pub(crate) fn string_role(&self, kind_id: u16) -> Option<StringRole> {
+        self.classify(kind_id).and_then(|kind| kind.string_role)
+    }
+
+    pub(crate) fn string_literals(&self) -> Option<&'static StringLiteralSpec> {
+        self.string_literals
+    }
+
+    pub(crate) fn string_tests(&self) -> Option<&CompiledStringTests> {
+        self.string_tests.as_ref()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -477,9 +616,40 @@ impl SyntaxGrammarSpec {
                 .call_forms
                 .iter()
                 .any(|(_, form)| matches!(form, CallForm::Constructor | CallForm::Member));
+        let mut assign_role = |id: u16, role: StringRole, name: &str| -> anyhow::Result<()> {
+            let compiled = compiled_kinds[usize::from(id)].get_or_insert_default();
+            anyhow::ensure!(
+                compiled.string_role.is_none(),
+                "SyntaxGrammarSpec repeats string kind '{name}'"
+            );
+            compiled.string_role = Some(role);
+            Ok(())
+        };
+        if let Some(literals) = self.string_literals {
+            for (names, role) in [
+                (literals.kinds, StringRole::Literal),
+                (literals.content, StringRole::Content),
+                (literals.escapes, StringRole::Escape),
+                (literals.interpolations, StringRole::Interpolation),
+            ] {
+                for name in names {
+                    assign_role(kind(name)?, role, name)?;
+                }
+            }
+        }
+        anyhow::ensure!(
+            self.string_tests.is_none() || self.string_literals.is_some(),
+            "SyntaxGrammarSpec declares string tests without string literals"
+        );
+        let string_tests = self
+            .string_tests
+            .map(|tests| tests.compile(grammar, &kind, &mut assign_role))
+            .transpose()?;
         Ok(CompiledSyntaxGrammar {
             kinds: compiled_kinds,
             has_value_flow_selectors,
+            string_literals: self.string_literals,
+            string_tests,
         })
     }
 

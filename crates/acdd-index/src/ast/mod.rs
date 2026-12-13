@@ -7,6 +7,8 @@ pub mod relations;
 pub mod route_includes;
 pub mod scope_analysis;
 pub mod search;
+pub(crate) mod string_literal;
+pub(crate) mod string_test_facts;
 pub mod syntax;
 pub mod visitor;
 use crate::languages;
