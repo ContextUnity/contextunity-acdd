@@ -7,6 +7,8 @@ use crate::languages::context::{
     execute_call_rules, CallRulesInput, CallRulesResolvers, FileContext, LanguageContext,
 };
 use crate::languages::profile::LanguageProfile;
+use crate::models::tags::EntrypointBase;
+use acdd_core::contracts::facts::TestRole;
 use crate::languages::routes::{self, RouteContext};
 use crate::languages::sql;
 use crate::languages::types::{
@@ -497,7 +499,7 @@ impl LanguageProfile for Python {
         _source: &str,
         name: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<EntrypointBase> {
         decorated_registration::protocol_entrypoint_role(node, name)
     }
     fn test_role(
@@ -506,14 +508,14 @@ impl LanguageProfile for Python {
         source: &str,
         path: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<TestRole> {
         if !crate::models::is_test(path) || !matches!(node.kind(), "function_definition" | "lambda")
         {
             return None;
         }
         let name = field(node, source, "name").unwrap_or_default();
         if name.starts_with("test_") {
-            return Some("test_case");
+            return Some(TestRole::TestCase);
         }
         let decorators = node
             .parent()
@@ -536,9 +538,9 @@ impl LanguageProfile for Python {
                 .trim();
             name == "fixture" || name.ends_with(".fixture")
         }) {
-            return Some("test_fixture");
+            return Some(TestRole::TestFixture);
         }
-        Some("test_helper")
+        Some(TestRole::TestHelper)
     }
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if let Some(bases) = ctx.node.child_by_field_name("superclasses") {

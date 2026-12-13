@@ -26,94 +26,35 @@ macro_rules! wire_tags {
     };
 }
 
-wire_tags!(EdgeKind {
-    Calls => "calls",
-    PossibleCalls => "possible_calls",
-    Imports => "imports",
-    Contains => "contains",
-    DefinesTable => "defines_table",
-    QueriesTable => "queries_table",
-    MutatesTable => "mutates_table",
-    ReferencesTable => "references_table",
-    UsesModel => "uses_model",
-    CallsEndpoint => "calls_endpoint",
-    ReferencesRoute => "references_route",
-    RendersTemplate => "renders_template",
-    InjectsDependency => "injects_dependency",
-    References => "references",
-    Inherits => "inherits",
-    Implements => "implements",
-    Bases => "bases",
-    Decorates => "decorates",
-    Handles => "handles",
-    Mutates => "mutates",
-    Registers => "registers",
-    Injects => "injects",
-    Renders => "renders",
-    ContextProvider => "context_provider",
-    Includes => "includes",
-    TemplateImports => "template_imports",
-    Governs => "governs",
-    Documents => "documents",
-    ReferencesDoc => "references_doc",
-    CitesDoc => "cites_doc",
-    CitedByDoc => "cited_by_doc",
-    GovernedBy => "governed_by",
-    Overrides => "overrides",
-    Extends => "extends",
-});
+pub use acdd_core::contracts::facts::{EdgeConfidence, EdgeKind, EntrypointCategory, NodeKind};
 
-wire_tags!(EdgeConfidence {
-    Exact => "exact",
-    Inferred => "inferred",
-    Possible => "possible",
-    Heuristic => "heuristic",
-});
+/// Intrinsic evidence persisted as `entrypoint_base`: an entrypoint category, or a liveness-only protocol hook that never ranks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntrypointBase {
+    Category(EntrypointCategory),
+    Protocol,
+}
+
+impl EntrypointBase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Category(category) => category.as_str(),
+            Self::Protocol => "python_protocol",
+        }
+    }
+}
+
+impl From<EntrypointCategory> for EntrypointBase {
+    fn from(category: EntrypointCategory) -> Self {
+        Self::Category(category)
+    }
+}
 
 wire_tags!(CoverageStatus {
     Resolved => "resolved",
     External => "external",
     Ambiguous => "ambiguous",
     Unresolved => "unresolved",
-});
-
-wire_tags!(NodeKind {
-    Function => "function",
-    Method => "method",
-    Class => "class",
-    Struct => "struct",
-    Enum => "enum",
-    Trait => "trait",
-    Impl => "impl",
-    Module => "module",
-    Field => "field",
-    Constant => "constant",
-    Variable => "variable",
-    Type => "type",
-    Interface => "interface",
-    Constructor => "constructor",
-    Component => "component",
-    Route => "route",
-    Document => "document",
-    Invariant => "invariant",
-    Table => "table",
-    Column => "column",
-    Namespace => "namespace",
-    Macro => "macro",
-    Property => "property",
-    TemplateScope => "template_scope",
-    IslandScope => "island_scope",
-    TemplateLoaderRoot => "template_loader_root",
-    MainRegistration => "main_registration",
-    CliCommandRegistration => "cli_command_registration",
-    ModuleDeclaration => "module_declaration",
-    View => "view",
-    Service => "service",
-    ToolRegistration => "tool_registration",
-    EventHandlerRegistration => "event_handler_registration",
-    HtmlRequest => "html_request",
-    HtmlContext => "html_context",
-    Object => "object",
 });
 
 wire_tags!(ReferenceKind {
@@ -192,14 +133,6 @@ mod tests {
         assert_eq!(NodeKind::ALL.len(), 36);
         assert_eq!(EdgeKind::ALL.len(), 34);
         assert_eq!(ReferenceKind::ALL.len(), 22);
-        for (tag, wire) in NodeKind::ALL.iter().zip(NodeKind::WIRE_NAMES) {
-            assert_eq!(tag.as_str(), *wire);
-            assert_eq!(NodeKind::parse(wire), Some(*tag));
-        }
-        for (tag, wire) in EdgeKind::ALL.iter().zip(EdgeKind::WIRE_NAMES) {
-            assert_eq!(tag.as_str(), *wire);
-            assert_eq!(EdgeKind::parse(wire), Some(*tag));
-        }
         for (tag, wire) in ReferenceKind::ALL.iter().zip(ReferenceKind::WIRE_NAMES) {
             assert_eq!(tag.as_str(), *wire);
             assert_eq!(ReferenceKind::parse(wire), Some(*tag));

@@ -13,13 +13,14 @@ use super::super::catalog::rules::{
     edge_kind_and_confidence_match_rule, load_all_rules, resolve_architecture,
     selector_has_internal_criteria, selector_matches_node, LoadedRule,
 };
-use super::super::types::{extract_external_module_from_evidence, ExternalOccurrence, IndexedNode};
+use super::super::types::{
+    extract_external_module_from_evidence, ExternalOccurrence, IndexedNode, NodeLintDetails,
+};
 use super::types::{
     is_test_line, severity_priority, EditPulseFinding, EditPulseLinkFn, LiveCodeFile,
     PRIORITY_WARN_RULE,
 };
 use crate::languages::dependency_registry::{is_dependency_manifest_filename, DependencyRegistry};
-use crate::models::details::NodeDetailKey;
 use crate::models::tags::{CoverageStatus, LanguageId, NodeKind};
 use crate::models::{Facts, Node};
 use crate::typed_facts::TypedFacts;
@@ -46,28 +47,7 @@ pub(super) fn resolve_live_rules(
 }
 
 pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
-    let decorators = node
-        .details
-        .get("decorators")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let explicit_is_public = node.details.get("is_public").and_then(Value::as_bool);
-    let receiver_type = node
-        .details
-        .get(NodeDetailKey::RECEIVER_TYPE)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let impl_trait = node
-        .details
-        .get(NodeDetailKey::IMPL_TRAIT)
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let details = NodeLintDetails::from_value(&node.details);
     IndexedNode {
         hash: 0,
         id: node.id.clone(),
@@ -80,10 +60,12 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
         end_line: node.end_line.max(node.line).max(1),
         is_test: node.is_test,
         generated: node.generated,
-        decorators,
-        explicit_is_public,
-        receiver_type,
-        impl_trait,
+        decorators: details.decorators,
+        explicit_is_public: details.explicit_is_public,
+        receiver_type: details.receiver_type,
+        impl_trait: details.impl_trait,
+        test_role: details.test_role,
+        entrypoint: details.entrypoint,
     }
 }
 
@@ -369,7 +351,7 @@ fn evaluate_ast_pattern_rules(
         |loaded, path, line, matched_text| {
             let spec = &loaded.spec;
             if let Some(from_sel) = &spec.from {
-                if !from_sel.symbols.is_empty() || !from_sel.decorators.is_empty() {
+                if from_sel.has_node_scope() {
                     let file = live_by_path[path];
                     let matched_node = file.typed.facts.nodes.iter().any(|n| {
                         line >= n.line.max(1)
@@ -464,12 +446,11 @@ fn evaluate_dependency_and_owner_rules(
         }
         let src_lang = lang_by_path.get(src.path.as_str()).copied();
         let dst_lang = lang_by_path.get(dst.path.as_str()).copied();
-        let edge_kind: &str = edge.kind.as_str();
         let edge_path: &str = edge.path.as_ref();
 
         for loaded in &dep_rules {
             let spec = &loaded.spec;
-            if !edge_kind_and_confidence_match_rule(edge_kind, edge.confidence.as_str(), spec) {
+            if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec) {
                 continue;
             }
             if !spec.include_tests

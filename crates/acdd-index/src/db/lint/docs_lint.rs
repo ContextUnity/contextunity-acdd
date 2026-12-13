@@ -1,4 +1,4 @@
-use super::catalog::rules::{selector_matches_file, LoadedRule};
+use super::catalog::rules::{selector_matches_file, selector_matches_node, LoadedRule};
 use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::{paging, reader::sql as reader, source};
@@ -134,6 +134,7 @@ pub(super) fn match_symbol_claim<'a>(
 
 fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<Vec<Value>> {
     let doc_kind = NodeKind::Document.as_str();
+    let cites = EdgeKind::CitesDoc.as_str();
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path,
                 CAST(json_extract(c.value,'$.line') AS INTEGER) AS line,
@@ -148,7 +149,7 @@ fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<
            AND NOT EXISTS (
                SELECT 1 FROM edges e
                JOIN coverage_evidence v ON v.evidence_id = e.evidence_id
-               WHERE e.kind = 'cites_doc'
+               WHERE e.kind = '{cites}'
                  AND e.src_hash = n.node_hash
                  AND e.line = CAST(json_extract(c.value,'$.line') AS INTEGER)
                  AND v.evidence = json_extract(c.value,'$.target')
@@ -781,7 +782,13 @@ pub(super) fn evaluate_doc_integrity_rule(
 ) {
     for f in findings {
         if let Some(from_sel) = &rule.spec.from {
-            if !selector_matches_file(from_sel, &f.path, zones, index.file_language(&f.path)) {
+            let lang = index.file_language(&f.path);
+            let matched = if from_sel.has_node_scope() {
+                index.any_file_node(&f.path, |n| selector_matches_node(from_sel, n, zones, lang))
+            } else {
+                selector_matches_file(from_sel, &f.path, zones, lang)
+            };
+            if !matched {
                 continue;
             }
         }

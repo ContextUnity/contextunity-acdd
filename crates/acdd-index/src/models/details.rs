@@ -67,6 +67,7 @@ impl NodeDetailKey {
     pub const NAMED_DEFINITION_UNCERTAINTY_FAULT: &'static str =
         "named_definition_uncertainty_fault";
     pub const CLASSIC_GLOBAL: &'static str = "classic_global";
+    pub(crate) const TEST_ROLE: &'static str = "test_role";
     pub(crate) const IS_PUBLIC: &'static str = "is_public";
     pub(crate) const RUST_DERIVE_TRAIT: &'static str = "rust_derive_trait";
     pub(crate) const URL_STATUS: &'static str = "url_status";

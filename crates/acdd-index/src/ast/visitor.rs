@@ -15,6 +15,7 @@ use crate::languages::{
 };
 use crate::models::{details::NodeDetailKey, *};
 use crate::typed_facts::FlowStore;
+use acdd_core::contracts::facts::{EntrypointCategory, TestRole};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -582,16 +583,16 @@ impl SinglePassExtractor<'_> {
             details.insert("signature".into(), json!(signature));
         }
         if let Some(test_role) = test_role {
-            details.insert("test_role".into(), json!(test_role));
+            details.insert(NodeDetailKey::TEST_ROLE.into(), json!(test_role));
         }
-        if let Some(entrypoint) = if test_role == Some("test_case") {
-            Some("test")
+        if let Some(entrypoint) = if test_role == Some(TestRole::TestCase) {
+            Some(EntrypointCategory::Test.into())
         } else {
             context
                 .profile
                 .entrypoint_role(node, source, &name, context.file)
         } {
-            details.insert("entrypoint_base".into(), json!(entrypoint));
+            details.insert("entrypoint_base".into(), json!(entrypoint.as_str()));
         }
         if prototype_owner.is_some() {
             details.insert("prototype".into(), json!(true));

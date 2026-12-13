@@ -11,6 +11,7 @@ use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher};
 use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
+use crate::models::tags::EdgeKind;
 use acdd_core::lint::{
     external_symbol_matches_prefix, ArchRuleKind, ArchRuleSpec, ArchitectureConfig, LintCategory,
     ZoneSelector,
@@ -60,8 +61,14 @@ pub(super) fn evaluate_arch_rules(
             )
     });
 
-    if needs_graph {
+    let needs_doc_nodes = rules.iter().any(|r| {
+        r.spec.kind == ArchRuleKind::DocIntegrity
+            && r.spec.from.as_ref().is_some_and(ZoneSelector::has_node_scope)
+    });
+    if needs_graph || needs_doc_nodes {
         index.ensure_nodes(conn)?;
+    }
+    if needs_graph {
         index.ensure_edges(conn)?;
     }
     if needs_external {
@@ -213,11 +220,14 @@ impl<'a> InterfaceDispatchIndex<'a> {
         let mut method_ifaces: HashMap<i64, Vec<&'a IndexedNode>> = HashMap::new();
         let mut enclosing_impl: HashMap<i64, &'a IndexedNode> = HashMap::new();
         for edge in edges {
-            if matches!(edge.kind.as_str(), "implements" | "overrides" | "inherits") {
+            if matches!(
+                edge.kind,
+                EdgeKind::Implements | EdgeKind::Overrides | EdgeKind::Inherits
+            ) {
                 if let Some(dst) = nodes.get(&edge.dst_hash) {
                     method_ifaces.entry(edge.src_hash).or_default().push(dst);
                 }
-            } else if edge.kind == "contains" {
+            } else if edge.kind == EdgeKind::Contains {
                 if let Some(src) = nodes.get(&edge.src_hash) {
                     if src.kind == "impl" {
                         enclosing_impl.insert(edge.dst_hash, src);
@@ -323,7 +333,7 @@ pub(super) fn external_source_matches_selector<'a>(
     if !selector_matches_file(from_sel, path, &arch.zones, lang) {
         return false;
     }
-    if from_sel.symbols.is_empty() && from_sel.decorators.is_empty() {
+    if !from_sel.has_node_scope() {
         return true;
     }
     let line_num = line.unwrap_or(1);
@@ -420,7 +430,9 @@ fn is_permitted_interface_dispatch<F>(
 where
     F: FnMut(&IndexedNode) -> bool,
 {
-    if !spec.edge_kinds.is_empty() || !spec.confidences.is_empty() || edge.kind != "possible_calls"
+    if !spec.edge_kinds.is_empty()
+        || !spec.confidences.is_empty()
+        || edge.kind != EdgeKind::PossibleCalls
     {
         return false;
     }
@@ -815,25 +827,6 @@ fn eval_boundary_entry(
     }
 }
 
-pub(super) fn is_public_by_language_default(
-    explicit_is_public: Option<bool>,
-    language: &str,
-) -> bool {
-    match explicit_is_public {
-        Some(flag) => flag,
-        // `compact_node_details` strips `"is_public": false` before persistence; for languages
-        // whose extractors always emit `is_public`, an absent flag means non-public.
-        None => !matches!(
-            language,
-            "rust" | "python" | "typescript" | "tsx" | "javascript" | "vue"
-        ),
-    }
-}
-
-fn is_public_for_must_implement(node: &IndexedNode) -> bool {
-    is_public_by_language_default(node.explicit_is_public, node.language.as_str())
-}
-
 fn eval_must_implement(
     index: &LintIndexData,
     arch: &ArchitectureConfig,
@@ -857,7 +850,7 @@ fn eval_must_implement(
                 .or_default()
                 .push(edge);
         }
-        if matches!(edge.kind.as_str(), "references" | "implements") {
+        if matches!(edge.kind, EdgeKind::References | EdgeKind::Implements) {
             path_refs_to_target.insert((edge.path.as_str(), edge.dst_hash));
         }
     }
@@ -925,7 +918,7 @@ fn eval_must_implement(
         .filter(|n| {
             is_type_declaration(&n.kind)
                 && !n.generated
-                && is_public_for_must_implement(n)
+                && n.is_public()
                 && !is_archived_path(&n.path)
                 && index.scope.in_scope(&n.path)
                 && (spec.include_tests || (!n.is_test && !index.is_test_location(&n.path, n.line)))

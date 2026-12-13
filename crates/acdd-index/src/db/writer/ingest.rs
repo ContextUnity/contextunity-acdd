@@ -296,18 +296,11 @@ fn prepare_chunk_node_details(
                     };
                     let entrypoint_base =
                         navigation_node.detail_get(NodeDetailKey::ENTRYPOINT_BASE);
-                    let intrinsic = entrypoint_base
-                        .and_then(Value::as_str)
-                        .and_then(super::entrypoints::rank);
                     let graph = graph_ranks
                         .and_then(|ranks| ranks.get(navigation_node.id.as_str()))
                         .copied()
                         .flatten();
-                    let category = intrinsic
-                        .into_iter()
-                        .chain(graph)
-                        .min()
-                        .and_then(super::entrypoints::category);
+                    let category = super::entrypoints::effective_category(entrypoint_base, graph);
                     let intrinsic_candidate = entrypoint_base.is_some_and(|value| {
                         !value.is_null()
                             && !value.as_str().is_some_and(str::is_empty)

@@ -1299,7 +1299,7 @@ impl LanguageProfile for Rust {
         source: &str,
         name: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<crate::models::tags::EntrypointBase> {
         if node.kind() != "function_item" || method_owner(node).is_some() {
             return None;
         }
@@ -1308,7 +1308,7 @@ impl LanguageProfile for Rust {
             .is_some_and(|parent| parent.kind() == "source_file");
         let async_main = has_outer_attribute(node, source, &["#[tokio::main", "#[async_std::main"]);
         if (root && name == "main") || async_main {
-            Some("main")
+            Some(crate::models::tags::EntrypointCategory::Main.into())
         } else {
             None
         }
@@ -1319,14 +1319,14 @@ impl LanguageProfile for Rust {
         source: &str,
         _path: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<acdd_core::contracts::facts::TestRole> {
         if !matches!(node.kind(), "function_item" | "function_signature_item") {
             return None;
         }
         if self.test_attribute(node, source) {
-            Some("test_case")
+            Some(acdd_core::contracts::facts::TestRole::TestCase)
         } else if has_cfg_test(node, source) {
-            Some("test_helper")
+            Some(acdd_core::contracts::facts::TestRole::TestHelper)
         } else {
             None
         }

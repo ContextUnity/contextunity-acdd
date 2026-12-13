@@ -10,7 +10,7 @@ pub(crate) use common::{
 use super::catalog::rules::LoadedRule;
 use super::types::{is_generated_path, ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
-use crate::models::tags::NodeKind;
+use crate::models::tags::{EdgeKind, NodeKind};
 use acdd_core::lint::ArchitectureConfig;
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
@@ -220,7 +220,7 @@ fn collect_tangles(
 ) {
     let mut graph = DiGraphMap::<i64, ()>::new();
     for edge in edges {
-        if !matches!(edge.kind.as_str(), "calls" | "references") {
+        if !matches!(edge.kind, EdgeKind::Calls | EdgeKind::References) {
             continue;
         }
         let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
@@ -301,9 +301,9 @@ fn collect_shallow_modules(
         let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
             continue;
         };
-        match edge.kind.as_str() {
-            "contains" => children.entry(src.hash).or_default().push(dst.hash),
-            "calls" => inbound_calls.entry(dst.hash).or_default().push(src.hash),
+        match edge.kind {
+            EdgeKind::Contains => children.entry(src.hash).or_default().push(dst.hash),
+            EdgeKind::Calls => inbound_calls.entry(dst.hash).or_default().push(src.hash),
             _ => {}
         }
     }
@@ -497,7 +497,7 @@ fn type_membership(
     let mut field_owner: HashMap<i64, i64> = HashMap::new();
     let mut direct_type_methods: HashSet<(i64, i64)> = HashSet::new();
     for edge in edges {
-        if edge.kind != "contains" {
+        if edge.kind != EdgeKind::Contains {
             continue;
         }
         let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
@@ -523,7 +523,7 @@ fn collect_field_leaks(
 ) {
     let (field_owner, direct_type_methods) = type_membership(index, nodes, edges);
     for edge in edges {
-        if edge.kind != "mutates" || !index.scope.in_scope(&edge.path) {
+        if edge.kind != EdgeKind::Mutates || !index.scope.in_scope(&edge.path) {
             continue;
         }
         let (Some(caller), Some(field)) = (nodes.get(&edge.src_hash), nodes.get(&edge.dst_hash))

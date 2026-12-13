@@ -43,9 +43,8 @@ mod tests {
                 (variant.as_str(), EdgeKind::parse(wire)),
                 (wire, Some(variant))
             );
-            assert!(EdgeKind::ALL.contains(&variant) && EdgeKind::WIRE_NAMES.contains(&wire));
+            assert!(EdgeKind::ALL.contains(&variant));
         }
-        assert_eq!(EdgeKind::ALL.len(), EdgeKind::WIRE_NAMES.len());
         assert_eq!(EdgeKind::parse("nonexistent_edge_kind"), None);
         for (actual, expected) in [
             (NodeDetailKey::SIGNATURE, "signature"),

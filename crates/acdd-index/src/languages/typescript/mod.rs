@@ -1,3 +1,4 @@
+use acdd_core::contracts::facts::TestRole;
 use crate::ast::relations;
 use crate::ast::scope_analysis::ScopeAnalysis;
 use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
@@ -553,7 +554,7 @@ impl LanguageProfile for TypeScript {
         source: &str,
         path: &str,
         file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<TestRole> {
         if !crate::models::is_test(path)
             || !matches!(
                 node.kind(),
@@ -565,7 +566,7 @@ impl LanguageProfile for TypeScript {
         {
             return None;
         }
-        runner_detection::callback_runner(node, source, file).or(Some("test_helper"))
+        runner_detection::callback_runner(node, source, file).or(Some(TestRole::TestHelper))
     }
 
     fn finalize_file_visibility(

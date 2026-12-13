@@ -7,7 +7,10 @@ use crate::db::analyze::file_domains::classify_files;
 use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
 use crate::languages::dependency_registry::DependencyRegistry;
-use crate::models::{details::NodeDetailKey, tags::NodeKind};
+use crate::models::{
+    details::NodeDetailKey,
+    tags::{EdgeKind, NodeKind},
+};
 use acdd_core::lint::{ArchitectureConfig, LintCategory, LintSeverity, ResolvedRule};
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{ensure, Result};
@@ -313,13 +316,14 @@ fn collect_type_homonym_violations(
            AND NOT EXISTS (
                WITH RECURSIVE anc(h) AS (
                    SELECT c.src_hash FROM edges c
-                   WHERE c.kind = 'contains' AND c.dst_hash = n.node_hash
+                   WHERE c.kind = '{contains}' AND c.dst_hash = n.node_hash
                    UNION
                    SELECT c.src_hash FROM edges c JOIN anc ON c.dst_hash = anc.h
-                   WHERE c.kind = 'contains')
+                   WHERE c.kind = '{contains}')
                SELECT 1 FROM anc JOIN nodes owner ON owner.node_hash = anc.h
                WHERE owner.kind IN ('{func}', '{method}'))
          ORDER BY p.path, n.line, n.id",
+        contains = EdgeKind::Contains.as_str(),
         func = NodeKind::Function.as_str(),
         method = NodeKind::Method.as_str(),
         class = NodeKind::Class.as_str(),

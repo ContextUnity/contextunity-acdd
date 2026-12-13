@@ -2105,7 +2105,7 @@ pub trait LanguageProfile: Send + Sync {
         _source: &str,
         _path: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<acdd_core::contracts::facts::TestRole> {
         None
     }
     /// Returns a proven source-local entrypoint category for this declaration.
@@ -2115,7 +2115,7 @@ pub trait LanguageProfile: Send + Sync {
         _source: &str,
         _name: &str,
         _file: &FileContext,
-    ) -> Option<&'static str> {
+    ) -> Option<crate::models::tags::EntrypointBase> {
         None
     }
     /// Applies canonical module export facts to declaration visibility metadata.

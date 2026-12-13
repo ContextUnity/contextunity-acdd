@@ -4,6 +4,7 @@ use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
+use acdd_core::contracts::facts::TestRole;
 use acdd_core::response::{Detail, QueryOptions};
 use anyhow::{bail, Context, Result};
 use rusqlite::Connection;
@@ -29,7 +30,7 @@ struct CallNode {
     path: String,
     line: i64,
     is_test: bool,
-    test_role: Option<String>,
+    test_role: Option<TestRole>,
 }
 
 impl CallNode {
@@ -76,7 +77,7 @@ fn call_node(row: &Value) -> Result<CallNode> {
             .as_i64()
             .context("invalid call graph node line")?,
         is_test: row["is_test"].as_i64() == Some(1),
-        test_role: row["test_role"].as_str().map(str::to_owned),
+        test_role: row["test_role"].as_str().and_then(TestRole::parse),
     })
 }
 
@@ -290,7 +291,7 @@ fn page_call_nodes(
             relation: if direct { "direct" } else { "transitive" },
             call_path,
             verified_call_path_nodes,
-            edge_kind: direct.then_some("calls"),
+            edge_kind: direct.then_some(EdgeKind::Calls.as_str()),
             path: connection_path,
         };
         item["connection"] = serde_json::to_value(connection)?;
@@ -321,8 +322,9 @@ fn admit_test_mapping(conn: &Connection, id: &str, inbound: bool) -> Result<()> 
 pub(crate) fn verified_calls_covered_cte() -> String {
     format!(
         "WITH RECURSIVE covered(node_hash) AS (\
-         SELECT n.node_hash FROM nodes n WHERE n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' \
+         SELECT n.node_hash FROM nodes n WHERE n.is_test=1 AND json_extract(n.details,'$.test_role')='{}' \
          UNION SELECT e.dst_hash FROM edges e JOIN covered c ON c.node_hash=e.src_hash WHERE e.kind='{}')",
+        TestRole::TestCase.as_str(),
         EdgeKind::Calls.as_str(),
     )
 }
@@ -385,7 +387,7 @@ pub fn tests_paged_with_path(
         .filter_map(|(hash, call_path)| {
             let node = available_nodes.get(&hash)?;
             let include = if inbound {
-                node.is_test && node.test_role.as_deref() == Some("test_case")
+                node.is_test && node.test_role == Some(TestRole::TestCase)
             } else {
                 !node.is_test
             };
@@ -489,7 +491,7 @@ pub(crate) fn batch_verified_covering_tests_for_paths(
         return Ok(out);
     }
     let paths_json = serde_json::to_string(paths)?;
-    let calls = EdgeKind::Calls.as_str();
+    let (calls, test_case) = (EdgeKind::Calls.as_str(), TestRole::TestCase.as_str());
     let mut stmt = conn.prepare(&format!(
         "WITH RECURSIVE inbound(target_path, hash) AS ( \
             SELECT pd.path, e.src_hash FROM json_each(?1) j \
@@ -502,7 +504,7 @@ pub(crate) fn batch_verified_covering_tests_for_paths(
          ) \
          SELECT DISTINCT w.target_path, tp.path || ':' || tc.name FROM inbound w \
          JOIN nodes tc ON tc.node_hash = w.hash JOIN path_dictionary tp ON tp.path_id = tc.path_id \
-         WHERE tc.is_test = 1 AND json_extract(tc.details, '$.test_role') = 'test_case' \
+         WHERE tc.is_test = 1 AND json_extract(tc.details, '$.test_role') = '{test_case}' \
          ORDER BY 1, 2"
     ))?;
     for row in stmt.query_map([paths_json], |r| {

@@ -1,0 +1,177 @@
+//! Language-agnostic lint selector: schema, matching of paths, and validation.
+
+use super::closed_enums::schema_invalid;
+use crate::contracts::facts::{EntrypointCategory, NodeKind, TestRole, Visibility};
+use crate::errors::AcddError;
+use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Language-agnostic selector matching zones, path globs, symbols, external prefixes, decorators, or languages.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneSelector {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_symbols: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorators: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub languages: Vec<String>,
+    /// Node kinds; typed, so an unknown name fails closed listing the valid kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub node_kinds: Vec<NodeKind>,
+    /// Exported or not exported; an absent extractor flag resolves through the language default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub visibility: Vec<Visibility>,
+    /// Test roles; nodes whose language emits no role never match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_roles: Vec<TestRole>,
+    /// Effective entrypoint categories; nodes that are not entrypoints never match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entrypoint_categories: Vec<EntrypointCategory>,
+}
+
+impl ZoneSelector {
+    /// Return `true` when no positive selector criteria are configured.
+    pub fn is_empty(&self) -> bool {
+        self.zones.is_empty()
+            && self.paths.is_empty()
+            && self.symbols.is_empty()
+            && self.external_symbols.is_empty()
+            && self.decorators.is_empty()
+            && self.languages.is_empty()
+            && !self.has_node_fact_predicates()
+    }
+
+    /// Return `true` when matching needs the node itself: symbols, decorators, or node-fact predicates.
+    pub fn has_node_scope(&self) -> bool {
+        !self.symbols.is_empty() || !self.decorators.is_empty() || self.has_node_fact_predicates()
+    }
+
+    /// Return `true` when the selector constrains node kind, visibility, test role, or entrypoint category.
+    pub fn has_node_fact_predicates(&self) -> bool {
+        !(self.node_kinds.is_empty()
+            && self.visibility.is_empty()
+            && self.test_roles.is_empty()
+            && self.entrypoint_categories.is_empty())
+    }
+
+    /// Return `true` when every configured node-fact predicate lists the node's fact.
+    pub fn matches_node_facts(
+        &self,
+        kind: &str,
+        visibility: Visibility,
+        test_role: Option<TestRole>,
+        entrypoint: Option<EntrypointCategory>,
+    ) -> bool {
+        (self.node_kinds.is_empty() || self.node_kinds.iter().any(|k| k.as_str() == kind))
+            && (self.visibility.is_empty() || self.visibility.contains(&visibility))
+            && (self.test_roles.is_empty()
+                || test_role.is_some_and(|r| self.test_roles.contains(&r)))
+            && (self.entrypoint_categories.is_empty()
+                || entrypoint.is_some_and(|c| self.entrypoint_categories.contains(&c)))
+    }
+
+    /// Return `true` when this selector constrains files via `zones` or `paths`.
+    pub fn has_path_scope(&self) -> bool {
+        !self.zones.is_empty() || !self.paths.is_empty()
+    }
+
+    /// Return `true` when `rel_path` is invalid or matches any glob in `exclude_paths`.
+    pub fn is_excluded(&self, rel_path: &str) -> bool {
+        let Some(norm) = normalize_rel_path(rel_path) else {
+            return true;
+        };
+        self.exclude_paths
+            .iter()
+            .any(|pat| glob_matches(pat, &norm))
+    }
+
+    /// Return `true` when `rel_path` matches a `paths` or referenced `zones` glob and is not excluded.
+    pub fn matches_path(&self, rel_path: &str, zones: &BTreeMap<String, Vec<String>>) -> bool {
+        let Some(norm) = normalize_rel_path(rel_path) else {
+            return false;
+        };
+        if self
+            .exclude_paths
+            .iter()
+            .any(|pat| glob_matches(pat, &norm))
+        {
+            return false;
+        }
+        if self.paths.iter().any(|pat| glob_matches(pat, &norm)) {
+            return true;
+        }
+        self.zones.iter().any(|zone_name| {
+            zones
+                .get(zone_name)
+                .is_some_and(|globs| globs.iter().any(|pat| glob_matches(pat, &norm)))
+        })
+    }
+
+    /// Validate all selector fields, glob syntax, and optional zone references against `known_zones`.
+    pub fn validate(
+        &self,
+        known_zones: Option<&BTreeSet<String>>,
+        ctx: &str,
+    ) -> Result<(), AcddError> {
+        if self.is_empty() {
+            return Err(schema_invalid(format!("{ctx} selector must not be empty")));
+        }
+        validate_zone_refs(&self.zones, known_zones, &format!("{ctx}.zones"))?;
+        validate_scope_globs(&self.paths, &format!("{ctx}.paths"))?;
+        validate_scope_globs(&self.exclude_paths, &format!("{ctx}.exclude_paths"))?;
+        validate_non_empty_strings(&self.symbols, &format!("{ctx}.symbols"))?;
+        validate_non_empty_strings(&self.external_symbols, &format!("{ctx}.external_symbols"))?;
+        validate_non_empty_strings(&self.decorators, &format!("{ctx}.decorators"))?;
+        validate_non_empty_strings(&self.languages, &format!("{ctx}.languages"))?;
+        Ok(())
+    }
+}
+
+pub(super) fn validate_non_empty_strings(items: &[String], ctx: &str) -> Result<(), AcddError> {
+    for item in items {
+        if item.trim().is_empty() {
+            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_scope_globs(globs: &[String], ctx: &str) -> Result<(), AcddError> {
+    for glob in globs {
+        if !is_valid_scope_glob(glob) {
+            return Err(schema_invalid(format!(
+                "{ctx} contains invalid workspace-relative glob '{glob}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_zone_refs(
+    zones: &[String],
+    known_zones: Option<&BTreeSet<String>>,
+    ctx: &str,
+) -> Result<(), AcddError> {
+    for zone in zones {
+        if zone.trim().is_empty() {
+            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
+        }
+        if known_zones.is_some_and(|known| !known.contains(zone)) {
+            return Err(schema_invalid(format!(
+                "{ctx} references unknown zone '{zone}'"
+            )));
+        }
+    }
+    Ok(())
+}

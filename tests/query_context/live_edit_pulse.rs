@@ -1335,7 +1335,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(zone_paths(&["src/caller.rs"])),
         Some(zone_paths(&["src/owner.rs"])),
     );
-    forbid_calls.edge_kinds = vec![acdd_core::lint::LintEdgeKind::Calls];
+    forbid_calls.edge_kinds = vec![acdd_core::contracts::facts::EdgeKind::Calls];
     alias_arch.rules.push(forbid_calls);
 
     let alias_conn =
@@ -1411,7 +1411,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(zone_paths(&["src/ext_sel.rs"])),
         Some(zone_paths(&["src/owner.rs"])),
     );
-    possible_only.confidences = vec![acdd_core::lint::LintEdgeConfidence::Possible];
+    possible_only.confidences = vec![acdd_core::contracts::facts::EdgeConfidence::Possible];
     parity_arch.rules.push(possible_only);
     let mut mut_from = zone_paths(&["app.py"]);
     mut_from.symbols = vec!["update".into()];
@@ -1431,7 +1431,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(mut_from),
         Some(mut_to),
     );
-    explicit_mutates.edge_kinds = vec![acdd_core::lint::LintEdgeKind::Mutates];
+    explicit_mutates.edge_kinds = vec![acdd_core::contracts::facts::EdgeKind::Mutates];
     parity_arch.rules.push(explicit_mutates);
     let mut poss_from = zone_paths(&["app.py"]);
     poss_from.symbols = vec!["dispatch".into()];
@@ -1451,7 +1451,7 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(poss_from.clone()),
         Some(poss_to.clone()),
     );
-    exact_excludes_possible.confidences = vec![acdd_core::lint::LintEdgeConfidence::Exact];
+    exact_excludes_possible.confidences = vec![acdd_core::contracts::facts::EdgeConfidence::Exact];
     parity_arch.rules.push(exact_excludes_possible);
     let mut explicit_possible_union = rule(
         "EXPLICIT-POSSIBLE-ADMITS-UNION",
@@ -1460,7 +1460,8 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(poss_from),
         Some(poss_to),
     );
-    explicit_possible_union.confidences = vec![acdd_core::lint::LintEdgeConfidence::Possible];
+    explicit_possible_union.confidences =
+        vec![acdd_core::contracts::facts::EdgeConfidence::Possible];
     parity_arch.rules.push(explicit_possible_union);
     parity_arch.rules.push(rule(
         "DEFAULT-ADMITS-EXACT-CALL",
@@ -1476,8 +1477,30 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         Some(zone_paths(&["src/ext_sel.rs"])),
         Some(zone_paths(&["src/owner.rs"])),
     );
-    explicit_exact_call.confidences = vec![acdd_core::lint::LintEdgeConfidence::Exact];
+    explicit_exact_call.confidences = vec![acdd_core::contracts::facts::EdgeConfidence::Exact];
     parity_arch.rules.push(explicit_exact_call);
+    for (id, kind) in [
+        (
+            "NODE-KIND-FUNCTION-ADMITS",
+            acdd_core::contracts::facts::NodeKind::Function,
+        ),
+        (
+            "NODE-KIND-METHOD-EXCLUDES",
+            acdd_core::contracts::facts::NodeKind::Method,
+        ),
+    ] {
+        let mut from = zone_paths(&["app.py"]);
+        from.node_kinds = vec![kind];
+        let mut to = zone_paths(&["app.py"]);
+        to.symbols = vec!["maybe_target".into()];
+        parity_arch.rules.push(rule(
+            id,
+            LintSeverity::Error,
+            ArchRuleKind::ForbidDependency,
+            Some(from),
+            Some(to),
+        ));
+    }
 
     let parity_conn = LockedCodeMapSession::open_strict_readonly_snapshot(
         &parity_ws.db(),
@@ -1589,6 +1612,14 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         1,
         "explicit confidences=[exact] must admit exact call control in persisted lint"
     );
+    assert_eq!(
+        (
+            persisted_count("NODE-KIND-FUNCTION-ADMITS"),
+            persisted_count("NODE-KIND-METHOD-EXCLUDES")
+        ),
+        (2, 0),
+        "node_kinds must select the function caller only in persisted lint"
+    );
     for (mode, conn_opt) in [("db", Some(parity_conn.reader())), ("ram", None)] {
         let rep = evaluate_edit_pulse(&EditPulseRequest {
             workspace_root: parity_ws.root(),
@@ -1611,6 +1642,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             live_ext,
             vec![3],
             "{mode} live pulse must match persisted lint (only selected_fn line 3): {:?}",
+            rep.findings
+        );
+        let live_count = |id: &str| {
+            rep.findings
+                .iter()
+                .filter(|f| f.message.contains(id))
+                .count()
+        };
+        assert!(
+            live_count("NODE-KIND-FUNCTION-ADMITS") > 0
+                && live_count("NODE-KIND-METHOD-EXCLUDES") == 0,
+            "{mode} live pulse must apply node_kinds like persisted lint: {:?}",
             rep.findings
         );
         assert!(

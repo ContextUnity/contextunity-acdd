@@ -1,3 +1,4 @@
+use acdd_core::contracts::facts::EntrypointCategory;
 use super::template_loaders;
 use crate::ast::syntax::{field, scope_bindings, text, ScopeBindings};
 use crate::models::Facts;
@@ -200,7 +201,7 @@ impl MainGuardTracker {
             if calls.0 == 1 && definitions.0 == 1 && definitions.1 < calls.1 {
                 node.set_detail(
                     crate::models::details::NodeDetailKey::ENTRYPOINT_BASE,
-                    serde_json::json!("main"),
+                    serde_json::json!(EntrypointCategory::Main),
                 );
             }
         }

@@ -8,6 +8,7 @@ use super::syntax;
 use super::types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 use crate::db::schema::SCHEMA_DDL;
 use crate::languages::dependency_registry::DependencyRegistry;
+use crate::models::details::NodeDetailKey;
 use crate::models::{
     compact_graph::CompactGraph, stable_hash64, tags::LanguageId, tags::NodeKind, Facts, Node,
 };
@@ -311,12 +312,20 @@ fn populate_eval_db(
         )?;
     }
     let mut node_id_seq = 1i64;
+    let graph_ranks = crate::db::writer::entrypoints::cold_ranks(graph, catalog);
     for (path, typed) in catalog {
         let pid = intern_str_id(&tx, &mut path_ids, &mut next_path_id, INSERT_PATH, path)?;
         for node in &typed.facts.nodes {
             let nh = stable_hash64(&node.id) as i64;
-            let details =
-                serde_json::to_string(&node.navigation_details_with_documentation(&node.details))?;
+            let category = crate::db::writer::entrypoints::effective_category(
+                node.detail_get(NodeDetailKey::ENTRYPOINT_BASE),
+                graph_ranks.get(node.id.as_str()).copied().flatten(),
+            );
+            let details = serde_json::to_string(
+                &node
+                    .navigation_details_with_documentation(&node.details)
+                    .persisted(None, category, false),
+            )?;
             tx.execute(
                 "INSERT OR IGNORE INTO nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?6)",

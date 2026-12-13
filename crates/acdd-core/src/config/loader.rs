@@ -692,9 +692,6 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
     let architecture: ArchitectureConfig =
         parse_persisted_or(value, "architecture", ArchitectureConfig::default)?;
     architecture.validate()?;
-    architecture
-        .settings
-        .validate_zones(&architecture.zone_names())?;
     let docs: Vec<String> = parse_persisted_or(value, "docs", Vec::new)?;
     Ok(Adapter {
         adapter_path,
