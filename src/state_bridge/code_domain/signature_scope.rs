@@ -1,22 +1,21 @@
-use super::super::common::{combine_file_hashes, open_code_db_readonly};
+use super::super::common::{combine_file_hashes, open_code_db_readonly, resolve_worktree_adapter};
 use super::common::{
     collect_deleted_scoped_files, collect_scoped_worktree_files, contains_identifier,
     effective_baseline_ref, CodeDomainProvider,
 };
-use acdd_core::format::sha256_hex;
+use acdd_core::config::Adapter;
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_index::ast::extract_typed;
 use acdd_index::db::lint::changed_public_signatures;
-use acdd_index::db::CodeMapReader;
+use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 pub(super) type ExternalCallerTargetKey = (String, String, String, String);
@@ -31,14 +30,15 @@ pub(super) fn external_caller_target_key(symbol: &Node) -> ExternalCallerTargetK
 }
 
 impl CodeDomainProvider {
-    pub(super) fn observe_signature_scope_state(
+    fn signature_scope_inputs(
         &self,
         req: &DomainCheckReq,
-    ) -> Result<(Option<CodeMapReader>, String, Vec<String>, String)> {
+    ) -> Result<(Option<CodeMapReader>, String, Vec<String>, Adapter)> {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
         let reader = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = Self::index_generation(reader.as_ref());
+        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let mut scoped_set: BTreeSet<String> =
             collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, policy)
                 .into_iter()
@@ -49,16 +49,23 @@ impl CodeDomainProvider {
             policy,
             baseline,
         ));
-        let scoped_files: Vec<String> = scoped_set.into_iter().collect();
+        Ok((reader, index_gen, scoped_set.into_iter().collect(), adapter))
+    }
+
+    pub(super) fn observe_signature_scope_state(
+        &self,
+        req: &DomainCheckReq,
+    ) -> Result<(Option<CodeMapReader>, String, Vec<String>, String)> {
+        let (reader, index_gen, scoped_files, adapter) = self.signature_scope_inputs(req)?;
+        let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
         let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
         for rel in &scoped_files {
             if languages::for_path(Path::new(rel)).is_none() {
                 continue;
             }
-            let hash = checked_child(&req.worktree, Path::new(rel))
-                .ok()
-                .and_then(|abs| fs::read_to_string(&abs).ok())
-                .map_or_else(|| "<deleted>".to_owned(), |src| sha256_hex(src.as_bytes()));
+            let hash = overlay
+                .read(rel)
+                .map_or_else(|_| "<deleted>".to_owned(), |live| live.digest);
             file_hashes.insert(rel.clone(), hash);
         }
         let live_digest = combine_file_hashes(&file_hashes);
@@ -71,15 +78,23 @@ impl CodeDomainProvider {
     ) -> Result<DomainCheckOutcome> {
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
-        let (conn, index_gen, scoped_files, live_digest) =
-            self.observe_signature_scope_state(req)?;
+        let (conn, index_gen, scoped_files, adapter) = self.signature_scope_inputs(req)?;
+        let overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
         let mut violations: Vec<String> = Vec::new();
 
+        // One verified live read per file binds the parsed signatures and the freshness digest.
+        let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
         let mut changed_nodes: Vec<(String, Node)> = Vec::new();
         for rel in &scoped_files {
             let Some(lang) = languages::for_path(Path::new(rel)) else {
                 continue;
             };
+            let live = overlay.read_typed(rel).ok();
+            file_hashes.insert(
+                rel.clone(),
+                live.as_ref()
+                    .map_or_else(|| "<deleted>".to_owned(), |(digest, _)| digest.clone()),
+            );
             let Some(head_src) = read_git_blob_utf8(&req.worktree, baseline, rel)
                 .ok()
                 .flatten()
@@ -88,13 +103,7 @@ impl CodeDomainProvider {
             };
 
             let head_typed = extract_typed(rel, lang.id(), &head_src)?;
-            let cur_typed = match checked_child(&req.worktree, Path::new(rel))
-                .ok()
-                .and_then(|abs| fs::read_to_string(&abs).ok())
-            {
-                Some(current_src) => extract_typed(rel, lang.id(), &current_src)?,
-                None => Default::default(),
-            };
+            let cur_typed = live.map(|(_, typed)| typed).unwrap_or_default();
             changed_nodes.extend(
                 changed_public_signatures(rel, &head_typed, &cur_typed)
                     .into_iter()
@@ -105,6 +114,7 @@ impl CodeDomainProvider {
         let target_refs: Vec<&Node> = changed_nodes.iter().map(|(_, node)| node).collect();
         let mut callers_by_target = find_external_callers(
             &req.worktree,
+            &adapter,
             conn.as_ref(),
             &target_refs,
             &req.admitted_scope,
@@ -125,6 +135,7 @@ impl CodeDomainProvider {
             }
         }
 
+        let live_digest = combine_file_hashes(&file_hashes);
         if violations.is_empty() {
             Ok(DomainCheckOutcome::Passed {
                 summary: format!(
@@ -146,6 +157,11 @@ impl CodeDomainProvider {
             })
         }
     }
+}
+
+/// Metadata-only existence of a worktree-relative path (symlinks count as existing).
+fn live_path_exists(worktree: &Path, rel: &str) -> bool {
+    worktree.join(rel).symlink_metadata().is_ok()
 }
 
 fn find_external_callers_in_index(
@@ -176,10 +192,15 @@ fn find_external_callers_in_index(
             ))
             .or_default();
         if let Some(path) = row.caller_path {
-            if checked_child(worktree, Path::new(&path)).is_ok_and(|abs| abs.is_file())
-                && !policy.is_scope_admitted(&path, admitted_scope)
+            if !policy.is_scope_admitted(&path, admitted_scope) && live_path_exists(worktree, &path)
             {
-                entry.insert(path);
+                entry.insert(
+                    if checked_child(worktree, Path::new(&path)).is_ok_and(|abs| abs.is_file()) {
+                        path
+                    } else {
+                        format!("{path} (live source unverifiable)")
+                    },
+                );
             }
         }
     }
@@ -207,20 +228,6 @@ fn is_sql_table_reference_kind(kind: &str) -> bool {
     )
 }
 
-fn extract_external_facts(worktree: &Path, baseline: &str, path: &str) -> Option<Facts> {
-    let abs = checked_child(worktree, Path::new(path)).ok()?;
-    if !abs.is_file() {
-        return None;
-    }
-    let lang = languages::for_path(Path::new(path))?;
-    let src = fs::read_to_string(&abs)
-        .ok()
-        .or_else(|| read_git_blob_utf8(worktree, baseline, path).ok().flatten())?;
-    extract_typed(path, lang.id(), &src)
-        .ok()
-        .map(|typed| typed.into_public())
-}
-
 fn facts_reference_symbol(facts: &Facts, symbol: &Node) -> bool {
     let is_table = symbol.kind == NodeKind::Table;
     facts.references.iter().any(|r| {
@@ -239,6 +246,7 @@ fn facts_reference_symbol(facts: &Facts, symbol: &Node) -> bool {
 
 pub(super) fn find_external_callers(
     worktree: &Path,
+    adapter: &Adapter,
     reader: Option<&CodeMapReader>,
     symbols: &[&Node],
     admitted_scope: &[String],
@@ -310,12 +318,25 @@ pub(super) fn find_external_callers(
         }
     }
 
+    let mut overlay = LiveSourceOverlay::new(worktree, adapter);
     for path in candidate_paths {
-        let Some(facts) = extract_external_facts(worktree, baseline, &path) else {
+        let Some(facts) = overlay.load(&path) else {
+            // A baseline-matched candidate that still exists but cannot be verified (sensitive,
+            // oversized, unparsable) is an unverified caller, not a removed one.
+            if languages::for_path(Path::new(&path)).is_some()
+                && live_path_exists(worktree, &path)
+            {
+                for sym in &missing {
+                    results
+                        .entry(external_caller_target_key(sym))
+                        .or_default()
+                        .insert(format!("{path} (live source unverifiable)"));
+                }
+            }
             continue;
         };
         for sym in &missing {
-            if facts_reference_symbol(&facts, sym) {
+            if facts_reference_symbol(facts, sym) {
                 results
                     .entry(external_caller_target_key(sym))
                     .or_default()

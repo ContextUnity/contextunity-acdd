@@ -16,7 +16,7 @@ use crate::db::reader::{
 use crate::db::symbols::{
     self, InspectOptions, SearchOptions, SearchScope, SearchSignatureHit, SymbolExplainOptions,
 };
-use crate::db::traversal::{self, GraphQueryOptions, TraversalOptions};
+use crate::db::traversal::{self, DbSeamEdge, GraphQueryOptions, SeamIndex, TraversalOptions};
 use crate::models::FileEntry;
 use acdd_core::config::Adapter;
 use acdd_core::lint::ArchRuleSpec;
@@ -27,16 +27,18 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Directed edge projected from the code-map database for seam analysis.
-#[derive(Debug, Clone)]
-pub struct DbSeamEdge {
-    pub kind: String,
-    pub dst_id: String,
-    pub dst_path: String,
-    pub dst_kind: String,
-    pub dst_name: String,
-    pub dst_qualname: String,
-    pub dst_is_test: bool,
+impl SeamIndex for CodeMapReader {
+    fn seam_edges(
+        &self,
+        src_path: &str,
+        src_qualname: Option<&str>,
+    ) -> anyhow::Result<Vec<DbSeamEdge>> {
+        Ok(CodeMapReader::seam_edges(self, src_path, src_qualname)?)
+    }
+
+    fn file_digest(&self, rel_path: &str) -> Option<String> {
+        CodeMapReader::file_digest(self, rel_path)
+    }
 }
 
 /// External caller hit projected from the code-map database.
@@ -358,7 +360,7 @@ impl CodeMapReader {
     ) -> Result<Vec<DbSeamEdge>, IndexError> {
         let mut stmt = self
             .conn()
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT e.kind, dst.id, dp.path, dst.kind, dst.name, dst.qualname, dst.is_test
                  FROM nodes src
                  JOIN path_dictionary sp ON sp.path_id = src.path_id
@@ -366,9 +368,10 @@ impl CodeMapReader {
                  JOIN nodes dst ON dst.node_hash = e.dst_hash
                  JOIN path_dictionary dp ON dp.path_id = dst.path_id
                  WHERE sp.path = ?1 AND (?2 IS NULL OR src.qualname = ?2)
-                   AND e.kind IN ('calls', 'possible_calls', 'imports', 'implements', 'overrides', 'inherits', 'references', 'handles', 'mutates', 'decorates')
+                   AND e.kind IN ({})
                  ORDER BY e.kind, dp.path, dst.qualname",
-            )
+                traversal::seam::seam_edge_kinds_sql()
+            ))
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
         let rows = stmt
             .query_map(params![src_path, src_qualname], |row| {

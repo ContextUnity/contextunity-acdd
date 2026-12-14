@@ -1,28 +1,30 @@
-mod reachability;
-
-use super::super::common::{combine_file_hashes, open_code_db_readonly};
+use super::super::common::{
+    combine_file_hashes, open_code_db_readonly, resolve_worktree_adapter,
+    CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT,
+};
 use super::common::{
-    collect_scoped_worktree_files, contains_identifier, is_callable_kind, load_live_facts,
-    CodeDomainProvider,
+    collect_scoped_worktree_files, contains_identifier, is_callable_kind, CodeDomainProvider,
 };
 use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{Detail, QueryOptions};
 use acdd_index::db::reader::SymbolSelector;
-use acdd_index::db::CodeMapReader;
+use acdd_index::db::traversal::{
+    evaluate_seam_reachability, hydrate_modified_db_targets, SeamIndex, SeamReachabilityOutcome,
+    SeamReachabilityRequest, MAX_SEAM_CONTEXT_FILES, MAX_SEAM_HOPS,
+};
+use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
 use acdd_index::linker;
 use acdd_index::models::tags::{EdgeKind, NodeKind};
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-const MAX_SEAM_CONTEXT_FILES: usize = 128;
 const MAX_SEAM_HYDRATION_ROUNDS: usize = 3;
-const MAX_DB_HYDRATE_FILES: usize = 64;
 
 pub(super) struct PreparedSeamState {
     pub conn: Option<CodeMapReader>,
@@ -31,8 +33,7 @@ pub(super) struct PreparedSeamState {
     pub scoped_files: Vec<String>,
     pub scoped_code_files: Vec<String>,
     pub has_code_scope: bool,
-    pub live_facts: BTreeMap<String, Facts>,
-    pub file_hashes: BTreeMap<String, String>,
+    pub overlay: LiveSourceOverlay,
     pub test_starts: Vec<Node>,
     pub live_digest: String,
 }
@@ -52,13 +53,13 @@ impl CodeDomainProvider {
         let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
         let index_gen = Self::index_generation(conn.as_ref());
 
-        let mut live_facts: BTreeMap<String, Facts> = BTreeMap::new();
-        let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
+        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
 
         let scoped_files =
             collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, policy);
         for rel in &scoped_files {
-            load_live_facts(&req.worktree, rel, &mut live_facts, &mut file_hashes);
+            overlay.load(rel);
         }
         let mut changed_code_scope = false;
         for rel in &req.changed_paths {
@@ -69,7 +70,7 @@ impl CodeDomainProvider {
                 {
                     changed_code_scope = true;
                 }
-                load_live_facts(&req.worktree, &norm, &mut live_facts, &mut file_hashes);
+                overlay.load(&norm);
             }
         }
 
@@ -94,46 +95,22 @@ impl CodeDomainProvider {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            resolve_test_start_nodes(
-                &req.worktree,
-                raw_target,
-                conn.as_ref(),
-                &mut live_facts,
-                &mut file_hashes,
-            )?
+            resolve_test_start_nodes(raw_target, conn.as_ref(), &mut overlay)?
         } else if scoped_code_files.is_empty() {
             Vec::new()
         } else {
-            discover_fallback_test_starts(
-                &req.worktree,
-                &scoped_files,
-                conn.as_ref(),
-                &mut live_facts,
-                &mut file_hashes,
-            )
+            discover_fallback_test_starts(&scoped_files, conn.as_ref(), &mut overlay)
         };
 
         let dependency_registry = DependencyRegistry::collect(Some(&req.worktree));
         if has_code_scope && !test_starts.is_empty() {
             if let Some(ref conn) = conn {
-                hydrate_modified_db_targets(
-                    &req.worktree,
-                    conn,
-                    policy,
-                    &mut live_facts,
-                    &mut file_hashes,
-                );
+                hydrate_modified_db_targets(&mut overlay, conn, policy);
             }
-            hydrate_seam_context_files(
-                &req.worktree,
-                &dependency_registry,
-                policy,
-                &mut live_facts,
-                &mut file_hashes,
-            );
+            hydrate_seam_context_files(&req.worktree, &dependency_registry, policy, &mut overlay);
         }
 
-        let live_digest = combine_file_hashes(&file_hashes);
+        let live_digest = combine_file_hashes(overlay.digests());
         Ok(PreparedSeamState {
             conn,
             index_gen,
@@ -141,8 +118,7 @@ impl CodeDomainProvider {
             scoped_files,
             scoped_code_files,
             has_code_scope,
-            live_facts,
-            file_hashes,
+            overlay,
             test_starts,
             live_digest,
         })
@@ -222,11 +198,24 @@ impl CodeDomainProvider {
             dependency_registry,
             scoped_files,
             scoped_code_files,
-            live_facts,
-            file_hashes,
+            overlay,
             test_starts,
             ..
         } = state;
+        let live_facts = overlay.facts();
+
+        // A scoped code file the overlay refused (sensitive, oversized, unreadable, unparsable) is
+        // unverified evidence, never an empty or pure test/type/const scope.
+        let unverified: Vec<&String> = scoped_code_files
+            .iter()
+            .filter(|path| !live_facts.contains_key(*path))
+            .collect();
+        if !unverified.is_empty() {
+            return Ok(DomainCheckOutcome::Failed {
+                summary: "code.seam could not verify live source of scoped code file(s)".to_owned(),
+                diagnostics: vec![format!("unverified: {unverified:?}")],
+            });
+        }
 
         // If `target_symbol` was explicitly given, verify it exists in live admitted_scope files.
         if let Some(ref sym) = target_symbol {
@@ -304,7 +293,7 @@ impl CodeDomainProvider {
                 .iter()
                 .any(|s| policy.is_scope_admitted(&s.path, &req.admitted_scope));
             let test_references_scoped_module =
-                test_starts_reference_scoped_files(&test_starts, &scoped_code_files, &live_facts);
+                test_starts_reference_scoped_files(&test_starts, &scoped_code_files, live_facts);
             if test_overlaps_scope || test_references_scoped_module {
                 return Ok(DomainCheckOutcome::Passed {
                     summary:
@@ -317,60 +306,62 @@ impl CodeDomainProvider {
         }
 
         // 3. Link all live-parsed files together via canonical `acdd-index` linker so seams resolve immediately.
-        let live_graph = linker::link_with_registry(
-            &live_facts,
-            None,
-            Some(&req.worktree),
-            &dependency_registry,
-        );
-        let live_nodes: Vec<&Node> = live_facts.values().flat_map(|f| f.nodes.iter()).collect();
-        let live_nodes_by_id: BTreeMap<String, &Node> =
-            live_nodes.iter().map(|n| (n.id.clone(), *n)).collect();
+        let live_graph =
+            linker::link_with_registry(live_facts, None, Some(&req.worktree), &dependency_registry);
 
-        // 4. BFS up to MAX_SEAM_HOPS (8) from test start nodes over live linked graph + read-only code_db.
-        reachability::bfs_seam_reachability(
-            req,
-            conn.as_ref(),
-            &live_graph,
-            &live_nodes_by_id,
-            &live_facts,
-            &file_hashes,
-            &test_starts,
-            target_symbol.as_deref(),
-            &salt,
-            &index_gen,
-        )
+        // 4. BFS up to MAX_SEAM_HOPS from test start nodes over the live linked graph + verified code_db edges.
+        let outcome = evaluate_seam_reachability(&SeamReachabilityRequest {
+            overlay: &overlay,
+            graph: &live_graph,
+            reader: conn.as_ref().map(|reader| reader as &dyn SeamIndex),
+            policy,
+            test_starts: &test_starts,
+            admitted_scope: &req.admitted_scope,
+            target_symbol: target_symbol.as_deref(),
+        })?;
+        Ok(seam_check_outcome(outcome, req, salt, &index_gen))
     }
 }
 
-fn hydrate_modified_db_targets(
-    worktree: &Path,
-    conn: &CodeMapReader,
-    policy: &WorkspacePathPolicy,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
-) {
-    let mut visited: BTreeSet<String> = live_facts
-        .keys()
-        .filter(|rel| file_hashes.get(*rel) != conn.file_digest(rel).as_ref())
-        .cloned()
-        .collect();
-    let mut queue: VecDeque<String> = visited.iter().cloned().collect();
-    let mut hydrated = 0usize;
-    while let Some(src) = queue.pop_front() {
-        for edge in conn.seam_edges(&src, None).unwrap_or_default() {
-            if hydrated >= MAX_DB_HYDRATE_FILES || live_facts.len() >= MAX_SEAM_CONTEXT_FILES {
-                return;
+fn seam_check_outcome(
+    outcome: SeamReachabilityOutcome,
+    req: &DomainCheckReq,
+    salt: String,
+    index_gen: &str,
+) -> DomainCheckOutcome {
+    match outcome {
+        SeamReachabilityOutcome::Reached { trace } => DomainCheckOutcome::Passed {
+            summary: format!(
+                "code.seam reached {} in {} hop(s): {}",
+                trace.last().map_or("", String::as_str),
+                trace.len() - 1,
+                trace.join(" -> ")
+            ),
+            diagnostics: Vec::new(),
+            execution_digest_salt: Some(salt),
+        },
+        SeamReachabilityOutcome::Unreached { discovered_edges } => {
+            let mut diagnostics = vec![
+                format!("admitted_scope: {:?}", req.admitted_scope),
+                format!("test_target: {:?}", req.test_target),
+                format!("max_hops: {MAX_SEAM_HOPS}"),
+                format!("index_generation: {index_gen}"),
+            ];
+            if !discovered_edges.is_empty() {
+                diagnostics.push(format!(
+                    "discovered_edges: {}",
+                    discovered_edges
+                        .into_iter()
+                        .take(CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ));
             }
-            if let Some(norm) = normalize_rel_path(&edge.dst_path)
-                .filter(|p| visited.insert(p.clone()) && policy.is_candidate_included(p))
-            {
-                let was_loaded = live_facts.contains_key(&norm);
-                load_live_facts(worktree, &norm, live_facts, file_hashes);
-                if !was_loaded && live_facts.contains_key(&norm) {
-                    hydrated += 1;
-                    queue.push_back(norm);
-                }
+            DomainCheckOutcome::Failed {
+                summary: format!(
+                    "code.seam found no call/import path (<= {MAX_SEAM_HOPS} hops) from test target to admitted_scope"
+                ),
+                diagnostics,
             }
         }
     }
@@ -427,57 +418,47 @@ fn hydrate_seam_context_files(
     worktree: &Path,
     dependency_registry: &DependencyRegistry,
     policy: &WorkspacePathPolicy,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
+    overlay: &mut LiveSourceOverlay,
 ) {
-    let try_load = |rel: &str,
-                    live_facts: &mut BTreeMap<String, Facts>,
-                    file_hashes: &mut BTreeMap<String, String>,
-                    newly_added: &mut Vec<String>| {
-        if live_facts.len() >= MAX_SEAM_CONTEXT_FILES || live_facts.contains_key(rel) {
+    let try_load = |rel: &str, overlay: &mut LiveSourceOverlay, newly_added: &mut Vec<String>| {
+        if overlay.facts().len() >= MAX_SEAM_CONTEXT_FILES || overlay.facts().contains_key(rel) {
             return false;
         }
         let Some(norm) = normalize_rel_path(rel) else {
             return false;
         };
-        if live_facts.contains_key(&norm)
-            || !policy.is_candidate_included(&norm)
-            || languages::for_path(Path::new(&norm)).is_none()
-        {
+        if overlay.facts().contains_key(&norm) || !policy.is_candidate_included(&norm) {
             return false;
         }
-        if checked_child(worktree, Path::new(&norm)).is_ok_and(|abs| abs.is_file()) {
-            load_live_facts(worktree, &norm, live_facts, file_hashes);
-            if live_facts.contains_key(&norm) {
-                newly_added.push(norm);
-                return true;
-            }
+        if overlay.load(&norm).is_some() {
+            newly_added.push(norm);
+            return true;
         }
         false
     };
 
-    let initial: Vec<String> = live_facts.keys().cloned().collect();
+    let initial: Vec<String> = overlay.facts().keys().cloned().collect();
     let mut frontier = initial.clone();
     for rel in &initial {
         for anc in ancestor_module_candidates(rel) {
-            try_load(&anc, live_facts, file_hashes, &mut frontier);
+            try_load(&anc, overlay, &mut frontier);
         }
     }
     for entry in dependency_registry.workspace_entrypoint_candidates() {
-        if try_load(&entry, live_facts, file_hashes, &mut frontier) {
+        if try_load(&entry, overlay, &mut frontier) {
             for anc in ancestor_module_candidates(&entry) {
-                try_load(&anc, live_facts, file_hashes, &mut frontier);
+                try_load(&anc, overlay, &mut frontier);
             }
         }
     }
 
     for _ in 0..MAX_SEAM_HYDRATION_ROUNDS {
-        if frontier.is_empty() || live_facts.len() >= MAX_SEAM_CONTEXT_FILES {
+        if frontier.is_empty() || overlay.facts().len() >= MAX_SEAM_CONTEXT_FILES {
             break;
         }
         let mut next_frontier = Vec::new();
         for owner_path in frontier {
-            let Some(facts) = live_facts.get(&owner_path) else {
+            let Some(facts) = overlay.facts().get(&owner_path) else {
                 continue;
             };
             let import_refs: Vec<String> = facts
@@ -492,9 +473,9 @@ fn hydrate_seam_context_files(
                     &owner_path,
                     &raw_mod,
                 ) {
-                    if try_load(&cand, live_facts, file_hashes, &mut next_frontier) {
+                    if try_load(&cand, overlay, &mut next_frontier) {
                         for anc in ancestor_module_candidates(&cand) {
-                            try_load(&anc, live_facts, file_hashes, &mut next_frontier);
+                            try_load(&anc, overlay, &mut next_frontier);
                         }
                     }
                 }
@@ -505,11 +486,9 @@ fn hydrate_seam_context_files(
 }
 
 fn resolve_test_start_nodes(
-    worktree: &Path,
     raw_target: &str,
     conn: Option<&CodeMapReader>,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
+    overlay: &mut LiveSourceOverlay,
 ) -> Result<Vec<Node>> {
     let (without_line, line) = match raw_target.split_once('#') {
         Some((prefix, suffix)) => {
@@ -529,27 +508,21 @@ fn resolve_test_start_nodes(
 
     // Case 1: `candidate_path` names a confined file inside `worktree`.
     if let Some(norm) = normalize_rel_path(candidate_path) {
-        if let Ok(abs) = checked_child(worktree, Path::new(&norm)) {
-            if abs.is_file() {
-                load_live_facts(worktree, &norm, live_facts, file_hashes);
-                if let Some(facts) = live_facts.get(&norm) {
-                    let nodes: Vec<Node> = facts
-                        .nodes
-                        .iter()
-                        .filter(|n| {
-                            is_callable_kind(n.kind.as_str())
-                                && (n.is_test || symbol.is_some())
-                                && line.is_none_or(|l| n.line == l)
-                                && symbol.is_none_or(|s| {
-                                    SymbolSelector::new(s).matches(&n.name, &n.qualname)
-                                })
-                        })
-                        .cloned()
-                        .collect();
-                    if !nodes.is_empty() {
-                        return Ok(nodes);
-                    }
-                }
+        if let Some(facts) = overlay.load(&norm) {
+            let nodes: Vec<Node> = facts
+                .nodes
+                .iter()
+                .filter(|n| {
+                    is_callable_kind(n.kind.as_str())
+                        && (n.is_test || symbol.is_some())
+                        && line.is_none_or(|l| n.line == l)
+                        && symbol
+                            .is_none_or(|s| SymbolSelector::new(s).matches(&n.name, &n.qualname))
+                })
+                .cloned()
+                .collect();
+            if !nodes.is_empty() {
+                return Ok(nodes);
             }
         }
     }
@@ -558,7 +531,7 @@ fn resolve_test_start_nodes(
     let target_sym = symbol.unwrap_or(without_line);
     let selector = SymbolSelector::new(target_sym);
     let mut matched = Vec::new();
-    for facts in live_facts.values() {
+    for facts in overlay.facts().values() {
         for n in &facts.nodes {
             if n.is_test
                 && is_callable_kind(n.kind.as_str())
@@ -573,14 +546,8 @@ fn resolve_test_start_nodes(
     }
 
     if let Some(conn) = conn {
-        let paths: Vec<String> = conn
-            .test_paths_for_symbol(target_sym)?
-            .into_iter()
-            .filter(|p| checked_child(worktree, Path::new(p)).is_ok_and(|abs| abs.is_file()))
-            .collect();
-        for p in paths {
-            load_live_facts(worktree, &p, live_facts, file_hashes);
-            if let Some(facts) = live_facts.get(&p) {
+        for p in conn.test_paths_for_symbol(target_sym)? {
+            if let Some(facts) = overlay.load(&p) {
                 for n in &facts.nodes {
                     if n.is_test
                         && is_callable_kind(n.kind.as_str())
@@ -597,12 +564,10 @@ fn resolve_test_start_nodes(
 }
 
 fn append_db_test_starts_for_file(
-    worktree: &Path,
     conn: &CodeMapReader,
     rel: &str,
     page: &QueryOptions,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
+    overlay: &mut LiveSourceOverlay,
     starts: &mut Vec<Node>,
 ) {
     let Ok(res) = conn.tests_paged_with_path(rel, None, "inbound", page) else {
@@ -615,11 +580,7 @@ fn append_db_test_starts_for_file(
         let (Some(p), Some(q)) = (item["path"].as_str(), item["qualname"].as_str()) else {
             continue;
         };
-        if !checked_child(worktree, Path::new(p)).is_ok_and(|abs| abs.is_file()) {
-            continue;
-        }
-        load_live_facts(worktree, p, live_facts, file_hashes);
-        if let Some(facts) = live_facts.get(p) {
+        if let Some(facts) = overlay.load(p) {
             starts.extend(
                 facts
                     .nodes
@@ -632,13 +593,12 @@ fn append_db_test_starts_for_file(
 }
 
 fn discover_fallback_test_starts(
-    worktree: &Path,
     scoped_files: &[String],
     conn: Option<&CodeMapReader>,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
+    overlay: &mut LiveSourceOverlay,
 ) -> Vec<Node> {
-    let mut starts: Vec<Node> = live_facts
+    let mut starts: Vec<Node> = overlay
+        .facts()
         .values()
         .flat_map(|facts| facts.nodes.iter())
         .filter(|n| n.is_test && is_callable_kind(n.kind.as_str()))
@@ -657,15 +617,7 @@ fn discover_fallback_test_starts(
         generation: None,
     };
     for rel in scoped_files {
-        append_db_test_starts_for_file(
-            worktree,
-            conn,
-            rel,
-            &page,
-            live_facts,
-            file_hashes,
-            &mut starts,
-        );
+        append_db_test_starts_for_file(conn, rel, &page, overlay, &mut starts);
     }
     starts
 }

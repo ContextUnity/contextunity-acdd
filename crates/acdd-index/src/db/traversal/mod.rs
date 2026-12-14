@@ -6,6 +6,7 @@ mod dead_tails;
 mod duplicates;
 /// Graph impact and bounded traversal queries.
 pub mod impact;
+pub mod seam;
 mod slice;
 mod types;
 
@@ -23,6 +24,10 @@ pub(crate) use dead_tails::dead_tails_paged;
 pub use duplicates::duplicates_paged;
 use impact::traverse_with_path_options;
 pub use impact::{impact_with_path_options, removal_paged_with_path};
+pub use seam::{
+    evaluate_seam_reachability, hydrate_modified_db_targets, DbSeamEdge, SeamIndex,
+    SeamReachabilityOutcome, SeamReachabilityRequest, MAX_SEAM_CONTEXT_FILES, MAX_SEAM_HOPS,
+};
 use types::GraphQueryOp;
 use types::{predecessor_endpoints, reverse_predecessor_union};
 pub use types::{GraphQueryOptions, ImpactDirection, TraversalMode, TraversalOptions};

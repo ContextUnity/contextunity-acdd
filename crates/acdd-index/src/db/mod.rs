@@ -11,6 +11,7 @@ pub mod reader;
 pub use facade::codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
 pub mod schema;
 pub mod source;
+pub use source::LiveSourceOverlay;
 pub mod symbols;
 pub mod traversal;
 pub mod writer;
