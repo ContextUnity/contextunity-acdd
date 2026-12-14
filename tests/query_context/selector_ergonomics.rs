@@ -1816,3 +1816,59 @@ fn heuristic_language_hardcode_live_lint_matrix() {
     assert!(stale.contains("source changed since indexing"), "{stale}");
     assert!(lint("syntax.text_classifier", None, Some(&flagged)).is_ok());
 }
+
+#[test]
+fn symbol_selector_sql_and_memory_predicates_agree_on_segments_wildcards_and_case() {
+    use acdd_index::db::reader::SymbolSelector;
+    let rows = [
+        ("bar", "foo.bar"),
+        ("bar", "a.foo.bar"),
+        ("bar", "xfoo.bar"),
+        ("my_fn", "m.my_fn"),
+        ("myXfn", "m.myXfn"),
+        ("100%", "m.100%"),
+        ("1000", "m.1000"),
+        ("Foo", "suffix.api.Foo"),
+        ("foo", "suffix.api.foo"),
+    ];
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute("CREATE TABLE n(name TEXT, qualname TEXT)", [])
+        .unwrap();
+    for (name, qualname) in rows {
+        conn.execute("INSERT INTO n VALUES(?1,?2)", [name, qualname])
+            .unwrap();
+    }
+    let predicate = SymbolSelector::sql_predicate("name", "qualname", 1);
+    for (raw, expected) in [
+        ("foo.bar", vec!["a.foo.bar", "foo.bar"]),
+        ("foo::bar", vec!["a.foo.bar", "foo.bar"]),
+        ("my_fn", vec!["m.my_fn"]),
+        ("100%", vec!["m.100%"]),
+        ("api.Foo", vec!["suffix.api.Foo"]),
+    ] {
+        let selector = SymbolSelector::new(raw);
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT qualname FROM n WHERE {predicate} ORDER BY qualname"
+            ))
+            .unwrap();
+        let sql: Vec<String> = stmt
+            .query_map(rusqlite::params_from_iter(selector.sql_params()), |r| {
+                r.get(0)
+            })
+            .unwrap()
+            .flatten()
+            .collect();
+        let memory: Vec<&str> = {
+            let mut m: Vec<_> = rows
+                .iter()
+                .filter(|(n, q)| selector.matches(n, q))
+                .map(|(_, q)| *q)
+                .collect();
+            m.sort_unstable();
+            m
+        };
+        assert_eq!(sql, expected, "{raw}");
+        assert_eq!(memory, expected, "{raw}");
+    }
+}

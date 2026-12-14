@@ -174,7 +174,7 @@ impl LanguageProfile for Php {
     fn metadata(
         &self,
         node: Syntax<'_>,
-        _source: &str,
+        source: &str,
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
@@ -182,7 +182,12 @@ impl LanguageProfile for Php {
             receiver_name: (node.kind() == "method_declaration"
                 && syntax::child(node, &["static_modifier"]).is_none())
             .then(|| "this".into()),
-            ..Default::default()
+            // Members without a modifier are public; `private`/`protected` ones are not.
+            is_public: Some(
+                syntax::child(node, &["visibility_modifier"])
+                    .is_none_or(|modifier| text(modifier, source).trim() == "public"),
+            ),
+            ..SymbolMetadata::default()
         }
     }
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {

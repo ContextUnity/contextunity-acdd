@@ -1,5 +1,8 @@
 use crate::db::paging;
-use crate::db::reader::{selectors::select_detail_with_path, sql::rows};
+use crate::db::reader::{
+    selectors::{escape_like, select_detail_with_path},
+    sql::rows,
+};
 use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
@@ -429,7 +432,7 @@ pub fn tests_paged_with_path(
         if !current.is_empty() {
             words.push(current);
         }
-        let snake = words.join("_");
+        let snake = escape_like(&words.join("_"));
         let lexical_query = if words.len() > 1 {
             format!(
                 "\"{}\" OR ({})",
@@ -447,7 +450,7 @@ pub fn tests_paged_with_path(
             nodes = paging::query(
                 conn,
                 &format!(
-                    "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') OR f.path LIKE ('%'||?4||'%')) ORDER BY bm25(node_search),p.path,n.line,n.id",
+                    "SELECT {},json_extract(n.details,'$.test_role') AS test_role FROM node_search JOIN nodes n ON n.node_hash=node_search.rowid JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE node_search MATCH ?1 AND n.is_test=1 AND json_extract(n.details,'$.test_role')='test_case' AND f.is_test=1 AND n.kind IN('{}','{}','{}','{}') AND n.id!=?2 AND (n.name=?3 COLLATE NOCASE OR n.name=('test_'||?3) COLLATE NOCASE OR n.name LIKE ('%'||?4||'%') ESCAPE '\\' OR f.path LIKE ('%'||?4||'%') ESCAPE '\\') ORDER BY bm25(node_search),p.path,n.line,n.id",
                     paging::nodes_with_path("n", options.detail, "p.path"),
                     NodeKind::Function.as_str(),
                     NodeKind::Method.as_str(),

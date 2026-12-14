@@ -2084,7 +2084,7 @@ pub trait LanguageProfile: Send + Sync {
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
-        SymbolMetadata::default()
+        SymbolMetadata::exported()
     }
     /// Projects declaration metadata using precomputed node kind and DFS ancestors.
     fn metadata_with_ancestors(

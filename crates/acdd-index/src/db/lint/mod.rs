@@ -43,7 +43,10 @@ pub(crate) use duplicates::{
     collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
     DuplicateScanRequest,
 };
-pub use edit_pulse::{evaluate_edit_pulse, EditPulseRequest};
+pub use edit_pulse::{
+    changed_public_signatures, evaluate_edit_pulse, normalize_sig, public_callable_nodes,
+    EditPulseRequest,
+};
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
 pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};

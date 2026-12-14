@@ -434,17 +434,12 @@ fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize
     let name = node["name"].as_str().context("invalid node name")?;
     let matches =
         crate::languages::find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
-    let qualname = node["qualname"].as_str().unwrap_or(name);
-    let base = format!("{}:{path}:{start}:{name}", profile.node_prefix(kind));
-    let field_base = format!("field:{path}:{start}:{qualname}");
     let id = node["id"].as_str().context("invalid node id")?;
-    let selected = if id == base || id == field_base {
-        matches.into_iter().next()
-    } else {
-        matches.into_iter().find(|range| {
-            let col = text[..range.start].rsplit('\n').next().unwrap_or("").len();
-            id == format!("{base}:{col}") || id == format!("{field_base}:{col}")
-        })
+    let selected = match crate::models::NodeId::stored_column(id, path, start, name) {
+        None => matches.into_iter().next(),
+        Some(column) => matches
+            .into_iter()
+            .find(|range| text[..range.start].rsplit('\n').next().unwrap_or("").len() == column),
     };
     if selected.is_none() && (id.starts_with("field:") || id.starts_with("template:")) {
         return Ok(None);
@@ -482,6 +477,13 @@ mod tests {
                 "pool_size",
                 "pool_size = 3; neighbor = 1\n",
                 "pool_size = 3",
+            ),
+            (
+                "py:case.py:1:15:pool_size",
+                "variable",
+                "pool_size",
+                "pool_size = 3; pool_size = 4; neighbor = 1\n",
+                "pool_size = 4",
             ),
             (
                 "type:case.py:1:Strategy",

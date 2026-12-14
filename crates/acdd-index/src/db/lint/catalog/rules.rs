@@ -1,6 +1,7 @@
 use super::fixtures::builtin_rule;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
 use crate::db::lint::types::{IndexedEdge, IndexedNode, LintViolation, RuleSource};
+use crate::db::reader::selectors::SymbolSelector;
 use crate::db::schema::not_archived_sql;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeConfidence, EdgeKind};
@@ -490,11 +491,9 @@ pub(in crate::db::lint) fn selector_matches_node(
 
 pub(in crate::db::lint) fn node_matches_symbols(node: &IndexedNode, symbols: &[String]) -> bool {
     symbols.iter().any(|sym| {
-        node.name == *sym
-            || node.qualname == *sym
-            || node.id == *sym
+        node.id == *sym
             || external_symbol_matches_prefix(&node.qualname, sym)
-            || node.qualname.ends_with(&format!(".{sym}"))
+            || SymbolSelector::new(sym).matches(&node.name, &node.qualname)
     })
 }
 

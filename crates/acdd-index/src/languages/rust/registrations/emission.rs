@@ -123,7 +123,7 @@ fn emit_pending(
                         ),
                     };
                     let adv = explicit.as_deref().unwrap_or(func_name.as_str());
-                    let id = format!("{prefix}:{path}:{line}:{func_name}");
+                    let id = crate::models::NodeId::new(prefix, &path, line, func_name).to_string();
                     let status = if explicit.is_some() { "explicit" } else { "default" };
                     let details = json!({
                         "framework": provider, "pack": rule.pack, "rule": rule.id,

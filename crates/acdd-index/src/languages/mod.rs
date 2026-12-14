@@ -88,14 +88,6 @@ pub fn by_id(id: &str) -> Option<&'static dyn LanguageProfile> {
     profiles().find(|p| p.id() == id)
 }
 
-/// Whether `language`'s extractors always emit `is_public`; for them an absent flag (a compacted `false`) means private.
-pub(crate) fn emits_visibility(language: &str) -> bool {
-    matches!(
-        language,
-        "rust" | "python" | "typescript" | "tsx" | "javascript" | "vue"
-    )
-}
-
 /// The crate-private vocabulary behind a profile's shared `mutates` emitter; the profile's
 /// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
 pub(crate) fn mutation_shape(

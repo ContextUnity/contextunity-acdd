@@ -685,7 +685,7 @@ fn changed_nodes_page(
         ""
     };
     let edge = format!(
-        "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE (((e.{from} IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}){edge_ex}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
+        "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'src_name',(SELECT name FROM nodes WHERE node_hash=e.src_hash),'dst_name',(SELECT name FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE (((e.{from} IN (SELECT CAST(value AS INTEGER) FROM json_each(?1)) AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}){edge_ex}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
     );
     let (forward_current, forward_predecessor, reverse_current, reverse_predecessor) =
         predecessor_endpoints(direction);
@@ -697,7 +697,7 @@ fn changed_nodes_page(
         "n.node_hash",
     );
     let via = format!(
-        "CASE WHEN r.distance>1 THEN (SELECT json_array(predecessor,edge_kind) FROM (SELECT prior_node.id AS predecessor,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_predecessor} AND prior.distance=r.distance-1 JOIN nodes prior_node ON prior_node.node_hash=prior.id WHERE e.{forward_current}=n.node_hash AND e.kind IN({forward}){edge_ex}{reverse_via}) ORDER BY predecessor,edge_kind LIMIT 1) END AS __via"
+        "CASE WHEN r.distance>1 THEN (SELECT json_array(predecessor,predecessor_name,edge_kind) FROM (SELECT prior_node.id AS predecessor,prior_node.name AS predecessor_name,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_predecessor} AND prior.distance=r.distance-1 JOIN nodes prior_node ON prior_node.node_hash=prior.id WHERE e.{forward_current}=n.node_hash AND e.kind IN({forward}){edge_ex}{reverse_via}) ORDER BY predecessor,edge_kind LIMIT 1) END AS __via"
     );
     let sql = format!(
         "{cte} SELECT {columns},r.distance,{edge},{via} FROM reached r JOIN nodes n ON n.node_hash=r.id{node_ex} ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4"
@@ -726,14 +726,8 @@ fn changed_nodes_page(
             if row.distance == Some(1) {
                 bail!("depth-one change impact node has no persisted edge evidence");
             }
-            let (pred_id, pred_kind) = via
-                .map(|encoded| serde_json::from_str::<(String, String)>(&encoded))
-                .transpose()?
-                .context("reached change impact node has no predecessor")?;
-            row.via = Some(ViaPredecessorDto {
-                id: pred_id,
-                kind: pred_kind,
-            });
+            let via = via.context("reached change impact node has no predecessor")?;
+            row.via = Some(ViaPredecessorDto::decode(&via)?);
         }
         items.push(serde_json::to_value(row)?);
     }

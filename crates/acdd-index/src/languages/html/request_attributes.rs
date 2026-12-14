@@ -127,7 +127,7 @@ pub(super) fn extract_request_attributes(
             continue;
         };
         found_request = true;
-        let id = format!("{namespace}:{path}:{}:{method}", tag.start_byte());
+        let id = crate::models::NodeId::new(namespace, path, tag.start_byte(), method).to_string();
         let mut details = context.clone();
         details.insert(
             crate::models::details::NodeDetailKey::REQUEST_NODE_ROLE.into(),
@@ -162,7 +162,7 @@ pub(super) fn extract_request_attributes(
         });
     }
     if !found_request {
-        let id = format!("{namespace}:{path}:{}:context", tag.start_byte());
+        let id = crate::models::NodeId::new(namespace, path, tag.start_byte(), "context").to_string();
         let line = tag.start_position().row + 1;
         context.insert(
             crate::models::details::NodeDetailKey::REQUEST_NODE_ROLE.into(),

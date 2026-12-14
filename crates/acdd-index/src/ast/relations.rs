@@ -253,7 +253,7 @@ fn add_field(
     }) {
         return n.id.clone();
     }
-    let id = format!("field:{}:{line}:{qualname}", owner.path);
+    let id = crate::models::NodeId::new("field", owner.path, line, &qualname).to_string();
     facts.nodes.push(Node {
         native_semantic: None,
         id: id.clone(),

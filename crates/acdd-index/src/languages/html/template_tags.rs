@@ -182,7 +182,7 @@ fn emit_template_binding(
     line: usize,
     facts: &mut Facts,
 ) {
-    let id = format!("template:{path}:{line}:{name}");
+    let id = crate::models::NodeId::new("template", path, line, name).to_string();
     facts.nodes.push(source_node(
         path,
         "html",

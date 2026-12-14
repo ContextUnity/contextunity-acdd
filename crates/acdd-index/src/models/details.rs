@@ -11,6 +11,7 @@ pub struct NodeDetailFlags {
     pub has_cfg_test: bool,
     pub has_tool: bool,
     pub has_schema_derive: bool,
+    /// Single visibility accessor: extractors write `is_public`; compaction folds default exports in.
     pub is_public: bool,
     pub is_stub: bool,
     pub is_overload: bool,

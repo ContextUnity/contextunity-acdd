@@ -173,7 +173,7 @@ fn traverse_with_path_options_dto<'a>(
             ""
         };
         let edge_json = format!(
-            "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash=?1 THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE ((e.{from}=?1 AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
+            "CASE WHEN r.distance=1 THEN (SELECT json_object('src_public_id',(SELECT id FROM nodes WHERE node_hash=e.src_hash),'dst_public_id',(SELECT id FROM nodes WHERE node_hash=e.dst_hash),'src_name',(SELECT name FROM nodes WHERE node_hash=e.src_hash),'dst_name',(SELECT name FROM nodes WHERE node_hash=e.dst_hash),'kind',e.kind,'path',(SELECT path FROM path_dictionary WHERE path_id=e.path_id),'line',e.line,'confidence',(SELECT evidence FROM coverage_evidence WHERE evidence_id=e.confidence_id),'occurrence_count',e.occurrence_count,'direction',CASE WHEN e.src_hash=?1 THEN 'outbound' ELSE 'inbound' END{evidence}) FROM edges e WHERE ((e.{from}=?1 AND e.{to}=n.node_hash AND e.kind IN({forward})){reverse_edge}) ORDER BY e.kind,e.src_hash,e.dst_hash,e.path_id,e.line,e.evidence_id LIMIT 1) END AS __edge"
         );
         let page_sql = format!(
             "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id) SELECT {columns},r.distance,{edge_json} FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4"
@@ -219,8 +219,8 @@ fn traverse_with_path_options_dto<'a>(
             "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), \
         reached(id,distance) AS (SELECT id,min(depth) FROM walk GROUP BY id), \
         page AS (SELECT {columns},n.node_hash __hash,r.distance,count(*) OVER() __total FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4) \
-        SELECT p.*,CASE WHEN p.distance=0 THEN NULL ELSE (SELECT json_array(predecessor,edge_kind) FROM ( \
-            SELECT predecessor.id AS predecessor,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_to} AND prior.distance=p.distance-1 JOIN nodes predecessor ON predecessor.node_hash=e.{forward_to} WHERE e.{forward_from}=p.__hash AND e.kind IN({forward}) \
+        SELECT p.*,CASE WHEN p.distance=0 THEN NULL ELSE (SELECT json_array(predecessor,predecessor_name,edge_kind) FROM ( \
+            SELECT predecessor.id AS predecessor,predecessor.name AS predecessor_name,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_to} AND prior.distance=p.distance-1 JOIN nodes predecessor ON predecessor.node_hash=e.{forward_to} WHERE e.{forward_from}=p.__hash AND e.kind IN({forward}) \
             {reverse_union} \
         ) ORDER BY predecessor,edge_kind LIMIT 1) END __reason FROM page p"
         )
@@ -229,8 +229,8 @@ fn traverse_with_path_options_dto<'a>(
             "WITH RECURSIVE walk(id,depth) AS (SELECT ?1,0 UNION {steps}), \
         reached(id,distance) AS MATERIALIZED (SELECT id,min(depth) FROM walk GROUP BY id), \
         page AS (SELECT {columns},n.node_hash __hash,r.distance FROM reached r JOIN nodes n ON n.node_hash=r.id ORDER BY r.distance,n.id LIMIT ?3 OFFSET ?4) \
-        SELECT totals.__total,p.*,CASE WHEN p.distance=0 THEN NULL ELSE (SELECT json_array(predecessor,edge_kind) FROM ( \
-            SELECT predecessor.id AS predecessor,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_to} AND prior.distance=p.distance-1 JOIN nodes predecessor ON predecessor.node_hash=e.{forward_to} WHERE e.{forward_from}=p.__hash AND e.kind IN({forward}) \
+        SELECT totals.__total,p.*,CASE WHEN p.distance=0 THEN NULL ELSE (SELECT json_array(predecessor,predecessor_name,edge_kind) FROM ( \
+            SELECT predecessor.id AS predecessor,predecessor.name AS predecessor_name,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{forward_to} AND prior.distance=p.distance-1 JOIN nodes predecessor ON predecessor.node_hash=e.{forward_to} WHERE e.{forward_from}=p.__hash AND e.kind IN({forward}) \
             {reverse_union} \
         ) ORDER BY predecessor,edge_kind LIMIT 1) END __reason \
         FROM (SELECT count(*) __total FROM reached r JOIN nodes n ON n.node_hash=r.id) totals \
@@ -256,24 +256,13 @@ fn traverse_with_path_options_dto<'a>(
             continue;
         }
         let mut row: ReachedNodeDto = serde_json::from_value(raw)?;
-        let reason = row
-            .__reason
-            .take()
-            .map(|encoded| serde_json::from_str::<(String, String)>(&encoded))
-            .transpose()?;
-        let predecessor = row
-            .__predecessor
-            .take()
-            .or_else(|| reason.as_ref().map(|pair| pair.0.clone()));
-        let edge_kind = row.__edge_kind.take().or_else(|| reason.map(|pair| pair.1));
+        let reason = row.__reason.take();
         if row.fields.get("id").and_then(Value::as_str) == Some(id) {
             row.is_seed = Some(true);
         } else {
             row.is_seed = Some(false);
-            row.via = Some(ViaPredecessorDto {
-                id: predecessor.context("reached node has no predecessor")?,
-                kind: edge_kind.context("reached node has no edge kind")?,
-            });
+            let reason = reason.context("reached node has no predecessor")?;
+            row.via = Some(ViaPredecessorDto::decode(&reason)?);
         }
         items.push(serde_json::to_value(row)?);
     }

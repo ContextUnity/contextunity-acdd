@@ -570,7 +570,7 @@ impl LanguageProfile for TypeScript {
         facts: &mut Facts,
         exports: &[crate::semantic::ExportBinding],
     ) {
-        visibility::finalize_file_visibility(self.javascript, root, source, facts, exports);
+        visibility::finalize_file_visibility(root, source, facts, exports);
     }
 
     fn value_flow(&self, node: Syntax<'_>, source: &str) -> crate::semantic::ValueFlowFacts {

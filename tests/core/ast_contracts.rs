@@ -640,3 +640,124 @@ fn rule_and_zone_sources_record_declaring_lines_for_every_layout() {
         .collect();
     assert_eq!(error_lines, [6, 8]);
 }
+
+#[test]
+fn node_id_roundtrips_collision_anonymous_and_colon_names() {
+    use acdd_index::models::NodeId;
+    for (id, rendered) in [
+        (
+            NodeId::new("rs", "src/a.rs", 10, "foo"),
+            "rs:src/a.rs:10:foo",
+        ),
+        (
+            NodeId::new("rs", "src/a.rs", 10, "foo").with_column(12),
+            "rs:src/a.rs:10:12:foo",
+        ),
+        (
+            NodeId::new("rs", "src/a.rs", 10, "foo:col12"),
+            "rs:src/a.rs:10:foo:col12",
+        ),
+        (
+            NodeId::new("ts", "src/anonymous.ts", 1, "anonymous@1:16"),
+            "ts:src/anonymous.ts:1:anonymous@1:16",
+        ),
+        (
+            NodeId::new("ts", "a.ts", 3, "<anonymous>").with_column(7),
+            "ts:a.ts:3:7:<anonymous>",
+        ),
+        (
+            NodeId::new("rs", "name:with-colon.rs", 1, "A::b:c"),
+            "rs:name:with-colon.rs:1:A::b:c",
+        ),
+        (
+            NodeId::new("py", "captures/2025-04-30T12:34:56/config.py", 1, "answer")
+                .with_column(12),
+            "py:captures/2025-04-30T12:34:56/config.py:1:12:answer",
+        ),
+    ] {
+        assert_eq!(id.to_string(), rendered);
+        let column = NodeId::stored_column(rendered, id.path, id.line, id.name);
+        assert_eq!(column, id.column, "{rendered}");
+    }
+    assert_eq!(
+        NodeId::stored_column("module:src/a.rs", "src/a.rs", 1, "a"),
+        None
+    );
+}
+
+#[cfg(all(
+    feature = "lang-go",
+    feature = "lang-java",
+    feature = "lang-php",
+    feature = "lang-cpp",
+    feature = "lang-typescript"
+))]
+#[test]
+fn extractors_persist_explicit_language_visibility() {
+    let go = "package p\nfunc Foo() {}\nfunc foo() {}\n";
+    let java = "public class A {\n    public void run() {}\n    void hidden() {}\n    private void secret() {}\n}\ninterface I { void m(); private void p() {} }\n";
+    let php = "<?php\nclass P {\n    public function pub() {}\n    function implicit() {}\n    private function priv() {}\n    protected function prot() {}\n}\n";
+    let cpp = "class C {\n    void hidden();\npublic:\n    void open();\n};\nstruct S {\n    void s();\nprivate:\n    void t();\n};\nclass Split {\n    void secret();\n    template <class T> void tsecret(T) {}\npublic:\n    void visible();\n    template <class T> void topen(T) {}\n};\nvoid Split::secret() {}\nvoid Split::visible() {}\n";
+    // Namespace-qualified (incl. C++17 nested) definitions; overloads of mixed access, incl. `const` (`name:line`).
+    let cpp_qualified = "namespace open_api { struct Widget { void wrun(); }; }\nvoid open_api::Widget::wrun() {}\nnamespace api { void frun(); }\nvoid api::frun() {}\nclass Mixed {\npublic:\n    void go(int value);\nprivate:\n    void go(double value);\n};\nvoid Mixed::go(int value) {}\nvoid Mixed::go(double value) {}\nnamespace project::api { struct Widget { void run(); }; void publish(); }\nvoid project::api::Widget::run() {}\nvoid project::api::publish() {}\nclass Cv {\npublic:\n    void step(int value);\nprivate:\n    void step(int value) const;\n};\nvoid Cv::step(int value) {}\nvoid Cv::step(int value) const {}\n";
+    let ts = "export default function () {}\nfunction helper() {}\n";
+    for (path, language, source, public, private) in [
+        ("p.go", "go", go, &["Foo"][..], &["foo"][..]),
+        (
+            "A.java",
+            "java",
+            java,
+            &["run", "m"],
+            &["hidden", "secret", "p"],
+        ),
+        ("p.php", "php", php, &["pub", "implicit"], &["priv", "prot"]),
+        (
+            "c.cpp",
+            "cpp",
+            cpp,
+            &["open", "s", "visible", "topen"],
+            &["hidden", "t", "secret", "tsecret"],
+        ),
+        (
+            "n.cpp",
+            "cpp",
+            cpp_qualified,
+            &["wrun", "frun", "go:7", "go:11", "run", "publish", "step:18", "step:22"],
+            &["go:9", "go:12", "step:20", "step:23"],
+        ),
+        ("a.ts", "typescript", ts, &["anonymous@1:16"], &["helper"]),
+    ] {
+        let facts = ast::extract_typed(path, language, source)
+            .unwrap()
+            .into_public();
+        // The persisted declaration fact and the single accessor give one answer for every
+        // node of the name (a C++ declaration and its out-of-line definition alike).
+        let visibility = |name: &str| {
+            let nodes: Vec<_> = facts
+                .nodes
+                .iter()
+                .filter(|n| n.name == name || format!("{}:{}", n.name, n.line) == name)
+                .collect();
+            assert!(!nodes.is_empty(), "{path}:{name}");
+            nodes
+                .iter()
+                .map(|node| {
+                    let persisted =
+                        node.details.get(NodeDetailKey::IS_PUBLIC) == Some(&true.into());
+                    let flag =
+                        acdd_index::models::NodeDetailFlags::from_value(&node.details).is_public;
+                    assert_eq!(persisted, flag, "{path}:{name}");
+                    flag
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            public.iter().all(|n| visibility(n).iter().all(|&f| f)),
+            "{path}"
+        );
+        assert!(
+            private.iter().all(|n| visibility(n).iter().all(|&f| !f)),
+            "{path}"
+        );
+    }
+}

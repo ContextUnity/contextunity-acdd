@@ -873,14 +873,6 @@ impl NodeLintDetails {
     }
 }
 
-/// Whether a declaration is exported; an absent extractor flag resolves through the language default.
-pub(super) fn is_public_by_language_default(
-    explicit_is_public: Option<bool>,
-    language: &str,
-) -> bool {
-    explicit_is_public.unwrap_or_else(|| !crate::languages::emits_visibility(language))
-}
-
 impl IndexedNode {
     pub(super) fn visibility(&self) -> Visibility {
         if self.is_public() {
@@ -891,7 +883,7 @@ impl IndexedNode {
     }
 
     pub(super) fn is_public(&self) -> bool {
-        is_public_by_language_default(self.explicit_is_public, &self.language)
+        self.explicit_is_public == Some(true)
     }
 }
 

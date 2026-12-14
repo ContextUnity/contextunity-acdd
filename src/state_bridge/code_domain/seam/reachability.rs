@@ -1,8 +1,8 @@
 use super::super::super::common::CODE_SEAM_DIAGNOSTIC_EDGE_LIMIT;
-use super::super::common::node_matches_symbol;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
+use acdd_index::db::reader::SymbolSelector;
 use acdd_index::db::CodeMapReader;
 use acdd_index::models::tags::{EdgeKind, NodeKind};
 use acdd_index::models::{Facts, Node};
@@ -150,10 +150,7 @@ fn expand_db_seam_edges(
                 .path_policy
                 .is_scope_admitted(&db_edge.dst_path, &req.admitted_scope)
             && target_symbol.is_none_or(|sym| {
-                let normalized = sym.replace("::", ".");
-                db_edge.dst_name == sym
-                    || db_edge.dst_qualname == normalized
-                    || db_edge.dst_qualname.ends_with(&format!(".{normalized}"))
+                SymbolSelector::new(sym).matches(&db_edge.dst_name, &db_edge.dst_qualname)
             })
         {
             return Ok(Some(passed_seam_hop(
@@ -241,7 +238,8 @@ pub(super) fn bfs_seam_reachability(
                 && req
                     .path_policy
                     .is_scope_admitted(&dst.path, &req.admitted_scope)
-                && target_symbol.is_none_or(|sym| node_matches_symbol(dst, sym))
+                && target_symbol
+                    .is_none_or(|sym| SymbolSelector::new(sym).matches(&dst.name, &dst.qualname))
             {
                 return Ok(passed_seam_hop(
                     &dst.path,

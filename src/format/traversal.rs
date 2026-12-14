@@ -395,13 +395,6 @@ fn render_record(out: &mut String, value: &Value, fallback: &str, extra_excluded
     render_markdown_fields(out, value, 1, &excl);
 }
 
-fn short_symbol_id(id: &str) -> &str {
-    id.rsplit(':')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(id)
-}
-
 fn render_record_heading(out: &mut String, item: &Value, fallback: &str, include_role: bool) {
     let name = text_field(item, "name")
         .or_else(|| text_field(item, "qualname"))
@@ -479,14 +472,14 @@ fn render_impact_node(out: &mut String, value: &Value) {
     }
     if let Some(via) = value.get("via") {
         if via.is_object() {
-            let pred = short_symbol_id(text_field(via, "id").unwrap_or("unknown"));
+            let pred = text_field(via, "name").unwrap_or("unknown");
             let rel = text_field(via, "kind").unwrap_or("relation");
             out.push_str(&format!(
                 "  - Via {} using {}; this depth-grouped path has no call-site coordinate.\n",
                 inline_code(pred),
                 inline_code(rel)
             ));
-            render_markdown_fields(out, via, 2, &["id", "kind"]);
+            render_markdown_fields(out, via, 2, &["id", "kind", "name"]);
         } else {
             out.push_str("  - Via details: ");
             render_markdown_fields(out, via, 2, &[]);
@@ -505,11 +498,11 @@ fn render_edge(out: &mut String, edge: &Value) {
         _ => "",
     };
     out.push_str(&format!("  - {badge}{}", inline_code(kind)));
-    if let Some(s) = text_field(edge, "src_public_id") {
-        out.push_str(&format!(" from {}", inline_code(short_symbol_id(s))));
+    if let Some(s) = text_field(edge, "src_name") {
+        out.push_str(&format!(" from {}", inline_code(s)));
     }
-    if let Some(t) = text_field(edge, "dst_public_id") {
-        out.push_str(&format!(" to {}", inline_code(short_symbol_id(t))));
+    if let Some(t) = text_field(edge, "dst_name") {
+        out.push_str(&format!(" to {}", inline_code(t)));
     }
     if let Some(d) = text_field(edge, "direction") {
         out.push_str(&format!(" ({})", escape_text(d)));
@@ -533,6 +526,8 @@ fn render_edge(out: &mut String, edge: &Value) {
             "kind",
             "confidence",
             "src_public_id",
+            "src_name",
+            "dst_name",
             "dst_public_id",
             "direction",
             "path",
@@ -705,5 +700,31 @@ fn append_location(out: &mut String, item: &Value, prefix: &str) {
         }
     } else {
         out.push_str(&format!("{prefix}{}", inline_code(path)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_impact_node;
+    use serde_json::json;
+
+    #[test]
+    fn impact_node_renders_structured_symbol_names_not_id_fragments() {
+        let mut out = String::new();
+        render_impact_node(
+            &mut out,
+            &json!({
+                "id": "rs:src/a.rs:10:foo:col12",
+                "name": "foo",
+                "edge": {"kind": "calls", "src_name": "caller", "dst_name": "foo",
+                         "src_public_id": "rs:src/a.rs:3:caller:col9"},
+                "via": {"id": "rs:src/a.rs:10:foo:col12", "name": "foo", "kind": "calls"},
+            }),
+        );
+        assert!(
+            out.contains("from `caller` to `foo`") && out.contains("Via `foo`"),
+            "{out}"
+        );
+        assert!(!out.contains("col"), "{out}");
     }
 }

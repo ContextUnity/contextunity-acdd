@@ -211,6 +211,21 @@ impl LanguageProfile for Java {
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
+        let has_modifier = |word: &str| {
+            (0..node.child_count()).any(|i| {
+                node.child(i).is_some_and(|c| {
+                    c.kind() == "modifiers" && text(c, source).split_whitespace().any(|w| w == word)
+                })
+            })
+        };
+        // Interface and annotation members are implicitly public unless declared `private`.
+        let is_public = Some(
+            has_modifier("public")
+                || (!has_modifier("private")
+                    && node.parent().is_some_and(|body| {
+                        matches!(body.kind(), "interface_body" | "annotation_type_body")
+                    })),
+        );
         if matches!(
             node.kind(),
             "method_declaration" | "constructor_declaration"
@@ -219,21 +234,20 @@ impl LanguageProfile for Java {
             let receiver_type = owner
                 .and_then(|o| o.child_by_field_name("name"))
                 .map(|n| text(n, source).trim().to_owned());
-            let is_static = (0..node.child_count()).any(|i| {
-                node.child(i).is_some_and(|c| {
-                    c.kind() == "modifiers"
-                        && text(c, source).split_whitespace().any(|w| w == "static")
-                })
-            });
+            let is_static = has_modifier("static");
             return SymbolMetadata {
                 receiver_name: (!is_static).then(|| "this".into()),
                 receiver_type,
                 is_method: Some(true),
                 is_static: Some(is_static),
+                is_public,
                 ..Default::default()
             };
         }
-        SymbolMetadata::default()
+        SymbolMetadata {
+            is_public,
+            ..Default::default()
+        }
     }
 }
 

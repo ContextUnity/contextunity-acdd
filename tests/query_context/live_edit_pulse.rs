@@ -2165,3 +2165,77 @@ fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair()
         report.findings
     );
 }
+
+/// Edit pulse and the host signature-scope check share this one diff: overloads stay distinct
+/// and test-only callables (span or file role) never count as public surface.
+#[cfg(all(feature = "lang-java", feature = "lang-rust"))]
+#[test]
+fn public_signature_diff_keeps_overloads_and_skips_test_surface() {
+    use acdd_index::db::lint::changed_public_signatures;
+    let java = |first: &str, last: &str| {
+        format!("public class A {{\n    public void run({first}) {{}}\n    public void run({last}) {{}}\n}}\n")
+    };
+    let rust = |arg: &str| {
+        format!("pub fn api({arg}) {{}}\n#[cfg(test)]\nmod tests {{\n    pub fn helper({arg}) {{}}\n}}\n")
+    };
+    for (path, language, base, live, expected) in [
+        (
+            "A.java",
+            "java",
+            java("int a", "String s"),
+            java("int a", "String s"),
+            vec![],
+        ),
+        (
+            "A.java",
+            "java",
+            java("int a", "String s"),
+            java("long a", "String s"),
+            vec![("A.A.run", 2)],
+        ),
+        (
+            "A.java",
+            "java",
+            java("int a", "String s"),
+            java("int a", "char s"),
+            vec![("A.A.run", 3)],
+        ),
+        (
+            "A.java",
+            "java",
+            java("int a", "CharSequence s"),
+            java("long a", "String s"),
+            vec![("A.A.run", 2), ("A.A.run", 3)],
+        ),
+        // The replacement moves onto the removed overload's former line: both keep a line.
+        (
+            "A.java",
+            "java",
+            java("int a", "CharSequence s"),
+            "public class A {\n\n    public void run(long a) {}\n}\n".to_owned(),
+            vec![("A.A.run", 2), ("A.A.run", 3)],
+        ),
+        (
+            "src/lib.rs",
+            "rust",
+            rust("a: u8"),
+            rust("a: u16"),
+            vec![("src.lib.api", 1)],
+        ),
+        (
+            "tests/api.rs",
+            "rust",
+            rust("a: u8"),
+            rust("a: u16"),
+            vec![],
+        ),
+    ] {
+        let base_typed = acdd_index::ast::extract_typed(path, language, &base).unwrap();
+        let live_typed = acdd_index::ast::extract_typed(path, language, &live).unwrap();
+        let changed: Vec<_> = changed_public_signatures(path, &base_typed, &live_typed)
+            .into_iter()
+            .map(|(node, line)| (node.qualname.as_str(), line))
+            .collect();
+        assert_eq!(changed, expected, "{path}: {live}");
+    }
+}

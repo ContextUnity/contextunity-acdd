@@ -5,6 +5,7 @@ mod rules;
 mod signatures;
 pub mod types;
 
+pub use signatures::{changed_public_signatures, normalize_sig, public_callable_nodes};
 pub use types::EditPulseRequest;
 
 use super::duplicates::{

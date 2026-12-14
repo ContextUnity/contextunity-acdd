@@ -17,6 +17,54 @@ pub(crate) fn strip_selector_uri_prefix(selector: &str) -> &str {
     unprefixed.strip_prefix("./").unwrap_or(unprefixed)
 }
 
+/// Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) so a value matches literally under `ESCAPE '\'`.
+pub(crate) fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// Canonical symbol selector: `name == raw`, `qualname == dotted`, or `qualname` ending in
+/// `.dotted` on a segment boundary. [`Self::sql_predicate`] and [`Self::matches`] are twins.
+#[derive(Debug, Clone)]
+pub struct SymbolSelector {
+    raw: String,
+    dotted: String,
+}
+
+impl SymbolSelector {
+    pub fn new(raw: &str) -> Self {
+        Self {
+            raw: raw.to_owned(),
+            dotted: raw.replace("::", "."),
+        }
+    }
+
+    pub fn matches(&self, name: &str, qualname: &str) -> bool {
+        name == self.raw
+            || qualname == self.dotted
+            || qualname
+                .strip_suffix(self.dotted.as_str())
+                .is_some_and(|head| head.ends_with('.'))
+    }
+
+    /// SQL predicate over `name_col`/`qual_col` using positional params `first`, `first+1`
+    /// bound to [`Self::sql_params`]; BINARY `=`/`substr` keep it case-sensitive like `matches`.
+    pub fn sql_predicate(name_col: &str, qual_col: &str, first: usize) -> String {
+        let dotted = first + 1;
+        format!(
+            "({name_col}=?{first} OR {qual_col}=?{dotted} OR (length({qual_col})>length(?{dotted}) \
+             AND substr({qual_col},-length(?{dotted}))=?{dotted} \
+             AND substr({qual_col},-length(?{dotted})-1,1)='.'))"
+        )
+    }
+
+    pub fn sql_params(&self) -> [&str; 2] {
+        [&self.raw, &self.dotted]
+    }
+}
+
 /// SQLite BINARY ordering makes [path + '/', path + '0') a literal descendant range.
 pub fn path_bounds(path: &str) -> (String, String) {
     let path = path.trim_end_matches('/');
@@ -173,6 +221,17 @@ pub(crate) fn select_detail_with_path(
         .into());
     }
     let unpeeled = strip_selector_uri_prefix(trimmed);
+    // An exact persisted id wins before line-anchor parsing: `…:anonymous@1:16` ends in `:{digits}`.
+    let exact_id = rows(
+        conn,
+        "SELECT n.id, n.kind FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id=?1 AND (?2='' OR p.path=?2 OR substr(p.path,1,length(?2)+1)=?2||'/') LIMIT 1",
+        &[&unpeeled, &scope],
+        1,
+    )?;
+    if let Some(hit) = exact_id.first() {
+        let id = hit["id"].as_str().context("invalid node id")?;
+        return load_selected_node(conn, id, detail);
+    }
     let (normalized, target_line) = parse_line_target(unpeeled);
     if normalized.ends_with(".md") {
         return Err(SelectorError::DocLink {
@@ -182,17 +241,6 @@ pub(crate) fn select_detail_with_path(
     }
     if let Some(line) = target_line {
         return select_line_anchor(conn, selector, normalized, line, &scope, detail);
-    }
-
-    let exact_id = rows(
-        conn,
-        "SELECT n.id, n.kind FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE n.id=?1 AND (?2='' OR p.path=?2 OR substr(p.path,1,length(?2)+1)=?2||'/') LIMIT 1",
-        &[&normalized, &scope],
-        1,
-    )?;
-    if let Some(hit) = exact_id.first() {
-        let id = hit["id"].as_str().context("invalid node id")?;
-        return load_selected_node(conn, id, detail);
     }
 
     let (mut result, path_qualified) = query_selector_candidates(conn, normalized, &scope)?;
