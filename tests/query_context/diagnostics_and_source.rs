@@ -17,7 +17,7 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
     }
     workspace.build();
     let conn = workspace.open();
-    let summary = reader::analyze_paged(&conn, "pkg", None, &options(7)).unwrap();
+    let summary = crate::common::analyze_summary(&conn, "pkg", None, &options(7)).unwrap();
     assert_eq!(summary["scope"], "summary");
     assert_eq!(summary["total_unresolved"], 540);
     assert_eq!(summary["top_files"].as_array().unwrap().len(), 5);
@@ -26,7 +26,7 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
     let mut query = options(7);
     let mut lines = Vec::new();
     loop {
-        let value = reader::analyze_paged(&conn, "pkg/file_00.py", None, &query).unwrap();
+        let value = crate::common::analyze_summary(&conn, "pkg/file_00.py", None, &query).unwrap();
         assert_eq!(value["scope"], "file");
         let page = &value["resolution"];
         assert_eq!(page["total"], 45);
@@ -45,7 +45,7 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
 
     let mut exact_file_options = options(7);
     let exact_file =
-        reader::analyze_paged(&conn, "pkg/file_00.py", None, &exact_file_options).unwrap();
+        crate::common::analyze_summary(&conn, "pkg/file_00.py", None, &exact_file_options).unwrap();
     assert_eq!(exact_file["scope"], "file");
     assert_eq!(exact_file["total_errors"], 0);
     assert_eq!(exact_file["resolution"]["total"], 45);
@@ -56,13 +56,13 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
         &exact_file["resolution"]
     ));
     let exact_file_continuation =
-        reader::analyze_paged(&conn, "pkg/file_00.py", None, &exact_file_options).unwrap();
+        crate::common::analyze_summary(&conn, "pkg/file_00.py", None, &exact_file_options).unwrap();
     assert_eq!(exact_file_continuation["scope"], "file");
     assert_eq!(exact_file_continuation["resolution"]["total"], 45);
     assert_eq!(exact_file_continuation["resolution"]["offset"], 7);
     assert!(exact_file_continuation.get("top_files").is_none());
 
-    let clean = reader::analyze_paged(&conn, "pkg/clean.py", None, &options(7)).unwrap();
+    let clean = crate::common::analyze_summary(&conn, "pkg/clean.py", None, &options(7)).unwrap();
     assert_eq!(clean["scope"], "file");
     assert_eq!(clean["total_errors"], 0);
     assert_eq!(clean["total_unresolved"], 0);
@@ -73,7 +73,7 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
     assert!(clean.get("top_files").is_none());
 
     for mode in ["diagnostics", "cycles"] {
-        let error = reader::analyze_paged(&conn, mode, None, &options(7))
+        let error = crate::common::analyze_summary(&conn, mode, None, &options(7))
             .unwrap_err()
             .to_string();
         assert!(
@@ -84,7 +84,7 @@ fn diagnostics_summarize_directories_and_page_exact_files() {
         );
         assert!(!error.contains("PATH_NOT_INDEXED"), "{error}");
     }
-    let missing = reader::analyze_paged(&conn, "nonexistent.rs", None, &options(7))
+    let missing = crate::common::analyze_summary(&conn, "nonexistent.rs", None, &options(7))
         .unwrap_err()
         .to_string();
     assert_eq!(
@@ -104,11 +104,20 @@ fn sql_pages_count_full_results_preserve_order_and_reject_writes() {
     );
     workspace.build();
     let conn = workspace.open();
+    let run_sql = |sql: &str, page: &QueryOptions| {
+        let options = traversal::GraphQueryOptions {
+            depth: 2,
+            direction: traversal::ImpactDirection::Inbound,
+            coverage: CoverageOptions::default(),
+            page,
+        };
+        traversal::query_with_path_options(&conn, "sql", Some(sql), None, &options)
+    };
     let sql = "WITH funcs AS (SELECT name FROM nodes WHERE kind='function') SELECT name FROM funcs ORDER BY name DESC";
     let mut query = options(8);
     let mut names = Vec::new();
     loop {
-        let value = reader::analyze_paged(&conn, sql, None, &query).unwrap();
+        let value = run_sql(sql, &query).unwrap();
         let page = &value["rows"];
         assert_eq!(page["total"], 73);
         names.extend(
@@ -153,7 +162,7 @@ fn sql_pages_count_full_results_preserve_order_and_reject_writes() {
     .chain(std::iter::once(attach_sql.as_str()))
     {
         assert!(
-            reader::analyze_paged(&conn, sql, None, &options(8)).is_err(),
+            run_sql(sql, &options(8)).is_err(),
             "accepted unsafe SQL: {sql}"
         );
         assert_eq!(
@@ -1082,7 +1091,7 @@ fn overview_reports_language_breakdown_and_compiled_profiles() {
         recorded.execute("INSERT INTO coverage_owner_language(path_id,line,expression_id,status,evidence_id,language) SELECT path_id,line,expression_id,status,evidence_id,'python' FROM resolution_coverage", []).unwrap();
         recorded.execute("INSERT INTO coverage_language_counts(path_id,language,status,records) SELECT path_id,'python',status,count(*) FROM resolution_coverage GROUP BY path_id,status", []).unwrap();
         let diagnostics =
-            reader::analyze_paged(&recorded, "scope.py", None, &options(100)).unwrap();
+            crate::common::analyze_summary(&recorded, "scope.py", None, &options(100)).unwrap();
         let diagnostic_rows = diagnostics["resolution"]["items"].as_array().unwrap();
         for (reason, count) in [
             ("dynamic_callback", 6),

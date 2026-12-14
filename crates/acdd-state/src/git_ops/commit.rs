@@ -900,24 +900,9 @@ fn process_markdown_links(
     mut on_link: impl FnMut(usize, &str) -> Option<String>,
 ) -> String {
     let mut out = String::with_capacity(text.len());
-    let (mut in_fence, mut fence_ch) = (false, b'`');
+    let mut fences = acdd_core::markdown::FenceTracker::default();
     for (idx, line) in text.split_inclusive('\n').enumerate() {
-        let t = line.trim_start();
-        if let Some(fc) = t
-            .starts_with("```")
-            .then_some(b'`')
-            .or_else(|| t.starts_with("~~~").then_some(b'~'))
-        {
-            if !in_fence {
-                in_fence = true;
-                fence_ch = fc;
-            } else if fc == fence_ch {
-                in_fence = false;
-            }
-            out.push_str(line);
-            continue;
-        }
-        if in_fence {
+        if fences.step(line) != acdd_core::markdown::FenceLine::Text {
             out.push_str(line);
             continue;
         }

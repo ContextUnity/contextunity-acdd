@@ -79,3 +79,28 @@ pub fn select_node(
             .clone(),
     )
 }
+
+/// Test helper running the default `summary` analysis (path diagnostics, never SQL) through the
+/// canonical `acdd_index::db::analyze::analyze_with_mode` owner.
+#[allow(dead_code)]
+pub fn analyze_summary(
+    conn: &rusqlite::Connection,
+    target: &str,
+    include_cycles: Option<bool>,
+    page: &acdd_core::response::QueryOptions,
+) -> anyhow::Result<serde_json::Value> {
+    use acdd_index::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
+    analyze_with_mode(
+        conn,
+        &AnalyzeRequest {
+            mode: AnalyzeMode::Summary,
+            target,
+            to: None,
+            include_cycles,
+            page,
+            root: None,
+            base: None,
+            policy: None,
+        },
+    )
+}

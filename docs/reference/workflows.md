@@ -89,6 +89,7 @@ git:
   isolation: worktree          # worktree | in_place
   worktrees: manual            # manual | managed
 save: commit                   # Default save policy (none | readonly | snapshot | commit | handoff)
+goal_scope: explicit           # explicit | spec_planning: `start --goal` without `--scope` derives docs/spec/workflow roots
 tags: [default, docs]
 paths: {}                      # Named non-spec path globs (e.g. instructions, adrs, docs) exposed as paths.<name>
 protected_paths: []

@@ -315,11 +315,17 @@ fn analyze_sql_rejects_writes_and_administrative_statements_without_mutation() {
         "DROP TABLE nodes".to_owned(),
         "PRAGMA user_version=32767".to_owned(),
         "PRAGMA journal_mode=WAL".to_owned(),
+        "PRAGMA user_version".to_owned(),
+        "BEGIN".to_owned(),
     ];
     targets.push(format!("ATTACH DATABASE '{}' AS pwn", attachment.display()));
     let before = persisted_state(w).expect("capture persisted SQLite state");
     let marker = PersistedWriteMarker::new(w);
     for target in &targets {
+        assert!(
+            w.query(&["query", "run", target]).is_err(),
+            "CLI accepted unsafe SQL: {target}"
+        );
         let (_, response) = m
             .call("code_map_analyze", json!({"target":target}))
             .expect("MCP transport");
@@ -1411,5 +1417,128 @@ gates:
     assert_eq!(bb_wait["items"].as_array().map(Vec::len), Some(1));
     assert_eq!(bb_wait["items"][0]["payload"], "ping @mcp-w2");
 
+    m.finish().expect("server must finish successfully");
+}
+
+/// One resolver decides the query mode for CLI and MCP: SQLite's parser (not keywords) recognizes bare SQL,
+/// explicit `sql` always selects SQL, and conflicts or writes fail closed with the same message on both surfaces.
+#[test]
+fn query_mode_resolves_identically_through_cli_and_mcp() {
+    let fixture = AnalysisFixture::indexed();
+    let w = fixture.workspace();
+    let mut m = fixture
+        .start_mcp()
+        .expect("indexed MCP fixture should initialize");
+    let mark = "SELECT 'm' AS marker";
+    let commented = "/* select-free note */ VALUES ('m')";
+    let sql_rows = |value: &Value| value["rows"]["items"][0].as_object().map(|row| row.len());
+    // (CLI args, MCP tool, MCP args, Ok(is SQL rows) | Err(message))
+    type Case<'a> = (Vec<&'a str>, &'a str, Value, Result<bool, &'a str>);
+    let cases: Vec<Case> = vec![
+        (
+            vec!["query", "run", "sql", mark],
+            "code_map_query",
+            json!({"operation":"sql","selector":mark}),
+            Ok(true),
+        ),
+        (
+            vec!["query", "run", mark],
+            "code_map_query",
+            json!({"operation":mark}),
+            Ok(true),
+        ),
+        (
+            vec!["query", "run", commented],
+            "code_map_query",
+            json!({"query":commented}),
+            Ok(true),
+        ),
+        (
+            vec!["query", "run", "untested"],
+            "code_map_query",
+            json!({"operation":"untested"}),
+            Ok(false),
+        ),
+        (
+            vec!["query", "run", "DELETE FROM nodes"],
+            "code_map_query",
+            json!({"operation":"DELETE FROM nodes"}),
+            Err("write or administrative SQL is not allowed"),
+        ),
+        (
+            vec!["query", "run", "SELECT 1; SELECT 2"],
+            "code_map_query",
+            json!({"operation":"SELECT 1; SELECT 2"}),
+            Err("exactly one SELECT or WITH statement is allowed"),
+        ),
+        (
+            vec!["query", "run", mark, "first"],
+            "code_map_query",
+            json!({"operation":mark,"selector":"first"}),
+            Err("SQL operation text conflicts with selector"),
+        ),
+        (
+            vec!["query", "run", "sql", "SELECT nope FROM nodes"],
+            "code_map_query",
+            json!({"sql":"SELECT nope FROM nodes"}),
+            Err("Schema hint"),
+        ),
+        (
+            vec!["query", "analyze", commented],
+            "code_map_analyze",
+            json!({"target":commented}),
+            Ok(true),
+        ),
+        (
+            vec!["query", "analyze", mark, "--to", "x"],
+            "code_map_analyze",
+            json!({"target":mark,"to":"x"}),
+            Err("'to' is only supported for mode='path'"),
+        ),
+        (
+            vec!["query", "analyze", mark, "--base", "HEAD"],
+            "code_map_analyze",
+            json!({"target":mark,"base":"HEAD"}),
+            Err("'base' is only supported"),
+        ),
+        (
+            vec!["query", "analyze", mark, "--mode", "summary"],
+            "code_map_analyze",
+            json!({"target":mark,"mode":"summary"}),
+            Err("PATH_NOT_INDEXED"),
+        ),
+    ];
+    for (cli, tool, args, expected) in cases {
+        let cli_result = w.query(&cli);
+        let mcp_result = m.payload(tool, args.clone());
+        match expected {
+            Ok(is_sql) => {
+                let (cli_value, mcp_value) = (cli_result.unwrap(), mcp_result.unwrap());
+                assert_eq!(
+                    sql_rows(&cli_value).is_some(),
+                    is_sql,
+                    "{cli:?}: {cli_value}"
+                );
+                assert_eq!(
+                    sql_rows(&mcp_value).is_some(),
+                    is_sql,
+                    "{args}: {mcp_value}"
+                );
+                if is_sql {
+                    assert_eq!(
+                        cli_value["rows"]["items"], mcp_value["rows"]["items"],
+                        "{cli:?}"
+                    );
+                }
+            }
+            Err(message) => {
+                let cli_error = cli_result.unwrap_err().to_string();
+                let mcp_error = mcp_result.unwrap_err();
+                let mcp_error = mcp_error.tool_message().unwrap_or_default();
+                assert!(cli_error.contains(message), "{cli:?}: {cli_error}");
+                assert!(mcp_error.contains(message), "{args}: {mcp_error}");
+            }
+        }
+    }
     m.finish().expect("server must finish successfully");
 }

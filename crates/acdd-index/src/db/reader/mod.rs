@@ -1,6 +1,7 @@
 //! Read-only code-map SQLite admission, query execution, selectors, and projections.
 
 pub(crate) mod diagnostics;
+pub use diagnostics::SqlStatementClass;
 pub(crate) mod docs;
 pub(crate) mod inspect;
 mod open;
@@ -10,28 +11,6 @@ pub use selectors::SymbolSelector;
 pub(crate) mod sql;
 pub(crate) mod types;
 
-/// Runs a bounded read-only analysis query with generation-aware pagination.
-pub fn analyze_paged(
-    conn: &rusqlite::Connection,
-    target: &str,
-    include_cycles: Option<bool>,
-    options: &acdd_core::response::QueryOptions,
-) -> anyhow::Result<serde_json::Value> {
-    use crate::db::analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest};
-    analyze_with_mode(
-        conn,
-        &AnalyzeRequest {
-            mode: AnalyzeMode::Summary,
-            target,
-            to: None,
-            include_cycles,
-            page: options,
-            root: None,
-            base: None,
-            policy: None,
-        },
-    )
-}
 pub use docs::{get_doc_paged, search_docs_with_options};
 pub use inspect::{
     batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range, governing_invariants,

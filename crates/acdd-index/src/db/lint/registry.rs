@@ -120,8 +120,9 @@ impl Cx<'_> {
         let hints_only = enabled.iter().all(|&id| id == hint);
         let scope = &self.index.scope;
         let root = self.sources.root();
+        let thresholds = duplicates::DuplicateThresholds::from_arch(self.arch);
         let reuse_hints = duplicates::collect_duplicate_violations(
-            self.conn, scope, self.diff, root, hints_only, out,
+            self.conn, scope, self.diff, root, hints_only, thresholds, out,
         )?;
         self.reuse_hints
             .extend(reuse_hints.into_iter().filter(|_| enabled.contains(&hint)));

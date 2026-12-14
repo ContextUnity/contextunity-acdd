@@ -889,7 +889,7 @@ pub(super) async fn call_tool(
             p.has_enabled_plugin_tool(&tool_name)
                 || matches!(
                     p.validate_plugin_tool_name(&tool_name),
-                    Err(ref err) if err.message.contains("disabled")
+                    Err(ref err) if err.diag_code.as_deref() == Some(acdd_core::errors::DIAG_PLUGIN_DOMAIN_DISABLED)
                 )
         });
 

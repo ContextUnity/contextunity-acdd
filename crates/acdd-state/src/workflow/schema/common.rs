@@ -30,6 +30,15 @@ impl<T> PatchField<T> {
             Self::Set(val) => *target = Some(map_fn(val)),
         }
     }
+
+    /// Apply this patch to `target`, resetting it to `cleared()` on an explicit `null`.
+    pub fn apply(self, target: &mut T, cleared: impl FnOnce() -> T) {
+        match self {
+            Self::Unset => {}
+            Self::Clear => *target = cleared(),
+            Self::Set(val) => *target = val,
+        }
+    }
 }
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for PatchField<T> {

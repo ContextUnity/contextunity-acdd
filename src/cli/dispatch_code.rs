@@ -12,12 +12,6 @@ use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub(super) fn looks_like_sql(value: &str) -> bool {
-    value.split_whitespace().next().is_some_and(|keyword| {
-        keyword.eq_ignore_ascii_case("select") || keyword.eq_ignore_ascii_case("with")
-    })
-}
-
 pub(super) fn resolve_cli_adapter_path(
     root: &Path,
     adapter_arg: Option<&Path>,
@@ -540,7 +534,7 @@ fn dispatch_query(
             generation,
         } => {
             let page = cli_page_with_offset(limit, offset, generation)?;
-            crate::state_bridge::dispatch_analyze(
+            let (query_mode, result) = crate::state_bridge::dispatch_analyze(
                 reader,
                 ctx.root,
                 ctx.adapter,
@@ -555,7 +549,9 @@ fn dispatch_query(
                     lint,
                     page: &page,
                 },
-            )
+            )?;
+            ctx.query_mode.set(Some(query_mode));
+            Ok(result)
         }
         QueryCommand::Sql { sql, limit } => Ok(reader.query_with_path_options(
             "sql",
@@ -579,12 +575,14 @@ fn dispatch_query(
             level,
             min_lines,
         } => {
-            let (effective_op, effective_selector) =
-                if selector.is_none() && looks_like_sql(&operation) {
-                    ("sql", Some(operation.as_str()))
-                } else {
-                    (operation.as_str(), selector.as_deref())
-                };
+            let request = crate::state_bridge::resolve_query_request(
+                reader,
+                &operation,
+                None,
+                selector.as_deref(),
+            )?;
+            ctx.query_mode.set(Some(request.mode));
+            let (effective_op, effective_selector) = (request.operation, request.selector);
             let page = cli_page_with_offset(limit, offset, generation)?;
             if effective_op.trim() == "duplicates" {
                 Ok(reader.duplicates_paged(

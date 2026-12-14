@@ -323,8 +323,7 @@ pub(super) fn find_external_callers(
         let Some(facts) = overlay.load(&path) else {
             // A baseline-matched candidate that still exists but cannot be verified (sensitive,
             // oversized, unparsable) is an unverified caller, not a removed one.
-            if languages::for_path(Path::new(&path)).is_some()
-                && live_path_exists(worktree, &path)
+            if languages::for_path(Path::new(&path)).is_some() && live_path_exists(worktree, &path)
             {
                 for sym in &missing {
                     results

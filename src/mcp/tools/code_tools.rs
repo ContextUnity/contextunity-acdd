@@ -30,12 +30,6 @@ fn readonly_snapshot(server: &Server) -> Option<acdd_index::db::LockedCodeMapSes
     )
 }
 
-pub(super) fn looks_like_sql(value: &str) -> bool {
-    value.split_whitespace().next().is_some_and(|keyword| {
-        keyword.eq_ignore_ascii_case("select") || keyword.eq_ignore_ascii_case("with")
-    })
-}
-
 fn resolve_symbol_view_options(
     page_input: &super::inputs::PageInput,
     source_input: &super::inputs::SourceInput,
@@ -66,6 +60,41 @@ async fn responding_blocking(
         + Send
         + 'static,
 ) -> CallToolResult {
+    let run = move |server: &Server, adapter: &_, policy: &_, _: &mut OperationKind| {
+        run(server, adapter, policy)
+    };
+    responding_blocking_resolved(
+        server,
+        output_format,
+        uri_options,
+        operation,
+        title,
+        explain,
+        discovery,
+        run,
+    )
+    .await
+}
+
+/// Like [`responding_blocking`], but `run` may replace `operation` once its mode is resolved.
+#[allow(clippy::too_many_arguments)]
+async fn responding_blocking_resolved(
+    server: &Server,
+    output_format: OutputFormat,
+    uri_options: PageUriOptions,
+    operation: OperationKind,
+    title: &'static str,
+    explain: Option<bool>,
+    discovery: Option<DiscoveryKind>,
+    run: impl FnOnce(
+            &Server,
+            &scanner::Adapter,
+            &ResponsePolicy,
+            &mut OperationKind,
+        ) -> anyhow::Result<Value>
+        + Send
+        + 'static,
+) -> CallToolResult {
     let server = server.clone();
     match tokio::task::spawn_blocking(move || {
         responding_with_presentation(
@@ -74,7 +103,7 @@ async fn responding_blocking(
             uri_options,
             operation,
             title,
-            |adapter, policy| run(&server, adapter, policy),
+            |adapter, policy, operation| run(&server, adapter, policy, operation),
             explain,
             discovery,
         )
@@ -98,15 +127,15 @@ fn responding_with_presentation(
     server: &Server,
     output_format: OutputFormat,
     uri_options: PageUriOptions,
-    operation: OperationKind,
+    mut operation: OperationKind,
     title: &'static str,
-    run: impl FnOnce(&scanner::Adapter, &ResponsePolicy) -> anyhow::Result<Value>,
+    run: impl FnOnce(&scanner::Adapter, &ResponsePolicy, &mut OperationKind) -> anyhow::Result<Value>,
     explain: Option<bool>,
     discovery: Option<DiscoveryKind>,
 ) -> CallToolResult {
     match server.adapter_snapshot() {
         Ok(adapter) => {
-            let mut value = run(&adapter, &adapter.response);
+            let mut value = run(&adapter, &adapter.response, &mut operation);
             if output_format == OutputFormat::Markdown {
                 let include_uris = uri_options.enabled(&adapter.response);
                 if discovery == Some(DiscoveryKind::Overview) {
@@ -548,39 +577,36 @@ pub(super) async fn code_map_explain(server: &Server, p: Explain) -> CallToolRes
 
 pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult {
     let format = p.page.output_format();
-    let implicit_sql = p.sql.is_some()
-        || looks_like_sql(&p.operation)
-        || (p.operation.trim().is_empty() && p.query.as_deref().is_some_and(looks_like_sql));
-    let operation = if implicit_sql || p.operation.trim() == "sql" {
-        OperationKind::Sql
-    } else {
-        OperationKind::Navigation
-    };
-    let is_inspect = !implicit_sql && p.operation.trim() == "inspect";
+    let is_inspect = p.sql.is_none() && p.operation.trim() == "inspect";
     let discovery = is_inspect.then_some(DiscoveryKind::Inspect);
     let uri_options = p.page.uri_options(None);
-    responding_blocking(
+    responding_blocking_resolved(
         server,
         format,
         uri_options,
-        operation,
+        OperationKind::Navigation,
         "code_map_query",
         None,
         discovery,
-        move |server, adapter, policy| {
+        move |server, adapter, policy, operation| {
             let selector = p.selector()?;
             let path = p.path()?;
-            let (effective_op, effective_selector) = if implicit_sql || p.operation.trim() == "sql"
-            {
-                (
-                    "sql",
-                    p.sql_statement()?
-                        .or_else(|| looks_like_sql(&p.operation).then_some(p.operation.as_str())),
-                )
-            } else {
-                (p.operation.as_str(), p.target.as_deref().or(selector))
-            };
             server.read_with_adapter(adapter, |c| {
+                let request = state_bridge::resolve_query_request(
+                    c,
+                    &p.operation,
+                    p.sql.as_deref(),
+                    selector,
+                )?;
+                let (effective_op, effective_selector) = match request.mode {
+                    state_bridge::QueryMode::Sql => {
+                        *operation = OperationKind::Sql;
+                        (request.operation, request.selector)
+                    }
+                    state_bridge::QueryMode::Named => {
+                        (request.operation, p.target.as_deref().or(selector))
+                    }
+                };
                 let page = p.page.resolve(policy)?;
                 if p.target.is_some()
                     && effective_op.trim() != "untested"
@@ -636,25 +662,20 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
 
 pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolResult {
     let format = p.page.output_format();
-    let operation = if p.mode.is_none() && p.target().as_deref().is_ok_and(looks_like_sql) {
-        OperationKind::Sql
-    } else {
-        OperationKind::Navigation
-    };
     let uri_options = p.page.uri_options(None);
-    responding_blocking(
+    responding_blocking_resolved(
         server,
         format,
         uri_options,
-        operation,
+        OperationKind::Navigation,
         "code_map_analyze",
         None,
         None,
-        move |server, adapter, policy| {
+        move |server, adapter, policy, operation| {
             let target = p.target()?;
             server.read_with_adapter(adapter, |c| {
                 let options = p.page.resolve(policy)?;
-                state_bridge::dispatch_analyze(
+                let (mode, result) = state_bridge::dispatch_analyze(
                     c,
                     &server.root,
                     adapter,
@@ -669,7 +690,11 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
                         lint: p.lint,
                         page: &options,
                     },
-                )
+                )?;
+                if mode == state_bridge::QueryMode::Sql {
+                    *operation = OperationKind::Sql;
+                }
+                Ok(result)
             })
         },
     )

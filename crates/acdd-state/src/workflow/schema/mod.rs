@@ -35,6 +35,9 @@ pub struct WorkflowDef {
     /// Top-level default save action for terminal root gate (`none | commit`).
     #[serde(default)]
     pub save: PatchField<SaveAction>,
+    /// Goal-run scope derivation capability (`explicit` | `spec_planning`).
+    #[serde(default)]
+    pub goal_scope: Option<GoalScopePolicy>,
     /// Allowed task tags (`"default"` is always implicitly permitted).
     #[serde(default)]
     pub tags: PatchField<BTreeSet<String>>,
@@ -95,6 +98,9 @@ pub struct ResolvedWorkflow {
     pub git: GitPolicy,
     /// Default terminal root-gate persistence action.
     pub save: SaveAction,
+    /// Declared goal-run scope derivation capability.
+    #[serde(skip_serializing_if = "GoalScopePolicy::is_explicit")]
+    pub goal_scope: GoalScopePolicy,
     /// Admitted tags (`"default"` is always included).
     pub tags: BTreeSet<String>,
     /// Protected path globs forbidding agent writes.
@@ -133,6 +139,7 @@ impl Default for ResolvedWorkflow {
             workflow_id: "code".to_owned(),
             git: GitPolicy::default(),
             save: SaveAction::Commit,
+            goal_scope: GoalScopePolicy::Explicit,
             tags: BTreeSet::from(["default".to_owned()]),
             protected_paths: Vec::new(),
             default_tools: Vec::new(),
@@ -148,6 +155,23 @@ impl Default for ResolvedWorkflow {
             limits: ResourceLimits::default(),
             gates: Vec::new(),
         }
+    }
+}
+
+/// How `acdd start --goal` without `--scope` derives the run scope (declared workflow capability).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalScopePolicy {
+    /// Only an explicit `--scope` admits paths.
+    #[default]
+    Explicit,
+    /// Derive documentation, spec, and workflow roots for spec planning.
+    SpecPlanning,
+}
+
+impl GoalScopePolicy {
+    fn is_explicit(&self) -> bool {
+        *self == Self::Explicit
     }
 }
 

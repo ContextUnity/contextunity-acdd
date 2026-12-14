@@ -722,7 +722,9 @@ fn extractors_persist_explicit_language_visibility() {
             "n.cpp",
             "cpp",
             cpp_qualified,
-            &["wrun", "frun", "go:7", "go:11", "run", "publish", "step:18", "step:22"],
+            &[
+                "wrun", "frun", "go:7", "go:11", "run", "publish", "step:18", "step:22",
+            ],
             &["go:9", "go:12", "step:20", "step:23"],
         ),
         ("a.ts", "typescript", ts, &["anonymous@1:16"], &["helper"]),

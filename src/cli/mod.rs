@@ -71,29 +71,9 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Query {
             command: QueryCommand::Sql { .. },
         } => (OperationKind::Sql, "code_map_query", None),
-        Command::Query {
-            command: QueryCommand::Run { operation, .. },
-        } => (
-            if operation == "sql" || dispatch_code::looks_like_sql(operation) {
-                OperationKind::Sql
-            } else {
-                OperationKind::Navigation
-            },
-            "code_map_query",
-            None,
-        ),
-        Command::Query {
-            command: QueryCommand::Analyze { target, mode, .. },
-        } => (
-            if mode.is_none() && dispatch_code::looks_like_sql(target) {
-                OperationKind::Sql
-            } else {
-                OperationKind::Navigation
-            },
-            "code_map_analyze",
-            None,
-        ),
         Command::Query { command } => match command {
+            QueryCommand::Run { .. } => (OperationKind::Navigation, "code_map_query", None),
+            QueryCommand::Analyze { .. } => (OperationKind::Navigation, "code_map_analyze", None),
             QueryCommand::Overview { .. } => (OperationKind::Navigation, "code_map_overview", None),
             QueryCommand::Inspect { .. } => {
                 (OperationKind::Navigation, "code_map_inspect", Some(false))
@@ -107,9 +87,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
             QueryCommand::Remove { .. } => {
                 (OperationKind::Navigation, "code_map_prove_removal", None)
             }
-            QueryCommand::Analyze { .. } | QueryCommand::Run { .. } | QueryCommand::Sql { .. } => {
-                unreachable!()
-            }
+            QueryCommand::Sql { .. } => unreachable!(),
         },
         Command::Docs { command } => match command {
             DocsCommand::Check => (OperationKind::General, "docs check", None),
@@ -631,6 +609,7 @@ impl Cli {
             has_explicit_config: self.config.is_some(),
             cache_dir,
             output_format,
+            query_mode: Default::default(),
         };
 
         let is_live_edit_lint = matches!(&command, Command::Lint(args) if args.live_edit.is_some());
@@ -698,6 +677,10 @@ impl Cli {
                 span.finish_async().await;
                 return Err(err);
             }
+        };
+        let operation = match code_ctx.query_mode.get() {
+            Some(crate::state_bridge::QueryMode::Sql) => OperationKind::Sql,
+            _ => operation,
         };
 
         if let Some(text) = pre_rendered {

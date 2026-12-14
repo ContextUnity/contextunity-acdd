@@ -2,8 +2,8 @@ use crate::ast::extract_typed;
 use crate::db::commitments::{self, read_metadata_optional, MetadataKey};
 use crate::languages;
 use crate::models::Facts;
-use crate::typed_facts::TypedFacts;
 use crate::scanner::PathPatterns;
+use crate::typed_facts::TypedFacts;
 use acdd_core::{
     config,
     fs::is_case_insensitive_volume,

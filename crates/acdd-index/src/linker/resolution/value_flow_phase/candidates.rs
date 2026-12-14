@@ -218,13 +218,12 @@ fn builtin_origin_and_evidence<'a, 'file, 'res>(
         .component_macro(q.expression)
         .map(|(rule, _)| {
             format!(
-                "{}; rule:{}:{}",
+                "{}{}",
                 rule.display
                     .builtin
                     .as_deref()
                     .unwrap_or("configured macro"),
-                rule.pack,
-                rule.id
+                rule.provenance()
             )
         })
         .or_else(|| {

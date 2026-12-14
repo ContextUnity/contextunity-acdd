@@ -14,7 +14,7 @@ use self::templates::{
 use crate::ast::syntax::text;
 use crate::languages::types::{module_stem, SyntaxContext};
 use crate::models::details::{
-    is_macro_use_module, NodeDetailKey, RUST_MACRO_TEMPLATE, RUST_PENDING_MACRO_INVOCATIONS,
+    is_macro_use_module, NodeDetailKey,
 };
 use crate::models::node_id::NodeId;
 use crate::models::tags::{LanguageId, NodeKind};
@@ -61,7 +61,7 @@ pub(in crate::languages::rust) fn persist_definition(
     };
     if let Some(template) = parse_macro_definition(ctx.node, ctx.source) {
         macro_node.set_detail(
-            RUST_MACRO_TEMPLATE,
+            NodeDetailKey::RUST_MACRO_TEMPLATE,
             serde_json::to_value(template).expect("macro template serializes"),
         );
     }
@@ -240,7 +240,7 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
         }
         if let Some(pending) = invocation {
             let entry = serde_json::to_value(pending).expect("pending macro invocation serializes");
-            push_owner_entry(facts, ctx.owner, RUST_PENDING_MACRO_INVOCATIONS, entry);
+            push_owner_entry(facts, ctx.owner, NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS, entry);
         }
         return;
     };
@@ -356,7 +356,7 @@ impl MacroIndex {
                 .map_or("", |node| node.qualname.as_str());
             for node in nodes() {
                 if let Some(template) = node
-                    .detail_get(RUST_MACRO_TEMPLATE)
+                    .detail_get(NodeDetailKey::RUST_MACRO_TEMPLATE)
                     .and_then(|value| serde_json::from_value::<MacroTemplate>(value.clone()).ok())
                 {
                     index.defs.push(MacroDef {
@@ -461,7 +461,7 @@ pub(crate) fn project_cross_module_macros(
             .filter(|node| matches!(node.kind, NodeKind::Module | NodeKind::ModuleDeclaration))
             .filter_map(|node| {
                 let entries: Vec<PendingInvocation> = serde_json::from_value(
-                    node.detail_get(RUST_PENDING_MACRO_INVOCATIONS)?.clone(),
+                    node.detail_get(NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS)?.clone(),
                 )
                 .ok()?;
                 Some(entries.into_iter().map(|entry| (node.clone(), entry)))

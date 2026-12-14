@@ -2,10 +2,11 @@ use super::types::{normalize_scope, page_bounds};
 use crate::db::{
     lint::{
         collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
-        DuplicateScanRequest,
+        DuplicateScanRequest, DuplicateThresholds,
     },
     paging,
 };
+use acdd_core::lint::DUPLICATE_MIN_LINES;
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -71,7 +72,7 @@ pub fn duplicates_paged(
         "invalid level '{level_str}': expected 'symbol' or 'file'"
     );
 
-    let min_lines = min_lines.unwrap_or(5).max(1);
+    let min_lines = min_lines.unwrap_or(DUPLICATE_MIN_LINES).max(1);
     if level_str == "file" {
         return file_duplicates_paged(conn, scope, options, &generation);
     }
@@ -81,7 +82,10 @@ pub fn duplicates_paged(
         &DuplicateScanRequest {
             scope,
             probe_paths: None,
-            min_lines,
+            thresholds: DuplicateThresholds {
+                min_lines,
+                ..Default::default()
+            },
         },
     )?;
     let (total, slice) = page_bounds(&report.groups, options);

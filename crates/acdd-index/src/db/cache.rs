@@ -137,6 +137,19 @@ pub(crate) fn suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Map a typed bounded-lock timeout (`ErrorKind::TimedOut`) to the busy error; other failures pass through.
+#[cfg(unix)]
+fn busy_on_timeout(error: anyhow::Error) -> anyhow::Error {
+    let timed_out = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut);
+    if timed_out {
+        anyhow::anyhow!("database generation lock is busy; retry after active readers finish")
+    } else {
+        error
+    }
+}
+
 fn generation_lock(path: &Path, exclusive: bool) -> Result<FileLockGuard> {
     #[cfg(unix)]
     {
@@ -148,15 +161,7 @@ fn generation_lock(path: &Path, exclusive: bool) -> Result<FileLockGuard> {
         } else {
             acquire_shared_bounded(&lock_path, timeout, poll_interval)
         };
-        result.map_err(|error| {
-            if error.to_string().starts_with("timed out acquiring ") {
-                anyhow::anyhow!(
-                    "database generation lock is busy; retry after active readers finish"
-                )
-            } else {
-                error
-            }
-        })
+        result.map_err(busy_on_timeout)
     }
     #[cfg(not(unix))]
     {
@@ -381,5 +386,33 @@ pub fn invalidate_checked(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::busy_on_timeout;
+    use std::io::{Error, ErrorKind};
+
+    /// The bounded-lock producer's `TimedOut` kind is proven in `tests/core/file_locks.rs`.
+    #[test]
+    fn generation_lock_busy_follows_typed_timeout_not_message_text() {
+        for (error, busy) in [
+            (
+                Error::new(ErrorKind::TimedOut, "lock wait elapsed").into(),
+                true,
+            ),
+            (
+                anyhow::anyhow!("timed out acquiring shared lock on 'x'"),
+                false,
+            ),
+            (
+                Error::new(ErrorKind::PermissionDenied, "timed out acquiring").into(),
+                false,
+            ),
+        ] {
+            let mapped = busy_on_timeout(error).to_string();
+            assert_eq!(mapped.contains("generation lock is busy"), busy, "{mapped}");
+        }
     }
 }

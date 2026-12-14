@@ -2,11 +2,6 @@ use super::semantic::NodeSemanticEntry;
 pub use acdd_core::contracts::facts::NodeDetailKey;
 use serde_json::Value;
 
-/// Detail on a Rust macro node holding its parsed item template (`MacroTemplate`).
-pub(crate) const RUST_MACRO_TEMPLATE: &str = "rust_macro_template";
-/// Detail on a Rust module node listing module-level macro invocations awaiting cross-module projection.
-pub(crate) const RUST_PENDING_MACRO_INVOCATIONS: &str = "rust_pending_macro_invocations";
-
 /// Whether `node` declares `#[macro_use] mod name;`.
 pub(crate) fn is_macro_use_module(node: &super::Node) -> bool {
     node.kind == super::tags::NodeKind::ModuleDeclaration
@@ -19,8 +14,11 @@ pub(crate) fn is_macro_use_module(node: &super::Node) -> bool {
 /// Whether a file's facts carry cross-module macro projection inputs.
 pub(crate) fn carries_macro_projection_state(facts: &super::Facts) -> bool {
     facts.nodes.iter().any(|node| {
-        node.detail_get(RUST_MACRO_TEMPLATE).is_some()
-            || node.detail_get(RUST_PENDING_MACRO_INVOCATIONS).is_some()
+        node.detail_get(NodeDetailKey::RUST_MACRO_TEMPLATE)
+            .is_some()
+            || node
+                .detail_get(NodeDetailKey::RUST_PENDING_MACRO_INVOCATIONS)
+                .is_some()
             || is_macro_use_module(node)
     })
 }

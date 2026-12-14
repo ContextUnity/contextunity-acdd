@@ -41,7 +41,7 @@ pub(crate) use docs_lint::document_diagnostics_paged;
 pub use duplicates::LintDiffContext;
 pub(crate) use duplicates::{
     collect_file_duplicates, collect_symbol_duplicates, format_duplicate_suggestion,
-    DuplicateScanRequest,
+    DuplicateScanRequest, DuplicateThresholds,
 };
 pub use edit_pulse::{
     changed_public_signatures, evaluate_edit_pulse, normalize_sig, public_callable_nodes,

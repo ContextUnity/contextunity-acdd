@@ -574,10 +574,6 @@ impl Query {
         )
     }
 
-    pub(super) fn sql_statement(&self) -> anyhow::Result<Option<&str>> {
-        aliased_value(self.sql.as_deref(), &[self.selector()?], "sql")
-    }
-
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
         resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
     }

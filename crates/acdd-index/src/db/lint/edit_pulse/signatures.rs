@@ -88,7 +88,11 @@ pub fn changed_public_signatures<'a>(
             .collect();
         for (node, line) in removed.into_iter().zip(&mut lines) {
             let line = line.get_or_insert_with(|| {
-                if new_lines.is_empty() { node.line } else { new_lines.remove(0) }
+                if new_lines.is_empty() {
+                    node.line
+                } else {
+                    new_lines.remove(0)
+                }
             });
             changed.push((node, *line));
         }

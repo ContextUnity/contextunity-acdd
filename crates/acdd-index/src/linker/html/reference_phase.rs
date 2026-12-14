@@ -1,4 +1,5 @@
 use crate::languages;
+use crate::languages::manifests::syntax::RuleProvenance;
 use crate::linker::{
     html,
     resolution::input::ResolutionInput,
@@ -180,18 +181,15 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
                     path,
                     load,
                     "external",
-                    format!(
-                        "{label}; rule:{}:{} {}",
-                        rule.pack, rule.id, load.expression
-                    )
-                    .into(),
+                    format!("{label}{} {}", rule.provenance(), load.expression).into(),
                 );
                 continue;
             }
             match html_templates.library(path, &load.expression, dependency_registry) {
                 html::templates::Match::Unique { module, origin, .. } => {
                     let provenance = origin
-                        .map(|origin| format!("; rule:{}:{}", origin.pack, origin.rule))
+                        .as_ref()
+                        .map(|origin| RuleProvenance::of(origin).to_string())
                         .unwrap_or_default();
                     graph.push_edge(
                         path,

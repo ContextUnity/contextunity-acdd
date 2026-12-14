@@ -459,10 +459,9 @@ pub(crate) fn builtin_evidence(
     if let Some(rule) = match_template_symbol(expression, template_rules, |_, _| true) {
         let label = rule.display.builtin.as_deref();
         return format!(
-            "{}; rule:{}:{}",
+            "{}{}",
             label.unwrap_or("builtin:configured_template"),
-            rule.pack,
-            rule.id
+            rule.provenance()
         );
     }
     "builtin:shared_template".to_owned()

@@ -107,13 +107,12 @@ impl<'a> super::Context<'a> {
                         (
                             name,
                             format!(
-                                "{}; rule:{}:{}",
+                                "{}{}",
                                 rule.display
                                     .builtin
                                     .as_deref()
                                     .unwrap_or("builtin:configured"),
-                                rule.pack,
-                                rule.id
+                                rule.provenance()
                             ),
                         )
                     })
@@ -318,8 +317,11 @@ impl<'a> super::Context<'a> {
                     callee,
                     std::sync::Arc::new(super::super::value_flow::ConfiguredCallResult {
                         evidence: format!(
-                            "configured result; config:{}; module:{}; package:{}; rule:{}:{}",
-                            config_node.path, name, addition.package, rule.pack, rule.id
+                            "configured result; config:{}; module:{}; package:{}{}",
+                            config_node.path,
+                            name,
+                            addition.package,
+                            rule.provenance()
                         ),
                         callee,
                         members,
@@ -460,13 +462,12 @@ impl<'a> super::Context<'a> {
                         (
                             name,
                             format!(
-                                "{}; rule:{}:{}",
+                                "{}{}",
                                 rule.display
                                     .autoimport
                                     .as_deref()
                                     .unwrap_or("builtin:configured_autoimport"),
-                                rule.pack,
-                                rule.id
+                                rule.provenance()
                             ),
                         )
                     })
@@ -550,13 +551,12 @@ impl<'a> super::Context<'a> {
                     .lookup_symbol(name)
                     .expect("component builtin is interned"),
                 format!(
-                    "{}; rule:{}:{}",
+                    "{}{}",
                     rule.display
                         .component
                         .as_deref()
                         .unwrap_or("builtin:configured_component"),
-                    rule.pack,
-                    rule.id
+                    rule.provenance()
                 ),
             );
         }
@@ -576,13 +576,12 @@ impl<'a> super::Context<'a> {
                         .lookup_symbol(component)
                         .expect("configured component is interned"),
                     format!(
-                        "{}:{name}; rule:{}:{}",
+                        "{}:{name}{}",
                         rule.display
                             .component
                             .as_deref()
                             .unwrap_or("builtin:configured_component"),
-                        rule.pack,
-                        rule.id
+                        rule.provenance()
                     ),
                 );
             }

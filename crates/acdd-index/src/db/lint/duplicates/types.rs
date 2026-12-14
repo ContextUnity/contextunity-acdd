@@ -1,5 +1,8 @@
 use crate::models::StatementFingerprint;
-use acdd_core::lint::BuiltinRuleId;
+use acdd_core::lint::{
+    ArchitectureConfig, BuiltinRuleId, RuleOption, DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES,
+    DUPLICATE_SIMILAR_PERCENT,
+};
 use std::collections::BTreeSet;
 
 pub(crate) struct FileDuplicateGroup {
@@ -100,7 +103,40 @@ pub(in crate::db::lint) struct LiveDuplicateFile<'a> {
 pub(crate) struct DuplicateScanRequest<'a> {
     pub(crate) scope: &'a str,
     pub(crate) probe_paths: Option<&'a [String]>,
+    pub(crate) thresholds: DuplicateThresholds,
+}
+
+/// Named duplicate-detection thresholds; defaults live in `acdd_core::lint`, overrides in `.acdd/lint/zones.yaml`.
+#[derive(Clone, Copy)]
+pub(crate) struct DuplicateThresholds {
     pub(crate) min_lines: usize,
+    pub(crate) similar_percent: usize,
+    pub(crate) hint_percent: usize,
+}
+
+impl Default for DuplicateThresholds {
+    fn default() -> Self {
+        Self {
+            min_lines: DUPLICATE_MIN_LINES,
+            similar_percent: DUPLICATE_SIMILAR_PERCENT,
+            hint_percent: DUPLICATE_HINT_PERCENT,
+        }
+    }
+}
+
+impl DuplicateThresholds {
+    /// Effective thresholds after applying the repository's lint `settings:`.
+    pub(crate) fn from_arch(arch: &ArchitectureConfig) -> Self {
+        let similar = arch.settings.rule(BuiltinRuleId::DuplicatesSimilar);
+        Self {
+            min_lines: similar.limit(RuleOption::MinLines),
+            similar_percent: similar.limit(RuleOption::MinSimilarPercent),
+            hint_percent: arch
+                .settings
+                .rule(BuiltinRuleId::DuplicatesReuseHint)
+                .limit(RuleOption::MinSimilarPercent),
+        }
+    }
 }
 
 pub(crate) struct SymbolDuplicateReport {

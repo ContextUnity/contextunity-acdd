@@ -224,14 +224,6 @@ pub fn digest(bytes: &[u8]) -> String {
     acdd_core::format::sha256_hex(bytes)
 }
 
-fn is_symlink_open_error(err: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    if err.raw_os_error() == Some(libc::ELOOP) {
-        return true;
-    }
-    err.kind() == std::io::ErrorKind::InvalidInput && err.to_string().contains("symlink")
-}
-
 /// Reads a confined file entry and skips files that cannot be indexed.
 pub(crate) fn entry_with_rel(
     path: &Path,
@@ -245,7 +237,7 @@ pub(crate) fn entry_with_rel(
     opts.read(true);
     let file = match acdd_core::fs::open_confined(parent, Path::new(file_name), &mut opts) {
         Ok(file) => file,
-        Err(err) if is_symlink_open_error(&err) => return Ok(None),
+        Err(err) if acdd_core::fs::is_symlink_error(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
     let metadata = file.metadata()?;

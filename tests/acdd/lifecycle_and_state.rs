@@ -896,7 +896,7 @@ fn in_memory_run_lifecycle_claims_subtasks_scope_reopen_sync_and_clear_matrix() 
         .unwrap();
     ws.write(
         ".acdd/workflows/spec_planning.yaml",
-        "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\ntags: [default, docs, planning]\nagents:\n  architect: { mode: subagent, reuse: on_reject }\n  independent_reviewer: { mode: subagent, reuse: never }\ngates:\n  - id: synthesize\n    agent: architect\n    context: [docs.workspace_config, paths.instructions, paths.adrs, docs.invariants]\n    save: none\n    pass: review\n  - id: review\n    agent: independent_reviewer\n    need: [synthesize]\n    save: { commit: { immutable: true, report: \".acdd/reports/{run_name}.md\" } }\n",
+        "version: 2\ninherit: base\ngit: { isolation: in_place, worktrees: manual }\nsave: none\ngoal_scope: spec_planning\ntags: [default, docs, planning]\nagents:\n  architect: { mode: subagent, reuse: on_reject }\n  independent_reviewer: { mode: subagent, reuse: never }\ngates:\n  - id: synthesize\n    agent: architect\n    context: [docs.workspace_config, paths.instructions, paths.adrs, docs.invariants]\n    save: none\n    pass: review\n  - id: review\n    agent: independent_reviewer\n    need: [synthesize]\n    save: { commit: { immutable: true, report: \".acdd/reports/{run_name}.md\" } }\n",
     );
     ws.write(
         "acdd.yaml",

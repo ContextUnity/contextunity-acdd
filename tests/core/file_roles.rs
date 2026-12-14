@@ -180,7 +180,7 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
     let options =
         QueryOptions::resolve(&ResponsePolicy::default(), Some(50), 0, None, None).unwrap();
     let untested = |path: &str| {
-        let analysis = reader::analyze_paged(&conn, path, None, &options).unwrap();
+        let analysis = crate::common::analyze_summary(&conn, path, None, &options).unwrap();
         analysis["untested_public_surface"]["items"]
             .as_array()
             .map(|items| {
@@ -197,7 +197,9 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
     assert!(untested("handbook").is_empty());
     assert_eq!(untested("src/archive"), ["archive_module"]);
     let cycles = |path: &str| {
-        reader::analyze_paged(&conn, path, Some(true), &options).unwrap()["cycles"]["total"].clone()
+        crate::common::analyze_summary(&conn, path, Some(true), &options).unwrap()["cycles"]
+            ["total"]
+            .clone()
     };
     assert_eq!(cycles("src/cyc.rs"), 1);
     assert_eq!(cycles("handbook"), 0);

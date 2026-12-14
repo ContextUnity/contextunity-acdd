@@ -494,7 +494,6 @@ fn build_show_context_preview(
                 format!("failed to serialize context preview: {err}"),
             )
         })?)),
-        Err(err) if err.message.contains("not implemented yet") => Ok(None),
         Err(err) => Err(err),
     }
 }

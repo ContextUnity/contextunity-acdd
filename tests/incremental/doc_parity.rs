@@ -134,8 +134,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         let document = reader::get_doc_paged(&live, "docs/guide.md", None, false, &options).unwrap();
         assert_eq!(document, reader::get_doc_paged(&cold, "docs/guide.md", None, false, &options).unwrap());
         assert_eq!(document["cites_doc"]["total"], if broken_count == 0 { 1 } else { 0 });
-        let analysis = reader::analyze_paged(&live, "docs/guide.md", Some(false), &options).unwrap();
-        assert_eq!(analysis, reader::analyze_paged(&cold, "docs/guide.md", Some(false), &options).unwrap());
+        let analysis = crate::common::analyze_summary(&live, "docs/guide.md", Some(false), &options).unwrap();
+        assert_eq!(analysis, crate::common::analyze_summary(&cold, "docs/guide.md", Some(false), &options).unwrap());
         let diagnostics = analysis["doc_diagnostics"]["items"].as_array().expect("documentary source diagnostics");
         for (kind, expected) in [("stale_doc_sections", stale_count), ("dead_doc_symbol", dead_count), ("broken_doc_link", broken_count)] {
             let count = diagnostics.iter().filter(|item| item["kind"] == kind).count();
@@ -424,7 +424,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         ));
     }
     let qualified_priority =
-        reader::analyze_paged(&live, "docs/qualified-priority.md", Some(false), &options).unwrap();
+        crate::common::analyze_summary(&live, "docs/qualified-priority.md", Some(false), &options)
+            .unwrap();
     let priority_stale = qualified_priority["doc_diagnostics"]["items"]
         .as_array()
         .unwrap()
@@ -452,7 +453,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             "legacy dotted/:: suffix references stopped resolving: {suffix_only}"
         ));
     }
-    let multi = reader::analyze_paged(&live, "docs/multi-claim.md", Some(false), &options).unwrap();
+    let multi = crate::common::analyze_summary(&live, "docs/multi-claim.md", Some(false), &options)
+        .unwrap();
     if multi["doc_diagnostics"]["items"]
         .as_array()
         .unwrap()
@@ -464,7 +466,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         ));
     }
     let separate =
-        reader::analyze_paged(&live, "docs/separate-claims.md", Some(false), &options).unwrap();
+        crate::common::analyze_summary(&live, "docs/separate-claims.md", Some(false), &options)
+            .unwrap();
     let separate_count = separate["doc_diagnostics"]["items"]
         .as_array()
         .unwrap()
@@ -527,7 +530,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             "after document delta, dot-qualified name failed: {qualified}"
         ));
     }
-    let multi = reader::analyze_paged(&live, "docs/multi-claim.md", Some(false), &options).unwrap();
+    let multi = crate::common::analyze_summary(&live, "docs/multi-claim.md", Some(false), &options)
+        .unwrap();
     if multi["doc_diagnostics"]["items"]
         .as_array()
         .unwrap()
@@ -539,7 +543,8 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
         ));
     }
     let separate =
-        reader::analyze_paged(&live, "docs/separate-claims.md", Some(false), &options).unwrap();
+        crate::common::analyze_summary(&live, "docs/separate-claims.md", Some(false), &options)
+            .unwrap();
     let separate_count = separate["doc_diagnostics"]["items"]
         .as_array()
         .unwrap()
@@ -574,10 +579,11 @@ fn source_delta_relinks_affected_docs_with_bare_suffix_references() {
             reader::get_doc_paged(&cold, path, None, false, &options).unwrap(),
             "{path}"
         );
-        let live_analysis = reader::analyze_paged(&live, path, Some(false), &options).unwrap();
+        let live_analysis =
+            crate::common::analyze_summary(&live, path, Some(false), &options).unwrap();
         assert_eq!(
             live_analysis,
-            reader::analyze_paged(&cold, path, Some(false), &options).unwrap(),
+            crate::common::analyze_summary(&cold, path, Some(false), &options).unwrap(),
             "{path}"
         );
     }

@@ -2,7 +2,6 @@
 
 use crate::common::Workspace;
 use acdd_core::response::{Detail, QueryOptions, ResponsePolicy};
-use acdd_index::db::reader;
 use rusqlite::{params, Connection};
 
 fn options(limit: usize) -> QueryOptions {
@@ -58,7 +57,7 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         .unwrap();
     }
 
-    let summary = reader::analyze_paged(&conn, "pkg", None, &options(10)).unwrap();
+    let summary = crate::common::analyze_summary(&conn, "pkg", None, &options(10)).unwrap();
     assert_eq!(summary["total_unresolved"], 8);
     assert_eq!(summary["total_errors"], 3);
     assert_eq!(summary["parse_error_languages"][0]["language"], "python");
@@ -86,13 +85,13 @@ fn diagnostics_classify_recorded_evidence_and_count_affected_files() {
         .unwrap()
         .contains("recorded resolver evidence"));
 
-    let compact = reader::analyze_paged(&conn, "pkg/a.py", None, &options(10)).unwrap();
+    let compact = crate::common::analyze_summary(&conn, "pkg/a.py", None, &options(10)).unwrap();
     assert_eq!(compact["resolution"]["items"][0]["cause"], "dynamic_callee");
     assert!(compact["resolution"]["items"][0].get("evidence").is_none());
     assert_eq!(compact["errors"]["items"][0]["line"], 1);
     let mut full = options(10);
     full.detail = Detail::Full;
-    let full_result = reader::analyze_paged(&conn, "pkg/a.py", None, &full).unwrap();
+    let full_result = crate::common::analyze_summary(&conn, "pkg/a.py", None, &full).unwrap();
     assert_eq!(
         full_result["resolution"]["items"][0]["cause"],
         "dynamic_callee"

@@ -18,8 +18,8 @@ pub(in crate::db::lint) use similarity::collect_symbol_duplicates_with_live;
 pub use types::LintDiffContext;
 pub(in crate::db::lint) use types::LiveDuplicateFile;
 pub(crate) use types::{
-    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, FileDuplicateGroup, MatchType,
-    ReuseHint,
+    DuplicateCandidate, DuplicateLocation, DuplicateScanRequest, DuplicateThresholds,
+    FileDuplicateGroup, MatchType, ReuseHint,
 };
 
 pub(crate) fn format_duplicate_suggestion(
@@ -153,6 +153,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
     diff: Option<&LintDiffContext<'_>>,
     workspace_root: Option<&Path>,
     reuse_hints_only: bool,
+    thresholds: DuplicateThresholds,
     violations: &mut Vec<LintViolation>,
 ) -> Result<Vec<String>> {
     let sql_scope = scope.exact_prefix().unwrap_or("");
@@ -165,7 +166,7 @@ pub(in crate::db::lint) fn collect_duplicate_violations(
         &DuplicateScanRequest {
             scope: sql_scope,
             probe_paths,
-            min_lines: 5,
+            thresholds,
         },
     )?;
     let changed_members: HashSet<usize> = match explicit_diff {

@@ -1,6 +1,7 @@
 //! Shared CLI code-command context and argument helpers.
 
 use crate::format::OutputFormat;
+use crate::state_bridge::QueryMode;
 use acdd_core::config::Adapter;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::response::Detail;
@@ -18,6 +19,8 @@ pub(super) struct CliCodeCtx<'a> {
     pub has_explicit_config: bool,
     pub cache_dir: Option<&'a Path>,
     pub output_format: OutputFormat,
+    /// Query mode resolved after the code map opens; overrides the pre-dispatch presentation kind.
+    pub query_mode: std::cell::Cell<Option<QueryMode>>,
 }
 
 pub(super) fn require_subsystem(adapter: &Adapter, id: SubsystemId) -> Result<()> {

@@ -74,7 +74,10 @@ fn render_guidance_lines(guidance: &[Value]) -> String {
         if trimmed.is_empty() {
             continue;
         }
-        if trimmed.starts_with("### ") {
+        if matches!(
+            acdd_core::markdown::parse_atx_heading(trimmed),
+            Some((3, _))
+        ) {
             section_blocks.push(trimmed.to_owned());
         } else {
             top_bullets.push(trimmed.to_owned());
