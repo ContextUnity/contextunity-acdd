@@ -17,7 +17,6 @@ use acdd_core::git::read_git_blob_utf8;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
-use acdd_index::ast::extract_typed;
 use acdd_index::db::lint::{normalize_sig, public_callable_nodes};
 use acdd_index::db::symbols::{self, SearchSignatureHit};
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
@@ -378,7 +377,12 @@ impl CodeDomainProvider {
             let head_nodes: Vec<Node> = read_git_blob_utf8(&req.worktree, baseline, rel)
                 .ok()
                 .flatten()
-                .and_then(|head_src| extract_typed(rel, lang.id(), &head_src).ok())
+                .and_then(|head_src| {
+                    snapshot
+                        .overlay
+                        .extract_typed(rel, lang.id(), &head_src)
+                        .ok()
+                })
                 .map(|typed| external_caller_target_nodes(&typed.into_public(), lang.id()))
                 .unwrap_or_default();
             let head_sigs: BTreeMap<(String, String), String> = head_nodes

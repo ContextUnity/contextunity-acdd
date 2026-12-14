@@ -632,13 +632,19 @@ pub fn collect_link_errors(
     let files_checked = files.len();
     let mut documents: HashMap<PathBuf, MarkdownDocument> = HashMap::new();
     let mut errors = Vec::new();
+    let roles = acdd_core::config::load_checkout_adapter(root).map_or_else(
+        |_| acdd_core::file_roles::FileRoleClassifier::default(),
+        |adapter| crate::pipeline::effective_file_role_classifier(root, &adapter),
+    );
     for source in files {
-        let is_archive = acdd_core::file_roles::has_archive_segment(
-            &source
-                .strip_prefix(root)
-                .unwrap_or(&source)
-                .to_string_lossy(),
-        );
+        let is_archive = roles
+            .classify(
+                &source
+                    .strip_prefix(root)
+                    .unwrap_or(&source)
+                    .to_string_lossy(),
+            )
+            .is_archive();
         let document = load(root, &source)?;
         for link in &document.links {
             check_link_target(root, &source, is_archive, link, &mut documents, &mut errors)?;

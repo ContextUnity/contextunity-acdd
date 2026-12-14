@@ -35,12 +35,9 @@ pub fn public_callable_nodes<'a, 'b>(
     })
 }
 
-/// Public callables of `rel` keyed by `(kind, qualname)`; overloads keep one entry each.
-fn signature_surface<'a>(
-    rel: &str,
-    typed: &'a TypedFacts,
-) -> BTreeMap<(&'a str, &'a str), Vec<(String, &'a Node)>> {
-    let (file_is_test, test_spans) = super::compute_test_scope(rel, typed);
+/// Public callables keyed by `(kind, qualname)`; overloads keep one entry each.
+fn signature_surface(typed: &TypedFacts) -> BTreeMap<(&str, &str), Vec<(String, &Node)>> {
+    let (file_is_test, test_spans) = super::compute_test_scope(typed);
     let mut surface: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for node in public_callable_nodes(&typed.facts, file_is_test, &test_spans) {
         let sig = node
@@ -58,13 +55,12 @@ fn signature_surface<'a>(
 /// baseline public callables whose whitespace-normalized signature no live overload keeps,
 /// paired with the line to report (the new live overload, else the baseline line).
 pub fn changed_public_signatures<'a>(
-    rel: &str,
     base: &'a TypedFacts,
     live: &TypedFacts,
 ) -> Vec<(&'a Node, usize)> {
-    let live_surface = signature_surface(rel, live);
+    let live_surface = signature_surface(live);
     let mut changed = Vec::new();
-    for (key, overloads) in signature_surface(rel, base) {
+    for (key, overloads) in signature_surface(base) {
         let live_overloads = live_surface.get(&key).map_or(&[][..], Vec::as_slice);
         let kept = |sig: &String, side: &[(String, &Node)]| side.iter().any(|(s, _)| s == sig);
         let mut new_lines: Vec<usize> = live_overloads
@@ -114,7 +110,7 @@ pub(super) fn evaluate_signature_changes(
     let mut changed: Vec<ChangedSignature<'_>> = Vec::new();
     for &(live, base) in pairs {
         changed.extend(
-            changed_public_signatures(&live.path, base, &live.typed)
+            changed_public_signatures(base, &live.typed)
                 .into_iter()
                 .map(|(node, line)| ChangedSignature {
                     path: &live.path,

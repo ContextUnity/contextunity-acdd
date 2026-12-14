@@ -53,7 +53,7 @@ scope:
 status: planned
 ```
 
-For full field parsing rules, see [`crates/acdd-spec/src/spec.rs`](../../crates/acdd-spec/src/spec.rs)
+For full field parsing rules, see [`crates/acdd-spec/src/spec/mod.rs`](../../crates/acdd-spec/src/spec/mod.rs)
 and the example feature plan in [example-feature-plan.md](example-feature-plan.md).
 
 ---

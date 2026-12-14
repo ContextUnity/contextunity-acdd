@@ -263,6 +263,7 @@ guidance:
     criteria:
       - "Diagnose the structural drift against invariants/canonical owners and post the simplest seam correction to `acdd_blackboard` (`topic: decisions`) before routing to `build`."
       - "Prefer deleting, consolidating, splitting the task, or descoping an `AC-*` over enlarging the budget; propose a split or descope to the operator whenever the correction would push the task beyond `2×` its blueprint `max_net_loc`."
+      - "Treat reviewer architecture suggestions as optional: keep only real defects. Cut persistence, schema/version bumps, new fields and projections that no production consumer reads."
   milestone.polish:
     description: "INTEGRATION POLISH & DOCS RECONCILIATION"
     criteria:

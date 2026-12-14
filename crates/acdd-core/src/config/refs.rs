@@ -381,7 +381,10 @@ impl super::schema::SpecConfig {
                     super::schema::normalize_spec_collection_path(&variant).map_err(|err| {
                         std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string())
                     })?;
-                let segs: Vec<&str> = norm.split('/').collect();
+                let mut segs: Vec<&str> = norm.split('/').collect();
+                if segs.len() > 1 && segs.last().is_some_and(|last| last.ends_with(".md")) {
+                    segs.pop();
+                }
                 expand_spec_dir_segments(self, root, Path::new(""), &segs, &mut dirs)?;
             }
         }

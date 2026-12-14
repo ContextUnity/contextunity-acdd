@@ -665,7 +665,7 @@ fn persist_files_impl<'data>(
                 } else {
                     path_cache.get_or_insert(tx, &n.path)?
                 };
-                let is_test = n.is_test || file.role.is_test();
+                let is_test = n.is_test || (n.path == file.path && file.role.is_test());
                 node_domain.push(&file.path, n, is_test, &details_bytes)?;
                 let started = Instant::now();
                 node_batch.push([

@@ -1,4 +1,4 @@
-use crate::ast::extract_typed;
+use crate::ast::extract_typed_with_role;
 use crate::db::commitments::{self, read_metadata_optional, MetadataKey};
 use crate::languages;
 use crate::models::Facts;
@@ -286,6 +286,7 @@ pub struct LiveSourceOverlay {
     root: PathBuf,
     adapter: config::Adapter,
     case_insensitive: bool,
+    roles: acdd_core::file_roles::FileRoleClassifier,
     facts: BTreeMap<String, Facts>,
     digests: BTreeMap<String, String>,
 }
@@ -297,6 +298,7 @@ impl LiveSourceOverlay {
             root: root.to_path_buf(),
             adapter: adapter.clone(),
             case_insensitive: is_case_insensitive_volume(root),
+            roles: crate::pipeline::effective_file_role_classifier(root, adapter),
             facts: BTreeMap::new(),
             digests: BTreeMap::new(),
         }
@@ -331,11 +333,17 @@ impl LiveSourceOverlay {
         self.facts.get(rel)
     }
 
+    /// Extracts typed facts for `source` at `rel` under the workspace-effective file role (configured roles and
+    /// framework test paths), for live sources and their Git baselines alike.
+    pub fn extract_typed(&self, rel: &str, lang: &str, source: &str) -> Result<TypedFacts> {
+        extract_typed_with_role(rel, lang, source, self.roles.classify(rel))
+    }
+
     /// Reads `rel` once and parses those exact bytes; returns the verified digest with the typed facts.
     pub fn read_typed(&self, rel: &str) -> Result<(String, TypedFacts)> {
         let lang = languages::for_path(Path::new(rel)).context("unsupported language")?;
         let live = self.read(rel)?;
-        let typed = extract_typed(rel, lang.id(), &live.source)?;
+        let typed = self.extract_typed(rel, lang.id(), &live.source)?;
         Ok((live.digest, typed))
     }
 

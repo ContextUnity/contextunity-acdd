@@ -37,6 +37,19 @@ pub fn workspace_file_role_classifier(
     Ok(shared::file_role_classifier(adapter, &dependencies))
 }
 
+/// Workspace file-role classifier for live (unindexed) paths: the index-build classifier, or the declared
+/// `file_roles:`/documentation inputs alone when the dependency scan fails.
+pub fn effective_file_role_classifier(
+    root: &std::path::Path,
+    adapter: &acdd_core::config::Adapter,
+) -> acdd_core::file_roles::FileRoleClassifier {
+    workspace_file_role_classifier(root, adapter).unwrap_or_else(|_| {
+        acdd_core::file_roles::FileRoleClassifier::new(
+            acdd_core::file_roles::FileRoleConfig::from_adapter(adapter),
+        )
+    })
+}
+
 /// Typed facts of one in-memory source, extracted exactly as an index build extracts a file (in-memory rule evals).
 pub(crate) fn extract_source_facts(
     file: &crate::models::FileEntry,

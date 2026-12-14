@@ -102,7 +102,7 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
         ("fixtures/helpers/h.rs", "pub fn helper() {}\n"),
         ("docs/guide.md", "# Guide\n"),
         ("docs/milestones/archive/AC-1.md", "# Old\n"),
-        ("docs/milestones/ARCHIVE/AC-2.md", "# Shouting\n"),
+        ("docs/notes/ARCHIVE/AC-2.md", "# Shouting\n"),
     ]);
     workspace.build();
     let conn = workspace.open();
@@ -113,8 +113,8 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
     );
     let expected: Vec<String> = [
         ("docs/guide.md", Documentation, 0),
-        ("docs/milestones/ARCHIVE/AC-2.md", Archive, 0),
         ("docs/milestones/archive/AC-1.md", Archive, 0),
+        ("docs/notes/ARCHIVE/AC-2.md", Archive, 0),
         ("docs/rules.md", Documentation, 0),
         ("fixtures/helpers/dup_a.rs", Test, 1),
         ("fixtures/helpers/dup_b.rs", Test, 1),
@@ -264,7 +264,7 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
         ("Guide", None, 1),
         ("Old", None, 0),
         ("Shouting", None, 0),
-        ("Shouting", Some("docs/milestones/ARCHIVE"), 1),
+        ("Shouting", Some("docs/notes/ARCHIVE"), 1),
         ("Old", Some("docs/milestones/archive"), 1),
     ] {
         assert_eq!(

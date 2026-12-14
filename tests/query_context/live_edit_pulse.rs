@@ -2232,10 +2232,55 @@ fn public_signature_diff_keeps_overloads_and_skips_test_surface() {
     ] {
         let base_typed = acdd_index::ast::extract_typed(path, language, &base).unwrap();
         let live_typed = acdd_index::ast::extract_typed(path, language, &live).unwrap();
-        let changed: Vec<_> = changed_public_signatures(path, &base_typed, &live_typed)
+        let changed: Vec<_> = changed_public_signatures(&base_typed, &live_typed)
             .into_iter()
             .map(|(node, line)| (node.qualname.as_str(), line))
             .collect();
         assert_eq!(changed, expected, "{path}: {live}");
     }
+}
+
+#[test]
+fn live_signature_diff_follows_configured_file_roles() {
+    let encoder = "src/protocol/test/encoder.rs";
+    let control = "src/protocol/core/control.rs";
+    let source = |ty: &str| format!("pub fn encode(a: {ty}) -> {ty} {{ a }}\n");
+    let ws = Workspace::with_files(&[
+        (
+            "acdd.yaml",
+            &format!("roots: [src]\nfile_roles:\n  production: [{encoder}]\n  test: [{control}]\n"),
+        ),
+        (encoder, &source("u8")),
+        (control, &source("u8")),
+    ]);
+    ws.run_git(&["init", "-q"]).unwrap();
+    ws.run_git(&["add", "."]).unwrap();
+    ws.commit_git("baseline", None).unwrap();
+    ws.write(encoder, &source("u16"));
+    ws.write(control, &source("u16"));
+    let adapter = acdd_core::config::load_checkout_adapter(ws.root()).unwrap();
+    let policy = WorkspacePathPolicy::default();
+    let report = evaluate_edit_pulse(&EditPulseRequest {
+        workspace_root: ws.root(),
+        paths: &[encoder.to_owned(), control.to_owned()],
+        reader: None,
+        architecture: None,
+        policy: &policy,
+        git_baseline: Some("HEAD"),
+        adapter: Some(&adapter),
+        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+    })
+    .unwrap();
+    let changed: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == "signature_changed")
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(
+        changed,
+        [encoder],
+        "configured production path is signature-checked, configured test path is not: {:?}",
+        report.findings
+    );
 }

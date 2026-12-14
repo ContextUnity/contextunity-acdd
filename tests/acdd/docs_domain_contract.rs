@@ -455,3 +455,46 @@ fn docs_domain_checks_links_and_filters_contracts_from_lenses() {
         "invalid spec should fail docs.specs: {specs_fail:?}"
     );
 }
+
+#[test]
+fn docs_lens_archive_admission_follows_configured_documentation_roots() {
+    let ws = Workspace::new();
+    let root = ws.root();
+    ws.write("acdd.yaml", "roots: [src]\ndocs:\n  - handbook\n");
+    for rel in [
+        "handbook/guide.md",
+        "handbook/archive/old.md",
+        "src/archive/notes.md",
+    ] {
+        ws.write(rel, "# Note\n");
+    }
+    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+    let req = DomainContextReq {
+        run_id: RunId::new("r1").unwrap(),
+        node_cursor: "t1.docs".parse().unwrap(),
+        gate_id: "docs".parse().unwrap(),
+        workspace_root: root.to_path_buf(),
+        worktree: root.to_path_buf(),
+        admitted_scope: Vec::new(),
+        target: None,
+        max_bytes: 8_192,
+        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+        baseline_ref: None,
+        candidate_tree: None,
+        candidate_object_dir: None,
+        rejected_claim_trees: Vec::new(),
+        reserved_task_scopes: Vec::new(),
+        lens_globs: vec!["handbook/**".to_owned(), "src/**/*.md".to_owned()],
+        citation_text: None,
+        params: serde_json::Value::Null,
+    };
+    let lens = provider.provide_context("paths.adrs", &req).unwrap();
+    let mut paths: Vec<&str> = lens["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["path"].as_str())
+        .collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["handbook/guide.md", "src/archive/notes.md"]);
+}
