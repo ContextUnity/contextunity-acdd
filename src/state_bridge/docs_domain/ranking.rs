@@ -143,9 +143,10 @@ pub(super) fn first_markdown_heading(markdown: &str) -> Option<String> {
 }
 
 pub(super) fn is_archived_doc_rel(rel_path: &str) -> bool {
-    rel_path
-        .split('/')
-        .any(|seg| seg == "archive" || (seg.starts_with('.') && seg != "." && seg != ".."))
+    acdd_core::file_roles::classify_path(rel_path).is_archive()
+        || rel_path
+            .split('/')
+            .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")
 }
 
 pub(super) fn any_glob_matches(globs: &[String], rel_path: &str) -> bool {

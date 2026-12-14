@@ -8,7 +8,7 @@ use crate::{
         encode_int as encode_integer, encode_real, encode_text, hash_shared_owner_leaves,
         key as leaf_key, new_leaf_hasher, SharedOwnerKind, SharedOwnerRow,
     },
-    models::{is_test, stable_hash64, Node, NodeDetailKey},
+    models::{stable_hash64, Node, NodeDetailKey},
 };
 use anyhow::{ensure, Context, Result};
 use hashbrown::HashMap;
@@ -167,7 +167,7 @@ fn project_file_domains<'a>(
             .get(&file.path)
             .with_context(|| format!("missing extracted facts for {}", file.path))?;
         let size = i64::try_from(file.bytes).context("file size exceeds SQLite integer range")?;
-        let test = i64::from(is_test(&file.path));
+        let test = i64::from(file.role.is_test());
         let path_hash = stable_hash64(&file.path);
         {
             let hasher = row_hasher(&mut inventory, "source_inventory", &file.path);
@@ -186,6 +186,7 @@ fn project_file_domains<'a>(
             encode_integer(hasher, test);
             encode_integer(hasher, 0);
             encode_integer(hasher, path_hash);
+            encode_text(hasher, file.role.as_str());
         }
 
         let mut file_errors: Vec<_> = file_facts.errors.iter().collect();

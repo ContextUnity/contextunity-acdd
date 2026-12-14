@@ -8,6 +8,7 @@ use super::{
 };
 use crate::db::paging::{self, immediate_links, REVERSE_DEPENDENCIES};
 use crate::db::reader;
+use crate::db::schema::not_archived_sql;
 use crate::models::{
     details::NodeDetailKey,
     stable_hash64,
@@ -319,11 +320,12 @@ pub fn impact_with_path_options(
                 |row| row.get(0),
             )?;
             let refs_doc = EdgeKind::ReferencesDoc.as_str();
+            let na_d = not_archived_sql("d.path");
             result.affected_docs = Some(if path_is_indexed {
                 paging::query(
                     conn,
                     &format!(
-                        "SELECT d.doc_id,d.path,d.section_title,d.doc_type,e.line FROM edges e JOIN nodes symbol ON symbol.node_hash=e.src_hash JOIN path_dictionary sp ON sp.path_id=symbol.path_id JOIN nodes dn ON dn.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=dn.id WHERE e.kind='{refs_doc}' AND sp.path=?1 AND d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%' UNION SELECT d.doc_id,d.path,d.section_title,d.doc_type,CAST(json_extract(c.value,'$.line') AS INTEGER) FROM nodes dn JOIN doc_sections d ON d.doc_id=dn.id JOIN json_each(dn.details,'$.symbol_claims') c WHERE json_extract(c.value,'$.target_path')=?1 AND d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%' ORDER BY 2,1,5"
+                        "SELECT d.doc_id,d.path,d.section_title,d.doc_type,e.line FROM edges e JOIN nodes symbol ON symbol.node_hash=e.src_hash JOIN path_dictionary sp ON sp.path_id=symbol.path_id JOIN nodes dn ON dn.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=dn.id WHERE e.kind='{refs_doc}' AND sp.path=?1 AND {na_d} UNION SELECT d.doc_id,d.path,d.section_title,d.doc_type,CAST(json_extract(c.value,'$.line') AS INTEGER) FROM nodes dn JOIN doc_sections d ON d.doc_id=dn.id JOIN json_each(dn.details,'$.symbol_claims') c WHERE json_extract(c.value,'$.target_path')=?1 AND {na_d} ORDER BY 2,1,5"
                     ),
                     &[&selected_path],
                     request.page,
@@ -332,7 +334,7 @@ pub fn impact_with_path_options(
                 paging::query(
                     conn,
                     &format!(
-                        "SELECT DISTINCT d.doc_id,d.path,d.section_title,d.doc_type,e.line FROM edges e JOIN nodes dn ON dn.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=dn.id WHERE e.kind='{refs_doc}' AND e.src_hash=?1 AND d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%' ORDER BY d.path,d.doc_id,e.line"
+                        "SELECT DISTINCT d.doc_id,d.path,d.section_title,d.doc_type,e.line FROM edges e JOIN nodes dn ON dn.node_hash=e.dst_hash JOIN doc_sections d ON d.doc_id=dn.id WHERE e.kind='{refs_doc}' AND e.src_hash=?1 AND {na_d} ORDER BY d.path,d.doc_id,e.line"
                     ),
                     &[&stable_hash64(&selected_id)],
                     request.page,

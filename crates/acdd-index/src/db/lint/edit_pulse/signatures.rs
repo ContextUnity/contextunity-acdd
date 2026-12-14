@@ -1,6 +1,7 @@
 //! Public signature diff detection and batched external caller / covering test lookup.
 
-use super::types::{is_test_line, EditPulseFinding, LiveCodeFile, PRIORITY_SIGNATURE_CHANGED};
+use super::super::types::is_test_line;
+use super::types::{EditPulseFinding, LiveCodeFile, PRIORITY_SIGNATURE_CHANGED};
 use crate::models::{
     details::NodeDetailKey,
     tags::{EdgeKind, NodeKind},

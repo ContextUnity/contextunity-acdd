@@ -8,6 +8,7 @@ use crate::languages::types::{
 use crate::languages::typescript;
 use crate::models::{Facts, Node, ReceiverHint};
 use crate::semantic::ValueFlowFacts;
+use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -107,11 +108,12 @@ fn extract_file_impl(
     path: &str,
     source: &str,
     module: &str,
-    facts: &mut Facts,
-    mut flows: Option<&mut crate::typed_facts::FlowStore>,
+    typed: &mut crate::typed_facts::TypedFacts,
     rules: &Arc<LanguageContext>,
+    file_role: FileRole,
     tree_extract: TreeExtractor,
 ) -> Result<()> {
+    let (facts, mut flows) = (&mut typed.facts, Some(&mut typed.flows));
     extract_file_routes(path, module, facts, rules);
     let module_id = format!("module:{path}");
     let mut rest = source;
@@ -210,6 +212,7 @@ fn extract_file_impl(
                 module,
                 owner: &module_id,
                 language_context: rules,
+                file_role,
             },
             facts,
             flows.as_deref_mut(),
@@ -614,7 +617,7 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
     native_semantic: None,
             id: id.clone(), kind: crate::models::tags::NodeKind::Route, name: name.clone(),
             qualname: format!("{module}.{name}"), path: path.into(), line: 1, end_line: 1,
-            is_test: crate::models::is_test(path), language: crate::models::tags::LanguageId::Vue, generated: false,
+            is_test: false, language: crate::models::tags::LanguageId::Vue, generated: false,
             details: serde_json::json!({"method":method,"route_path":route_path,"handler":null,"handlers":[],"route_name":null,"include_module":null,"include_namespace":null,"value_flow":ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin)], ..Default::default() })), ..Default::default() }}),
         });
         facts.edges.push(crate::models::Edge {
@@ -722,17 +725,10 @@ pub(crate) fn extract_typed(
     module: &str,
     typed: &mut crate::typed_facts::TypedFacts,
     rules: &Arc<LanguageContext>,
+    file_role: FileRole,
     tree_extract: TreeExtractor,
 ) -> Result<()> {
-    extract_file_impl(
-        path,
-        source,
-        module,
-        &mut typed.facts,
-        Some(&mut typed.flows),
-        rules,
-        tree_extract,
-    )?;
+    extract_file_impl(path, source, module, typed, rules, file_role, tree_extract)?;
     VUE.finish(&mut typed.facts);
     typed.project_named_selectors();
     Ok(())

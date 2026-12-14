@@ -9,9 +9,8 @@ pub mod types;
 pub use details::{NodeDetailFlags, NodeDetailKey};
 pub use facts::{Facts, FactsLookup};
 pub use types::{
-    is_test, stable_hash64, CallableFingerprints, Diagnostic, DocSection, Edge, FileEntry, Graph,
-    Node, ReceiverHint, Reference, SourceSnapshotMismatch, StatementFingerprint,
-    INDEX_SEMANTICS_VERSION,
+    stable_hash64, CallableFingerprints, Diagnostic, DocSection, Edge, FileEntry, Graph, Node,
+    ReceiverHint, Reference, SourceSnapshotMismatch, StatementFingerprint, INDEX_SEMANTICS_VERSION,
 };
 
 #[cfg(test)]

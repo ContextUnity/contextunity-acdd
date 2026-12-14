@@ -22,7 +22,7 @@ impl std::error::Error for SourceSnapshotMismatch {}
 
 /// Current index semantics version combining the contract epoch and language profile digest.
 pub const INDEX_SEMANTICS_VERSION: &str = concat!(
-    "18:specs-contract-v1:",
+    "19:specs-contract-v1:",
     env!("ACDD_LANGUAGE_PROFILE_DIGEST")
 );
 
@@ -98,6 +98,9 @@ pub struct FileEntry {
     pub language: String,
     /// Whether the file is indexed as documentation.
     pub is_doc: bool,
+    /// Canonical file role persisted as `files.file_role`.
+    #[serde(default)]
+    pub role: acdd_core::contracts::facts::FileRole,
 }
 
 static EMPTY_NODE_DETAILS: std::sync::LazyLock<serde_json::Map<String, Value>> =
@@ -950,17 +953,6 @@ pub struct Graph {
 
 /// Computes the deterministic FNV-1a 64-bit hash used for indexed identifiers.
 pub use acdd_core::format::stable_hash64;
-
-/// Classifies a workspace-relative path as test code by path conventions.
-pub fn is_test(path: &str) -> bool {
-    path.split('/').any(|p| p == "tests" || p == "test")
-        || path.rsplit('/').next().is_some_and(|p| {
-            p.starts_with("test_")
-                || p.ends_with("_test.go")
-                || p.contains(".test.")
-                || p.contains(".spec.")
-        })
-}
 
 #[cfg(test)]
 mod tests {

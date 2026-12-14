@@ -145,7 +145,8 @@ where
             document_details,
             graph,
         );
-        if path.starts_with("archive/") || path.contains("/archive/") {
+        // Ingest stamps archived documents (configured file role); they make no live symbol claims.
+        if document_details.is_some_and(|details| details["archived"] == true) {
             continue;
         }
         let claims = document_details

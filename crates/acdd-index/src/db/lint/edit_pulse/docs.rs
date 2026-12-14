@@ -6,6 +6,7 @@ use crate::db::lint::docs_lint::{
     load_symbol_claim_targets_for_paths, match_symbol_claim, SymbolClaimRef, SymbolClaimTargets,
     TargetCandidateNode,
 };
+use crate::db::schema::not_archived_sql;
 use crate::models::tags::{EdgeKind, NodeKind};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -381,10 +382,10 @@ fn check_broken_incoming_doc_edges(
          JOIN edges e ON e.dst_hash = target.node_hash AND e.kind IN ('{documents}', '{governs}')
          JOIN nodes doc ON doc.node_hash = e.src_hash
          JOIN path_dictionary dp ON dp.path_id = doc.path_id
-         WHERE dp.path NOT LIKE 'archive/%'
-           AND dp.path NOT LIKE '%/archive/%'
+         WHERE {not_archived}
          ORDER BY tp.path, target.line, dp.path, doc.line",
         documents = EdgeKind::Documents,
+        not_archived = not_archived_sql("dp.path"),
         governs = EdgeKind::Governs,
     ))?;
     let rows = stmt.query_map([&paths_json], |row| {

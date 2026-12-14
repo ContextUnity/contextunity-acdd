@@ -5,8 +5,8 @@ use super::runtime::{
     PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
 };
 use super::shared::{
-    assign_file_component, extract_typed_source_with_digest, hash_source_bytes,
-    open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
+    assign_file_component, extract_typed_source_with_digest, file_role_classifier,
+    hash_source_bytes, open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
 };
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;
@@ -18,6 +18,7 @@ use crate::{
     typed_facts::{SymbolCatalog, TypedFacts},
 };
 use acdd_core::config::Adapter;
+use acdd_core::file_roles::FileRoleClassifier;
 use anyhow::{bail, Context, Result};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
@@ -37,11 +38,13 @@ type CandidateExtraction = (
     String,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn extract_candidate(
     root: &Path,
     candidate: BuildCandidate,
     adapter: &Adapter,
     dependencies: &DependencyRegistry,
+    classifier: &FileRoleClassifier,
     extraction_cache: &ExtractionCache,
     effective_ruleset_hash: &str,
     source: &mut String,
@@ -62,7 +65,8 @@ fn extract_candidate(
         .into());
     }
     let source_digest = hash_source_bytes(source);
-    let file = candidate.into_entry(source_digest);
+    let role = classifier.classify(&candidate.path);
+    let file = candidate.into_entry(source_digest, role);
     let (key, cache_limit) = extraction_cache_key_and_limit(
         &file.digest,
         &file.path,
@@ -296,6 +300,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
         test_hooks,
     } = context;
     let mut source = String::new();
+    let classifier = file_role_classifier(&adapter, &dependencies);
     loop {
         let next = {
             let receiver = work_rx.lock().unwrap_or_else(|error| error.into_inner());
@@ -327,6 +332,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             candidate,
             &adapter,
             &dependencies,
+            &classifier,
             &extraction_cache,
             &effective_ruleset_hash,
             &mut source,

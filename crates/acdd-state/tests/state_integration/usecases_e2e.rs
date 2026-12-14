@@ -1,6 +1,7 @@
 use super::common::*;
-use acdd_core::contracts::ids::{RunId, RunName};
+use acdd_core::contracts::ids::{RunId, RunName, TreeOid};
 use acdd_core::errors::ErrorCode;
+use acdd_core::ports::{BudgetFactsReq, BudgetSpansProvider, BudgetTestFacts};
 use acdd_state::harness::RunHarness;
 use acdd_state::store::traits::{StateBackend, StateReader};
 use acdd_state::types::{
@@ -18,6 +19,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 #[test]
 fn seam_run_workflow_runner_required_and_dry_run_in_place() {
@@ -1688,6 +1690,47 @@ gates:
         "expected auto-admitted edit to count toward max_net_loc=2, got: {}",
         lazy_over.message
     );
+
+    // Content-bound budget facts computed before the lock: facts bound to the submitted candidate tree credit the
+    // inline test lines (+3 - 2 = +1 passes), while facts bound to another tree are discarded (+3 still fails).
+    struct StubSpans(Option<TreeOid>);
+    impl BudgetSpansProvider for StubSpans {
+        fn budget_test_facts(&self, req: &BudgetFactsReq) -> Option<BudgetTestFacts> {
+            Some(BudgetTestFacts {
+                candidate_tree: self.0.clone().unwrap_or_else(|| req.candidate_tree.clone()),
+                baseline_spans: Default::default(),
+                candidate_spans: [("src/auto_extra.rs".to_owned(), vec![(1, 2)])].into(),
+                test_files: Default::default(),
+            })
+        }
+    }
+    for (bound_tree, credited) in [
+        (Some(TreeOid::new("1".repeat(40)).unwrap()), false),
+        (None, true),
+    ] {
+        let stub: Arc<dyn BudgetSpansProvider> = Arc::new(StubSpans(bound_tree));
+        let (_, spans_prov) = build_provider_with_budget_spans(&loc_cfg.modules, Some(stub));
+        let spans_eng = StateEngine::open(loc_cfg.clone(), spans_prov).unwrap();
+        let result = submit_req(
+            &spans_eng,
+            pass_req(
+                lazy_loc_rid.as_str(),
+                "t1.build",
+                "builder-lazy-loc",
+                Some(lb.claim_revision),
+                false,
+            ),
+        );
+        match (credited, result) {
+            (false, Err(err)) => assert!(err.message.contains("+3"), "{}", err.message),
+            (true, result) => {
+                result.unwrap();
+            }
+            (false, Ok(_)) => {
+                panic!("facts bound to another tree must not credit inline test lines")
+            }
+        }
+    }
     clear_run(&loc_eng, lazy_loc_rid.as_str());
 
     // Reject review back to build, exceed again (+4 via `src/é.rs`), verify explicit decision table vs denied/insufficient strings.

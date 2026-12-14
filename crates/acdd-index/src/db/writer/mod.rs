@@ -51,7 +51,7 @@ pub fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> Result<(String, 
         &file.path,
         &file.digest,
         &file.language,
-        is_test(&file.path),
+        file.role.is_test(),
         facts_blob,
     )
 }

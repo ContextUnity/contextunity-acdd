@@ -2,7 +2,7 @@
 //! block errors, inline rule-id references, and documentation of error-rule invariants.
 
 use super::catalog::rules::{load_rules_without_db, LoadedRule, RuleCatalog};
-use super::types::{is_archived_path, RuleSource};
+use super::types::{classify_path, RuleSource};
 use acdd_core::lint::{ArchRuleSpec, LintSeverity};
 use anyhow::Result;
 use serde_json::Value;
@@ -132,7 +132,7 @@ pub fn collect_doc_catalog_errors(
         let rel_owned = rel_path.to_string_lossy().replace('\\', "/");
         let rel = rel_owned.as_str();
         if !acdd_core::fs::is_doc_path(rel)
-            || is_archived_path(rel)
+            || classify_path(rel).is_archive()
             || (!rel.starts_with("docs/") && rel != "README.md" && rel != "INSTALL.md")
         {
             continue;

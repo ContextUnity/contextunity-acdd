@@ -38,7 +38,7 @@ impl<'conn> LocalFactsBatchWriter<'conn> {
             BorrowedSqlValue::OwnedText(file.path.clone()),
             BorrowedSqlValue::OwnedText(file.digest.clone()),
             BorrowedSqlValue::OwnedText(file.language.clone()),
-            BorrowedSqlValue::Integer(i64::from(is_test(&file.path))),
+            BorrowedSqlValue::Integer(i64::from(file.role.is_test())),
             BorrowedSqlValue::Integer(0),
             BorrowedSqlValue::OwnedBlob(blob),
         ])
@@ -231,7 +231,7 @@ fn encode_chunk_local_facts(
             &file.path,
             &file.digest,
             &file.language,
-            is_test(&file.path),
+            file.role.is_test(),
             &blob,
         )?;
         Ok(EncodedLocalFactsEntry {
@@ -502,7 +502,7 @@ fn persist_file_docs_and_errors(
 fn persist_file_record<'data, 'tx>(
     tx: &'tx Connection,
     path_cache: &mut PathDictionaryCache,
-    file_batch: &mut MultiValueBatch<'tx, 8, BorrowedSqlValue<'data>>,
+    file_batch: &mut MultiValueBatch<'tx, 9, BorrowedSqlValue<'data>>,
     source_inventory_batch: Option<&mut MultiValueBatch<'tx, 4, BorrowedSqlValue<'data>>>,
     file: &'data FileEntry,
 ) -> Result<i64> {
@@ -521,9 +521,10 @@ fn persist_file_record<'data, 'tx>(
         BorrowedSqlValue::Text(&file.digest),
         BorrowedSqlValue::Integer(i64::try_from(file.bytes)?),
         BorrowedSqlValue::Text(&file.language),
-        BorrowedSqlValue::Integer(i64::from(is_test(&file.path))),
+        BorrowedSqlValue::Integer(i64::from(file.role.is_test())),
         BorrowedSqlValue::Integer(0),
         BorrowedSqlValue::Integer(stable_hash64(&file.path)),
+        BorrowedSqlValue::Text(file.role.as_str()),
     ])?;
     Ok(owner_id)
 }
@@ -583,7 +584,7 @@ fn persist_files_impl<'data>(
     let mut replace_local_facts_writer: Option<LocalFactsBatchWriter<'_>> = None;
     let mut skeletons_writer: Option<StatementSkeletonsBatchWriter<'_>> = None;
     let mut file_batch =
-        MultiValueBatch::<8, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO files VALUES")?;
+        MultiValueBatch::<9, BorrowedSqlValue<'_>>::new(tx, "INSERT INTO files VALUES")?;
     let mut owned_search_batch = Vec::<SearchRow>::new();
     let mut reusable_search_buffers = Vec::<String>::new();
     let suffix = if dirty_fts.as_ref().is_some_and(|d| !d.doc_search) {
@@ -664,7 +665,8 @@ fn persist_files_impl<'data>(
                 } else {
                     path_cache.get_or_insert(tx, &n.path)?
                 };
-                node_domain.push(&file.path, n, &details_bytes)?;
+                let is_test = n.is_test || file.role.is_test();
+                node_domain.push(&file.path, n, is_test, &details_bytes)?;
                 let started = Instant::now();
                 node_batch.push([
                     BorrowedSqlValue::Integer(row_node_id),
@@ -675,7 +677,7 @@ fn persist_files_impl<'data>(
                     BorrowedSqlValue::Integer(node_path_id),
                     BorrowedSqlValue::Integer(i64::try_from(n.line)?),
                     BorrowedSqlValue::Integer(i64::try_from(n.end_line)?),
-                    BorrowedSqlValue::Integer(i64::from(n.is_test)),
+                    BorrowedSqlValue::Integer(i64::from(is_test)),
                     BorrowedSqlValue::Text(n.language.as_str()),
                     BorrowedSqlValue::Integer(i64::from(n.generated)),
                     BorrowedSqlValue::OwnedJsonText(details_bytes),

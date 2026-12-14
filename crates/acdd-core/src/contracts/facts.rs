@@ -138,6 +138,42 @@ closed_wire_enum! {
 }
 
 closed_wire_enum! {
+    /// Canonical role of a workspace file, persisted at ingest.
+    #[derive(Default)]
+    pub enum FileRole {
+        #[default]
+        Production => "production",
+        Test => "test",
+        Bench => "bench",
+        Archive => "archive",
+        Generated => "generated",
+        Documentation => "documentation",
+    }
+}
+
+impl FileRole {
+    /// Whether the role is an archived collection file.
+    pub const fn is_archive(self) -> bool {
+        matches!(self, Self::Archive)
+    }
+
+    /// Whether the role is generated code.
+    pub const fn is_generated(self) -> bool {
+        matches!(self, Self::Generated)
+    }
+
+    /// Whether the role is documentation, archived or live.
+    pub const fn is_doc(self) -> bool {
+        matches!(self, Self::Documentation | Self::Archive)
+    }
+
+    /// Whether the role is test or bench code (excluded from production metrics).
+    pub const fn is_test(self) -> bool {
+        matches!(self, Self::Test | Self::Bench)
+    }
+}
+
+closed_wire_enum! {
     /// Role a profile assigns to test code.
     pub enum TestRole {
         TestCase => "test_case",

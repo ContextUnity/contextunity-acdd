@@ -24,7 +24,14 @@ impl<'a> NodeDomain<'a> {
         }
     }
 
-    pub(super) fn push(&mut self, owner: &'a str, node: &Node, details: &[u8]) -> Result<()> {
+    /// Hash one node row; `is_test` is the persisted value (syntax evidence or the file role).
+    pub(super) fn push(
+        &mut self,
+        owner: &'a str,
+        node: &Node,
+        is_test: bool,
+        details: &[u8],
+    ) -> Result<()> {
         let line = i64::try_from(node.line).context("node line exceeds SQLite range")?;
         let end_line =
             i64::try_from(node.end_line).context("node end line exceeds SQLite range")?;
@@ -36,7 +43,7 @@ impl<'a> NodeDomain<'a> {
         encode_text(hasher, &node.path);
         encode_integer(hasher, line);
         encode_integer(hasher, end_line);
-        encode_integer(hasher, i64::from(node.is_test));
+        encode_integer(hasher, i64::from(is_test));
         encode_text(hasher, node.language.as_str());
         encode_integer(hasher, i64::from(node.generated));
         encode_text_bytes(hasher, details);

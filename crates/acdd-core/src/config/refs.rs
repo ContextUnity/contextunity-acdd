@@ -398,7 +398,7 @@ fn expand_spec_dir_segments(
 ) -> std::io::Result<()> {
     if segs.is_empty() {
         if current_rel.as_os_str().is_empty()
-            || current_rel.components().any(|c| c.as_os_str() == "archive")
+            || crate::file_roles::has_archive_segment(&current_rel.to_string_lossy())
         {
             return Ok(());
         }

@@ -551,7 +551,7 @@ impl SinglePassExtractor<'_> {
             frame.legacy_flow = Some(flow);
             metadata
         };
-        let test_role = context.profile.test_role(node, source, path, context.file);
+        let test_role = context.profile.test_role(node, source, context.file);
         let prototype_owner = (language == "javascript"
             && matches!(node_kind, "function_expression" | "arrow_function")
             && metadata.is_method == Some(true))
@@ -631,9 +631,7 @@ impl SinglePassExtractor<'_> {
             path: path.into(),
             line,
             end_line: node.end_position().row + offset + 1,
-            is_test: is_test(path)
-                || test_role.is_some()
-                || context.profile.test_attribute(node, source),
+            is_test: test_role.is_some() || context.profile.test_attribute(node, source),
             language: crate::models::tags::LanguageId::parse(language)
                 .expect("recognized language profile"),
             generated: false,

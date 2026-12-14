@@ -1,7 +1,6 @@
 use super::hygiene::baseline_source::BaselineSource;
 use super::types::{
-    is_archived_path, manifest_package_scope, workspace_dependency_registry, LintIndexData,
-    LintScope, LintViolation,
+    manifest_package_scope, workspace_dependency_registry, LintIndexData, LintScope, LintViolation,
 };
 use crate::db::analyze::file_domains::classify_files;
 use crate::db::paging::{self, QueryBudget};
@@ -171,7 +170,9 @@ fn push_syntax(
 }
 
 fn is_production_node_in_scope(index: &LintIndexData, path: &str, line: usize) -> bool {
-    !is_archived_path(path) && index.scope.in_scope(path) && !index.is_test_location(path, line)
+    !index.file_role(path).is_archive()
+        && index.scope.in_scope(path)
+        && !index.is_test_location(path, line)
 }
 
 fn for_each_prod_node_with_detail_key<F>(
@@ -323,7 +324,7 @@ pub(super) fn collect_type_homonym_violations(
             row.get::<_, i64>(3)?.max(1) as usize,
             row.get(4)?,
         );
-        if is_archived_path(&path) || index.is_test_location(&path, line) {
+        if index.file_role(&path).is_archive() || index.is_test_location(&path, line) {
             continue;
         }
         let bucket = package_bucket_for_node(&path, &language, dep_registry.as_ref());

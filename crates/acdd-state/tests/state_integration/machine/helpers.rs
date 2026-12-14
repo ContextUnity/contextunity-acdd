@@ -41,6 +41,7 @@ pub(super) fn obs_with_tree(t_oid: TreeOid) -> ValidatedObservations {
         external_satisfied_deps: Vec::new(),
         external_deps_authoritative: false,
         path_policy: None,
+        budget_test_facts: None,
         now_utc: "2026-11-17T10:00:00.000Z".to_owned(),
     }
 }

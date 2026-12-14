@@ -53,10 +53,20 @@ fn is_trivial_source(source: &str, language: &str) -> bool {
     }
 }
 
-/// Extracts typed AST facts and framework rules for the given source file.
+/// Extracts typed AST facts and framework rules for a live (unindexed) source file; the built-in file-role
+/// conventions mark its nodes as test code because no persisted role exists for it.
 pub fn extract_typed(path: &str, language: &str, source: &str) -> Result<TypedFacts> {
     let registry = languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
-    extract_typed_with_registry(path, language, source, &registry)
+    let role = acdd_core::file_roles::classify_path(path);
+    let mut typed = extract_typed_with_registry(path, language, source, role, &registry)?;
+    if role.is_test() {
+        typed
+            .facts
+            .nodes
+            .iter_mut()
+            .for_each(|node| node.is_test = true);
+    }
+    Ok(typed)
 }
 
 fn manifest_entrypoint_candidates(
@@ -132,7 +142,7 @@ fn manifest_entrypoint_candidates(
             path: path.to_owned(),
             line: 1,
             end_line: 1,
-            is_test: is_test(path),
+            is_test: false,
             language: LanguageId::parse(language).expect("recognized language profile"),
             generated: false,
             details: serde_json::json!({"manifest_origin": entry.origin, "manifest_name": entry.name, "callable": callable, "direct_module": direct_module}),
@@ -144,11 +154,12 @@ fn manifest_entrypoint_candidates(
     }
 }
 
-/// Extracts typed facts using a language dependency registry.
+/// Extracts typed facts using a language dependency registry; `file_role` is the file's effective role.
 pub fn extract_typed_with_registry(
     path: &str,
     language: &str,
     source: &str,
+    file_role: acdd_core::contracts::facts::FileRole,
     registry: &languages::dependency_registry::DependencyRegistry,
 ) -> Result<TypedFacts> {
     let language_context = registry.language_context_for_path(path);
@@ -164,7 +175,7 @@ pub fn extract_typed_with_registry(
         path: path.into(),
         line: 1,
         end_line: source.lines().count().max(1),
-        is_test: is_test(path),
+        is_test: false,
         language: LanguageId::parse(language).expect("recognized language profile"),
         generated: false,
         details: serde_json::Value::Null,
@@ -198,6 +209,7 @@ pub fn extract_typed_with_registry(
                 &module,
                 &mut typed,
                 &language_context,
+                file_role,
             )?;
             profile.finish(&mut typed.facts);
         }
@@ -208,6 +220,7 @@ pub fn extract_typed_with_registry(
             &module,
             &mut typed,
             &language_context,
+            file_role,
             extract_tree_with_language_context,
         )?,
         #[cfg(feature = "lang-vue")]
@@ -217,6 +230,7 @@ pub fn extract_typed_with_registry(
             &module,
             &mut typed,
             &language_context,
+            file_role,
             extract_tree_with_language_context,
         )?,
         _ => {
@@ -504,6 +518,7 @@ mod legacy_hook_tests {
                     "typed",
                     &mut typed,
                     &std::sync::Arc::new(languages::LanguageContext::default()),
+                    Default::default(),
                 )
                 .unwrap();
             } else {

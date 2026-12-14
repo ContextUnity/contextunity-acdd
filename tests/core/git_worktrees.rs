@@ -136,6 +136,7 @@ fn git_common_dir_and_primary_worktree_resolve_in_repo_and_linked_worktree() {
             ("HEAD", "../invalid"),
             ("HEAD", "README.md"),
         ],
+        &[],
     )
     .unwrap();
     assert_eq!(paths[0].as_ref().unwrap().as_deref(), Some("hi\n"));
@@ -143,6 +144,36 @@ fn git_common_dir_and_primary_worktree_resolve_in_repo_and_linked_worktree() {
     assert!(paths[2].as_ref().unwrap().is_none());
     assert!(paths[3].is_err());
     assert_eq!(paths[4].as_ref().unwrap().as_deref(), Some("hi\n"));
+    // Objects of an unpublished candidate resolve only through the alternate-objects environment.
+    let alt = repo.join("alt-objects");
+    std::fs::create_dir_all(&alt).unwrap();
+    let alt_dir = alt.to_str().unwrap();
+    let write_alt = |args: &[&str], stdin: &[u8]| {
+        let out = run_git_raw(
+            &repo,
+            args,
+            None,
+            &[("GIT_OBJECT_DIRECTORY", alt_dir)],
+            Some(stdin),
+        )
+        .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let alt_blob = write_alt(&["hash-object", "-w", "--stdin"], b"alt\n");
+    let alt_tree = write_alt(
+        &["mktree"],
+        format!("100644 blob {alt_blob}\talt.txt\n").as_bytes(),
+    );
+    let read_alt = |env: &[(&str, &str)]| {
+        let mut blobs =
+            read_git_blobs_at_paths_batch(&repo, &[(alt_tree.as_str(), "alt.txt")], env).unwrap();
+        blobs.remove(0).unwrap()
+    };
+    assert_eq!(read_alt(&[]), None);
+    assert_eq!(
+        read_alt(&[("GIT_ALTERNATE_OBJECT_DIRECTORIES", alt_dir)]).as_deref(),
+        Some("alt\n")
+    );
     for (oids, expect_error) in cases {
         let batch: Result<Vec<_>> = read_git_blobs_utf8_batch(&repo, oids).and_then(|items| {
             items

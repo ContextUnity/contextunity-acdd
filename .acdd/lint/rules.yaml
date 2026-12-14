@@ -823,12 +823,12 @@ rules:
     from: &ctx_from { paths: ["crates/acdd-state/src/context/**"], exclude_paths: ["**/tests.rs", "**/tests/**"], languages: ["rust"] }
     to:
       paths: ["crates/acdd-core/src/git.rs", "crates/acdd-state/src/git_ops/**", "crates/acdd-state/src/usecases/submit/budget.rs"]
-      external_symbols: ["acdd_core::git", "git_command", "ensure_git_repo", "git_diff_z", "compute_scoped_prod_net_loc", "is_test_path"]
+      external_symbols: ["acdd_core::git", "git_command", "ensure_git_repo", "git_diff_z", "compute_scoped_prod_net_loc", "classify_path"]
     message: &ctx_msg "crates/acdd-state/src/context/** must stay domain-agnostic and delegate code/test/review signal computation to DomainProvider::provide_context"
 
   - { id: ARCH-STATE-CONTEXT-NO-HARDCODED-REVIEW-SIGNALS, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"code.review_signals\"", message: *ctx_msg }
   - { id: ARCH-STATE-CONTEXT-NO-REVIEW-SIGNALS-KEY, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "\"review_signals\"", message: *ctx_msg }
-  - { id: ARCH-STATE-CONTEXT-NO-IS-TEST-PATH, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "is_test_path", message: *ctx_msg }
+  - { id: ARCH-STATE-CONTEXT-NO-IS-TEST-PATH, invariant: INV-DOMAIN-AGNOSTIC-CONTEXT-LENSES, severity: error, kind: ast_pattern, from: *ctx_from, ast_pattern: "classify_path", message: *ctx_msg }
 
   - id: ARCH-PROOF-KIND-EXECUTION-ONLY-NO-REVIEW-VARIANT
     invariant: INV-NO-HARDCODED-REVIEW-PROOF-KIND
@@ -895,42 +895,3 @@ rules:
             pub fn allowed(p: *const u8) -> u8 {
                 unsafe { *p }
             }
-
-  - id: ARCH-NO-PROD-SUFFIX-TESTS-RS
-    severity: error
-    kind: ast_pattern
-    include_tests: true
-    from:
-      paths:
-        - "crates/*/src/**/*_tests.rs"
-        - "src/**/*_tests.rs"
-      languages: ["rust"]
-    ast_pattern:
-      any_of:
-        - "pub fn $NAME($$$ARGS) { $$$BODY }"
-        - "pub fn $NAME($$$ARGS) -> $RET { $$$BODY }"
-        - "pub(crate) fn $NAME($$$ARGS) { $$$BODY }"
-        - "pub(crate) fn $NAME($$$ARGS) -> $RET { $$$BODY }"
-        - "pub struct $NAME { $$$BODY }"
-        - "pub(crate) struct $NAME { $$$BODY }"
-        - "pub enum $NAME { $$$BODY }"
-        - "pub(crate) enum $NAME { $$$BODY }"
-    message: "Production Rust modules must not use the *_tests.rs suffix, which test-path classifiers treat as test code"
-    fix: "Rename the production module without a _tests.rs suffix (for example, *_checks.rs or *_predicates.rs) and keep *_tests.rs strictly for #[test] modules."
-    examples:
-      fail:
-        - path: "crates/acdd-index/src/typed_facts/string_tests.rs"
-          code: |
-            pub fn collect_string_checks() -> usize { 0 }
-        - path: "src/engine/helper_tests.rs"
-          code: |
-            pub(crate) struct StringCheck { pub line: usize }
-      pass:
-        - path: "src/state_bridge/code_domain/review_signals_tests.rs"
-          code: |
-            #[test]
-            fn checks_signal() { assert_eq!(1, 1); }
-      skip:
-        - path: "crates/acdd-index/src/typed_facts/string_checks.rs"
-          code: |
-            pub fn collect_string_checks() -> usize { 0 }

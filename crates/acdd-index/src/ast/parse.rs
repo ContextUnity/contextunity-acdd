@@ -3,13 +3,14 @@
 use super::syntax::ScopeBindings;
 use super::visitor;
 use crate::languages::{
-    context::LanguageContext,
+    context::{FileContext, LanguageContext},
     dependency_registry::DependencyRegistry,
     profile::{LanguageProfile, TreeExtractor},
     routes, types,
 };
 use crate::models::{details::NodeDetailKey, tags::NodeKind, Facts};
 use crate::typed_facts::{FlowStore, TypedFacts};
+use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -99,6 +100,7 @@ pub(crate) fn extract_tree(
             module,
             owner: &format!("module:{path}"),
             language_context: &language_context,
+            file_role: acdd_core::file_roles::classify_path(path),
         },
         facts,
         None,
@@ -128,9 +130,12 @@ pub(crate) fn extract_tree_with_language_context(
         language_context: ctx.language_context,
         rule_ir,
         route_context,
-        file: ctx
-            .profile
-            .prepare_with_context(ctx.root, ctx.source, ctx.language_context),
+        file: FileContext {
+            file_role: ctx.file_role,
+            ..ctx
+                .profile
+                .prepare_with_context(ctx.root, ctx.source, ctx.language_context)
+        },
         module: ctx.module,
         offset: 0,
         symbols: HashMap::new(),
@@ -217,8 +222,15 @@ pub fn parse_file(
 }
 
 #[cfg(any(feature = "lang-html", feature = "lang-vue"))]
-type EmbeddedExtractor =
-    fn(&str, &str, &str, &mut TypedFacts, &Arc<LanguageContext>, TreeExtractor) -> Result<()>;
+type EmbeddedExtractor = fn(
+    &str,
+    &str,
+    &str,
+    &mut TypedFacts,
+    &Arc<LanguageContext>,
+    FileRole,
+    TreeExtractor,
+) -> Result<()>;
 
 #[cfg(any(feature = "lang-html", feature = "lang-vue"))]
 fn parse_embedded_file(
@@ -240,6 +252,7 @@ fn parse_embedded_file(
         module,
         &mut typed,
         &rules,
+        acdd_core::file_roles::classify_path(path),
         extract_tree_with_language_context,
     )?;
     typed.facts.semantic.mark_complete();
@@ -255,6 +268,7 @@ pub(crate) fn parse_file_typed(
     module: &str,
     typed: &mut TypedFacts,
     language_context: &Arc<LanguageContext>,
+    file_role: FileRole,
 ) -> Result<()> {
     let tree = parse_tree(profile, path, source)?;
     extract_tree_with_language_context(
@@ -266,6 +280,7 @@ pub(crate) fn parse_file_typed(
             module,
             owner: &format!("module:{path}"),
             language_context,
+            file_role,
         },
         &mut typed.facts,
         Some(&mut typed.flows),

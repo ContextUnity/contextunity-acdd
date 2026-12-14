@@ -249,6 +249,7 @@ pub(super) fn prepare_submit_observations<'m>(
         external_satisfied_deps,
         external_deps_authoritative: true,
         path_policy: Some(policy.clone()),
+        budget_test_facts: None,
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
     };
     Ok((

@@ -158,13 +158,17 @@ fn admit_delta_generation(
         )
         .collect();
     let scanning = Instant::now();
-    let scan = scanner::scan_reusing_watching(&root, &adapter, &previous, &watched)?;
+    let mut scan = scanner::scan_reusing_watching(&root, &adapter, &previous, &watched)?;
     let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
     let dependencies = DependencyRegistry::try_collect_with_paths(
         &root,
         Some(&adapter),
         &scan.dependency_manifests,
     )?;
+    let classifier = super::shared::file_role_classifier(&adapter, &dependencies);
+    for entry in &mut scan.entries {
+        entry.role = classifier.classify(&entry.path);
+    }
     let previous_manifest_digest = admitted.query_metadata_opt("manifest_digest")?;
     if previous_manifest_digest.as_deref() != Some(dependencies.digest()) {
         drop(admitted);

@@ -271,6 +271,7 @@ fn extraction_rejects_a_file_entry_digest_mismatch() {
         identity: [0; 3],
         language: "rust".to_owned(),
         is_doc: false,
+        role: Default::default(),
     };
     let actual_digest = super::shared::hash_source_bytes(source);
     let dependencies = crate::languages::dependency_registry::DependencyRegistry::collect(None);

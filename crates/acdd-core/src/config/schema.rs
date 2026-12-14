@@ -345,8 +345,9 @@ impl SpecConfig {
                 }
                 let dir_pattern = dir_segs.join("/");
                 if let Some(k) = (1..=max_dir_segs).find(|&k| {
-                    !rel_segs[..k].contains(&"archive")
-                        && crate::path_policy::glob_matches(&dir_pattern, &rel_segs[..k].join("/"))
+                    let prefix = rel_segs[..k].join("/");
+                    !crate::file_roles::has_archive_segment(&prefix)
+                        && crate::path_policy::glob_matches(&dir_pattern, &prefix)
                 }) {
                     let root = rel_segs[..k].join("/");
                     if best.as_ref().is_none_or(|cur| root.len() > cur.len()) {
@@ -380,7 +381,7 @@ impl SpecConfig {
         let Some((root_rel, archive_leaf)) = archive_dir.rsplit_once('/') else {
             return false;
         };
-        if archive_leaf != "archive" || root_rel.is_empty() {
+        if !crate::file_roles::has_archive_segment(archive_leaf) || root_rel.is_empty() {
             return false;
         }
         self.matched_concrete_root(norm).as_deref() == Some(root_rel)
@@ -719,6 +720,9 @@ pub struct AdapterFile {
     pub excluded_directory_names: Option<Vec<String>>,
     /// Optional excluded file names.
     pub excluded_file_names: Option<Vec<String>>,
+    /// Declared file-role overrides (`file_roles:` with `production`, `test`, `generated` pattern lists).
+    #[serde(default)]
+    pub file_roles: crate::file_roles::FileRolePatterns,
     /// Optional linked workspaces configuration.
     pub linked_workspaces: Option<Vec<LinkedWorkspaceConfig>>,
     /// Optional workspaces alias.
@@ -849,6 +853,8 @@ pub struct Adapter {
     pub limits: ScannerLimits,
     /// Normalized source roots admitted for indexing.
     pub roots: Vec<PathBuf>,
+    /// Declared file-role overrides (`file_roles:`).
+    pub file_roles: crate::file_roles::FileRolePatterns,
     /// Configured documentation root patterns/files (`docs:`).
     pub docs: Vec<String>,
     /// Exact directory/file names excluded from workspace scans.
@@ -916,6 +922,7 @@ impl Default for Adapter {
             modules: SubsystemRegistry::default(),
             limits: ScannerLimits::default(),
             roots: Vec::new(),
+            file_roles: Default::default(),
             docs: Vec::new(),
             ignored_names: BTreeSet::new(),
             adapter_version: None,

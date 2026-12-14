@@ -666,11 +666,12 @@ pub fn collect_link_errors(
     let mut documents: HashMap<PathBuf, MarkdownDocument> = HashMap::new();
     let mut errors = Vec::new();
     for source in files {
-        let is_archive = source
-            .strip_prefix(root)
-            .unwrap_or(&source)
-            .components()
-            .any(|component| component.as_os_str() == "archive");
+        let is_archive = acdd_core::file_roles::has_archive_segment(
+            &source
+                .strip_prefix(root)
+                .unwrap_or(&source)
+                .to_string_lossy(),
+        );
         let document = load(root, &source)?;
         for link in &document.links {
             check_link_target(root, &source, is_archive, link, &mut documents, &mut errors)?;

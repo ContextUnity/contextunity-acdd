@@ -84,21 +84,15 @@ pub(super) fn analyze_entrypoints(
 
     if target.trim().is_empty() {
         let mut stmt = conn.prepare(&format!(
-            "SELECT DISTINCT e.dst_hash,sp.path,s.details FROM edges e \
-         JOIN nodes s ON s.node_hash=e.src_hash JOIN path_dictionary sp ON sp.path_id=s.path_id \
+            "SELECT DISTINCT e.dst_hash,s.details FROM edges e \
+         JOIN nodes s ON s.node_hash=e.src_hash \
          WHERE e.kind='{calls_kind}' AND e.src_hash!=e.dst_hash AND s.is_test=0 AND s.generated=0"
         ))?;
         let mut called_targets = HashSet::new();
-        for row in stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
+        for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
             budget.check()?;
-            let (dst, sp, sd) = row?;
-            if !is_non_prod_raw(&sp, &sd) {
+            let (dst, sd) = row?;
+            if !is_non_prod_raw(&sd) {
                 called_targets.insert(dst);
             }
         }

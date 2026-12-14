@@ -11,6 +11,7 @@ use super::common::{
     effective_baseline_ref, is_interface_like_kind, is_non_symbol_container, normalize_sig,
     public_callable_nodes, CodeDomainProvider, ParsedScopedFile, ScopedCodeSnapshot,
 };
+use acdd_core::contracts::facts::TestRole;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::read_git_blob_utf8;
@@ -97,8 +98,7 @@ fn collect_live_test_items(
         };
         let mut per_file_rank = 0usize;
         for node in &parsed.facts.nodes {
-            let is_test_case =
-                node.details.get("test_role").and_then(Value::as_str) == Some("test_case");
+            let is_test_case = is_test_case_role(&node.details);
             if is_test_case && seen_paths.insert(node.path.clone()) {
                 ranked_items.push((
                     1u8,
@@ -574,4 +574,31 @@ fn collect_changed_worktree_files(
     collect_git_diff_paths(worktree, policy, baseline, "--diff-filter=ACMRT", |norm| {
         checked_child(worktree, Path::new(norm)).is_ok_and(|abs| abs.is_file())
     })
+}
+
+fn is_test_case_role(details: &Value) -> bool {
+    details
+        .get("test_role")
+        .and_then(Value::as_str)
+        .and_then(TestRole::parse)
+        == Some(TestRole::TestCase)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_role_matches_only_the_typed_test_case_variant() {
+        for (role, expected) in [
+            (json!("test_case"), true),
+            (json!("test_helper"), false),
+            (json!("TEST_CASE"), false),
+            (json!("test_case "), false),
+            (json!(7), false),
+            (Value::Null, false),
+        ] {
+            assert_eq!(is_test_case_role(&json!({ "test_role": role })), expected);
+        }
+    }
 }

@@ -107,10 +107,3 @@ pub(super) fn severity_priority(severity: LintSeverity, warn_priority: u8) -> u8
         LintSeverity::Warn => warn_priority,
     }
 }
-
-pub(super) fn is_test_line(test_spans: &[(usize, usize)], file_is_test: bool, line: usize) -> bool {
-    file_is_test
-        || test_spans
-            .iter()
-            .any(|&(start, end)| line >= start && line <= end)
-}

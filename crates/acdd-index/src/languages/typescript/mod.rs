@@ -548,14 +548,8 @@ impl LanguageProfile for TypeScript {
         Some(value_flow::module_exports::exports(root, source, bindings))
     }
 
-    fn test_role(
-        &self,
-        node: Syntax<'_>,
-        source: &str,
-        path: &str,
-        file: &FileContext,
-    ) -> Option<TestRole> {
-        if !crate::models::is_test(path)
+    fn test_role(&self, node: Syntax<'_>, source: &str, file: &FileContext) -> Option<TestRole> {
+        if !file.file_role.is_test()
             || !matches!(
                 node.kind(),
                 "function_declaration"

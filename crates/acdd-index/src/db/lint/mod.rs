@@ -48,6 +48,7 @@ pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
 pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
 pub use syntax::syntax_paged;
+pub use types::source_test_spans;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
 
 /// Request parameters for [`run_lint_with_diff`].

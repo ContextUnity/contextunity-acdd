@@ -24,7 +24,7 @@ pub(super) fn source_node(path: &str, language: &'static str, fields: NodeFields
         path: path.into(),
         line: fields.line,
         end_line: fields.end_line,
-        is_test: crate::models::is_test(path),
+        is_test: false,
         language: crate::models::tags::LanguageId::parse(language)
             .expect("recognized language profile"),
         generated: false,

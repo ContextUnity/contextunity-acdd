@@ -1,11 +1,13 @@
 use super::catalog::rules::{selector_matches_file, selector_matches_node, LoadedRule};
-use super::types::{is_archived_path, LintIndexData, LintScope, LintViolation};
+use super::types::{LintIndexData, LintScope, LintViolation};
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
+use crate::db::schema::not_archived_sql;
 use crate::db::{paging, reader::sql as reader, source};
 use crate::models::{
     stable_hash64,
     tags::{EdgeKind, NodeKind},
 };
+use acdd_core::contracts::facts::FileRole;
 use acdd_core::lint::{ArchRuleKind, BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
@@ -135,6 +137,7 @@ pub(super) fn match_symbol_claim<'a>(
 fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<Vec<Value>> {
     let doc_kind = NodeKind::Document.as_str();
     let cites = EdgeKind::CitesDoc.as_str();
+    let not_archived_p = not_archived_sql("p.path");
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path,
                 CAST(json_extract(c.value,'$.line') AS INTEGER) AS line,
@@ -144,8 +147,7 @@ fn collect_broken_doc_links(conn: &Connection, single_doc_path: &str) -> Result<
          JOIN json_each(n.details,'$.citations') c
          WHERE n.kind = '{doc_kind}'
            AND p.path = ?1
-           AND p.path NOT LIKE 'archive/%'
-           AND p.path NOT LIKE '%/archive/%'
+           AND {not_archived_p}
            AND NOT EXISTS (
                SELECT 1 FROM edges e
                JOIN coverage_evidence v ON v.evidence_id = e.evidence_id
@@ -289,22 +291,19 @@ fn scan_doc_metadata_claims(
     let mut declared_invariants = Vec::new();
     let mut non_contract_by_id: BTreeMap<String, Vec<DeclaredInvariantRef>> = BTreeMap::new();
     let path_filter = single_doc_path.unwrap_or("");
+    let not_archived_p = not_archived_sql("p.path");
     let mut stmt = conn.prepare(&format!(
         "SELECT p.path, n.line, n.details
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE n.kind = '{doc_kind}'
            AND (?1 = '' OR p.path = ?1)
-           AND p.path NOT LIKE 'archive/%'
-           AND p.path NOT LIKE '%/archive/%'
+           AND {not_archived_p}
          ORDER BY p.path, n.line, n.id",
     ))?;
     let mut rows = stmt.query([path_filter])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        if is_archived_path(&path) {
-            continue;
-        }
         let section_line: i64 = row.get(1)?;
         let details_raw: String = row.get(2)?;
         let Ok(details) = serde_json::from_str::<Value>(&details_raw) else {
@@ -340,15 +339,14 @@ fn collect_stored_doc_errors(
     scope: Option<&LintScope>,
     findings: &mut Vec<DocIntegrityFinding>,
 ) -> Result<()> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT e.path, e.line, e.message
          FROM errors e
          JOIN files f ON f.path = e.path
-         WHERE (f.language = 'markdown' OR e.path LIKE '%.md' OR e.path LIKE '%.mdx')
-           AND e.path NOT LIKE 'archive/%'
-           AND e.path NOT LIKE '%/archive/%'
+         WHERE f.file_role = '{}'
          ORDER BY e.path, e.line, e.message",
-    )?;
+        FileRole::Documentation
+    ))?;
     let mut rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,

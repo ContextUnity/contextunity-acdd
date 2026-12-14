@@ -320,7 +320,7 @@ pub(super) fn walk_search_scope_files(
             continue;
         };
         let rel_str = normalize_rel_display(rel);
-        if !targets_archive && (rel_str.starts_with("archive/") || rel_str.contains("/archive/")) {
+        if !targets_archive && acdd_core::file_roles::classify_path(&rel_str).is_archive() {
             continue;
         }
         if glob_matcher

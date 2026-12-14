@@ -502,15 +502,8 @@ impl LanguageProfile for Python {
     ) -> Option<EntrypointBase> {
         decorated_registration::protocol_entrypoint_role(node, name)
     }
-    fn test_role(
-        &self,
-        node: Syntax<'_>,
-        source: &str,
-        path: &str,
-        _file: &FileContext,
-    ) -> Option<TestRole> {
-        if !crate::models::is_test(path) || !matches!(node.kind(), "function_definition" | "lambda")
-        {
+    fn test_role(&self, node: Syntax<'_>, source: &str, file: &FileContext) -> Option<TestRole> {
+        if !file.file_role.is_test() || !matches!(node.kind(), "function_definition" | "lambda") {
             return None;
         }
         let name = field(node, source, "name").unwrap_or_default();

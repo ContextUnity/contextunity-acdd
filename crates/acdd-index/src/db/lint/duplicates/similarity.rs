@@ -5,9 +5,12 @@ use super::types::{
     effective_stmt_hash, path_matches_probe, DuplicateCandidate, DuplicateGroup, DuplicateLocation,
     DuplicateScanRequest, LiveDuplicateFile, MatchType, ReuseHint, SymbolDuplicateReport,
 };
-use crate::db::lint::types::{is_archived_path, is_test_context_path, load_test_line_spans};
+use crate::db::lint::types::{
+    classify_path, is_test_line, load_file_roles, load_test_line_spans, node_test_spans,
+    scope_is_test, TestLineSpans,
+};
 use crate::models::{
-    details::{NodeDetailFlags, NodeDetailKey},
+    details::NodeDetailKey,
     tags::{EdgeKind, NodeKind},
     StatementFingerprint,
 };
@@ -392,34 +395,33 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
 ) -> Result<SymbolDuplicateReport> {
     let min_stmts = req.min_lines.max(1);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
-    let include_tests = is_test_context_path(req.scope)
-        || req.probe_paths.is_some_and(|paths| {
-            !paths.is_empty() && paths.iter().all(|p| is_test_context_path(p))
-        });
+    let roles = conn.map(load_file_roles).transpose()?.unwrap_or_default();
+    let role_of = |path: &str| {
+        roles
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| classify_path(path))
+    };
+    let include_tests = scope_is_test(&roles, req.scope)
+        || req
+            .probe_paths
+            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| role_of(p).is_test()));
     let mut test_spans = match (conn, include_tests) {
         (Some(c), false) => load_test_line_spans(c)?,
-        _ => HashMap::new(),
+        _ => TestLineSpans::new(),
     };
     if !include_tests {
         for live in live_files {
-            test_spans.remove(live.path);
-            for n in &live.typed.facts.nodes {
-                if n.is_test || NodeDetailFlags::from_value(&n.details).has_cfg_test {
-                    test_spans
-                        .entry(live.path.to_owned())
-                        .or_default()
-                        .push((n.line.max(1), n.end_line.max(n.line).max(1)));
-                }
-            }
+            test_spans.insert(
+                live.path.to_owned(),
+                node_test_spans(&live.typed.facts.nodes),
+            );
         }
     }
     let skip_candidate = |path: &str, line: usize| {
-        is_archived_path(path)
-            || (!include_tests
-                && (is_test_context_path(path)
-                    || test_spans
-                        .get(path)
-                        .is_some_and(|spans| spans.iter().any(|&(s, e)| line >= s && line <= e))))
+        let role = role_of(path);
+        let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
+        role.is_archive() || (!include_tests && is_test_line(spans, role.is_test(), line))
     };
 
     let mut needed_paths: HashSet<String> = HashSet::new();

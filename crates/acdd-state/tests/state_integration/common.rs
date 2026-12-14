@@ -379,6 +379,14 @@ pub fn base_config(root: &Path) -> StateEngineConfig {
 pub fn build_provider_with_mock(
     modules: &SubsystemRegistry,
 ) -> (Arc<MockHttpProvider>, Arc<CompositeDomainProvider>) {
+    build_provider_with_budget_spans(modules, None)
+}
+
+/// Mock-provider composite that also registers a content-bound budget facts provider.
+pub fn build_provider_with_budget_spans(
+    modules: &SubsystemRegistry,
+    budget_spans: Option<Arc<dyn acdd_core::ports::BudgetSpansProvider>>,
+) -> (Arc<MockHttpProvider>, Arc<CompositeDomainProvider>) {
     let mock = Arc::new(MockHttpProvider::new());
     let mut flags = modules.domains.clone();
     flags.insert("code".to_owned(), modules.is_enabled("code"));
@@ -388,7 +396,8 @@ pub fn build_provider_with_mock(
         vec![mock.clone() as Arc<dyn DomainProvider>],
         flags,
     )
-    .expect("build CompositeDomainProvider");
+    .expect("build CompositeDomainProvider")
+    .with_budget_spans(budget_spans);
     (mock, Arc::new(composite))
 }
 

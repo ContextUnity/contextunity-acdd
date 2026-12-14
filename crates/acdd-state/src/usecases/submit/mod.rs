@@ -6,7 +6,7 @@ mod archive;
 mod budget;
 mod evaluation;
 mod freshness;
-pub use budget::{compute_scoped_prod_net_loc, git_diff_z, is_test_path, parse_numstat};
+pub use budget::{compute_scoped_prod_net_loc, git_blobs_at_paths, git_diff_z, parse_numstat};
 pub(crate) use freshness::save_none_verify_paths;
 mod observations;
 mod post_save;
@@ -28,13 +28,13 @@ use crate::usecases::verify::find_machine_gate;
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, TreeOid};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
-use acdd_core::ports::CompositeDomainProvider;
+use acdd_core::ports::{BudgetTestFacts, CompositeDomainProvider};
 use acdd_spec::Receipt;
 use serde_json::json;
 use std::path::Path;
 
 use archive::{finalize_with_prune, probe_interrupted_archive};
-use budget::enforce_blueprint_max_net_loc;
+use budget::{collect_budget_test_facts, enforce_blueprint_max_net_loc};
 use evaluation::{
     apply_swarm_plan_tx, collect_unblocked_cursors, eval_submit_with_swarm_or_mark_stale,
     handle_reject,
@@ -145,6 +145,7 @@ pub(crate) fn handle_submit_dyn(
                 skip_git_tree,
                 skip_git_tree,
                 loaded_opt,
+                None,
             )
         })?;
         backend.after_commit_maintenance()?;
@@ -153,7 +154,7 @@ pub(crate) fn handle_submit_dyn(
 
     if req.action == SubmitAction::Reject {
         return with_repo_lock_and_maintenance(config, backend, |_primary, layout| {
-            submit_holding_repo_lock(config, backend, layout, req, None)
+            submit_holding_repo_lock(config, backend, layout, req, None, None)
         });
     }
 
@@ -165,20 +166,32 @@ pub(crate) fn handle_submit_dyn(
     let preflight = inspect_submit_preflight(config, backend, &primary, &req, None, false)?;
     drop(pre_lock);
 
-    // Phase 2 (no `repo.lock`): check domain freshness without running verification.
-    let verified_hint = if let Some(pf) = preflight {
+    // Phase 2 (no `repo.lock`): check domain freshness without running verification and read the content-bound
+    // test facts of the submit budget from the exact baseline and candidate blobs.
+    let (verified_hint, budget_facts) = if let Some(pf) = preflight {
+        let budget_facts = collect_budget_test_facts(provider, &pf);
         let fresh_digest = match pf.existing_fresh {
             Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
             None => None,
         };
-        fresh_digest.map(|digest| (pf.current_tree, digest))
+        (
+            fresh_digest.map(|digest| (pf.current_tree, digest)),
+            budget_facts,
+        )
     } else {
-        None
+        (None, None)
     };
 
     // Phase 3 (`repo.lock` + maintenance): final CAS checks, scoped commit/snapshot/archive, SQLite commit.
     with_repo_lock_and_maintenance(config, backend, |_primary, lock_layout| {
-        submit_holding_repo_lock(config, backend, lock_layout, req, verified_hint.as_ref())
+        submit_holding_repo_lock(
+            config,
+            backend,
+            lock_layout,
+            req,
+            verified_hint.as_ref(),
+            budget_facts,
+        )
     })
 }
 
@@ -189,6 +202,7 @@ fn submit_holding_repo_lock(
     layout: Option<&RepoWorktreeLayout>,
     req: SubmitReq,
     verified_hint: Option<&(TreeOid, String)>,
+    budget_facts: Option<BudgetTestFacts>,
 ) -> Result<SubmitResp, AcddError> {
     submit_inner(
         config,
@@ -200,6 +214,7 @@ fn submit_holding_repo_lock(
         false,
         false,
         None,
+        budget_facts,
     )
 }
 
@@ -214,6 +229,7 @@ fn submit_inner(
     skip_git_tree: bool,
     skip_post_save_git: bool,
     preloaded: Option<LoadedRunGraph>,
+    budget_facts: Option<BudgetTestFacts>,
 ) -> Result<SubmitResp, AcddError> {
     let loaded = match preloaded {
         Some(l) => l,
@@ -298,7 +314,7 @@ fn submit_inner(
         }
     };
 
-    let (obs, expected_digest, effective_machine_profile) = prepare_submit_observations(
+    let (mut obs, expected_digest, effective_machine_profile) = prepare_submit_observations(
         config,
         backend,
         &snapshot,
@@ -316,6 +332,7 @@ fn submit_inner(
         verified_hint,
         skip_git_tree,
     )?;
+    obs.budget_test_facts = budget_facts;
 
     let expected_scoped_tree = obs.container_tree.as_ref().unwrap_or(&current_tree);
     let was_recovered = recovered.is_some();

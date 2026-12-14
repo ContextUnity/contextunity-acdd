@@ -62,7 +62,7 @@ fn load_git_blobs(
         return;
     }
     let specs: Vec<(&str, &str)> = paths.iter().map(|&p| (bref, p)).collect();
-    if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) {
+    if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) {
         for (&path, blob_res) in paths.iter().zip(blobs) {
             on_source(path, blob_res.ok().flatten().as_deref());
         }

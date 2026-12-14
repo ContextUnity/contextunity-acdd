@@ -11,7 +11,7 @@ use crate::models::{
     tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind},
 };
 use acdd_core::config::LinkedWorkspace;
-use acdd_core::contracts::facts::{EntrypointCategory, TestRole, Visibility};
+use acdd_core::contracts::facts::{EntrypointCategory, FileRole, TestRole, Visibility};
 pub use acdd_core::lint::RuleSource;
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::path_policy::{glob_matches, normalize_rel_path};
@@ -282,10 +282,49 @@ impl LintScope {
     }
 }
 
-pub(super) fn load_test_line_spans(
-    conn: &Connection,
-) -> Result<HashMap<String, Vec<(usize, usize)>>> {
-    let mut spans: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+/// Inclusive line span of a node that is test code (`is_test` or `#[cfg(test)]`), starting at its outer attributes:
+/// the one test-span rule.
+pub(super) fn test_span(
+    is_test: bool,
+    details: &NodeDetailFlags,
+    line: usize,
+    end_line: usize,
+) -> Option<(usize, usize)> {
+    (is_test || details.has_cfg_test).then(|| {
+        let start = line.saturating_sub(details.attribute_lines).max(1);
+        (start, end_line.max(line).max(1))
+    })
+}
+
+/// Inclusive inline test spans of extracted `nodes`: the node rule shared by persisted and in-memory spans.
+pub(super) fn node_test_spans(nodes: &[crate::models::Node]) -> Vec<(usize, usize)> {
+    nodes
+        .iter()
+        .filter_map(|n| {
+            let flags = NodeDetailFlags::from_value(&n.details);
+            test_span(n.is_test, &flags, n.line, n.end_line)
+        })
+        .collect()
+}
+
+/// Syntax-intrinsic inline test line spans of one in-memory source; callers own the whole-file role, so the
+/// source is extracted as production and path conventions never mark it test.
+pub fn source_test_spans(path: &str, language: &str, source: &str) -> Result<Vec<(usize, usize)>> {
+    let registry =
+        crate::languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
+    let typed = crate::ast::extract_typed_with_registry(
+        path,
+        language,
+        source,
+        acdd_core::contracts::facts::FileRole::Production,
+        &registry,
+    )?;
+    Ok(node_test_spans(&typed.facts.nodes))
+}
+
+/// Inclusive test line spans per path, loaded from the persisted nodes: the one span provider.
+pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
+    let mut spans = TestLineSpans::new();
     let mut stmt = conn.prepare(
         "SELECT p.path, n.line, n.end_line, n.is_test, n.details
          FROM nodes n
@@ -295,39 +334,55 @@ pub(super) fn load_test_line_spans(
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        let line: i64 = row.get(1)?;
-        let end_line: i64 = row.get(2)?;
-        let is_test: i64 = row.get(3)?;
-        let details: String = row.get(4)?;
-        if is_test != 0 || NodeDetailFlags::from_json(&details).has_cfg_test {
-            let start = line.max(1) as usize;
-            let end = end_line.max(line).max(1) as usize;
-            spans.entry(path).or_default().push((start, end));
+        let flags = NodeDetailFlags::from_json(&row.get::<_, String>(4)?);
+        let (line, end_line) = (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?);
+        if let Some(span) = test_span(
+            row.get::<_, i64>(3)? != 0,
+            &flags,
+            line.max(0) as usize,
+            end_line.max(0) as usize,
+        ) {
+            spans.entry(path).or_default().push(span);
         }
     }
     Ok(spans)
+}
+
+/// Persisted `files.file_role` per indexed path; paths absent from it are live files classified by `classify_path`.
+pub(super) fn load_file_roles(conn: &Connection) -> Result<HashMap<String, FileRole>> {
+    let mut stmt = conn.prepare("SELECT path, file_role FROM files")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (path, role) = row?;
+        Ok((path, FileRole::parse(&role).unwrap_or_default()))
+    })
+    .collect()
+}
+
+/// Whether a non-empty lint `scope` is test code: every indexed file under it has a test role; built-in path
+/// conventions decide only when no indexed file matches.
+pub(super) fn scope_is_test(roles: &HashMap<String, FileRole>, scope: &str) -> bool {
+    if scope.is_empty() {
+        return false;
+    }
+    let (lower, upper) = path_bounds(scope);
+    let mut under = roles
+        .iter()
+        .filter(|(path, _)| *path == scope || (**path >= lower && **path < upper))
+        .peekable();
+    if under.peek().is_none() {
+        return classify_path(scope).is_test();
+    }
+    under.all(|(_, role)| role.is_test())
 }
 
 pub(super) fn is_glob_pattern(pattern: &str) -> bool {
     pattern.contains(['*', '?', '{'])
 }
 
-pub(super) use crate::db::traversal::cycles::{is_archived_path, is_test_context_path};
-
-/// Paths of generated sources (protobuf stubs, designer and `.g.` outputs, `generated/` trees).
-pub(super) fn is_generated_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.starts_with("generated/")
-        || lower.contains("/generated/")
-        || lower.contains(".generated.")
-        || lower.contains(".gen.")
-        || lower.ends_with("_pb2.py")
-        || lower.ends_with("_pb2_grpc.py")
-        || lower.ends_with(".pb.go")
-        || lower.ends_with(".pb.rs")
-        || lower.ends_with(".g.dart")
-        || lower.ends_with(".designer.cs")
-}
+pub(super) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 
 /// A workspace production callable with its persisted string-test facts and owning module.
 pub(super) struct StringTestFact {
@@ -386,7 +441,8 @@ fn string_test_facts_sql() -> String {
 #[derive(Debug, Clone)]
 pub(super) struct IndexedFile {
     pub(super) language: Option<String>,
-    pub(super) is_test: bool,
+    /// Persisted `files.file_role`.
+    pub(super) role: FileRole,
     /// Indexed content digest that a verified source read must match.
     pub(super) digest: String,
 }
@@ -472,7 +528,7 @@ pub(super) fn extract_external_module_from_evidence(evidence: &str) -> Option<St
 pub(super) struct LintIndexData {
     pub(super) scope: LintScope,
     pub(super) files: BTreeMap<String, IndexedFile>,
-    pub(super) test_line_spans: HashMap<String, Vec<(usize, usize)>>,
+    pub(super) test_line_spans: TestLineSpans,
     pub(super) nodes: Option<HashMap<i64, IndexedNode>>,
     pub(super) nodes_by_path: Option<HashMap<String, Vec<i64>>>,
     pub(super) edges: Option<Vec<IndexedEdge>>,
@@ -487,17 +543,17 @@ impl LintIndexData {
         let mut files = BTreeMap::new();
         {
             let mut stmt =
-                conn.prepare("SELECT path, language, is_test, digest FROM files ORDER BY path")?;
+                conn.prepare("SELECT path, language, file_role, digest FROM files ORDER BY path")?;
             let mut rows = stmt.query([])?;
             while let Some(row) = rows.next()? {
                 let path: String = row.get(0)?;
                 let language: Option<String> = row.get(1)?;
-                let is_test: i64 = row.get(2)?;
+                let role = FileRole::parse(&row.get::<_, String>(2)?).unwrap_or_default();
                 files.insert(
                     path,
                     IndexedFile {
                         language,
-                        is_test: is_test != 0,
+                        role,
                         digest: row.get(3)?,
                     },
                 );
@@ -531,16 +587,23 @@ impl LintIndexData {
             .is_some_and(|hashes| hashes.iter().filter_map(|h| nodes.get(h)).any(pred))
     }
 
+    /// Persisted role of `path`; unindexed live paths fall back to the built-in classifier.
+    pub(super) fn file_role(&self, path: &str) -> FileRole {
+        self.files
+            .get(path)
+            .map_or_else(|| classify_path(path), |f| f.role)
+    }
+
     pub(super) fn is_file_test(&self, path: &str) -> bool {
-        self.files.get(path).is_some_and(|f| f.is_test) || is_test_context_path(path)
+        self.file_role(path).is_test()
     }
 
     pub(super) fn is_test_location(&self, path: &str, line: usize) -> bool {
-        self.is_file_test(path)
-            || self
-                .test_line_spans
-                .get(path)
-                .is_some_and(|spans| spans.iter().any(|&(s, e)| line >= s && line <= e))
+        let spans = self
+            .test_line_spans
+            .get(path)
+            .map_or(&[][..], Vec::as_slice);
+        is_test_line(spans, self.is_file_test(path), line)
     }
 
     pub(super) fn ensure_nodes(&mut self, conn: &Connection) -> Result<&HashMap<i64, IndexedNode>> {
@@ -631,10 +694,8 @@ impl LintIndexData {
                 let (qualname, path, line): (String, String, i64) =
                     (row.get(0)?, row.get(1)?, row.get(2)?);
                 let line = line.max(1) as usize;
-                if is_archived_path(&path)
-                    || is_generated_path(&path)
-                    || self.is_test_location(&path, line)
-                {
+                let role = self.file_role(&path);
+                if role.is_archive() || role.is_generated() || self.is_test_location(&path, line) {
                     continue;
                 }
                 let raw = row.get::<_, Option<String>>(3)?;

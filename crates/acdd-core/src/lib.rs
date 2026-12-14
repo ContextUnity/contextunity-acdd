@@ -3,6 +3,7 @@
 pub mod config;
 pub mod contracts;
 pub mod errors;
+pub mod file_roles;
 pub mod format;
 pub mod fs;
 pub mod git;

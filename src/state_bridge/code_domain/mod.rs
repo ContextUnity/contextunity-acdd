@@ -1,5 +1,6 @@
 //! Host `CodeDomainProvider` (`domain_id = "code"`) implementation.
 
+mod budget_facts;
 mod common;
 mod context;
 mod lint;

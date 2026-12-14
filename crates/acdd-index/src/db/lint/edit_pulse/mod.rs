@@ -11,9 +11,10 @@ use super::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
     LiveDuplicateFile,
 };
-use super::types::{is_archived_path, is_test_context_path};
+use super::types::{classify_path, test_span};
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use crate::typed_facts::TypedFacts;
+use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
@@ -36,12 +37,17 @@ fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize
                 non_module_test += 1;
             }
         }
-        if node.is_test || NodeDetailFlags::from_value(&node.details).has_cfg_test {
-            test_spans.push((node.line.max(1), node.end_line.max(node.line).max(1)));
+        if let Some(span) = test_span(
+            node.is_test,
+            &NodeDetailFlags::from_value(&node.details),
+            node.line,
+            node.end_line,
+        ) {
+            test_spans.push(span);
         }
     }
-    let file_is_test =
-        is_test_context_path(rel) || (non_module_total > 0 && non_module_total == non_module_test);
+    let file_is_test = classify_path(rel).is_test()
+        || (non_module_total > 0 && non_module_total == non_module_test);
     (file_is_test, test_spans)
 }
 
@@ -135,6 +141,11 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
     let mut seen_paths = HashSet::new();
     let mut suppressed_paths = HashSet::new();
     let mut admitted_files: Vec<(String, String)> = Vec::new();
+    let roles = request
+        .adapter
+        .map_or_else(FileRoleClassifier::default, |adapter| {
+            FileRoleClassifier::new(FileRoleConfig::from_adapter(adapter))
+        });
 
     for raw in request.paths {
         let Some(rel) = normalize_rel_path(raw) else {
@@ -145,7 +156,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
             continue;
         }
         if !request.policy.is_candidate_included(&rel)
-            || is_archived_path(&rel)
+            || roles.classify(&rel).is_archive()
             || crate::scanner::is_rel_path_ignored(&canonical_root, &rel, request.adapter)
         {
             report.skipped_paths.push(rel);
@@ -176,7 +187,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
                 .iter()
                 .map(|(p, _)| (rev, p.as_str()))
                 .collect();
-            acdd_core::git::read_git_blobs_at_paths_batch(&canonical_root, &pairs)
+            acdd_core::git::read_git_blobs_at_paths_batch(&canonical_root, &pairs, &[])
                 .ok()
                 .into_iter()
                 .flatten()

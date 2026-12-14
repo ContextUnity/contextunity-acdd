@@ -211,6 +211,10 @@ pub struct ValidatedObservations {
     /// Optional workspace path policy resolved by the shell (incorporating custom `state_db`/`code_db` overrides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_policy: Option<acdd_core::path_policy::WorkspacePathPolicy>,
+    /// Content-bound test facts for the submit `max_net_loc` budget, computed outside `repo.lock`.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub budget_test_facts: Option<acdd_core::ports::BudgetTestFacts>,
     /// Current UTC ISO-8601 timestamp supplied by the shell.
     pub now_utc: String,
 }

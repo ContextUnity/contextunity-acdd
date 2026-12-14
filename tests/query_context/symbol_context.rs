@@ -714,6 +714,7 @@ fn document_excerpt_contract_matrix() {
     fts_conn.execute_batch(
         "CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT);\
          INSERT INTO metadata VALUES('output_root','test-generation');\
+         CREATE TABLE files(path TEXT PRIMARY KEY,file_role TEXT);\
          CREATE TABLE doc_sections(doc_id TEXT PRIMARY KEY,path TEXT,section_title TEXT,doc_type TEXT,content TEXT,invariants TEXT,size INTEGER,is_invariant INTEGER);\
          CREATE VIRTUAL TABLE doc_search USING fts5(section_title,content,invariants,content='doc_sections',content_rowid='rowid');\
          INSERT INTO doc_sections VALUES('doc:1','docs/one.md','titlematch','guide','ordinary body','rulematch',13,1);\

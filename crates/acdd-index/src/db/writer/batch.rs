@@ -167,6 +167,7 @@ mod tests {
                 identity: [0; 3],
                 language: "rust".into(),
                 is_doc: false,
+                role: Default::default(),
             });
             facts.insert(
                 path.clone(),

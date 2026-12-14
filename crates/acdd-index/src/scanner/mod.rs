@@ -58,7 +58,11 @@ impl BuildCandidate {
             && self.identity == metadata_identity(metadata)
     }
 
-    pub fn into_entry(self, digest: String) -> FileEntry {
+    pub fn into_entry(
+        self,
+        digest: String,
+        role: acdd_core::contracts::facts::FileRole,
+    ) -> FileEntry {
         FileEntry {
             path: self.path,
             digest,
@@ -67,6 +71,7 @@ impl BuildCandidate {
             identity: self.identity,
             language: self.language,
             is_doc: self.is_doc,
+            role,
         }
     }
 }
@@ -268,6 +273,7 @@ pub(crate) fn entry_with_rel(
         )));
     }
     let mtime_ns = metadata_mtime_ns(&metadata);
+    let role = acdd_core::file_roles::classify_path(&relative);
     Ok(Some(FileEntry {
         path: relative,
         digest: digest(&bytes),
@@ -276,6 +282,7 @@ pub(crate) fn entry_with_rel(
         identity: metadata_identity(&metadata),
         language: language.to_owned(),
         is_doc,
+        role,
     }))
 }
 

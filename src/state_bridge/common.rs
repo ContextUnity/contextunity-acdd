@@ -87,6 +87,7 @@ pub(super) fn truncate_single_line(text: &str, max_chars: usize) -> String {
 pub(super) fn build_composite_providers(
     config: &Adapter,
     providers: Vec<Arc<dyn DomainProvider>>,
+    budget_spans: Option<Arc<dyn acdd_core::ports::BudgetSpansProvider>>,
 ) -> Result<Arc<CompositeDomainProvider>, AcddError> {
     let mut flags = BTreeMap::new();
     for provider in &providers {
@@ -101,7 +102,8 @@ pub(super) fn build_composite_providers(
         };
         flags.insert(id.to_owned(), enabled);
     }
-    let composite = CompositeDomainProvider::with_module_flags(providers, flags)?;
+    let composite = CompositeDomainProvider::with_module_flags(providers, flags)?
+        .with_budget_spans(budget_spans);
     Ok(Arc::new(composite))
 }
 

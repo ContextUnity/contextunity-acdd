@@ -71,13 +71,7 @@ pub fn is_normalized_relative(path: &Path) -> bool {
 
 /// Return whether a path represents a documentation file.
 pub fn is_doc_path(p: &str) -> bool {
-    p.starts_with("docs/")
-        || p.starts_with("docs\\")
-        || p.ends_with(".md")
-        || p.ends_with(".markdown")
-        || p.ends_with(".txt")
-        || p.ends_with(".rst")
-        || p.ends_with(".adoc")
+    crate::file_roles::classify_path(p).is_doc()
 }
 
 /// Resolve a relative path without traversing a symlink component.

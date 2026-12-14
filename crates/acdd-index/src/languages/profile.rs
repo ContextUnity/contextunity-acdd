@@ -2103,7 +2103,6 @@ pub trait LanguageProfile: Send + Sync {
         &self,
         _node: Syntax<'_>,
         _source: &str,
-        _path: &str,
         _file: &FileContext,
     ) -> Option<acdd_core::contracts::facts::TestRole> {
         None
@@ -2317,6 +2316,7 @@ pub(crate) struct TreeExtractArgs<'a, 'tree> {
     pub(crate) module: &'a str,
     pub(crate) owner: &'a str,
     pub(crate) language_context: &'a Arc<LanguageContext>,
+    pub(crate) file_role: acdd_core::contracts::facts::FileRole,
 }
 
 /// Function pointer invoked by embedded-language profiles to extract a parsed syntax island.
