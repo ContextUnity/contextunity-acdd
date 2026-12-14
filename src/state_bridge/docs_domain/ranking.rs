@@ -4,6 +4,7 @@ use super::super::common::{
     budget_scored_items, candidate_matches_diff_symbols, collect_active_diff_paths,
     is_global_wildcard, open_code_db_readonly,
 };
+use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, scopes_overlap, WorkspacePathPolicy,
 };
@@ -142,8 +143,8 @@ pub(super) fn first_markdown_heading(markdown: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(super) fn is_archived_doc_rel(rel_path: &str) -> bool {
-    acdd_core::file_roles::classify_path(rel_path).is_archive()
+pub(super) fn is_archived_doc_rel(roles: &FileRoleClassifier, rel_path: &str) -> bool {
+    roles.classify(rel_path).is_archive()
         || rel_path
             .split('/')
             .any(|seg| seg.starts_with('.') && seg != "." && seg != "..")

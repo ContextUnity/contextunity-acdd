@@ -8,7 +8,6 @@ use acdd_core::fs::checked_child;
 use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
-use acdd_index::ast::extract_typed;
 use acdd_index::db::lint::changed_public_signatures;
 use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
@@ -102,10 +101,10 @@ impl CodeDomainProvider {
                 continue;
             };
 
-            let head_typed = extract_typed(rel, lang.id(), &head_src)?;
+            let head_typed = overlay.extract_typed(rel, lang.id(), &head_src)?;
             let cur_typed = live.map(|(_, typed)| typed).unwrap_or_default();
             changed_nodes.extend(
-                changed_public_signatures(rel, &head_typed, &cur_typed)
+                changed_public_signatures(&head_typed, &cur_typed)
                     .into_iter()
                     .map(|(node, _)| (rel.clone(), node.clone())),
             );

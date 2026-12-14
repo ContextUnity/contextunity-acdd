@@ -1701,20 +1701,27 @@ fn heuristic_language_hardcode_live_lint_matrix() {
             "{text}"
         );
     }
+    // php also declares `fn`; a compiled-out grammar contributes no vocabulary.
+    let rust_keyword = if cfg!(feature = "lang-php") {
+        "keyword of php, rust"
+    } else {
+        "keyword of rust"
+    };
+    let class_kinds = if cfg!(feature = "lang-ruby") {
+        "grammar node kind of javascript, ruby, typescript, vue; keyword of "
+    } else {
+        "grammar node kind of javascript, typescript, vue; keyword of "
+    };
     for (path, line, needle) in [
         ("app/kinds.rs", 1, "grammar node kind of rust"),
-        ("app/kinds.rs", 2, "keyword of rust"),
-        ("app/kinds.rs", 4, "keyword of rust"),
+        ("app/kinds.rs", 2, rust_keyword),
+        ("app/kinds.rs", 4, rust_keyword),
         ("app/kinds.rs", 3, "syntax token of rust"),
         ("app/kinds.rs", 6, "language id of rust"),
         ("app/lang.py", 2, "language id of rust"),
         ("app/lang.py", 3, "keyword of python"),
         ("app/kw.ts", 1, "keyword of "),
-        (
-            "app/forms.ts",
-            3,
-            "grammar node kind of javascript, typescript, vue; keyword of ",
-        ),
+        ("app/forms.ts", 3, class_kinds),
         ("app/forms.js", 4, "\"def\""),
         ("app/forms.ts", 4, "\"def\""),
         ("app/forms.ts", 6, "\"def\""),

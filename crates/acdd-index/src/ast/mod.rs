@@ -56,8 +56,22 @@ fn is_trivial_source(source: &str, language: &str) -> bool {
 /// Extracts typed AST facts and framework rules for a live (unindexed) source file; the built-in file-role
 /// conventions mark its nodes as test code because no persisted role exists for it.
 pub fn extract_typed(path: &str, language: &str, source: &str) -> Result<TypedFacts> {
+    extract_typed_with_role(
+        path,
+        language,
+        source,
+        acdd_core::file_roles::classify_path(path),
+    )
+}
+
+/// Like [`extract_typed`], but with the workspace-effective file role (configured roles and framework test paths).
+pub fn extract_typed_with_role(
+    path: &str,
+    language: &str,
+    source: &str,
+    role: acdd_core::contracts::facts::FileRole,
+) -> Result<TypedFacts> {
     let registry = languages::dependency_registry::DependencyRegistry::bundled_framework_rules();
-    let role = acdd_core::file_roles::classify_path(path);
     let mut typed = extract_typed_with_registry(path, language, source, role, &registry)?;
     if role.is_test() {
         typed

@@ -441,3 +441,21 @@ fn unreadable_directories_fail_unless_ignored() {
     let errors = String::from_utf8_lossy(&both.stderr);
     assert!(errors.contains("docs/private"), "{errors}");
 }
+
+#[test]
+fn archive_exemption_follows_configured_documentation_roots() {
+    let workspace = Workspace::new();
+    workspace.write("acdd.yaml", "docs:\n  - handbook\n");
+    workspace.write("README.md", "# Root\n");
+    // `src/archive` is a production module directory, not an archived documentation collection.
+    workspace.write("src/archive/guide.md", "[code](missing.rs)\n");
+    workspace.write("handbook/archive/old.md", "[code](missing.rs)\n");
+    let (_, errors) =
+        acdd_index::docs_check::collect_link_errors(&workspace.path(""), None).unwrap();
+    assert_eq!(
+        errors.len(),
+        1,
+        "only the non-archived doc reports: {errors:?}"
+    );
+    assert!(errors[0].contains("src/archive/guide.md"), "{errors:?}");
+}

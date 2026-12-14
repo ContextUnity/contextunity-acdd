@@ -6,6 +6,7 @@ git:
   worktrees: manual
 
 save: none
+goal_scope: spec_planning
 
 tags:
   - default

@@ -394,8 +394,12 @@ fn declared_member_is_public(
                 _ => member,
             };
             let name = syntax::declarator(declaration.child_by_field_name("declarator")?);
-            (text(name, source).trim() == method_name)
-                .then(|| (parameters(declaration) == wanted, member_is_public(member, source)))
+            (text(name, source).trim() == method_name).then(|| {
+                (
+                    parameters(declaration) == wanted,
+                    member_is_public(member, source),
+                )
+            })
         })
         .collect();
     // Exact-signature ties fold conservatively: public only when every exact match is.

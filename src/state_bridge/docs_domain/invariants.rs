@@ -6,6 +6,7 @@ use super::super::common::{
 use super::ranking::{any_glob_matches, is_archived_doc_rel};
 use super::walk::collect_matching_worktree_files_where;
 use acdd_core::config::{Adapter, SpecConfig};
+use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::fs::is_doc_path;
 use acdd_index::db::CodeMapReader;
 use anyhow::Result;
@@ -16,8 +17,7 @@ use std::path::Path;
 pub(super) fn collect_scoped_db_invariants(
     reader: &CodeMapReader,
     admitted_scope: &[String],
-    docs_globs: &[String],
-    effective_cols: &BTreeMap<String, SpecConfig>,
+    filter: &InvariantFilter<'_>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
@@ -35,10 +35,7 @@ pub(super) fn collect_scoped_db_invariants(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            if id.is_empty()
-                || path.is_empty()
-                || !is_docs_invariant_eligible(&path, docs_globs, effective_cols)
-            {
+            if id.is_empty() || path.is_empty() || !filter.is_eligible(&path) {
                 continue;
             }
             let raw_rule = strip_invariant_prefix(entry["rule"].as_str().unwrap_or_default(), &id);
@@ -60,8 +57,7 @@ pub(super) fn collect_scoped_db_invariants(
 
 pub(super) fn collect_fallback_db_invariants(
     reader: &CodeMapReader,
-    docs_globs: &[String],
-    effective_cols: &BTreeMap<String, SpecConfig>,
+    filter: &InvariantFilter<'_>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
@@ -73,7 +69,7 @@ pub(super) fn collect_fallback_db_invariants(
         let path = section.path;
         let section_title = section.section_title;
         let inv_raw = section.invariants;
-        if !is_docs_invariant_eligible(&path, docs_globs, effective_cols) {
+        if !filter.is_eligible(&path) {
             continue;
         }
         let parsed_entries = parse_doc_section_invariants(
@@ -119,14 +115,13 @@ pub(super) fn collect_configured_enforced_ids(
 
 pub(super) fn collect_filesystem_invariants(
     worktree: &Path,
-    docs_globs: &[String],
-    effective_cols: &BTreeMap<String, SpecConfig>,
+    filter: &InvariantFilter<'_>,
     enforced_ids: &BTreeSet<String>,
     seen: &mut BTreeSet<(String, String)>,
     items: &mut Vec<Value>,
 ) {
     for (_, rel) in collect_matching_worktree_files_where(worktree, |rel| {
-        is_doc_path(rel) && is_docs_invariant_eligible(rel, docs_globs, effective_cols)
+        is_doc_path(rel) && filter.is_eligible(rel)
     }) {
         let Ok(text) = acdd_core::fs::read_confined_utf8(worktree, std::path::Path::new(&rel))
         else {
@@ -179,14 +174,20 @@ fn build_invariant_item(
     Value::Object(item)
 }
 
-fn is_docs_invariant_eligible(
-    rel_path: &str,
-    docs_globs: &[String],
-    effective_cols: &BTreeMap<String, SpecConfig>,
-) -> bool {
-    !is_archived_doc_rel(rel_path)
-        && any_glob_matches(docs_globs, rel_path)
-        && acdd_spec::match_spec_collection(effective_cols, rel_path).is_none()
+/// Documentation-lens eligibility inputs shared by every invariant source: lens globs, spec collections, and the
+/// workspace-effective file roles that decide archive membership.
+pub(super) struct InvariantFilter<'a> {
+    pub(super) docs_globs: &'a [String],
+    pub(super) effective_cols: &'a BTreeMap<String, SpecConfig>,
+    pub(super) roles: &'a FileRoleClassifier,
+}
+
+impl InvariantFilter<'_> {
+    fn is_eligible(&self, rel_path: &str) -> bool {
+        !is_archived_doc_rel(self.roles, rel_path)
+            && any_glob_matches(self.docs_globs, rel_path)
+            && acdd_spec::match_spec_collection(self.effective_cols, rel_path).is_none()
+    }
 }
 
 fn extract_invariant_id(line: &str) -> Option<String> {

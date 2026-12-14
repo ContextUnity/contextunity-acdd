@@ -7,7 +7,7 @@ mod walk;
 
 use self::invariants::{
     collect_configured_enforced_ids, collect_fallback_db_invariants, collect_filesystem_invariants,
-    collect_scoped_db_invariants,
+    collect_scoped_db_invariants, InvariantFilter,
 };
 use self::ranking::{
     any_glob_matches, build_doc_id_tokens, classify_path_candidate, first_markdown_heading,
@@ -35,6 +35,7 @@ use acdd_core::ports::{
     FreshnessObservation,
 };
 use acdd_core::subsystems::SubsystemId;
+use acdd_index::pipeline::effective_file_role_classifier;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,11 +210,15 @@ impl DocsDomainProvider {
         } else {
             BTreeMap::new()
         };
+        let roles = effective_file_role_classifier(
+            &req.worktree,
+            &resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?,
+        );
         let matched = walk::collect_matching_worktree_files_for_globs(
             &req.worktree,
             &req.lens_globs,
             |rel| {
-                !is_archived_doc_rel(rel)
+                !is_archived_doc_rel(&roles, rel)
                     && (name != "adrs" || rel != "docs/adr/README.md")
                     && any_glob_matches(&req.lens_globs, rel)
             },
@@ -330,6 +335,12 @@ impl DocsDomainProvider {
         } else {
             &req.lens_globs
         };
+        let roles = effective_file_role_classifier(&req.worktree, &worktree_adapter);
+        let filter = InvariantFilter {
+            docs_globs,
+            effective_cols: &effective_cols,
+            roles: &roles,
+        };
         let mut enforced_ids: BTreeSet<String> = BTreeSet::new();
 
         if let Some(reader) =
@@ -342,8 +353,7 @@ impl DocsDomainProvider {
                 collect_scoped_db_invariants(
                     &reader,
                     &req.admitted_scope,
-                    docs_globs,
-                    &effective_cols,
+                    &filter,
                     &enforced_ids,
                     &mut seen,
                     &mut items,
@@ -352,8 +362,7 @@ impl DocsDomainProvider {
             if req.admitted_scope.is_empty() || items.is_empty() {
                 collect_fallback_db_invariants(
                     &reader,
-                    docs_globs,
-                    &effective_cols,
+                    &filter,
                     &enforced_ids,
                     &mut seen,
                     &mut items,
@@ -366,8 +375,7 @@ impl DocsDomainProvider {
         if items.is_empty() {
             collect_filesystem_invariants(
                 &req.worktree,
-                docs_globs,
-                &effective_cols,
+                &filter,
                 &enforced_ids,
                 &mut seen,
                 &mut items,

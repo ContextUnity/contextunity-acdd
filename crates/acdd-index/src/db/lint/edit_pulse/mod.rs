@@ -12,10 +12,10 @@ use super::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
     DuplicateThresholds, LiveDuplicateFile,
 };
-use super::types::{classify_path, test_span};
+use super::types::test_span;
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
 use crate::typed_facts::TypedFacts;
-use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
+use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
@@ -27,7 +27,8 @@ use types::{
     MAX_PULSE_LINES, PRIORITY_CLONE, PRIORITY_REUSE_HINT, PRIORITY_WARN_RULE,
 };
 
-fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize)>) {
+/// Test scope encoded in the extracted facts: node test flags carry the effective file role applied at extraction.
+fn compute_test_scope(typed: &TypedFacts) -> (bool, Vec<(usize, usize)>) {
     let mut test_spans = Vec::new();
     let mut non_module_total = 0usize;
     let mut non_module_test = 0usize;
@@ -47,9 +48,10 @@ fn compute_test_scope(rel: &str, typed: &TypedFacts) -> (bool, Vec<(usize, usize
             test_spans.push(span);
         }
     }
-    let file_is_test = classify_path(rel).is_test()
-        || (non_module_total > 0 && non_module_total == non_module_test);
-    (file_is_test, test_spans)
+    (
+        non_module_total > 0 && non_module_total == non_module_test,
+        test_spans,
+    )
 }
 
 /// Live `syntax.parse` finding at the resolved severity priority (`None` priority = rule disabled).
@@ -145,7 +147,7 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
     let roles = request
         .adapter
         .map_or_else(FileRoleClassifier::default, |adapter| {
-            FileRoleClassifier::new(FileRoleConfig::from_adapter(adapter))
+            crate::pipeline::effective_file_role_classifier(&canonical_root, adapter)
         });
 
     for raw in request.paths {
@@ -238,27 +240,29 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         let Some(lang) = crate::languages::for_path(Path::new(&rel)).map(|p| p.id()) else {
             continue;
         };
-        let typed = match crate::ast::extract_typed(&rel, lang, &source) {
-            Ok(typed) => {
-                report
-                    .findings
-                    .extend(typed.facts.errors.iter().filter_map(|err| {
-                        parse_finding(parse_priority, &rel, err.line, err.message.clone())
-                    }));
-                typed
-            }
-            Err(err) => {
-                let message = format!("parse error while extracting live AST: {err}");
-                report
-                    .findings
-                    .extend(parse_finding(parse_priority, &rel, 1, message));
-                continue;
-            }
-        };
-        let (file_is_test, test_spans) = compute_test_scope(&rel, &typed);
-        let base_typed = baselines
-            .get(&rel)
-            .and_then(|base_src| crate::ast::extract_typed(&rel, lang, base_src).ok());
+        let typed =
+            match crate::ast::extract_typed_with_role(&rel, lang, &source, roles.classify(&rel)) {
+                Ok(typed) => {
+                    report
+                        .findings
+                        .extend(typed.facts.errors.iter().filter_map(|err| {
+                            parse_finding(parse_priority, &rel, err.line, err.message.clone())
+                        }));
+                    typed
+                }
+                Err(err) => {
+                    let message = format!("parse error while extracting live AST: {err}");
+                    report
+                        .findings
+                        .extend(parse_finding(parse_priority, &rel, 1, message));
+                    continue;
+                }
+            };
+        let (file_is_test, test_spans) = compute_test_scope(&typed);
+        let file_is_test = file_is_test || roles.classify(&rel).is_test();
+        let base_typed = baselines.get(&rel).and_then(|base_src| {
+            crate::ast::extract_typed_with_role(&rel, lang, base_src, roles.classify(&rel)).ok()
+        });
         let unchanged_callables = base_typed.as_ref().map(callable_baseline_set);
         base_typed_by_idx.push(base_typed);
         live_code.push(LiveCodeFile {

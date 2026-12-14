@@ -26,7 +26,6 @@ hashbrown = { workspace = true }
 indexmap = { workspace = true }
 petgraph = { workspace = true }
 zstd = { workspace = true }
-walkdir = { workspace = true }
 ignore = { workspace = true }
 pulldown-cmark = { workspace = true }
 regex = { workspace = true }
