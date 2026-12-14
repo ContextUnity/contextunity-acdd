@@ -7,6 +7,7 @@ mod overview;
 pub mod services;
 pub(crate) mod spec_domain;
 
+pub(crate) use common::open_strict_readonly_code_snapshot;
 #[cfg(test)]
 pub(crate) use common::state_engine_config;
 pub use common::InvocationSettings;

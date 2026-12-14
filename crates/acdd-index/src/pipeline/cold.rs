@@ -443,11 +443,14 @@ fn check_legacy_tasks_db_collision(
     output: &Path,
     output_abs: &Path,
 ) -> Result<()> {
-    let cfg_path = candidate_root.join("acdd.yaml");
+    let cfg_path = candidate_root.join(acdd_core::config::ACDD_CONFIG_FILE);
     if !cfg_path.is_file() {
         return Ok(());
     }
-    let Ok(raw) = acdd_core::fs::read_confined_utf8(candidate_root, Path::new("acdd.yaml")) else {
+    let Ok(raw) = acdd_core::fs::read_confined_utf8(
+        candidate_root,
+        Path::new(acdd_core::config::ACDD_CONFIG_FILE),
+    ) else {
         return Ok(());
     };
     let Ok(yaml) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
@@ -476,9 +479,9 @@ fn check_configured_state_db_collision(
     output: &Path,
     output_abs: &Path,
 ) -> Result<()> {
-    let state_adapter = if root.join("acdd.yaml").exists() {
+    let state_adapter = if root.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
         Some(load_adapter(root, None))
-    } else if base != root && base.join("acdd.yaml").exists() {
+    } else if base != root && base.join(acdd_core::config::ACDD_CONFIG_FILE).exists() {
         Some(load_adapter(base, None))
     } else {
         None

@@ -106,23 +106,13 @@ pub fn collect_doc_catalog_errors(
         .values()
         .filter_map(|s| s.path.clone())
         .collect();
-    let ignored: BTreeSet<String> = adapter
-        .ignored_names
-        .iter()
-        .cloned()
-        .chain(
-            ["target", ".git", ".worktrees", ".acdd"]
-                .into_iter()
-                .map(str::to_owned),
-        )
-        .collect();
-    let files = crate::scanner::workspace_files(
+    let files = crate::scanner::workspace_files_ignoring(
         root,
         crate::scanner::WalkOptions {
             sort_by_name: true,
             ..Default::default()
         },
-        move |name| !ignored.contains(name.to_string_lossy().as_ref()),
+        adapter.ignored_names.clone(),
     );
     let mut facts = DocRuleFacts::default();
     for abs_path in files {

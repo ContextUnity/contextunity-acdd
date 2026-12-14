@@ -461,6 +461,18 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
     let tmp = ScopedTempDir::create("retro-diff-memory-matrix").unwrap();
     let root = tmp.path();
     write_memory_workspace(root);
+    // Walk-policy inputs for section (h): configured names and workspace-relative globs, a
+    // gitignored `.acdd/memories` collection root, and an ordinary `.gitignore` subdirectory.
+    let config = fs::read_to_string(root.join("acdd.yaml")).unwrap().replace(
+        "specs:\n",
+        "ignore: [custom, docs/memories/globbed/**, .acdd/memories/globbed/**, .acdd/workflows/globbed/**]\nspecs:\n  local: { path: .acdd/memories, base: memory, roadmap: false }\n",
+    );
+    fs::write(root.join("acdd.yaml"), config).unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        "/docs/memories/.retro/\n/.acdd/memories/\nignored/\n",
+    )
+    .unwrap();
     fs::write(
         root.join("src/billing/mod.rs"),
         "pub fn refund() {\n    let _ = 1;\n}\n\npub fn charge() {\n    let _ = 2;\n}\n",
@@ -776,6 +788,118 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         d1, d2,
         "modifying file under .retro/ must change compute_specs_digest"
     );
+    // The shared walk skip policy prunes build output inside a collection directory.
+    for pruned in ["build", "dist", ".venv"] {
+        let pruned_dir = root.join("docs/memories").join(pruned);
+        fs::create_dir_all(&pruned_dir).unwrap();
+        fs::write(pruned_dir.join("pruned.md"), "---\nid: PRUNED\n---\n").unwrap();
+    }
+    let d3 = providers_code
+        .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)
+        .unwrap();
+    assert_eq!(
+        d2, d3,
+        "pruned directories must not enter compute_specs_digest"
+    );
+
+    // (h) Host spec collection, digest, and workflow-profile walks share the skip policy and
+    // re-admit gitignored files only under gitignored collection roots, locally and through the
+    // linked-worktree primary fallback.
+    let write_rule = |rel: &str, spec: &str, rule_ref: &str| {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("---\nid: MEM-{rule_ref}\ntitle: Rule {rule_ref}\nspec: {spec}\nstatus: active\n---\n\n### rule: {rule_ref}\n```yaml\nscope: [src/billing/**]\nstatement: Rule {rule_ref}.\nstatus: active\nevidence: [RETRO-001]\n```\n"),
+        )
+        .unwrap();
+    };
+    let lens = |name: &str, worktree: &Path| {
+        let mut req = make_req(vec!["src/**".to_owned()]);
+        req.worktree = worktree.to_path_buf();
+        req.max_bytes = 65_536;
+        serde_json::to_string(&providers_code.provide_context(name, &req).unwrap()).unwrap()
+    };
+    let digest = || {
+        providers_code
+            .observe_freshness("docs.specs", &serde_json::json!({}), &freshness_req)
+            .unwrap()
+    };
+    // A tracked file inside the gitignored root must not hide the root from the overlay.
+    fs::create_dir_all(root.join(".acdd/memories")).unwrap();
+    fs::write(root.join(".acdd/memories/.gitkeep"), "").unwrap();
+    git_cmd(root, &["add", "-f", ".acdd/memories/.gitkeep"]);
+    git_cmd(root, &["commit", "-m", "track memories keep"]);
+    write_rule(".acdd/memories/local.md", "local", "local-kept");
+    let before = digest();
+    for dir in [
+        "build",
+        "dist",
+        ".venv",
+        ".worktrees",
+        "custom",
+        "ignored",
+        "globbed",
+    ] {
+        write_rule(
+            &format!("docs/memories/{dir}/p.md"),
+            "memories",
+            "pruned-memories",
+        );
+        // Under a gitignored root every file is gitignored, so `ignored/` is an overlay entry there.
+        if dir == "ignored" {
+            continue;
+        }
+        write_rule(
+            &format!(".acdd/memories/{dir}/p.md"),
+            "local",
+            "pruned-local",
+        );
+    }
+    fs::create_dir_all(root.join(".acdd/workflows/globbed")).unwrap();
+    fs::write(
+        root.join(".acdd/workflows/globbed/extra.yaml"),
+        "version: 2\n",
+    )
+    .unwrap();
+    assert_eq!(
+        before,
+        digest(),
+        "pruned paths must not enter compute_specs_digest"
+    );
+    let workspace_config = lens("docs.workspace_config", root);
+    assert!(!workspace_config.contains("globbed/"), "{workspace_config}");
+    for (name, kept) in [
+        ("specs.memories", "MEM-BILLING"),
+        ("specs.local", "local-kept"),
+    ] {
+        let items = lens(name, root);
+        assert!(items.contains(kept), "{name}: {items}");
+        assert!(!items.contains("pruned-"), "{name}: {items}");
+    }
+    write_rule(".acdd/memories/local.md", "local", "local-changed");
+    assert_ne!(
+        before,
+        digest(),
+        "gitignored collection root must enter the digest"
+    );
+    let linked_parent = ScopedTempDir::create("retro-walk-linked-wt").unwrap();
+    let linked = linked_parent.path().join("wt");
+    let linked_str = linked.to_str().unwrap();
+    git_cmd(
+        root,
+        &["worktree", "add", "-b", "wt-walk", linked_str, "HEAD"],
+    );
+    assert!(lens("specs.retrospectives", &linked).contains("RETRO-001"));
+    for (name, kept) in [
+        ("specs.memories", "MEM-BILLING"),
+        ("specs.local", "local-changed"),
+    ] {
+        let items = lens(name, &linked);
+        assert!(items.contains(kept), "{name}: {items}");
+        assert!(!items.contains("pruned-"), "{name}: {items}");
+    }
+    let _ = acdd_core::git::git_command(root, &["worktree", "remove", "--force", linked_str]);
 
     // (g) Live repo `.acdd/workflows/default.yaml` resolves cleanly (memory_optimize.yaml migrated in Wave 5).
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

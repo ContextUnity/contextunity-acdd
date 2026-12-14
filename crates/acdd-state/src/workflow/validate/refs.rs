@@ -250,6 +250,10 @@ pub fn collect_workflow_glob_warnings(
     }
 
     let policy = WorkspacePathPolicy::default();
+    let ignored_names = acdd_core::config::load_checkout_adapter(root)
+        .map(|adapter| adapter.ignored_names)
+        .unwrap_or_default();
+    let gitignored = acdd_core::git::collect_gitignored_paths(root);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         if pending.is_empty() {
@@ -268,21 +272,25 @@ pub fn collect_workflow_glob_warnings(
                 continue;
             }
             let path = entry.path();
+            let Some(rel) = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(|rel| normalize_rel_path(&rel.to_string_lossy()))
+            else {
+                continue;
+            };
+            if gitignored.contains(&rel) {
+                continue;
+            }
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             if ft.is_dir() {
-                if should_skip_walk_dir(dir.file_name().and_then(|p| p.to_str()), name_str.as_ref())
-                {
+                let parent = dir.file_name().and_then(|p| p.to_str());
+                if should_skip_walk_dir(parent, name_str.as_ref(), &ignored_names) {
                     continue;
                 }
                 stack.push(path);
             } else if ft.is_file() {
-                let Ok(rel_raw) = path.strip_prefix(root) else {
-                    continue;
-                };
-                let Some(rel) = normalize_rel_path(&rel_raw.to_string_lossy()) else {
-                    continue;
-                };
                 pending.retain(|_, globs| !policy.is_scope_admitted(&rel, globs));
                 if pending.is_empty() {
                     break;

@@ -352,11 +352,11 @@ impl WorkspaceServices {
     /// Open a generation-locked [`LockedCodeMapSession`], rebuilding the index if missing or stale.
     pub fn open_or_rebuild_codemap(
         &self,
-        db: &Path,
         explicit_config: Option<&Path>,
         cache_dir: Option<&Path>,
     ) -> anyhow::Result<LockedCodeMapSession> {
         let root = &self.workspace_root;
+        let db = &self.code_db_path();
         writer::validate_code_map_target(root, db)?;
         let rebuild = || match cache_dir {
             Some(cache_dir) => writer::build_with_cache_dir(root, db, explicit_config, cache_dir),
@@ -394,9 +394,12 @@ impl WorkspaceServices {
 
     /// Open a generation-locked [`LockedCodeMapSession`] on the workspace code-map without rebuilding.
     pub fn open_locked_codemap(&self) -> Result<LockedCodeMapSession, IndexError> {
-        let db =
-            acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref());
-        CodeMapReader::open_locked(&db, &self.workspace_root)
+        CodeMapReader::open_locked(&self.code_db_path(), &self.workspace_root)
+    }
+
+    /// The one code-map location both open policies resolve (`code_db` override or the default).
+    fn code_db_path(&self) -> PathBuf {
+        acdd_core::config::resolve_code_db_path(&self.workspace_root, self.code_db.as_deref())
     }
 
     /// Open a strictly non-mutating, non-blocking read-only snapshot with primary-worktree fallback.

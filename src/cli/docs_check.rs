@@ -41,7 +41,7 @@ pub(super) fn check(
 
 fn check_links(root: &Path) -> Result<usize> {
     let (files_checked, mut errors) = acdd_index::docs_check::collect_link_errors(root, None)?;
-    let adapter = if root.join("acdd.yaml").is_file() {
+    let adapter = if root.join(acdd_core::config::ACDD_CONFIG_FILE).is_file() {
         acdd_index::scanner::load_adapter(root, None)?
     } else {
         acdd_index::scanner::Adapter::default()

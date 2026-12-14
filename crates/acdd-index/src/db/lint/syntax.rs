@@ -1,7 +1,5 @@
 use super::hygiene::baseline_source::BaselineSource;
-use super::types::{
-    manifest_package_scope, workspace_dependency_registry, LintIndexData, LintScope, LintViolation,
-};
+use super::types::{manifest_package_scope, LintIndexData, LintScope, LintViolation};
 use crate::db::analyze::file_domains::classify_files;
 use crate::db::paging::{self, QueryBudget};
 use crate::db::reader::{selectors::path_bounds, sql::rows};
@@ -285,7 +283,7 @@ pub(super) fn collect_type_homonym_violations(
     if !rule.enabled() {
         return Ok(());
     }
-    let dep_registry = workspace_dependency_registry(conn, workspace_root);
+    let dep_registry = index.dependency_registry(conn, workspace_root);
 
     let sql = format!(
         "SELECT n.name, n.qualname, p.path, n.line, n.language
@@ -327,7 +325,7 @@ pub(super) fn collect_type_homonym_violations(
         if index.file_role(&path).is_archive() || index.is_test_location(&path, line) {
             continue;
         }
-        let bucket = package_bucket_for_node(&path, &language, dep_registry.as_ref());
+        let bucket = package_bucket_for_node(&path, &language, dep_registry);
         groups
             .entry((bucket, language, name))
             .or_default()

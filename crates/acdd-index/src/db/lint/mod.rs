@@ -309,4 +309,23 @@ mod tests {
         assert!(scope.in_scope("[linted_dep]/docs/README.md"));
         assert!(!scope.is_excluded_linked_workspace("[linted_dep]/docs/README.md"));
     }
+
+    #[test]
+    fn dependency_registry_is_collected_once_and_shared_across_rule_families() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/languages/manifests/rust");
+        let conn = test_conn_with_linked_workspaces(&[]);
+        conn.execute_batch(
+            "DROP TABLE files;
+             CREATE TABLE files (path TEXT PRIMARY KEY, language TEXT, file_role TEXT, digest TEXT);
+             CREATE TABLE path_dictionary (path_id INTEGER PRIMARY KEY, path TEXT);
+             CREATE TABLE nodes (path_id INTEGER, line INTEGER, end_line INTEGER, is_test INTEGER, details TEXT);",
+        )
+        .unwrap();
+        let scope = LintScope::from_request(&conn, None, None).unwrap();
+        let index = LintIndexData::load_base(&conn, scope).unwrap();
+        // The first requester (syntax family) fixes the root; the arch family gets the same value.
+        let syntax = index.dependency_registry(&conn, Some(&root)).unwrap();
+        let arch = index.dependency_registry(&conn, None).unwrap();
+        assert!(std::ptr::eq(syntax, arch));
+    }
 }

@@ -658,10 +658,16 @@ impl Cli {
                     Ok((Value::Null, Some(String::new())))
                 }
                 Command::Reload => Ok((reload::run()?, None)),
-                Command::Guide { topic, force, mcp } => Ok((
-                    guide::run_with_adapter_mode(&root, &topic, force, !mcp, adapter)?,
-                    None,
-                )),
+                Command::Guide { topic, force, mcp } => {
+                    let snapshot = (topic.trim() == "lint")
+                        .then(|| services.open_strict_readonly_codemap())
+                        .flatten();
+                    let reader = snapshot.as_ref().map(|session| session.reader());
+                    Ok((
+                        guide::run_with_adapter_mode(&root, &topic, force, !mcp, adapter, reader)?,
+                        None,
+                    ))
+                }
                 cmd @ (Command::Read { .. }
                 | Command::Build { .. }
                 | Command::Scan { .. }

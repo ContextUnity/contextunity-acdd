@@ -545,3 +545,57 @@ fn scan_respects_modules_code_and_docs_flags() {
         );
     }
 }
+
+#[test]
+fn workspace_root_markers_are_registered_manifests_that_detect_any_ecosystem_root() {
+    for name in acdd_core::config::constants::WORKSPACE_MANIFEST_NAMES {
+        assert!(
+            acdd_index::languages::dependency_registry::is_dependency_manifest_filename(name),
+            "{name} must match a registered manifest parser"
+        );
+        let workspace = Workspace::new();
+        workspace.write("repo1/.git/config", "");
+        workspace.write("repo2/.git/config", "");
+        assert!(scanner::check_root_scope(workspace.root(), false).is_err());
+        workspace.write(name, "");
+        scanner::check_root_scope(workspace.root(), false).unwrap();
+    }
+}
+
+#[test]
+fn walk_policy_enters_explicit_dotdir_root_and_prunes_nested_ephemeral_dirs() {
+    let workspace = Workspace::new();
+    for path in [
+        ".acdd/memories/a.md",
+        ".acdd/run/skip.md",
+        ".acdd/tmp/skip.md",
+        ".acdd/extraction-cache/skip.md",
+        "build/skip.md",
+    ] {
+        workspace.write(path, "x\n");
+    }
+    let ignored = std::collections::BTreeSet::from(["build".to_owned(), ".acdd".to_owned()]);
+    let names = |root: PathBuf| {
+        let mut found: Vec<String> = scanner::workspace_files_ignoring(
+            &root,
+            scanner::WalkOptions::default(),
+            ignored.clone(),
+        )
+        .map(|path| {
+            path.strip_prefix(workspace.root())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+        found.sort();
+        found
+    };
+    // The explicitly targeted `.acdd` root is entered; its ephemeral children stay pruned.
+    assert_eq!(names(workspace.path(".acdd")), [".acdd/memories/a.md"]);
+    // From the workspace root `.acdd` stays enterable while `build` is pruned.
+    assert_eq!(
+        names(workspace.root().to_path_buf()),
+        [".acdd/memories/a.md"]
+    );
+}

@@ -440,36 +440,35 @@ pub fn resolve_git_tree_or_commit(worktree: &Path, rev: &str) -> Result<String> 
     )
 }
 
-/// Collect gitignored untracked workspace-relative paths under `root` (`BTreeSet` empty outside Git repos).
-pub fn collect_gitignored_untracked_files(root: &Path) -> std::collections::BTreeSet<String> {
-    let mut ignored = std::collections::BTreeSet::new();
-    let Ok(out) = git_command(
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "-z",
-        ],
-    ) else {
-        return ignored;
-    };
-    if !out.status.success() {
-        return ignored;
-    }
-    for entry in out.stdout.split(|&b| b == 0) {
-        if entry.is_empty() {
-            continue;
-        }
-        let Ok(raw) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        if let Some(norm) = crate::path_policy::normalize_rel_path(raw) {
-            ignored.insert(norm);
-        }
-    }
-    ignored
+type PathSet = std::collections::BTreeSet<String>;
+const LS_IGNORED: &str = "ls-files --others --ignored --exclude-standard -z";
+const CHECK_IGNORE: &str = "check-ignore --stdin -z --no-index";
+
+/// Collect gitignored untracked workspace-relative paths under `root` (empty outside Git repos).
+pub fn collect_gitignored_untracked_files(root: &Path) -> PathSet {
+    git_rel_paths(root, LS_IGNORED, None)
+}
+
+/// Gitignored paths under `root` (ignored directories as one entry; empty outside Git repos).
+pub fn collect_gitignored_paths(root: &Path) -> PathSet {
+    git_rel_paths(root, &format!("{LS_IGNORED} --directory"), None)
+}
+
+/// Subset of `dirs` Git ignores (itself or an ancestor): one batched `check-ignore --no-index`, immune to tracked files inside.
+pub fn filter_gitignored_dirs(root: &Path, dirs: &[String]) -> PathSet {
+    let stdin = dirs.iter().map(|d| format!("{d}/\0")).collect::<String>();
+    git_rel_paths(root, CHECK_IGNORE, Some(stdin.as_bytes()))
+}
+
+fn git_rel_paths(root: &Path, args: &str, stdin: Option<&[u8]>) -> PathSet {
+    let args: Vec<&str> = args.split(' ').collect();
+    let out = run_git_raw(root, &args, None, &[], stdin).ok();
+    let stdout = out.filter(|o| o.status.success()).map(|o| o.stdout);
+    let entries = stdout.iter().flat_map(|s| s.split(|&b| b == 0));
+    entries
+        .filter_map(|e| std::str::from_utf8(e).ok())
+        .filter_map(crate::path_policy::normalize_rel_path)
+        .collect()
 }
 
 /// Single file entry from bounded `git log --name-status -z --find-renames`.

@@ -87,12 +87,7 @@ pub fn indexed_path_suggestions(conn: &Connection, selector: &str) -> Result<Vec
 }
 
 fn is_code_path(s: &str) -> bool {
-    const EXTENSIONS: &[&str] = &[
-        ".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".vue", ".go", ".c", ".cpp", ".cc", ".cxx",
-        ".h", ".hpp", ".cs", ".java", ".kt", ".rb", ".php", ".proto", ".json", ".yaml", ".yml",
-        ".toml", ".sql", ".sh", ".bash",
-    ];
-    EXTENSIONS.iter().any(|ext| s.ends_with(ext))
+    crate::languages::for_path(std::path::Path::new(s)).is_some()
 }
 
 fn is_known_kind_name(kind: &str) -> bool {
@@ -660,4 +655,17 @@ fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<Val
     )?
     .pop()
     .context("selected node disappeared during selector resolution")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_code_path;
+
+    #[test]
+    fn code_paths_follow_every_registered_profile_extension() {
+        for extension in crate::languages::profiles().flat_map(|profile| profile.extensions()) {
+            assert!(is_code_path(&format!("a.{extension}")), "{extension}");
+        }
+        assert!(!is_code_path("Foo.unregistered"));
+    }
 }

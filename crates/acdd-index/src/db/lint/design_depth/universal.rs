@@ -1,8 +1,8 @@
 //! Language-agnostic universal design-depth evaluators (`pass_through` and `test_only_param`).
 
 use super::super::types::{
-    manifest_package_scope, workspace_dependency_registry, ArchSourceProvider, IndexedEdge,
-    IndexedNode, LintIndexData, LintViolation,
+    manifest_package_scope, ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData,
+    LintViolation,
 };
 use super::common::{is_node_excluded, is_source_language, push_violation};
 use crate::db::source::VerifiedSourceCache;
@@ -200,12 +200,12 @@ pub(crate) fn collect_pass_through_violations(
     let mut outbound_calls: HashMap<i64, HashSet<i64>> = HashMap::new();
     let mut trait_members: HashSet<i64> = HashSet::new();
     let mut boundary_facades: HashSet<i64> = HashSet::new();
-    let registry = workspace_dependency_registry(conn, None);
+    let registry = index.dependency_registry(conn, None);
     for edge in edges {
         if matches!(edge.kind, EdgeKind::Calls | EdgeKind::PossibleCalls)
             && edge.src_hash != edge.dst_hash
         {
-            if is_boundary_facade_call(index, nodes, registry.as_ref(), edge) {
+            if is_boundary_facade_call(index, nodes, registry, edge) {
                 boundary_facades.insert(edge.dst_hash);
             }
             outbound_calls

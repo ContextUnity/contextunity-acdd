@@ -13,6 +13,7 @@ use acdd_core::ports::{
 };
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
+use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
 use acdd_spec::SpecStatus;
 use acdd_state::context::budget::pack_json_lens;
 use acdd_state::usecases::{
@@ -24,7 +25,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use walkdir::WalkDir;
 
 /// Explicit CLI/MCP invocation settings replacing legacy `acdd_tasks::tasks::configuration::InvocationSettings`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,29 +402,21 @@ pub(super) fn collect_spec_selectors<'a>(
 
 pub(super) fn collect_profile_dir_files(
     worktree: &Path,
+    ignored_names: &BTreeSet<String>,
     dirs: &[String],
     max_depth: usize,
 ) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for dir in dirs {
-        let Ok(abs_dir) = checked_child(worktree, Path::new(dir)) else {
-            continue;
-        };
-        if !abs_dir.is_dir() {
-            continue;
-        }
-        for entry in WalkDir::new(&abs_dir)
-            .max_depth(max_depth)
-            .into_iter()
-            .filter_entry(|e| !e.file_type().is_symlink())
-            .filter_map(Result::ok)
-        {
-            if entry.file_type().is_file() {
-                out.push(entry.into_path());
-            }
-        }
-    }
-    out
+    let options = WalkOptions {
+        max_depth: Some(max_depth),
+        ..WalkOptions::default()
+    };
+    dirs.iter()
+        .filter_map(|dir| checked_child(worktree, Path::new(dir)).ok())
+        .filter(|abs_dir| abs_dir.is_dir())
+        .flat_map(|abs_dir| {
+            nested_files_ignoring(worktree, &abs_dir, options, ignored_names.clone())
+        })
+        .collect()
 }
 
 pub(super) fn effective_baseline_ref(baseline_ref: Option<&str>) -> &str {
@@ -564,9 +556,10 @@ pub(super) fn compute_specs_digest(
     };
     record_file(ACDD_CONFIG_FILE);
     record_file(".acdd/workflows/default.yaml");
-    for path in collect_profile_dir_files(worktree, &adapter.workflows_dirs, 3)
+    let profile_files = |dirs| collect_profile_dir_files(worktree, &adapter.ignored_names, dirs, 3);
+    for path in profile_files(&adapter.workflows_dirs)
         .into_iter()
-        .chain(collect_profile_dir_files(worktree, &adapter.specs_dirs, 3))
+        .chain(profile_files(&adapter.specs_dirs))
     {
         if let Ok(rel) = path.strip_prefix(worktree) {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -574,35 +567,45 @@ pub(super) fn compute_specs_digest(
         }
     }
     let effective_cols = acdd_spec::effective_spec_collections(&adapter.specs);
-    for col in effective_cols.values() {
-        let Ok(dirs) = col.resolve_dirs(worktree) else {
-            continue;
-        };
-        for dir in dirs {
-            for entry in WalkDir::new(&dir)
-                .into_iter()
-                .filter_entry(|e| {
-                    !e.file_type().is_symlink()
-                        && !(e.depth() > 0
-                            && e.file_type().is_dir()
-                            && e.file_name()
-                                .to_str()
-                                .is_some_and(|name| col.is_ignored_dir_name(name)))
+    let col_dirs: Vec<(&SpecConfig, PathBuf)> = effective_cols
+        .values()
+        .flat_map(|col| {
+            let dirs = col.resolve_dirs(worktree).unwrap_or_default();
+            dirs.into_iter().map(move |dir| (col, dir))
+        })
+        .collect();
+    let dirs = col_dirs.iter().map(|(_, dir)| dir.as_path());
+    let gitignored: Vec<PathBuf> = gitignored_root_rels(worktree, &adapter.ignored_names, dirs)
+        .into_iter()
+        .map(|rel| worktree.join(rel))
+        .collect();
+    for (col, dir) in &col_dirs {
+        let walked = nested_files_ignoring(
+            worktree,
+            dir,
+            WalkOptions::default(),
+            adapter.ignored_names.clone(),
+        );
+        for path in walked.chain(gitignored.iter().filter(|p| p.starts_with(dir)).cloned()) {
+            let in_ignored_dir = path.strip_prefix(dir).ok().is_some_and(|below| {
+                below.parent().is_some_and(|parent| {
+                    parent.iter().any(|part| {
+                        part.to_str()
+                            .is_some_and(|name| col.is_ignored_dir_name(name))
+                    })
                 })
-                .filter_map(Result::ok)
+            });
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if path.extension().and_then(|e| e.to_str()) == Some("md")
+                && !in_ignored_dir
+                && !col.is_ignored_entry_name(name)
             {
-                let Some(name) = entry.file_name().to_str() else {
-                    continue;
-                };
-                if entry.file_type().is_file()
-                    && entry.path().extension().and_then(|e| e.to_str()) == Some("md")
-                    && !col.is_ignored_entry_name(name)
-                {
-                    if let Ok(rel) = entry.path().strip_prefix(worktree) {
-                        let rel_str = rel.to_string_lossy().replace('\\', "/");
-                        if is_active_collection_spec_rel(&rel_str, col) {
-                            record_file(&rel_str);
-                        }
+                if let Ok(rel) = path.strip_prefix(worktree) {
+                    let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if is_active_collection_spec_rel(&rel_str, col) {
+                        record_file(&rel_str);
                     }
                 }
             }
@@ -778,51 +781,81 @@ fn is_markdown_spec_rel(rel: &str) -> bool {
 
 fn collect_matching_spec_files(
     root: &Path,
+    ignored_names: &BTreeSet<String>,
+    dirs: &BTreeSet<PathBuf>,
     globs: &[String],
     predicate: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     if globs.is_empty() || !root.is_dir() {
         return Vec::new();
     }
-    let allow_dot_acdd = globs.iter().any(|g| g.starts_with(".acdd/"));
-    let mut matched = Vec::new();
-    for entry in WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            let name = e.file_name().to_string_lossy();
-            if e.file_type().is_dir() {
-                if name.as_ref() == ".acdd" && allow_dot_acdd && e.depth() == 1 {
-                    return true;
-                }
-                return !matches!(
-                    name.as_ref(),
-                    ".git" | ".acdd" | ".worktrees" | "target" | "node_modules"
-                );
-            }
-            true
+    let mut matched: Vec<String> = dirs
+        .iter()
+        .flat_map(|dir| {
+            nested_files_ignoring(root, dir, WalkOptions::default(), ignored_names.clone())
         })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let Some(rel_str) = rel.to_str().and_then(normalize_rel_path) else {
-            continue;
-        };
-        if any_spec_glob_matches(globs, &rel_str) && predicate(&rel_str) {
-            matched.push(rel_str);
-        }
-    }
+        .filter_map(|path| {
+            let rel = path.strip_prefix(root).ok()?.to_str()?;
+            normalize_rel_path(rel)
+        })
+        .chain(gitignored_root_rels(
+            root,
+            ignored_names,
+            dirs.iter().map(PathBuf::as_path),
+        ))
+        .filter(|rel| is_matching_spec_rel(rel, globs, &predicate))
+        .collect();
     matched.sort();
     matched.dedup();
     matched
+}
+
+/// Spec-glob match that keeps `.acdd/` out unless a glob names it explicitly.
+fn is_matching_spec_rel(rel: &str, globs: &[String], predicate: impl Fn(&str) -> bool) -> bool {
+    (!rel.starts_with(".acdd/") || globs.iter().any(|g| g.starts_with(".acdd/")))
+        && any_spec_glob_matches(globs, rel)
+        && predicate(rel)
+}
+
+/// Gitignored untracked regular, non-symlink files below those collection `dirs` that are
+/// themselves gitignored (the directory or an ancestor, e.g. `docs/memories/.retro`), which the
+/// `.gitignore`-honouring walk hides. Ordinary gitignored files under non-gitignored collection
+/// roots and paths pruned by the shared walk skip policy stay excluded.
+fn gitignored_root_rels<'a>(
+    root: &Path,
+    ignored_names: &BTreeSet<String>,
+    dirs: impl IntoIterator<Item = &'a Path>,
+) -> Vec<String> {
+    let candidates: Vec<String> = dirs
+        .into_iter()
+        .filter_map(|dir| normalize_rel_path(dir.strip_prefix(root).ok()?.to_str()?))
+        .collect();
+    let ignored = acdd_core::git::filter_gitignored_dirs(root, &candidates);
+    let roots: Vec<String> = candidates
+        .into_iter()
+        .filter(|rel| ignored.contains(rel))
+        .collect();
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    acdd_core::git::collect_gitignored_untracked_files(root)
+        .into_iter()
+        .filter(|rel| {
+            roots.iter().any(|dir| {
+                rel.strip_prefix(dir.as_str())
+                    .is_some_and(|below| below.starts_with('/'))
+            }) && !skips_rel_path(rel, ignored_names)
+                && checked_child(root, Path::new(rel))
+                    .is_ok_and(|abs| fs::symlink_metadata(abs).is_ok_and(|meta| meta.is_file()))
+        })
+        .collect()
+}
+
+fn collection_dirs(cols: &BTreeMap<String, SpecConfig>, root: &Path) -> BTreeSet<PathBuf> {
+    cols.values()
+        .filter_map(|cfg| cfg.resolve_dirs(root).ok())
+        .flatten()
+        .collect()
 }
 
 pub(super) fn collect_spec_collection_entries(
@@ -848,7 +881,14 @@ pub(super) fn collect_spec_collection_entries(
                 .values()
                 .any(|cfg| is_active_collection_spec_rel(rel, cfg))
     };
-    let worktree_matched = collect_matching_spec_files(worktree, &col_globs, is_active_spec);
+    let ignored_names = &worktree_adapter.ignored_names;
+    let worktree_matched = collect_matching_spec_files(
+        worktree,
+        ignored_names,
+        &collection_dirs(&effective_cols, worktree),
+        &col_globs,
+        is_active_spec,
+    );
     let mut seen_rels: BTreeSet<String> = worktree_matched.iter().cloned().collect();
     let mut sources: Vec<(PathBuf, String)> = worktree_matched
         .into_iter()
@@ -857,12 +897,13 @@ pub(super) fn collect_spec_collection_entries(
     if acdd_core::fs::canonicalize_macos_var(workspace_root)
         != acdd_core::fs::canonicalize_macos_var(worktree)
     {
-        let ignored_in_primary = acdd_core::git::collect_gitignored_untracked_files(workspace_root);
-        if !ignored_in_primary.is_empty() {
-            for rel in collect_matching_spec_files(workspace_root, &col_globs, is_active_spec) {
-                if ignored_in_primary.contains(&rel) && seen_rels.insert(rel.clone()) {
-                    sources.push((workspace_root.to_path_buf(), rel));
-                }
+        let primary_dirs = collection_dirs(&effective_cols, workspace_root);
+        let primary_dirs = primary_dirs.iter().map(PathBuf::as_path);
+        for rel in gitignored_root_rels(workspace_root, ignored_names, primary_dirs) {
+            if is_matching_spec_rel(&rel, &col_globs, is_active_spec)
+                && seen_rels.insert(rel.clone())
+            {
+                sources.push((workspace_root.to_path_buf(), rel));
             }
         }
     }
@@ -1076,22 +1117,20 @@ fn budget_items_packs_ordered_candidates_within_budget() {
 fn worktree_code_db_candidate_resolves_absolute_override_per_root() {
     let primary = Path::new("/ws-primary");
     let nested = primary.join(".worktrees/wt");
+    let own_db = nested.join(".acdd/code.sqlite");
+    let primary_db = primary.join(".acdd/code.sqlite");
     // (worktree, code_db, expected worktree candidate, expected primary candidate)
-    for (worktree, code_db, wt_expected, primary_expected) in [
+    for (code_db, wt_expected, primary_expected) in [
+        (Some(&own_db), own_db.clone(), primary_db.clone()),
+        (Some(&primary_db), own_db.clone(), primary_db.clone()),
+        // A worktree nested under the primary checkout keeps its own default candidate.
         (
-            nested.clone(),
-            nested.join(".acdd/code.sqlite"),
-            nested.join(".acdd/code.sqlite"),
-            primary.join(".acdd/code.sqlite"),
-        ),
-        (
-            nested.clone(),
-            primary.join(".acdd/code.sqlite"),
-            nested.join(".acdd/code.sqlite"),
-            primary.join(".acdd/code.sqlite"),
+            None,
+            nested.join(".acdd/code-map.sqlite"),
+            primary.join(".acdd/code-map.sqlite"),
         ),
     ] {
-        let (wt, pr) = worktree_code_db_candidate(primary, &worktree, Some(&code_db));
+        let (wt, pr) = worktree_code_db_candidate(primary, &nested, code_db.map(PathBuf::as_path));
         assert_eq!(wt, wt_expected, "worktree candidate for {code_db:?}");
         assert_eq!(pr, primary_expected, "primary candidate for {code_db:?}");
     }

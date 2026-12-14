@@ -131,11 +131,9 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 let locked = ctx.services.open_strict_readonly_codemap();
                 run_read(locked.as_ref().map(|s| s.reader()))?
             } else if request.requires_index(ctx.adapter)? {
-                let session = ctx.services.open_or_rebuild_codemap(
-                    ctx.db,
-                    ctx.explicit_config,
-                    ctx.cache_dir,
-                )?;
+                let session = ctx
+                    .services
+                    .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
                 run_read(Some(session.reader()))?
             } else if ctx.db.is_file()
                 && (ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code)
@@ -239,9 +237,9 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
                 },
         } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let session =
-                ctx.services
-                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx
+                .services
+                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
             let reader = session.reader();
             let languages = reader.resolve_ast_languages(
                 ctx.root,
@@ -311,16 +309,16 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
         )?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
-            let session =
-                ctx.services
-                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx
+                .services
+                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
             dispatch_query(ctx, session.reader(), command)?
         }
         Command::Docs { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Docs)?;
-            let session =
-                ctx.services
-                    .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+            let session = ctx
+                .services
+                .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
             let reader = session.reader();
             match command {
                 DocsCommand::Check => unreachable!("handled prior to dispatch_code"),
@@ -649,9 +647,9 @@ fn dispatch_federated_search(
         _ => {}
     }
 
-    let session =
-        ctx.services
-            .open_or_rebuild_codemap(ctx.db, ctx.explicit_config, ctx.cache_dir)?;
+    let session = ctx
+        .services
+        .open_or_rebuild_codemap(ctx.explicit_config, ctx.cache_dir)?;
     let reader = session.reader();
     let page = cli_page(limit)?;
     let parsed_classification = classification

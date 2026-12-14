@@ -4,14 +4,13 @@ use super::super::common::combine_file_hashes;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::{checked_child, is_doc_path};
 use acdd_core::path_policy::{
-    expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, should_skip_walk_dir,
-    WorkspacePathPolicy,
+    expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
 };
+use acdd_index::scanner::{nested_files_ignoring, WalkOptions};
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 pub(super) fn compute_docs_digest(
     root: &Path,
@@ -136,35 +135,12 @@ where
     if !start_dir.is_dir() {
         return Vec::new();
     }
+    let ignored_names = acdd_core::config::load_checkout_adapter(worktree)
+        .map(|adapter| adapter.ignored_names)
+        .unwrap_or_default();
     let mut out = Vec::new();
-    for entry in WalkDir::new(start_dir)
-        .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 0 {
-                return true;
-            }
-            if e.file_type().is_symlink() {
-                return false;
-            }
-            if !e.file_type().is_dir() {
-                return true;
-            }
-            let parent_name = e
-                .path()
-                .parent()
-                .and_then(|p| p.file_name())
-                .and_then(|s| s.to_str());
-            let Some(dir_name) = e.file_name().to_str() else {
-                return true;
-            };
-            !should_skip_walk_dir(parent_name, dir_name)
-        })
-        .filter_map(Result::ok)
-    {
-        if entry.file_type().is_symlink() || !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(rel_raw) = entry.path().strip_prefix(worktree) else {
+    for entry in nested_files_ignoring(worktree, start_dir, WalkOptions::default(), ignored_names) {
+        let Ok(rel_raw) = entry.strip_prefix(worktree) else {
             continue;
         };
         let Some(rel) = normalize_rel_path(&rel_raw.to_string_lossy()) else {

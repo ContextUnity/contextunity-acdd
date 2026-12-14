@@ -20,6 +20,16 @@ use acdd_index::{
 use rmcp::model::CallToolResult;
 use serde_json::Value;
 
+/// Strict read-only snapshot of the request worktree's code-map, resolved by the
+/// `state_bridge` owner (worktree first, primary checkout fallback).
+fn readonly_snapshot(server: &Server) -> Option<acdd_index::db::LockedCodeMapSession> {
+    state_bridge::open_strict_readonly_code_snapshot(
+        server.request_workspace_root().unwrap_or(&server.root),
+        &server.root,
+        Some(&server.db),
+    )
+}
+
 pub(super) fn looks_like_sql(value: &str) -> bool {
     value.split_whitespace().next().is_some_and(|keyword| {
         keyword.eq_ignore_ascii_case("select") || keyword.eq_ignore_ascii_case("with")
@@ -253,25 +263,7 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
             };
             let mode = p.read.resolved_mode();
             let mut result = if mode == acdd_core::contracts::model::ReadMode::Delta {
-                let locked = acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
-                    &server.db,
-                    &server.root,
-                    None,
-                )
-                .ok()
-                .or_else(|| {
-                    server
-                        .request_workspace_root()
-                        .filter(|primary| *primary != server.root.as_path())
-                        .and_then(|primary| {
-                            acdd_index::db::LockedCodeMapSession::open_strict_readonly_snapshot(
-                                &primary.join(".acdd").join("code-map.sqlite"),
-                                primary,
-                                None,
-                            )
-                            .ok()
-                        })
-                });
+                let locked = readonly_snapshot(server);
                 read(locked.as_ref().map(|s| s.reader()))?
             } else {
                 let structural = p.read.requires_index(adapter)?;
@@ -863,7 +855,18 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
         "acdd_guide",
         None,
         None,
-        move |server, adapter, _| guide::run_with_adapter(&server.root, &topic, p.force, adapter),
+        move |server, adapter, _| {
+            let snapshot = (topic == "lint")
+                .then(|| readonly_snapshot(server))
+                .flatten();
+            guide::run_with_adapter(
+                &server.root,
+                &topic,
+                p.force,
+                adapter,
+                snapshot.as_ref().map(|session| session.reader()),
+            )
+        },
     )
     .await
 }

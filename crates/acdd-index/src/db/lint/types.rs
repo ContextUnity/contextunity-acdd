@@ -164,23 +164,6 @@ pub(super) fn manifest_package_scope<'a>(
     registry?.nearest_manifest_scope_for_path(profile.family(), path)
 }
 
-/// Collects the workspace dependency registry from the explicit root or the indexed root metadata.
-pub(super) fn workspace_dependency_registry(
-    conn: &Connection,
-    workspace_root: Option<&Path>,
-) -> Option<DependencyRegistry> {
-    workspace_root
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
-                .ok()
-                .flatten()
-                .map(PathBuf::from)
-        })
-        .filter(|root| root.is_dir())
-        .map(|root| DependencyRegistry::collect(Some(&root)))
-}
-
 impl LintScope {
     pub(super) fn from_request(
         conn: &Connection,
@@ -535,6 +518,7 @@ pub(super) struct LintIndexData {
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
     pub(super) string_tests: Option<Vec<StringTestFact>>,
+    dependency_registry: std::sync::OnceLock<Option<DependencyRegistry>>,
 }
 
 impl LintIndexData {
@@ -570,7 +554,31 @@ impl LintIndexData {
             external_occurrences: None,
             externals_by_path: None,
             string_tests: None,
+            dependency_registry: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The workspace dependency registry, collected once per lint run (from the explicit root or
+    /// the indexed root metadata of the first requester) and shared by the syntax and arch rules.
+    pub(super) fn dependency_registry(
+        &self,
+        conn: &Connection,
+        workspace_root: Option<&Path>,
+    ) -> Option<&DependencyRegistry> {
+        self.dependency_registry
+            .get_or_init(|| {
+                workspace_root
+                    .map(Path::to_path_buf)
+                    .or_else(|| {
+                        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+                            .ok()
+                            .flatten()
+                            .map(PathBuf::from)
+                    })
+                    .filter(|root| root.is_dir())
+                    .map(|root| DependencyRegistry::collect(Some(&root)))
+            })
+            .as_ref()
     }
 
     pub(super) fn file_language(&self, path: &str) -> Option<&str> {

@@ -126,31 +126,57 @@ fn source_line_anchors_check_bounds() {
 #[test]
 fn discovers_workspace_markdown_and_excludes_generated_directories() {
     let workspace = Workspace::new();
-    workspace.write("acdd.yaml", "ignore:\n  - website\n");
-    for path in ["AGENTS.md", "skills/example/SKILL.md", "other/note.md"] {
-        workspace.write(path, "[missing](missing.md)\n");
-    }
-    for path in [
+    workspace.write(
+        "acdd.yaml",
+        "ignore:\n  - website\n  - custom\n  - nested/generated/**\n",
+    );
+    workspace.write(".gitignore", "git_ignored/\n");
+    let visible = ["AGENTS.md", "skills/example/SKILL.md", "other/note.md"];
+    let pruned = [
         "target/note.md",
         ".git/note.md",
         ".worktrees/example/note.md",
         "website/note.md",
-    ] {
+        "custom/note.md",
+        "build/note.md",
+        "dist/note.md",
+        ".venv/note.md",
+        "git_ignored/note.md",
+        "nested/generated/note.md",
+    ];
+    for path in visible.into_iter().chain(pruned) {
         workspace.write(path, "[missing](missing.md)\n");
     }
     let output = check(&workspace);
     let errors = String::from_utf8_lossy(&output.stderr);
-    for path in ["AGENTS.md", "skills/example/SKILL.md", "other/note.md"] {
+    for path in visible {
         assert!(errors.contains(path), "{errors}");
     }
-    for path in [
-        "target/note.md",
-        ".git/note.md",
-        ".worktrees/example/note.md",
-        "website/note.md",
-    ] {
+    for path in pruned {
         assert!(!errors.contains(path), "{errors}");
     }
+    // The indexing scanner prunes exactly the same markdown.
+    let adapter = acdd_index::scanner::load_adapter(workspace.root(), None).unwrap();
+    let scan = acdd_index::scanner::scan_with_adapter(workspace.root(), &adapter).unwrap();
+    let mut scanned: Vec<&str> = scan
+        .entries
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| path.ends_with(".md"))
+        .collect();
+    scanned.sort_unstable();
+    let mut expected = visible.to_vec();
+    expected.sort_unstable();
+    assert_eq!(scanned, expected);
+    // Docs check alone prunes top-level and nested `.acdd` directories.
+    for path in [".acdd/note.md", "nested/.acdd/internal.md"] {
+        workspace.write(path, "[missing](missing.md)\n");
+    }
+    let errors = String::from_utf8_lossy(&check(&workspace).stderr).into_owned();
+    assert!(
+        errors.contains("AGENTS.md") && !errors.contains(".acdd/"),
+        "{errors}"
+    );
 }
 
 #[test]
@@ -368,4 +394,50 @@ fn archive_skips_missing_code_targets_while_active_docs_still_fail() {
         assert!(!errs.is_empty(), "expected error for {label}");
         std::fs::write(root.join(rel), prev).unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directories_fail_unless_ignored() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let workspace = Workspace::new();
+    workspace.write("acdd.yaml", "ignore:\n  - nested/private/**\n");
+    workspace.write("README.md", "# Readme\n");
+    workspace.write("docs/private/note.md", "# Note\n");
+    for rel in ["nested/private/note.md", ".acdd/private/note.md"] {
+        workspace.write(rel, "# Note\n");
+    }
+    let lock = |rel: &str, mode: u32| {
+        std::fs::set_permissions(
+            workspace.root().join(rel),
+            std::fs::Permissions::from_mode(mode),
+        )
+        .unwrap();
+    };
+    for rel in ["nested/private", ".acdd/private"] {
+        lock(rel, 0o000);
+    }
+    let ignored_only = check(&workspace);
+    lock("docs/private", 0o000);
+    let readable = std::fs::read_dir(workspace.root().join("docs/private")).is_ok();
+    let both = check(&workspace);
+    lock("docs/private", 0o755);
+    for rel in ["nested/private", ".acdd/private"] {
+        lock(rel, 0o755);
+    }
+    if readable {
+        return; // permission bits are not enforced (for example when running as root)
+    }
+    let errors = String::from_utf8_lossy(&ignored_only.stderr);
+    assert!(
+        ignored_only.status.success(),
+        "ignored directory must be pruned: {errors}"
+    );
+    assert!(
+        !both.status.success(),
+        "unreadable docs/private must fail the check"
+    );
+    let errors = String::from_utf8_lossy(&both.stderr);
+    assert!(errors.contains("docs/private"), "{errors}");
 }

@@ -17,9 +17,9 @@ impl ResolvedPaths {
         let config_path = match config {
             Some(path) => Some(confined_file(root, path)?),
             None => root
-                .join("acdd.yaml")
+                .join(acdd_core::config::ACDD_CONFIG_FILE)
                 .is_file()
-                .then(|| root.join("acdd.yaml")),
+                .then(|| root.join(acdd_core::config::ACDD_CONFIG_FILE)),
         };
         let adapter = load_adapter(root, config_path.as_deref())?;
         let workflow_ref = match workflow {
