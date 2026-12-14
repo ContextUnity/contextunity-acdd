@@ -347,30 +347,58 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     );
 
     // Verify signature_scope flags an external non-test caller when a public signature changes.
+    let sig_fail_req = DomainCheckReq {
+        run_id: RunId::new("r1").unwrap(),
+        node_cursor: "t1.build".parse().unwrap(),
+        gate_id: "build".parse().unwrap(),
+        workspace_root: root.to_path_buf(),
+        worktree: root.to_path_buf(),
+        admitted_scope: vec!["src/engine.rs".into()],
+        changed_paths: vec!["src/engine.rs".into()],
+        test_target: None,
+        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+        baseline_ref: None,
+        node_tags: vec![],
+        deferred_public_seams: vec![],
+    };
+    let sig_params = json!({ "changed_signatures": ["target_entry"] });
     let sig_fail = provider
-        .run_check(
-            "code.signature_scope",
-            &json!({ "changed_signatures": ["target_entry"] }),
-            &DomainCheckReq {
-                run_id: RunId::new("r1").unwrap(),
-                node_cursor: "t1.build".parse().unwrap(),
-                gate_id: "build".parse().unwrap(),
-                workspace_root: root.to_path_buf(),
-                worktree: root.to_path_buf(),
-                admitted_scope: vec!["src/engine.rs".into()],
-                changed_paths: vec!["src/engine.rs".into()],
-                test_target: None,
-                path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
-                baseline_ref: None,
-                node_tags: vec![],
-                deferred_public_seams: vec![],
-            },
-        )
+        .run_check("code.signature_scope", &sig_params, &sig_fail_req)
         .unwrap();
     assert!(
         matches!(sig_fail, DomainCheckOutcome::Failed { .. }),
         "expected un-scoped external caller to fail: {sig_fail:?}"
     );
+    // A caller the overlay refuses (oversized) is unverifiable evidence, never zero callers.
+    let caller_src = fs::read_to_string(root.join("src/outside.rs")).unwrap();
+    let oversize = "x".repeat(usize::try_from(acdd_core::config::MAX_FILE_BYTES).unwrap() + 1);
+    fs::write(
+        root.join("src/outside.rs"),
+        format!("{caller_src}// {oversize}\n"),
+    )
+    .unwrap();
+    let sig_denied = provider
+        .run_check("code.signature_scope", &sig_params, &sig_fail_req)
+        .unwrap();
+    assert!(
+        matches!(sig_denied, DomainCheckOutcome::Failed { .. }),
+        "denied external caller must stay inconclusive: {sig_denied:?}"
+    );
+    // A tracked caller replaced by a symlink still exists: unverifiable, never "deleted".
+    #[cfg(unix)]
+    {
+        fs::remove_file(root.join("src/outside.rs")).unwrap();
+        std::os::unix::fs::symlink("engine.rs", root.join("src/outside.rs")).unwrap();
+        let sig_symlink = provider
+            .run_check("code.signature_scope", &sig_params, &sig_fail_req)
+            .unwrap();
+        assert!(
+            matches!(sig_symlink, DomainCheckOutcome::Failed { .. }),
+            "symlinked external caller must stay inconclusive: {sig_symlink:?}"
+        );
+        fs::remove_file(root.join("src/outside.rs")).unwrap();
+    }
+    fs::write(root.join("src/outside.rs"), caller_src).unwrap();
 
     let sig_pass_req = DomainCheckReq {
         run_id: RunId::new("r1").unwrap(),
@@ -413,6 +441,22 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     // Build code-map.sqlite, then delete `src/outside.rs` without rebuilding:
     // stale `code_db` edges from the deleted file must be filtered out.
     acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    // An indexed caller later replaced by a symlink still exists: unverifiable, never zero callers.
+    #[cfg(unix)]
+    {
+        let outside_src = fs::read_to_string(root.join("src/outside.rs")).unwrap();
+        fs::remove_file(root.join("src/outside.rs")).unwrap();
+        std::os::unix::fs::symlink("engine.rs", root.join("src/outside.rs")).unwrap();
+        let sig_indexed_symlink = provider
+            .run_check("code.signature_scope", &sig_params, &sig_fail_req)
+            .unwrap();
+        assert!(
+            matches!(sig_indexed_symlink, DomainCheckOutcome::Failed { .. }),
+            "indexed symlinked external caller must stay inconclusive: {sig_indexed_symlink:?}"
+        );
+        fs::remove_file(root.join("src/outside.rs")).unwrap();
+        fs::write(root.join("src/outside.rs"), outside_src).unwrap();
+    }
     fs::remove_file(root.join("src/outside.rs")).unwrap();
     let sig_after_delete = provider
         .run_check(
@@ -872,4 +916,146 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     )
     .unwrap();
     assert_seam_outcome(&provider, &deep_req, false, "renamed target fails");
+}
+
+#[test]
+fn code_seam_live_overlay_matches_selectors_and_fails_closed() {
+    let ws = Workspace::new();
+    let root = ws.root();
+    let outside = Workspace::new();
+    for dir in ["src", "tests"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let write = |rel: &str, body: &str| fs::write(root.join(rel), body).unwrap();
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"seam_demo\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        "src/lib.rs",
+        "pub mod engine;\npub mod secret;\npub mod big;\n",
+    );
+    write(
+        "src/engine.rs",
+        "pub fn target_entry(x: i32) -> i32 { x + 1 }\n",
+    );
+    write("src/secret.rs", "pub fn hidden() -> i32 { 1 }\n");
+    write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
+    let test_body = |name: &str, call: &str| format!("#[test]\nfn {name}() {{ {call} }}\n");
+    write(
+        "tests/seam_test.rs",
+        &[
+            test_body("calls_entry", "seam_demo::engine::target_entry(1);"),
+            test_body("bare_import", "use seam_demo::engine;"),
+            test_body("calls_secret", "seam_demo::secret::hidden();"),
+            test_body("calls_big", "seam_demo::big::heavy();"),
+        ]
+        .concat(),
+    );
+    let linked_test = test_body("linked", "seam_demo::engine::target_entry(1);");
+    write("tests/real_test.rs", &linked_test);
+    fs::write(outside.root().join("outside_test.rs"), &linked_test).unwrap();
+
+    let req = |scope: &str, target: &str| DomainCheckReq {
+        run_id: RunId::new("r1").unwrap(),
+        node_cursor: "t1.build".parse().unwrap(),
+        gate_id: "build".parse().unwrap(),
+        workspace_root: root.to_path_buf(),
+        worktree: root.to_path_buf(),
+        admitted_scope: vec![scope.to_owned()],
+        changed_paths: vec![],
+        test_target: Some(target.to_owned()),
+        path_policy: acdd_core::path_policy::WorkspacePathPolicy::default(),
+        baseline_ref: None,
+        node_tags: vec![],
+        deferred_public_seams: vec![],
+    };
+    let passes =
+        |provider: &CompositeDomainProvider, req: &DomainCheckReq, params: &serde_json::Value| {
+            matches!(
+                provider.run_check("code.seam", params, req).unwrap(),
+                DomainCheckOutcome::Passed { .. }
+            )
+        };
+    let provider = build_domain_providers(root, &Adapter::default(), None, Vec::new()).unwrap();
+
+    let entry_req = req("src/engine.rs", "tests/seam_test.rs::calls_entry");
+    for (symbol, expect) in [
+        ("target_entry", true),
+        ("engine::target_entry", true),
+        ("ngine::target_entry", false),
+        ("target_%", false),
+        ("target_entr_", false),
+    ] {
+        let params = json!({ "target_symbol": symbol });
+        assert_eq!(passes(&provider, &entry_req, &params), expect, "{symbol}");
+    }
+    let bare_req = req("src/engine.rs", "tests/seam_test.rs::bare_import");
+    assert!(
+        !passes(&provider, &bare_req, &json!({})),
+        "bare module import"
+    );
+
+    let (hidden, heavy) = (
+        json!({"target_symbol": "hidden"}),
+        json!({"target_symbol": "heavy"}),
+    );
+    let secret_req = req("src/secret.rs", "tests/seam_test.rs::calls_secret");
+    assert!(passes(&provider, &secret_req, &hidden));
+    let sensitive = Adapter {
+        sensitive: vec!["src/secret.rs".to_owned()],
+        ..Adapter::default()
+    };
+    let guarded = build_domain_providers(root, &sensitive, None, Vec::new()).unwrap();
+    assert!(!passes(&guarded, &secret_req, &hidden), "sensitive path");
+    assert!(
+        !passes(&guarded, &secret_req, &json!({})),
+        "sensitive sole scope file without target_symbol"
+    );
+
+    let big_req = req("src/big.rs", "tests/seam_test.rs::calls_big");
+    assert!(passes(&provider, &big_req, &heavy));
+    let oversize = "x".repeat(usize::try_from(acdd_core::config::MAX_FILE_BYTES).unwrap() + 1);
+    write(
+        "src/big.rs",
+        &format!("pub fn heavy() -> i32 {{ 1 }}\n// {oversize}\n"),
+    );
+    assert!(!passes(&provider, &big_req, &heavy), "oversize file");
+    assert!(
+        !passes(&provider, &big_req, &json!({})),
+        "oversize sole scope file without target_symbol"
+    );
+
+    #[cfg(unix)]
+    {
+        let real_req = req("src/engine.rs", "tests/real_test.rs::linked");
+        assert!(passes(&provider, &real_req, &json!({})));
+        std::os::unix::fs::symlink(
+            outside.root().join("outside_test.rs"),
+            root.join("tests/link_test.rs"),
+        )
+        .unwrap();
+        let link_req = req("src/engine.rs", "tests/link_test.rs::linked");
+        assert!(!passes(&provider, &link_req, &json!({})), "symlink escape");
+    }
+
+    // Stale index: an indexed edge into a now-sensitive or oversized destination that the scope walk
+    // no longer reaches must not satisfy the seam walk.
+    write("src/big.rs", "pub fn heavy() -> i32 { 1 }\n");
+    acdd_index::pipeline::build(root, &root.join(".acdd/code-map.sqlite"), None).unwrap();
+    write(".ignore", "src/secret.rs\n");
+    let wide_req = req("src/*.rs", "tests/seam_test.rs::calls_secret");
+    assert!(passes(&provider, &wide_req, &json!({})), "indexed hop");
+    assert!(
+        !passes(&guarded, &wide_req, &json!({})),
+        "stale indexed hop into sensitive destination"
+    );
+    write(
+        "src/secret.rs",
+        &format!("pub fn hidden() -> i32 {{ 1 }}\n// {oversize}\n"),
+    );
+    assert!(
+        !passes(&provider, &wide_req, &json!({})),
+        "stale indexed hop into oversized destination"
+    );
 }

@@ -2,30 +2,20 @@
 
 pub(super) use super::super::common::{collect_git_diff_paths, effective_baseline_ref};
 use acdd_core::config::Adapter;
-use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::response::{Detail, QueryOptions};
-use acdd_index::ast::extract_typed;
-use acdd_index::db::CodeMapReader;
-use acdd_index::languages;
+use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::models::tags::NodeKind;
-use acdd_index::models::Facts;
 use acdd_index::scanner::{workspace_files, WalkOptions};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-pub(super) struct ParsedScopedFile {
-    pub(super) source_digest: String,
-    pub(super) facts: Facts,
-}
 
 pub(super) struct ScopedCodeSnapshot {
     pub(super) worktree: PathBuf,
     pub(super) files: Vec<String>,
-    pub(super) parsed: BTreeMap<String, ParsedScopedFile>,
+    pub(super) overlay: LiveSourceOverlay,
 }
 
 /// Host `code` domain provider exposing `code.seam`, `code.signature_scope`, `code.lint`, and `code.*` context lenses.
@@ -163,30 +153,6 @@ pub(super) fn collect_deleted_scoped_files(
     collect_git_diff_paths(worktree, policy, baseline, "--diff-filter=D", |norm| {
         policy.is_scope_admitted(norm, scope)
     })
-}
-
-pub(super) fn load_live_facts(
-    worktree: &Path,
-    rel_path: &str,
-    live_facts: &mut BTreeMap<String, Facts>,
-    file_hashes: &mut BTreeMap<String, String>,
-) {
-    if live_facts.contains_key(rel_path) {
-        return;
-    }
-    let Some(lang) = languages::for_path(Path::new(rel_path)) else {
-        return;
-    };
-    let Ok(abs) = checked_child(worktree, Path::new(rel_path)) else {
-        return;
-    };
-    let Ok(source) = fs::read_to_string(&abs) else {
-        return;
-    };
-    file_hashes.insert(rel_path.to_owned(), sha256_hex(source.as_bytes()));
-    if let Ok(typed) = extract_typed(rel_path, lang.id(), &source) {
-        live_facts.insert(rel_path.to_owned(), typed.into_public());
-    }
 }
 
 pub(super) fn contains_identifier(text: &str, ident: &str) -> bool {

@@ -1,4 +1,8 @@
+use crate::ast::extract_typed;
 use crate::db::commitments::{self, read_metadata_optional, MetadataKey};
+use crate::languages;
+use crate::models::Facts;
+use crate::typed_facts::TypedFacts;
 use crate::scanner::PathPatterns;
 use acdd_core::{
     config,
@@ -9,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io::Read,
     path::{Path, PathBuf},
 };
@@ -265,4 +269,91 @@ impl VerifiedSourceCache {
 
 pub(crate) fn verified_source(conn: &Connection, root: &Path, path: &str) -> Result<String> {
     VerifiedSourceCache::new().read(conn, root, path)
+}
+
+/// Confined, size-capped, digest-bound live worktree source read.
+pub struct LiveSource {
+    /// SHA-256 commitment digest of the exact bytes read.
+    pub digest: String,
+    /// UTF-8 source text.
+    pub source: String,
+}
+
+/// Verified-source overlay of live (possibly unsaved or unindexed) worktree files: every read is
+/// confined to `root`, honors sensitive-path policy and `MAX_FILE_BYTES`, and records the file digest
+/// so callers can compare it against the indexed `files.digest`.
+pub struct LiveSourceOverlay {
+    root: PathBuf,
+    adapter: config::Adapter,
+    case_insensitive: bool,
+    facts: BTreeMap<String, Facts>,
+    digests: BTreeMap<String, String>,
+}
+
+impl LiveSourceOverlay {
+    /// Creates an empty overlay reading from `root` under `adapter` policy.
+    pub fn new(root: &Path, adapter: &config::Adapter) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            adapter: adapter.clone(),
+            case_insensitive: is_case_insensitive_volume(root),
+            facts: BTreeMap::new(),
+            digests: BTreeMap::new(),
+        }
+    }
+
+    /// Reads `rel` through the confined source reader; fails closed on escapes, sensitive paths,
+    /// non-regular files, oversize files, and non-UTF-8 bytes.
+    pub fn read(&self, rel: &str) -> Result<LiveSource> {
+        check_sensitive_path_with_case(&self.adapter, rel, self.case_insensitive)?;
+        let bytes = read_confined_source_bytes(
+            &self.root,
+            &self.adapter,
+            rel,
+            config::MAX_FILE_BYTES,
+            "live source unavailable",
+            "live source exceeds file byte limit",
+        )?;
+        Ok(LiveSource {
+            digest: commitments::hash(&bytes),
+            source: String::from_utf8(bytes).context("source is not UTF-8")?,
+        })
+    }
+
+    /// Reads, digests, and parses `rel` once; returns `None` for unsupported languages, unreadable
+    /// sources, or extraction failures.
+    pub fn load(&mut self, rel: &str) -> Option<&Facts> {
+        if !self.facts.contains_key(rel) {
+            let (digest, typed) = self.read_typed(rel).ok()?;
+            self.digests.insert(rel.to_owned(), digest);
+            self.facts.insert(rel.to_owned(), typed.into_public());
+        }
+        self.facts.get(rel)
+    }
+
+    /// Reads `rel` once and parses those exact bytes; returns the verified digest with the typed facts.
+    pub fn read_typed(&self, rel: &str) -> Result<(String, TypedFacts)> {
+        let lang = languages::for_path(Path::new(rel)).context("unsupported language")?;
+        let live = self.read(rel)?;
+        let typed = extract_typed(rel, lang.id(), &live.source)?;
+        Ok((live.digest, typed))
+    }
+
+    /// Parsed live facts by workspace-relative path.
+    pub fn facts(&self) -> &BTreeMap<String, Facts> {
+        &self.facts
+    }
+
+    /// Live source digests by workspace-relative path.
+    pub fn digests(&self) -> &BTreeMap<String, String> {
+        &self.digests
+    }
+
+    /// Returns `true` when the live bytes of `rel` match the `indexed` digest recorded for it.
+    pub fn matches_indexed_digest(&self, rel: &str, indexed: Option<&str>) -> bool {
+        indexed.is_some_and(|expected| match self.digests.get(rel) {
+            Some(live) => live == expected,
+            None => self.read(rel).is_ok_and(|live| live.digest == expected),
+        })
+    }
 }

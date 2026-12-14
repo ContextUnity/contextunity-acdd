@@ -9,10 +9,9 @@ use super::super::common::{
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, collect_scoped_worktree_files,
     effective_baseline_ref, is_interface_like_kind, is_non_symbol_container, CodeDomainProvider,
-    ParsedScopedFile, ScopedCodeSnapshot,
+    ScopedCodeSnapshot,
 };
 use acdd_core::contracts::facts::TestRole;
-use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::read_git_blob_utf8;
 use acdd_core::path_policy::WorkspacePathPolicy;
@@ -21,14 +20,13 @@ use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::ast::extract_typed;
 use acdd_index::db::lint::{normalize_sig, public_callable_nodes};
 use acdd_index::db::symbols::{self, SearchSignatureHit};
-use acdd_index::db::CodeMapReader;
+use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -94,11 +92,11 @@ fn collect_live_test_items(
     ranked_items: &mut Vec<(u8, usize, usize, Value)>,
 ) {
     for (file_idx, rel) in snapshot.files.iter().enumerate() {
-        let Some(parsed) = snapshot.parsed.get(rel) else {
+        let Some(facts) = snapshot.overlay.facts().get(rel) else {
             continue;
         };
         let mut per_file_rank = 0usize;
-        for node in &parsed.facts.nodes {
+        for node in &facts.nodes {
             let is_test_case = is_test_case_role(&node.details);
             if is_test_case && seen_paths.insert(node.path.clone()) {
                 ranked_items.push((
@@ -171,73 +169,50 @@ impl CodeDomainProvider {
         collect_changed_worktree_files(&req.worktree, &req.path_policy, baseline)
     }
 
-    fn scoped_code_snapshot(&self, req: &DomainContextReq) -> Arc<ScopedCodeSnapshot> {
+    fn scoped_code_snapshot(&self, req: &DomainContextReq) -> Result<Arc<ScopedCodeSnapshot>> {
         let files = self.effective_context_files(req);
-        let mut live_inputs: Vec<(String, &'static str, String, String)> = Vec::new();
-        for rel in &files {
-            let Some(lang) = languages::for_path(Path::new(rel)) else {
-                continue;
-            };
-            let Ok(abs) = checked_child(&req.worktree, Path::new(rel)) else {
-                continue;
-            };
-            let Ok(source) = fs::read_to_string(&abs) else {
-                continue;
-            };
-            let digest = sha256_hex(source.as_bytes());
-            live_inputs.push((rel.clone(), lang.id(), source, digest));
-        }
+        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
+        let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
+        let live_digests: BTreeMap<String, String> = files
+            .iter()
+            .filter(|rel| languages::for_path(Path::new(rel)).is_some())
+            .filter_map(|rel| Some((rel.clone(), overlay.read(rel).ok()?.digest)))
+            .collect();
 
         if let Ok(guard) = self.snapshot_cache.lock() {
             if let Some(ref cached) = *guard {
-                let digests_match = cached.worktree == req.worktree
+                if cached.worktree == req.worktree
                     && cached.files == files
-                    && cached.parsed.len() == live_inputs.len()
-                    && live_inputs.iter().all(|(rel, _, _, digest)| {
-                        cached
-                            .parsed
-                            .get(rel)
-                            .is_some_and(|entry| entry.source_digest == *digest)
-                    });
-                if digests_match {
-                    return Arc::clone(cached);
+                    && *cached.overlay.digests() == live_digests
+                {
+                    return Ok(Arc::clone(cached));
                 }
             }
         }
 
-        let mut parsed = BTreeMap::new();
-        for (rel, lang_id, source, digest) in live_inputs {
-            if let Ok(typed) = extract_typed(&rel, lang_id, &source) {
-                parsed.insert(
-                    rel,
-                    ParsedScopedFile {
-                        source_digest: digest,
-                        facts: typed.into_public(),
-                    },
-                );
-            }
+        for rel in &files {
+            overlay.load(rel);
         }
         let snap = Arc::new(ScopedCodeSnapshot {
             worktree: req.worktree.clone(),
             files,
-            parsed,
+            overlay,
         });
         if let Ok(mut guard) = self.snapshot_cache.lock() {
             *guard = Some(Arc::clone(&snap));
         }
-        snap
+        Ok(snap)
     }
 
     pub(super) fn provide_symbols(&self, req: &DomainContextReq) -> Result<Value> {
-        let snapshot = self.scoped_code_snapshot(req);
+        let snapshot = self.scoped_code_snapshot(req)?;
         let target_text = req.target.as_deref().unwrap_or_default();
         let mut all_candidates = Vec::new();
         for (file_idx, rel) in snapshot.files.iter().enumerate() {
-            let Some(parsed) = snapshot.parsed.get(rel) else {
+            let Some(facts) = snapshot.overlay.facts().get(rel) else {
                 continue;
             };
-            let file_nodes: Vec<_> = parsed
-                .facts
+            let file_nodes: Vec<_> = facts
                 .nodes
                 .iter()
                 .filter(|n| !is_non_symbol_container(n.kind.as_str()) && !n.is_test && !n.generated)
@@ -348,7 +323,7 @@ impl CodeDomainProvider {
     }
 
     pub(super) fn provide_tests(&self, req: &DomainContextReq) -> Result<Value> {
-        let snapshot = self.scoped_code_snapshot(req);
+        let snapshot = self.scoped_code_snapshot(req)?;
         let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
         let mut ranked_items = Vec::new();
         let mut seen = BTreeSet::new();
@@ -374,7 +349,7 @@ impl CodeDomainProvider {
     }
 
     pub(super) fn provide_external_callers(&self, req: &DomainContextReq) -> Result<Value> {
-        let snapshot = self.scoped_code_snapshot(req);
+        let snapshot = self.scoped_code_snapshot(req)?;
         let policy = &req.path_policy;
         let baseline = effective_baseline_ref(req.baseline_ref.as_deref());
         let conn = open_code_db_readonly(&self.root, &req.worktree, self.code_db.as_deref());
@@ -417,8 +392,8 @@ impl CodeDomainProvider {
                 .collect();
 
             let mut cur_keys: BTreeSet<(String, String)> = BTreeSet::new();
-            if let Some(parsed) = snapshot.parsed.get(rel) {
-                for node in external_caller_target_nodes(&parsed.facts, lang.id()) {
+            if let Some(facts) = snapshot.overlay.facts().get(rel) {
+                for node in external_caller_target_nodes(facts, lang.id()) {
                     let key = (node.kind.as_str().to_owned(), node.qualname.clone());
                     if !cur_keys.insert(key.clone()) {
                         continue;
@@ -446,8 +421,10 @@ impl CodeDomainProvider {
         }
 
         let target_refs: Vec<&Node> = candidates.iter().map(|(node, _, _)| node).collect();
+        let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let mut callers_by_target = super::signature_scope::find_external_callers(
             &req.worktree,
+            &adapter,
             conn.as_ref(),
             &target_refs,
             &scope_for_external,
