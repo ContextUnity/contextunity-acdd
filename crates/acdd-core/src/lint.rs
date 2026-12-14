@@ -28,6 +28,7 @@ use selector::{validate_scope_globs, validate_zone_refs};
 pub use settings::{
     parse_settings, removed_key_hint, BuiltinRuleId, BuiltinRuleKind, CommonSettings,
     EffectiveSetting, ResolvedRule, RuleDecl, RuleOption, RuleOverride, RuleSettings,
+    DUPLICATE_HINT_PERCENT, DUPLICATE_MIN_LINES, DUPLICATE_SIMILAR_PERCENT,
 };
 
 closed_lint_enum! {

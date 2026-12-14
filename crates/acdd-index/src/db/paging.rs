@@ -1,4 +1,5 @@
 use super::commitments::{read_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES};
+use crate::db::facade::codemap_handle::IndexError;
 use crate::models::stable_hash64;
 use acdd_core::{
     format::estimate_json_bytes,
@@ -128,7 +129,7 @@ fn query_with_mode(
             let items =
                 rows_with_mode(conn, &paged, &bindings, options.limit, mode).map_err(|fb| {
                     if is_sqlite_too_big(&fb) {
-                        anyhow::anyhow!(QUERY_RESULT_TOO_LARGE)
+                        IndexError::row_budget(QUERY_RESULT_TOO_LARGE)
                     } else {
                         fb
                     }
@@ -329,11 +330,7 @@ impl<'a> QueryBudget<'a> {
     }
 
     pub(crate) fn check(&self) -> Result<()> {
-        ensure!(
-            std::time::Instant::now() < self.deadline,
-            "graph query exceeds two second budget"
-        );
-        Ok(())
+        IndexError::within_budget(std::time::Instant::now() < self.deadline)
     }
 }
 
@@ -502,7 +499,7 @@ fn collect_rows(
             };
             let overhead = usize::from(prop_count > 0).saturating_add(key_colon_bytes[i]);
             if row_bytes.saturating_add(overhead).saturating_add(min_val) > avail {
-                bail!(QUERY_RESULT_TOO_LARGE);
+                return Err(IndexError::row_budget(QUERY_RESULT_TOO_LARGE));
             }
             let (cell, val_bytes) = match raw {
                 ValueRef::Null => (Value::Null, 4),
@@ -534,7 +531,7 @@ fn collect_rows(
             row_bytes = row_bytes.saturating_add(overhead).saturating_add(val_bytes);
             prop_count += 1;
             if row_bytes > avail {
-                bail!(QUERY_RESULT_TOO_LARGE);
+                return Err(IndexError::row_budget(QUERY_RESULT_TOO_LARGE));
             }
             value.insert(name.clone(), cell);
         }

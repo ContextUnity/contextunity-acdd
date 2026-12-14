@@ -20,13 +20,12 @@ pub(in crate::linker) fn component_macro_callable_origin(
         })
         .map(|(rule, _)| {
             format!(
-                "{}; rule:{}:{} callable from this file's Vue script setup binding",
+                "{}{} callable from this file's Vue script setup binding",
                 rule.display
                     .builtin
                     .as_deref()
                     .unwrap_or("configured macro"),
-                rule.pack,
-                rule.id
+                rule.provenance()
             )
         })
 }

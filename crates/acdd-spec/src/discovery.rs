@@ -10,11 +10,11 @@ use crate::spec::{
 pub use acdd_core::config::load_checkout_adapter as load_ws_adapter;
 use acdd_core::config::SpecConfig;
 use acdd_core::errors::{
-    AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_FIELD_UNKNOWN,
-    DIAG_SPEC_ITEM_UNKNOWN,
+    AcddError, ErrorCode, DIAG_ITEM_DEPENDENCY_UNKNOWN, DIAG_SPEC_CONFINEMENT,
+    DIAG_SPEC_FIELD_UNKNOWN, DIAG_SPEC_ITEM_UNKNOWN,
 };
 use acdd_core::format::sha256_bytes;
-use acdd_core::fs::{canonical_root, checked_child, open_confined};
+use acdd_core::fs::{canonical_root, checked_child, is_symlink_error, open_confined};
 use acdd_core::git::{
     git_common_dir, list_git_tree_entries_multi, read_git_blobs_utf8_batch, resolve_git_tree_oid,
     GitTreeEntry,
@@ -77,10 +77,15 @@ pub(crate) fn sorted_dir_paths(dir: &Path) -> Vec<PathBuf> {
 pub fn read_confined_utf8(root: &Path, relpath: &str) -> Result<String, AcddError> {
     let mut file =
         open_confined(root, Path::new(relpath), OpenOptions::new().read(true)).map_err(|err| {
-            AcddError::new(
+            let error = AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
                 format!("failed to read confined file '{relpath}': {err}"),
-            )
+            );
+            if is_symlink_error(&err) {
+                error.with_diag_code(DIAG_SPEC_CONFINEMENT)
+            } else {
+                error
+            }
         })?;
     let mut buf = String::new();
     file.read_to_string(&mut buf).map_err(|err| {
@@ -640,6 +645,7 @@ fn static_diag_code(err: &AcddError) -> &'static str {
         Some(DIAG_SPEC_FIELD_UNKNOWN) => DIAG_SPEC_FIELD_UNKNOWN,
         Some(DIAG_SPEC_ITEM_UNKNOWN) => DIAG_SPEC_ITEM_UNKNOWN,
         Some(DIAG_ITEM_DEPENDENCY_UNKNOWN) => DIAG_ITEM_DEPENDENCY_UNKNOWN,
+        Some(DIAG_SPEC_CONFINEMENT) => DIAG_SPEC_CONFINEMENT,
         _ => err.code.as_str(),
     }
 }
@@ -735,7 +741,7 @@ fn collect_workspace_specs_cached_inner(
             if ft.is_symlink() {
                 errors.push(WorkspaceSpecScanError {
                     code: ErrorCode::SpecSchemaInvalid,
-                    diag_code: ErrorCode::SpecSchemaInvalid.as_str(),
+                    diag_code: DIAG_SPEC_CONFINEMENT,
                     path: rel_str.clone(),
                     message: format!("spec collection entry '{rel_str}' must not be a symlink"),
                 });
@@ -808,7 +814,10 @@ fn collect_workspace_specs_cached_inner(
                 Err(err) => {
                     errors.push(WorkspaceSpecScanError {
                         code: ErrorCode::SpecSchemaInvalid,
-                        diag_code: "VALIDATION_IO",
+                        diag_code: match static_diag_code(&err) {
+                            DIAG_SPEC_CONFINEMENT => DIAG_SPEC_CONFINEMENT,
+                            _ => "VALIDATION_IO",
+                        },
                         path: rel_str,
                         message: format!("unable to read spec manifest: {err}"),
                     });
@@ -846,7 +855,7 @@ fn collect_workspace_specs_cached_inner(
                 let label = col.patterns().join(", ");
                 errors.push(WorkspaceSpecScanError {
                     code: ErrorCode::SpecSchemaInvalid,
-                    diag_code: ErrorCode::SpecSchemaInvalid.as_str(),
+                    diag_code: DIAG_SPEC_CONFINEMENT,
                     path: label.clone(),
                     message: format!("spec collection '{label}' failed confinement check: {err}"),
                 });

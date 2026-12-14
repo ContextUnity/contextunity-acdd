@@ -4,6 +4,7 @@ use super::common::{
     is_symbol_kind, load_nodes, page_slice, path_in_scope, resolve_indexed_scope, NodeSummary,
     NODE_COLS, NON_DEP_EDGES,
 };
+use crate::db::facade::codemap_handle::IndexError;
 use crate::db::{
     paging::{self, QueryBudget},
     symbols,
@@ -81,10 +82,7 @@ fn compute_pagerank(
         "PageRank graph exceeds {} node budget",
         config.max_nodes
     );
-    ensure!(
-        Instant::now() < deadline,
-        "graph query exceeds two second budget"
-    );
+    IndexError::within_budget(Instant::now() < deadline)?;
     if n == 0 {
         return Ok(PageRankResult {
             converged: true,
@@ -114,10 +112,7 @@ fn compute_pagerank(
     let (mut rank, mut next, mut iterations, mut converged) =
         (vec![1.0 / n_f64; n], vec![0.0; n], 0, false);
     for _ in 0..config.max_iterations {
-        ensure!(
-            Instant::now() < deadline,
-            "graph query exceeds two second budget"
-        );
+        IndexError::within_budget(Instant::now() < deadline)?;
         iterations += 1;
         let dangling: f64 = adj
             .iter()
@@ -138,10 +133,7 @@ fn compute_pagerank(
             break;
         }
     }
-    ensure!(
-        Instant::now() < deadline,
-        "graph query exceeds two second budget"
-    );
+    IndexError::within_budget(Instant::now() < deadline)?;
     Ok(PageRankResult {
         scores: sorted.into_iter().zip(rank).collect(),
         iterations,

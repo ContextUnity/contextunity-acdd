@@ -1297,3 +1297,52 @@ scope: [src/lib.rs]
         );
     }
 }
+
+/// Roadmap discovery fails closed on the typed confinement signal only: a malformed manifest whose error text
+/// mentions symlinks stays a warning, while a symlinked spec entry aborts the scan.
+#[cfg(unix)]
+#[test]
+fn roadmap_fails_closed_on_typed_spec_confinement_not_message_text() {
+    let dir = ScopedTempDir::create("acdd_roadmap_confinement").unwrap();
+    let root = dir.path();
+    let spec = |id: &str, status: &str| format!("---\nid: {id}\ntitle: T\nstatus: {status}\n---\n");
+    write_files(
+        root,
+        &[
+            (
+                "acdd.yaml",
+                "roots: [src]\nspecs:\n  milestones:\n    path: docs/milestones\n    prefixes: [AC]\n",
+            ),
+            ("docs/milestones/AC-001.md", &spec("AC-001", "planned")),
+            ("docs/milestones/AC-002.md", &spec("AC-002", "symlink-confinement")),
+        ],
+    );
+    let adapter = load_adapter(root, None).unwrap();
+    let linked = BTreeMap::new();
+    let cfg = RoadmapConfig {
+        workspace_root: root,
+        worktree: root,
+        spec_collections: &adapter.specs,
+        linked_workspaces: &linked,
+    };
+    let resp = build_roadmap(&cfg, &NoopRuntimeOverlay, RoadmapReq::default()).unwrap();
+    assert!(
+        resp.warnings
+            .iter()
+            .any(|w| w.contains("AC-002.md") && w.contains("symlink")),
+        "{:?}",
+        resp.warnings
+    );
+    std::os::unix::fs::symlink(
+        root.join("docs/milestones/AC-001.md"),
+        root.join("docs/milestones/AC-003.md"),
+    )
+    .unwrap();
+    let err = build_roadmap(&cfg, &NoopRuntimeOverlay, RoadmapReq::default()).unwrap_err();
+    assert_eq!(
+        err.code,
+        acdd_core::errors::ErrorCode::SpecSchemaInvalid,
+        "{err}"
+    );
+    assert!(err.message.contains("AC-003.md"), "{err}");
+}

@@ -270,7 +270,7 @@ pub(in crate::linker) fn macro_analysis_gap(
         || candidates.iter().any(|candidate| {
             candidate.kind == crate::models::tags::NodeKind::Macro
                 && (candidate
-                    .detail_get(crate::models::details::RUST_MACRO_TEMPLATE)
+                    .detail_get(crate::models::details::NodeDetailKey::RUST_MACRO_TEMPLATE)
                     .is_some()
                     || candidate
                         .detail_entry(crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED)

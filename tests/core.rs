@@ -35,6 +35,8 @@ mod file_roles;
 mod fs_confinement;
 #[path = "core/git_worktrees.rs"]
 mod git_worktrees;
+#[path = "core/markdown_structure.rs"]
+mod markdown_structure;
 #[cfg(target_os = "linux")]
 #[path = "core/platform_memory.rs"]
 mod platform_memory;
@@ -52,6 +54,8 @@ mod scanner_guard_limits;
 mod storage_batches;
 #[path = "core/telemetry_spans.rs"]
 mod telemetry_spans;
+#[path = "core/typed_signals.rs"]
+mod typed_signals;
 
 mod incremental {
     #[path = "../incremental/directory_slice.rs"]

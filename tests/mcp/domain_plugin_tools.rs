@@ -275,6 +275,12 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
         assert_eq!(res.is_error, Some(true));
         let text = res.content[0].as_text().unwrap().text.as_str();
         assert!(text.contains("DOMAIN_CAPABILITY_UNAVAILABLE"), "{text}");
+        // An unregistered tool whose rejection text mentions "disabled" never takes the plugin route.
+        let (_, _, c3) = make_peer_ctx(300 + idx as i64).await;
+        let unregistered = call_raw(&s, "http_disabled", serde_json::json!({}), c3).await;
+        assert_eq!(unregistered.is_error, Some(true));
+        let text = unregistered.content[0].as_text().unwrap().text.as_str();
+        assert!(!text.contains("DOMAIN_CAPABILITY_UNAVAILABLE"), "{text}");
         assert!(!ws.path().join(".acdd/state.sqlite").exists());
     }
 }

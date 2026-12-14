@@ -9,7 +9,7 @@ use acdd_state::types::{
     RejectionKind, RunStatus, SubmitAction, TerminalStatus, TraceStartInput, WorktreeLifecycle,
 };
 use acdd_state::usecases::dto::{
-    BlackboardPostReq, ListReq, ReopenReq, RunReq, StartReq, StatusReq, SubmitReq,
+    BlackboardPostReq, ListReq, ReopenReq, RunReq, ShowReq, StartReq, StatusReq, SubmitReq,
 };
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateQuery, StateQueryEngine, StateQueryOutput,
@@ -1135,6 +1135,20 @@ gates:
 
     let mut tiny_cfg = p7_cfg.clone();
     tiny_cfg.response_policy.max_output_bytes = 64;
+    // Show surfaces a context-preview assembly failure instead of dropping the preview.
+    let show_err = StateQueryEngine::open_read_only(tiny_cfg.clone(), p7_prov.clone())
+        .unwrap()
+        .query(StateQuery::Show(ShowReq {
+            run: Some(ip_rid.to_string()),
+            node: Some("t1.build".to_owned()),
+            ..ShowReq::default()
+        }))
+        .unwrap_err();
+    assert_eq!(
+        show_err.code,
+        ErrorCode::GuidanceBudgetExceeded,
+        "{show_err}"
+    );
     let budget_eng = StateEngine::open(tiny_cfg, p7_prov.clone()).unwrap();
     assert_eq!(
         claim_node(
@@ -2662,4 +2676,53 @@ gates:
     )
     .unwrap();
     assert_eq!(mc_sub.new_node_status, NodeStatus::Completed);
+}
+
+#[test]
+fn goal_scope_follows_declared_spec_plan_capability_not_workflow_filename() {
+    let workflow = |extra: &str| {
+        format!("version: 2\ninherit: base\ngit:\n  isolation: in_place\nsave: none\n{extra}gates:\n  - id: plan\n    proof: none\n")
+    };
+    let unrelated_proof =
+        "proofs:\n  spec_plan:\n    description: plan\n    schema: { type: object }\n";
+    for (file, extra, scoped) in [
+        ("renamed_planning.yaml", "goal_scope: spec_planning\n", true),
+        ("spec_planning.yaml", "", false),
+        ("unrelated_proof.yaml", unrelated_proof, false),
+        ("explicit_planning.yaml", "goal_scope: explicit\n", false),
+    ] {
+        let tmp = make_temp_dir("spec-plan-capability");
+        let root = tmp.path();
+        let _ = init_git_repo(root, "main");
+        let path = write_profile(root, file, &workflow(extra));
+        let cfg = base_config(root);
+        let (_, prov) = build_provider_with_mock(&cfg.modules);
+        let eng = StateEngine::open(cfg, prov).unwrap();
+        let started = start_run(
+            &eng,
+            StartReq {
+                goal: Some("Plan".to_owned()),
+                workflow: Some(path),
+                ..StartReq::default()
+            },
+        )
+        .unwrap();
+        let rid = started.run.run_id.as_str();
+        let claim = claim_node(
+            &eng,
+            rid,
+            "plan",
+            "w1",
+            Some("host-a:1:1"),
+            false,
+            false,
+            None,
+        );
+        let owners = &claim.unwrap().contract["owners"];
+        assert_eq!(
+            owners.as_array().is_some_and(|o| !o.is_empty()),
+            scoped,
+            "{file}: {owners}"
+        );
+    }
 }

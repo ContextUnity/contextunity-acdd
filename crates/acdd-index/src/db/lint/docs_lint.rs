@@ -827,7 +827,7 @@ pub(super) fn evaluate_docs_lint(
     }
 }
 
-/// Canonical `doc_diagnostics` projection shared with `db::reader::diagnostics::analyze_paged`.
+/// Canonical `doc_diagnostics` projection shared with `db::reader::diagnostics::analyze_summary_paged`.
 pub(crate) fn document_diagnostics_paged(
     conn: &Connection,
     path: &str,

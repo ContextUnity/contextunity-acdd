@@ -677,7 +677,8 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
         "# AC-006\nDepends on [AC-005](AC-005.md).\n",
     )
     .unwrap();
-    let spec_md = "# AC-005\nSee [foo](foo.md) and [bar](../bar.md).\n";
+    let fenced = "~~~\n[missing](does-not-exist.md)\n~~~\n````\n```\n[gone](gone.md)\n````\n";
+    let spec_md = &format!("# AC-005\nSee [foo](foo.md) and [bar](../bar.md).\n{fenced}");
     fs::write(primary.join("docs/milestones/AC-005.md"), spec_md).unwrap();
     super::support::git_cmd(&primary, &["add", "."]);
     super::support::git_cmd(&primary, &["commit", "-m", "seed docs"]);
@@ -740,6 +741,10 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
         fs::read_to_string(run_wt.worktree.join("docs/milestones/archive/AC-005.md")).unwrap();
     assert!(archived.contains("[foo](../foo.md)"), "{archived}");
     assert!(archived.contains("[bar](../../bar.md)"), "{archived}");
+    assert!(
+        archived.ends_with(fenced),
+        "fenced links stay verbatim: {archived}"
+    );
 
     let roadmap = fs::read_to_string(run_wt.worktree.join("ROADMAP.md")).unwrap();
     assert!(

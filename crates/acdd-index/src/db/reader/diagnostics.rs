@@ -3,9 +3,10 @@ use super::super::traversal::cycles;
 use super::super::{paging, source, symbols};
 use super::selectors::path_bounds;
 use super::sql::rows;
+use crate::db::facade::codemap_handle::IndexError;
 use crate::models::tags::CoverageStatus;
 use acdd_core::response::{Detail, QueryOptions};
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, Result};
 use rusqlite::{Connection, ToSql};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,19 +14,21 @@ use std::{collections::BTreeMap, path::Path};
 
 pub(super) fn is_query_budget_exhaustion(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        cause.to_string() == "graph query exceeds two second budget"
-            || cause
-                .downcast_ref::<rusqlite::Error>()
-                .is_some_and(|error| {
-                    matches!(
-                        error,
-                        rusqlite::Error::SqliteFailure(sqlite_error, _)
-                            if matches!(
-                                sqlite_error.code,
-                                rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::TooBig
-                            )
-                    )
-                })
+        matches!(
+            cause.downcast_ref::<IndexError>(),
+            Some(IndexError::OperationInterrupted(_) | IndexError::RowBudgetExceeded(_))
+        ) || cause
+            .downcast_ref::<rusqlite::Error>()
+            .is_some_and(|error| {
+                matches!(
+                    error,
+                    rusqlite::Error::SqliteFailure(sqlite_error, _)
+                        if matches!(
+                            sqlite_error.code,
+                            rusqlite::ErrorCode::OperationInterrupted | rusqlite::ErrorCode::TooBig
+                        )
+                )
+            })
     })
 }
 
@@ -38,11 +41,71 @@ fn sql_schema_hint(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// Runs a bounded read-only analysis query with generation-aware pagination.
+/// SQLite's own classification of free text; the only owner deciding whether text is SQL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SqlStatementClass {
+    /// Exactly one read-only query; carries that statement without its terminator.
+    ReadOnly(String),
+    /// Exactly one statement that writes, controls transactions, attaches, or returns no rows.
+    Mutating,
+    /// More than one statement.
+    MultipleStatements,
+    /// Empty or comment-only text.
+    NotSql,
+}
+
+/// Classify `text` by preparing it with SQLite; `Err` when its first statement does not prepare.
+fn classify_sql_statement(conn: &Connection, text: &str) -> rusqlite::Result<SqlStatementClass> {
+    let mut batch = rusqlite::Batch::new(conn, text);
+    let Some(first) = batch.next()? else {
+        return Ok(SqlStatementClass::NotSql);
+    };
+    let statement = first
+        .expanded_sql()
+        .map(|sql| sql.trim_end().trim_end_matches(';').to_owned());
+    let query = statement.filter(|sql| {
+        first.readonly() && conn.prepare(&format!("SELECT * FROM ({sql}\n)")).is_ok()
+    });
+    drop(first);
+    Ok(match (batch.next(), query) {
+        (Ok(Some(_)) | Err(_), _) => SqlStatementClass::MultipleStatements,
+        (Ok(None), Some(sql)) => SqlStatementClass::ReadOnly(sql),
+        (Ok(None), None) => SqlStatementClass::Mutating,
+    })
+}
+
+/// Classify free `text`; text SQLite cannot prepare is [`SqlStatementClass::NotSql`].
+pub(crate) fn classify_sql(conn: &Connection, text: &str) -> SqlStatementClass {
+    classify_sql_statement(conn, text).unwrap_or(SqlStatementClass::NotSql)
+}
+
+/// Execute one explicit read-only SQL statement with generation-aware pagination.
 ///
 /// # Errors
 ///
-/// Rejects unsupported SQL, stale generations, and result budget violations.
+/// Reports SQLite prepare errors with a schema hint and rejects writes and multiple statements.
+pub(crate) fn sql_paged(conn: &Connection, sql: &str, options: &QueryOptions) -> Result<Value> {
+    let statement =
+        match classify_sql_statement(conn, sql).map_err(|e| sql_schema_hint(e.into()))? {
+            SqlStatementClass::ReadOnly(statement) => statement,
+            SqlStatementClass::Mutating => {
+                bail!("write or administrative SQL is not allowed; query must be read-only")
+            }
+            SqlStatementClass::MultipleStatements => {
+                bail!("exactly one SELECT or WITH statement is allowed")
+            }
+            SqlStatementClass::NotSql => bail!("sql operation requires a SELECT or WITH statement"),
+        };
+    Ok(
+        json!({"rows":paging::query_opaque(conn, &statement, &[], options).map_err(sql_schema_hint)?, "ordering":"SQL order is preserved; include a deterministic ORDER BY for stable pagination."}),
+    )
+}
+
+/// Runs a bounded path or workspace diagnostic summary with generation-aware pagination; never SQL.
+///
+/// # Errors
+///
+/// Rejects unindexed paths, stale generations, and result budget violations.
 pub(crate) fn analyze_summary_paged(
     conn: &Connection,
     target: &str,
@@ -50,21 +113,6 @@ pub(crate) fn analyze_summary_paged(
     options: &QueryOptions,
 ) -> Result<Value> {
     let generation = paging::generation(conn, options)?;
-    let sql = target.trim();
-    if let Some(statement_sql) = classify_read_only_sql(sql)? {
-        let statement = conn
-            .prepare(statement_sql)
-            .map_err(|error| sql_schema_hint(error.into()))?;
-        if !statement.readonly() {
-            bail!("query must be read-only");
-        }
-        return Ok(
-            json!({"rows":paging::query_opaque(conn, statement_sql, &[], options).map_err(sql_schema_hint)?, "ordering":"SQL order is preserved; include a deterministic ORDER BY for stable pagination."}),
-        );
-    }
-    if sql.contains(';') {
-        bail!("exactly one SELECT or WITH statement is allowed");
-    }
     let path = target.trim_end_matches('/');
     let (prefix, end) = path_bounds(path);
     let indexed_path: bool = path.is_empty()
@@ -75,17 +123,6 @@ pub(crate) fn analyze_summary_paged(
         )?;
     if !indexed_path && matches!(path, "diagnostics" | "cycles") {
         bail!("analysis target '{path}' is interpreted as a path, not an analysis mode. Use target='' for workspace diagnostics; pass include_cycles=true to compute cycles for the workspace or a narrower indexed path");
-    }
-    let first = first_sql_keyword(sql)?.unwrap_or("");
-    if !indexed_path
-        && [
-            "insert", "update", "delete", "drop", "alter", "create", "replace", "attach", "detach",
-            "pragma", "vacuum", "reindex", "begin", "commit", "rollback",
-        ]
-        .iter()
-        .any(|keyword| first.eq_ignore_ascii_case(keyword))
-    {
-        bail!("write or administrative SQL is not allowed");
     }
     if !indexed_path {
         bail!("PATH_NOT_INDEXED: '{path}' was not found in the indexed inventory");
@@ -190,98 +227,6 @@ pub(crate) fn analyze_summary_paged(
     };
     result["generation"] = json!(generation);
     Ok(result)
-}
-
-fn classify_read_only_sql(sql: &str) -> Result<Option<&str>> {
-    let Some(keyword) = first_sql_keyword(sql)? else {
-        return Ok(None);
-    };
-    if !keyword.eq_ignore_ascii_case("select") && !keyword.eq_ignore_ascii_case("with") {
-        return Ok(None);
-    }
-    let end = sql_statement_end(sql)?;
-    Ok(Some(&sql[..end]))
-}
-
-fn first_sql_keyword(sql: &str) -> Result<Option<&str>> {
-    let start = skip_sql_trivia(sql, 0)?;
-    let bytes = sql.as_bytes();
-    let mut end = start;
-    while end < bytes.len()
-        && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'$'))
-    {
-        end += 1;
-    }
-    Ok((start < end).then(|| &sql[start..end]))
-}
-
-fn sql_statement_end(sql: &str) -> Result<usize> {
-    let bytes = sql.as_bytes();
-    let mut offset = 0;
-    loop {
-        offset = skip_sql_trivia(sql, offset)?;
-        if offset == bytes.len() {
-            return Ok(offset);
-        }
-        match bytes[offset] {
-            b';' => {
-                ensure!(
-                    skip_sql_trivia(sql, offset + 1)? == bytes.len(),
-                    "exactly one SELECT or WITH statement is allowed"
-                );
-                return Ok(offset);
-            }
-            b'\'' | b'"' | b'`' => {
-                offset = skip_sql_quoted(sql, offset, bytes[offset])?;
-            }
-            b'[' => {
-                offset = skip_sql_quoted(sql, offset, b']')?;
-            }
-            _ => offset += 1,
-        }
-    }
-}
-
-fn skip_sql_trivia(sql: &str, mut offset: usize) -> Result<usize> {
-    let bytes = sql.as_bytes();
-    loop {
-        while offset < bytes.len() && bytes[offset].is_ascii_whitespace() {
-            offset += 1;
-        }
-        if bytes.get(offset..offset + 2) == Some(b"--") {
-            while offset < bytes.len() && bytes[offset] != b'\n' {
-                offset += 1;
-            }
-            continue;
-        }
-        if bytes.get(offset..offset + 2) == Some(b"/*") {
-            let comment_start = offset + 2;
-            let Some(comment_end) = sql[comment_start..].find("*/") else {
-                bail!("unterminated SQL block comment");
-            };
-            offset = comment_start + comment_end + 2;
-            continue;
-        }
-        return Ok(offset);
-    }
-}
-
-fn skip_sql_quoted(sql: &str, mut offset: usize, closing: u8) -> Result<usize> {
-    let bytes = sql.as_bytes();
-    let doubled_delimiter = closing != b']';
-    offset += 1;
-    while offset < bytes.len() {
-        if bytes[offset] == closing {
-            if doubled_delimiter && bytes.get(offset + 1) == Some(&closing) {
-                offset += 2;
-            } else {
-                return Ok(offset + 1);
-            }
-        } else {
-            offset += 1;
-        }
-    }
-    bail!("unterminated quoted value in SQL")
 }
 
 pub(super) fn resolution_cause_sql() -> &'static str {

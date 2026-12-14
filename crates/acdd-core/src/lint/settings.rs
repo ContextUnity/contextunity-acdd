@@ -86,6 +86,8 @@ closed_lint_enum! {
         MaxLines => "max_lines",
         MinLiteralTests => "min_literal_tests",
         MinOverlapPercent => "min_overlap_percent",
+        MinLines => "min_lines",
+        MinSimilarPercent => "min_similar_percent",
         Zones => "zones",
     }
 }
@@ -99,6 +101,8 @@ pub enum OptionKind {
     CountOptional,
     /// Count that must be configured whenever the rule is enabled.
     CountRequired,
+    /// Percentage in `0..=100` with a declared default.
+    Percent(usize),
     /// List of non-empty names (empty by default).
     Names,
     /// List of declared zone names, checked against the merged zones (empty by default).
@@ -120,6 +124,7 @@ impl OptionDecl {
         match self.kind {
             OptionKind::Names => "a list of non-empty strings".to_owned(),
             OptionKind::Zones => "a list of declared zone names".to_owned(),
+            OptionKind::Percent(_) => "an integer percentage in 0..=100".to_owned(),
             _ => format!("an integer in 1..={}", self.max),
         }
     }
@@ -131,6 +136,7 @@ impl OptionDecl {
                 names.iter().all(|n| !n.trim().is_empty())
             }
             (OptionKind::Names | OptionKind::Zones, _) | (_, OptionValue::Names(_)) => false,
+            (OptionKind::Percent(_), OptionValue::Count(n)) => *n <= 100,
             (_, OptionValue::Count(n)) => (1..=self.max).contains(n),
         }
     }
@@ -184,6 +190,12 @@ const fn count(name: RuleOption, kind: OptionKind) -> OptionDecl {
     }
 }
 
+/// Minimum statement count of a callable considered by duplicate detection (`min_lines` default).
+pub const DUPLICATE_MIN_LINES: usize = 5;
+/// Statement similarity percentage at which callables cluster as `duplicates.similar` (default).
+pub const DUPLICATE_SIMILAR_PERCENT: usize = 80;
+/// Statement similarity percentage at which a cross-file candidate becomes a `duplicates.reuse_hint` (default).
+pub const DUPLICATE_HINT_PERCENT: usize = 45;
 /// Default upper bound of a count option.
 const MAX_COUNT: usize = 1_000_000;
 /// Upper bound of cognitive complexity options (eval fixtures are generated at the configured score).
@@ -238,8 +250,14 @@ const BUILTIN_RULES: &[RuleDecl] = &[
     rule("arch.design_depth.test_only_param", Arch, BuiltinRuleKind::Builtin, Warn, Some(PACK), "Production callable parameter is only ever passed from test callers.", "Remove the test-only parameter or inject the test seam through an explicit production dependency/trait."),
     rule("duplicates.exact", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Identical normalized AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
     rule("duplicates.block", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Shared contiguous statement block clone across symbols or files.", "Extract a shared canonical helper or parameterize the differences."),
-    rule("duplicates.similar", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences."),
-    rule("duplicates.reuse_hint", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing."),
+    RuleDecl {
+        options: &[count(RuleOption::MinLines, OptionKind::Count(DUPLICATE_MIN_LINES)), count(RuleOption::MinSimilarPercent, OptionKind::Percent(DUPLICATE_SIMILAR_PERCENT))],
+        ..rule("duplicates.similar", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, Some(NO_SHIMS), "Near-identical asymmetric AST statement clone across symbols or files (error when a group member changed in the diff scope).", "Extract a shared canonical helper or parameterize the differences.")
+    },
+    RuleDecl {
+        options: &[count(RuleOption::MinSimilarPercent, OptionKind::Percent(DUPLICATE_HINT_PERCENT))],
+        ..rule("duplicates.reuse_hint", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing.")
+    },
     RuleDecl {
         options: &[count(RuleOption::MinLiteralTests, OptionKind::Count(3))],
         ..rule("syntax.text_classifier", Syntax, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
@@ -474,7 +492,7 @@ impl<'a> ResolvedRule<'a> {
         match self.over.and_then(|o| o.options.get(name.as_str())) {
             Some(OptionValue::Count(n)) => Some(*n),
             _ => match self.decl.option(name.as_str())?.kind {
-                OptionKind::Count(default) => Some(default),
+                OptionKind::Count(default) | OptionKind::Percent(default) => Some(default),
                 _ => None,
             },
         }
@@ -772,9 +790,9 @@ mod tests {
             let rule = settings.rule(id);
             assert_eq!(rule.enabled(), decl.enabled);
             for opt in decl.options {
-                if let OptionKind::Count(default) = opt.kind {
+                if let OptionKind::Count(default) | OptionKind::Percent(default) = opt.kind {
                     assert_eq!(rule.limit(opt.name), default, "{}", decl.id);
-                    assert!((1..=opt.max).contains(&default), "{}", decl.id);
+                    assert!(opt.accepts(&OptionValue::Count(default)), "{}", decl.id);
                 }
             }
             for &(upper, floor) in decl.at_least {

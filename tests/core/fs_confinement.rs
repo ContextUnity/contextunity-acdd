@@ -250,3 +250,21 @@ fn executable_identity_detects_replacement_missing_and_bound_launch_paths() {
         ExecutableDrift::Missing { live_path: bin }
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_refusal_is_typed_and_independent_of_message_wording() {
+    let dir = ScopedTempDir::create("acdd_core_symlink_signal").unwrap();
+    fs::create_dir_all(dir.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+
+    let refused = checked_child(dir.path(), Path::new("link/file.txt")).unwrap_err();
+    assert!(is_symlink_error(&refused));
+    let escaped = checked_child(dir.path(), Path::new("../escape")).unwrap_err();
+    assert!(!is_symlink_error(&escaped));
+    let lookalike = std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "path must not traverse a symlink",
+    );
+    assert!(!is_symlink_error(&lookalike));
+}

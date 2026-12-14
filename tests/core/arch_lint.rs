@@ -5,7 +5,7 @@ use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::db::{
     analyze::{analyze_with_mode, AnalyzeMode, AnalyzeRequest},
     lint::{enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintRequest},
-    reader::{self, analyze_paged},
+    reader,
     traversal::{duplicates_paged, query_with_path_options, GraphQueryOptions, ImpactDirection},
 };
 use acdd_index::docs;
@@ -945,9 +945,10 @@ fn dead_helper() -> i32 {
     .unwrap();
     assert!(dt["summary"]["dead_tails_count"].as_u64().unwrap() >= 1);
     assert!(dt["summary"]["dangling_calls_count"].as_u64().unwrap() >= 1);
-    let analyzed_doc = analyze_paged(&conn, "docs/notes.md", Some(false), &opts).unwrap();
+    let analyzed_doc =
+        crate::common::analyze_summary(&conn, "docs/notes.md", Some(false), &opts).unwrap();
     assert_eq!(analyzed_doc["doc_diagnostics"]["total"], 1);
-    let analyzed_ws = analyze_paged(&conn, "", Some(true), &opts).unwrap();
+    let analyzed_ws = crate::common::analyze_summary(&conn, "", Some(true), &opts).unwrap();
     assert!(analyzed_ws["cycles"]["total"].as_u64().unwrap() >= 1);
 }
 

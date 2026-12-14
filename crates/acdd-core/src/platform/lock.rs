@@ -78,12 +78,16 @@ fn acquire_bounded(
             Err(std::fs::TryLockError::WouldBlock) => {
                 let elapsed = started.elapsed();
                 if elapsed >= timeout {
-                    bail!(
-                        "timed out acquiring {} lock on '{}' after {:?}",
-                        if exclusive { "exclusive" } else { "shared" },
-                        lock_path.display(),
-                        timeout
-                    );
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "timed out acquiring {} lock on '{}' after {:?}",
+                            if exclusive { "exclusive" } else { "shared" },
+                            lock_path.display(),
+                            timeout
+                        ),
+                    )
+                    .into());
                 }
                 let remaining = timeout.saturating_sub(elapsed);
                 if poll_interval.is_zero() {

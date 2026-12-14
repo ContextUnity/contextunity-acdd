@@ -1,5 +1,6 @@
 use super::templates::{Match, TemplateRegistry};
 use crate::languages;
+use crate::languages::manifests::syntax::RuleProvenance;
 use crate::linker::{resolution::input::ResolutionInput, semantic_context, value_flow};
 use crate::models::{compact_graph::CompactGraph as Graph, Node, Reference};
 use hashbrown::HashMap;
@@ -25,7 +26,7 @@ pub(in crate::linker) fn registry_symbol<'a>(
         let Some(symbol) = context.template_named_target(owner, domain, name, kind) else {
             continue;
         };
-        provenance.push_str(&format!("; rule:{}:{}", rule.pack, rule.id));
+        provenance.push_str(&rule.provenance().to_string());
         selected = Some(match (selected, symbol) {
             (Some(Symbol::Ambiguous), _) | (_, Symbol::Ambiguous) => Symbol::Ambiguous,
             (Some(Symbol::Unknown), _) | (_, Symbol::Unknown) => Symbol::Unknown,
@@ -282,7 +283,8 @@ pub(in crate::linker) fn resolve_reference(
             origin,
         } => {
             let provenance = origin
-                .map(|origin| format!("; rule:{}:{}", origin.pack, origin.rule))
+                .as_ref()
+                .map(|origin| RuleProvenance::of(origin).to_string())
                 .unwrap_or_default();
             graph.push_edge(
                 path,

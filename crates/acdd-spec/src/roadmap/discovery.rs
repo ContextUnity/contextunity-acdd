@@ -596,7 +596,7 @@ pub(super) fn scan_checkout_specs(
 ) -> Result<Vec<CollectedWorkspaceSpec>, AcddError> {
     let scan = collect_workspace_specs_for_roadmap(checkout, collections, parsed);
     for err in scan.errors {
-        if err.message.contains("confinement") || err.message.contains("symlink") {
+        if err.diag_code == acdd_core::errors::DIAG_SPEC_CONFINEMENT {
             return Err(AcddError::new(err.code, err.message));
         }
         let missing_optional_dir =

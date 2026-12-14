@@ -588,40 +588,41 @@ pub fn resolve_gate_def_in_snapshot<'a>(
                     }
                 }
             }
-            find_swarm_path_fallback(&profile.gates, &gates).ok_or_else(|| {
-                AcddError::new(
+            let mut matches = Vec::new();
+            collect_swarm_path_matches(&profile.gates, &gates, &mut matches);
+            match matches.as_slice() {
+                [only] => Ok(only),
+                found => Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
                     format!(
-                        "no shard gate definition for '{}' in profile '{}'",
-                        node.node_id, profile.profile_id
+                        "{} shard gate definitions for '{}' in profile '{}'",
+                        if found.is_empty() { "no" } else { "ambiguous" },
+                        node.node_id,
+                        profile.profile_id
                     ),
-                )
-            })
+                )),
+            }
         }
         Err(err) => Err(err.into()),
     }
 }
 
-fn find_swarm_path_fallback<'a>(
+/// Collect every swarm-shard definition matching `path`, including nested swarms behind a direct match.
+fn collect_swarm_path_matches<'a>(
     gates: &'a [MachineGateDef],
     path: &[GateId],
-) -> Option<&'a MachineGateDef> {
+    out: &mut Vec<&'a MachineGateDef>,
+) {
     for gate in gates {
         if let Some(ref sw) = gate.swarm {
             if sw.gates.is_empty() && path.len() == 1 && path[0] == gate.id {
-                return Some(gate);
+                out.push(gate);
             }
-            if let Some(found) = find_root_gate_def(&sw.gates, path)
-                .or_else(|| find_swarm_path_fallback(&sw.gates, path))
-            {
-                return Some(found);
-            }
+            out.extend(find_root_gate_def(&sw.gates, path));
+            collect_swarm_path_matches(&sw.gates, path, out);
         }
-        if let Some(found) = find_swarm_path_fallback(&gate.children, path) {
-            return Some(found);
-        }
+        collect_swarm_path_matches(&gate.children, path, out);
     }
-    None
 }
 
 fn find_root_gate_def<'a>(

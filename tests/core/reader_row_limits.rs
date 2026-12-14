@@ -92,3 +92,39 @@ fn inventory_snapshot_reads_over_limit_and_restores_sqlite_cell_cap() {
         MAX_SQLITE_VALUE_BYTES
     );
 }
+
+#[test]
+fn budget_overruns_classify_by_typed_variant_not_message_text() {
+    use acdd_index::db::analyze::hotspots::{pagerank_centrality, PageRankConfig};
+    use acdd_index::db::IndexError;
+
+    let conn = Connection::open_in_memory().unwrap();
+    let big = "x".repeat(9 * 1024 * 1024);
+    let err = reader::rows(&conn, "SELECT ?1 a UNION ALL SELECT ?1||'1'", &[&big], 10).unwrap_err();
+    assert!(matches!(
+        IndexError::from_anyhow(err),
+        IndexError::RowBudgetExceeded(_)
+    ));
+    for reworded in [
+        "graph query exceeds two second budget",
+        "query result exceeds the 8 MiB row budget",
+    ] {
+        let plain = IndexError::from_anyhow(anyhow::anyhow!(reworded));
+        assert!(matches!(plain, IndexError::Storage(_)), "{reworded}");
+    }
+    let expired = PageRankConfig {
+        budget: std::time::Duration::ZERO,
+        ..PageRankConfig::default()
+    };
+    let interrupted = pagerank_centrality(&conn, &expired).unwrap_err();
+    assert!(matches!(
+        IndexError::from_anyhow(interrupted),
+        IndexError::OperationInterrupted(_)
+    ));
+    let typed = anyhow::Error::new(IndexError::OperationInterrupted("any text".into()))
+        .context("while ranking");
+    assert!(matches!(
+        IndexError::from_anyhow(typed),
+        IndexError::OperationInterrupted(_)
+    ));
+}

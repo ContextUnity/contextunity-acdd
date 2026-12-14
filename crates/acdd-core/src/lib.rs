@@ -8,6 +8,7 @@ pub mod format;
 pub mod fs;
 pub mod git;
 pub mod lint;
+pub mod markdown;
 pub mod path_policy;
 pub mod platform;
 pub mod ports;

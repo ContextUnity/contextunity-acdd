@@ -10,7 +10,7 @@ pub use types::EditPulseRequest;
 
 use super::duplicates::{
     callable_baseline_set, collect_symbol_duplicates_with_live, DuplicateScanRequest,
-    LiveDuplicateFile,
+    DuplicateThresholds, LiveDuplicateFile,
 };
 use super::types::{classify_path, test_span};
 use crate::models::{details::NodeDetailFlags, tags::NodeKind};
@@ -83,7 +83,7 @@ fn push_duplicate_advisories(
     let scan = DuplicateScanRequest {
         scope: "",
         probe_paths: Some(&dirty_paths),
-        min_lines: 5,
+        thresholds: DuplicateThresholds::from_arch(arch),
     };
     let suppressed_refs: HashSet<&str> = suppressed_paths.iter().map(String::as_str).collect();
     let Ok(dups) =

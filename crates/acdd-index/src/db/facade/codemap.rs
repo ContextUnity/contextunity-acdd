@@ -534,6 +534,10 @@ impl CodeMapReader {
     pub fn documentation_hubs(&self, page: &QueryOptions) -> Result<Value, IndexError> {
         reader::documentation_hubs(self.conn(), page).map_err(IndexError::from_anyhow)
     }
+    /// Classify free text with SQLite's parser (the single owner of "is this SQL?").
+    pub fn classify_sql(&self, text: &str) -> reader::SqlStatementClass {
+        reader::diagnostics::classify_sql(self.conn(), text)
+    }
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
     pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
         analyze_with_mode(self.conn(), req).map_err(IndexError::from_anyhow)
@@ -831,8 +835,9 @@ mod tests {
             )));
         assert!(matches!(interrupted, IndexError::OperationInterrupted(_)));
 
-        let too_big =
-            IndexError::from_anyhow(anyhow::anyhow!("query result exceeds the 8 MiB row budget"));
+        let too_big = IndexError::from_anyhow(IndexError::row_budget(
+            "query result exceeds the 8 MiB row budget",
+        ));
         assert!(matches!(too_big, IndexError::RowBudgetExceeded(_)));
     }
 

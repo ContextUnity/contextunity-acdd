@@ -126,7 +126,7 @@ pub fn query_with_path_options(
                 "meaning": "no indexed static caller; not a dead-code proof"
             }))
         }
-        GraphQueryOp::Sql => reader::analyze_paged(conn, sql_selector(selector)?, None, options),
+        GraphQueryOp::Sql => reader::diagnostics::sql_paged(conn, sql_selector(selector)?, options),
         GraphQueryOp::Search => symbols::search_with_options(
             conn,
             selector.unwrap_or(""),

@@ -19,12 +19,11 @@ pub(super) fn map_write_err(err: rusqlite::Error, context: &str) -> AcddError {
                 );
             }
             rusqlite::ErrorCode::ConstraintViolation => {
-                let msg = err.to_string();
-                if msg.contains("uq_gate_claims_one_active")
-                    || msg.contains("uq_gate_traces_one_running")
-                    || msg.contains("uq_runs_active_worktree")
-                    || msg.contains("UNIQUE constraint failed")
-                {
+                if matches!(
+                    sqlite_err.extended_code,
+                    rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                        | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+                ) {
                     return AcddError::new(
                         ErrorCode::BackendConflict,
                         format!("{context}: uniqueness conflict: {err}"),
@@ -630,4 +629,36 @@ pub(super) fn apply_node_patch(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constraint_kind_is_classified_by_extended_code_not_message() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t(a INTEGER PRIMARY KEY, b TEXT UNIQUE, c INTEGER CHECK (c > 0));
+             INSERT INTO t VALUES (1, 'x', 1);",
+        )
+        .unwrap();
+        for (sql, expected) in [
+            (
+                "INSERT INTO t VALUES (2, 'x', 1)",
+                ErrorCode::BackendConflict,
+            ),
+            (
+                "INSERT INTO t VALUES (1, 'y', 1)",
+                ErrorCode::BackendConflict,
+            ),
+            (
+                "INSERT INTO t VALUES (3, 'z', 0)",
+                ErrorCode::WorkflowSchemaInvalid,
+            ),
+        ] {
+            let err = conn.execute(sql, []).unwrap_err();
+            assert_eq!(map_write_err(err, "insert").code, expected, "{sql}");
+        }
+    }
 }

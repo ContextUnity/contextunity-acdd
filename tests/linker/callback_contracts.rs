@@ -248,7 +248,7 @@ pub fn destructured_no_shadowing(
     workspace.build();
     let conn = workspace.open();
 
-    let analysis = acdd_index::db::reader::analyze_paged(
+    let analysis = crate::common::analyze_summary(
         &conn,
         "src/lib.rs",
         None,
@@ -259,7 +259,7 @@ pub fn destructured_no_shadowing(
             generation: None,
         },
     )
-    .expect("analyze_paged should succeed");
+    .expect("summary analysis should succeed");
 
     let unresolved_samples = analysis["resolution"]["items"]
         .as_array()

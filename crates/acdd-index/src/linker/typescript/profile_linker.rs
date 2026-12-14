@@ -226,13 +226,12 @@ impl LanguageLinker for TypeScriptLinker {
                 (
                     receiver,
                     format!(
-                        "{}; rule:{}:{}",
+                        "{}{}",
                         rule.display
                             .builtin
                             .as_deref()
                             .unwrap_or("framework builtin: configured implicit receiver"),
-                        rule.pack,
-                        rule.id
+                        rule.provenance()
                     ),
                 )
             })
@@ -422,8 +421,9 @@ impl LanguageLinker for TypeScriptLinker {
             reference,
             CoverageStatus::Resolved.as_str(),
             format!(
-                "script setup typed macro field {}; rule:{}:{}",
-                field.qualname, origin.pack, origin.rule
+                "script setup typed macro field {}{}",
+                field.qualname,
+                crate::languages::manifests::syntax::RuleProvenance::of(origin)
             )
             .into(),
         );

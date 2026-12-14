@@ -12,6 +12,28 @@ fn path_error(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
 }
 
+/// Typed source of the `io::Error` raised when a path component is a symlink.
+#[derive(Debug)]
+struct SymlinkTraversal;
+
+impl std::fmt::Display for SymlinkTraversal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("path must not traverse a symlink")
+    }
+}
+
+impl std::error::Error for SymlinkTraversal {}
+
+/// Whether `err` refused a symlink (`checked_child` traversal or an `O_NOFOLLOW` `ELOOP` open).
+pub fn is_symlink_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    err.get_ref()
+        .is_some_and(|source| source.is::<SymlinkTraversal>())
+}
+
 /// Resolve a workspace root to a canonical directory.
 pub fn canonical_root(path: &Path) -> std::io::Result<PathBuf> {
     let root = path.canonicalize()?;
@@ -90,7 +112,10 @@ pub fn checked_child(root: &Path, relative: &Path) -> std::io::Result<PathBuf> {
         current.push(name);
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(path_error("path must not traverse a symlink"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    SymlinkTraversal,
+                ));
             }
             Ok(_) => {}
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {

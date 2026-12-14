@@ -75,13 +75,14 @@ fn compute_statement_similarity(
     a: &[StatementFingerprint],
     b: &[StatementFingerprint],
     use_skeleton: bool,
+    min_ratio: f64,
 ) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
     let max_len = a.len().max(b.len());
     let min_len = a.len().min(b.len());
-    if min_len * 10 < max_len * 4 {
+    if (min_len as f64) < min_ratio * max_len as f64 {
         return 0.0;
     }
     let lcs_ratio = lcs_statement_len(a, b, use_skeleton) as f64 / max_len as f64;
@@ -393,7 +394,12 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
     live_files: &[LiveDuplicateFile<'_>],
     suppressed_paths: &HashSet<&str>,
 ) -> Result<SymbolDuplicateReport> {
-    let min_stmts = req.min_lines.max(1);
+    let min_stmts = req.thresholds.min_lines.max(1);
+    let similar_ratio = req.thresholds.similar_percent as f64 / 100.0;
+    let hint_ratio = req.thresholds.hint_percent as f64 / 100.0;
+    // Similarity never exceeds the shared-statement or length ratio, so the lower configured
+    // threshold soundly bounds every prefilter below.
+    let min_ratio = similar_ratio.min(hint_ratio);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
     let roles = conn.map(load_file_roles).transpose()?.unwrap_or_default();
     let role_of = |path: &str| {
@@ -629,10 +635,12 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
             rep_stmts.len(),
         );
         let mut overlap_counts: HashMap<usize, usize> = HashMap::new();
+        let mut skipped_common = 0usize;
         for s in rep_stmts {
             let key = (effective_stmt_hash(s, true), s.token_count);
             if let Some(cands) = stmt_index.get(&key) {
                 if cands.len() > 64 {
+                    skipped_common += 1;
                     continue;
                 }
                 for &cand_idx in cands {
@@ -648,7 +656,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
             .into_iter()
             .filter_map(|(cand_idx, shared)| {
                 let max_len = rep_stmts.len().max(prepared[cand_idx].statements.len());
-                (shared * 10 >= max_len * 4).then_some(cand_idx)
+                ((shared + skipped_common) as f64 >= min_ratio * max_len as f64).then_some(cand_idx)
             })
             .collect();
         candidates_to_score.sort_unstable();
@@ -659,17 +667,19 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                     raw_candidates[cand_idx].is_standard_mapper_impl,
                     cand_stmts.len(),
                 );
-            let exact_sim = compute_statement_similarity(rep_stmts, cand_stmts, false);
+            let exact_sim = compute_statement_similarity(rep_stmts, cand_stmts, false, min_ratio);
             let sim = if use_skeleton {
-                exact_sim.max(compute_statement_similarity(rep_stmts, cand_stmts, true))
+                exact_sim.max(compute_statement_similarity(
+                    rep_stmts, cand_stmts, true, min_ratio,
+                ))
             } else {
                 exact_sim
             };
-            let min_len = rep_stmts.len().min(cand_stmts.len());
-            let max_len = rep_stmts.len().max(cand_stmts.len());
-            if sim >= 0.80 && min_len * 10 >= max_len * 6 {
+            if sim >= similar_ratio {
                 group.push(cand_idx);
-            } else if sim >= 0.45 && raw_candidates[cand_idx].path != raw_candidates[rep_idx].path {
+            } else if sim >= hint_ratio
+                && raw_candidates[cand_idx].path != raw_candidates[rep_idx].path
+            {
                 let better = best_hint.is_none_or(|(prev_idx, prev_sim)| {
                     (
                         raw_candidates[cand_idx].inbound_callers,

@@ -295,6 +295,8 @@ node_detail_keys! {
         RustMacroTypeInvocations RUST_MACRO_TYPE_INVOCATIONS => "rust_macro_type_invocations",
         Synthesized SYNTHESIZED => "synthesized",
         RustMacroProjected RUST_MACRO_PROJECTED => "rust_macro_projected",
+        RustMacroTemplate RUST_MACRO_TEMPLATE => "rust_macro_template",
+        RustPendingMacroInvocations RUST_PENDING_MACRO_INVOCATIONS => "rust_pending_macro_invocations",
         RustSynthReturn RUST_SYNTH_RETURN => "rust_synth_return",
         Prototype PROTOTYPE => "prototype",
         RequireImports REQUIRE_IMPORTS => "require_imports",

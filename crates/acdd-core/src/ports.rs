@@ -1,6 +1,6 @@
 use crate::contracts::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
-use crate::errors::{AcddError, ErrorCode};
+use crate::errors::{AcddError, ErrorCode, DIAG_PLUGIN_DOMAIN_DISABLED};
 use crate::path_policy::WorkspacePathPolicy;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -861,7 +861,8 @@ impl CompositeDomainProvider {
                     "plugin tool '{full_name}' is unavailable because domain '{}' is disabled",
                     tool.domain_id
                 ),
-            ));
+            )
+            .with_diag_code(DIAG_PLUGIN_DOMAIN_DISABLED));
         }
         Ok(())
     }
@@ -1509,6 +1510,21 @@ mod tests {
             let err = res.as_ref().unwrap_err();
             let acdd_err = AcddError::from_anyhow(err).expect("expected AcddError");
             assert_eq!(acdd_err.code, *expected_code, "{label}: {acdd_err}");
+        }
+
+        // Disabled vs unregistered plugin tools are told apart by the typed diag code, never by message text.
+        for (tool, disabled) in [
+            ("disabled_ping", true),
+            ("unlisted_check", true),
+            ("missing_tool", false),
+        ] {
+            let err = composite.validate_plugin_tool_name(tool).unwrap_err();
+            let diag = err.diag_code.as_deref();
+            assert_eq!(
+                diag == Some(DIAG_PLUGIN_DOMAIN_DISABLED),
+                disabled,
+                "{tool}"
+            );
         }
 
         // Noop provider fails closed with DomainCapabilityUnavailable

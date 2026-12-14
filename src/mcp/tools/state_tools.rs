@@ -585,30 +585,11 @@ pub(super) fn operation_kind(
             OperationKind::Task
         }
         "acdd_guide" => OperationKind::Guide,
+        // Pre-dispatch only: explicit SQL requests; bare text is resolved once the code map opens.
         "code_map_query"
             if arguments.is_some_and(|arguments| {
-                let operation = arguments.get("operation").and_then(Value::as_str);
-                operation == Some("sql")
-                    || arguments.get("sql").is_some()
-                    || operation.is_some_and(super::code_tools::looks_like_sql)
-                    || (operation.unwrap_or("").trim().is_empty()
-                        && arguments
-                            .get("query")
-                            .and_then(Value::as_str)
-                            .is_some_and(super::code_tools::looks_like_sql))
-            }) =>
-        {
-            OperationKind::Sql
-        }
-        "code_map_analyze"
-            if arguments.is_some_and(|arguments| {
-                arguments.get("mode").is_none()
-                    && arguments
-                        .get("target")
-                        .or(arguments.get("path"))
-                        .or(arguments.get("selector"))
-                        .and_then(Value::as_str)
-                        .is_some_and(super::code_tools::looks_like_sql)
+                arguments.contains_key("sql")
+                    || arguments.get("operation").and_then(Value::as_str) == Some("sql")
             }) =>
         {
             OperationKind::Sql

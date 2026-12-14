@@ -33,12 +33,12 @@ impl IndexError {
             return Self::SourceSnapshotMismatch(err.to_string());
         }
         for cause in err.chain() {
-            let msg = cause.to_string();
-            if msg == "graph query exceeds two second budget" {
-                return Self::OperationInterrupted(msg);
-            }
-            if msg.contains("exceeds the 8 MiB row budget") {
-                return Self::RowBudgetExceeded(msg);
+            match cause.downcast_ref::<Self>() {
+                Some(Self::OperationInterrupted(msg)) => {
+                    return Self::OperationInterrupted(msg.clone());
+                }
+                Some(Self::RowBudgetExceeded(msg)) => return Self::RowBudgetExceeded(msg.clone()),
+                _ => {}
             }
             if let Some(rusqlite::Error::SqliteFailure(sqlite_err, _)) =
                 cause.downcast_ref::<rusqlite::Error>()
@@ -55,6 +55,19 @@ impl IndexError {
             }
         }
         Self::Storage(err)
+    }
+
+    /// Fail with the typed graph-deadline error unless `in_budget` holds.
+    pub(crate) fn within_budget(in_budget: bool) -> anyhow::Result<()> {
+        if in_budget {
+            return Ok(());
+        }
+        Err(Self::OperationInterrupted("graph query exceeds two second budget".to_owned()).into())
+    }
+
+    /// Typed row-budget overrun carrying the caller's guidance text.
+    pub(crate) fn row_budget(msg: &str) -> anyhow::Error {
+        Self::RowBudgetExceeded(msg.to_owned()).into()
     }
 
     /// Returns `true` when the error indicates the code-map index must be rebuilt.

@@ -26,6 +26,28 @@ use std::{
     path::Path,
 };
 
+/// Typed signal for a single line exceeding the inline read cap (`LINE_TOO_LONG` on the wire).
+#[derive(Debug)]
+struct LineTooLong(String);
+
+impl LineTooLong {
+    fn error(detail: String) -> anyhow::Error {
+        Self(detail).into()
+    }
+}
+
+impl std::fmt::Display for LineTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "LINE_TOO_LONG: {}; use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for LineTooLong {}
+
 /// Input shared by both reader transports.
 #[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
 pub struct ReadRequest {
@@ -257,9 +279,9 @@ fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) ->
             })
             .unwrap_or(0);
         if kept == 0 {
-            bail!(
-                "LINE_TOO_LONG: line {start_line} exceeds inline serialized byte limit ({cap} bytes); use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern"
-            );
+            return Err(LineTooLong::error(format!(
+                "line {start_line} exceeds inline serialized byte limit ({cap} bytes)"
+            )));
         }
         value["content"] = json!(content);
         value["truncated"] = json!(true);
@@ -389,7 +411,7 @@ pub fn acdd_read_tool_with_digest(
                             val.as_object_mut().and_then(|obj| obj.remove("content"));
                             Ok(Some((format!("### {p}\n\n{content}"), val)))
                         }
-                        Err(e) if e.to_string().contains("LINE_TOO_LONG") => {
+                        Err(e) if e.is::<LineTooLong>() => {
                             if idx == 0 {
                                 Err(e)
                             } else {
@@ -933,10 +955,10 @@ fn extract_file_slice(
                 && (escaped_bytes + line_escaped > max_slice_bytes
                     || raw_bytes + line_raw > max_slice_bytes)
             {
-                bail!(
-                    "LINE_TOO_LONG: line {number} exceeds inline byte limit ({} > {max_slice_bytes}); use detail=\"full\" (48 KiB) or mode=\"search\" with a pattern",
+                return Err(LineTooLong::error(format!(
+                    "line {number} exceeds inline byte limit ({} > {max_slice_bytes})",
                     line_escaped.max(line_raw)
-                );
+                )));
             }
             truncated = true;
             next_start_line = Some(number);
@@ -1124,6 +1146,14 @@ fn render_read_hints(
 mod tests {
     use crate::db::source::check_sensitive_path_with_case as sensitive_with_case;
     use acdd_core::config::Adapter;
+
+    #[test]
+    fn long_line_overrun_is_a_typed_signal_not_message_text() {
+        let mut value = serde_json::json!({"content": "x".repeat(4096)});
+        let err = super::trim_lines_to_inline_cap(&mut value, 7, 64).unwrap_err();
+        assert!(err.is::<super::LineTooLong>(), "{err}");
+        assert!(!anyhow::anyhow!("LINE_TOO_LONG: reworded").is::<super::LineTooLong>());
+    }
 
     #[test]
     fn sensitive_policy_honors_case_insensitive_volume_flag() {

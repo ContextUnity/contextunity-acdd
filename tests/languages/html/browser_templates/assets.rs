@@ -181,7 +181,7 @@ fn coverage_owner_attribution() {
             0,
         ),
     ] {
-        let analysis = reader::analyze_paged(&conn, path, None, &options).unwrap();
+        let analysis = crate::common::analyze_summary(&conn, path, None, &options).unwrap();
         for (language, expected) in [("html", html), ("javascript", javascript)] {
             if let Some(expected) = expected {
                 assert_eq!(
@@ -221,7 +221,7 @@ fn coverage_owner_attribution() {
     let delta = cold.incremental_connection;
     let cold = cold.cold_connection;
     let report = |conn: &rusqlite::Connection| {
-        reader::analyze_paged(conn, "templates/mixed.html", None, &options).unwrap()
+        crate::common::analyze_summary(conn, "templates/mixed.html", None, &options).unwrap()
             ["resolution_languages"]
             .clone()
     };

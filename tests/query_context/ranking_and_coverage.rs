@@ -1069,7 +1069,8 @@ function shadowed(test: Function) {
         let mut query = options(limit);
         let mut untested = BTreeSet::new();
         loop {
-            let analysis = reader::analyze_paged(&conn, "surface.py", None, &query).unwrap();
+            let analysis =
+                crate::common::analyze_summary(&conn, "surface.py", None, &query).unwrap();
             let page = &analysis["untested_public_surface"];
             let Some(items) = page["items"].as_array() else {
                 failures.push(format!("missing public-surface diagnostic: {analysis}"));
@@ -1108,7 +1109,7 @@ function shadowed(test: Function) {
         if selected["path"] == "surface.py" {
             continue;
         }
-        let analysis = reader::analyze_paged(
+        let analysis = crate::common::analyze_summary(
             &conn,
             selected["path"].as_str().unwrap(),
             None,
@@ -1164,7 +1165,7 @@ fn test_mapping_uses_lexical_fallback_when_no_test_edges_exist() {
             && !markdown.contains("Verified call path"),
         "{markdown}"
     );
-    let analysis = reader::analyze_paged(&conn, "service.py", None, &options(10)).unwrap();
+    let analysis = crate::common::analyze_summary(&conn, "service.py", None, &options(10)).unwrap();
     let id = crate::common::select_node(&conn, "ChannelSyncEntry").unwrap()["id"].clone();
     assert!(analysis["untested_public_surface"]["items"]
         .as_array()
@@ -1239,12 +1240,13 @@ fn analyze_cycles_option_and_explain_direction_filtering() {
     let workspace = navigation_workspace();
     let conn = workspace.open();
 
-    let summary_no_cycles = reader::analyze_paged(&conn, "pkg", None, &options(10)).unwrap();
+    let summary_no_cycles =
+        crate::common::analyze_summary(&conn, "pkg", None, &options(10)).unwrap();
     assert_eq!(summary_no_cycles["cycles"]["omitted"], true);
 
     // analyze with include_cycles = Some(true)
     let summary_with_cycles =
-        reader::analyze_paged(&conn, "pkg", Some(true), &options(10)).unwrap();
+        crate::common::analyze_summary(&conn, "pkg", Some(true), &options(10)).unwrap();
     assert!(summary_with_cycles["cycles"]["omitted"].is_null());
     assert!(summary_with_cycles["cycles"]["total"].is_number());
 

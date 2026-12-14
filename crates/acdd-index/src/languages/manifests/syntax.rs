@@ -508,6 +508,9 @@ pub struct TemplateDialect {
 }
 
 impl SyntaxRule {
+    pub(crate) fn provenance(&self) -> RuleProvenance<'_> {
+        RuleProvenance::new(&self.pack, &self.id)
+    }
     pub(crate) fn key(&self) -> String {
         serde_json::to_string(&(&self.pack, &self.id)).expect("rule identity strings serialize")
     }
@@ -517,5 +520,28 @@ impl SyntaxRule {
                 .and_then(|ecosystem| ecosystem.families().first().copied()),
             None => crate::languages::types::family_for_language(&self.language),
         }
+    }
+}
+
+/// Rule identity carried by linker evidence; `Display` is the only place the `; rule:<pack>:<rule>` suffix is spelled.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RuleProvenance<'a> {
+    pack: &'a str,
+    rule: &'a str,
+}
+
+impl<'a> RuleProvenance<'a> {
+    pub(crate) fn of(origin: &'a crate::semantic::ExtractionRuleOrigin) -> Self {
+        Self::new(&origin.pack, &origin.rule)
+    }
+
+    fn new(pack: &'a str, rule: &'a str) -> Self {
+        Self { pack, rule }
+    }
+}
+
+impl std::fmt::Display for RuleProvenance<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "; rule:{}:{}", self.pack, self.rule)
     }
 }

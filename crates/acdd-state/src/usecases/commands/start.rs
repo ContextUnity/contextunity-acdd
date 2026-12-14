@@ -347,9 +347,7 @@ fn start_holding_repo_lock(
                 }
             }
             if requested_scope.is_empty()
-                && (resolved.workflow_id == "spec_planning"
-                    || resolved.workflow_id == "spec_planning.yaml"
-                    || resolved.workflow_id.ends_with("/spec_planning.yaml"))
+                && resolved.goal_scope == crate::workflow::GoalScopePolicy::SpecPlanning
             {
                 let docs_roots = source_override
                     .map(|adapter| adapter.docs.clone())

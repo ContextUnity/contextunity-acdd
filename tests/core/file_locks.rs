@@ -52,3 +52,15 @@ fn lock_guards_acquire_and_release_cleanly() {
         assert!(acquire_exclusive(&link_lock).is_err());
     }
 }
+
+#[test]
+fn bounded_lock_timeout_is_a_typed_timed_out_error() {
+    let cleanup = Workspace::new();
+    let lock_path = cleanup.root().join("typed-timeout.lock");
+    let _held = acquire_exclusive(&lock_path).unwrap();
+    let err = acquire_shared_bounded(&lock_path, SHORT, POLL).unwrap_err();
+    let kind = err
+        .downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::TimedOut), "{err}");
+}

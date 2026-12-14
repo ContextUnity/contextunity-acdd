@@ -637,10 +637,9 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
         merge_git_policy(&mut res.git, git_patch);
     }
 
-    match parsed.save {
-        PatchField::Unset => {}
-        PatchField::Clear => res.save = SaveAction::Commit,
-        PatchField::Set(s) => res.save = s,
+    parsed.save.apply(&mut res.save, || SaveAction::Commit);
+    if let Some(goal_scope) = parsed.goal_scope {
+        res.goal_scope = goal_scope;
     }
 
     match parsed.tags {
@@ -656,17 +655,10 @@ fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Res
         }
     }
 
-    match parsed.protected_paths {
-        PatchField::Unset => {}
-        PatchField::Clear => res.protected_paths.clear(),
-        PatchField::Set(paths) => res.protected_paths = paths,
-    }
-
-    match parsed.default_tools {
-        PatchField::Unset => {}
-        PatchField::Clear => res.default_tools.clear(),
-        PatchField::Set(tools) => res.default_tools = tools,
-    }
+    parsed
+        .protected_paths
+        .apply(&mut res.protected_paths, Vec::new);
+    parsed.default_tools.apply(&mut res.default_tools, Vec::new);
 
     for (name, patch_opt) in parsed.agents {
         match patch_opt {
@@ -1183,27 +1175,15 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
     raw.agent.apply_to_option(&mut g.agent, Clone::clone);
     raw.coordinator
         .apply_to_option(&mut g.coordinator, Clone::clone);
-    match raw.mode {
-        PatchField::Unset => {}
-        PatchField::Clear => g.mode = GateMode::Linear,
-        PatchField::Set(m) => g.mode = m,
-    }
+    raw.mode.apply(&mut g.mode, || GateMode::Linear);
     raw.max_concurrency
         .apply_to_option(&mut g.max_concurrency, |v| *v);
     raw.command.apply_to_option(&mut g.command, Clone::clone);
     raw.call.apply_to_option(&mut g.call, Clone::clone);
     raw.with.apply_to_option(&mut g.with, Clone::clone);
 
-    match raw.checks {
-        PatchField::Unset => {}
-        PatchField::Clear => g.checks.clear(),
-        PatchField::Set(v) => g.checks = v,
-    }
-    match raw.context {
-        PatchField::Unset => {}
-        PatchField::Clear => g.context.clear(),
-        PatchField::Set(v) => g.context = v,
-    }
+    raw.checks.apply(&mut g.checks, Default::default);
+    raw.context.apply(&mut g.context, Default::default);
     raw.use_template
         .apply_to_option(&mut g.use_template, Clone::clone);
     if g.use_template.is_none() {
@@ -1226,11 +1206,7 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
     raw.when.apply_to_option(&mut g.when, Clone::clone);
     g.when = normalize_optional_when(g.when.as_deref())?;
 
-    match raw.proof {
-        PatchField::Unset => {}
-        PatchField::Clear => g.proof = ProofDef::default(),
-        PatchField::Set(v) => g.proof = v,
-    }
+    raw.proof.apply(&mut g.proof, ProofDef::default);
     match raw.tools {
         PatchField::Unset => {}
         PatchField::Clear => {
@@ -1258,21 +1234,9 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             target.pending_tools_remove.push(rem);
         }
     }
-    match raw.guidance {
-        PatchField::Unset => {}
-        PatchField::Clear => g.guidance.clear(),
-        PatchField::Set(v) => g.guidance = v,
-    }
-    match raw.contours {
-        PatchField::Unset => {}
-        PatchField::Clear => g.contours.clear(),
-        PatchField::Set(v) => g.contours = v,
-    }
-    match raw.scope {
-        PatchField::Unset => {}
-        PatchField::Clear => g.scope.clear(),
-        PatchField::Set(v) => g.scope = v,
-    }
+    raw.guidance.apply(&mut g.guidance, Default::default);
+    raw.contours.apply(&mut g.contours, Default::default);
+    raw.scope.apply(&mut g.scope, Default::default);
     if let Some(raw_sw) = raw.swarm {
         match &mut target.swarm_children {
             Some(sw) => {
@@ -1296,11 +1260,7 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             }
         }
     }
-    match raw.save {
-        PatchField::Unset => {}
-        PatchField::Clear => g.save = SavePolicy::None,
-        PatchField::Set(s) => g.save = s,
-    }
+    raw.save.apply(&mut g.save, || SavePolicy::None);
     match raw.max_attempts {
         PatchField::Unset => {}
         PatchField::Clear => {
@@ -1312,16 +1272,9 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             target.has_explicit_max_attempts = true;
         }
     }
-    match raw.independent_from {
-        PatchField::Unset => {}
-        PatchField::Clear => g.independent_from.clear(),
-        PatchField::Set(v) => g.independent_from = v,
-    }
-    match raw.need {
-        PatchField::Unset => {}
-        PatchField::Clear => g.need.clear(),
-        PatchField::Set(v) => g.need = v,
-    }
+    raw.independent_from
+        .apply(&mut g.independent_from, Default::default);
+    raw.need.apply(&mut g.need, Default::default);
     raw.pass.apply_to_option(&mut g.pass, Clone::clone);
     raw.fail.apply_to_option(&mut g.fail, Clone::clone);
 

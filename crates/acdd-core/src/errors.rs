@@ -210,6 +210,11 @@ pub const DIAG_SPEC_ITEM_UNKNOWN: &str = "SPEC_ITEM_UNKNOWN";
 /// Canonical `ValidateDiagnostic` / `AcddError` code for malformed, cyclic, or unresolved item dependencies.
 pub const DIAG_ITEM_DEPENDENCY_UNKNOWN: &str = "ITEM_DEPENDENCY_UNKNOWN";
 
+/// `AcddError::diag_code` for a plugin tool whose owning domain is disabled (distinct from unregistered).
+pub const DIAG_PLUGIN_DOMAIN_DISABLED: &str = "PLUGIN_DOMAIN_DISABLED";
+/// `AcddError::diag_code` / scan diagnostic for spec discovery refused by path confinement or symlink policy.
+pub const DIAG_SPEC_CONFINEMENT: &str = "SPEC_CONFINEMENT";
+
 /// Structured diagnostic error carrying a canonical `ErrorCode`, human message, and optional remediation hint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
