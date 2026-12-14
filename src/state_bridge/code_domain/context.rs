@@ -8,8 +8,8 @@ use super::super::common::{
 };
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, collect_scoped_worktree_files,
-    effective_baseline_ref, is_interface_like_kind, is_non_symbol_container, normalize_sig,
-    public_callable_nodes, CodeDomainProvider, ParsedScopedFile, ScopedCodeSnapshot,
+    effective_baseline_ref, is_interface_like_kind, is_non_symbol_container, CodeDomainProvider,
+    ParsedScopedFile, ScopedCodeSnapshot,
 };
 use acdd_core::contracts::facts::TestRole;
 use acdd_core::format::sha256_hex;
@@ -19,6 +19,7 @@ use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::DomainContextReq;
 use acdd_core::response::{QueryOptions, ResponsePolicy};
 use acdd_index::ast::extract_typed;
+use acdd_index::db::lint::{normalize_sig, public_callable_nodes};
 use acdd_index::db::symbols::{self, SearchSignatureHit};
 use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
@@ -119,7 +120,7 @@ fn collect_live_test_items(
 }
 
 fn external_caller_target_nodes(facts: &Facts, lang_id: &str) -> Vec<Node> {
-    let mut nodes = public_callable_nodes(facts);
+    let mut nodes: Vec<Node> = public_callable_nodes(facts, false, &[]).cloned().collect();
     if lang_id == "sql" {
         nodes.extend(
             facts

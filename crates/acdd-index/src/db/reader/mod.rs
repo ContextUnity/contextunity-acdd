@@ -6,6 +6,7 @@ pub(crate) mod inspect;
 mod open;
 mod search;
 pub(crate) mod selectors;
+pub use selectors::SymbolSelector;
 pub(crate) mod sql;
 pub(crate) mod types;
 

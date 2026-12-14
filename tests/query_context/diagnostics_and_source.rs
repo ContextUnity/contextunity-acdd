@@ -817,6 +817,70 @@ fn source_preview_does_not_include_neighboring_symbols_on_the_same_line() {
     )
     .unwrap();
     assert_eq!(result["source"], "function () { return 42; }");
+    drop(conn);
+    // A nested-path id ending in `:{digits}` is an exact id, not a line anchor; the persisted
+    // default export carries the explicit visibility every SQL reader filters on.
+    workspace.write(
+        "src/anonymous.ts",
+        "export default function () { return 7; }\n",
+    );
+    workspace.build();
+    let conn = workspace.open();
+    let (nested, is_public): (String, bool) = conn
+        .query_row(
+            "SELECT n.id,json_extract(n.details,'$.is_public')=1 FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path='src/anonymous.ts' AND n.kind='function'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (nested.as_str(), is_public),
+        ("ts:src/anonymous.ts:1:anonymous@1:16", true)
+    );
+    let result = symbols::inspect_with_path_options(
+        &conn,
+        workspace.root(),
+        &nested,
+        None,
+        &symbols::InspectOptions {
+            show_doc: false,
+            source: &source,
+            coverage: CoverageOptions::default(),
+            page: &options(30),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result["source"].as_str().map(str::trim_end),
+        Some("function () { return 7; }")
+    );
+    drop(conn);
+    // A timestamped directory holds `:{digits}:` segments; the collision column still selects.
+    let stamped = "captures/2025-04-30T12:34:56/same.ts";
+    workspace.write(
+        stamped,
+        "function answer() { return 1; } function answer() { return 2; }\n",
+    );
+    workspace.build();
+    let conn = workspace.open();
+    let collided = format!("ts:{stamped}:1:32:answer");
+    let result = symbols::inspect_with_path_options(
+        &conn,
+        workspace.root(),
+        &collided,
+        None,
+        &symbols::InspectOptions {
+            show_doc: false,
+            source: &source,
+            coverage: CoverageOptions::default(),
+            page: &options(30),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result["source"].as_str().map(str::trim_end),
+        Some("function answer() { return 2; }")
+    );
 }
 
 #[cfg(feature = "lang-vue")]

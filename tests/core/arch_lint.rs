@@ -3644,6 +3644,11 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     ] {
         yaml.push_str(&format!("  - id: {id}\n    kind: must_implement\n    from: {{ paths: [\"src/**\"] }}\n    to: {{ {target} }}\n    examples:\n      {side}:\n        - path: src/lib.rs\n          code: {unresolved_impl:?}\n"));
     }
+    // Both qualified spellings select the same module-qualified target through SymbolSelector.
+    let qualified = "mod api { pub fn Foo() {} }\npub fn caller() { api::Foo(); }\n";
+    for (id, symbol) in [("SYM-DOT", "api.Foo"), ("SYM-PATH", "api::Foo")] {
+        yaml.push_str(&format!("  - id: {id}\n    kind: forbid_dependency\n    from: {{ paths: [\"src/**\"] }}\n    to: {{ symbols: [\"{symbol}\"] }}\n    examples:\n      fail:\n        - path: src/suffix.rs\n          code: {qualified:?}\n"));
+    }
     // doc_integrity honors node facts: a document file has no function node, so that selector claims nothing.
     let doc = "# Arch\n> - INV-UNENFORCED-EVAL: rule without executable backing.\n";
     for (id, selector, side) in [
@@ -3663,12 +3668,12 @@ fn selector_fact_predicates_validate_fail_closed_and_select_through_real_produce
     .unwrap();
     assert_eq!(
         eval["summary"]["fixtures_total"],
-        2 * rows.len() + 7,
+        2 * rows.len() + 9,
         "{eval:#}"
     );
     assert_eq!(
         eval["summary"]["fixtures_passed"],
-        2 * rows.len() + 7,
+        2 * rows.len() + 9,
         "{eval:#}"
     );
 }

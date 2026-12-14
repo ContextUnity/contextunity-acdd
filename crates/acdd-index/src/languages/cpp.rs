@@ -61,14 +61,14 @@ static SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     ..SyntaxGrammarSpec::DEFAULT
 };
 
-fn has_function_declarator(mut node: Syntax<'_>) -> bool {
+fn function_declarator(mut node: Syntax<'_>) -> Option<Syntax<'_>> {
     while let Some(inner) = node.child_by_field_name("declarator") {
         if inner.kind() == "function_declarator" {
-            return true;
+            return Some(inner);
         }
         node = inner;
     }
-    false
+    None
 }
 
 fn is_out_of_line_method(node: Syntax<'_>) -> bool {
@@ -83,15 +83,24 @@ fn is_out_of_line_method(node: Syntax<'_>) -> bool {
             })
 }
 
+/// The nested `qualified_identifier` chain of an out-of-line `a::B::name` definition, outermost
+/// first; each link's `scope` is one qualifier segment and the last link's `name` is the leaf.
+fn qualifier_chain(node: Syntax<'_>) -> Option<impl Iterator<Item = Syntax<'_>>> {
+    let root = syntax::declarator(node.child_by_field_name("declarator")?);
+    Some(std::iter::successors(Some(root), |link| {
+        link.child_by_field_name("name")
+            .filter(|name| name.kind() == "qualified_identifier")
+    }))
+}
+
+/// Innermost qualifier (`B`) and leaf name (`name`) of an out-of-line `a::B::name` definition.
 fn out_of_line_method_parts<'a>(node: Syntax<'_>, source: &'a str) -> Option<(&'a str, &'a str)> {
     if !is_out_of_line_method(node) {
         return None;
     }
-    let inner = syntax::declarator(node.child_by_field_name("declarator")?);
-    let scope = inner.child_by_field_name("scope")?;
-    let name = inner.child_by_field_name("name")?;
-    let class_name = text(scope, source).trim().rsplit("::").next()?.trim();
-    let method_name = text(name, source).trim();
+    let link = qualifier_chain(node)?.last()?;
+    let class_name = text(link.child_by_field_name("scope")?, source).trim();
+    let method_name = text(link.child_by_field_name("name")?, source).trim();
     (!class_name.is_empty() && !method_name.is_empty()).then_some((class_name, method_name))
 }
 
@@ -167,7 +176,7 @@ impl LanguageProfile for Cpp {
             "field_declaration" => (node
                 .parent()
                 .is_some_and(|p| p.kind() == "field_declaration_list")
-                && has_function_declarator(node))
+                && function_declarator(node).is_some())
             .then_some("method"),
             _ => c_family::symbol(node),
         }
@@ -239,28 +248,162 @@ impl LanguageProfile for Cpp {
         _name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
-        if let Some((class_name, _)) = out_of_line_method_parts(node, source) {
+        if let Some((class_name, method_name)) = out_of_line_method_parts(node, source) {
+            let owner = qualified_owner(node, source);
+            // A namespace qualifier names a free function, which keeps namespace-scope access.
+            if owner.is_some_and(|owner| owner.kind() == "namespace_definition") {
+                return SymbolMetadata {
+                    is_public: Some(true),
+                    ..Default::default()
+                };
+            }
             return SymbolMetadata {
                 receiver_name: Some("this".into()),
                 receiver_type: Some(class_name.to_owned()),
                 is_method: Some(true),
+                is_public: owner
+                    .map(|class| declared_member_is_public(node, class, source, method_name)),
                 ..Default::default()
             };
         }
+        // An inline member template sits in the class body as its `template_declaration` wrapper.
+        let member = node
+            .parent()
+            .filter(|parent| parent.kind() == "template_declaration")
+            .unwrap_or(node);
+        let class_name = enclosing_class_name(member, source);
+        let is_public = Some(class_name.is_none() || member_is_public(member, source));
         if node.kind() == "function_definition"
-            || (node.kind() == "field_declaration" && has_function_declarator(node))
+            || (node.kind() == "field_declaration" && function_declarator(node).is_some())
         {
-            if let Some(class_name) = enclosing_class_name(node, source) {
+            if let Some(class_name) = class_name {
                 return SymbolMetadata {
                     receiver_name: Some("this".into()),
                     receiver_type: Some(class_name.to_owned()),
                     is_method: Some(true),
                     is_stub: node.kind() == "field_declaration",
+                    is_public,
                     ..Default::default()
                 };
             }
         }
-        SymbolMetadata::default()
+        SymbolMetadata {
+            is_public,
+            ..Default::default()
+        }
+    }
+}
+
+/// Class-body member access: the nearest preceding `public:`/`protected:`/`private:` label,
+/// else the owner default (`class` members are private, `struct`/`union` members public).
+fn member_is_public(member: Syntax<'_>, source: &str) -> bool {
+    std::iter::successors(member.prev_sibling(), |sibling| sibling.prev_sibling())
+        .find(|sibling| sibling.kind() == "access_specifier")
+        .map_or_else(
+            || {
+                member
+                    .parent()
+                    .and_then(|list| list.parent())
+                    .is_none_or(|owner| owner.kind() != "class_specifier")
+            },
+            |label| text(label, source).trim() == "public",
+        )
+}
+
+/// The same-file namespace or class body an out-of-line `a::B::name` qualifier names: a scope
+/// named like the innermost segment whose enclosing named scopes match the outer segments.
+fn qualified_owner<'t>(node: Syntax<'t>, source: &str) -> Option<Syntax<'t>> {
+    let segments: Vec<&str> = qualifier_chain(node)?
+        .map(|link| {
+            link.child_by_field_name("scope")
+                .map_or("", |s| text(s, source).trim())
+        })
+        .collect();
+    let (owner, outer) = segments.split_last()?;
+    // A C++17 `namespace a::b` contributes its ordered `::` segments.
+    let scope_names = |scope: Syntax<'_>| -> Vec<&str> {
+        matches!(
+            scope.kind(),
+            "namespace_definition" | "class_specifier" | "struct_specifier"
+        )
+        .then(|| scope.child_by_field_name("name"))
+        .flatten()
+        .map_or_else(Vec::new, |name| {
+            text(name, source).split("::").map(str::trim).collect()
+        })
+    };
+    let mut stack = vec![std::iter::successors(Some(node), |n| n.parent()).last()?];
+    while let Some(current) = stack.pop() {
+        let own = scope_names(current);
+        if own.last() == Some(owner)
+            && (current.kind() == "namespace_definition"
+                || current.child_by_field_name("body").is_some())
+        {
+            let mut enclosing: Vec<&str> = std::iter::successors(current.parent(), |n| n.parent())
+                .flat_map(|scope| scope_names(scope).into_iter().rev())
+                .collect();
+            enclosing.splice(0..0, own.iter().rev().skip(1).copied());
+            if outer.iter().rev().eq(enclosing.iter().take(outer.len())) {
+                return Some(current);
+            }
+        }
+        if current.kind() != "compound_statement" {
+            let mut cursor = current.walk();
+            stack.extend(current.named_children(&mut cursor));
+        }
+    }
+    None
+}
+
+/// Access of an out-of-line member definition from its same-named declarations in the class
+/// body: the declaration with the same normalized parameter list, else public only when every
+/// same-named declaration is public.
+fn declared_member_is_public(
+    definition: Syntax<'_>,
+    class: Syntax<'_>,
+    source: &str,
+    method_name: &str,
+) -> bool {
+    // Normalized parameter list plus the trailing `const` qualifier.
+    let parameters = |declaration: Syntax<'_>| {
+        let function = function_declarator(declaration);
+        let list = function
+            .and_then(|function| function.child_by_field_name("parameters"))
+            .map_or("", |parameters| text(parameters, source));
+        let is_const = function.is_some_and(|function| {
+            let mut cursor = function.walk();
+            let found = function
+                .named_children(&mut cursor)
+                .any(|child| child.kind() == "type_qualifier" && text(child, source) == "const");
+            found
+        });
+        (list.split_whitespace().collect::<Vec<_>>(), is_const)
+    };
+    let wanted = parameters(definition);
+    let Some(body) = class.child_by_field_name("body") else {
+        return false;
+    };
+    let mut cursor = body.walk();
+    let declared: Vec<(bool, bool)> = body
+        .named_children(&mut cursor)
+        .filter_map(|member| {
+            let declaration = match member.kind() {
+                "template_declaration" => {
+                    member.named_child(member.named_child_count().checked_sub(1)?)?
+                }
+                _ => member,
+            };
+            let name = syntax::declarator(declaration.child_by_field_name("declarator")?);
+            (text(name, source).trim() == method_name)
+                .then(|| (parameters(declaration) == wanted, member_is_public(member, source)))
+        })
+        .collect();
+    // Exact-signature ties fold conservatively: public only when every exact match is.
+    let mut exact = declared.iter().filter(|(exact, _)| *exact).peekable();
+    if exact.peek().is_some() {
+        exact.all(|&(_, public)| public)
+    } else {
+        !declared.is_empty() && declared.iter().all(|&(_, public)| public)
     }
 }
 

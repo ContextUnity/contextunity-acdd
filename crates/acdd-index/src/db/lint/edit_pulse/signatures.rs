@@ -3,71 +3,97 @@
 use super::super::types::is_test_line;
 use super::types::{EditPulseFinding, LiveCodeFile, PRIORITY_SIGNATURE_CHANGED};
 use crate::models::{
-    details::NodeDetailKey,
+    details::{NodeDetailFlags, NodeDetailKey},
     tags::{EdgeKind, NodeKind},
+    Facts, Node,
 };
 use crate::typed_facts::TypedFacts;
 use acdd_core::contracts::facts::TestRole;
 use anyhow::Result;
 use rusqlite::Connection;
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MAX_EXTERNAL_CALLERS: usize = 5;
 const MAX_COVERING_TESTS: usize = 3;
 
-fn normalize_sig(sig: &str) -> String {
+/// Whitespace-normalized signature text compared by the public-signature diff.
+pub fn normalize_sig(sig: &str) -> String {
     sig.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn public_callable_signatures<'a>(
+/// Canonical public non-test callables of a file: the surface the public-signature diff compares.
+pub fn public_callable_nodes<'a, 'b>(
+    facts: &'a Facts,
     file_is_test: bool,
-    test_spans: &[(usize, usize)],
+    test_spans: &'b [(usize, usize)],
+) -> impl Iterator<Item = &'a Node> + use<'a, 'b> {
+    facts.nodes.iter().filter(move |node| {
+        matches!(node.kind, NodeKind::Function | NodeKind::Method)
+            && !node.is_test
+            && !is_test_line(test_spans, file_is_test, node.line)
+            && NodeDetailFlags::from_value(&node.details).is_public
+    })
+}
+
+/// Public callables of `rel` keyed by `(kind, qualname)`; overloads keep one entry each.
+fn signature_surface<'a>(
+    rel: &str,
     typed: &'a TypedFacts,
-) -> BTreeMap<(&'a str, &'a str), (String, usize)> {
-    let exports: BTreeSet<&str> = typed
-        .facts
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Module)
-        .filter_map(|n| {
-            n.details
-                .get(NodeDetailKey::EXPORTS)
-                .and_then(Value::as_array)
-        })
-        .flatten()
-        .filter(|e| e["module"].is_null() && e["type_only"] != Value::Bool(true))
-        .filter_map(|e| e["local"].as_str())
-        .collect();
-    let mut sigs = BTreeMap::new();
-    for node in &typed.facts.nodes {
-        if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
-            continue;
-        }
-        if node.is_test || is_test_line(test_spans, file_is_test, node.line) {
-            continue;
-        }
-        let explicit_is_public = node.details.get("is_public").and_then(Value::as_bool);
-        let is_public = super::super::types::is_public_by_language_default(
-            explicit_is_public,
-            node.language.as_str(),
-        ) || node.details.get("visibility").and_then(Value::as_str)
-            == Some("public")
-            || node.detail_bool(NodeDetailKey::DEFAULT_EXPORT) == Some(true)
-            || exports.contains(node.name.as_str());
-        if !is_public {
-            continue;
-        }
-        let sig = normalize_sig(
-            node.detail_str(NodeDetailKey::SIGNATURE)
-                .unwrap_or_default(),
-        );
-        sigs.insert(
-            (node.kind.as_str(), node.qualname.as_str()),
-            (sig, node.line),
-        );
+) -> BTreeMap<(&'a str, &'a str), Vec<(String, &'a Node)>> {
+    let (file_is_test, test_spans) = super::compute_test_scope(rel, typed);
+    let mut surface: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for node in public_callable_nodes(&typed.facts, file_is_test, &test_spans) {
+        let sig = node
+            .detail_str(NodeDetailKey::SIGNATURE)
+            .unwrap_or_default();
+        surface
+            .entry((node.kind.as_str(), node.qualname.as_str()))
+            .or_default()
+            .push((normalize_sig(sig), node));
     }
-    sigs
+    surface
+}
+
+/// The one public-signature diff shared by edit pulse and the host signature-scope check:
+/// baseline public callables whose whitespace-normalized signature no live overload keeps,
+/// paired with the line to report (the new live overload, else the baseline line).
+pub fn changed_public_signatures<'a>(
+    rel: &str,
+    base: &'a TypedFacts,
+    live: &TypedFacts,
+) -> Vec<(&'a Node, usize)> {
+    let live_surface = signature_surface(rel, live);
+    let mut changed = Vec::new();
+    for (key, overloads) in signature_surface(rel, base) {
+        let live_overloads = live_surface.get(&key).map_or(&[][..], Vec::as_slice);
+        let kept = |sig: &String, side: &[(String, &Node)]| side.iter().any(|(s, _)| s == sig);
+        let mut new_lines: Vec<usize> = live_overloads
+            .iter()
+            .filter(|(sig, _)| !kept(sig, &overloads))
+            .map(|(_, node)| node.line)
+            .collect();
+        let removed: Vec<&Node> = overloads
+            .iter()
+            .filter(|(sig, _)| !kept(sig, live_overloads))
+            .map(|(_, node)| *node)
+            .collect();
+        // Each new overload anchors one removed signature. Same-line pairs go first, so the
+        // remaining removed lines and new lines are disjoint and every report line is distinct.
+        let mut lines: Vec<Option<usize>> = removed
+            .iter()
+            .map(|node| {
+                let slot = new_lines.iter().position(|&line| line == node.line);
+                slot.map(|i| new_lines.remove(i))
+            })
+            .collect();
+        for (node, line) in removed.into_iter().zip(&mut lines) {
+            let line = line.get_or_insert_with(|| {
+                if new_lines.is_empty() { node.line } else { new_lines.remove(0) }
+            });
+            changed.push((node, *line));
+        }
+    }
+    changed
 }
 
 struct ChangedSignature<'a> {
@@ -83,25 +109,15 @@ pub(super) fn evaluate_signature_changes(
 ) -> Result<()> {
     let mut changed: Vec<ChangedSignature<'_>> = Vec::new();
     for &(live, base) in pairs {
-        let (base_file_is_test, base_test_spans) = super::compute_test_scope(&live.path, base);
-        let old_sigs = public_callable_signatures(base_file_is_test, &base_test_spans, base);
-        let live_sigs =
-            public_callable_signatures(live.file_is_test, &live.test_spans, &live.typed);
-        for ((kind, qn), (old_sig, old_line)) in old_sigs {
-            match live_sigs.get(&(kind, qn)) {
-                Some((new_sig, _)) if new_sig == &old_sig => {}
-                Some((_, live_line)) => changed.push(ChangedSignature {
+        changed.extend(
+            changed_public_signatures(&live.path, base, &live.typed)
+                .into_iter()
+                .map(|(node, line)| ChangedSignature {
                     path: &live.path,
-                    qualname: qn,
-                    line: *live_line,
+                    qualname: &node.qualname,
+                    line,
                 }),
-                None => changed.push(ChangedSignature {
-                    path: &live.path,
-                    qualname: qn,
-                    line: old_line,
-                }),
-            }
-        }
+        );
     }
     if changed.is_empty() {
         return Ok(());
@@ -205,8 +221,8 @@ pub(super) fn evaluate_signature_changes(
 
     for item in changed {
         let key = (item.path, item.qualname);
-        let external_callers = callers_by_target.remove(&key).unwrap_or_default();
-        let covering_tests = tests_by_target.remove(&key).unwrap_or_default();
+        let external_callers = callers_by_target.get(&key).cloned().unwrap_or_default();
+        let covering_tests = tests_by_target.get(&key).cloned().unwrap_or_default();
         let mut message = format!("public signature changed for `{}`", item.qualname);
         if !external_callers.is_empty() {
             message.push_str(&format!(

@@ -261,7 +261,7 @@ fn collect_declared_invariants_from_details(
             id: id.to_owned(),
             doc_path: path.to_owned(),
             line: inv_line,
-            node_id: format!("invariant:{path}:{inv_line}:{id}"),
+            node_id: crate::models::NodeId::new("invariant", path, inv_line, id).to_string(),
         };
         non_contract_by_id
             .entry(id.to_owned())

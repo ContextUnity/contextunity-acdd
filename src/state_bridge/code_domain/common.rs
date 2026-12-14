@@ -10,9 +10,8 @@ use acdd_index::ast::extract_typed;
 use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
-use acdd_index::models::{Facts, Node};
+use acdd_index::models::Facts;
 use acdd_index::scanner::{workspace_files, WalkOptions};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -190,13 +189,6 @@ pub(super) fn load_live_facts(
     }
 }
 
-pub(super) fn node_matches_symbol(node: &Node, raw_symbol: &str) -> bool {
-    let normalized = raw_symbol.replace("::", ".");
-    node.name == raw_symbol
-        || node.qualname == normalized
-        || node.qualname.ends_with(&format!(".{normalized}"))
-}
-
 pub(super) fn contains_identifier(text: &str, ident: &str) -> bool {
     if ident.is_empty() {
         return false;
@@ -207,33 +199,4 @@ pub(super) fn contains_identifier(text: &str, ident: &str) -> bool {
         before.is_none_or(|c| !c.is_alphanumeric() && c != '_')
             && after.is_none_or(|c| !c.is_alphanumeric() && c != '_')
     })
-}
-
-pub(super) fn normalize_sig(sig: &str) -> String {
-    sig.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-pub(super) fn public_callable_nodes(facts: &Facts) -> Vec<Node> {
-    let exports: BTreeSet<String> = facts
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Module)
-        .filter_map(|n| n.details["exports"].as_array())
-        .flatten()
-        .filter(|e| e["module"].is_null() && e["type_only"] != Value::Bool(true))
-        .filter_map(|e| e["local"].as_str().map(str::to_owned))
-        .collect();
-    facts
-        .nodes
-        .iter()
-        .filter(|n| {
-            is_callable_kind(n.kind.as_str())
-                && !n.is_test
-                && (n.details["is_public"].as_bool() == Some(true)
-                    || n.details["visibility"].as_str() == Some("public")
-                    || n.details["default_export"].as_bool() == Some(true)
-                    || exports.contains(&n.name))
-        })
-        .cloned()
-        .collect()
 }

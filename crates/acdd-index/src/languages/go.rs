@@ -242,9 +242,10 @@ impl LanguageProfile for Go {
         &self,
         node: Syntax<'_>,
         source: &str,
-        _name: &str,
+        name: &str,
         _file: &FileContext,
     ) -> SymbolMetadata {
+        let is_public = Some(name.chars().next().is_some_and(char::is_uppercase));
         if node.kind() == "method_declaration" {
             let receiver = field(node, source, "receiver").map(str::to_owned);
             let param = node
@@ -262,11 +263,13 @@ impl LanguageProfile for Go {
                 receiver_type,
                 is_method: Some(true),
                 is_static: Some(false),
+                is_public,
                 ..Default::default()
             };
         }
         SymbolMetadata {
             receiver: field(node, source, "receiver").map(str::to_owned),
+            is_public,
             ..Default::default()
         }
     }

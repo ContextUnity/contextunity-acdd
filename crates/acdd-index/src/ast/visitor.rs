@@ -515,10 +515,12 @@ impl SinglePassExtractor<'_> {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("anonymous@{}:{}", line, node.start_position().column + 1));
         let prefix = context.profile.node_prefix(kind);
-        let mut id = format!("{prefix}:{path}:{line}:{name}");
+        let node_id = crate::models::NodeId::new(prefix, path, line, &name);
+        let mut id = node_id.to_string();
         if !state.ids.insert(id.clone()) {
-            use std::fmt::Write;
-            let _ = write!(id, ":{}", node.start_position().column);
+            id = node_id
+                .with_column(node.start_position().column)
+                .to_string();
             state.ids.insert(id.clone());
         }
         state.symbols.insert(node.id(), id.clone());

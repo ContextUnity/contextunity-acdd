@@ -140,6 +140,34 @@ fn impact_pages_explain_shortest_links_without_repeating_graph_evidence() -> Res
         .expect("page items")
         .is_empty());
 
+    // A timestamped directory holds `:{digits}:` segments; the Via name comes from the row.
+    let second = "rs:captures/2025-04-30T12:34:56/routes.rs:2:second";
+    for (id, name) in [("first", "first"), (second, "second"), ("third", "third")] {
+        conn.execute("INSERT INTO nodes(id,kind,name,qualname,path_id,line,end_line,is_test,language,generated,details,node_hash,owner_path_id) VALUES(?1,'function',?2,?2,1,1,1,0,'python',0,'{}',?3,1)", params![id, name, stable_hash64(id)])?;
+    }
+    for (from, to) in [("first", second), (second, "third")] {
+        conn.execute("INSERT INTO edges(src_hash,dst_hash,kind,path_id,line,evidence_id,confidence_id,occurrence_count) VALUES(?1,?2,'calls',1,1,1,2,1)", params![stable_hash64(from), stable_hash64(to)])?;
+    }
+    let chain = traversal::impact::traverse_with_path_options(
+        &conn,
+        "first",
+        None,
+        &traversal::TraversalOptions {
+            depth: 2,
+            direction: traversal::ImpactDirection::Outbound,
+            mode: traversal::TraversalMode::Calls,
+            edge_types: None,
+            page: &options(5, 0, Detail::Compact)?,
+        },
+    )?;
+    let third = &chain["nodes"]["items"][2];
+    assert_eq!(
+        (third["id"].as_str(), third["distance"].as_u64()),
+        (Some("third"), Some(2))
+    );
+    let via = serde_json::json!({"id": second, "name": "second", "kind": "calls"});
+    assert_eq!(third["via"], via);
+
     let zero = traversal::impact::traverse_with_path_options(
         &conn,
         "a",

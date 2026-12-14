@@ -489,6 +489,16 @@ pub struct SymbolMetadata {
     pub restricted_visibility: Option<String>,
 }
 
+impl SymbolMetadata {
+    /// Metadata for declarations of a language with no visibility model: everything is exported.
+    pub fn exported() -> Self {
+        Self {
+            is_public: Some(true),
+            ..Self::default()
+        }
+    }
+}
+
 /// Borrowed syntax and source context passed to extraction hooks.
 #[derive(Clone, Copy)]
 pub struct SyntaxContext<'a, 'tree> {

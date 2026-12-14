@@ -12,7 +12,7 @@ use acdd_core::ports::{
     CompositeDomainProvider, DomainActionResult, DomainCheckReq, DomainProvider,
 };
 use acdd_core::subsystems::SubsystemId;
-use acdd_index::db::{CodeMapReader, LockedCodeMapSession};
+use acdd_index::db::{reader::SymbolSelector, CodeMapReader, LockedCodeMapSession};
 use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
 use acdd_spec::SpecStatus;
 use acdd_state::context::budget::pack_json_lens;
@@ -753,11 +753,8 @@ pub(super) fn candidate_matches_diff_symbols(
         if trimmed.is_empty() {
             return false;
         }
-        let dotted = trimmed.replace("::", ".");
-        let suffix = format!(".{dotted}");
-        diff_symbols
-            .iter()
-            .any(|sym| sym == trimmed || sym == &dotted || sym.ends_with(&suffix))
+        let selector = SymbolSelector::new(trimmed);
+        diff_symbols.iter().any(|sym| selector.matches(sym, sym))
     })
 }
 

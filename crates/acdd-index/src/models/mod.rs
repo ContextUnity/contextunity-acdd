@@ -1,6 +1,7 @@
 pub mod compact_graph;
 pub mod details;
 pub mod facts;
+pub mod node_id;
 pub mod semantic;
 pub mod string_test_facts;
 pub mod tags;
@@ -8,6 +9,7 @@ pub mod types;
 
 pub use details::{NodeDetailFlags, NodeDetailKey};
 pub use facts::{Facts, FactsLookup};
+pub use node_id::NodeId;
 pub use types::{
     stable_hash64, CallableFingerprints, Diagnostic, DocSection, Edge, FileEntry, Graph, Node,
     ReceiverHint, Reference, SourceSnapshotMismatch, StatementFingerprint, INDEX_SEMANTICS_VERSION,

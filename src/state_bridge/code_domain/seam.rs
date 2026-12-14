@@ -3,12 +3,13 @@ mod reachability;
 use super::super::common::{combine_file_hashes, open_code_db_readonly};
 use super::common::{
     collect_scoped_worktree_files, contains_identifier, is_callable_kind, load_live_facts,
-    node_matches_symbol, CodeDomainProvider,
+    CodeDomainProvider,
 };
 use acdd_core::fs::checked_child;
 use acdd_core::path_policy::{expand_glob_braces, normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_core::response::{Detail, QueryOptions};
+use acdd_index::db::reader::SymbolSelector;
 use acdd_index::db::CodeMapReader;
 use acdd_index::languages::{self, dependency_registry::DependencyRegistry};
 use acdd_index::linker;
@@ -229,12 +230,13 @@ impl CodeDomainProvider {
 
         // If `target_symbol` was explicitly given, verify it exists in live admitted_scope files.
         if let Some(ref sym) = target_symbol {
+            let selector = SymbolSelector::new(sym);
             let found = scoped_files.iter().any(|path| {
                 live_facts.get(path).is_some_and(|facts| {
                     facts
                         .nodes
                         .iter()
-                        .any(|n| !n.is_test && node_matches_symbol(n, sym))
+                        .any(|n| !n.is_test && selector.matches(&n.name, &n.qualname))
                 })
             });
             if !found {
@@ -538,7 +540,9 @@ fn resolve_test_start_nodes(
                             is_callable_kind(n.kind.as_str())
                                 && (n.is_test || symbol.is_some())
                                 && line.is_none_or(|l| n.line == l)
-                                && symbol.is_none_or(|s| node_matches_symbol(n, s))
+                                && symbol.is_none_or(|s| {
+                                    SymbolSelector::new(s).matches(&n.name, &n.qualname)
+                                })
                         })
                         .cloned()
                         .collect();
@@ -552,10 +556,13 @@ fn resolve_test_start_nodes(
 
     // Case 2: Bare test symbol name (e.g. `my_test` or `mod::my_test`) — match in live facts or code_db.
     let target_sym = symbol.unwrap_or(without_line);
+    let selector = SymbolSelector::new(target_sym);
     let mut matched = Vec::new();
     for facts in live_facts.values() {
         for n in &facts.nodes {
-            if n.is_test && is_callable_kind(n.kind.as_str()) && node_matches_symbol(n, target_sym)
+            if n.is_test
+                && is_callable_kind(n.kind.as_str())
+                && selector.matches(&n.name, &n.qualname)
             {
                 matched.push(n.clone());
             }
@@ -577,7 +584,7 @@ fn resolve_test_start_nodes(
                 for n in &facts.nodes {
                     if n.is_test
                         && is_callable_kind(n.kind.as_str())
-                        && node_matches_symbol(n, target_sym)
+                        && selector.matches(&n.name, &n.qualname)
                     {
                         matched.push(n.clone());
                     }

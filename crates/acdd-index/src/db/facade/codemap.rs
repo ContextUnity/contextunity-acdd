@@ -10,7 +10,9 @@ use crate::db::lint::{
 };
 use crate::db::paging;
 use crate::db::reader::types::IndexRebuildRequired;
-use crate::db::reader::{self, governing_invariants_for_scope, DocSearchOptions, OverviewOptions};
+use crate::db::reader::{
+    self, governing_invariants_for_scope, DocSearchOptions, OverviewOptions, SymbolSelector,
+};
 use crate::db::symbols::{
     self, InspectOptions, SearchOptions, SearchScope, SearchSignatureHit, SymbolExplainOptions,
 };
@@ -395,18 +397,21 @@ impl CodeMapReader {
 
     /// Query distinct file paths containing test nodes matching `target_sym`.
     pub fn test_paths_for_symbol(&self, target_sym: &str) -> Result<Vec<String>, IndexError> {
+        let predicate = SymbolSelector::sql_predicate("n.name", "n.qualname", 1);
         let mut stmt = self
             .conn()
-            .prepare(
+            .prepare(&format!(
                 "SELECT DISTINCT p.path FROM nodes n
                  JOIN path_dictionary p ON p.path_id = n.path_id
-                 WHERE n.is_test = 1 AND (n.name = ?1 OR n.qualname = ?1 OR n.qualname LIKE ?2)
-                 ORDER BY p.path",
-            )
+                 WHERE n.is_test = 1 AND {predicate}
+                 ORDER BY p.path"
+            ))
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
-        let dotted = format!("%{}", target_sym.replace("::", "."));
         let rows = stmt
-            .query_map(params![target_sym, dotted], |row| row.get::<_, String>(0))
+            .query_map(
+                rusqlite::params_from_iter(SymbolSelector::new(target_sym).sql_params()),
+                |row| row.get::<_, String>(0),
+            )
             .map_err(|err| IndexError::from_anyhow(err.into()))?;
         Ok(rows.flatten().collect())
     }

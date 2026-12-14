@@ -29,6 +29,13 @@ pub(crate) fn compact_node_details(facts: &mut Facts, path: &str) {
     }
     for node in facts.nodes.iter_mut().filter(|node| node.path == path) {
         let empty = if let Some(details) = node.details.as_object_mut() {
+            // A default export is public: persist one visibility answer for every reader.
+            if details.get(NodeDetailKey::DEFAULT_EXPORT) == Some(&serde_json::Value::Bool(true)) {
+                details.insert(
+                    NodeDetailKey::IS_PUBLIC.into(),
+                    serde_json::Value::Bool(true),
+                );
+            }
             details.retain(|key, value| match key.as_str() {
                 "value_flow" => !value.is_null(),
                 "bindings" | "rebindings" => {

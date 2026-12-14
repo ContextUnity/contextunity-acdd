@@ -441,7 +441,7 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             } else {
                 registration_kind
             };
-            let id = format!("{id_prefix}:{}:{line}:{}", function.path, function.name);
+            let id = crate::models::NodeId::new(id_prefix, &function.path, line, &function.name).to_string();
             let Some(registration_kind_tag) =
                 crate::models::tags::NodeKind::parse(registration_kind)
             else {

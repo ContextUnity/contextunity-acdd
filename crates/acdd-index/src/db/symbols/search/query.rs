@@ -3,7 +3,7 @@ use super::projection::{
     TypedSearchPage,
 };
 use crate::db::reader::{
-    selectors::{path_bounds, strip_selector_uri_prefix},
+    selectors::{escape_like, path_bounds, strip_selector_uri_prefix},
     sql::QueryBudget,
 };
 use crate::db::symbols::types::SearchOptions;
@@ -32,13 +32,6 @@ fn fts_tokens(pattern: &str) -> Vec<&str> {
 
 fn quoted_fts_terms(tokens: &[&str]) -> Vec<String> {
     tokens.iter().map(|part| format!("\"{part}\"")).collect()
-}
-
-fn escape_like(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
 }
 
 fn scope_filter_sql(

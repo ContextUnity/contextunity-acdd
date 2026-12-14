@@ -81,15 +81,11 @@ fn module_declarations<'tree>(root: Syntax<'tree>, source: &str) -> Vec<(String,
 }
 
 pub(super) fn finalize_file_visibility(
-    javascript: bool,
     root: Syntax<'_>,
     source: &str,
     facts: &mut Facts,
     exports: &[ExportBinding],
 ) {
-    if javascript {
-        return;
-    }
     let exported_locals = exports
         .iter()
         .filter(|export| !export.type_only && export.module.is_none())

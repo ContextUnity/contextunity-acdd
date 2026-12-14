@@ -9,7 +9,18 @@ use std::{collections::BTreeMap, str::FromStr};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub(super) struct ViaPredecessorDto {
     pub(super) id: String,
+    /// Symbol name of the predecessor, so presentation never parses the id.
+    #[serde(default)]
+    pub(super) name: String,
     pub(super) kind: String,
+}
+
+impl ViaPredecessorDto {
+    /// Decodes the `json_array(predecessor, predecessor_name, edge_kind)` row projection.
+    pub(super) fn decode(encoded: &str) -> Result<Self> {
+        let (id, name, kind) = serde_json::from_str(encoded)?;
+        Ok(Self { id, name, kind })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -24,10 +35,6 @@ pub(super) struct ReachedNodeDto {
     pub(super) __via: Option<String>,
     #[serde(default, skip_serializing)]
     pub(super) __reason: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub(super) __predecessor: Option<String>,
-    #[serde(default, skip_serializing)]
-    pub(super) __edge_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) distance: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -252,7 +259,7 @@ pub(super) fn reverse_predecessor_union(
         String::new()
     } else {
         format!(
-            " UNION ALL SELECT prior_node.id AS predecessor,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{reverse_predecessor} AND prior.distance={distance_expr}-1 JOIN nodes prior_node ON prior_node.node_hash=prior.id WHERE e.{reverse_current}={current_expr} AND e.kind IN({reverse})"
+            " UNION ALL SELECT prior_node.id AS predecessor,prior_node.name AS predecessor_name,e.kind AS edge_kind FROM edges e JOIN reached prior ON prior.id=e.{reverse_predecessor} AND prior.distance={distance_expr}-1 JOIN nodes prior_node ON prior_node.node_hash=prior.id WHERE e.{reverse_current}={current_expr} AND e.kind IN({reverse})"
         )
     }
 }

@@ -1,7 +1,7 @@
 use super::super::common::{combine_file_hashes, open_code_db_readonly};
 use super::common::{
     collect_deleted_scoped_files, collect_scoped_worktree_files, contains_identifier,
-    effective_baseline_ref, normalize_sig, public_callable_nodes, CodeDomainProvider,
+    effective_baseline_ref, CodeDomainProvider,
 };
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
@@ -9,6 +9,7 @@ use acdd_core::git::{git_command, read_git_blob_utf8};
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{DomainCheckOutcome, DomainCheckReq};
 use acdd_index::ast::extract_typed;
+use acdd_index::db::lint::changed_public_signatures;
 use acdd_index::db::CodeMapReader;
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
@@ -86,31 +87,19 @@ impl CodeDomainProvider {
                 continue;
             };
 
-            let head_facts = extract_typed(rel, lang.id(), &head_src)?.into_public();
-            let mut cur_sigs: BTreeMap<(String, String), String> = BTreeMap::new();
-            if let Some(current_src) = checked_child(&req.worktree, Path::new(rel))
+            let head_typed = extract_typed(rel, lang.id(), &head_src)?;
+            let cur_typed = match checked_child(&req.worktree, Path::new(rel))
                 .ok()
                 .and_then(|abs| fs::read_to_string(&abs).ok())
             {
-                let cur_facts = extract_typed(rel, lang.id(), &current_src)?.into_public();
-                for node in public_callable_nodes(&cur_facts) {
-                    let sig = normalize_sig(node.details["signature"].as_str().unwrap_or_default());
-                    cur_sigs.insert((node.kind.as_str().to_owned(), node.qualname.clone()), sig);
-                }
-            }
-
-            for head_node in public_callable_nodes(&head_facts) {
-                let head_sig =
-                    normalize_sig(head_node.details["signature"].as_str().unwrap_or_default());
-                let cur_sig = cur_sigs.get(&(
-                    head_node.kind.as_str().to_owned(),
-                    head_node.qualname.clone(),
-                ));
-                if cur_sig.is_some_and(|s| s == &head_sig) {
-                    continue;
-                }
-                changed_nodes.push((rel.clone(), head_node));
-            }
+                Some(current_src) => extract_typed(rel, lang.id(), &current_src)?,
+                None => Default::default(),
+            };
+            changed_nodes.extend(
+                changed_public_signatures(rel, &head_typed, &cur_typed)
+                    .into_iter()
+                    .map(|(node, _)| (rel.clone(), node.clone())),
+            );
         }
 
         let target_refs: Vec<&Node> = changed_nodes.iter().map(|(_, node)| node).collect();
