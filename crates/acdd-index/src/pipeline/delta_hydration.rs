@@ -41,6 +41,7 @@ pub(super) fn hydrate_and_link_delta(
         mut replace_files,
         component_owners,
         load_owners,
+        macro_workspaces,
         mut loaded_fact_files,
         extract_ms,
     } = frontiers;
@@ -129,6 +130,33 @@ pub(super) fn hydrate_and_link_delta(
     let composed_routes = ast::route_includes::compose_route_includes(&mut facts);
     affected.extend(composed_routes.iter().cloned());
     replace_files.extend(composed_routes);
+    #[cfg(feature = "lang-rust")]
+    {
+        let projected =
+            crate::languages::rust::macros::project_cross_module_macros(&mut facts, &|path| {
+                macro_workspaces.contains(crate::languages::workspace_path(path).0)
+            });
+        let workspaces: BTreeSet<&str> = projected
+            .iter()
+            .map(|path| crate::languages::workspace_path(path).0)
+            .collect();
+        // Callers elsewhere in the workspace may now resolve against changed projected items.
+        affected.extend(
+            facts
+                .iter()
+                .filter(|(path, typed)| {
+                    workspaces.contains(crate::languages::workspace_path(path).0)
+                        && typed
+                            .facts
+                            .nodes
+                            .iter()
+                            .any(|node| node.language == crate::models::tags::LanguageId::Rust)
+                })
+                .map(|(path, _)| path.clone()),
+        );
+        affected.extend(projected.iter().cloned());
+        replace_files.extend(projected);
+    }
     assign_components(&mut facts, &component_owners);
     let mut tokens = BTreeSet::new();
     let mut doc_symbols = BTreeSet::new();

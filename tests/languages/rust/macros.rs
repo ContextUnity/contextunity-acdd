@@ -392,3 +392,179 @@ fn declarative_macro_item_projection_and_opaque_fail_closed() {
         );
     }
 }
+
+const CARGO: &str =
+    "[package]\nname='fx'\nversion='0.1.0'\nedition='2021'\n[lib]\nname='fx'\npath='src/lib.rs'\n";
+const ITEM_MACRO: &str = "macro_rules! define_item { ($vis:vis $name:ident) => { $vis struct $name; impl $name { $vis fn build() -> Self { Self } } }; }\n";
+
+/// Cross-module `macro_rules!` projection: each visibility route projects exactly the generated items,
+/// and unimported private, ambiguous, or same-file macros never project twice or speculatively.
+#[test]
+fn cross_module_macro_projection_follows_visibility_and_fails_closed() {
+    let exported = format!("#[macro_export]\n{ITEM_MACRO}");
+    let reexported = format!("{ITEM_MACRO}pub(crate) use define_item;\n");
+    for (case, files, expected) in [
+        (
+            "macro_export via crate path and import",
+            vec![
+                (
+                    "src/lib.rs",
+                    "mod macros;\nmod consumer;\nmod other;\n".to_owned(),
+                ),
+                ("src/macros.rs", exported.clone()),
+                (
+                    "src/consumer.rs",
+                    "crate::define_item!(pub Widget);\n".to_owned(),
+                ),
+                (
+                    "src/other.rs",
+                    "use crate::define_item;\ndefine_item!(pub Gadget);\n".to_owned(),
+                ),
+            ],
+            vec![
+                "src.consumer.Widget",
+                "src.consumer.Widget.build",
+                "src.other.Gadget",
+                "src.other.Gadget.build",
+            ],
+        ),
+        (
+            "macro_use by textual module ancestry",
+            vec![
+                (
+                    "src/lib.rs",
+                    "#[macro_use]\nmod macros;\nmod consumer;\n".to_owned(),
+                ),
+                ("src/macros.rs", ITEM_MACRO.to_owned()),
+                (
+                    "src/consumer.rs",
+                    "mod inner;\ndefine_item!(pub Widget);\n".to_owned(),
+                ),
+                ("src/consumer/inner.rs", "define_item!(Inner);\n".to_owned()),
+            ],
+            vec![
+                "src.consumer.Widget",
+                "src.consumer.Widget.build",
+                "src.consumer.inner.Inner",
+                "src.consumer.inner.Inner.build",
+            ],
+        ),
+        (
+            "pub(crate) use re-export",
+            vec![
+                ("src/lib.rs", "mod macros;\nmod consumer;\n".to_owned()),
+                ("src/macros.rs", reexported.clone()),
+                (
+                    "src/consumer.rs",
+                    "use crate::macros::define_item;\ndefine_item!(pub Widget);\n".to_owned(),
+                ),
+            ],
+            vec!["src.consumer.Widget", "src.consumer.Widget.build"],
+        ),
+        (
+            "private macro in another module without import",
+            vec![
+                ("src/lib.rs", "mod macros;\nmod consumer;\n".to_owned()),
+                ("src/macros.rs", ITEM_MACRO.to_owned()),
+                ("src/consumer.rs", "define_item!(pub Widget);\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "ambiguous exported name",
+            vec![
+                (
+                    "src/lib.rs",
+                    "mod first;\nmod second;\nmod consumer;\n".to_owned(),
+                ),
+                ("src/first.rs", exported.clone()),
+                ("src/second.rs", exported.clone()),
+                ("src/consumer.rs", "define_item!(pub Widget);\n".to_owned()),
+            ],
+            vec![],
+        ),
+        (
+            "same-file macro projects once",
+            vec![
+                ("src/lib.rs", "mod only;\n".to_owned()),
+                (
+                    "src/only.rs",
+                    format!("{ITEM_MACRO}define_item!(pub Widget);\n"),
+                ),
+            ],
+            vec!["src.only.Widget", "src.only.Widget.build"],
+        ),
+        (
+            "foreign-qualified path never uses a local export",
+            vec![
+                ("src/lib.rs", "mod macros;\nmod consumer;\n".to_owned()),
+                ("src/macros.rs", exported.clone()),
+                (
+                    "src/consumer.rs",
+                    "foreign::define_item!(pub Widget);\n".to_owned(),
+                ),
+            ],
+            vec![],
+        ),
+        (
+            "crate path selects the named module's re-export",
+            vec![
+                (
+                    "src/lib.rs",
+                    "mod left;\nmod right;\nmod consumer;\n".to_owned(),
+                ),
+                ("src/left.rs", "pub(crate) mod macros;\n".to_owned()),
+                ("src/left/macros.rs", reexported.clone()),
+                ("src/right.rs", "pub(crate) mod macros;\n".to_owned()),
+                ("src/right/macros.rs", reexported.clone()),
+                (
+                    "src/consumer.rs",
+                    "crate::left::macros::define_item!(pub Widget);\n".to_owned(),
+                ),
+            ],
+            vec!["src.consumer.Widget", "src.consumer.Widget.build"],
+        ),
+        (
+            "macro_use bounded to its inline parent module",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod parent {\n    #[macro_use]\n    mod macro_defs;\n    pub mod child;\n}\nmod other;\n".to_owned(),
+                ),
+                ("src/parent/macro_defs.rs", ITEM_MACRO.to_owned()),
+                ("src/parent/child.rs", "define_item!(pub Widget);\n".to_owned()),
+                ("src/other.rs", "define_item!(pub Gadget);\n".to_owned()),
+            ],
+            vec!["src.parent.child.Widget", "src.parent.child.Widget.build"],
+        ),
+    ] {
+        let ws = crate::common::Workspace::with_files(&[("Cargo.toml", CARGO)]);
+        ws.write_all(
+            &files
+                .iter()
+                .map(|(path, source)| (*path, source.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        ws.build();
+        let generated: Vec<String> = ws
+            .open()
+            .prepare("SELECT qualname FROM nodes WHERE json_extract(details,'$.rust_macro_generated')=1 OR json_extract(details,'$.synthesized')=1 ORDER BY qualname")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(generated, expected, "{case}");
+    }
+    // Re-projecting unchanged items and unmatched module-level invocations rewrites only the edit.
+    let ws = crate::common::Workspace::with_files(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", "mod macros;\nmod consumer;\nmod tls;\n"),
+        ("src/macros.rs", &exported),
+        ("src/consumer.rs", "crate::define_item!(pub Widget);\n"),
+        ("src/tls.rs", "thread_local! { static SLOT: u8 = 0; }\n"),
+    ]);
+    ws.build();
+    ws.write("src/macros.rs", &format!("{exported}// edited\n"));
+    assert_eq!(ws.delta(&["src/macros.rs"])["rewritten_files"], 1);
+}

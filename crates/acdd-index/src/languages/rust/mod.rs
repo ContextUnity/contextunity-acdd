@@ -13,7 +13,7 @@ use std::path::Path;
 mod callable_args;
 pub(crate) mod cli_registration;
 mod grammar;
-mod macros;
+pub(crate) mod macros;
 pub(super) mod mutations;
 mod params;
 pub(crate) mod patterns;
@@ -1189,7 +1189,7 @@ impl LanguageProfile for Rust {
         _file: &FileContext,
     ) -> SymbolMetadata {
         let mut decorators = Vec::new();
-        macros::for_each_preceding_attribute(node, |sibling| {
+        macros::derives::for_each_preceding_attribute(node, |sibling| {
             decorators.push(text(sibling, source).chars().take(512).collect());
         });
         decorators.reverse();
@@ -1275,7 +1275,7 @@ impl LanguageProfile for Rust {
     }
     fn test_attribute(&self, node: Syntax<'_>, source: &str) -> bool {
         let mut matched = false;
-        macros::for_each_preceding_attribute(node, |sibling| {
+        macros::derives::for_each_preceding_attribute(node, |sibling| {
             if matched {
                 return;
             }
@@ -1651,24 +1651,10 @@ fn relate_macro_definition(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     {
         if let Some(body) = rule.child_by_field_name("right") {
             macro_transcription_references(body, ctx.source, ctx.owner, facts);
-            macros::extract_macro_impl_traits(body, ctx.source, &mut impl_traits);
+            macros::templates::extract_macro_impl_traits(body, ctx.source, &mut impl_traits);
         }
     }
-    if !impl_traits.is_empty() {
-        let macro_line = ctx.line();
-        if let Some(macro_node) = facts.nodes.iter_mut().find(|node| {
-            node.kind == crate::models::tags::NodeKind::Macro && node.line == macro_line
-        }) {
-            macro_node.set_detail(
-                crate::models::details::NodeDetailKey::RUST_MACRO_IMPL_TRAITS,
-                serde_json::json!(impl_traits),
-            );
-            macro_node.set_detail(
-                crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED,
-                serde_json::json!(true),
-            );
-        }
-    }
+    macros::persist_definition(ctx, impl_traits, facts);
 }
 
 fn relate_type_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -1764,7 +1750,7 @@ fn relate_nominal_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     if ctx.node.kind() == "struct_item" && has_non_lifetime_type_params(ctx.node, ctx.source) {
         set_owner_flag(facts, ctx.owner, "deref_unproven");
     }
-    macros::for_each_preceding_attribute(ctx.node, |attr| {
+    macros::derives::for_each_preceding_attribute(ctx.node, |attr| {
         extract_serde_callable_references(attr, ctx.source, ctx.owner, facts);
     });
     if let Some(body) = ctx.node.child_by_field_name("body") {
@@ -1817,7 +1803,7 @@ fn relate_nominal_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
             }
         }
     }
-    let derives = macros::extract_derives(ctx.node, ctx.source);
+    let derives = macros::derives::extract_derives(ctx.node, ctx.source);
     if derives.is_empty() {
         return;
     }
@@ -1827,7 +1813,7 @@ fn relate_nominal_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         .find(|node| node.id == ctx.owner)
         .cloned()
     {
-        let synth_owner = macros::SyntheticOwner {
+        let synth_owner = macros::derives::SyntheticOwner {
             id: &owner.id,
             qualname: &owner.qualname,
             name: &owner.name,
@@ -1838,7 +1824,7 @@ fn relate_nominal_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                 == true,
             is_test: owner.is_test,
         };
-        macros::synthesize_derive_methods(&synth_owner, &derives, facts);
+        macros::derives::synthesize_derive_methods(&synth_owner, &derives, facts);
     }
 }
 

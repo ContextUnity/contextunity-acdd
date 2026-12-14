@@ -133,6 +133,11 @@ fn atomic_build(
         let preparing_components = Instant::now();
         let mut changed_paths =
             ast::route_includes::compose_route_includes(&mut streamed.catalog.files);
+        #[cfg(feature = "lang-rust")]
+        changed_paths.extend(crate::languages::rust::macros::project_cross_module_macros(
+            &mut streamed.catalog.files,
+            &|_| true,
+        ));
         changed_paths.extend(components(&mut streamed.catalog.files));
         for path in changed_paths {
             if let Some(payload) = streamed.staged_payloads.get_mut(&path) {

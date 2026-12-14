@@ -390,7 +390,7 @@ impl<'a> FileAnalyzer<'a> {
             return;
         }
         let mut out = Vec::new();
-        super::macros::for_each_preceding_attribute(func_node, |item| {
+        super::macros::derives::for_each_preceding_attribute(func_node, |item| {
             let Some(attr) = item
                 .named_children(&mut item.walk())
                 .find(|c| c.kind() == "attribute")

@@ -202,3 +202,124 @@ fn extraction_cache_round_trips_encoded_facts_components_and_skeletons() {
         0x1234_5678_9abc_def0
     );
 }
+
+#[cfg(feature = "lang-rust")]
+#[test]
+fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
+    use acdd_index::db::{commitments, lint};
+    fn snapshot(conn: &Connection) -> Vec<String> {
+        commitments::verify(conn).unwrap();
+        ["SELECT json_array(id,kind,qualname,line,details) FROM nodes ORDER BY id",
+            "SELECT json_array(s.id,d.id,o.kind,p.path,o.line) FROM edge_occurrences o JOIN nodes s ON s.node_hash=o.src_hash JOIN nodes d ON d.node_hash=o.dst_hash JOIN path_dictionary p ON p.path_id=o.owner_id ORDER BY s.id,d.id,o.kind,p.path,o.line",
+            "SELECT json_array(domain,owner_id,hex(digest)) FROM domain_commitments ORDER BY domain,owner_id"]
+            .iter()
+            .flat_map(|sql| {
+                conn.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap()
+            })
+            .collect()
+    }
+    fn unused_public_api(ws: &Workspace) -> Vec<String> {
+        let arch = acdd_core::config::lint_file::architecture_from_lint_yaml(&[(
+            "t.yaml",
+            "settings:\n  dead_tails.unused_public_api:\n    enabled: true\n",
+        )])
+        .unwrap();
+        let page = acdd_core::response::QueryOptions {
+            limit: 100,
+            offset: 0,
+            detail: acdd_core::response::Detail::Compact,
+            generation: None,
+        };
+        let report = lint::run_lint_with_diff(
+            &ws.open(),
+            &lint::LintRequest {
+                target: None,
+                paths: None,
+                categories: Some(&[acdd_core::lint::LintCategory::DeadTails]),
+                rule_ids: Some(&["dead_tails.unused_public_api".to_owned()]),
+                minimum_severity: Some(acdd_core::lint::LintSeverity::Error),
+                architecture: Some(&arch),
+                workspace_root: Some(ws.root()),
+                page: &page,
+            },
+            None,
+        )
+        .unwrap();
+        report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["symbol"].as_str().map(str::to_owned))
+            .collect()
+    }
+    fn macros_source(attribute: &str, method: &str) -> String {
+        format!("{attribute}macro_rules! define_item {{ ($vis:vis $name:ident) => {{ $vis struct $name; impl $name {{ $vis fn {method}() -> Self {{ Self }} }} }}; }}\n")
+    }
+    let invoking = "crate::define_item!(pub Widget);\npub fn run() { let _ = Widget::build(); }\n";
+    let ws = Workspace::with_files(&[
+        ("Cargo.toml", "[package]\nname='fx'\nversion='0.1.0'\nedition='2021'\n[lib]\nname='fx'\npath='src/lib.rs'\n"),
+        ("src/lib.rs", "mod macros;\nmod helper;\npub mod consumer;\npub mod caller;\npub mod gizmo;\n"),
+        ("src/helper.rs", "pub fn one() {}\n"),
+        ("src/macros.rs", &macros_source("#[macro_export]\n", "build")),
+        ("src/consumer.rs", invoking),
+        ("src/caller.rs", "use crate::consumer::Widget;\npub fn call() { let _ = Widget::make(); }\n"),
+        ("src/gizmo.rs", "use crate::define_item;\nuse crate::helper::one;\ndefine_item!(Gizmo);\npub fn run() { one(); }\n"),
+    ]);
+    ws.build();
+    let unused = unused_public_api(&ws);
+    assert!(
+        !unused.iter().any(|symbol| symbol.contains("Widget")),
+        "projected items keep their callers: {unused:?}"
+    );
+    let cold_snapshot = |ws: &Workspace| {
+        let database = ws.path(".acdd/cold.sqlite");
+        let _ = std::fs::remove_file(&database);
+        ws.build_to(&database);
+        snapshot(&reader::open(&database, ws.root()).unwrap())
+    };
+    for (step, path, source, projected) in [
+        (
+            "ordinary helper signature edit",
+            "src/helper.rs",
+            Some("pub fn one() -> u8 { 1 }\n".to_owned()),
+            true,
+        ),
+        (
+            "macro edit adds a generated method",
+            "src/macros.rs",
+            Some(macros_source("#[macro_export]\n", "make")),
+            true,
+        ),
+        (
+            "last invocation removed",
+            "src/consumer.rs",
+            Some("pub fn run() {}\n".to_owned()),
+            false,
+        ),
+        (
+            "invocation restored",
+            "src/consumer.rs",
+            Some(invoking.to_owned()),
+            true,
+        ),
+        (
+            "macro loses its export",
+            "src/macros.rs",
+            Some(macros_source("", "make")),
+            false,
+        ),
+        ("macro definition deleted", "src/macros.rs", None, false),
+    ] {
+        match source {
+            Some(source) => ws.write(path, &source),
+            None => ws.remove(path),
+        }
+        ws.delta(&[path]);
+        let delta = snapshot(&ws.open());
+        assert_eq!(delta, cold_snapshot(&ws), "{step}");
+        let widget_projected = delta
+            .iter()
+            .any(|row| row.contains("\"src.consumer.Widget\""));
+        assert_eq!(widget_projected, projected, "{step}");
+    }
+}

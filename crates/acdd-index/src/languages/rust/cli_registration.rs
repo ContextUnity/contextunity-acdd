@@ -93,7 +93,7 @@ fn build_scope_frames(node: Syntax<'_>, source: &str) -> Vec<RegistrationScopeFr
 
 fn extract_derive_paths(node: Syntax<'_>, source: &str) -> Vec<String> {
     let mut derives = Vec::new();
-    super::macros::for_each_preceding_attribute(node, |attr| {
+    super::macros::derives::for_each_preceding_attribute(node, |attr| {
         let raw = compact(text(attr, source));
         if let Some(inner) = raw
             .strip_prefix("#[derive(")
@@ -137,7 +137,7 @@ fn unwrap_wrapper_type(mut ty: Syntax<'_>, source: &str) -> Option<String> {
 
 fn has_field_marker(fd: Syntax<'_>, source: &str, attr_name: &str, marker: &str) -> bool {
     let mut matched = false;
-    super::macros::for_each_preceding_attribute(fd, |attr| {
+    super::macros::derives::for_each_preceding_attribute(fd, |attr| {
         if matched {
             return;
         }

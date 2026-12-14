@@ -10,7 +10,7 @@ use crate::db::{
 };
 use crate::languages::{self, dependency_registry::DependencyRegistry, module_name};
 use crate::linker;
-use crate::models::{stable_hash64, FileEntry};
+use crate::models::{details::carries_macro_projection_state, stable_hash64, FileEntry};
 use crate::scanner;
 use crate::typed_facts::{decode_facts, TypedFacts};
 use acdd_core::config::{self, Adapter};
@@ -48,6 +48,8 @@ pub(super) struct DeltaFrontiers<'a> {
     pub(super) replace_files: BTreeSet<String>,
     pub(super) component_owners: BTreeMap<String, String>,
     pub(super) load_owners: BTreeSet<String>,
+    /// Workspaces whose Rust files are all hydrated for cross-module macro projection.
+    pub(super) macro_workspaces: BTreeSet<String>,
     pub(super) loaded_fact_files: usize,
     pub(super) extract_ms: f64,
 }
@@ -98,6 +100,8 @@ pub(super) fn compute_delta_frontiers<'a>(
         &inventory,
         &previous,
     )?;
+    let macro_workspaces =
+        macro_projection_workspaces(admission, &facts, &old_modified_facts, &inventory)?;
     drop(old_modified_facts);
 
     let loaded_fact_files = expand_import_frontier(
@@ -122,7 +126,7 @@ pub(super) fn compute_delta_frontiers<'a>(
     )?;
     affected.extend(replace_files.iter().cloned());
 
-    let load_owners = expand_template_and_named_frontiers(
+    let mut load_owners = expand_template_and_named_frontiers(
         admission,
         &facts,
         &changed_resolution,
@@ -130,6 +134,16 @@ pub(super) fn compute_delta_frontiers<'a>(
         &previous,
         &mut affected,
     )?;
+    load_owners.load_owners.extend(
+        inventory
+            .iter()
+            .filter(|(path, file)| {
+                file.language == "rust"
+                    && !facts.contains_key(**path)
+                    && macro_workspaces.contains(languages::workspace_path(path).0)
+            })
+            .map(|(path, _)| (*path).to_owned()),
+    );
 
     Ok(DeltaFrontiers {
         frontier_tables,
@@ -140,6 +154,7 @@ pub(super) fn compute_delta_frontiers<'a>(
         replace_files,
         component_owners,
         load_owners: load_owners.load_owners,
+        macro_workspaces,
         loaded_fact_files,
         extract_ms,
     })
@@ -837,4 +852,26 @@ fn expand_template_and_named_frontiers(
         named_candidates,
         load_owners,
     })
+}
+
+/// Workspaces whose full Rust macro context cross-module projection must see: those where a modified
+/// or deleted file carried macro templates, pending invocations or `#[macro_use]` before or after the change.
+fn macro_projection_workspaces(
+    admission: &DeltaAdmission,
+    facts: &BTreeMap<String, TypedFacts>,
+    old_modified_facts: &BTreeMap<String, TypedFacts>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+) -> Result<BTreeSet<String>> {
+    let deleted = admission
+        .modified
+        .iter()
+        .filter(|path| !inventory.contains_key(path.as_str()));
+    let old_deleted = load_frontier_local_facts(&admission.admitted, deleted.map(String::as_str))?;
+    Ok(facts
+        .iter()
+        .chain(old_modified_facts)
+        .chain(old_deleted.iter().map(|(path, typed)| (path, typed)))
+        .filter(|(_, typed)| carries_macro_projection_state(&typed.facts))
+        .map(|(path, _)| languages::workspace_path(path).0.to_owned())
+        .collect())
 }
