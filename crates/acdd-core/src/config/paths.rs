@@ -1,6 +1,6 @@
 //! Workspace path resolution, DB/memory budget resolution, and root scope checks.
 
-use super::constants::{ACDD_CONFIG_FILE, DEFAULT_CODE_DB};
+use super::constants::{ACDD_CONFIG_FILE, DEFAULT_CODE_DB, WORKSPACE_MANIFEST_NAMES};
 use super::schema::{Adapter, ScannerLimits};
 use crate::fs::checked_child;
 use crate::platform::sys::memory_budget_bytes;
@@ -240,10 +240,9 @@ pub fn check_root_scope(root: &Path, allow_broad: bool) -> std::io::Result<()> {
 
     let is_git_repo = root.join(".git").exists();
     let has_manifest = root.join(ACDD_CONFIG_FILE).exists()
-        || root.join("Cargo.toml").exists()
-        || root.join("package.json").exists()
-        || root.join("pyproject.toml").exists()
-        || root.join("go.mod").exists();
+        || WORKSPACE_MANIFEST_NAMES
+            .iter()
+            .any(|name| root.join(name).exists());
 
     if !is_git_repo && !has_manifest {
         if let Some(git_subdirs) = has_multiple_git_subdirs(root) {

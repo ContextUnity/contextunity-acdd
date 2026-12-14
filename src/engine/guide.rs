@@ -2,7 +2,10 @@
 
 use super::init;
 use acdd_core::lint::LintCategory;
-use acdd_index::{db::analyze::AnalyzeMode, scanner};
+use acdd_index::{
+    db::{analyze::AnalyzeMode, CodeMapReader},
+    scanner,
+};
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -30,17 +33,19 @@ pub fn run(root: &Path, topic: &str, force: bool) -> Result<Value> {
     }
     let explicit_config = std::env::var_os("ACDD_CONFIG").map(std::path::PathBuf::from);
     let adapter = scanner::load_adapter(&root, explicit_config.as_deref())?;
-    run_with_adapter(&root, topic, force, &adapter)
+    run_with_adapter(&root, topic, force, &adapter, None)
 }
 
-/// Produce the same guide from an already resolved CLI or MCP adapter.
+/// Produce the same guide from an already resolved CLI or MCP adapter; the `lint` topic reads
+/// persisted rules from the caller-admitted `reader`.
 pub fn run_with_adapter(
     root: &Path,
     topic: &str,
     force: bool,
     adapter: &scanner::Adapter,
+    reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
-    run_with_adapter_mode(root, topic, force, false, adapter)
+    run_with_adapter_mode(root, topic, force, false, adapter, reader)
 }
 
 /// Produce guide content using an already resolved adapter, optionally formatted for CLI-only callers (`cli_only`).
@@ -50,6 +55,7 @@ pub fn run_with_adapter_mode(
     force: bool,
     cli_only: bool,
     adapter: &scanner::Adapter,
+    reader: Option<&CodeMapReader>,
 ) -> Result<Value> {
     let root = scanner::canonical_root(root)?;
     let topic = topic.trim();
@@ -64,7 +70,16 @@ pub fn run_with_adapter_mode(
     {
         return Ok(json!({}));
     }
-    let mut value = if cli_only {
+    let mut value = if topic == "lint" {
+        let catalog = acdd_index::db::lint::rule_catalog(
+            reader,
+            Some(&adapter.architecture),
+            None,
+            None,
+            None,
+        )?;
+        serde_json::to_value(&catalog)?
+    } else if cli_only {
         topic_value_cli(&root, topic, adapter)?
     } else {
         topic_value(&root, topic, adapter)?
@@ -203,7 +218,7 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             }))
         }
         "adapter" => Ok(json!({
-            "filename": "acdd.yaml",
+            "filename": acdd_core::config::ACDD_CONFIG_FILE,
             "template": init::TEMPLATE,
             "keys": [
                 "preset",
@@ -311,21 +326,6 @@ fn topic_value(root: &Path, topic: &str, adapter: &scanner::Adapter) -> Result<V
             "examples": ["fn $NAME($$$ARGS) {}", "client.fetch($ARG)", "@$DEC\ndef $NAME($$$ARGS):", "<div id=\"$ID\">$$$CHILDREN</div>"],
             "diagnostics": "Unsupported fragments and invalid syntax return a structured diagnostic with language, error span, actionable hint, and profile examples."
         })),
-        "lint" => {
-            let db_path = acdd_core::config::resolve_code_db_path(root, None);
-            let reader = db_path
-                .is_file()
-                .then(|| acdd_index::db::CodeMapReader::open(&db_path, root).ok())
-                .flatten();
-            let catalog = acdd_index::db::lint::rule_catalog(
-                reader.as_ref(),
-                Some(&adapter.architecture),
-                None,
-                None,
-                None,
-            )?;
-            Ok(serde_json::to_value(&catalog)?)
-        }
         "validate" => {
             let scan = scanner::scan_with_adapter(root, adapter)?;
             Ok(json!({

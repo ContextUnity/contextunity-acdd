@@ -92,11 +92,11 @@ fn is_rule_id_ref(token: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
     }
-    const FILE_EXTS: &[&str] = &[
-        ".rs", ".py", ".ts", ".js", ".md", ".yaml", ".yml", ".json", ".toml", ".sh", ".html",
-        ".css", ".txt", ".sqlite",
-    ];
-    if FILE_EXTS.iter().any(|ext| token.ends_with(ext)) {
+    if crate::languages::for_path(std::path::Path::new(token)).is_some()
+        || [".md", ".txt", ".sqlite"]
+            .iter()
+            .any(|ext| token.ends_with(ext))
+    {
         return false;
     }
     use acdd_core::lint::RuleDecl;

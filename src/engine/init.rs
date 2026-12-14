@@ -55,7 +55,7 @@ const CANONICAL_GITIGNORE_BLOCK: &str = "\
 
 /// Initialize `acdd.yaml`, `.acdd/workflows/default.yaml` (`inherit: code` or `inherit: base`), and canonical `.gitignore` block.
 pub fn initialize(root: &Path, force: bool) -> Result<Value> {
-    let acdd_yaml = root.join("acdd.yaml");
+    let acdd_yaml = root.join(acdd_core::config::ACDD_CONFIG_FILE);
     let workflow_yaml = root.join(".acdd/workflows/default.yaml");
 
     if acdd_yaml.exists() && workflow_yaml.exists() && !force {

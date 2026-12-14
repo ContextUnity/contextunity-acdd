@@ -2,7 +2,6 @@ use anyhow::{Context, Result};
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 struct Link {
     target: String,
@@ -464,53 +463,21 @@ fn line_range(anchor: &str) -> Option<Result<(usize, usize)>> {
 }
 
 fn collect_doc_files(root: &Path, scoped_rel_paths: Option<&[String]>) -> Result<Vec<PathBuf>> {
-    let mut ignored_names = acdd_core::config::load_adapter(root, None)
+    std::fs::metadata(root)
+        .with_context(|| format!("failed to read docs check root {}", root.display()))?;
+    let ignored_names = acdd_core::config::load_checkout_adapter(root)
         .map(|adapter| adapter.ignored_names)
         .unwrap_or_default();
-    ignored_names.extend(
-        ["target", ".git", ".worktrees", ".acdd"]
-            .into_iter()
-            .map(str::to_owned),
-    );
-    let ignored_globs: Vec<String> = ignored_names
-        .iter()
-        .filter(|pat| {
-            pat.contains('/') || pat.contains('*') || pat.contains('?') || pat.contains('{')
-        })
-        .cloned()
-        .collect();
+    let options = crate::scanner::WalkOptions {
+        prune_acdd_dirs: true,
+        ..Default::default()
+    };
     let mut files = Vec::new();
-    for entry in WalkDir::new(root).into_iter().filter_entry(|entry| {
-        if entry.depth() == 0 {
-            return true;
-        }
-        let name = entry.file_name().to_string_lossy();
-        if ignored_names.contains(name.as_ref()) {
-            return false;
-        }
-        if !ignored_globs.is_empty() {
-            let rel = entry
-                .path()
-                .strip_prefix(root)
-                .unwrap_or(entry.path())
-                .to_string_lossy()
-                .replace('\\', "/");
-            if ignored_globs
-                .iter()
-                .any(|pat| acdd_core::path_policy::glob_matches(pat, &rel))
-            {
-                return false;
-            }
-        }
-        true
-    }) {
-        let entry = entry?;
-        if !entry.file_type().is_file()
-            || !acdd_core::fs::is_doc_path(&entry.path().to_string_lossy())
-        {
+    for path in crate::scanner::try_workspace_files_ignoring(root, options, ignored_names) {
+        let path = path?;
+        if !acdd_core::fs::is_doc_path(&path.to_string_lossy()) {
             continue;
         }
-        let path = entry.into_path();
         if let Some(scope) = scoped_rel_paths.filter(|s| !s.is_empty()) {
             let rel = path
                 .strip_prefix(root)

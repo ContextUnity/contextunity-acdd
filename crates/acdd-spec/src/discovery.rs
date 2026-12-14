@@ -19,6 +19,7 @@ use acdd_core::git::{
     git_common_dir, list_git_tree_entries_multi, read_git_blobs_utf8_batch, resolve_git_tree_oid,
     GitTreeEntry,
 };
+use acdd_core::path_policy::should_skip_walk_dir;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -664,6 +665,8 @@ fn collect_workspace_specs_cached_inner(
         collections: &'a BTreeMap<String, SpecConfig>,
         schema_digest: &'a [u8; 32],
         strict_dep_syntax: bool,
+        ignored_names: &'a BTreeSet<String>,
+        gitignored: &'a BTreeSet<String>,
     }
 
     fn walk(
@@ -714,6 +717,9 @@ fn collect_workspace_specs_cached_inner(
                 .strip_prefix(ctx.root)
                 .map(|r| r.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_else(|_| path.to_string_lossy().replace('\\', "/"));
+            if ctx.gitignored.contains(&rel_str) {
+                continue;
+            }
             let ft = match entry.file_type() {
                 Ok(ft) => ft,
                 Err(err) => {
@@ -736,11 +742,11 @@ fn collect_workspace_specs_cached_inner(
                 continue;
             }
             if ft.is_dir() {
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_none_or(|name| !ctx.col.is_ignored_dir_name(name))
-                {
+                let parent = dir.file_name().and_then(|name| name.to_str());
+                if entry.file_name().to_str().is_none_or(|name| {
+                    !ctx.col.is_ignored_dir_name(name)
+                        && !should_skip_walk_dir(parent, name, ctx.ignored_names)
+                }) {
                     walk(ctx, &path, found, errors, parsed);
                 }
                 continue;
@@ -814,6 +820,10 @@ fn collect_workspace_specs_cached_inner(
     let mut found = BTreeMap::new();
     let mut errors = Vec::new();
     let collections_bytes = serde_json::to_vec(collections).unwrap_or_default();
+    let ignored_names = acdd_core::config::load_checkout_adapter(root)
+        .map(|adapter| adapter.ignored_names)
+        .unwrap_or_default();
+    let gitignored = acdd_core::git::collect_gitignored_paths(root);
     for (col_name, col) in collections {
         if let Err(err) = resolve_spec_schema(None, Some((col_name, col)), collections) {
             errors.push(WorkspaceSpecScanError {
@@ -850,6 +860,8 @@ fn collect_workspace_specs_cached_inner(
             collections,
             schema_digest: &schema_digest,
             strict_dep_syntax,
+            ignored_names: &ignored_names,
+            gitignored: &gitignored,
         };
         for dir in dirs {
             walk(&ctx, &dir, &mut found, &mut errors, parsed);

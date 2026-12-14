@@ -69,3 +69,19 @@ pub const DEFAULT_IGNORED_NAMES: &[&str] = &[
     "out",
     ".output",
 ];
+
+/// Exact manifest filenames whose presence marks a workspace root; each must match a
+/// registered dependency parser pattern (`MANIFEST_PARSERS` in `acdd-index`, parity-tested).
+pub const WORKSPACE_MANIFEST_NAMES: &[&str] = &[
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "composer.json",
+    "Gemfile",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "CMakeLists.txt",
+    "meson.build",
+];

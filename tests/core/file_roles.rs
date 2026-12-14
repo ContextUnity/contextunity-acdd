@@ -295,10 +295,7 @@ fn file_roles_edit_changes_adapter_identity_forces_cold_rebuild_and_invalidates_
         ("acdd.yaml", "roots: [src]\n"),
         ("src/lib.rs", "pub fn lib_fn() {}\n"),
     ]);
-    let (db, cache) = (
-        workspace.db(),
-        workspace.path(".acdd/cache"),
-    );
+    let (db, cache) = (workspace.db(), workspace.path(".acdd/cache"));
     let identity = || {
         acdd_core::config::load_checkout_adapter(workspace.root())
             .unwrap()

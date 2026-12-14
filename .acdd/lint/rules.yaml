@@ -89,11 +89,8 @@ rules:
       external_symbols: ["walkdir"]
     owner_paths:
       - "crates/acdd-index/src/scanner/**"
-      - "crates/acdd-index/src/docs_check.rs"
-      - "src/state_bridge/docs_domain/walk.rs"
-      - "src/state_bridge/common.rs"
-    message: "walkdir traversal is confined to canonical scanner, docs_check, docs_domain/walk, and state_bridge/common owners"
-    fix: "Delegate directory traversal to acdd_index::scanner or src/state_bridge/common.rs instead of calling walkdir directly."
+    message: "walkdir traversal is confined to the canonical scanner owner"
+    fix: "Delegate directory traversal to acdd_index::scanner (workspace_files_ignoring) instead of calling walkdir directly."
     examples:
       fail:
         - path: "src/cli/sample.rs"
@@ -118,7 +115,54 @@ rules:
       external_symbols: ["ignore"]
     owner_paths:
       - "crates/acdd-index/src/scanner/**"
-    message: "ignore-crate walks and gitignore/override matchers are built only by acdd_index::scanner (workspace_files, PathPatterns)"
+    message: "ignore-crate walks and gitignore/override matchers are built only by acdd_index::scanner (workspace_files, workspace_files_ignoring, PathPatterns)"
+    fix: "Walk through acdd_index::scanner::workspace_files_ignoring instead of building an ignore::WalkBuilder."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            use ignore::WalkBuilder;
+            pub fn bad() { let _ = WalkBuilder::new("."); }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good() -> usize { 0 }
+      skip:
+        - path: "crates/acdd-index/src/scanner/sample.rs"
+          code: |
+            use ignore::WalkBuilder;
+            pub fn allowed() { let _ = WalkBuilder::new("."); }
+
+  - id: ARCH-READ-DIR-WALK-SINGLE-OWNER
+    invariant: INV-CANONICAL-WALK-OWNER
+    severity: error
+    kind: ast_pattern
+    from:
+      paths: ["src/**", "crates/**"]
+      exclude_paths:
+        - "crates/acdd-index/src/scanner/**"
+        - "crates/acdd-spec/src/discovery.rs"
+        - "crates/acdd-state/src/workflow/validate/refs.rs"
+        - "crates/*/build.rs"
+      languages: ["rust"]
+    ast_pattern:
+      any_of: ["std::fs::read_dir($P)", "fs::read_dir($P)"]
+      inside: "while let Some($DIR) = $STACK.pop() { $$$ }"
+    message: "Stack-driven recursive read_dir walkers belong to the canonical walk owners (scanner, and the pure should_skip_walk_dir walkers in acdd-spec discovery and acdd-state workflow refs)"
+    fix: "Walk through acdd_index::scanner::workspace_files_ignoring, or apply acdd_core::path_policy::should_skip_walk_dir in a pure-crate walker."
+    examples:
+      fail:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn bad() { let mut stack = vec![std::path::PathBuf::new()]; while let Some(dir) = stack.pop() { let _ = std::fs::read_dir(&dir); } }
+      pass:
+        - path: "src/cli/sample.rs"
+          code: |
+            pub fn good() { let _ = std::fs::read_dir("."); }
+      skip:
+        - path: "crates/acdd-spec/src/discovery.rs"
+          code: |
+            pub fn owner() { let mut stack = vec![std::path::PathBuf::new()]; while let Some(dir) = stack.pop() { let _ = std::fs::read_dir(&dir); } }
 
   - id: ARCH-PATH-NORMALIZE-SINGLE-OWNER
     invariant: INV-CANONICAL-PATH-NORMALIZATION

@@ -342,13 +342,20 @@ fn has_extension_ci(rel_path: &str, expected: &str) -> bool {
 /// Return `true` if a directory entry encountered during a workspace walk should be skipped.
 ///
 /// Skips VCS/build/dependency directories (`.git`, `.worktrees`, `target`, `node_modules`, `.venv`)
-/// and ephemeral `.acdd/{run,tmp,extraction-cache}` subdirectories.
-pub fn should_skip_walk_dir(parent_dir_name: Option<&str>, dir_name: &str) -> bool {
+/// ephemeral `.acdd/{run,tmp,extraction-cache}` subdirectories, and every configured
+/// `ignored_names` entry (the adapter set, which already merges `DEFAULT_IGNORED_NAMES`) except
+/// `.acdd` itself, whose collection roots stay enterable.
+pub fn should_skip_walk_dir(
+    parent_dir_name: Option<&str>,
+    dir_name: &str,
+    ignored_names: &BTreeSet<String>,
+) -> bool {
     matches!(
         dir_name,
         ".git" | ".worktrees" | "target" | "node_modules" | ".venv"
-    ) || (parent_dir_name == Some(".acdd")
-        && matches!(dir_name, "run" | "tmp" | "extraction-cache"))
+    ) || (dir_name != ".acdd" && ignored_names.contains(dir_name))
+        || (parent_dir_name == Some(".acdd")
+            && matches!(dir_name, "run" | "tmp" | "extraction-cache"))
 }
 
 /// Return `true` if `rel_path` has a `.json` file extension (case-insensitive, APFS-safe).
@@ -1097,10 +1104,13 @@ mod tests {
             (Some("src"), "run", false),
             (Some("src"), "tmp", false),
             (None, "docs", false),
+            (None, "build", true),
+            (Some("src"), ".acdd", false),
         ];
+        let ignored = BTreeSet::from(["build".to_owned(), ".acdd".to_owned()]);
         for &(parent, dir, expected) in cases {
             assert_eq!(
-                should_skip_walk_dir(parent, dir),
+                should_skip_walk_dir(parent, dir, &ignored),
                 expected,
                 "should_skip_walk_dir({parent:?}, {dir:?})"
             );

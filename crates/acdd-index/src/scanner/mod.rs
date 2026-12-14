@@ -16,7 +16,10 @@ use crate::models::FileEntry;
 pub use crate::models::INDEX_SEMANTICS_VERSION;
 pub use acdd_core::config::ENGINE_SCHEMA_VERSION;
 pub use acdd_core::config::*;
-pub use traverse::{workspace_files, PathPatterns, WalkOptions};
+pub use traverse::{
+    nested_files_ignoring, skips_rel_path, try_workspace_files_ignoring, workspace_files,
+    workspace_files_ignoring, PathPatterns, WalkOptions,
+};
 pub use walk::{dependency_manifests_for_build, is_rel_path_ignored};
 use walk::{error, language, walk_candidate_paths, WatchedEntries};
 

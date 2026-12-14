@@ -450,7 +450,12 @@ impl DocsDomainProvider {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        for p in collect_profile_dir_files(&req.worktree, &worktree_adapter.workflows_dirs, 2) {
+        for p in collect_profile_dir_files(
+            &req.worktree,
+            &worktree_adapter.ignored_names,
+            &worktree_adapter.workflows_dirs,
+            2,
+        ) {
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
             if matches!(ext, "yaml" | "yml") {
                 if let Ok(rel) = p.strip_prefix(&req.worktree) {

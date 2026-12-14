@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::traverse::{workspace_walk, WalkOptions};
+use super::traverse::{skips_entry, workspace_walk, WalkOptions};
 use acdd_core::config::Adapter;
 use acdd_core::fs::checked_child;
 
@@ -114,6 +114,7 @@ fn walk_non_symlinked(
         }
         !item.path_is_symlink()
             && !ignored.contains(&item.file_name().to_string_lossy().to_string())
+            && !skips_entry(item, &watch_root, &ignored)
     })
 }
 
@@ -230,7 +231,7 @@ pub(super) fn walk_candidate_paths(
         return Ok(Vec::new());
     }
 
-    let configuration_paths: BTreeSet<_> = [root.join("acdd.yaml")]
+    let configuration_paths: BTreeSet<_> = [root.join(acdd_core::config::ACDD_CONFIG_FILE)]
         .into_iter()
         .chain(adapter.adapter_path.iter().cloned())
         .collect();

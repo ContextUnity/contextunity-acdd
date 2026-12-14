@@ -109,7 +109,7 @@ The shared body traversal replaces recursive declaration-body binding, value-flo
 > Invariant: Shared infrastructure, validation, Git execution, surface compatibility, and graph hygiene have canonical single owners across the workspace.
 > - INV-SINGLE-OWNER: Shared workspace configuration (`acdd_core::config`), error taxonomy (`acdd_core::errors`), path confinement and brace-aware glob matching (`acdd_core::{fs, path_policy}`), advisory locking (`acdd_core::platform::lock`), system/telemetry primitives (`acdd_core::{platform::{sys, telemetry}, format}`), and `validate`/`WhenExpr` (`acdd_state`) have one canonical owner with zero downstream duplicates. [`glob_matches`](../../crates/acdd-core/src/path_policy.rs) [`load_adapter`](../../crates/acdd-core/src/config/loader.rs)
 > - INV-FILE-ROLE-SINGLE-OWNER: Every test, bench, archive, generated, and documentation decision goes through `acdd_core::file_roles::FileRoleClassifier` (one case policy; declared `file_roles:` patterns, framework `test_context_paths`, and documentation roots as inputs; declared `production` wins over built-in conventions). The index persists the role as `files.file_role` at ingest, `files.is_test` and `nodes.is_test` (syntax evidence OR role) derive from it, and lint, analysis, reader, and `acdd-state` budget consumers read the persisted columns, calling `classify_path` only for live paths without a `files` row. [`FileRoleClassifier`](../../crates/acdd-core/src/file_roles.rs)
-> - INV-CANONICAL-WALK-OWNER: Directory walks and gitignore-syntax matching (sensitive policies, search globs) are built only by `acdd_index::scanner`; no other module constructs `ignore` walkers, gitignore, or override matchers (`ARCH-WALK-SINGLE-OWNER` in `.acdd/lint/rules.yaml`). [`workspace_files`](../../crates/acdd-index/src/scanner/traverse.rs) [`PathPatterns`](../../crates/acdd-index/src/scanner/traverse.rs)
+> - INV-CANONICAL-WALK-OWNER: Directory walks and gitignore-syntax matching (sensitive policies, search globs) are built only by `acdd_index::scanner`; no other module constructs `ignore` walkers, gitignore, or override matchers (`ARCH-WALK-SINGLE-OWNER` in `.acdd/lint/rules.yaml`). Every workspace file walk, including the host `state_bridge` collection and digest walkers, goes through [`workspace_files_ignoring`](../../crates/acdd-index/src/scanner/traverse.rs) and `should_skip_walk_dir` (`ARCH-WALKDIR-SINGLE-OWNER` confines `walkdir` to the scanner; `ARCH-READ-DIR-WALK-SINGLE-OWNER` confines stack-driven `read_dir` walks to the spec and workflow-ref owners). [`workspace_files`](../../crates/acdd-index/src/scanner/traverse.rs) [`PathPatterns`](../../crates/acdd-index/src/scanner/traverse.rs)
 > - INV-CANONICAL-PATH-NORMALIZATION: Workspace-relative path and pattern normalization goes through `acdd_core::path_policy`; production code does not hand-roll `trim_start_matches("./")` prefix trimming (`ARCH-PATH-NORMALIZE-SINGLE-OWNER`). [`normalize_rel_path`](../../crates/acdd-core/src/path_policy.rs) [`normalize_rel_path_or_root`](../../crates/acdd-core/src/path_policy.rs)
 > - INV-NO-FS-TESTS-IN-CRATE-SRC: Filesystem and tempdir tests live in canonical `tests/` binaries; in `src/` and crate sources, inline tests included, only `acdd_core::fs` calls `std::env::temp_dir()`, only the `acdd-state` test-support harness uses `tempfile`, and `ScopedTempDir::create` is confined to its production owners (`acdd_core::{fs,git}`, `acdd_index` `db/reader/open.rs`, `acdd_state` `git_ops/{commit,exec,integrate,snapshot}.rs`, `usecases/queries.rs`, and `harness.rs`) (`ARCH-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER`, `ARCH-TEMPFILE-SINGLE-OWNER`). [`temp_dir_root`](../../crates/acdd-core/src/fs.rs) [`RunHarness`](../../crates/acdd-state/src/harness.rs)
 > - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git.rs` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git.rs)
@@ -157,7 +157,7 @@ examples:
         pub fn owner() { let _ = Command::new("git"); }
 ```
 
-Host transport and presentation callers (`src/cli`, `src/mcp`, `src/engine`) open the code-map through `WorkspaceServices` (`open_locked_codemap`, `open_or_rebuild_codemap`, `open_strict_readonly_codemap`). `src/mcp/server/admission.rs` is the MCP connection-cache owner and opens it directly. `src/mcp/tools/code_tools.rs` (delta-read snapshot with the request-root fallback) and `src/engine/guide.rs` (`src/engine` cannot import `src/state_bridge` under `ARCH-ENGINE-PURE`) are tracked exceptions excluded from these rules; routing them through `WorkspaceServices` is debt to remove in a follow-up. `src/state_bridge/**` is the composition root itself and is outside these rules.
+Host transport and presentation callers (`src/cli`, `src/mcp`, `src/engine`) open the code-map through `WorkspaceServices` (`open_locked_codemap`, `open_or_rebuild_codemap`, `open_strict_readonly_codemap`). `src/mcp/server/admission.rs` is the MCP connection-cache owner and opens it directly. The MCP delta read (`src/mcp/tools/code_tools.rs`) takes its snapshot from the `state_bridge` owner (`open_strict_readonly_code_snapshot`, worktree first, primary checkout fallback), and `src/engine/guide.rs` takes its reader from its caller (`src/engine` cannot import `src/state_bridge` under `ARCH-ENGINE-PURE`); neither opens the code-map itself. `WorkspaceServices::open_or_rebuild_codemap` and `open_locked_codemap` resolve one code-map path. `src/state_bridge/**` is the composition root itself and is outside these rules.
 
 ```acdd-rule
 id: INV-WORKSPACE-SERVICES-SINGLE-OWNER
@@ -166,7 +166,7 @@ severity: error
 kind: ast_pattern
 from:
   paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
-  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  exclude_paths: ["src/mcp/server/admission.rs"]
   languages: ["rust"]
 ast_pattern:
   any_of:
@@ -202,7 +202,7 @@ severity: error
 kind: ast_pattern
 from:
   paths: ["src/cli/**", "src/mcp/**", "src/engine/**"]
-  exclude_paths: ["src/mcp/server/admission.rs", "src/mcp/tools/code_tools.rs", "src/engine/guide.rs"]
+  exclude_paths: ["src/mcp/server/admission.rs"]
   languages: ["rust"]
 ast_pattern:
   any_of:

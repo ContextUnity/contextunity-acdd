@@ -832,3 +832,66 @@ fn four_tier_relevance_ranking_budget_eviction_and_markdown_rendering() {
         .collect();
     assert_eq!(utf8_paths, vec!["docs/utf8_notes/u1.md"]);
 }
+
+#[test]
+fn walk_policy_prunes_default_and_configured_ignores_in_spec_and_workflow_walks() {
+    let dir = ScopedTempDir::create("acdd_walk_policy").unwrap();
+    let root = dir.path();
+    let pruned = ["build", "dist", ".venv", ".worktrees/wt", "custom"];
+    write_files(
+        root,
+        &[
+            ("acdd.yaml", "ignore:\n  - custom\n"),
+            (".gitignore", "ignored/\n"),
+        ],
+    );
+    assert!(acdd_core::git::git_command(root, &["init", "-q"])
+        .unwrap()
+        .status
+        .success());
+    for pruned_dir in pruned.iter().copied().chain(["ignored", "keep"]) {
+        // Pruned directories hold both an invalid spec (under the spec root) and a plain file.
+        let spec_dir = format!("docs/milestones/{pruned_dir}/bad.md");
+        let plain = format!("{pruned_dir}/x.txt");
+        write_files(root, &[(&spec_dir, "not a spec\n"), (&plain, "x\n")]);
+    }
+
+    let adapter = load_adapter(root, None).unwrap();
+    let cols = effective_spec_collections(&adapter.specs);
+    let scan = acdd_spec::discovery::collect_workspace_specs(root, &cols);
+    let error_paths: Vec<&str> = scan.errors.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(error_paths, ["docs/milestones/keep/bad.md"]);
+
+    let workflow = r#"version: 2
+inherit: base
+paths:
+  pruned: ["build/**", "dist/**", ".venv/**", ".worktrees/**", "custom/**"]
+  ignored_only: ["ignored/**"]
+  kept: ["keep/**"]
+agents:
+  worker: { mode: subagent }
+gates:
+  - id: review
+    agent: worker
+    proof: none
+"#;
+    let wf = resolve_workflow_from_str_with_dirs(workflow, "walk", None, Some(root), None, None)
+        .unwrap();
+    let mut warnings: Vec<Value> = Vec::new();
+    collect_workflow_glob_warnings(root, "wf.yaml", &wf, &cols, &mut warnings);
+    let lenses: Vec<&str> = warnings
+        .iter()
+        .filter(|w| w["code"] == "EMPTY_GLOB_MATCH")
+        .filter_map(|w| w["lens"].as_str())
+        .filter(|lens| {
+            ["pruned", "ignored_only", "kept"]
+                .iter()
+                .any(|n| lens.ends_with(n))
+        })
+        .collect();
+    assert_eq!(
+        lenses,
+        ["paths.ignored_only", "paths.pruned"],
+        "{warnings:?}"
+    );
+}
