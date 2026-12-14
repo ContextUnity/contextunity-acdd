@@ -2,9 +2,7 @@
 
 use crate::ast::literals::for_each_string_literal;
 use crate::db::lint::design_depth::common::push_violation;
-use crate::db::lint::types::{
-    is_archived_path, is_generated_path, ArchSourceProvider, LintIndexData, LintViolation,
-};
+use crate::db::lint::types::{ArchSourceProvider, LintIndexData, LintViolation};
 use crate::db::source::VerifiedSourceCache;
 use crate::languages::vocabulary::{loaded, Knowledge};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption, ZoneSelector};
@@ -50,7 +48,7 @@ pub(in crate::db::lint) fn collect_language_hardcode(
             continue;
         };
         let production =
-            !is_archived_path(path) && !is_generated_path(path) && !index.is_file_test(path);
+            !file.role.is_archive() && !file.role.is_generated() && !file.role.is_test();
         let in_zone = in_memory || zones.matches_path(path, &arch.zones);
         if !(production && in_zone && index.scope.in_scope(path)) {
             continue;

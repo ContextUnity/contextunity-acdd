@@ -434,8 +434,9 @@ pub(super) fn build_pre_edit_shield(
         .and_then(|p| p["implementations"].as_u64())
         .unwrap_or(0);
     let is_protected = gov.is_some_and(|g| g.protected);
-    let is_archive = path.contains("/archive/") || path.starts_with("archive/");
-    let is_doc = path.ends_with(".md") || path.ends_with(".markdown") || path.starts_with("docs/");
+    let role = acdd_core::file_roles::classify_path(path);
+    let is_archive = role.is_archive();
+    let is_doc = role.is_doc();
     let mut parts: Vec<String> = Vec::new();
     match mode {
         ReadMode::Outline => {

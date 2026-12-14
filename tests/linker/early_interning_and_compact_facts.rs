@@ -124,8 +124,9 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
     let mut cold_catalog: BTreeMap<String, TypedFacts> = BTreeMap::new();
     let mut decoded_catalog: BTreeMap<String, TypedFacts> = BTreeMap::new();
     for &(path, language, source) in &files {
+        let role = acdd_core::file_roles::classify_path(path);
         let extracted =
-            ast::extract_typed_with_registry(path, language, source, &registry).unwrap();
+            ast::extract_typed_with_registry(path, language, source, role, &registry).unwrap();
         let encoded = encode_facts(&extracted).unwrap();
         assert!(encoded.starts_with(b"ACDD-LOCAL-FACTS\0\x07"));
         let mut decoded = decode_facts(&encoded).unwrap();
@@ -269,7 +270,14 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
         workspace.write(format!("source/{path}"), &source);
         large.insert(
             path.clone(),
-            ast::extract_typed_with_registry(&path, language, &source, &registry).unwrap(),
+            ast::extract_typed_with_registry(
+                &path,
+                language,
+                &source,
+                Default::default(),
+                &registry,
+            )
+            .unwrap(),
         );
     }
     let path = "guide.md";

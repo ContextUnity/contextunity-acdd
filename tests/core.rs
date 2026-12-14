@@ -29,6 +29,8 @@ mod edge_aggregation;
 mod fact_persistence;
 #[path = "core/file_locks.rs"]
 mod file_locks;
+#[path = "core/file_roles.rs"]
+mod file_roles;
 #[path = "core/fs_confinement.rs"]
 mod fs_confinement;
 #[path = "core/git_worktrees.rs"]

@@ -1,8 +1,7 @@
 use super::fixtures::builtin_rule;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
-use crate::db::lint::types::{
-    is_archived_path, IndexedEdge, IndexedNode, LintViolation, RuleSource,
-};
+use crate::db::lint::types::{IndexedEdge, IndexedNode, LintViolation, RuleSource};
+use crate::db::schema::not_archived_sql;
 use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeConfidence, EdgeKind};
 use acdd_core::lint::{
@@ -70,23 +69,20 @@ pub(in crate::db::lint) fn load_indexed_doc_rules(
     conn: &Connection,
 ) -> Result<Vec<(RuleSource, Value)>> {
     let like_pattern = format!("%{}%", NodeDetailKey::ARCH_RULES);
-    let mut stmt = conn.prepare(
+    let not_archived = not_archived_sql("p.path");
+    let mut stmt = conn.prepare(&format!(
         "SELECT p.path, n.details
          FROM nodes n
          JOIN path_dictionary p ON p.path_id = n.path_id
          WHERE n.kind = 'document'
            AND n.details LIKE ?1
-           AND p.path NOT LIKE 'archive/%'
-           AND p.path NOT LIKE '%/archive/%'
-         ORDER BY p.path, n.line, n.id",
-    )?;
+           AND {not_archived}
+         ORDER BY p.path, n.line, n.id"
+    ))?;
     let mut rows = stmt.query([like_pattern])?;
     let mut entries = Vec::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        if is_archived_path(&path) {
-            continue;
-        }
         let details_raw: String = row.get(1)?;
         let Ok(details) = serde_json::from_str::<Value>(&details_raw) else {
             continue;

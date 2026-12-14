@@ -1,68 +1,17 @@
-use crate::db::lint::types::{is_test_context_path, LintScope, LintViolation};
-use crate::db::reader::selectors as reader;
-use crate::db::traversal::cycles::is_archived_path;
-use crate::languages::dependency_registry::{DependencyRegistry, StoredExportName};
+use super::types::{DeadTailsGraph, DeadTailsNode};
+use crate::db::lint::types::is_test_line;
+use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::NodeDetailFlags,
     tags::{CoverageStatus, EdgeKind, NodeKind},
 };
 use crate::semantic::types::ValueExpr;
 use crate::typed_facts::{decode_facts, FlowState};
-use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-
-pub(crate) struct DeadTailsNode {
-    pub(crate) hash: i64,
-    pub(crate) id: String,
-    pub(crate) kind: String,
-    pub(crate) name: String,
-    pub(crate) qualname: String,
-    pub(crate) path: String,
-    pub(crate) line: i64,
-    pub(crate) end_line: i64,
-    pub(crate) is_test_ctx: bool,
-    pub(crate) generated: bool,
-    pub(crate) language: String,
-    pub(crate) is_public: bool,
-    pub(crate) has_schema_derive: bool,
-    pub(crate) has_entrypoint: bool,
-    pub(crate) has_impl_trait: bool,
-    pub(crate) has_trait_default: bool,
-    pub(crate) has_tool_decorator: bool,
-    bases_raw: Option<String>,
-    exports_raw: Vec<StoredExportName>,
-}
-
-pub(crate) struct DanglingCall {
-    pub(crate) path: String,
-    pub(crate) symbol: String,
-    pub(crate) kind: String,
-    pub(crate) resolution: String,
-}
-
-pub(crate) struct DeadTailsReport {
-    pub(crate) nodes: HashMap<i64, DeadTailsNode>,
-    pub(crate) fwd: HashMap<i64, Vec<i64>>,
-    pub(crate) dead: HashSet<i64>,
-    pub(crate) test_callers: HashMap<i64, Vec<i64>>,
-    pub(crate) phantom_nodes: Vec<(i64, i64)>,
-    pub(crate) dead_tail_nodes: Vec<(i64, i64)>,
-    pub(crate) dangling: Vec<DanglingCall>,
-}
-
-struct DeadTailsGraph {
-    nodes: HashMap<i64, DeadTailsNode>,
-    fwd: HashMap<i64, Vec<i64>>,
-    candidates: HashSet<i64>,
-    roots: HashSet<i64>,
-    node_names: HashSet<String>,
-    module_names: HashSet<String>,
-}
-
 fn is_under_cfg_test_module(qualname: &str, cfg_test_mods: &HashSet<String>) -> bool {
     if cfg_test_mods.is_empty() {
         return false;
@@ -111,7 +60,7 @@ fn normalize_rust_mod_decl_qualname(qualname: &str, path: &str) -> Option<String
         .map(|(head, tail)| format!("{head}.{tail}"))
 }
 
-fn load_dead_tails_nodes(conn: &Connection, test_context_paths: &[String]) -> Result<LoadedNodes> {
+fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
     let mut nodes: HashMap<i64, DeadTailsNode> = HashMap::new();
     let mut cfg_test_mods: HashSet<String> = HashSet::new();
     let mut non_test_mod_decls: HashSet<String> = HashSet::new();
@@ -190,8 +139,6 @@ fn load_dead_tails_nodes(conn: &Connection, test_context_paths: &[String]) -> Re
 
         let is_test_ctx = base_test
             || has_cfg_test
-            || is_test_context_path(&path)
-            || DependencyRegistry::matches_test_context_path(&path, test_context_paths)
             || qualname.contains(".tests.")
             || qualname.ends_with(".tests");
         let (bases_raw, exports_raw) =
@@ -389,16 +336,15 @@ fn seed_planned_seams(
 ) -> Result<()> {
     let mut planned_syms = HashSet::new();
     let mut planned_docs = HashSet::new();
-    let mut stmt = conn.prepare(
-        "SELECT d.path, d.referenced_symbols, n.node_hash FROM doc_sections d JOIN nodes n ON n.id = d.doc_id WHERE json_extract(n.details, '$.status') = 'planned'",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.path, d.referenced_symbols, n.node_hash FROM doc_sections d JOIN nodes n ON n.id = d.doc_id WHERE json_extract(n.details, '$.status') = 'planned' AND {}",
+        crate::db::schema::not_archived_sql("d.path")
+    ))?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        if !is_archived_path(&row.get::<_, String>(0)?) {
-            planned_docs.insert(row.get::<_, i64>(2)?);
-            if let Ok(refs) = serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?) {
-                planned_syms.extend(refs.into_iter().filter(|s| !s.is_empty()));
-            }
+        planned_docs.insert(row.get::<_, i64>(2)?);
+        if let Ok(refs) = serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?) {
+            planned_syms.extend(refs.into_iter().filter(|s| !s.is_empty()));
         }
     }
     for &(src, dst) in doc_edges {
@@ -422,19 +368,19 @@ fn seed_planned_seams(
     Ok(())
 }
 
-fn load_dead_tails_graph(
+pub(super) fn load_dead_tails_graph(
     conn: &Connection,
     workspace_root: Option<&Path>,
 ) -> Result<DeadTailsGraph> {
     let dep_registry = workspace_root
         .map(|root| DependencyRegistry::collect(Some(root)))
         .unwrap_or_else(DependencyRegistry::bundled_framework_rules);
-    let (subclass_entrypoints, test_context_paths) = dep_registry.dead_tails_manifest_rules("");
+    let subclass_entrypoints = dep_registry.dead_tails_manifest_rules("");
     let LoadedNodes {
         nodes,
         node_names,
         module_names,
-    } = load_dead_tails_nodes(conn, &test_context_paths)?;
+    } = load_dead_tails_nodes(conn)?;
 
     let mut fwd_set: HashMap<i64, HashSet<i64>> = HashMap::new();
     let mut contains_children: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -689,17 +635,17 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
 ) -> Result<()> {
     let mut path_cands_by_name: HashMap<&str, HashMap<&str, Vec<&DeadTailsNode>>> = HashMap::new();
     let mut method_cands_by_name: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
-    let mut path_test_nodes: HashMap<&str, Vec<&DeadTailsNode>> = HashMap::new();
+    let mut path_test_spans: HashMap<&str, Vec<(usize, usize)>> = HashMap::new();
     let mut nodes_by_id: HashMap<&str, &DeadTailsNode> = HashMap::with_capacity(nodes.len());
     let mut paths_needing_facts: HashSet<&str> = HashSet::new();
 
     for node in nodes.values() {
         nodes_by_id.insert(node.id.as_str(), node);
         if node.is_test_ctx {
-            path_test_nodes
+            path_test_spans
                 .entry(node.path.as_str())
                 .or_default()
-                .push(node);
+                .push((node.line.max(0) as usize, node.end_line.max(0) as usize));
             continue;
         }
         if candidates.contains(&node.hash) {
@@ -751,15 +697,11 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                     }
                 }
             }
-            let test_nodes = path_test_nodes
+            let test_spans = path_test_spans
                 .get(path.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
+                .map_or(&[][..], Vec::as_slice);
             let mut wire_expr = |source_id: &str, expr: &str, line: i64| {
-                if test_nodes
-                    .iter()
-                    .any(|t| line >= t.line && line <= t.end_line)
-                {
+                if is_test_line(test_spans, false, line.max(0) as usize) {
                     return;
                 }
                 let caller = nodes_by_id.get(source_id).copied();
@@ -853,11 +795,10 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             ))
         })?;
         while let Some((path, line, expr)) = rows.next().transpose()? {
-            if is_test_context_path(&path)
-                || path_test_nodes
-                    .get(path.as_str())
-                    .is_some_and(|tns| tns.iter().any(|t| line >= t.line && line <= t.end_line))
-            {
+            let spans = path_test_spans
+                .get(path.as_str())
+                .map_or(&[][..], Vec::as_slice);
+            if is_test_line(spans, false, line.max(0) as usize) {
                 continue;
             }
             let tail = expr.rsplit('.').next().unwrap_or("");
@@ -869,312 +810,6 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                 }
             }
         }
-    }
-
-    Ok(())
-}
-
-fn compute_prod_live(graph: &DeadTailsGraph) -> HashSet<i64> {
-    let mut siblings_by_qualname: HashMap<(&str, &str), Vec<i64>> = HashMap::new();
-    for &nh in &graph.candidates {
-        if let Some(node) = graph.nodes.get(&nh) {
-            if !node.qualname.is_empty() {
-                siblings_by_qualname
-                    .entry((node.path.as_str(), node.qualname.as_str()))
-                    .or_default()
-                    .push(nh);
-            }
-        }
-    }
-
-    let mut live: HashSet<i64> = graph.roots.iter().copied().collect();
-    let mut queue: VecDeque<i64> = graph.roots.iter().copied().collect();
-
-    let enqueue_siblings = |node_hash: i64, live: &mut HashSet<i64>, queue: &mut VecDeque<i64>| {
-        if let Some(node) = graph.nodes.get(&node_hash) {
-            if let Some(siblings) =
-                siblings_by_qualname.get(&(node.path.as_str(), node.qualname.as_str()))
-            {
-                for &sib in siblings {
-                    if live.insert(sib) {
-                        queue.push_back(sib);
-                    }
-                }
-            }
-        }
-    };
-
-    while let Some(u) = queue.pop_front() {
-        enqueue_siblings(u, &mut live, &mut queue);
-        if let Some(callees) = graph.fwd.get(&u) {
-            for &v in callees {
-                if graph.candidates.contains(&v) {
-                    if live.insert(v) {
-                        queue.push_back(v);
-                    }
-                } else {
-                    enqueue_siblings(v, &mut live, &mut queue);
-                }
-            }
-        }
-    }
-
-    live
-}
-
-fn collect_test_reachability(
-    graph: &DeadTailsGraph,
-    dead: &HashSet<i64>,
-) -> HashMap<i64, Vec<i64>> {
-    let mut callers_of: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (&seed, node) in &graph.nodes {
-        if !node.is_test_ctx {
-            continue;
-        }
-        let Some(targets) = graph.fwd.get(&seed) else {
-            continue;
-        };
-        let mut seen: HashSet<i64> = HashSet::new();
-        let mut queue = VecDeque::new();
-        for &target in targets {
-            if dead.contains(&target) && seen.insert(target) {
-                queue.push_back(target);
-            }
-        }
-        while let Some(u) = queue.pop_front() {
-            callers_of.entry(u).or_default().push(seed);
-            if let Some(nexts) = graph.fwd.get(&u) {
-                for &v in nexts {
-                    if dead.contains(&v) && seen.insert(v) {
-                        queue.push_back(v);
-                    }
-                }
-            }
-        }
-    }
-    callers_of
-}
-
-fn is_dangling_internal_symbol(
-    symbol: &str,
-    node_names: &HashSet<String>,
-    module_names: &HashSet<String>,
-) -> bool {
-    let Some(rest) = symbol
-        .strip_prefix("crate::")
-        .or_else(|| symbol.strip_prefix("super::"))
-        .or_else(|| symbol.strip_prefix("self::"))
-    else {
-        return false;
-    };
-    if rest.is_empty()
-        || symbol.contains('(')
-        || symbol.contains('.')
-        || symbol.contains('\n')
-        || symbol.contains('\r')
-        || symbol.contains(' ')
-    {
-        return false;
-    }
-    let segs: Vec<&str> = rest.split("::").collect();
-    let (Some(&first), Some(&last)) = (segs.first(), segs.last()) else {
-        return false;
-    };
-    let is_lower_ident = |s: &str| {
-        !s.is_empty()
-            && s.as_bytes()[0].is_ascii_lowercase()
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    };
-    if !is_lower_ident(first) || !is_lower_ident(last) {
-        return false;
-    }
-    if segs
-        .iter()
-        .any(|s| s.as_bytes().first().is_some_and(u8::is_ascii_uppercase))
-    {
-        return false;
-    }
-    !node_names.contains(last) && !module_names.contains(last)
-}
-
-fn collect_dangling_calls(
-    conn: &Connection,
-    scope: &str,
-    lower: &str,
-    upper: &str,
-    graph: &DeadTailsGraph,
-) -> Result<Vec<DanglingCall>> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT p.path, d.symbol, d.kind, d.resolution
-         FROM dependencies d
-         JOIN path_dictionary p ON p.path_id = d.owner_id
-         WHERE d.resolution = '{unresolved}'
-           AND (?1 = '' OR p.path = ?1 OR (p.path >= ?2 AND p.path < ?3))
-           AND (d.symbol GLOB 'crate::*' OR d.symbol GLOB 'super::*' OR d.symbol GLOB 'self::*')
-           AND d.symbol NOT GLOB '*(*'
-           AND d.symbol NOT GLOB '*.*'",
-        unresolved = CoverageStatus::Unresolved.as_str(),
-    ))?;
-    let mut seen = BTreeSet::new();
-    let mut rows = stmt.query(rusqlite::params![scope, lower, upper])?;
-    while let Some(row) = rows.next()? {
-        let path: String = row.get(0)?;
-        let symbol: String = row.get(1)?;
-        let kind: String = row.get(2)?;
-        let resolution: String = row.get(3)?;
-        if is_dangling_internal_symbol(&symbol, &graph.node_names, &graph.module_names) {
-            seen.insert((path, symbol, kind, resolution));
-        }
-    }
-    Ok(seen
-        .into_iter()
-        .map(|(path, symbol, kind, resolution)| DanglingCall {
-            path,
-            symbol,
-            kind,
-            resolution,
-        })
-        .collect())
-}
-
-pub(crate) fn collect_dead_tails(conn: &Connection, scope: &str) -> Result<DeadTailsReport> {
-    collect_dead_tails_with_root(conn, scope, None)
-}
-
-pub(crate) fn collect_dead_tails_with_root(
-    conn: &Connection,
-    scope: &str,
-    workspace_root: Option<&Path>,
-) -> Result<DeadTailsReport> {
-    let (lower, upper) = reader::path_bounds(scope);
-    let graph = load_dead_tails_graph(conn, workspace_root)?;
-    let prod_live = compute_prod_live(&graph);
-    let dead: HashSet<i64> = graph
-        .candidates
-        .iter()
-        .copied()
-        .filter(|nh| !prod_live.contains(nh))
-        .collect();
-    let test_callers = collect_test_reachability(&graph, &dead);
-
-    let in_scope = |p: &str| -> bool {
-        scope.is_empty() || p == scope || (p >= lower.as_str() && p < upper.as_str())
-    };
-
-    let mut phantom_nodes: Vec<(i64, i64)> = Vec::new();
-    let mut dead_tail_nodes: Vec<(i64, i64)> = Vec::new();
-
-    for &nh in &dead {
-        let Some(node) = graph.nodes.get(&nh) else {
-            continue;
-        };
-        if !in_scope(&node.path) {
-            continue;
-        }
-        let lines = (node.end_line - node.line + 1).max(1);
-        if test_callers.contains_key(&nh) {
-            phantom_nodes.push((nh, lines));
-        } else {
-            dead_tail_nodes.push((nh, lines));
-        }
-    }
-
-    let sort_nodes = |a: &(i64, i64), b: &(i64, i64)| {
-        let na = &graph.nodes[&a.0];
-        let nb = &graph.nodes[&b.0];
-        b.1.cmp(&a.1)
-            .then_with(|| na.path.cmp(&nb.path))
-            .then_with(|| na.line.cmp(&nb.line))
-            .then_with(|| na.id.cmp(&nb.id))
-    };
-    phantom_nodes.sort_by(sort_nodes);
-    dead_tail_nodes.sort_by(sort_nodes);
-
-    let dangling = collect_dangling_calls(conn, scope, &lower, &upper, &graph)?;
-
-    Ok(DeadTailsReport {
-        nodes: graph.nodes,
-        fwd: graph.fwd,
-        dead,
-        test_callers,
-        phantom_nodes,
-        dead_tail_nodes,
-        dangling,
-    })
-}
-
-pub(in crate::db::lint) fn collect_dead_tails_violations(
-    conn: &Connection,
-    scope: &LintScope,
-    workspace_root: Option<&std::path::Path>,
-    include_unused_public_api: bool,
-    deferred_public_seams: &[String],
-    violations: &mut Vec<LintViolation>,
-) -> Result<()> {
-    let sql_scope = scope.exact_prefix().unwrap_or("");
-    let report = collect_dead_tails_with_root(conn, sql_scope, workspace_root)?;
-
-    for (rule_id, label, items) in [
-        (
-            BuiltinRuleId::DeadTailsPhantomTested,
-            "phantom_tested production callable (reachable only from tests)",
-            &report.phantom_nodes,
-        ),
-        (
-            BuiltinRuleId::DeadTailsUnreachable,
-            "dead_tail unreachable production callable",
-            &report.dead_tail_nodes,
-        ),
-    ] {
-        for (nh, lines) in items {
-            let node = &report.nodes[nh];
-            if !scope.in_scope(&node.path) {
-                continue;
-            }
-            violations.push(LintViolation {
-                category: LintCategory::DeadTails,
-                rule_id: rule_id.to_string(),
-                severity: LintSeverity::Warn,
-                path: node.path.clone(),
-                line: Some(node.line.max(1) as usize),
-                column: None,
-                message: format!("{label} '{}' ({lines} lines)", node.qualname),
-                invariant: None,
-                rule_source: None,
-                symbol: Some(node.qualname.clone()),
-                ..Default::default()
-            });
-        }
-    }
-
-    for d in report.dangling {
-        if !scope.in_scope(&d.path) {
-            continue;
-        }
-        violations.push(LintViolation {
-            category: LintCategory::DeadTails,
-            rule_id: BuiltinRuleId::DeadTailsDanglingCall.to_string(),
-            severity: LintSeverity::Error,
-            path: d.path,
-            line: None,
-            column: None,
-            message: format!("unresolved internal reference '{}'", d.symbol),
-            invariant: None,
-            rule_source: None,
-            symbol: Some(d.symbol),
-            ..Default::default()
-        });
-    }
-
-    if include_unused_public_api {
-        super::unused_public_api::collect_unused_public_api_violations(
-            conn,
-            scope,
-            workspace_root,
-            &report.nodes,
-            deferred_public_seams,
-            violations,
-        )?;
     }
 
     Ok(())

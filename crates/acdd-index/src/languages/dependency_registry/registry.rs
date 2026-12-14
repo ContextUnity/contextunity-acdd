@@ -225,6 +225,9 @@ impl DependencyRegistry {
 
     /// Returns whether `path` is a sibling non-library Cargo target (`tests/`, `examples/`,
     /// `benches/`, `src/main.rs`, `src/bin/`) that implicitly imports its own package's library crate.
+    ///
+    /// This is Cargo's exact target layout, not a file-role decision: it deliberately stays separate from
+    /// `FileRoleClassifier` (a classifier "test" rule would treat `src/tests.rs`, a library module, as a target crate).
     pub fn is_rust_sibling_target_path(&self, path: &str) -> bool {
         let Some(scope) = self.nearest_manifest_scope_for_path(LanguageFamily("rust"), path) else {
             return false;

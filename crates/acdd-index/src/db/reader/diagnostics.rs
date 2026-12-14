@@ -32,7 +32,7 @@ pub(super) fn is_query_budget_exhaustion(error: &anyhow::Error) -> bool {
 fn sql_schema_hint(error: anyhow::Error) -> anyhow::Error {
     let message = error.to_string();
     if message.contains("no such column") || message.contains("no such table") {
-        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; files(path, status, digest, size, language, is_test, generated, path_hash); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
+        error.context(format!("{message}; Schema hint: nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id) joins path_dictionary(path_id, path) on path_id; edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count) joins nodes on src_hash=node_hash and dst_hash=node_hash; files(path, status, digest, size, language, is_test, generated, path_hash, file_role); doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)."))
     } else {
         error
     }
@@ -119,9 +119,10 @@ pub(crate) fn analyze_summary_paged(
     )?;
     let mut result = json!({"target":target,"total_errors":total_errors,"total_unresolved":total_unresolved,"total_external_imports":total_external_imports,"scope":if exact_file {"file"} else {"summary"}});
     let public_surface_sql = format!(
-        "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
+        "{} SELECT {} FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE (?1='' OR p.path=?1 OR (p.path>=?2 AND p.path<?3)) AND n.is_test=0 AND {} AND json_extract(n.details,'$.is_public')=1 AND NOT EXISTS(SELECT 1 FROM covered c WHERE c.node_hash=n.node_hash) ORDER BY p.path,n.line,n.id",
         symbols::verified_calls_covered_cte(),
-        paging::nodes_with_path("n", options.detail, "p.path")
+        paging::nodes_with_path("n", options.detail, "p.path"),
+        crate::db::schema::not_archived_sql("p.path"),
     );
     result["untested_public_surface"] = paging::query(conn, &public_surface_sql, params, options)?;
     let status_sums = format!(

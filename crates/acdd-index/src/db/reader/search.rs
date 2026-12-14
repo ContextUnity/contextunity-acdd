@@ -318,7 +318,7 @@ fn module_topology(conn: &Connection, options: &QueryOptions, _generation: &str)
 pub fn documentation_hubs(conn: &Connection, options: &QueryOptions) -> Result<Value> {
     paging::query(
         conn,
-        "SELECT d.doc_id,d.path,d.section_title,d.doc_type,n.line FROM doc_sections d LEFT JOIN nodes n ON n.id=d.doc_id WHERE d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%' AND d.rowid IN (SELECT min(rowid) FROM doc_sections GROUP BY path) ORDER BY d.path,d.doc_id",
+        &format!("SELECT d.doc_id,d.path,d.section_title,d.doc_type,n.line FROM doc_sections d LEFT JOIN nodes n ON n.id=d.doc_id WHERE {} AND d.rowid IN (SELECT min(rowid) FROM doc_sections GROUP BY path) ORDER BY d.path,d.doc_id", super::super::schema::not_archived_sql("d.path")),
         &[],
         options,
     )
@@ -498,21 +498,15 @@ fn workspace_coverage_totals(
     let mut tests = CoverageTotals::default();
     for_each_workspace_row(
         conn,
-        "SELECT p.path,c.status,sum(c.records) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id",
+        "SELECT p.path,c.status,sum(c.records),COALESCE(f.is_test,0) FROM coverage_language_counts c JOIN path_dictionary p ON p.path_id=c.path_id LEFT JOIN files f ON f.path=p.path",
         "GROUP BY p.path,c.status",
         prefix,
         linked_json,
         &mut |row| {
-            let path = row.get_ref(0)?.as_str()?;
             let status = row.get_ref(1)?.as_str()?;
             let records = row.get::<_, i64>(2)?;
-            let relative_path = if prefix.is_empty() {
-                path
-            } else {
-                path.strip_prefix(prefix).unwrap_or(path)
-            };
             overall.add(status, records);
-            if cycles::is_test_context_path(relative_path) {
+            if row.get::<_, i64>(3)? != 0 {
                 tests.add(status, records);
             } else {
                 prod.add(status, records);

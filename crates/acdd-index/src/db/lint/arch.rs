@@ -5,8 +5,8 @@ use super::catalog::rules::{
 };
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{
-    is_archived_path, is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge,
-    IndexedNode, LintIndexData, LintViolation,
+    is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge, IndexedNode,
+    LintIndexData, LintViolation,
 };
 use crate::db::source::VerifiedSourceCache;
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
@@ -345,7 +345,7 @@ fn iter_rule_edges<'a>(
             return None;
         }
         let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
-        if is_archived_path(&src.path) || is_archived_path(&dst.path) {
+        if index.file_role(&src.path).is_archive() || index.file_role(&dst.path).is_archive() {
             return None;
         }
         if require_in_scope && !index.scope.in_scope(&edge.path) && !index.scope.in_scope(&src.path)
@@ -370,7 +370,7 @@ fn iter_rule_externals<'a>(
         .as_deref()
         .expect("externals loaded");
     externals.iter().filter(move |ext| {
-        if is_archived_path(&ext.path) || !index.scope.in_scope(&ext.path) {
+        if index.file_role(&ext.path).is_archive() || !index.scope.in_scope(&ext.path) {
             return false;
         }
         if !spec.include_tests
@@ -885,7 +885,7 @@ fn eval_must_implement(
             is_type_declaration(&n.kind)
                 && !n.generated
                 && n.is_public()
-                && !is_archived_path(&n.path)
+                && !index.file_role(&n.path).is_archive()
                 && index.scope.in_scope(&n.path)
                 && (spec.include_tests || (!n.is_test && !index.is_test_location(&n.path, n.line)))
                 && selector_matches_node(from_sel, n, &arch.zones, index.file_language(&n.path))

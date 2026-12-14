@@ -1,7 +1,6 @@
 use super::super::dead_tails::DeadTailsNode;
 use super::emit::ModuleExport;
 use super::naming::{evidence_tail, pkg_scope_for_path};
-use crate::db::lint::types::is_test_context_path;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{EdgeKind, NodeKind};
 use crate::typed_facts::decode_facts;
@@ -96,7 +95,6 @@ pub(super) fn should_track_public_item(
         || node.generated
         || !node.is_public
         || node.language != "rust"
-        || is_test_context_path(&node.path)
         || is_bin_or_build_path(&node.path, build_script_files)
     {
         return false;
@@ -214,7 +212,6 @@ pub(super) fn load_module_exports(
         };
         if node.is_test_ctx
             || node.generated
-            || is_test_context_path(&node.path)
             || is_bin_or_build_path(&node.path, build_script_files)
         {
             continue;
@@ -313,7 +310,7 @@ pub(super) fn collect_edge_evidence(
         let (Some(src), Some(dst)) = (nodes.get(&src_hash), nodes.get(&dst_hash)) else {
             continue;
         };
-        if src.is_test_ctx || is_test_context_path(&src.path) {
+        if src.is_test_ctx {
             continue;
         }
         if src.path == dst.path {

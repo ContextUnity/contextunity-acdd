@@ -37,12 +37,13 @@ pub fn build_domain_providers(
     extra_providers: Vec<Arc<dyn DomainProvider>>,
 ) -> Result<Arc<CompositeDomainProvider>, AcddError> {
     let code_db_owned = acdd_core::config::resolve_custom_db_path(root, code_db);
+    let code = Arc::new(CodeDomainProvider::with_code_db(
+        root.to_path_buf(),
+        config.clone(),
+        code_db_owned.clone(),
+    ));
     let mut providers: Vec<Arc<dyn DomainProvider>> = vec![
-        Arc::new(CodeDomainProvider::with_code_db(
-            root.to_path_buf(),
-            config.clone(),
-            code_db_owned.clone(),
-        )),
+        code.clone(),
         Arc::new(DocsDomainProvider::with_code_db(
             root.to_path_buf(),
             config.clone(),
@@ -51,7 +52,7 @@ pub fn build_domain_providers(
         Arc::new(SpecDomainProvider::new(root.to_path_buf(), config.clone())),
     ];
     providers.extend(extra_providers);
-    build_composite_providers(config, providers)
+    build_composite_providers(config, providers, Some(code))
 }
 
 pub(super) fn build_state_engine_config(

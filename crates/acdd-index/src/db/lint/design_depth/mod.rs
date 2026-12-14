@@ -3,9 +3,7 @@
 pub(crate) mod common;
 pub(crate) mod universal;
 
-use super::types::{
-    is_generated_path, ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
-};
+use super::types::{ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::tags::{EdgeKind, NodeKind};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
@@ -293,7 +291,7 @@ fn collect_shallow_modules(
         .filter(|n| {
             matches!(n.kind.as_str(), "module" | "namespace")
                 && !is_node_excluded(index, n)
-                && !is_generated_path(&n.path)
+                && !index.file_role(&n.path).is_generated()
                 && !exclusions.generated_files.contains(&n.path)
                 && exclusions.real_def_files.contains(&n.path)
                 && index.scope.in_scope(&n.path)
@@ -377,10 +375,9 @@ fn collect_wide_directory(
 ) {
     let mut dir_entries: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (path, file) in &index.files {
-        if file.is_test
-            || index.is_file_test(path)
+        if file.role.is_test()
             || index.scope.is_excluded_linked_workspace(path)
-            || is_generated_path(path)
+            || file.role.is_generated()
             || exclusions.generated_files.contains(path)
             || !exclusions.real_def_files.contains(path)
             || !file.language.as_deref().is_some_and(is_source_language)

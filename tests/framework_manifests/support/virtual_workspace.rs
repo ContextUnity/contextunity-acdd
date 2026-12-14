@@ -72,10 +72,17 @@ impl VirtualWorkspace {
                 identity: [0; 3],
                 language: profile.id().to_owned(),
                 is_doc: false,
+                role: Default::default(),
             });
             facts.insert(
                 path.clone(),
-                ast::extract_typed_with_registry(path, profile.id(), source, registry)?,
+                ast::extract_typed_with_registry(
+                    path,
+                    profile.id(),
+                    source,
+                    acdd_core::file_roles::classify_path(path),
+                    registry,
+                )?,
             );
         }
         ast::route_includes::compose_route_includes(&mut facts);

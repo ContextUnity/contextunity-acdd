@@ -7,6 +7,7 @@ use crate::db::{
     commitments::{self, read_metadata, MetadataKey, MAX_QUERY_RESULT_BYTES},
     paging::{self, QueryBudget},
     reader::{selectors::strip_selector_uri_prefix, sql::rows},
+    schema::not_archived_sql as not_archived,
     source, symbols,
 };
 use crate::models::{
@@ -889,12 +890,9 @@ fn governed_affected_docs_page(
     let governs = EdgeKind::Governs.as_str();
     let refs_doc = EdgeKind::ReferencesDoc.as_str();
     let rule_key = NodeDetailKey::RULE;
-    let inv_ex = excluded_csv
-        .map(|ex| format!(" AND inv.path_id NOT IN({ex})"))
-        .unwrap_or_default();
-    let dn_ex = excluded_csv
-        .map(|ex| format!(" AND dn.path_id NOT IN({ex})"))
-        .unwrap_or_default();
+    let ex = |a: &str| excluded_csv.map(|e| format!(" AND {a}.path_id NOT IN({e})"));
+    let (inv_ex, dn_ex) = (ex("inv").unwrap_or_default(), ex("dn").unwrap_or_default());
+    let (na_p, na_d) = (not_archived("p.path"), not_archived("d.path"));
     let body = format!(
         "SELECT COALESCE(d.doc_id,inv.id) AS doc_id,p.path AS path,\
                 COALESCE(d.section_title,inv.name) AS section_title,\
@@ -907,7 +905,7 @@ fn governed_affected_docs_page(
          JOIN path_dictionary p ON p.path_id=inv.path_id \
          JOIN nodes target ON target.node_hash=e.dst_hash \
          LEFT JOIN doc_sections d ON d.path=p.path AND d.is_invariant=1 AND instr(d.invariants,inv.name)>0 \
-         WHERE p.path NOT LIKE 'archive/%' AND p.path NOT LIKE '%/archive/%'{inv_ex} \
+         WHERE {na_p}{inv_ex} \
          UNION \
          SELECT d.doc_id AS doc_id,d.path AS path,d.section_title AS section_title,\
                 d.doc_type AS doc_type,d.invariants AS invariant_id,NULL AS rule,\
@@ -918,7 +916,7 @@ fn governed_affected_docs_page(
          JOIN nodes dn ON dn.node_hash=e.dst_hash \
          JOIN doc_sections d ON d.doc_id=dn.id \
          WHERE d.is_invariant=1 \
-           AND d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%'{dn_ex} \
+           AND {na_d}{dn_ex} \
            AND NOT EXISTS (\
              SELECT 1 FROM edges ge JOIN nodes inv ON inv.node_hash=ge.src_hash \
              JOIN path_dictionary ip ON ip.path_id=inv.path_id \

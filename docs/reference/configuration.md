@@ -58,6 +58,23 @@ linked_workspaces:
 - **Default exclusions**: `.git`, `.acdd`, `target`, `node_modules`, `.venv`, `__pycache__`, `build`, `dist`, `coverage`, `.cache`, `.next`, `.nuxt`, `.svelte-kit`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.gradle`, `.gitignore` rules, and symlinks.
 - **Manifest discovery**: indexes package manifests inside admitted roots plus direct root manifests (e.g. `roots: [src]` still picks up root `Cargo.toml` or `package.json` up to `4 MiB`).
 
+### File roles (`file_roles:`)
+
+Every indexed path has one role (`production`, `test`, `bench`, `archive`, `generated`, `documentation`) decided by `acdd_core::file_roles::FileRoleClassifier` and persisted as `files.file_role`; all lint, analysis, reader, submit-budget, and host consumers report that role. Built-in conventions (ASCII case-insensitive): `test`/`tests`/`__tests__` directories, `tests.rs`, `test_*`, `*.test.*`, `*.spec.*`, `*_test.go`/`*_test.py`/`*_spec.rb` are tests; `benches`/`bench`/`benchmarks` directories are benches; `generated/` trees, `*.generated.*`, `*.gen.*`, and protobuf/designer outputs are generated; an `archive` directory under a documentation root (`docs:` entries and spec collection paths) is archived; Markdown/rst/adoc files and anything under a documentation root are documentation. `src/foo_tests.rs` and `src/archive/mod.rs` are production, and `requirements.txt` is not documentation.
+
+```yaml
+file_roles:
+  production: [src/protocol/test/encoder.rs, src/handwritten.gen.ts]
+  test: [spec_support, "*_fixture.rs"]
+  generated: [src/stubs]
+```
+
+- **`production`**: paths that are production code even when a built-in test, bench, or generated convention matches; it wins over those conventions (documentation roots still win over it).
+- **`test`**: extra test paths, merged with the framework manifest `test_context_paths`.
+- **`generated`**: extra generated-file paths.
+- Patterns are a directory (or exact path) matched on whole path segments, or a `prefix*suffix` name pattern. The section is optional, rejects unknown keys, and is part of the index policy, so editing it triggers a cold rebuild.
+- `nodes.is_test` is the syntax evidence (`#[test]`, `#[cfg(test)]`, test runners) OR the file role, so a framework test path marks its symbols as test code in every query.
+
 ### Specification configurations (`specs:`, `specs_dirs:`)
 
 `specs:` (`SpecConfig`) defines named collections for Git-tracked (or gitignored) Markdown specifications (`milestones` and `plans` by default, plus optional `memories` or declarative custom schemas such as `retrospectives`):

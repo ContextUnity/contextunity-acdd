@@ -632,7 +632,7 @@ pub(super) fn extract_literal(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     for (name, kind) in extract_embedded_sql_tables(literal) {
         if kind == "defines_table" {
             if let Some(owner) = facts.nodes.iter().find(|node| node.id == ctx.owner) {
-                let path = owner.path.clone();
+                let (path, is_test) = (owner.path.clone(), owner.is_test);
                 let id = format!("{path}:table:{name}");
                 if !facts.nodes.iter().any(|node| node.id == id) {
                     facts.nodes.push(Node {
@@ -643,7 +643,7 @@ pub(super) fn extract_literal(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                         path: path.clone(),
                         line: ctx.line(),
                         end_line: ctx.line(),
-                        is_test: crate::models::is_test(&path),
+                        is_test,
                         language: crate::models::tags::LanguageId::Sql,
                         generated: true,
                         details: serde_json::Value::Null,
@@ -790,7 +790,6 @@ fn extract_create_table_columns(
 fn extract_create_statement(
     path: &str,
     module_owner: &str,
-    is_test: bool,
     statement: &[Token<'_>],
     facts: &mut Facts,
 ) {
@@ -830,7 +829,7 @@ fn extract_create_statement(
         path: path.into(),
         line,
         end_line: statement.last().map_or(line, |t| t.line),
-        is_test,
+        is_test: false,
         language: crate::models::tags::LanguageId::Sql,
         generated: false,
         details: serde_json::json!({"columns": columns, "primary_key": primary}),
@@ -855,7 +854,7 @@ fn extract_create_statement(
             path: path.into(),
             line: column_line,
             end_line: column_line,
-            is_test,
+            is_test: false,
             language: crate::models::tags::LanguageId::Sql,
             generated: false,
             details: serde_json::Value::Null,
@@ -879,7 +878,6 @@ fn extract_create_statement(
 fn extract_alter_statement(
     path: &str,
     module_owner: &str,
-    is_test: bool,
     statement: &[Token<'_>],
     facts: &mut Facts,
 ) {
@@ -919,7 +917,7 @@ fn extract_alter_statement(
         path: path.into(),
         line,
         end_line: line,
-        is_test,
+        is_test: false,
         language: crate::models::tags::LanguageId::Sql,
         generated: false,
         details: serde_json::Value::Null,
@@ -937,14 +935,13 @@ fn extract_alter_statement(
 }
 
 fn extract_schema(path: &str, source: &str, facts: &mut Facts) {
-    let is_test = crate::models::is_test(path);
     let module_owner = format!("module:{path}");
     let tokens = tokens(source);
     for statement in tokens.split(|t| t.text == ";").filter(|s| !s.is_empty()) {
         if keyword(statement.first(), "CREATE") {
-            extract_create_statement(path, &module_owner, is_test, statement, facts);
+            extract_create_statement(path, &module_owner, statement, facts);
         } else {
-            extract_alter_statement(path, &module_owner, is_test, statement, facts);
+            extract_alter_statement(path, &module_owner, statement, facts);
             for (name, relation, line) in table_uses(statement) {
                 reference(facts, &module_owner, name, relation, line);
             }

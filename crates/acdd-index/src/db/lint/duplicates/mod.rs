@@ -3,8 +3,9 @@ mod provenance;
 mod similarity;
 mod types;
 
-use super::types::{is_archived_path, is_test_context_path, LintScope, LintViolation};
+use super::types::{load_file_roles, scope_is_test, LintScope, LintViolation};
 use crate::db::reader::selectors as reader;
+use acdd_core::contracts::facts::FileRole;
 use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -88,10 +89,10 @@ pub(crate) fn collect_file_duplicates(
     conn: &Connection,
     scope: &str,
 ) -> Result<(Vec<FileDuplicateGroup>, u64)> {
-    let include_tests = is_test_context_path(scope);
+    let include_tests = scope_is_test(&load_file_roles(conn)?, scope);
     let (lower, upper) = reader::path_bounds(scope);
     let mut stmt = conn.prepare(
-        "SELECT f.digest, f.size, f.path, f.is_test
+        "SELECT f.digest, f.size, f.path, f.file_role
          FROM files f
          WHERE (?1 = '' OR f.path = ?1 OR (f.path >= ?2 AND f.path < ?3))
            AND (?4 = 1 OR f.is_test = 0)
@@ -114,7 +115,8 @@ pub(crate) fn collect_file_duplicates(
         let digest: String = row.get(0)?;
         let size: u64 = row.get(1)?;
         let p: String = row.get(2)?;
-        if is_archived_path(&p) || (!include_tests && is_test_context_path(&p)) {
+        let role = FileRole::parse(&row.get::<_, String>(3)?).unwrap_or_default();
+        if role.is_archive() || (!include_tests && role.is_test()) {
             continue;
         }
         groups.entry(digest).or_insert((size, Vec::new())).1.push(p);

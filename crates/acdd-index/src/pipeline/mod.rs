@@ -24,6 +24,19 @@ pub use cold::{
 pub use delta::delta_with_test_hooks;
 pub use delta::{delta_with_selection, delta_with_selection_and_guard};
 
+/// File-role classifier of the workspace at `root`, configured exactly as an index build configures it.
+pub fn workspace_file_role_classifier(
+    root: &std::path::Path,
+    adapter: &acdd_core::config::Adapter,
+) -> anyhow::Result<acdd_core::file_roles::FileRoleClassifier> {
+    let dependencies =
+        crate::languages::dependency_registry::DependencyRegistry::try_collect_with_scan_config(
+            root,
+            Some(adapter),
+        )?;
+    Ok(shared::file_role_classifier(adapter, &dependencies))
+}
+
 /// Typed facts of one in-memory source, extracted exactly as an index build extracts a file (in-memory rule evals).
 pub(crate) fn extract_source_facts(
     file: &crate::models::FileEntry,

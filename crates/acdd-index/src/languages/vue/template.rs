@@ -10,7 +10,7 @@ use crate::languages::profile::LanguageProfile;
 use crate::languages::template::TemplateMasker;
 use crate::languages::types::{LanguageFileState, SyntaxContext};
 use crate::languages::typescript;
-use crate::models::{is_test, Diagnostic, Edge, Facts, Node, ReceiverHint, Reference};
+use crate::models::{Diagnostic, Edge, Facts, Node, ReceiverHint, Reference};
 use crate::semantic::{BindingFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
@@ -190,7 +190,7 @@ impl TemplateDocument<'_, '_> {
             line: point.row + 1,
             end_line: node.end_position().row + 1,
             language: crate::models::tags::LanguageId::Vue,
-            is_test: is_test(path),
+            is_test: false,
             generated: false,
             details: serde_json::json!({"bindings":bindings,"rebindings":[]}),
         };

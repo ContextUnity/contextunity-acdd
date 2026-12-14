@@ -288,7 +288,8 @@ fn source_registry_scope_parity_matrix() {
         files
             .iter()
             .map(|&(path, source)| {
-                ast::extract_typed_with_registry(path, "python", source, registry)
+                let role = acdd_core::file_roles::classify_path(path);
+                ast::extract_typed_with_registry(path, "python", source, role, registry)
                     .map(|facts| (path.to_owned(), facts))
             })
             .collect::<anyhow::Result<BTreeMap<_, _>>>()

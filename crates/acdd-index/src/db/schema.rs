@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS files (
     language TEXT,
     is_test INTEGER NOT NULL,
     generated INTEGER NOT NULL,
-    path_hash INTEGER NOT NULL UNIQUE
+    path_hash INTEGER NOT NULL UNIQUE,
+    file_role TEXT NOT NULL DEFAULT 'production'
 );
 
 CREATE TABLE IF NOT EXISTS path_dictionary (
@@ -212,4 +213,12 @@ CREATE INDEX IF NOT EXISTS idx_shared_keys_node ON shared_keys(key) WHERE typeof
 pub(crate) fn initialize_code_map_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
     conn.execute_batch(SCHEMA_DDL)?;
     Ok(())
+}
+
+/// SQL predicate excluding paths whose persisted `files.file_role` is `archive`; `path_col` names the path column to test.
+pub(crate) fn not_archived_sql(path_col: &str) -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM files af WHERE af.path={path_col} AND af.file_role='{}')",
+        acdd_core::contracts::facts::FileRole::Archive
+    )
 }

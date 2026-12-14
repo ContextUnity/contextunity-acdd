@@ -6,9 +6,7 @@
 use super::catalog::rules::{
     push_arch_violation, selector_matches_file, selector_matches_node, LoadedRule,
 };
-use super::types::{
-    is_archived_path, ArchSourceProvider, IndexedNode, LintIndexData, LintViolation,
-};
+use super::types::{ArchSourceProvider, IndexedNode, LintIndexData, LintViolation};
 use crate::ast::search::{search_matchers_in_source, PreparedAstMatcher, SearchPage};
 use crate::ast::SEARCH_MATCH_HORIZON;
 use crate::db::source::VerifiedSourceCache;
@@ -283,7 +281,7 @@ pub(super) fn eval_ast_patterns_batched(
         .files
         .iter()
         .filter_map(|(path, info)| {
-            let lang = (!is_archived_path(path) && index.scope.in_scope(path))
+            let lang = (!info.role.is_archive() && index.scope.in_scope(path))
                 .then_some(info.language.as_deref())
                 .flatten()?;
             Some(AstPatternFileCandidate {

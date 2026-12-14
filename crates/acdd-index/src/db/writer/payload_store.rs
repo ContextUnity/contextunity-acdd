@@ -160,6 +160,7 @@ mod tests {
             identity: [0, 0, 0],
             language: "rust".to_owned(),
             is_doc: false,
+            role: Default::default(),
         };
         let mut staged_payloads = BTreeMap::from([(
             entry.path.clone(),

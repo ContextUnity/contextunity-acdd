@@ -8,6 +8,7 @@ use crate::{
     typed_facts::TypedFacts,
 };
 use acdd_core::config::{resolve_file_path, Adapter};
+use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,6 +19,20 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicU64,
 };
+
+/// Builds the ingest-time file-role classifier from the declared `file_roles:` patterns, framework `test_context_paths`,
+/// and the documentation roots (`docs:` entries plus spec collection paths).
+pub(super) fn file_role_classifier(
+    adapter: &Adapter,
+    dependencies: &DependencyRegistry,
+) -> FileRoleClassifier {
+    let mut config = FileRoleConfig::from_adapter(adapter);
+    config
+        .patterns
+        .test
+        .extend(dependencies.test_context_paths());
+    FileRoleClassifier::new(config)
+}
 
 pub(super) static NONCE: AtomicU64 = AtomicU64::new(0);
 pub(super) const EXTRACTION_MEMORY_MULTIPLIER: u64 = 8;
@@ -170,6 +185,9 @@ pub(super) fn extract_typed_source_with_digest(
                 if let Some(spec) = metadata.get("spec").and_then(Value::as_str) {
                     obj.insert("spec".to_owned(), Value::String(spec.to_owned()));
                 }
+                if file.role.is_archive() {
+                    obj.insert("archived".to_owned(), Value::Bool(true));
+                }
                 if let Some(rules) = metadata
                     .get(crate::models::details::NodeDetailKey::ARCH_RULES)
                     .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
@@ -228,7 +246,13 @@ pub(super) fn extract_typed_source_with_digest(
             ..Facts::default()
         })
     } else {
-        ast::extract_typed_with_registry(&file.path, &file.language, source, dependencies)?
+        ast::extract_typed_with_registry(
+            &file.path,
+            &file.language,
+            source,
+            file.role,
+            dependencies,
+        )?
     };
     sanitize_extracted_facts(&mut typed);
     Ok(typed)

@@ -5,6 +5,7 @@ use super::super::common::{
 use super::common::{collect_scoped_worktree_files, for_each_candidate_file, CodeDomainProvider};
 use acdd_core::config::{Adapter, ACDD_CONFIG_FILE};
 use acdd_core::errors::{AcddError, ErrorCode};
+use acdd_core::file_roles::classify_path;
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::{checked_child, is_doc_path};
 use acdd_core::lint::{LintCategory, LintSeverity};
@@ -108,8 +109,9 @@ fn compute_lint_live_digest(
 
     let include_all_sources = scoped_paths.is_none();
     for_each_candidate_file(&req.worktree, &req.path_policy, true, |abs, rel| {
-        if is_doc_path(&rel) {
-            if !rel.starts_with("archive/") && !rel.contains("/archive/") {
+        let role = classify_path(&rel);
+        if role.is_doc() {
+            if !role.is_archive() {
                 file_hashes.insert(rel, hash_file_or_marker(abs, "<missing>"));
             }
         } else if include_all_sources && languages::for_path(Path::new(&rel)).is_some() {

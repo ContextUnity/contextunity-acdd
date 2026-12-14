@@ -13,6 +13,7 @@ owners:
   - crates/acdd-index/src/
   - crates/acdd-spec/src/
   - crates/acdd-state/src/
+  - crates/acdd-state/tests/
   - src/
   - .acdd/lint/
   - tests/
@@ -80,6 +81,8 @@ scope:
   - crates/acdd-core/src/
   - crates/acdd-index/src/
   - crates/acdd-state/src/
+  - crates/acdd-state/tests/
+  - CHANGELOG.md
   - src/state_bridge/
   - .acdd/lint/
   - tests/

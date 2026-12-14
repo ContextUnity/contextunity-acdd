@@ -1316,7 +1316,6 @@ impl LanguageProfile for Rust {
         &self,
         node: Syntax<'_>,
         source: &str,
-        _path: &str,
         _file: &FileContext,
     ) -> Option<acdd_core::contracts::facts::TestRole> {
         if !matches!(node.kind(), "function_item" | "function_signature_item") {

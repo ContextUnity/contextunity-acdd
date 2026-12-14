@@ -92,7 +92,7 @@ pub(in crate::db::lint) fn collect_weakened_assertion_violations(
     let tests: Vec<&str> = paths
         .iter()
         .copied()
-        .filter(|rel| index.is_file_test(rel) || crate::models::is_test(rel))
+        .filter(|rel| index.is_file_test(rel))
         .collect();
     baseline.read(&tests, |rel, baseline_src| {
         let (Some(baseline_src), Some(current_src)) = (baseline_src, current(rel)) else {

@@ -16,11 +16,11 @@ use super::super::catalog::rules::{
     selector_has_internal_criteria, LoadedRule,
 };
 use super::super::types::{
-    extract_external_module_from_evidence, ExternalOccurrence, IndexedNode, NodeLintDetails,
+    extract_external_module_from_evidence, is_test_line, ExternalOccurrence, IndexedNode,
+    NodeLintDetails,
 };
 use super::types::{
-    is_test_line, severity_priority, EditPulseFinding, EditPulseLinkFn, LiveCodeFile,
-    PRIORITY_WARN_RULE,
+    severity_priority, EditPulseFinding, EditPulseLinkFn, LiveCodeFile, PRIORITY_WARN_RULE,
 };
 use crate::languages::dependency_registry::{is_dependency_manifest_filename, DependencyRegistry};
 use crate::models::details::live_detail_keys;

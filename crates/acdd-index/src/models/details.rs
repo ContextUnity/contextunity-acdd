@@ -14,6 +14,8 @@ pub struct NodeDetailFlags {
     pub is_public: bool,
     pub is_stub: bool,
     pub is_overload: bool,
+    /// Number of Rust outer attributes (`#[...]`) recorded as decorators, each occupying the line above the item.
+    pub attribute_lines: usize,
 }
 
 const WIRE_CLI_DERIVES: &[&str] = &[
@@ -150,6 +152,7 @@ impl NodeDetailFlags {
         {
             for dec in decorators.iter().filter_map(Value::as_str) {
                 flags.has_cfg_test |= is_cfg_test_attribute(dec);
+                flags.attribute_lines += usize::from(dec.starts_with("#["));
                 flags.has_tool |= dec.starts_with("#[tool") || dec.starts_with("#[rmcp::tool");
                 flags.has_schema_derive |= has_schema_derive_decorator(dec);
             }

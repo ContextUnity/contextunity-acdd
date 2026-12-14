@@ -4,7 +4,7 @@ mod naming;
 
 use super::dead_tails::DeadTailsNode;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
-use crate::db::lint::types::{is_test_context_path, LintScope, LintViolation};
+use crate::db::lint::types::{LintScope, LintViolation};
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{CoverageStatus, NodeKind};
 use anyhow::Result;
@@ -297,9 +297,6 @@ fn apply_unresolved_dependencies(
     while let Some(row) = rows.next()? {
         let (path, target_hash, symbol): (String, Option<i64>, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?);
-        if is_test_context_path(&path) {
-            continue;
-        }
         if let Some(allowed_syms) = mixed_prod_refs.get(&path) {
             if !allowed_syms.contains(&symbol) {
                 continue;

@@ -3,7 +3,7 @@
 use crate::db::{
     paging::QueryBudget,
     reader::selectors::{path_bounds, strip_selector_uri_prefix},
-    traversal::cycles::{is_archived_path, is_test_context_path},
+    schema::not_archived_sql,
 };
 use crate::models::details::{NodeDetailFlags, NodeDetailKey};
 use acdd_core::response::QueryOptions;
@@ -16,7 +16,8 @@ pub(super) const NON_DEP_EDGES: &str =
     "'contains','documents','governs','cites_doc','cited_by_doc','references_doc','governed_by'";
 pub(super) const NODE_COLS: &str =
     "n.node_hash,n.id,n.kind,n.name,n.qualname,p.path,n.line,n.end_line,n.language,n.details,\
-     json_extract(n.details,'$.entrypoint'),json_extract(n.details,'$.cognitive_complexity'),n.is_test,n.generated";
+     json_extract(n.details,'$.entrypoint'),json_extract(n.details,'$.cognitive_complexity'),n.is_test,\
+     n.generated OR EXISTS(SELECT 1 FROM files af WHERE af.path=p.path AND af.file_role='archive')";
 
 #[derive(Clone, Debug)]
 pub(super) struct NodeSummary {
@@ -66,11 +67,8 @@ pub(super) struct GraphEdge {
     pub(super) occurrence_count: i64,
 }
 
-pub(super) fn is_non_prod_raw(path: &str, details: &str) -> bool {
-    is_archived_path(path)
-        || is_test_context_path(path)
-        || (details.contains(NodeDetailKey::DECORATORS)
-            && NodeDetailFlags::from_json(details).has_cfg_test)
+pub(super) fn is_non_prod_raw(details: &str) -> bool {
+    details.contains(NodeDetailKey::DECORATORS) && NodeDetailFlags::from_json(details).has_cfg_test
 }
 
 pub(super) fn is_symbol_kind(kind: &str) -> bool {
@@ -128,19 +126,14 @@ pub(super) fn load_nodes(
     for row in stmt.query_map(params, |r| {
         let details: String = r.get(9)?;
         let flags = NodeDetailFlags::from_json(&details);
-        let path: String = r.get(5)?;
-        let is_prod = r.get::<_, i64>(12)? == 0
-            && r.get::<_, i64>(13)? == 0
-            && !flags.has_cfg_test
-            && !is_archived_path(&path)
-            && !is_test_context_path(&path);
+        let is_prod = r.get::<_, i64>(12)? == 0 && r.get::<_, i64>(13)? == 0 && !flags.has_cfg_test;
         Ok(NodeSummary {
             hash: r.get(0)?,
             id: r.get(1)?,
             kind: r.get(2)?,
             name: r.get(3)?,
             qualname: r.get(4)?,
-            path,
+            path: r.get(5)?,
             line: r.get(6)?,
             end_line: r.get(7)?,
             language: r.get(8)?,
@@ -200,12 +193,15 @@ pub(super) fn fetch_frontier_edges(
         ("e.src_hash", "e.dst_hash")
     };
     let prod_sql = if prod_only {
-        " AND next_n.is_test=0 AND next_n.generated=0"
+        format!(
+            " AND next_n.is_test=0 AND next_n.generated=0 AND {}",
+            not_archived_sql("next_p.path")
+        )
     } else {
-        ""
+        String::new()
     };
     let sql = format!(
-        "SELECT e.src_hash,e.dst_hash,e.kind,ep.path,e.line,e.occurrence_count,next_p.path,next_n.details \
+        "SELECT e.src_hash,e.dst_hash,e.kind,ep.path,e.line,e.occurrence_count,next_n.details \
          FROM json_each(?1) f JOIN edges e ON {join_col}=CAST(f.value AS INTEGER) \
          JOIN nodes next_n ON next_n.node_hash={next_col} JOIN path_dictionary next_p ON next_p.path_id=next_n.path_id \
          JOIN path_dictionary ep ON ep.path_id=e.path_id \
@@ -222,12 +218,11 @@ pub(super) fn fetch_frontier_edges(
             r.get(4)?,
             r.get(5)?,
             r.get::<_, String>(6)?,
-            r.get::<_, String>(7)?,
         ))
     })? {
         budget.check()?;
-        let (src, dst, kind, path, line, occurrence_count, next_path, details) = row?;
-        if prod_only && is_non_prod_raw(&next_path, &details) {
+        let (src, dst, kind, path, line, occurrence_count, details) = row?;
+        if prod_only && is_non_prod_raw(&details) {
             continue;
         }
         edges.push(GraphEdge {

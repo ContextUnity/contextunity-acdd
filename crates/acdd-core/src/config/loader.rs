@@ -303,6 +303,9 @@ fn adapter_index_identity(
         insert_if_some(&mut map, "workspaces", raw.workspaces.as_ref())?;
         insert_if_some(&mut map, "owners", raw.owners.as_ref())?;
         insert_if_some(&mut map, "aliases", raw.aliases.as_ref())?;
+        if raw.file_roles != Default::default() {
+            insert_if_some(&mut map, "file_roles", Some(&raw.file_roles))?;
+        }
     }
     if !architecture.is_empty() {
         insert_if_some(&mut map, "architecture", Some(architecture))?;
@@ -514,6 +517,7 @@ fn load_adapter_inner(
             modules,
             limits: raw.limits.unwrap_or_default(),
             roots,
+            file_roles: raw.file_roles,
             docs: raw_docs,
             ignored_names: raw
                 .ignore
@@ -566,6 +570,7 @@ pub fn policy(root: &Path, adapter: &Adapter) -> Value {
         "adapter_path": adapter.adapter_path.as_ref().map(|path| strip(path)),
         "roots": adapter.roots.iter().map(|p| strip(p)).collect::<Vec<_>>(),
         "docs": adapter.docs,
+        "file_roles": adapter.file_roles,
         "sensitive": adapter.sensitive,
         "limits": &adapter.limits,
         "ignored_names": adapter.ignored_names,
@@ -693,6 +698,7 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         parse_persisted_or(value, "architecture", ArchitectureConfig::default)?;
     architecture.validate()?;
     let docs: Vec<String> = parse_persisted_or(value, "docs", Vec::new)?;
+    let file_roles = parse_persisted_or(value, "file_roles", Default::default)?;
     Ok(Adapter {
         adapter_path,
         response: ResponsePolicy::default(),
@@ -701,6 +707,7 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         limits,
         roots,
         docs,
+        file_roles,
         ignored_names,
         adapter_version,
         digest,

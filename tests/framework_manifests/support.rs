@@ -66,7 +66,8 @@ impl FrameworkHarness {
         files
             .iter()
             .map(|&(path, language, source)| {
-                ast::extract_typed_with_registry(path, language, source, registry)
+                let role = acdd_core::file_roles::classify_path(path);
+                ast::extract_typed_with_registry(path, language, source, role, registry)
                     .map(|facts| (path.to_owned(), facts))
             })
             .collect()
@@ -82,7 +83,8 @@ impl FrameworkHarness {
         language: &str,
         source: &str,
     ) -> anyhow::Result<acdd_index::models::Facts> {
-        ast::extract_typed_with_registry(path, language, source, Self::bundled_registry())
+        let role = acdd_core::file_roles::classify_path(path);
+        ast::extract_typed_with_registry(path, language, source, role, Self::bundled_registry())
             .map(|facts| facts.into_public())
     }
 

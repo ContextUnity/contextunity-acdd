@@ -114,6 +114,7 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
                 cfg.clone(),
             )),
         ],
+        None,
     ) else {
         return unavailable("active_runs", "domain providers unavailable");
     };

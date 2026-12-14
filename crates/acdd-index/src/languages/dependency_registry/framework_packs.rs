@@ -251,54 +251,44 @@ impl DependencyRegistry {
         suffix_match(candidate, target) || suffix_match(target, candidate)
     }
 
-    /// Collects enabled `(subclass_entrypoints, test_context_paths)` across bundled and local framework manifests.
+    /// Enabled framework manifests (bundled and local) in effect for `workspace`.
+    fn enabled_framework_manifests<'a>(
+        &'a self,
+        workspace: &'a str,
+    ) -> impl Iterator<Item = &'a FrameworkManifest> + 'a {
+        self.effective_manifest_names(workspace)
+            .into_iter()
+            .filter_map(move |name| {
+                self.framework_manifests
+                    .get(&(workspace.to_owned(), name.to_owned()))
+                    .or_else(|| self.standard_framework_manifests.get(name))
+            })
+            .filter(|manifest| manifest.enabled)
+    }
+
+    /// Collects enabled `subclass_entrypoints` across bundled and local framework manifests.
     pub(crate) fn dead_tails_manifest_rules(
         &self,
         workspace: &str,
-    ) -> (std::collections::HashSet<String>, Vec<String>) {
-        let mut subclasses = std::collections::HashSet::new();
-        let mut test_paths = Vec::new();
-        for name in self.effective_manifest_names(workspace) {
-            let Some(manifest) = self
-                .framework_manifests
-                .get(&(workspace.to_owned(), name.to_owned()))
-                .or_else(|| self.standard_framework_manifests.get(name))
-            else {
-                continue;
-            };
-            if !manifest.enabled {
-                continue;
-            }
-            subclasses.extend(manifest.subclass_entrypoints.iter().cloned());
-            for pattern in &manifest.test_context_paths {
-                if !test_paths.contains(pattern) {
-                    test_paths.push(pattern.clone());
-                }
-            }
-        }
-        (subclasses, test_paths)
+    ) -> std::collections::HashSet<String> {
+        self.enabled_framework_manifests(workspace)
+            .flat_map(|manifest| manifest.subclass_entrypoints.iter().cloned())
+            .collect()
     }
 
-    pub(crate) fn matches_test_context_path(path: &str, patterns: &[String]) -> bool {
-        patterns.iter().any(|raw| {
-            let Some(pat) =
-                acdd_core::path_policy::normalize_rel_path(raw.trim().trim_matches('/'))
-            else {
-                return false;
-            };
-            if let Some((prefix, suffix)) = pat.split_once('*') {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                return [name, path].into_iter().any(|c| {
-                    c.len() >= prefix.len() + suffix.len()
-                        && c.starts_with(prefix)
-                        && c.ends_with(suffix)
-                });
+    /// Collects enabled `test_context_paths` across bundled and local framework manifests of every discovered workspace.
+    pub(crate) fn test_context_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for pattern in std::iter::once("")
+            .chain(self.workspaces.iter().map(String::as_str))
+            .flat_map(|workspace| self.enabled_framework_manifests(workspace))
+            .flat_map(|manifest| &manifest.test_context_paths)
+        {
+            if !paths.contains(pattern) {
+                paths.push(pattern.clone());
             }
-            path == pat
-                || path.starts_with(&format!("{pat}/"))
-                || path.contains(&format!("/{pat}/"))
-                || path.ends_with(&format!("/{pat}"))
-        })
+        }
+        paths
     }
 
     /// Loads the built-in framework rules without requiring dependency manifests.

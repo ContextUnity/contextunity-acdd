@@ -19,6 +19,8 @@ pub struct FileContext {
     pub root_bindings: Option<(usize, ScopeBindings)>,
     /// Typed per-language state owned by the active profile.
     pub state: LanguageFileState,
+    /// Effective file role (configured classifier at ingest); path-gated test roles read it.
+    pub file_role: acdd_core::contracts::facts::FileRole,
 }
 
 #[derive(Debug, Default)]

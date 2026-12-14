@@ -19,6 +19,7 @@ pub(super) struct ScriptExtraction<'a> {
     pub(super) facts: &'a mut Facts,
     pub(super) flows: Option<&'a mut crate::typed_facts::FlowStore>,
     pub(super) rules: &'a Arc<LanguageContext>,
+    pub(super) file_role: acdd_core::contracts::facts::FileRole,
     pub(super) tree_extract: TreeExtractor,
 }
 
@@ -187,6 +188,7 @@ pub(super) fn extract_island(
             module: &scope,
             owner: &owner,
             language_context: context.rules,
+            file_role: context.file_role,
         },
         facts,
         Some(&mut island_flows),

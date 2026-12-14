@@ -538,19 +538,14 @@ fn is_spec_path(path: &str, spec_paths: &[String]) -> bool {
                     && rel_parts[..spec_parts.len()] == spec_parts[..]
                 {
                     let tail = &rel_parts[spec_parts.len()..];
-                    if !tail
-                        .iter()
-                        .any(|segment| segment.eq_ignore_ascii_case("archive"))
-                    {
+                    if !acdd_core::file_roles::has_archive_segment(&tail.join("/")) {
                         return true;
                     }
                 }
             } else {
                 let dir_pat = variant.trim_end_matches("/**").trim_end_matches('/');
                 if acdd_core::path_policy::glob_matches(&format!("{dir_pat}/**"), &relative)
-                    && !rel_parts
-                        .iter()
-                        .any(|segment| segment.eq_ignore_ascii_case("archive"))
+                    && !acdd_core::file_roles::has_archive_segment(&relative)
                 {
                     return true;
                 }

@@ -6,22 +6,8 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-pub(crate) fn is_archived_path(path: &str) -> bool {
-    path.starts_with("archive/") || path.contains("/archive/")
-}
-
-pub(crate) fn is_test_context_path(path: &str) -> bool {
-    path.starts_with("tests/")
-        || path.contains("/tests/")
-        || path.ends_with("/tests.rs")
-        || path == "tests.rs"
-        || path.starts_with("benchmarks/")
-}
-
-fn is_non_prod_cycle_node(path: &str, details: &str) -> bool {
-    is_archived_path(path)
-        || is_test_context_path(path)
-        || NodeDetailFlags::from_json(details).has_cfg_test
+fn is_cfg_test_node(details: &str) -> bool {
+    NodeDetailFlags::from_json(details).has_cfg_test
 }
 
 pub(crate) fn kosaraju_cycle_sccs<N>(graph: &DiGraphMap<N, ()>) -> Vec<Vec<N>>
@@ -67,7 +53,7 @@ fn collect_cycle_components_filtered(
     };
 
     let sql = format!(
-        "SELECT e.src_hash, e.dst_hash, src_p.path, dst_p.path, src_n.details, dst_n.details
+        "SELECT e.src_hash, e.dst_hash, src_n.details, dst_n.details
          FROM edges e
          JOIN nodes src_n ON src_n.node_hash = e.src_hash
          JOIN nodes dst_n ON dst_n.node_hash = e.dst_hash
@@ -79,7 +65,9 @@ fn collect_cycle_components_filtered(
            AND src_n.is_test = 0 AND dst_n.is_test = 0
            AND src_n.generated = 0 AND dst_n.generated = 0
            AND COALESCE(src_f.is_test, 0) = 0 AND COALESCE(dst_f.is_test, 0) = 0
-         LIMIT 500001"
+           AND COALESCE(src_f.file_role, '') <> '{archive}' AND COALESCE(dst_f.file_role, '') <> '{archive}'
+         LIMIT 500001",
+        archive = acdd_core::contracts::facts::FileRole::Archive
     );
     let mut statement = conn.prepare(&sql)?;
     let edges = statement.query_map([], |r| {
@@ -88,8 +76,6 @@ fn collect_cycle_components_filtered(
             r.get::<_, i64>(1)?,
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
         ))
     })?;
     let mut graph = DiGraphMap::<i64, ()>::new();
@@ -97,11 +83,9 @@ fn collect_cycle_components_filtered(
         if count == 500_000 {
             bail!("cycle analysis exceeds 500000 edge budget");
         }
-        let (src, dst, src_path, dst_path, src_details, dst_details) = edge?;
+        let (src, dst, src_details, dst_details) = edge?;
         budget.check()?;
-        if is_non_prod_cycle_node(&src_path, &src_details)
-            || is_non_prod_cycle_node(&dst_path, &dst_details)
-        {
+        if is_cfg_test_node(&src_details) || is_cfg_test_node(&dst_details) {
             continue;
         }
         graph.add_edge(src, dst, ());

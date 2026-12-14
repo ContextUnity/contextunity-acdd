@@ -2583,3 +2583,157 @@ scope: [src/blocked.rs]
         acdd_core::errors::ErrorCode::ExternalGitDrift
     );
 }
+
+#[test]
+fn scoped_prod_net_loc_is_content_bound_and_credits_only_inline_test_lines() {
+    use acdd_core::config::Adapter;
+    use acdd_core::path_policy::WorkspacePathPolicy;
+    use acdd_core::ports::BudgetFactsReq;
+    use acdd_state::git_ops::snapshot::current_scope_tree;
+    use contextunity_acdd::state_bridge::services::build_domain_providers;
+
+    const MODULE: &str = "#[cfg(test)]\nmod tests {\n    fn a() {}\n    fn b() {}\n}\n";
+    let lib = |prod: &str, tests: &str| {
+        format!("{prod}pub fn base() {{}}\n#[cfg(test)]\nmod tests {{\n{tests}}}\n")
+    };
+    // (name, baseline files, candidate files, net with content-bound facts, net with the unavailable-facts fallback,
+    // user `diff.noprefix`)
+    let encoder = "src/protocol/test/encoder.rs";
+    let cases = [
+        (
+            "replacement keeps prod lines, drops inline test lines and test-role files",
+            vec![("src/lib.rs", lib("", "    fn a() {}\n"))],
+            vec![
+                (
+                    "src/lib.rs",
+                    lib(
+                        "fn p1() {}\nfn p2() {}\n",
+                        "    fn a() {}\n    fn n1() {}\n    fn n2() {}\n",
+                    ),
+                ),
+                (
+                    "src/foo_tests.rs",
+                    "fn x() {}\nfn y() {}\nfn z() {}\n".into(),
+                ),
+                ("tests/it.rs", "fn t() {}\n".repeat(10)),
+            ],
+            2 + 3,
+            2 + 2 + 3,
+            false,
+        ),
+        (
+            "user diff.noprefix keeps inline test lines excluded",
+            vec![("src/lib.rs", lib("", "    fn a() {}\n"))],
+            vec![(
+                "src/lib.rs",
+                lib("fn p1() {}\n", "    fn a() {}\n    fn n1() {}\n"),
+            )],
+            1,
+            1 + 1,
+            true,
+        ),
+        (
+            "declared production override counts prod lines and still drops inline test lines",
+            vec![(encoder, "pub fn base() {}\n".into())],
+            vec![(encoder, lib("fn p1() {}\nfn p2() {}\n", "    fn a() {}\n"))],
+            2,
+            0,
+            false,
+        ),
+        (
+            "whole test-module deletion is not credited to production",
+            vec![("src/lib.rs", format!("pub fn base() {{}}\n{MODULE}"))],
+            vec![(
+                "src/lib.rs",
+                "pub fn base() {}\nfn p1() {}\nfn p2() {}\nfn p3() {}\n".into(),
+            )],
+            3,
+            3 - 5,
+            false,
+        ),
+        (
+            "test-role framework path stays excluded",
+            vec![("src/lib.rs", "pub fn base() {}\n".into())],
+            vec![
+                ("src/lib.rs", "pub fn base() {}\nfn p1() {}\n".into()),
+                ("src/spec_support/h.rs", "fn h() {}\n".repeat(4)),
+            ],
+            1,
+            1 + 4,
+            false,
+        ),
+    ];
+    for (name, before, after, bound, fallback, noprefix) in cases {
+        let ws = Workspace::new();
+        let repo = ws.root();
+        init_git_repo_on_branch(repo, "main");
+        let adapter = Adapter {
+            file_roles: acdd_core::file_roles::FileRolePatterns {
+                test: vec!["spec_support".into()],
+                production: vec![encoder.into()],
+                ..Default::default()
+            },
+            ..Adapter::default()
+        };
+        ws.write(
+            "acdd.yaml",
+            &format!("roots: [src, tests]\nfile_roles:\n  test: [spec_support]\n  production: [{encoder}]\n"),
+        );
+        if noprefix {
+            git_cmd(repo, &["config", "diff.noprefix", "true"]);
+        }
+        for (path, content) in &before {
+            ws.write(path, content);
+        }
+        git_cmd(repo, &["add", "."]);
+        git_cmd(repo, &["commit", "-m", "baseline"]);
+        let baseline = git_cmd(repo, &["rev-parse", "HEAD"]);
+        for (path, content) in &after {
+            ws.write(path, content);
+        }
+        let policy = WorkspacePathPolicy::default();
+        let tree = current_scope_tree(repo, None, &policy).expect("tree");
+        let provider = build_domain_providers(repo, &adapter, None, Vec::new()).unwrap();
+        let facts_req = BudgetFactsReq {
+            worktree: repo.to_path_buf(),
+            baseline: baseline.clone(),
+            candidate_tree: tree.clone(),
+            scope: Vec::new(),
+            path_policy: policy.clone(),
+            alt_object_dir: None,
+        };
+        let facts = provider.budget_test_facts(&facts_req).expect("facts");
+        let net = |facts: Option<&acdd_core::ports::BudgetTestFacts>| {
+            acdd_state::usecases::submit::compute_scoped_prod_net_loc(
+                repo,
+                &baseline,
+                &tree,
+                &[],
+                &policy,
+                facts,
+                None,
+            )
+            .expect("net loc")
+        };
+        assert_eq!(net(Some(&facts)), bound, "{name}");
+        assert_eq!(net(None), fallback, "{name} (fallback)");
+        // The budget reads the exact blobs, so reindexing the live worktree never moves it.
+        ws.write("src/lib.rs", "pub fn changed_after_the_candidate() {}\n");
+        ws.build();
+        let again = provider
+            .budget_test_facts(&facts_req)
+            .expect("facts after reindex");
+        assert_eq!(net(Some(&again)), bound, "{name} (after reindex)");
+        // Facts bound to another tree are discarded in favour of the fallback.
+        let stale = acdd_core::ports::BudgetTestFacts {
+            candidate_tree: baseline_tree(repo),
+            ..facts
+        };
+        assert_eq!(net(Some(&stale)), fallback, "{name} (stale facts)");
+    }
+}
+
+fn baseline_tree(repo: &std::path::Path) -> acdd_core::contracts::ids::TreeOid {
+    acdd_core::contracts::ids::TreeOid::new(git_cmd(repo, &["rev-parse", "HEAD^{tree}"]))
+        .expect("tree oid")
+}

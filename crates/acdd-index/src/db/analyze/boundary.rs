@@ -72,7 +72,7 @@ pub(super) fn analyze_boundary(
     })? {
         budget.check()?;
         let (src_h, src_id, src_p, src_l, src_d, dst_h, dst_id, dst_p, dst_d, kind) = row?;
-        if is_non_prod_raw(&src_p, &src_d) || is_non_prod_raw(&dst_p, &dst_d) {
+        if is_non_prod_raw(&src_d) || is_non_prod_raw(&dst_d) {
             continue;
         }
         match (path_in_scope(&src_p, &scope), path_in_scope(&dst_p, &scope)) {

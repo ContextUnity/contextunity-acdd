@@ -9,6 +9,7 @@ use crate::languages::types::{
     module_stem, with_warm_parser, AstSearchCapabilities, ImportPath, LanguageFamily, SyntaxContext,
 };
 use crate::models::Facts;
+use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
@@ -733,11 +734,12 @@ fn extract_file_impl(
     path: &str,
     source: &str,
     module: &str,
-    facts: &mut Facts,
-    mut flows: Option<&mut crate::typed_facts::FlowStore>,
+    typed: &mut crate::typed_facts::TypedFacts,
     rules: &Arc<LanguageContext>,
+    file_role: FileRole,
     tree_extract: TreeExtractor,
 ) -> Result<()> {
+    let (facts, mut flows) = (&mut typed.facts, Some(&mut typed.flows));
     let has_template_tags = source.contains("{%")
         || source.contains("{{")
         || source.contains("{#")
@@ -765,6 +767,7 @@ fn extract_file_impl(
             module,
             owner: &format!("module:{path}"),
             language_context: rules,
+            file_role,
         },
         facts,
         flows.as_deref_mut(),
@@ -797,6 +800,7 @@ fn extract_file_impl(
                 facts,
                 flows,
                 rules,
+                file_role,
                 tree_extract,
             };
             extract_embedded_scripts(
@@ -864,17 +868,10 @@ pub(crate) fn extract_typed_with_context(
     module: &str,
     typed: &mut crate::typed_facts::TypedFacts,
     rules: &Arc<LanguageContext>,
+    file_role: FileRole,
     tree_extract: TreeExtractor,
 ) -> Result<()> {
-    extract_file_impl(
-        path,
-        source,
-        module,
-        &mut typed.facts,
-        Some(&mut typed.flows),
-        rules,
-        tree_extract,
-    )?;
+    extract_file_impl(path, source, module, typed, rules, file_role, tree_extract)?;
     javascript::finish_typed(&mut typed.facts, &mut typed.flows);
     typed.project_named_selectors();
     Ok(())

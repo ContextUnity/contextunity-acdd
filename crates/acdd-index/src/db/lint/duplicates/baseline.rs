@@ -139,7 +139,7 @@ pub(super) fn changed_candidates_vs_baseline(
         .iter()
         .map(|p| (baseline_ref, p.as_str()))
         .collect();
-    let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs) else {
+    let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) else {
         return diff_candidate_indices.into_iter().collect();
     };
     // Map path -> Option<HashSet<BaselineCallableEntry>>

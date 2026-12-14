@@ -327,7 +327,7 @@ Call `acdd_guide` with `topic:"ast"` for the profile matrix and syntax examples.
   - `nodes(node_id, id, kind, name, qualname, path_id, line, end_line, is_test, language, generated, details, node_hash, owner_path_id)`
   - `path_dictionary(path_id, path)`
   - `edges(src_hash, kind, dst_hash, path_id, line, evidence_id, confidence_id, occurrence_count)`
-  - `files(path, status, digest, size, language, is_test, generated, path_hash)`
+  - `files(path, status, digest, size, language, is_test, generated, path_hash, file_role)`
   - `doc_sections(doc_id, path, section_title, doc_type, content, invariants, referenced_symbols, is_invariant)`
   - Paths and endpoints use integer IDs/hashes (`nodes.path`, `edges.src`, and `edges.dst` do not exist).
 

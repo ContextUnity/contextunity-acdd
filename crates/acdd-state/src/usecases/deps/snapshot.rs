@@ -139,7 +139,7 @@ pub(crate) fn load_tombstone_archives(
         .map(|(t, p)| (t.closed_commit.as_ref().map_or("HEAD", |c| c.as_str()), *p))
         .collect();
     let mut blobs = if is_git_repo(ws) {
-        match read_git_blobs_at_paths_batch(ws, &paths) {
+        match read_git_blobs_at_paths_batch(ws, &paths, &[]) {
             Ok(blobs) => Some(blobs.into_iter()),
             Err(err) => {
                 for (t, _) in &archives {

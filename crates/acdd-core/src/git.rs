@@ -190,12 +190,6 @@ pub fn git_common_dir(worktree: &Path) -> Result<PathBuf> {
     git_rev_parse_path_exact(worktree, "--git-common-dir")
 }
 
-/// Resolves the exact repository top-level directory via `git rev-parse --path-format=absolute --show-toplevel`
-/// without trimming whitespace from path segments.
-fn git_toplevel_exact(worktree: &Path) -> Result<PathBuf> {
-    git_rev_parse_path_exact(worktree, "--show-toplevel")
-}
-
 /// Canonical path, HEAD commit OID, and checked-out local branch for an owned Git worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedWorktreeInfo {
@@ -221,7 +215,10 @@ fn verify_owned_worktree_registration(
     porcelain_branch: Option<&str>,
 ) -> bool {
     if canon_p != root
-        && (git_toplevel_exact(canon_p).ok().as_deref() != Some(canon_p)
+        && (git_rev_parse_path_exact(canon_p, "--show-toplevel")
+            .ok()
+            .as_deref()
+            != Some(canon_p)
             || git_common_dir(canon_p).ok().as_deref() != Some(expected_common))
     {
         return false;
@@ -393,7 +390,7 @@ pub fn ensure_git_repo(worktree: &Path) -> Result<()> {
     let canon_root = worktree
         .canonicalize()
         .context("GIT_REPO_REQUIRED: workspace root does not exist")?;
-    let toplevel = git_toplevel_exact(worktree).map_err(|_| {
+    let toplevel = git_rev_parse_path_exact(worktree, "--show-toplevel").map_err(|_| {
         anyhow::anyhow!("GIT_REPO_REQUIRED: Git analysis requires a Git repository")
     })?;
     if toplevel != canon_root {
@@ -692,13 +689,14 @@ pub fn read_git_blobs_utf8_batch(
             bail!("invalid git blob oid '{oid}'");
         }
     }
-    read_git_blob_specs_batch(worktree, oids, false)
+    read_git_blob_specs_batch(worktree, oids, false, &[])
 }
 
-/// Reads blobs at revision/path pairs in one batch while preserving individual UTF-8 errors.
+/// Reads blobs at revision/path pairs in one batch (with extra Git `env`, e.g. alternate objects) while preserving individual UTF-8 errors.
 pub fn read_git_blobs_at_paths_batch(
     worktree: &Path,
     paths: &[(&str, &str)],
+    env: &[(&str, &str)],
 ) -> Result<Vec<Result<Option<String>>>> {
     let specs: Vec<Result<String>> = paths
         .iter()
@@ -716,7 +714,7 @@ pub fn read_git_blobs_at_paths_batch(
         .iter()
         .filter_map(|spec| spec.as_deref().ok())
         .collect();
-    let mut blobs = read_git_blob_specs_batch(worktree, &refs, true)?.into_iter();
+    let mut blobs = read_git_blob_specs_batch(worktree, &refs, true, env)?.into_iter();
     Ok(specs
         .into_iter()
         .map(|spec| match spec {
@@ -813,6 +811,7 @@ fn read_git_blob_specs_batch(
     worktree: &Path,
     oids: &[&str],
     nul: bool,
+    env: &[(&str, &str)],
 ) -> Result<Vec<std::result::Result<Option<String>, std::string::FromUtf8Error>>> {
     if oids.is_empty() {
         return Ok(Vec::new());
@@ -830,7 +829,7 @@ fn read_git_blob_specs_batch(
             &["cat-file", "--batch"]
         },
         None,
-        &[],
+        env,
         Some(&stdin_bytes),
     )?;
     if !output.status.success() {

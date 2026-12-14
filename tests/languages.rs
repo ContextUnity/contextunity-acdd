@@ -588,6 +588,7 @@ fn django_call_to_file_semantic_pack_replacement_contract() {
             "views.py",
             "python",
             "from django.shortcuts import render as show_page\n\ndef page(request):\n    return show_page(request, 'catalog/card.html')\n\ndef shadowed(request, show_page):\n    return show_page(request, 'catalog/card.html')\n\ndef starred(request, args):\n    return show_page(*args, 'catalog/card.html')\n\ndef comprehension(request, callbacks):\n    return [show_page(request, 'catalog/card.html') for show_page in callbacks]\n",
+            Default::default(),
             &registry,
         )
         .unwrap();

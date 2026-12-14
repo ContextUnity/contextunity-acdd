@@ -2,13 +2,12 @@
 
 use super::common::CodeDomainProvider;
 use acdd_core::contracts::ids::TreeOid;
+use acdd_core::file_roles::classify_path;
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::git::ensure_git_repo;
 use acdd_core::path_policy::normalize_rel_path;
-use acdd_core::ports::DomainContextReq;
-use acdd_state::usecases::submit::{
-    compute_scoped_prod_net_loc, git_diff_z, is_test_path, parse_numstat,
-};
+use acdd_core::ports::{BudgetFactsReq, DomainContextReq};
+use acdd_state::usecases::submit::{compute_scoped_prod_net_loc, git_diff_z, parse_numstat};
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,10 +55,30 @@ impl CodeDomainProvider {
             .collect();
         trees.push(cand);
         trees.dedup();
+        let classifier =
+            acdd_index::pipeline::workspace_file_role_classifier(wt, &self.config).ok();
+        let facts_for = |from: &str, to: &TreeOid| {
+            let facts_req = BudgetFactsReq {
+                worktree: wt.to_path_buf(),
+                baseline: from.to_owned(),
+                candidate_tree: to.clone(),
+                scope: req.admitted_scope.clone(),
+                path_policy: policy.clone(),
+                alt_object_dir: alt.map(std::path::Path::to_path_buf),
+            };
+            classifier
+                .as_ref()
+                .and_then(|classifier| self.budget_facts_with(classifier, &facts_req))
+        };
+        let candidate_facts = facts_for(base, cand);
         let (mut deltas, mut prev) = (Vec::with_capacity(trees.len()), base);
         for (idx, to) in trees.into_iter().enumerate() {
+            let round_facts = (prev != base || to != cand).then(|| facts_for(prev, to));
+            let facts = round_facts
+                .as_ref()
+                .map_or(candidate_facts.as_ref(), Option::as_ref);
             let Ok(loc) =
-                compute_scoped_prod_net_loc(wt, prev, to, &req.admitted_scope, policy, alt)
+                compute_scoped_prod_net_loc(wt, prev, to, &req.admitted_scope, policy, facts, alt)
             else {
                 return Ok(empty_env());
             };
@@ -81,7 +100,12 @@ impl CodeDomainProvider {
                 continue;
             };
             let disp = display_git_path(pb);
-            if !st.starts_with(b"A") && is_test_path(&rel) {
+            let is_test = classifier.as_ref().map_or_else(
+                || classify_path(&rel),
+                |classifier| classifier.classify(&rel),
+            );
+            let is_test = is_test.is_test();
+            if !st.starts_with(b"A") && is_test {
                 test_entries.push((pb, disp.clone()));
             }
             for other in &req.reserved_task_scopes {

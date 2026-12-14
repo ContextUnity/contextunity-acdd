@@ -402,6 +402,7 @@ fn fixture_file_facts(
         identity: [0; 3],
         language: language.to_owned(),
         is_doc,
+        role: acdd_core::file_roles::classify_path(norm),
     };
     let typed = crate::pipeline::extract_source_facts(&file, code, Some(zones))?;
     Ok((language.to_owned(), typed))
@@ -440,11 +441,12 @@ fn populate_eval_db(
     let (mut path_ids, mut next_path_id) = (BTreeMap::new(), 1i64);
     for (path, lang, _is_doc) in files {
         intern_str_id(&tx, &mut path_ids, &mut next_path_id, INSERT_PATH, path)?;
-        let file_is_test = i64::from(crate::models::is_test(path));
+        let role = acdd_core::file_roles::classify_path(path);
+        let file_is_test = i64::from(role.is_test());
         tx.execute(
-            "INSERT INTO files(path, status, digest, size, language, is_test, generated, path_hash)
-             VALUES (?1, 'indexed', 'eval', 0, ?2, ?3, 0, ?4)",
-            params![path, lang, file_is_test, stable_hash64(path) as i64],
+            "INSERT INTO files(path, status, digest, size, language, is_test, generated, path_hash, file_role)
+             VALUES (?1, 'indexed', 'eval', 0, ?2, ?3, 0, ?4, ?5)",
+            params![path, lang, file_is_test, stable_hash64(path) as i64, role.as_str()],
         )?;
         tx.execute(
             "INSERT INTO local_facts(path, source_digest, language, is_test, generated, facts_blob)

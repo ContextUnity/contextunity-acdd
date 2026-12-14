@@ -181,14 +181,11 @@ fn search_docs_inner(
             .to_owned()
     };
     let component = resolved.as_str();
-    let archive_filter = if component == "archive"
-        || component.starts_with("archive/")
-        || component.ends_with("/archive")
-        || component.contains("/archive/")
-    {
+    let na_d = format!(" AND {}", super::super::schema::not_archived_sql("d.path"));
+    let archive_filter = if acdd_core::file_roles::has_archive_segment(component) {
         ""
     } else {
-        " AND d.path NOT LIKE 'archive/%' AND d.path NOT LIKE '%/archive/%'"
+        &na_d
     };
     let (prefix, end) = path_bounds(component);
     let excerpt = if include_excerpt {
