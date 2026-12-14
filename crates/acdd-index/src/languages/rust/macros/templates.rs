@@ -1,30 +1,28 @@
+use super::derives::parse_derive_attribute_text;
 use crate::ast::syntax::text;
-use crate::languages::types::SyntaxContext;
-use crate::models::{Edge, Facts, Node};
-use serde_json::json;
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use tree_sitter::Node as TsNode;
 
 const MAX_MACRO_ITEMS: usize = 128;
 const MAX_TREE_DEPTH: usize = 6;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MacroItemKind {
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum MacroItemKind {
     Struct,
     Enum,
     Function,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MacroVisibility {
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum MacroVisibility {
     Public,
     Private,
     VisParam,
 }
 
 impl MacroVisibility {
-    fn resolve(self, invocation_public: bool) -> bool {
+    pub(super) fn resolve(self, invocation_public: bool) -> bool {
         match self {
             Self::Public => true,
             Self::Private => false,
@@ -33,337 +31,46 @@ impl MacroVisibility {
     }
 }
 
-#[derive(Clone)]
-struct MacroMethodSpec {
-    name: String,
-    is_static: bool,
-    visibility: MacroVisibility,
-    synth_return: Option<&'static str>,
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct MacroMethodSpec {
+    pub(super) name: String,
+    pub(super) is_static: bool,
+    pub(super) visibility: MacroVisibility,
+    pub(super) synth_return: Option<String>,
 }
 
-#[derive(Clone)]
-struct MacroConstSpec {
-    name: String,
-    visibility: MacroVisibility,
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct MacroConstSpec {
+    pub(super) name: String,
+    pub(super) visibility: MacroVisibility,
 }
 
-#[derive(Clone)]
-struct MacroTemplate {
-    name: String,
-    kind: MacroItemKind,
-    visibility: MacroVisibility,
-    has_variant_repetition: bool,
-    derives: Vec<&'static str>,
-    methods: Vec<MacroMethodSpec>,
-    consts: Vec<MacroConstSpec>,
-    has_from_str: bool,
+/// Parsed `macro_rules!` item template, persisted on its macro node so projection can run across modules.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct MacroTemplate {
+    pub(super) name: String,
+    pub(super) kind: MacroItemKind,
+    pub(super) visibility: MacroVisibility,
+    pub(super) has_variant_repetition: bool,
+    pub(super) derives: Vec<String>,
+    pub(super) methods: Vec<MacroMethodSpec>,
+    pub(super) consts: Vec<MacroConstSpec>,
+    pub(super) has_from_str: bool,
 }
 
-thread_local! {
-    static FILE_MACRO_TEMPLATES: RefCell<Option<(usize, HashMap<String, MacroTemplate>)>> =
-        const { RefCell::new(None) };
+/// Module-level invocation of a macro with no file-local template, resolved by the pre-link pass.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct PendingInvocation {
+    pub(super) macro_path: String,
+    pub(super) item_name: String,
+    pub(super) public: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) variants: Vec<String>,
+    pub(super) line: usize,
+    pub(super) end_line: usize,
 }
 
-pub(super) fn prepare(root: TsNode<'_>, source: &str) {
-    let templates = collect_templates(root, source);
-    let root_id = root.id();
-    FILE_MACRO_TEMPLATES.with(|cell| {
-        *cell.borrow_mut() = Some((root_id, templates));
-    });
-}
-
-pub(super) fn clear() {
-    FILE_MACRO_TEMPLATES.with(|cell| {
-        *cell.borrow_mut() = None;
-    });
-}
-
-fn canonical_derive_trait(raw: &str) -> Option<&'static str> {
-    let short = raw.trim().rsplit("::").next()?.trim();
-    match short {
-        "Default" => Some("Default"),
-        "Clone" => Some("Clone"),
-        "Copy" => Some("Copy"),
-        "Debug" => Some("Debug"),
-        "PartialEq" => Some("PartialEq"),
-        "Eq" => Some("Eq"),
-        "PartialOrd" => Some("PartialOrd"),
-        "Ord" => Some("Ord"),
-        "Hash" => Some("Hash"),
-        "Serialize" => Some("Serialize"),
-        "Deserialize" => Some("Deserialize"),
-        "Parser" => Some("Parser"),
-        _ => None,
-    }
-}
-
-fn has_clap_parser_signal(node: TsNode<'_>, source: &str) -> bool {
-    let mut has_explicit_clap = false;
-    let mut has_clap_attr = false;
-    for_each_preceding_attribute(node, |sibling| {
-        let raw = text(sibling, source);
-        let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-        if compact.contains("clap::Parser")
-            || compact.starts_with("#[command(")
-            || compact.starts_with("#[clap(")
-        {
-            has_clap_attr = true;
-            if compact.contains("clap::Parser") {
-                has_explicit_clap = true;
-            }
-        }
-    });
-    if has_explicit_clap || has_clap_attr {
-        return true;
-    }
-    let body_text = text(node, source);
-    if body_text.contains("#[command(")
-        || body_text.contains("#[arg(")
-        || body_text.contains("#[clap(")
-    {
-        return true;
-    }
-    let mut root = node;
-    while let Some(parent) = root.parent() {
-        root = parent;
-    }
-    let mut cursor = root.walk();
-    let found = root.named_children(&mut cursor).any(|child| {
-        child.kind() == "use_declaration" && {
-            let txt = text(child, source);
-            txt.contains("clap::") && txt.contains("Parser")
-        }
-    });
-    found
-}
-
-fn parse_derive_inner(inner: &str, out: &mut Vec<&'static str>) {
-    for part in inner.split(',') {
-        if let Some(canonical) = canonical_derive_trait(part) {
-            if !out.contains(&canonical) {
-                out.push(canonical);
-            }
-        }
-    }
-}
-
-fn parse_derive_attribute_text(attr: &str, out: &mut Vec<&'static str>) {
-    let trimmed = attr.trim();
-    let Some(body) = trimmed.strip_prefix("#[").and_then(|s| s.strip_suffix(']')) else {
-        return;
-    };
-    let body = body.trim();
-    if let Some(rest) = body
-        .strip_prefix("derive")
-        .map(str::trim_start)
-        .and_then(|s| s.strip_prefix('('))
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        parse_derive_inner(rest, out);
-    }
-}
-
-pub(super) struct SyntheticOwner<'a> {
-    pub id: &'a str,
-    pub qualname: &'a str,
-    pub name: &'a str,
-    pub path: &'a str,
-    pub line: usize,
-    pub end_line: usize,
-    pub is_public: bool,
-    pub is_test: bool,
-}
-
-pub(super) fn for_each_preceding_attribute(node: TsNode<'_>, mut f: impl FnMut(TsNode<'_>)) {
-    let mut previous = node.prev_named_sibling();
-    while let Some(sibling) = previous {
-        if sibling.kind() == "attribute_item" {
-            f(sibling);
-        } else if !sibling.kind().contains("comment") {
-            break;
-        }
-        previous = sibling.prev_named_sibling();
-    }
-}
-
-pub(super) fn extract_derives(node: TsNode<'_>, source: &str) -> Vec<&'static str> {
-    let mut derives = Vec::new();
-    for_each_preceding_attribute(node, |sibling| {
-        parse_derive_attribute_text(text(sibling, source), &mut derives);
-    });
-    if derives.contains(&"Parser") && !has_clap_parser_signal(node, source) {
-        derives.retain(|trait_name| *trait_name != "Parser");
-    }
-    derives
-}
-
-fn derive_methods(trait_name: &str) -> &'static [(&'static str, bool, Option<&'static str>)] {
-    match trait_name {
-        "Default" => &[("default", true, Some("Self"))],
-        "Clone" => &[("clone", false, Some("Self")), ("clone_from", false, None)],
-        "Debug" => &[("fmt", false, None)],
-        "PartialEq" => &[("eq", false, None), ("ne", false, None)],
-        "PartialOrd" => &[
-            ("partial_cmp", false, None),
-            ("lt", false, None),
-            ("le", false, None),
-            ("gt", false, None),
-            ("ge", false, None),
-        ],
-        "Ord" => &[
-            ("cmp", false, None),
-            ("max", false, Some("Self")),
-            ("min", false, Some("Self")),
-            ("clamp", false, Some("Self")),
-        ],
-        "Hash" => &[("hash", false, None)],
-        "Serialize" => &[("serialize", false, None)],
-        "Deserialize" => &[("deserialize", true, Some("Result<Self>"))],
-        "Parser" => &[
-            ("parse", true, Some("Self")),
-            ("try_parse", true, Some("Result<Self>")),
-            ("parse_from", true, Some("Self")),
-            ("try_parse_from", true, Some("Result<Self>")),
-            ("command", true, None),
-            ("update_from_arg_matches", false, Some("Result<Self>")),
-        ],
-        _ => &[],
-    }
-}
-
-pub(super) fn synthesize_derive_methods(
-    owner: &SyntheticOwner<'_>,
-    derives: &[&str],
-    facts: &mut Facts,
-) {
-    if derives.is_empty() {
-        return;
-    }
-    let mut existing: HashSet<String> = facts
-        .nodes
-        .iter()
-        .filter(|node| {
-            node.kind == crate::models::tags::NodeKind::Method
-                && node
-                    .qualname
-                    .rsplit_once('.')
-                    .is_some_and(|(scope, _)| scope == owner.qualname)
-        })
-        .map(|node| node.name.clone())
-        .collect();
-    for trait_name in derives {
-        for &(method_name, is_static, synth_return) in derive_methods(trait_name) {
-            if !existing.insert(method_name.to_owned()) {
-                continue;
-            }
-            push_synthetic_method(
-                facts,
-                owner,
-                method_name,
-                is_static,
-                owner.is_public,
-                synth_return,
-                Some(trait_name),
-            );
-        }
-    }
-}
-
-fn push_synthetic_method(
-    facts: &mut Facts,
-    owner: &SyntheticOwner<'_>,
-    method_name: &str,
-    is_static: bool,
-    is_public: bool,
-    synth_return: Option<&str>,
-    derive_trait: Option<&str>,
-) {
-    let id = format!(
-        "rs:{}:{}:{}::{method_name}",
-        owner.path, owner.line, owner.name
-    );
-    if facts.nodes.iter().any(|node| node.id == id) {
-        return;
-    }
-    let mut details = serde_json::Map::new();
-    details.insert("is_public".into(), json!(is_public));
-    details.insert("is_method".into(), json!(true));
-    details.insert("is_static".into(), json!(is_static));
-    details.insert("receiver_type".into(), json!(owner.name));
-    details.insert("synthesized".into(), json!(true));
-    if let Some(ret) = synth_return {
-        details.insert("rust_synth_return".into(), json!(ret));
-    }
-    if let Some(trait_name) = derive_trait {
-        details.insert("rust_derive_trait".into(), json!(trait_name));
-    }
-    facts.nodes.push(Node {
-        native_semantic: None,
-        id: id.clone(),
-        kind: crate::models::tags::NodeKind::Method,
-        name: method_name.into(),
-        qualname: format!("{}.{method_name}", owner.qualname),
-        path: owner.path.into(),
-        line: owner.line,
-        end_line: owner.line,
-        is_test: owner.is_test,
-        language: crate::models::tags::LanguageId::Rust,
-        generated: true,
-        details: serde_json::Value::Object(details),
-    });
-    facts.edges.push(Edge {
-        src: owner.id.into(),
-        dst: id,
-        kind: "contains".into(),
-        path: owner.path.into(),
-        line: owner.line,
-        evidence: derive_trait.map_or_else(|| "macro_rules".to_owned(), |_| "derive".to_owned()),
-        confidence: "exact".into(),
-    });
-}
-
-fn push_synthetic_constant(
-    facts: &mut Facts,
-    owner: &SyntheticOwner<'_>,
-    name: impl AsRef<str>,
-    is_public: bool,
-    is_enum_variant: bool,
-) {
-    let name = name.as_ref();
-    let const_id = format!("rs:{}:{}:{}::{name}", owner.path, owner.line, owner.name);
-    let mut details = json!({
-        "is_public": is_public,
-        "is_static": true,
-    });
-    if is_enum_variant {
-        details["rust_enum_variant"] = json!(true);
-    }
-    facts.nodes.push(Node {
-        native_semantic: None,
-        id: const_id.clone(),
-        kind: crate::models::tags::NodeKind::Constant,
-        name: name.to_owned(),
-        qualname: format!("{}.{name}", owner.qualname),
-        path: owner.path.to_owned(),
-        line: owner.line,
-        end_line: owner.end_line,
-        is_test: owner.is_test,
-        language: crate::models::tags::LanguageId::Rust,
-        generated: true,
-        details,
-    });
-    facts.edges.push(Edge {
-        src: owner.id.to_owned(),
-        dst: const_id,
-        kind: "contains".into(),
-        path: owner.path.to_owned(),
-        line: owner.line,
-        evidence: "macro_rules".into(),
-        confidence: "exact".into(),
-    });
-}
-
-fn collect_templates(root: TsNode<'_>, source: &str) -> HashMap<String, MacroTemplate> {
+pub(super) fn collect_templates(root: TsNode<'_>, source: &str) -> HashMap<String, MacroTemplate> {
     let mut map = HashMap::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -427,7 +134,7 @@ fn left_starts_with_at_tag(left: TsNode<'_>, source: &str) -> bool {
     false
 }
 
-fn parse_macro_definition(node: TsNode<'_>, source: &str) -> Option<MacroTemplate> {
+pub(super) fn parse_macro_definition(node: TsNode<'_>, source: &str) -> Option<MacroTemplate> {
     let name = text(node.child_by_field_name("name")?, source).trim();
     if name.is_empty() {
         return None;
@@ -623,7 +330,7 @@ fn collect_macro_impl_members(
                         name: "to_string".to_owned(),
                         is_static: false,
                         visibility,
-                        synth_return: Some("String"),
+                        synth_return: Some("String".to_owned()),
                     });
                 }
                 if let Some(body) = children.get(cursor_idx + 1).filter(|n| {
@@ -694,7 +401,7 @@ fn parse_macro_rule(
         kind: item_kind,
         visibility,
         has_variant_repetition,
-        derives,
+        derives: derives.into_iter().map(str::to_owned).collect(),
         methods,
         consts,
         has_from_str,
@@ -779,7 +486,7 @@ fn extract_impl_members(
                         || inner.starts_with("mut self"))
                 });
                 let synth_return = if let Some(params_pos) = params_node.map(|_| scan) {
-                    parse_synth_return(&children[params_pos + 1..], source)
+                    parse_synth_return(&children[params_pos + 1..], source).map(str::to_owned)
                 } else {
                     None
                 };
@@ -883,7 +590,7 @@ fn next_macro_token<'a>(
     None
 }
 
-fn extract_invocation_name_and_variants(
+pub(super) fn extract_invocation_name_and_variants(
     args_tree: TsNode<'_>,
     source: &str,
     extract_variants: bool,
@@ -1050,11 +757,18 @@ fn push_transcription_impl_traits(tree: TsNode<'_>, source: &str, out: &mut Vec<
     }
 }
 
-pub(super) fn extract_macro_impl_traits(tree: TsNode<'_>, source: &str, out: &mut Vec<String>) {
+pub(in crate::languages::rust) fn extract_macro_impl_traits(
+    tree: TsNode<'_>,
+    source: &str,
+    out: &mut Vec<String>,
+) {
     push_transcription_impl_traits(tree, source, out);
 }
 
-fn extract_invocation_target_path(args_tree: TsNode<'_>, source: &str) -> Option<String> {
+pub(super) fn extract_invocation_target_path(
+    args_tree: TsNode<'_>,
+    source: &str,
+) -> Option<String> {
     let mut cursor = args_tree.walk();
     let mut path = String::new();
     let mut idx = 0usize;
@@ -1077,161 +791,4 @@ fn extract_invocation_target_path(args_tree: TsNode<'_>, source: &str) -> Option
     last_seg
         .starts_with(|ch: char| ch.is_ascii_uppercase())
         .then_some(path)
-}
-
-pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-    let Some(owner) = facts
-        .nodes
-        .iter()
-        .find(|node| node.id == ctx.owner)
-        .filter(|node| matches!(node.kind.as_str(), "module" | "module_declaration"))
-        .cloned()
-    else {
-        return;
-    };
-    let Some(macro_node) = ctx.node.child_by_field_name("macro") else {
-        return;
-    };
-    let macro_raw = text(macro_node, ctx.source).trim();
-    let macro_name = macro_raw.rsplit("::").next().unwrap_or(macro_raw);
-    let template: Option<MacroTemplate> = FILE_MACRO_TEMPLATES.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .and_then(|(_, map)| map.get(macro_name).cloned())
-    });
-    let Some(args_tree) = ctx
-        .node
-        .children(&mut ctx.node.walk())
-        .find(|child| child.kind() == "token_tree")
-    else {
-        return;
-    };
-    let Some(template) = template else {
-        if let Some(target_name) = extract_invocation_target_path(args_tree, ctx.source) {
-            if let Some(owner_node) = facts.nodes.iter_mut().find(|node| node.id == ctx.owner) {
-                if let Some(arr) = owner_node.details.as_object_mut().and_then(|obj| {
-                    obj.entry("rust_macro_type_invocations")
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                }) {
-                    arr.push(json!([macro_raw, target_name]));
-                }
-            }
-        }
-        return;
-    };
-    let Some((item_name, invocation_public, variants)) = extract_invocation_name_and_variants(
-        args_tree,
-        ctx.source,
-        template.kind == MacroItemKind::Enum && template.has_variant_repetition,
-    ) else {
-        return;
-    };
-    let item_public = template.visibility.resolve(invocation_public);
-
-    let item_qualname = format!("{}.{item_name}", owner.qualname);
-    let item_kind = match template.kind {
-        MacroItemKind::Struct => "struct",
-        MacroItemKind::Enum => "enum",
-        MacroItemKind::Function => "function",
-    };
-    if facts
-        .nodes
-        .iter()
-        .any(|node| node.qualname == item_qualname && node.kind.as_str() == item_kind)
-    {
-        return;
-    }
-
-    let line = ctx.line();
-    let end_line = ctx.node.end_position().row + ctx.offset + 1;
-    let item_id = format!("rs:{}:{line}:{item_name}", owner.path);
-    if facts.nodes.iter().any(|node| node.id == item_id) {
-        return;
-    }
-    facts.nodes.push(Node {
-        native_semantic: None,
-        id: item_id.clone(),
-        kind: crate::models::tags::NodeKind::parse(item_kind).expect("recognized macro item kind"),
-        name: item_name.clone(),
-        qualname: item_qualname.clone(),
-        path: owner.path.clone(),
-        line,
-        end_line,
-        is_test: owner.is_test,
-        language: crate::models::tags::LanguageId::Rust,
-        generated: true,
-        details: json!({
-            "is_public": item_public,
-            "rust_macro_generated": true,
-        }),
-    });
-    facts.edges.push(Edge {
-        src: owner.id.clone(),
-        dst: item_id.clone(),
-        kind: "contains".into(),
-        path: owner.path.clone(),
-        line,
-        evidence: "macro_rules".into(),
-        confidence: "exact".into(),
-    });
-
-    if template.kind != MacroItemKind::Function {
-        let synth_owner = SyntheticOwner {
-            id: &item_id,
-            qualname: &item_qualname,
-            name: &item_name,
-            path: &owner.path,
-            line,
-            end_line,
-            is_public: item_public,
-            is_test: owner.is_test,
-        };
-        for variant in variants {
-            push_synthetic_constant(facts, &synth_owner, variant, item_public, true);
-        }
-
-        for c in &template.consts {
-            push_synthetic_constant(
-                facts,
-                &synth_owner,
-                &c.name,
-                c.visibility.resolve(invocation_public),
-                false,
-            );
-        }
-
-        for method in &template.methods {
-            push_synthetic_method(
-                facts,
-                &synth_owner,
-                &method.name,
-                method.is_static,
-                method.visibility.resolve(invocation_public),
-                method.synth_return,
-                None,
-            );
-        }
-        if template.has_from_str {
-            push_synthetic_method(
-                facts,
-                &synth_owner,
-                "from_str",
-                true,
-                item_public,
-                Some("Result<Self>"),
-                None,
-            );
-        }
-        synthesize_derive_methods(&synth_owner, &template.derives, facts);
-    }
-
-    if let Some(macro_def) = facts.nodes.iter_mut().find(|node| {
-        node.kind == crate::models::tags::NodeKind::Macro && node.name == template.name
-    }) {
-        macro_def.set_detail(
-            crate::models::details::NodeDetailKey::RUST_MACRO_PROJECTED,
-            json!(true),
-        );
-    }
 }
