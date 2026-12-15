@@ -1,8 +1,8 @@
 //! Candidate ranking, citation matching, and frontmatter metadata parsing for `paths.*` / `specs.*` lenses.
 
 use super::super::common::{
-    budget_scored_items, candidate_matches_diff_symbols, collect_active_diff_paths,
-    is_global_wildcard, open_code_db_readonly,
+    candidate_matches_diff_symbols, collect_active_diff_paths, is_global_wildcard,
+    open_code_db_readonly,
 };
 use acdd_core::file_roles::FileRoleClassifier;
 use acdd_core::path_policy::{
@@ -10,7 +10,9 @@ use acdd_core::path_policy::{
 };
 use acdd_core::ports::DomainContextReq;
 use acdd_index::db::CodeMapReader;
+use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
+use serde_json::json;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -132,7 +134,7 @@ pub(super) fn rank_and_budget_candidates(
     }
     scored.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-    Ok(budget_scored_items(kind, scored, max_bytes))
+    Ok(pack_json_lens([("kind", json!(kind))], scored.into_iter(), max_bytes).0)
 }
 
 pub(super) fn first_markdown_heading(markdown: &str) -> Option<String> {

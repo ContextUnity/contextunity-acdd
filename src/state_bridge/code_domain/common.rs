@@ -27,11 +27,6 @@ pub struct CodeDomainProvider {
 }
 
 impl CodeDomainProvider {
-    /// Construct a `CodeDomainProvider` bound to `root` and workspace `config`.
-    pub fn new(root: PathBuf, config: Adapter) -> Self {
-        Self::with_code_db(root, config, None)
-    }
-
     /// Construct a `CodeDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
     pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
         Self {

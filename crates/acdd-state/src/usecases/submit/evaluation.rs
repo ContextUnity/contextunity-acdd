@@ -110,7 +110,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
     let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
     let parsed_spec = snapshot.run.spec_path.as_deref().and_then(|rel| {
         let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
-        let cols = crate::usecases::lifecycle::effective_spec_collections(config);
+        let cols = acdd_spec::effective_spec_collections(&config.spec_collections);
         let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
         let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
         let json = crate::machine::swarm::spec_to_json(&doc);
@@ -145,6 +145,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
     )?;
     match swarm_eval.evaluation {
         SubmitEvaluation::Apply(mut plan) => {
+            let mut settled_notes = Vec::new();
             for patch in &plan.node_patches {
                 if !matches!(
                     patch.new_status,
@@ -175,7 +176,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                         ));
                     }
                 }
-                plan.new_blackboard.push(crate::types::BlackboardRecord {
+                settled_notes.push(crate::types::BlackboardRecord {
                     id: None,
                     run_id: snapshot.run.run_id.clone(),
                     node_id: Some(node.node_id.clone()),
@@ -195,6 +196,9 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
                     thread_id: Some(node.node_id.clone()),
                     seq: 0,
                 });
+            }
+            for note in settled_notes {
+                plan.push_blackboard(note);
             }
             swarm_eval.evaluation = SubmitEvaluation::Apply(plan.clone());
             Ok((plan, swarm_eval))

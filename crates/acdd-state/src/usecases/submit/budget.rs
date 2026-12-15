@@ -17,10 +17,12 @@ use std::path::Path;
 use super::freshness::SubmitPreflight;
 use super::post_save::list_all_blackboard_items;
 
-/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` environment entry that lets Git read an unpublished candidate's objects.
-fn alternate_objects_env(alt_object_dir: Option<&Path>) -> Option<(&'static str, String)> {
-    let format = crate::git_ops::snapshot::format_git_alternate_object_dir;
-    alt_object_dir.map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", format(dir)))
+/// `GIT_ALTERNATE_OBJECT_DIRECTORIES` environment entry (when set) that lets Git read an unpublished candidate's objects.
+fn alternate_objects_env(alt_dir: Option<&str>) -> Vec<(&'static str, &str)> {
+    alt_dir
+        .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir))
+        .into_iter()
+        .collect()
 }
 
 /// Blobs at `(rev, path)` pairs read in one `git cat-file --batch`, also resolving `alt_object_dir` objects.
@@ -29,8 +31,8 @@ pub fn git_blobs_at_paths(
     specs: &[(&str, &str)],
     alt_object_dir: Option<&Path>,
 ) -> anyhow::Result<Vec<anyhow::Result<Option<String>>>> {
-    let alt = alternate_objects_env(alt_object_dir);
-    let env: Vec<_> = alt.iter().map(|(key, dir)| (*key, dir.as_str())).collect();
+    let alt_dir = alt_object_dir.map(crate::git_ops::snapshot::format_git_alternate_object_dir);
+    let env = alternate_objects_env(alt_dir.as_deref());
     read_git_blobs_at_paths_batch(wt, specs, &env)
 }
 
@@ -43,8 +45,8 @@ fn git_stdout(
 ) -> Result<Vec<u8>, AcddError> {
     let mut full = vec!["-c", "core.quotePath=false", "-c", "diff.noprefix=false"];
     full.extend_from_slice(args);
-    let alt = alternate_objects_env(alt_object_dir);
-    let env: Vec<_> = alt.iter().map(|(key, dir)| (*key, dir.as_str())).collect();
+    let alt_dir = alt_object_dir.map(crate::git_ops::snapshot::format_git_alternate_object_dir);
+    let env = alternate_objects_env(alt_dir.as_deref());
     let out = run_git_raw(wt, &full, None, &env, None)
         .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
     if !out.status.success() {

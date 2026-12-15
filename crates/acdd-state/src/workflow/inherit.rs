@@ -1,12 +1,10 @@
 //! Workflow inheritance (`inherit`), `gates` (replace) vs `gates_patch` (patch) resolution, SHA-256 pin verification, and template expansion.
 
 use super::schema::{
-    parse_workflow, AgentDef, AgentPatch, GateDef, GateTemplate, GitPolicy, GitPolicyPatch,
-    PatchField, ProofDef, RawGateDef, RawGateItem, ResolvedWorkflow, SavePolicy,
-    SubsystemRegistryPatch, WorkflowDef, DEFAULT_MAX_ATTEMPTS,
+    parse_workflow, tool_belongs_to_domain, GateDef, GateTemplate, PatchField, RawGateDef,
+    RawGateItem, ResolvedWorkflow, WorkflowDef,
 };
 use super::when::{normalize_optional_when, WhenExpr};
-use crate::types::SaveAction;
 use acdd_core::config::{
     parse_confined_ref, read_confined_ref_bytes, resolve_confined_ref_path,
     verify_confined_sha256_prefix,
@@ -15,7 +13,7 @@ use acdd_core::contracts::ids::GateId;
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::subsystems::SubsystemRegistry;
-use acdd_core::{AgentReusePolicy, GateMode, SwarmDef, SwarmSupervisorDef, WithSource};
+use acdd_core::{SwarmDef, SwarmSupervisorDef, WithSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -61,51 +59,58 @@ struct WorkingSwarm {
 }
 
 impl WorkingGate {
-    fn finalize(mut self, default_tools: &[String]) -> GateDef {
-        if self.has_explicit_tools
-            || !self.pending_tools_add.is_empty()
-            || !self.pending_tools_remove.is_empty()
+    fn finalize(self, default_tools: &[String]) -> GateDef {
+        let Self {
+            gate,
+            has_explicit_tools,
+            pending_tools_add,
+            pending_tools_remove,
+            children,
+            swarm_children,
+            ..
+        } = self;
+        let mut removed_for_validation = gate.tools_removed_for_validation;
+        let tools = if has_explicit_tools
+            || !pending_tools_add.is_empty()
+            || !pending_tools_remove.is_empty()
         {
-            let mut effective_tools = if self.has_explicit_tools {
-                self.gate.tools.take().unwrap_or_default()
+            let mut effective_tools = if has_explicit_tools {
+                gate.tools.unwrap_or_default()
             } else {
                 default_tools.to_vec()
             };
-            for tool in self.pending_tools_add {
+            for tool in pending_tools_add {
                 if !effective_tools.contains(&tool) {
                     effective_tools.push(tool);
                 }
             }
-            if !self.pending_tools_remove.is_empty() {
-                effective_tools.retain(|t| !self.pending_tools_remove.contains(t));
-                self.gate
-                    .tools_removed_for_validation
-                    .extend(self.pending_tools_remove);
+            if !pending_tools_remove.is_empty() {
+                effective_tools.retain(|t| !pending_tools_remove.contains(t));
+                removed_for_validation.extend(pending_tools_remove);
             }
-            self.gate.tools = if !self.has_explicit_tools && effective_tools == default_tools {
-                None
-            } else {
-                Some(effective_tools)
-            };
+            (has_explicit_tools || effective_tools != default_tools).then_some(effective_tools)
         } else {
-            self.gate.tools = None;
-        }
-        self.gate.gates = self
-            .children
-            .into_iter()
-            .map(|c| c.finalize(default_tools))
-            .collect();
-        self.gate.swarm = self.swarm_children.map(|s| SwarmDef {
-            over: s.over,
-            gates: s
-                .gates
+            None
+        };
+        GateDef {
+            tools,
+            tools_removed_for_validation: removed_for_validation,
+            gates: children
                 .into_iter()
                 .map(|c| c.finalize(default_tools))
                 .collect(),
-            max_concurrency: s.max_concurrency,
-            supervisor: s.supervisor,
-        });
-        self.gate
+            swarm: swarm_children.map(|s| SwarmDef {
+                over: s.over,
+                gates: s
+                    .gates
+                    .into_iter()
+                    .map(|c| c.finalize(default_tools))
+                    .collect(),
+                max_concurrency: s.max_concurrency,
+                supervisor: s.supervisor,
+            }),
+            ..gate
+        }
     }
 }
 
@@ -161,7 +166,12 @@ pub fn resolve_workflow_ref_with_dirs(
     })?;
     let (raw_path, expected_pin) = parse_path_and_pin(workflow_ref)?;
     let rel_path = resolve_workflow_path_in_workspace(root, &raw_path, workflows_dirs)?;
-    let bytes = read_confined_profile_bytes(root, &rel_path)?;
+    let bytes = read_confined_ref_bytes(
+        root,
+        &rel_path,
+        ErrorCode::WorkflowSchemaInvalid,
+        "workflow",
+    )?;
     if let Some(pin) = expected_pin {
         verify_sha256_prefix(&bytes, &pin, &rel_path)?;
     }
@@ -268,15 +278,18 @@ fn finalize_working_workflow(
     mut working: WorkingWorkflow,
     disabled_domains: &BTreeSet<String>,
 ) -> Result<ResolvedWorkflow, AcddError> {
-    expand_templates_in_working(&mut working)?;
+    let templates = working.resolved.gate_templates.clone();
+    expand_gate_list(&mut working.gates, &templates, &mut Vec::new())?;
     strip_disabled_domain_capabilities(&mut working, disabled_domains);
     let default_tools = working.resolved.default_tools.clone();
-    working.resolved.gates = working
-        .gates
-        .into_iter()
-        .map(|g| g.finalize(&default_tools))
-        .collect();
-    Ok(working.resolved)
+    Ok(ResolvedWorkflow {
+        gates: working
+            .gates
+            .into_iter()
+            .map(|g| g.finalize(&default_tools))
+            .collect(),
+        ..working.resolved
+    })
 }
 
 fn path_cycle_identity(workspace_root: Option<&Path>, rel_path: &str) -> Result<String, AcddError> {
@@ -348,7 +361,8 @@ pub(crate) fn workflow_lineage_paths(
                 "cyclic workflow inheritance",
             ));
         }
-        let bytes = read_confined_profile_bytes(root, &rel)?;
+        let bytes =
+            read_confined_ref_bytes(root, &rel, ErrorCode::WorkflowSchemaInvalid, "workflow")?;
         if let Some(pin) = pin {
             verify_sha256_prefix(&bytes, &pin, &rel)?;
         }
@@ -430,7 +444,12 @@ fn resolve_recursive(
                     format!("cyclic workflow inheritance detected at '{rel_path}'"),
                 ));
             }
-            let bytes = read_confined_profile_bytes(root, &rel_path)?;
+            let bytes = read_confined_ref_bytes(
+                root,
+                &rel_path,
+                ErrorCode::WorkflowSchemaInvalid,
+                "workflow",
+            )?;
             if let Some(pin) = expected_pin {
                 verify_sha256_prefix(&bytes, &pin, &rel_path)?;
             }
@@ -514,30 +533,6 @@ fn collect_disabled_domains(
     disabled
 }
 
-fn tool_belongs_to_domain(tool: &str, domain: &str) -> bool {
-    if SubsystemRegistry::subsystem_for_tool(tool) == Some(domain) {
-        return true;
-    }
-    if !acdd_core::ports::is_builtin_mcp_tool(tool) {
-        if let Some((prefix, _)) = tool.split_once('_') {
-            return prefix == domain;
-        }
-    }
-    false
-}
-
-fn has_domain_prefix(qualified: &str, domain: &str) -> bool {
-    qualified
-        .split_once('.')
-        .is_some_and(|(prefix, _)| prefix == domain)
-}
-
-fn context_belongs_to_domain(qualified: &str, domain: &str) -> bool {
-    has_domain_prefix(qualified, domain)
-        || (domain == "docs"
-            && (has_domain_prefix(qualified, "paths") || has_domain_prefix(qualified, "specs")))
-}
-
 fn strip_disabled_domain_capabilities(
     working: &mut WorkingWorkflow,
     disabled_domains: &BTreeSet<String>,
@@ -545,11 +540,19 @@ fn strip_disabled_domain_capabilities(
     if disabled_domains.is_empty() {
         return;
     }
-    working.resolved.default_tools.retain(|tool| {
-        !disabled_domains
-            .iter()
-            .any(|d| tool_belongs_to_domain(tool, d))
-    });
+    let resolved = std::mem::take(&mut working.resolved);
+    working.resolved = ResolvedWorkflow {
+        default_tools: resolved
+            .default_tools
+            .into_iter()
+            .filter(|tool| {
+                !disabled_domains
+                    .iter()
+                    .any(|d| tool_belongs_to_domain(tool, d))
+            })
+            .collect(),
+        ..resolved
+    };
     strip_disabled_domains_from_gates(&mut working.gates, disabled_domains);
 }
 
@@ -558,42 +561,12 @@ fn strip_disabled_domains_from_gates(
     disabled_domains: &BTreeSet<String>,
 ) {
     for gate in gates {
-        if let Some(tools) = &mut gate.gate.tools {
-            tools.retain(|tool| {
-                !disabled_domains
-                    .iter()
-                    .any(|d| tool_belongs_to_domain(tool, d))
-            });
-        }
+        gate.gate.strip_disabled_domains(disabled_domains);
         gate.pending_tools_add.retain(|tool| {
             !disabled_domains
                 .iter()
                 .any(|d| tool_belongs_to_domain(tool, d))
         });
-        gate.gate.context.retain(|ctx| {
-            !disabled_domains
-                .iter()
-                .any(|d| context_belongs_to_domain(ctx.as_str(), d))
-        });
-        gate.gate.guidance.retain(|g| match g {
-            super::schema::GateGuidanceRef::Slot(slot) => {
-                !disabled_domains.iter().any(|d| has_domain_prefix(slot, d))
-            }
-            super::schema::GateGuidanceRef::Inline(_) => true,
-        });
-        gate.gate.checks.retain(|chk| {
-            !disabled_domains
-                .iter()
-                .any(|d| has_domain_prefix(&chk.check, d))
-        });
-        if gate
-            .gate
-            .call
-            .as_deref()
-            .is_some_and(|c| disabled_domains.iter().any(|d| has_domain_prefix(c, d)))
-        {
-            gate.gate.call = None;
-        }
         strip_disabled_domains_from_gates(&mut gate.children, disabled_domains);
         if let Some(s) = &mut gate.swarm_children {
             strip_disabled_domains_from_gates(&mut s.gates, disabled_domains);
@@ -612,10 +585,6 @@ fn parse_path_and_pin(raw: &str) -> Result<(String, Option<String>), AcddError> 
     parse_confined_ref(raw, ErrorCode::WorkflowSchemaInvalid, "workflow")
 }
 
-fn read_confined_profile_bytes(root: &Path, rel_path: &str) -> Result<Vec<u8>, AcddError> {
-    read_confined_ref_bytes(root, rel_path, ErrorCode::WorkflowSchemaInvalid, "workflow")
-}
-
 fn verify_sha256_prefix(
     raw_bytes: &[u8],
     expected_prefix_lower: &str,
@@ -631,207 +600,14 @@ fn verify_sha256_prefix(
 }
 
 fn apply_parsed_layer(working: &mut WorkingWorkflow, parsed: WorkflowDef) -> Result<(), AcddError> {
-    let res = &mut working.resolved;
-
-    if let Some(git_patch) = parsed.git {
-        merge_git_policy(&mut res.git, git_patch);
-    }
-
-    parsed.save.apply(&mut res.save, || SaveAction::Commit);
-    if let Some(goal_scope) = parsed.goal_scope {
-        res.goal_scope = goal_scope;
-    }
-
-    match parsed.tags {
-        PatchField::Unset => {
-            res.tags.insert("default".to_owned());
-        }
-        PatchField::Clear => {
-            res.tags = BTreeSet::from(["default".to_owned()]);
-        }
-        PatchField::Set(mut tags) => {
-            tags.insert("default".to_owned());
-            res.tags = tags;
-        }
-    }
-
-    parsed
-        .protected_paths
-        .apply(&mut res.protected_paths, Vec::new);
-    parsed.default_tools.apply(&mut res.default_tools, Vec::new);
-
-    for (name, patch_opt) in parsed.agents {
-        match patch_opt {
-            None => {
-                res.agents.remove(&name);
-            }
-            Some(patch) => {
-                let entry = res.agents.entry(name).or_default();
-                merge_agent(entry, patch);
-            }
-        }
-    }
-
-    for (name, cmd_opt) in parsed.commands {
-        match cmd_opt {
-            None => {
-                res.commands.remove(&name);
-            }
-            Some(cmd) => {
-                res.commands.insert(name, cmd);
-            }
-        }
-    }
-
-    for (pat, arg_opt) in parsed.scope_args_by_pattern {
-        match arg_opt {
-            None => {
-                res.scope_args_by_pattern.remove(&pat);
-            }
-            Some(arg) => {
-                res.scope_args_by_pattern.insert(pat, arg);
-            }
-        }
-    }
-
-    for (name, proof_opt) in parsed.proofs {
-        match proof_opt {
-            None => {
-                res.proofs.remove(&name);
-            }
-            Some(proof) => {
-                res.proofs.insert(name, proof);
-            }
-        }
-    }
-
-    for (slot, guidance_opt) in parsed.guidance {
-        match guidance_opt {
-            None => {
-                res.guidance.remove(&slot);
-            }
-            Some(g) => {
-                res.guidance.insert(slot, g);
-            }
-        }
-    }
-
-    for (name, globs_opt) in parsed.paths {
-        match globs_opt {
-            None => {
-                res.paths.remove(&name);
-            }
-            Some(globs) => {
-                res.paths.insert(name, globs);
-            }
-        }
-    }
-
-    for (name, contour_opt) in parsed.contours {
-        match contour_opt {
-            None => {
-                res.contours.remove(&name);
-            }
-            Some(c) => {
-                res.contours.insert(name, c);
-            }
-        }
-    }
-
-    for (name, tpl_opt) in parsed.gate_templates {
-        match tpl_opt {
-            None => {
-                res.gate_templates.remove(&name);
-            }
-            Some(tpl) => {
-                res.gate_templates.insert(name, tpl);
-            }
-        }
-    }
-
-    if let Some(mod_patch) = parsed.modules {
-        merge_modules(&mut res.modules, mod_patch);
-    }
-
-    if let Some(lim_patch) = parsed.limits {
-        res.limits.apply(lim_patch);
-    }
-
-    if let Some(gate_items) = parsed.gates {
+    let (gate_items, patch_items) = working.resolved.apply_layer(parsed);
+    if let Some(gate_items) = gate_items {
         working.gates = build_gates_replace(gate_items)?;
     }
-    if let Some(patch_items) = parsed.gates_patch {
+    if let Some(patch_items) = patch_items {
         apply_gates_patch(&mut working.gates, patch_items)?;
     }
-
     Ok(())
-}
-
-fn merge_git_policy(target: &mut GitPolicy, patch: GitPolicyPatch) {
-    if let Some(v) = patch.isolation {
-        target.isolation = v;
-    }
-    if let Some(v) = patch.worktrees {
-        target.worktrees = v;
-    }
-}
-
-fn merge_agent(target: &mut AgentDef, patch: AgentPatch) {
-    if let PatchField::Set(v) = patch.mode {
-        target.mode = v;
-    } else if matches!(patch.mode, PatchField::Clear) {
-        target.mode = Default::default();
-    }
-    if let PatchField::Set(v) = patch.reuse {
-        target.reuse = v;
-    } else if matches!(patch.reuse, PatchField::Clear) {
-        target.reuse = AgentReusePolicy::default();
-    }
-    if let PatchField::Set(v) = patch.models {
-        target.models = v;
-    } else if matches!(patch.models, PatchField::Clear) {
-        target.models.clear();
-    }
-    patch
-        .guidance
-        .apply_to_option(&mut target.guidance, Clone::clone);
-    patch
-        .runner
-        .apply_to_option(&mut target.runner, Clone::clone);
-    patch
-        .prompt_template
-        .apply_to_option(&mut target.prompt_template, Clone::clone);
-}
-
-fn merge_modules(target: &mut SubsystemRegistry, patch: SubsystemRegistryPatch) {
-    if let Some(preset) = patch.preset {
-        target.preset = preset;
-    }
-    if let PatchField::Set(v) = patch.enabled {
-        target.enabled = v;
-    } else if matches!(patch.enabled, PatchField::Clear) {
-        target.enabled.clear();
-    }
-    if let PatchField::Set(v) = patch.disabled {
-        target.disabled = v;
-    } else if matches!(patch.disabled, PatchField::Clear) {
-        target.disabled.clear();
-    }
-    if let PatchField::Set(v) = patch.required {
-        target.required = v;
-    } else if matches!(patch.required, PatchField::Clear) {
-        target.required.clear();
-    }
-    for (domain, val) in patch.domains {
-        match val {
-            None => {
-                target.domains.remove(&domain);
-            }
-            Some(b) => {
-                target.domains.insert(domain, b);
-            }
-        }
-    }
 }
 
 fn build_gates_replace(items: Vec<RawGateItem>) -> Result<Vec<WorkingGate>, AcddError> {
@@ -1110,12 +886,15 @@ fn delete_gate_by_selector(target: &mut Vec<WorkingGate>, selector: &str) -> Res
 
 fn insert_gate_relative(
     target: &mut Vec<WorkingGate>,
-    mut raw: RawGateDef,
+    raw: RawGateDef,
     anchor: &str,
     insert_after: bool,
 ) -> Result<(), AcddError> {
-    raw.after = None;
-    raw.before = None;
+    let raw = RawGateDef {
+        after: None,
+        before: None,
+        ..raw
+    };
     if let Some((head, rest)) = anchor.split_once('.') {
         let parent = target
             .iter_mut()
@@ -1170,23 +949,18 @@ fn insert_gate_relative(
 }
 
 fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Result<(), AcddError> {
-    let g = &mut target.gate;
-
-    raw.agent.apply_to_option(&mut g.agent, Clone::clone);
-    raw.coordinator
-        .apply_to_option(&mut g.coordinator, Clone::clone);
-    raw.mode.apply(&mut g.mode, || GateMode::Linear);
-    raw.max_concurrency
-        .apply_to_option(&mut g.max_concurrency, |v| *v);
-    raw.command.apply_to_option(&mut g.command, Clone::clone);
-    raw.call.apply_to_option(&mut g.call, Clone::clone);
-    raw.with.apply_to_option(&mut g.with, Clone::clone);
-
-    raw.checks.apply(&mut g.checks, Default::default);
-    raw.context.apply(&mut g.context, Default::default);
-    raw.use_template
-        .apply_to_option(&mut g.use_template, Clone::clone);
-    if g.use_template.is_none() {
+    if !matches!(raw.tools, PatchField::Unset) {
+        target.has_explicit_tools = true;
+        target.pending_tools_add.clear();
+        target.pending_tools_remove.clear();
+    }
+    match raw.max_attempts {
+        PatchField::Unset => {}
+        PatchField::Clear => target.has_explicit_max_attempts = false,
+        PatchField::Set(_) => target.has_explicit_max_attempts = true,
+    }
+    target.gate.apply_patch_fields(&raw)?;
+    if target.gate.use_template.is_none() {
         target.pending_template_gates_patch.clear();
     }
     match raw.gates {
@@ -1196,30 +970,11 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             target.pending_template_gates_patch.clear();
         }
         PatchField::Set(items) => {
-            if g.use_template.is_some() && target.children.is_empty() {
+            if target.gate.use_template.is_some() && target.children.is_empty() {
                 target.pending_template_gates_patch.extend(items);
             } else {
                 apply_gates_patch(&mut target.children, items)?;
             }
-        }
-    }
-    raw.when.apply_to_option(&mut g.when, Clone::clone);
-    g.when = normalize_optional_when(g.when.as_deref())?;
-
-    raw.proof.apply(&mut g.proof, ProofDef::default);
-    match raw.tools {
-        PatchField::Unset => {}
-        PatchField::Clear => {
-            target.has_explicit_tools = true;
-            g.tools = Some(Vec::new());
-            target.pending_tools_add.clear();
-            target.pending_tools_remove.clear();
-        }
-        PatchField::Set(v) => {
-            target.has_explicit_tools = true;
-            g.tools = Some(v);
-            target.pending_tools_add.clear();
-            target.pending_tools_remove.clear();
         }
     }
     for add in raw.tools_add {
@@ -1234,9 +989,6 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
             target.pending_tools_remove.push(rem);
         }
     }
-    raw.guidance.apply(&mut g.guidance, Default::default);
-    raw.contours.apply(&mut g.contours, Default::default);
-    raw.scope.apply(&mut g.scope, Default::default);
     if let Some(raw_sw) = raw.swarm {
         match &mut target.swarm_children {
             Some(sw) => {
@@ -1256,49 +1008,12 @@ fn patch_existing_working_gate(target: &mut WorkingGate, raw: RawGateDef) -> Res
                     .apply_to_option(&mut sw.supervisor, Clone::clone);
             }
             None => {
-                target.swarm_children = Some(build_working_swarm_from_raw(&g.id, raw_sw)?);
+                target.swarm_children =
+                    Some(build_working_swarm_from_raw(&target.gate.id, raw_sw)?);
             }
         }
     }
-    raw.save.apply(&mut g.save, || SavePolicy::None);
-    match raw.max_attempts {
-        PatchField::Unset => {}
-        PatchField::Clear => {
-            g.max_attempts = DEFAULT_MAX_ATTEMPTS;
-            target.has_explicit_max_attempts = false;
-        }
-        PatchField::Set(v) => {
-            g.max_attempts = v;
-            target.has_explicit_max_attempts = true;
-        }
-    }
-    raw.independent_from
-        .apply(&mut g.independent_from, Default::default);
-    raw.need.apply(&mut g.need, Default::default);
-    raw.pass.apply_to_option(&mut g.pass, Clone::clone);
-    raw.fail.apply_to_option(&mut g.fail, Clone::clone);
-
     Ok(())
-}
-
-fn expand_templates_in_working(working: &mut WorkingWorkflow) -> Result<(), AcddError> {
-    let templates = working.resolved.gate_templates.clone();
-    let mut stack = Vec::new();
-    expand_gate_list(&mut working.gates, &templates, &mut stack)
-}
-
-fn apply_template_defaults(gate: &mut WorkingGate, tpl: &GateTemplate) {
-    if gate.gate.command.is_none() {
-        gate.gate.command = tpl.command.clone();
-    }
-    if gate.gate.guidance.is_empty() && !tpl.guidance.is_empty() {
-        gate.gate.guidance = tpl.guidance.clone();
-    }
-    if let Some(max_att) = tpl.max_attempts {
-        if !gate.has_explicit_max_attempts {
-            gate.gate.max_attempts = max_att;
-        }
-    }
 }
 
 fn expand_gate_template(
@@ -1330,7 +1045,9 @@ fn expand_gate_template(
         .map(raw_to_working_gate)
         .collect::<Result<Vec<_>, _>>()?;
     for child in &mut tpl_children {
-        apply_template_defaults(child, tpl);
+        child
+            .gate
+            .apply_template_defaults(tpl, child.has_explicit_max_attempts);
     }
     expand_gate_list(&mut tpl_children, templates, stack)?;
     let inline_patch = std::mem::take(&mut gate.pending_template_gates_patch);
@@ -1344,7 +1061,8 @@ fn expand_gate_template(
     if gate.children.is_empty() {
         gate.children = tpl_children;
     }
-    apply_template_defaults(gate, tpl);
+    gate.gate
+        .apply_template_defaults(tpl, gate.has_explicit_max_attempts);
     stack.pop();
     Ok(())
 }

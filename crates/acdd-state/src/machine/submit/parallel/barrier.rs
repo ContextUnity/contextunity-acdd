@@ -27,9 +27,9 @@ fn reset_barrier_subtree<'a>(
     status: NodeStatus,
     current_attempt: (&str, u32),
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
-    if is_precompleted_skip(snapshot, node_patches, node) {
+    if is_precompleted_skip(snapshot, &plan.node_patches, node) {
         return;
     }
     watch_ids.push(node.node_id.as_str());
@@ -40,7 +40,7 @@ fn reset_barrier_subtree<'a>(
     if node.node_id == current_attempt.0 {
         patch.attempt = Some(current_attempt.1);
     }
-    node_patches.push(patch);
+    plan.push_node_patch(patch);
 
     if node.kind != NodeKind::Container {
         return;
@@ -59,7 +59,7 @@ fn reset_barrier_subtree<'a>(
     grandchildren.sort_by_key(|n| n.seq_order);
     let mut active = 0usize;
     for grandchild in grandchildren {
-        if is_precompleted_skip(snapshot, node_patches, grandchild) {
+        if is_precompleted_skip(snapshot, &plan.node_patches, grandchild) {
             continue;
         }
         let grand_status = if active < limit {
@@ -75,7 +75,7 @@ fn reset_barrier_subtree<'a>(
             grand_status,
             current_attempt,
             watch_ids,
-            node_patches,
+            plan,
         );
     }
 }
@@ -87,7 +87,7 @@ fn settle_escalated_subtree<'a>(
     completed_ids: &[&str],
     now_utc: &str,
     watch_ids: &mut Vec<&'a str>,
-    patches: &mut (&mut Vec<NodeStatusPatch>, &mut Vec<ClaimOutcomePatch>),
+    plan: &mut TransitionPlan,
 ) {
     if completed_ids.contains(&node.node_id.as_str()) {
         return;
@@ -97,13 +97,13 @@ fn settle_escalated_subtree<'a>(
         NodeStatus::Completed | NodeStatus::Cancelled | NodeStatus::Escalated
     ) {
         watch_ids.push(node.node_id.as_str());
-        patches.0.push(crate::machine::clear_claim_patch(
+        plan.push_node_patch(crate::machine::clear_claim_patch(
             &node.node_id,
             settled_status,
             false,
         ));
         if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
-            patches.1.push(ClaimOutcomePatch {
+            plan.push_claim_patch(ClaimOutcomePatch {
                 node_id: node.node_id.clone(),
                 claim_revision: active.claim_revision,
                 outcome: ClaimOutcome::Cancelled,
@@ -121,7 +121,7 @@ fn settle_escalated_subtree<'a>(
                     completed_ids,
                     now_utc,
                     watch_ids,
-                    patches,
+                    plan,
                 );
             }
         }
@@ -141,11 +141,11 @@ fn reset_parallel_children_and_parent<'a>(
     ready_target_id: Option<&str>,
     max_ready: Option<usize>,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
     let mut active = 0usize;
     for child in children {
-        if is_precompleted_skip(snapshot, node_patches, child) {
+        if is_precompleted_skip(snapshot, &plan.node_patches, child) {
             continue;
         }
         let status = if let Some(tid) = ready_target_id {
@@ -167,7 +167,7 @@ fn reset_parallel_children_and_parent<'a>(
             status,
             current_attempt,
             watch_ids,
-            node_patches,
+            plan,
         );
     }
     let mut parent_patch = if clear_parent_claim {
@@ -176,7 +176,7 @@ fn reset_parallel_children_and_parent<'a>(
         NodeStatusPatch::status_only(&parent_node.node_id, parent_status)
     };
     parent_patch.cycle_count = Some(new_parent_cycle);
-    node_patches.push(parent_patch);
+    plan.push_node_patch(parent_patch);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,7 +352,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
         || review_loop_exhausted;
 
     let mut watch_ids = vec![current_node.node_id.as_str(), parent_node.node_id.as_str()];
-    let mut node_patches: Vec<NodeStatusPatch> = Vec::new();
+    let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(current_node)));
     let mut children: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
@@ -360,18 +360,19 @@ pub(crate) fn finalize_parallel_barrier_failure(
         .collect();
     children.sort_by_key(|n| n.seq_order);
 
-    let mut claim_patches = vec![ClaimOutcomePatch {
+    plan.push_claim_patch(ClaimOutcomePatch {
         node_id: current_node.node_id.clone(),
         claim_revision: current_claim_revision,
         outcome: current_outcome,
         ended_at: obs.now_utc.clone(),
-    }];
+    });
+    plan.push_artifact(consolidated_artifact);
 
     if escalated {
         let mut parent_patch =
             crate::machine::clear_claim_patch(&parent_node.node_id, NodeStatus::Escalated, false);
         parent_patch.cycle_count = Some(new_parent_cycle);
-        node_patches.push(parent_patch);
+        plan.push_node_patch(parent_patch);
         let accepted_tree = obs
             .current_tree
             .clone()
@@ -381,10 +382,9 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 watch_ids.push(cid);
                 let mut cpatch = NodeStatusPatch::status_only(cid, NodeStatus::Completed);
                 cpatch.accepted_tree = Some(accepted_tree.clone());
-                node_patches.push(cpatch);
+                plan.push_node_patch(cpatch);
             }
         }
-        let mut patch_pair = (&mut node_patches, &mut claim_patches);
         for child in &children {
             if child.node_id == current_node.node_id {
                 if current_rejection.is_some() {
@@ -394,12 +394,12 @@ pub(crate) fn finalize_parallel_barrier_failure(
                         false,
                     );
                     cur_patch.attempt = Some(new_attempt);
-                    patch_pair.0.push(cur_patch);
+                    plan.push_node_patch(cur_patch);
                 } else {
                     let mut cur_patch =
                         NodeStatusPatch::status_only(&current_node.node_id, NodeStatus::Completed);
                     cur_patch.accepted_tree = Some(accepted_tree.clone());
-                    patch_pair.0.push(cur_patch);
+                    plan.push_node_patch(cur_patch);
                 }
             } else if !completed_trailing.contains(&child.node_id.as_str())
                 && !matches!(
@@ -419,7 +419,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                     completed_trailing,
                     &obs.now_utc,
                     &mut watch_ids,
-                    &mut patch_pair,
+                    &mut plan,
                 );
             }
         }
@@ -437,7 +437,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 Some(&resolved.target.node_id),
                 None,
                 &mut watch_ids,
-                &mut node_patches,
+                &mut plan,
             );
         } else {
             let _ = crate::machine::verify::reset_fail_target_and_intermediates(
@@ -446,7 +446,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 resolved.fail_id,
                 true,
                 &mut watch_ids,
-                &mut node_patches,
+                &mut plan,
             )?;
             reset_reentry_before_anchor(
                 snapshot,
@@ -455,7 +455,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 resolved,
                 swarm_ctx,
                 &mut watch_ids,
-                &mut node_patches,
+                &mut plan,
             );
             reset_parallel_children_and_parent(
                 snapshot,
@@ -469,7 +469,7 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 None,
                 None,
                 &mut watch_ids,
-                &mut node_patches,
+                &mut plan,
             );
         }
     } else {
@@ -486,24 +486,11 @@ pub(crate) fn finalize_parallel_barrier_failure(
             None,
             Some(limit),
             &mut watch_ids,
-            &mut node_patches,
+            &mut plan,
         );
     }
 
-    let preconditions = build_preconditions(snapshot, &watch_ids, Some(current_node));
-    Ok(SubmitEvaluation::Apply(TransitionPlan {
-        preconditions,
-        bump_run_generation: true,
-        new_run_status: None,
-        new_root_cycle_count: None,
-        completed_at: None,
-        node_patches,
-        dependency_patches: Vec::new(),
-        claim_patches,
-        new_artifacts: vec![consolidated_artifact],
-        new_blackboard: Vec::new(),
-        blackboard_patches: Vec::new(),
-        new_subtasks: Vec::new(),
-        significant_transition: true,
-    }))
+    plan.preconditions
+        .expect_snapshot_versions(snapshot, &watch_ids);
+    Ok(SubmitEvaluation::Apply(plan))
 }

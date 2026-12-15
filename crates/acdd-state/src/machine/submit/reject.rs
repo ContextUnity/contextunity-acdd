@@ -203,15 +203,22 @@ pub(super) fn evaluate_reject(
             .is_some_and(|cycles| cycles.count.saturating_add(1) >= cycles.limit);
     let escalated = new_attempt >= gate.max_attempts || cycle_exceeded || review_loop_exhausted;
 
+    let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(node)));
+    plan.push_claim_patch(ClaimOutcomePatch {
+        node_id: node.node_id.clone(),
+        claim_revision,
+        outcome: ClaimOutcome::Rejected,
+        ended_at: obs.now_utc.clone(),
+    });
+    plan.push_artifact(artifact);
     let mut watch_ids = vec![node.node_id.as_str()];
-    let mut node_patches = Vec::new();
 
     if escalated {
         let mut patch =
             crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Escalated, false);
         patch.attempt = Some(new_attempt);
         patch.cycle_count = new_cycle_count;
-        node_patches.push(patch);
+        plan.push_node_patch(patch);
     } else if let Some(ref resolved) = resolved_route {
         let target = crate::machine::verify::reset_fail_target_and_intermediates(
             snapshot,
@@ -219,7 +226,7 @@ pub(super) fn evaluate_reject(
             resolved.fail_id,
             true,
             &mut watch_ids,
-            &mut node_patches,
+            &mut plan,
         )?;
         reset_reentry_before_anchor(
             snapshot,
@@ -228,7 +235,7 @@ pub(super) fn evaluate_reject(
             resolved,
             swarm_ctx,
             &mut watch_ids,
-            &mut node_patches,
+            &mut plan,
         );
 
         if target.node_id != node.node_id {
@@ -236,39 +243,24 @@ pub(super) fn evaluate_reject(
                 crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Pending, true);
             cur_patch.attempt = Some(new_attempt);
             cur_patch.cycle_count = new_cycle_count;
-            node_patches.push(cur_patch);
-        } else if let Some(first) = node_patches.first_mut() {
+            plan.push_node_patch(cur_patch);
+        } else if let Some(mut first) = plan.node_patches.first().cloned() {
             first.attempt = Some(new_attempt);
             first.cycle_count = new_cycle_count;
+            plan.merge_node_patch(first);
         }
     } else {
         // Reject without explicit `fail:`: keep node ready for retry.
         let mut cur_patch =
             crate::machine::clear_claim_patch(&node.node_id, NodeStatus::Ready, false);
         cur_patch.attempt = Some(new_attempt);
-        node_patches.push(cur_patch);
+        plan.push_node_patch(cur_patch);
     }
 
-    let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
-
+    plan.preconditions
+        .expect_snapshot_versions(snapshot, &watch_ids);
     Ok(SubmitEvaluation::Apply(TransitionPlan {
-        preconditions,
-        bump_run_generation: true,
-        new_run_status: None,
         new_root_cycle_count,
-        completed_at: None,
-        node_patches,
-        dependency_patches: Vec::new(),
-        claim_patches: vec![ClaimOutcomePatch {
-            node_id: node.node_id.clone(),
-            claim_revision,
-            outcome: ClaimOutcome::Rejected,
-            ended_at: obs.now_utc.clone(),
-        }],
-        new_artifacts: vec![artifact],
-        new_blackboard: Vec::new(),
-        blackboard_patches: Vec::new(),
-        new_subtasks: Vec::new(),
-        significant_transition: true,
+        ..plan
     }))
 }

@@ -48,3 +48,10 @@ pub(super) fn parse_cli_detail(detail: Option<&str>) -> Result<Option<Detail>> {
         })
         .transpose()
 }
+
+impl CliCodeCtx<'_> {
+    /// Records the query mode resolved after the code map opens.
+    pub(super) fn record_query_mode(&self, mode: QueryMode) {
+        self.query_mode.set(Some(mode));
+    }
+}

@@ -15,10 +15,10 @@ use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::{ClearReq, ClearResp, DraftReq, DraftResp, SyncReq, SyncResp};
 use crate::usecases::lifecycle::{
     apply_effective_isolation, build_tombstone_cleanup_manifest_from_snapshot, checkout_config,
-    cleanup_tombstone, effective_spec_collections, ensure_state_enabled, is_managed_run_branch,
-    list_all_runs, list_all_tombstones, load_active_run_graph, primary_workspace_root,
-    read_confined_utf8, resolve_active_run, resolve_source_checkout, to_machine_profile,
-    validate_profile_fail_closed, with_repo_lock_and_maintenance,
+    cleanup_tombstone, ensure_state_enabled, is_managed_run_branch, list_all_runs,
+    list_all_tombstones, load_active_run_graph, primary_workspace_root, read_confined_utf8,
+    resolve_active_run, resolve_source_checkout, to_machine_profile, validate_profile_fail_closed,
+    with_repo_lock_and_maintenance,
 };
 use crate::workflow::inherit::resolve_workflow_for_rebind;
 use acdd_core::config::{Adapter, ACDD_DIR};
@@ -37,7 +37,7 @@ pub(crate) fn handle_draft_dyn(
     req: DraftReq,
 ) -> Result<DraftResp, AcddError> {
     ensure_state_enabled(config)?;
-    let collections = effective_spec_collections(config);
+    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
     let primary = primary_workspace_root(config);
     let overlay = crate::usecases::overlay::BackendDraftOverlay(backend);
     acdd_spec::draft_spec(&primary, &collections, &req, &overlay)
@@ -71,7 +71,7 @@ pub(crate) fn handle_sync_dyn(
         };
         let raw_spec = read_confined_utf8(&source, &spec_rel)?;
         let checkout = checkout_config(config, primary, &source, source_override)?;
-        let collections = effective_spec_collections(&checkout);
+        let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
         let (_, doc) = parse_spec_at_relpath(&raw_spec, &spec_rel, &collections)?;
 
         let (new_machine_profile, new_profile_pair_owned, rebound_resolved) = if req.rebind_workflow

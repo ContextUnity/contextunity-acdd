@@ -308,11 +308,6 @@ fn utc_date_and_timestamp() -> (String, String) {
     (date, timestamp)
 }
 
-fn debug_log_root(root: &Path) -> PathBuf {
-    let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
-    resolved.canonicalize().unwrap_or(resolved)
-}
-
 fn report_log_error(operation: &str, destination: &Path, error: &dyn std::fmt::Display) {
     let _ = writeln!(
         std::io::stderr().lock(),
@@ -326,7 +321,8 @@ fn prepare_debug_log(
     date: &str,
     entry: &DebugLogEntry<'_>,
 ) -> Option<PendingDebugLog> {
-    let target_root = debug_log_root(root);
+    let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
+    let target_root = resolved.canonicalize().unwrap_or(resolved);
     let destination = target_root
         .join(".acdd")
         .join(format!("command-log-debug--{date}.jsonl"));
@@ -383,7 +379,8 @@ fn write_entry(root: &Path, date: &str, entry: &DebugLogEntry<'_>) {
 }
 
 fn write_entry_sync(root: &Path, date: &str, line: &str) {
-    let target_root = debug_log_root(root);
+    let resolved = primary_worktree_root(root).unwrap_or_else(|| root.to_path_buf());
+    let target_root = resolved.canonicalize().unwrap_or(resolved);
     let rel_dir = Path::new(".acdd");
     let rel_file = rel_dir.join(format!("command-log-debug--{date}.jsonl"));
     let directory = target_root.join(rel_dir);

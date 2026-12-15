@@ -61,6 +61,13 @@ pub struct StartReq {
     pub event: Option<serde_json::Value>,
 }
 
+impl StartReq {
+    /// Moves the run `inputs` and triggering `event` payloads out of the request.
+    pub fn take_payloads(&mut self) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+        (self.inputs.take(), self.event.take())
+    }
+}
+
 /// Request payload for claiming or re-claiming a ready/active node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

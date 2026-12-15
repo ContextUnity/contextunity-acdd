@@ -103,7 +103,11 @@ impl TemporaryGitIndex {
         TreeOid::new(String::from_utf8_lossy(&out.stdout).trim()).map_err(AcddError::from)
     }
 
-    fn update_paths(&self, prefix_args: &[&str], paths: &[String]) -> Result<(), AcddError> {
+    pub(super) fn update_paths(
+        &self,
+        prefix_args: &[&str],
+        paths: &[String],
+    ) -> Result<(), AcddError> {
         for chunk in paths.chunks(200) {
             let mut args: Vec<String> = prefix_args.iter().map(|s| (*s).to_owned()).collect();
             args.extend(chunk.iter().map(|p| format!(":(literal){p}")));
@@ -111,10 +115,6 @@ impl TemporaryGitIndex {
             self.git_checked(&arg_refs, None)?;
         }
         Ok(())
-    }
-
-    pub(super) fn stage_paths(&self, paths: &[String]) -> Result<(), AcddError> {
-        self.update_paths(&["add", "-f", "--"], paths)
     }
 
     pub(super) fn remove_paths(&self, paths: &[String]) -> Result<(), AcddError> {
@@ -322,7 +322,7 @@ fn current_scope_tree_in(
         temp_index = temp_index.with_object_dir(o, a);
     }
     temp_index.read_tree("--empty")?;
-    temp_index.stage_paths(&existing_paths)?;
+    temp_index.update_paths(&["add", "-f", "--"], &existing_paths)?;
     temp_index.write_tree()
 }
 

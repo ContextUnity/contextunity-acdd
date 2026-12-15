@@ -2726,3 +2726,166 @@ fn goal_scope_follows_declared_spec_plan_capability_not_workflow_filename() {
         );
     }
 }
+
+#[test]
+fn seam_lazy_scope_admission_takes_repo_lock_once_for_both_save_policies() {
+    // A lazily scoped build that admits a new path must commit the extension exactly once under
+    // `repo.lock`: non-`save: none` gates reuse the verify lock (a second acquisition deadlocks),
+    // while `save: none` gates acquire it for the admission alone.
+    for (label, save) in [("save_none", "none"), ("save_snapshot", "{ snapshot: {} }")] {
+        let tmp = make_temp_dir("lazy-lock");
+        let repo = tmp.path();
+        init_git_repo(repo, "feat/lazy-lock");
+        let profile = write_profile(
+            repo,
+            "lazy.yaml",
+            &format!(
+                "version: 2\ninherit: none\nagents:\n  builder: {{ mode: subagent }}\ncommands:\n  test_cmd: {{ command: \"true\" }}\ngit: {{ isolation: worktree, worktrees: managed }}\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: command\n          command: test_cmd\n          save: {save}\n"
+            ),
+        );
+        fs::create_dir_all(repo.join("docs/milestones")).unwrap();
+        fs::write(repo.join("docs/milestones/AC-021.md"), "---\nid: AC-021\ntitle: Lazy lock\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/lib.rs]\n```\n").unwrap();
+        let cfg = base_config(repo);
+        let (_, provider) = build_provider_with_mock(&cfg.modules);
+        let engine = StateEngine::open(cfg, provider).unwrap();
+        let rid = start_run(
+            &engine,
+            StartReq {
+                spec_path: Some("docs/milestones/AC-021.md".to_owned()),
+                workflow: Some(profile),
+                worktree: true,
+                ..StartReq::default()
+            },
+        )
+        .unwrap()
+        .run
+        .run_id
+        .to_string();
+        let claim = claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+        fs::write(PathBuf::from(&claim.worktree).join("README.md"), "# lazy\n").unwrap();
+        let verify = verify_node(
+            &engine,
+            &rid,
+            "t1.build",
+            "b1",
+            None,
+            Some(claim.claim_revision),
+        )
+        .unwrap();
+        assert!(verify.passed, "{label}");
+        let reclaim =
+            claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+        assert!(
+            reclaim.contract["extended_scope"]
+                .as_array()
+                .is_some_and(
+                    |arr| arr.iter().any(|e| e["path"].as_str() == Some("README.md")
+                        && e["reason"].as_str() == Some("auto:lazy_scope"))
+                ),
+            "{label}: README.md must be admitted as auto:lazy_scope"
+        );
+    }
+}
+
+/// Whether a thread of this process waits on the flock of `lock_path` before `thread` finishes.
+#[cfg(target_os = "linux")]
+fn waits_on_flock<T>(
+    lock_path: &std::path::Path,
+    thread: &std::thread::ScopedJoinHandle<'_, T>,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(":{} ", fs::metadata(lock_path).unwrap().ino());
+    while !thread.is_finished() {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        if locks
+            .lines()
+            .any(|l| l.contains("-> FLOCK") && l.contains(&inode))
+        {
+            return true;
+        }
+        std::thread::yield_now();
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn seam_save_none_lazy_admission_rechecks_owners_under_contended_repo_lock() {
+    // A `save: none` plan admitting nothing completes while another holder keeps `repo.lock`. An
+    // admitting plan waits for the lock, then re-reads spec `owners` narrowed meanwhile and fails closed.
+    let spec = "---\nid: AC-022\ntitle: Lazy owners\nstatus: planned\nowners: [README.md, src]\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/lib.rs]\n```\n";
+    for (changed, admits) in [("src/lib.rs", false), ("README.md", true)] {
+        let tmp = make_temp_dir("lazy-owners");
+        let repo = tmp.path();
+        init_git_repo(repo, "feat/lazy-owners");
+        let profile = write_profile(
+            repo,
+            "lazy.yaml",
+            "version: 2\ninherit: none\nagents:\n  builder: { mode: subagent }\ncommands:\n  test_cmd: { command: \"true\" }\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          agent: builder\n          proof: command\n          command: test_cmd\n          save: none\n",
+        );
+        fs::create_dir_all(repo.join("docs/milestones")).unwrap();
+        fs::write(repo.join("docs/milestones/AC-022.md"), spec).unwrap();
+        let cfg = base_config(repo);
+        let (_, provider) = build_provider_with_mock(&cfg.modules);
+        let engine = StateEngine::open(cfg, provider).unwrap();
+        let run = start_run(
+            &engine,
+            StartReq {
+                spec_path: Some("docs/milestones/AC-022.md".to_owned()),
+                workflow: Some(profile),
+                worktree: true,
+                ..StartReq::default()
+            },
+        )
+        .unwrap()
+        .run;
+        let rid = run.run_id.to_string();
+        let run_spec = PathBuf::from(run.worktree.unwrap()).join("docs/milestones/AC-022.md");
+        let claim = claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+        let task_wt = PathBuf::from(&claim.worktree);
+        fs::create_dir_all(task_wt.join("src")).unwrap();
+        fs::write(task_wt.join(changed), "// lazy\n").unwrap();
+
+        let lock_path = repo.join(".git/acdd/repo.lock");
+        let held = acdd_core::platform::lock::acquire_exclusive(&lock_path).unwrap();
+        let outcome = std::thread::scope(|s| {
+            let verify = s.spawn(|| {
+                verify_node(
+                    &engine,
+                    &rid,
+                    "t1.build",
+                    "b1",
+                    None,
+                    Some(claim.claim_revision),
+                )
+            });
+            if admits {
+                assert!(
+                    waits_on_flock(&lock_path, &verify),
+                    "an admitting save:none plan must wait for repo.lock"
+                );
+                fs::write(&run_spec, spec.replace("[README.md, src]", "[src]")).unwrap();
+                drop(held);
+            }
+            verify.join().unwrap()
+        });
+        if admits {
+            assert_eq!(outcome.unwrap_err().code, ErrorCode::OutOfScopeChanges);
+            // Restore the run spec digest so the reclaim below can bind the claim again.
+            fs::write(&run_spec, spec).unwrap();
+        } else {
+            assert!(
+                outcome.unwrap().passed,
+                "zero-admission verify runs under a held repo.lock"
+            );
+        }
+        let reclaim =
+            claim_node(&engine, &rid, "t1.build", "b1", None, false, false, None).unwrap();
+        assert!(
+            !reclaim.contract["extended_scope"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|e| e["path"].as_str() == Some(changed))),
+            "{changed} must not be admitted"
+        );
+    }
+}

@@ -550,7 +550,7 @@ fn dispatch_query(
                     page: &page,
                 },
             )?;
-            ctx.query_mode.set(Some(query_mode));
+            ctx.record_query_mode(query_mode);
             Ok(result)
         }
         QueryCommand::Sql { sql, limit } => Ok(reader.query_with_path_options(
@@ -581,7 +581,7 @@ fn dispatch_query(
                 None,
                 selector.as_deref(),
             )?;
-            ctx.query_mode.set(Some(request.mode));
+            ctx.record_query_mode(request.mode);
             let (effective_op, effective_selector) = (request.operation, request.selector);
             let page = cli_page_with_offset(limit, offset, generation)?;
             if effective_op.trim() == "duplicates" {

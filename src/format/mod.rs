@@ -13,12 +13,12 @@ mod presentation_uris;
 mod roadmap;
 mod traversal;
 
-pub use coordination::{render_blackboard_markdown, render_plugin_tool_markdown};
+pub use coordination::render_plugin_tool_markdown;
+pub(crate) use core::render_markdown;
 pub use core::{OperationKind, OutputFormat};
 pub use discovery::DiscoveryKind;
 pub use lifecycle::{
-    render_claim_markdown, render_state_command_markdown, render_state_query_markdown,
-    render_submit_markdown, render_verify_markdown,
+    render_state_command_markdown, render_state_query_markdown, render_verify_markdown,
 };
 pub use presentation::{compact, render_for_operation};
 pub(crate) use presentation_budget::{

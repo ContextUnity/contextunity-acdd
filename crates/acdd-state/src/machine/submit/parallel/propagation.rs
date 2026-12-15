@@ -19,7 +19,7 @@ use crate::machine::tree::{
 };
 use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
-    RunGraphSnapshot, RunStatus, TransitionPlan, ValidatedObservations,
+    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::AcddError;
@@ -74,14 +74,8 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     .is_some()
             };
             if !cur_has_explicit_pass && is_linear_container(snapshot, profile, parent_node) {
-                match activate_pass_chain(
-                    snapshot,
-                    profile,
-                    cur_node,
-                    None,
-                    watch_ids,
-                    &mut transition.node_patches,
-                )? {
+                match activate_pass_chain(snapshot, profile, cur_node, None, watch_ids, transition)?
+                {
                     PassChainOutcome::Activated => {
                         activated_next = true;
                         stopped_at_incomplete_sibling = true;
@@ -94,7 +88,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                             parent_node,
                             &cur_node.node_id,
                             watch_ids,
-                            &mut transition.node_patches,
+                            transition,
                         );
                         sibling_incomplete =
                             has_incomplete_sibling(&transition.node_patches, &cur_node.node_id);
@@ -148,7 +142,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                             grandparent_gate,
                             &cur_node.node_id,
                             watch_ids,
-                            &mut transition.node_patches,
+                            transition,
                         );
                         sibling_incomplete =
                             has_incomplete_sibling(&transition.node_patches, &cur_node.node_id);
@@ -178,7 +172,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                 let mut parent_patch =
                     NodeStatusPatch::status_only(parent_id, NodeStatus::Completed);
                 parent_patch.accepted_tree = Some(Some(current_tree.clone()));
-                transition.node_patches.push(parent_patch);
+                transition.push_node_patch(parent_patch);
             }
         }
         completed_parents.push(parent_id.as_str());
@@ -195,7 +189,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     parent_node,
                     explicit_pass,
                     watch_ids,
-                    &mut transition.node_patches,
+                    transition,
                 )? {
                     PassChainOutcome::Activated => {
                         activated_next = true;
@@ -223,7 +217,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     .min_by_key(|n| n.seq_order)
                 {
                     watch_ids.push(next_swarm.node_id.as_str());
-                    transition.node_patches.push(NodeStatusPatch::status_only(
+                    transition.push_node_patch(NodeStatusPatch::status_only(
                         &next_swarm.node_id,
                         NodeStatus::Ready,
                     ));
@@ -241,14 +235,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
             && (is_pre_task_root_node(snapshot, trigger_node)
                 || is_post_task_root_node(snapshot, trigger_node))
             && matches!(
-                activate_pass_chain(
-                    snapshot,
-                    profile,
-                    trigger_node,
-                    None,
-                    watch_ids,
-                    &mut transition.node_patches,
-                )?,
+                activate_pass_chain(snapshot, profile, trigger_node, None, watch_ids, transition,)?,
                 PassChainOutcome::Activated
             )
         {
@@ -262,13 +249,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     && !is_terminal_eff(snapshot, &transition.node_patches, &n.node_id)
             });
             if !other_pre_incomplete {
-                activate_tasks_after_pre_barrier(
-                    snapshot,
-                    profile,
-                    obs,
-                    watch_ids,
-                    &mut transition.node_patches,
-                );
+                activate_tasks_after_pre_barrier(snapshot, profile, obs, watch_ids, transition);
             }
             return Ok(PropagationOutcome::Completed);
         }
@@ -292,11 +273,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
             {
                 watch_ids.push(first_post.node_id.as_str());
                 activate_node_and_parallel_children(
-                    snapshot,
-                    profile,
-                    first_post,
-                    watch_ids,
-                    &mut transition.node_patches,
+                    snapshot, profile, first_post, watch_ids, transition,
                 );
             }
         }
@@ -307,8 +284,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
         .iter()
         .any(|n| !is_terminal_eff(snapshot, &transition.node_patches, &n.node_id));
     if !any_other_incomplete && transition.new_run_status.is_none() {
-        transition.new_run_status = Some(RunStatus::Completed);
-        transition.completed_at = Some(obs.now_utc.clone());
+        transition.complete_run(&obs.now_utc);
     }
 
     Ok(PropagationOutcome::Completed)

@@ -115,7 +115,10 @@ impl MachineFailRouting {
 
     /// Return `true` when any declared route with `reset_context: true` targets `gate_id`.
     pub fn resets_target(&self, gate_id: &str) -> bool {
-        matches!(self, Self::Routes(routes) if routes.iter().any(|r| r.reset_context && r.to == gate_id))
+        match self {
+            Self::Scalar(_) => false,
+            Self::Routes(routes) => routes.iter().any(|r| r.reset_context && r.to == gate_id),
+        }
     }
 }
 
@@ -238,9 +241,21 @@ impl MachineGateDef {
     pub fn is_leaf_swarm(&self) -> bool {
         self.swarm.as_ref().is_some_and(|sw| sw.gates.is_empty())
     }
+    /// Drops `need:` predecessors and the immutable-save flag once the node's archive state was already committed.
+    pub fn relax_need(&mut self) {
+        self.need.clear();
+        self.save.clear_immutable();
+    }
 }
 
 impl MachineProfileInput {
+    /// Relaxes `need:` for every top-level gate whose id is `gate_id`.
+    pub fn relax_need_for_gate(&mut self, gate_id: &str) {
+        for gate in self.gates.iter_mut().filter(|g| g.id.as_str() == gate_id) {
+            gate.relax_need();
+        }
+    }
+
     /// Canonical owner determining whether passing `gate` at `node` closes its owning
     /// task/run container and emits a receipt (including `save: readonly` terminal root
     /// gates with `need:` and `save: commit`/`handoff` gates).

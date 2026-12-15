@@ -198,7 +198,7 @@ pub(super) fn apply_tier2_findings(
     for payload in candidates {
         let delta = 23 + estimate_json_bytes(&payload);
         if *running_bytes + delta <= optional_target_cap {
-            resp.unresolved_findings = Some(payload);
+            resp.attach_findings(payload);
             *running_bytes += delta;
             return Ok(());
         }
@@ -226,11 +226,11 @@ pub(super) fn apply_tier3_pre_task_slice(
         // `,"pre_task_slice":` = 18 bytes
         let slice_delta = 18 + estimate_json_bytes(slice);
         if *running_bytes + slice_delta <= optional_target_cap {
-            resp.pre_task_slice = Some(slice.clone());
+            resp.attach_pre_task_slice(slice.clone());
             *running_bytes += slice_delta;
         } else {
             if !req.proof_pointers.is_empty() {
-                resp.omitted_proof_pointers = req.proof_pointers.clone();
+                resp.set_omitted_proof_pointers(req.proof_pointers.clone());
             }
             record_omitted_section(
                 resp,
@@ -274,7 +274,7 @@ pub(super) fn apply_tier4_receipts(
         };
         let delta = overhead + estimate_json_bytes(&val);
         if *running_bytes + delta <= optional_target_cap {
-            resp.dependency_receipts.push(val);
+            resp.push_dependency_receipt(val);
             *running_bytes += delta;
         } else {
             omitted = true;
@@ -420,7 +420,7 @@ pub(super) fn apply_tier5_blackboard(
         let overhead = if resp.blackboard.is_empty() { 16 } else { 1 };
         let delta = overhead + estimate_json_bytes(&entry);
         if *running_bytes + delta <= optional_target_cap {
-            resp.blackboard.push(entry);
+            resp.push_blackboard_entry(entry);
             *running_bytes += delta;
         } else {
             break;
@@ -694,8 +694,7 @@ pub(super) fn apply_tier6_context_lenses(
             pack_oversized_items_lens(val, remaining)
         };
         if let Some((accepted_val, accepted_bytes)) = accepted {
-            resp.context_lenses
-                .insert(qualified_lens.to_owned(), accepted_val);
+            resp.insert_context_lens(qualified_lens.to_owned(), accepted_val);
             *running_bytes = effective_base + accepted_bytes;
         } else if omit_context_lens(
             resp,

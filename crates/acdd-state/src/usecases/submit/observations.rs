@@ -1,4 +1,3 @@
-use super::archive::relax_need_for_node;
 use super::archive::RecoveredArchiveGitState;
 use super::freshness::ensure_fresh_trace;
 use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
@@ -62,7 +61,7 @@ pub(super) fn prepare_submit_observations<'m>(
 > {
     if recovered.is_some_and(|rec| rec.already_committed) {
         let mut relaxed = machine_profile.clone();
-        relax_need_for_node(&mut relaxed, &node.gate_id);
+        relaxed.relax_need_for_gate(&node.gate_id);
         let obs = ValidatedObservations {
             current_tree: Some(current_tree.clone()),
             now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),

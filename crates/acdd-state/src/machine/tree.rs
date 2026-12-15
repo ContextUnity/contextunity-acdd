@@ -2,8 +2,8 @@
 
 use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::types::{
-    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, NodeVersionExpectation,
-    RunGraphSnapshot, StoragePreconditions, SubtaskRecord, TaskDependencyRecord,
+    GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch, RunGraphSnapshot,
+    StoragePreconditions, SubtaskRecord, TaskDependencyRecord, TransitionPlan,
 };
 use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -35,6 +35,42 @@ pub(crate) struct SubtreeEmitState<'a> {
     pub shard_inputs: &'a mut Vec<(String, Value)>,
     pub seq_counter: &'a mut u32,
     pub existing_task_refs: &'a mut BTreeSet<String>,
+}
+
+impl SubtreeEmitState<'_> {
+    /// Allocates the next `seq_order`.
+    pub(crate) fn next_seq(&mut self) -> u32 {
+        let seq = *self.seq_counter;
+        *self.seq_counter += 1;
+        seq
+    }
+
+    /// Appends `node` (and its shard input, when present) and returns its index.
+    pub(crate) fn push_node(&mut self, node: GateNodeRecord, shard_input: Option<&Value>) -> usize {
+        if let Some(input) = shard_input {
+            self.shard_inputs
+                .push((node.node_id.clone(), input.clone()));
+        }
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    /// Appends a nested swarm materialization, completing the container at `container_idx` when it is empty.
+    /// Returns whether open shards were added.
+    pub(crate) fn absorb_swarm(
+        &mut self,
+        container_idx: usize,
+        mat: crate::machine::swarm::SwarmMaterialization,
+    ) -> bool {
+        self.nodes.extend(mat.added_nodes);
+        self.dependencies.extend(mat.added_dependencies);
+        self.subtasks.extend(mat.added_subtasks);
+        self.shard_inputs.extend(mat.shard_inputs);
+        if mat.empty_container {
+            self.nodes[container_idx].complete();
+        }
+        !mat.empty_container
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -249,9 +285,10 @@ pub(crate) fn effective_node_status(
         .map(|n| n.status)
 }
 
+/// Watches `node_id` and merges `patch` into `plan`, or only sets its status for `status_only`.
 pub(crate) fn upsert_patch<'a>(
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
     node_id: &'a str,
     patch: NodeStatusPatch,
     status_only: Option<NodeStatus>,
@@ -259,14 +296,9 @@ pub(crate) fn upsert_patch<'a>(
     if !watch_ids.contains(&node_id) {
         watch_ids.push(node_id);
     }
-    if let Some(ex) = node_patches.iter_mut().find(|p| p.node_id == node_id) {
-        if let Some(st) = status_only {
-            ex.new_status = st;
-        } else {
-            *ex = patch;
-        }
-    } else {
-        node_patches.push(patch);
+    match status_only {
+        Some(status) => plan.set_node_status(node_id, status),
+        None => plan.merge_node_patch(patch),
     }
 }
 
@@ -277,10 +309,10 @@ pub(crate) fn reset_subtree<'a>(
     clear_claims: bool,
     exclude_id: Option<&str>,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
-    if is_precompleted_skip(snapshot, node_patches, node)
-        || effective_node_status(snapshot, node_patches, &node.node_id)
+    if is_precompleted_skip(snapshot, &plan.node_patches, node)
+        || effective_node_status(snapshot, &plan.node_patches, &node.node_id)
             == Some(NodeStatus::Cancelled)
     {
         return;
@@ -295,7 +327,7 @@ pub(crate) fn reset_subtree<'a>(
             p.accepted_definition_digest = Some(None);
             p
         };
-        upsert_patch(watch_ids, node_patches, id, patch, None);
+        upsert_patch(watch_ids, plan, id, patch, None);
     }
     if node.kind == NodeKind::Container {
         for c in snapshot
@@ -310,7 +342,7 @@ pub(crate) fn reset_subtree<'a>(
                 clear_claims,
                 exclude_id,
                 watch_ids,
-                node_patches,
+                plan,
             );
         }
     }
@@ -460,7 +492,7 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
     parent_node: &GateNodeRecord,
     exclude_id: &str,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) -> bool {
     if !is_linear_container(snapshot, profile, parent_node) {
         return false;
@@ -471,12 +503,13 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
         .filter(|n| {
             n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
                 && n.node_id != exclude_id
-                && !is_terminal_eff(snapshot, node_patches, &n.node_id)
+                && !is_terminal_eff(snapshot, &plan.node_patches, &n.node_id)
         })
         .collect();
     if incomplete.is_empty()
         || !incomplete.iter().all(|n| {
-            effective_node_status(snapshot, node_patches, &n.node_id) == Some(NodeStatus::Pending)
+            effective_node_status(snapshot, &plan.node_patches, &n.node_id)
+                == Some(NodeStatus::Pending)
                 && is_recovery_gate_sibling(snapshot, profile, n)
         })
     {
@@ -485,7 +518,7 @@ pub(crate) fn cancel_pending_recovery_siblings_if_terminal<'a>(
     for n in incomplete {
         upsert_patch(
             watch_ids,
-            node_patches,
+            plan,
             n.node_id.as_str(),
             NodeStatusPatch::status_only(&n.node_id, NodeStatus::Cancelled),
             Some(NodeStatus::Cancelled),
@@ -733,25 +766,17 @@ pub fn build_preconditions(
     node_ids: &[&str],
     primary_node: Option<&GateNodeRecord>,
 ) -> StoragePreconditions {
-    let mut seen = BTreeSet::new();
-    let expected_node_versions = node_ids
-        .iter()
-        .filter(|&&id| seen.insert(id))
-        .filter_map(|&id| snapshot.nodes.iter().find(|n| n.node_id == id))
-        .map(|n| NodeVersionExpectation {
-            node_id: n.node_id.clone(),
-            expected_version: n.node_version,
-        })
-        .collect();
-    StoragePreconditions {
+    let mut preconditions = StoragePreconditions {
         expected_run_generation: snapshot.run.generation,
-        expected_node_versions,
+        expected_node_versions: Vec::new(),
         expected_claim_revision: primary_node
             .and_then(|n| (n.claim_revision > 0).then_some(n.claim_revision)),
         expected_contract_revision: primary_node.map(|n| n.contract_revision),
         expected_worker_id: primary_node.and_then(|n| n.worker_id.clone()),
         required_predecessor_trees: Vec::new(),
-    }
+    };
+    preconditions.expect_snapshot_versions(snapshot, node_ids);
+    preconditions
 }
 
 /// Return the currently active claim record (`outcome == Active`) for `node_id`, if any.

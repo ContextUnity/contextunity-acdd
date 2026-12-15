@@ -130,11 +130,7 @@ impl PageInput {
         }
     }
 
-    pub(super) fn resolve(&self, policy: &ResponsePolicy) -> anyhow::Result<QueryOptions> {
-        self.resolve_with_default_detail(policy, None)
-    }
-
-    pub(super) fn resolve_with_default_detail(
+    pub(super) fn resolve(
         &self,
         policy: &ResponsePolicy,
         default_detail: Option<Detail>,
@@ -282,99 +278,77 @@ pub struct Snippet {
 }
 impl Snippet {
     pub(super) fn normalize(&mut self, root: &std::path::Path) -> anyhow::Result<()> {
-        self.read.selector = aliased_value(
-            self.read.selector.as_deref(),
+        let read = &self.read;
+        let selector = aliased_value(
+            read.selector.as_deref(),
             &[self.symbol.as_deref()],
             "selector",
         )?
         .map(str::to_owned);
-        self.read.path = aliased_value(
-            self.read.path.as_deref(),
-            &[self.file_path.as_deref()],
-            "path",
-        )?
-        .map(str::to_owned);
-        self.read.pattern = aliased_value(
-            self.read.pattern.as_deref(),
-            &[self.query.as_deref()],
-            "pattern",
-        )?
-        .map(str::to_owned);
-        if let Some(lines) = self.lines.take() {
-            match lines {
-                LinesInput::Integer(count) => {
-                    if self.read.line_count.is_none() {
-                        self.read.line_count = Some(count);
-                    }
-                }
-                LinesInput::String(s) => {
-                    let trimmed = s.trim();
-                    if let Some((start_s, end_s)) = trimmed
-                        .split_once('-')
-                        .or_else(|| trimmed.split_once(".."))
-                        .or_else(|| trimmed.split_once(':'))
-                    {
-                        let invalid = || {
-                            anyhow::anyhow!("invalid lines range '{s}': expected positive START-END with END >= START")
-                        };
-                        let start = start_s.trim().parse::<usize>().map_err(|_| invalid())?;
-                        let end = end_s.trim().parse::<usize>().map_err(|_| invalid())?;
-                        anyhow::ensure!(start > 0 && end >= start, "{}", invalid());
-                        {
-                            if self.read.start_line.is_none() {
-                                self.read.start_line = Some(start);
-                            }
-                            if self.read.line_count.is_none() {
-                                self.read.line_count = Some(end.saturating_sub(start) + 1);
-                            }
-                        }
-                    } else {
-                        let count = trimmed.parse::<usize>().map_err(|_| {
-                            anyhow::anyhow!(
-                                "invalid lines '{s}': expected a positive count or START-END range"
-                            )
-                        })?;
-                        anyhow::ensure!(count > 0, "invalid lines '{s}': count must be positive");
-                        if self.read.line_count.is_none() {
-                            self.read.line_count = Some(count);
-                        }
-                    }
+        let path = aliased_value(read.path.as_deref(), &[self.file_path.as_deref()], "path")?
+            .map(str::to_owned);
+        let pattern = aliased_value(read.pattern.as_deref(), &[self.query.as_deref()], "pattern")?
+            .map(str::to_owned);
+        let (mut start_line, mut line_count) = (read.start_line, read.line_count);
+        match self.lines.take() {
+            None => {}
+            Some(LinesInput::Integer(count)) => {
+                line_count = line_count.or(Some(count));
+            }
+            Some(LinesInput::String(s)) => {
+                let trimmed = s.trim();
+                if let Some((start_s, end_s)) = trimmed
+                    .split_once('-')
+                    .or_else(|| trimmed.split_once(".."))
+                    .or_else(|| trimmed.split_once(':'))
+                {
+                    let invalid = || {
+                        anyhow::anyhow!("invalid lines range '{s}': expected positive START-END with END >= START")
+                    };
+                    let start = start_s.trim().parse::<usize>().map_err(|_| invalid())?;
+                    let end = end_s.trim().parse::<usize>().map_err(|_| invalid())?;
+                    anyhow::ensure!(start > 0 && end >= start, "{}", invalid());
+                    start_line = start_line.or(Some(start));
+                    line_count = line_count.or(Some(end.saturating_sub(start) + 1));
+                } else {
+                    let count = trimmed.parse::<usize>().map_err(|_| {
+                        anyhow::anyhow!(
+                            "invalid lines '{s}': expected a positive count or START-END range"
+                        )
+                    })?;
+                    anyhow::ensure!(count > 0, "invalid lines '{s}': count must be positive");
+                    line_count = line_count.or(Some(count));
                 }
             }
         }
-        if self.read.line_count.is_none() {
-            self.read.line_count = self.max_lines.take();
+        if line_count.is_none() {
+            line_count = self.max_lines.take();
         }
         if let Some(end) = self.end_line.take() {
-            let start = self.read.start_line.unwrap_or(1);
+            let start = start_line.unwrap_or(1);
             anyhow::ensure!(
                 end > 0 && end >= start,
                 "invalid end_line: expected a positive last line >= start_line"
             );
-            if self.read.start_line.is_none() {
-                self.read.start_line = Some(1);
-            }
-            if self.read.line_count.is_none() {
-                self.read.line_count = Some(end.saturating_sub(start) + 1);
-            }
+            start_line = start_line.or(Some(1));
+            line_count = line_count.or(Some(end.saturating_sub(start) + 1));
         }
-        if let Some(path) = self.read.path.take() {
-            self.read.path = Some(acdd_index::reader::strip_root_path(&path, root).unwrap_or(path));
-        }
-        if let Some(paths) = self.read.paths.take() {
-            self.read.paths = Some(
-                paths
-                    .into_iter()
-                    .map(|p| acdd_index::reader::strip_root_path(&p, root).unwrap_or(p))
-                    .collect(),
-            );
-        }
+        let strip = |p: String| acdd_index::reader::strip_root_path(&p, root).unwrap_or(p);
+        let path = path.map(strip);
+        let paths = read
+            .paths
+            .as_ref()
+            .map(|ps| ps.iter().cloned().map(strip).collect());
+        self.read = acdd_index::reader::ReadRequest {
+            selector,
+            path,
+            paths,
+            pattern,
+            start_line,
+            line_count,
+            ..std::mem::take(&mut self.read)
+        };
         Ok(())
-    }
-
-    pub(super) fn source(&self, policy: &ResponsePolicy) -> anyhow::Result<SourceOptions> {
-        self.source_input
-            .resolve_with(policy, self.page.generation.as_deref(), None)
     }
 }
 

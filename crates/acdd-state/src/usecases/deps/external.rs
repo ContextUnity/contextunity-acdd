@@ -12,9 +12,7 @@ use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::StateReader;
 use crate::types::{NodeStatus, RunGraphSnapshot, RunTombstoneRecord, TerminalStatus};
 use crate::usecases::config::StateEngineConfig;
-use crate::usecases::lifecycle::{
-    effective_spec_collections, list_all_runs, list_all_tombstones, primary_workspace_root,
-};
+use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones, primary_workspace_root};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -480,7 +478,7 @@ pub fn verify_run_level_depends_on(
             )?;
             if same_repository(&primary, &canon) {
                 let collections = if canonical_root(source).ok().as_ref() == Some(&canon) {
-                    effective_spec_collections(config)
+                    acdd_spec::effective_spec_collections(&config.spec_collections)
                 } else {
                     load_ws_adapter(&canon)?.specs
                 };
@@ -493,7 +491,7 @@ pub fn verify_run_level_depends_on(
         } else {
             (
                 config.worktree.clone(),
-                effective_spec_collections(config),
+                acdd_spec::effective_spec_collections(&config.spec_collections),
                 None,
             )
         };

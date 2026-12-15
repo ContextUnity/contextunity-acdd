@@ -56,6 +56,22 @@ impl LoadedRunGraph {
             target_worktree,
         )
     }
+
+    /// Replace the snapshot with a fresh read of the same run; the run profile is immutable per run.
+    pub(crate) fn reload_snapshot(&mut self, reader: &dyn StateReader) -> Result<(), AcddError> {
+        self.snapshot = reader
+            .load_run_graph(&self.snapshot.run.run_id)?
+            .ok_or_else(|| {
+                AcddError::new(
+                    ErrorCode::BackendConflict,
+                    format!(
+                        "run '{}' disappeared while reloading its graph snapshot",
+                        self.snapshot.run.run_id
+                    ),
+                )
+            })?;
+        Ok(())
+    }
 }
 
 /// Resolve an active run, load its graph snapshot, and parse its resolved and machine profiles.
@@ -70,7 +86,7 @@ pub fn load_active_run_graph(
         .load_run_graph(&run.run_id)?
         .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run graph missing"))?;
     let profile = parse_profile_from_run(&snapshot.run)?;
-    let spec_cols = super::specs::effective_spec_collections(config);
+    let spec_cols = acdd_spec::effective_spec_collections(&config.spec_collections);
     let machine_profile = to_machine_profile(&profile, Some(&spec_cols))?;
     Ok(LoadedRunGraph {
         snapshot,

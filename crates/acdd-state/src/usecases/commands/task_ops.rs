@@ -457,7 +457,7 @@ pub(crate) fn handle_reopen_dyn(
             if !reason.trim().is_empty()
                 && config.modules.is_subsystem_enabled(SubsystemId::Blackboard)
             {
-                plan.new_blackboard.push(BlackboardRecord {
+                plan.push_blackboard(BlackboardRecord {
                     id: None,
                     run_id: loaded.snapshot.run.run_id.clone(),
                     node_id: Some(cursor.to_node_id()?),

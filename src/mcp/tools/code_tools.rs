@@ -40,7 +40,7 @@ fn resolve_symbol_view_options(
     acdd_core::response::SourceOptions,
     CoverageOptions,
 )> {
-    let page = page_input.resolve(policy)?;
+    let page = page_input.resolve(policy, None)?;
     let source =
         source_input.resolve_with(policy, page_input.generation.as_deref(), Some(false))?;
     let coverage = CoverageOptions { include_coverage };
@@ -200,7 +200,7 @@ pub(super) async fn code_map_overview(server: &Server, p: OverviewInput) -> Call
     let format = p.page.output_format();
     responding_blocking(server, format, p.page.uri_options(None), OperationKind::Navigation, "code_map_overview", None, Some(DiscoveryKind::Overview), move |server, adapter, policy| {
         let path = p.path()?;
-        let page = p.page.resolve(policy)?;
+        let page = p.page.resolve(policy, None)?;
         let mut result = server.read_with_adapter(adapter, |c| {
             state_bridge::overview(c, &server.root, Some(adapter), p.aspects.as_deref(), path, &page)
         })?;
@@ -269,8 +269,10 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
         None,
         move |server, adapter, policy| {
             p.normalize(&server.root)?;
-            let page = p.page.resolve(policy)?;
-            let source = p.source(policy)?;
+            let page = p.page.resolve(policy, None)?;
+            let source = p
+                .source_input
+                .resolve_with(policy, p.page.generation.as_deref(), None)?;
             let node_ctx = crate::state_bridge::active_node_context(
                 &server.root,
                 adapter,
@@ -386,7 +388,7 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
             server.read_with_adapter(adapter, |c| {
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
-                let page = p.page.resolve_with_default_detail(policy, default_detail)?;
+                let page = p.page.resolve(policy, default_detail)?;
                 let run_docs = |c: &acdd_index::db::CodeMapReader| -> anyhow::Result<Value> {
                     c.search_docs_with_options(
                         pattern,
@@ -514,7 +516,7 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
         move |server, adapter, policy| {
             let selector = p.selector()?;
             let path = p.path()?;
-            let page = p.page.resolve(policy)?;
+            let page = p.page.resolve(policy, None)?;
             server.read_with_adapter(adapter, |c| {
                 let direction = p.direction.parse::<traversal::ImpactDirection>()?;
                 let mode = traversal::TraversalMode::parse_optional(p.mode.as_deref());
@@ -607,7 +609,7 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
                         (request.operation, p.target.as_deref().or(selector))
                     }
                 };
-                let page = p.page.resolve(policy)?;
+                let page = p.page.resolve(policy, None)?;
                 if p.target.is_some()
                     && effective_op.trim() != "untested"
                     && effective_op.trim() != "duplicates"
@@ -674,7 +676,7 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
         move |server, adapter, policy, operation| {
             let target = p.target()?;
             server.read_with_adapter(adapter, |c| {
-                let options = p.page.resolve(policy)?;
+                let options = p.page.resolve(policy, None)?;
                 let (mode, result) = state_bridge::dispatch_analyze(
                     c,
                     &server.root,
@@ -714,7 +716,7 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
         None,
         move |server, adapter, policy| {
             let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
-            let page = p.page.resolve(policy)?;
+            let page = p.page.resolve(policy, None)?;
             server.read_with_adapter(adapter, |c| {
                 let rule_ids: Option<Vec<String>> = p.rules.as_ref().map(|list| {
                     list.iter()
@@ -782,7 +784,7 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
                     path,
                 )?;
                 let lang_refs: Vec<&str> = languages.iter().map(String::as_str).collect();
-                let mut options = p.page.resolve(policy)?;
+                let mut options = p.page.resolve(policy, None)?;
                 if p.page.limit.is_none() {
                     options.limit = DEFAULT_AST_SEARCH_LIMIT.min(policy.page_size).max(1);
                 }
@@ -824,7 +826,7 @@ pub(super) async fn get_doc(server: &Server, p: GetDoc) -> CallToolResult {
         None,
         None,
         move |server, adapter, policy| {
-            let mut page = p.page.resolve(policy)?;
+            let mut page = p.page.resolve(policy, None)?;
             if p.page.detail.is_none() {
                 page.detail = Detail::Full;
             }

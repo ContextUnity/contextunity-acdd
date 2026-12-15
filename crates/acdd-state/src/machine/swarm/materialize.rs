@@ -354,7 +354,7 @@ pub(crate) fn materialize_swarm_container(
             .iter()
             .any(|n| !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
         if !has_open_child {
-            out.added_nodes[shard_root_idx].status = NodeStatus::Completed;
+            out.added_nodes[shard_root_idx].complete();
             completed_empty_shards.insert(shard.id.clone());
         } else {
             any_open_shard = true;
@@ -451,8 +451,7 @@ pub(crate) fn append_gate_subtree(
         }
     }
 
-    let seq = *state.seq_counter;
-    *state.seq_counter += 1;
+    let seq = state.next_seq();
     let is_container = !gate.children.is_empty() || gate.swarm.is_some();
     let kind = if is_container {
         NodeKind::Container
@@ -472,21 +471,20 @@ pub(crate) fn append_gate_subtree(
         merge_task_and_gate_scope(owner.base_scope, &gate.scope)
     };
 
-    let container_idx = state.nodes.len();
-    state.nodes.push(make_node_record(
-        owner,
-        node_id.clone(),
-        parent_id.map(str::to_owned),
-        kind,
-        gate.id.as_str().to_owned(),
-        seq,
-        status,
-        gate.max_attempts.max(1),
-        scope,
-    ));
-    if let Some(si) = owner.shard_input {
-        state.shard_inputs.push((node_id.clone(), si.clone()));
-    }
+    let container_idx = state.push_node(
+        make_node_record(
+            owner,
+            node_id.clone(),
+            parent_id.map(str::to_owned),
+            kind,
+            gate.id.as_str().to_owned(),
+            seq,
+            status,
+            gate.max_attempts.max(1),
+            scope,
+        ),
+        owner.shard_input,
+    );
     if skipped_by_when {
         for child in &gate.children {
             append_gate_subtree(
@@ -521,15 +519,7 @@ pub(crate) fn append_gate_subtree(
                 gate_outputs,
                 state.seq_counter,
             )?;
-            let empty = mat.empty_container;
-            state.nodes.extend(mat.added_nodes);
-            state.dependencies.extend(mat.added_dependencies);
-            state.subtasks.extend(mat.added_subtasks);
-            state.shard_inputs.extend(mat.shard_inputs);
-            if empty {
-                state.nodes[container_idx].status = NodeStatus::Completed;
-            }
-            return Ok(!empty);
+            return Ok(state.absorb_swarm(container_idx, mat));
         }
         return Ok(false);
     }

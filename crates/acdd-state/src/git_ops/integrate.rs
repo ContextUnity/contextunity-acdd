@@ -2,8 +2,8 @@
 
 use super::commit::{current_branch_name, current_head_commit, is_protected_main_branch};
 use super::exec::{
-    create_scoped_temp_dir, ensure_non_empty_git_identity, failpoint_hit,
-    format_message_with_trailer, git_dir_path, run_git_checked, run_git_raw, run_git_stdout,
+    create_scoped_temp_dir, ensure_non_empty_git_identity, format_message_with_trailer,
+    git_dir_path, run_git_checked, run_git_raw, run_git_stdout,
 };
 use super::snapshot::tree_entry_at;
 use crate::workflow::schema::{HandoffRepackMode, HandoffScopeMode};
@@ -179,7 +179,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
     )?;
     if !rebase_out.status.success() {
         let conflicts = collect_conflicting_paths(rebase_wt);
-        failpoint_hit("git_integrate_before_abort");
+        acdd_core::platform::failpoint::hit("git_integrate_before_abort");
         let _ = run_git_raw(rebase_wt, &["rebase", "--abort"], None, &[], None);
         drop(temp_wt_guard);
         return Err(integration_conflict_error(

@@ -175,7 +175,76 @@ impl GoalScopePolicy {
     }
 }
 
+/// Key-wise merge where an explicit `null` deletes the inherited entry.
+fn merge_keyed<V>(target: &mut BTreeMap<String, V>, patch: BTreeMap<String, Option<V>>) {
+    for (key, value) in patch {
+        match value {
+            None => target.remove(&key),
+            Some(v) => target.insert(key, v),
+        };
+    }
+}
+
 impl ResolvedWorkflow {
+    /// Applies every non-gate field of one inheritance layer, handing back the layer's `gates` and
+    /// `gates_patch` for the resolver that owns the gate tree.
+    pub(crate) fn apply_layer(
+        &mut self,
+        parsed: WorkflowDef,
+    ) -> (Option<Vec<RawGateItem>>, Option<Vec<RawGateItem>>) {
+        if let Some(git_patch) = parsed.git {
+            self.git.merge(git_patch);
+        }
+        parsed.save.apply(&mut self.save, || SaveAction::Commit);
+        if let Some(goal_scope) = parsed.goal_scope {
+            self.goal_scope = goal_scope;
+        }
+        match parsed.tags {
+            PatchField::Unset => {}
+            PatchField::Clear => self.tags.clear(),
+            PatchField::Set(tags) => self.tags = tags,
+        }
+        self.tags.insert("default".to_owned());
+        parsed
+            .protected_paths
+            .apply(&mut self.protected_paths, Vec::new);
+        parsed
+            .default_tools
+            .apply(&mut self.default_tools, Vec::new);
+        for (name, patch_opt) in parsed.agents {
+            if let Some(patch) = patch_opt {
+                self.agents.entry(name).or_default().merge(patch);
+            } else {
+                self.agents.remove(&name);
+            }
+        }
+        merge_keyed(&mut self.commands, parsed.commands);
+        merge_keyed(
+            &mut self.scope_args_by_pattern,
+            parsed.scope_args_by_pattern,
+        );
+        merge_keyed(&mut self.proofs, parsed.proofs);
+        merge_keyed(&mut self.guidance, parsed.guidance);
+        merge_keyed(&mut self.paths, parsed.paths);
+        merge_keyed(&mut self.contours, parsed.contours);
+        merge_keyed(&mut self.gate_templates, parsed.gate_templates);
+        if let Some(mod_patch) = parsed.modules {
+            self.modules = mod_patch.apply(std::mem::take(&mut self.modules));
+        }
+        if let Some(lim_patch) = parsed.limits {
+            self.limits.apply(lim_patch);
+        }
+        (parsed.gates, parsed.gates_patch)
+    }
+
+    /// Neutralizes `save: commit` workflow-wide for `in_place` isolation.
+    pub fn neutralize_in_place_save(&mut self) {
+        self.save = SaveAction::None;
+        for gate in &mut self.gates {
+            gate.neutralize_commit();
+        }
+    }
+
     /// Return the effective tool allowlist for `gate`, falling back to `self.default_tools` when `gate.tools` is `None`.
     pub fn effective_tools<'a>(&'a self, gate: &'a GateDef) -> &'a [String] {
         gate.tools.as_deref().unwrap_or(&self.default_tools)

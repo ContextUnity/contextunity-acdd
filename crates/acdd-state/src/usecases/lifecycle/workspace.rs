@@ -5,10 +5,10 @@ use crate::git_ops::worktree::{canonicalize_macos_var, resolve_repo_layout, Repo
 use crate::store::traits::{StateBackend, StateReader};
 use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, ListRunsReq, RunGraphSnapshot, RunRecord,
-    RunStatus, SaveAction, WorktreeLifecycle,
+    RunStatus, WorktreeLifecycle,
 };
 use crate::usecases::config::StateEngineConfig;
-use crate::workflow::{validate_workflow, GateDef, ResolvedWorkflow, WorkflowValidationOptions};
+use crate::workflow::{validate_workflow, ResolvedWorkflow, WorkflowValidationOptions};
 use acdd_core::config::{
     load_adapter, Adapter, ACDD_CONFIG_FILE, DEFAULT_CODE_DB, DEFAULT_STATE_DB,
 };
@@ -107,7 +107,7 @@ pub fn validate_profile_fail_closed(
     providers: &CompositeDomainProvider,
     require_bound_commands: bool,
 ) -> Result<(), AcddError> {
-    let spec_cols = super::specs::effective_spec_collections(config);
+    let spec_cols = acdd_spec::effective_spec_collections(&config.spec_collections);
     let opts = WorkflowValidationOptions {
         domain_providers: Some(providers),
         acdd_modules: Some(&config.modules),
@@ -473,43 +473,8 @@ pub(crate) fn apply_effective_isolation(
     isolation: IsolationMode,
     worktrees: WorktreeLifecycle,
 ) {
-    profile.git.isolation = isolation;
-    profile.git.worktrees = if isolation == IsolationMode::InPlace {
-        WorktreeLifecycle::Manual
-    } else {
-        worktrees
-    };
+    profile.git.apply_isolation(isolation, worktrees);
     if isolation == IsolationMode::InPlace {
-        neutralize_in_place_save(profile);
-    }
-}
-
-fn neutralize_in_place_save(profile: &mut ResolvedWorkflow) {
-    profile.save = SaveAction::None;
-    for gate in &mut profile.gates {
-        neutralize_gate_commit(gate);
-    }
-}
-
-fn neutralize_gate_commit(gate: &mut GateDef) {
-    match &mut gate.save {
-        crate::workflow::SavePolicy::Commit(opts) => {
-            gate.save = crate::workflow::SavePolicy::Readonly(opts.clone());
-            gate.mutates_workspace = true;
-        }
-        crate::workflow::SavePolicy::Handoff(h) => {
-            h.commit_scope = false;
-        }
-        crate::workflow::SavePolicy::None
-        | crate::workflow::SavePolicy::Readonly(_)
-        | crate::workflow::SavePolicy::Snapshot(_) => {}
-    }
-    for child in &mut gate.gates {
-        neutralize_gate_commit(child);
-    }
-    if let Some(ref mut sw) = gate.swarm {
-        for task_gate in &mut sw.gates {
-            neutralize_gate_commit(task_gate);
-        }
+        profile.neutralize_in_place_save();
     }
 }

@@ -176,6 +176,16 @@ impl GateNodeRecord {
     pub fn is_shard_root(&self) -> bool {
         self.kind == NodeKind::Container && self.task_ref.is_some() && self.gate_id == "__task__"
     }
+
+    /// Claim-time tree OID as a string unless it is the all-zero placeholder.
+    pub fn claim_tree_ref(&self) -> Option<String> {
+        let tree = self.claim_tree.as_ref()?;
+        (!tree.as_str().bytes().all(|b| b == b'0')).then(|| tree.to_string())
+    }
+    /// Marks this node `Completed`.
+    pub fn complete(&mut self) {
+        self.status = NodeStatus::Completed;
+    }
 }
 
 /// Row representation for the `task_dependencies` table.
@@ -427,6 +437,54 @@ pub struct RunGraphSnapshot {
     pub traces: Vec<GateTraceRecord>,
     /// All `gate_artifacts` rows belonging to `run`.
     pub artifacts: Vec<GateArtifactRecord>,
+}
+
+impl RunRecord {
+    /// Binds the source spec ID and the attached specifications.
+    pub fn bind_specs(&mut self, spec_id: String, attached_specs: Vec<AttachedSpecRecord>) {
+        self.spec_id = Some(spec_id);
+        self.attached_specs = attached_specs;
+    }
+
+    /// Records the managed run worktree and branch.
+    pub fn assign_worktree(&mut self, worktree: String, branch: String) {
+        self.worktree = Some(worktree);
+        self.branch = Some(branch);
+    }
+
+    /// Drops the resolved workflow JSON snapshot from compact responses.
+    pub fn drop_profile_json(&mut self) {
+        self.profile_json.clear();
+    }
+}
+
+impl TaskDependencyRecord {
+    /// Sets whether the prerequisite is satisfied.
+    pub fn set_satisfied(&mut self, satisfied: bool) {
+        self.satisfied = satisfied;
+    }
+}
+
+impl RunGraphSnapshot {
+    /// Restores dependency satisfaction flags positionally (extra flags or dependencies are ignored).
+    pub fn restore_dependency_satisfaction(&mut self, flags: impl IntoIterator<Item = bool>) {
+        for (dep, satisfied) in self.dependencies.iter_mut().zip(flags) {
+            dep.set_satisfied(satisfied);
+        }
+    }
+
+    /// Marks every dependency satisfied that matches an externally confirmed `(workspace, run, task)`.
+    pub fn satisfy_external_deps(&mut self, external: &[(String, RunId, TaskRef)]) {
+        for dep in &mut self.dependencies {
+            if external.iter().any(|(ws, rid, tref)| {
+                ws == &dep.depends_on_workspace
+                    && rid == &dep.depends_on_run_id
+                    && tref == &dep.depends_on_ref
+            }) {
+                dep.set_satisfied(true);
+            }
+        }
+    }
 }
 
 /// Cumulative rejected build/review cycles of one task against its workflow limit.

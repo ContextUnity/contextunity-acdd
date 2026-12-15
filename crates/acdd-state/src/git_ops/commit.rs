@@ -1,9 +1,9 @@
 //! Scoped plumbing Git commits and crash-safe archive commits.
 
 use super::exec::{
-    commit_has_exact_trailer, ensure_non_empty_git_identity, failpoint_hit,
-    first_commit_with_exact_trailer, format_message_with_trailer, run_git_checked, run_git_raw,
-    run_git_stdout, sync_default_index_paths,
+    commit_has_exact_trailer, ensure_non_empty_git_identity, first_commit_with_exact_trailer,
+    format_message_with_trailer, run_git_checked, run_git_raw, run_git_stdout,
+    sync_default_index_paths,
 };
 use super::snapshot::{
     blob_oid_at, collect_literal_scope_paths, guard_candidate_path, list_stage_entries,
@@ -278,7 +278,7 @@ pub fn create_scoped_commit_with_expected(
     }
 
     temp_index.remove_paths(&to_remove)?;
-    temp_index.stage_paths(&to_stage)?;
+    temp_index.update_paths(&["add", "-f", "--"], &to_stage)?;
     let expected_tree = temp_index.write_tree()?;
 
     if let Some(expected_scoped) = expected_scoped_tree {
@@ -396,7 +396,7 @@ pub fn commit_paths_onto_head(
     let base_head = current_head_commit(worktree)?;
     let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(worktree)?;
     temp_index.read_tree(base_head.as_str())?;
-    temp_index.stage_paths(paths)?;
+    temp_index.update_paths(&["add", "-f", "--"], paths)?;
     let tree = temp_index.write_tree()?;
     commit_temp_index(worktree, temp_index, idx_dir, &base_head, &tree, message).map(Some)
 }
@@ -534,7 +534,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
             )
         })?;
     }
-    failpoint_hit("archive_after_write");
+    acdd_core::platform::failpoint::hit("archive_after_write");
 
     if will_commit {
         let rollback_writes = || {
@@ -553,7 +553,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
         let (temp_index, idx_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
         if let Err(err) = (|| -> Result<TreeOid, AcddError> {
             temp_index.read_tree(base_head.as_str())?;
-            temp_index.stage_paths(&stage_list)?;
+            temp_index.update_paths(&["add", "-f", "--"], &stage_list)?;
             temp_index.remove_paths(std::slice::from_ref(&norm_spec))?;
             temp_index.write_tree()
         })() {
@@ -576,7 +576,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
                 return Err(err);
             }
         };
-        failpoint_hit("archive_after_commit");
+        acdd_core::platform::failpoint::hit("archive_after_commit");
         remove_confined_file(&req.worktree, &norm_spec)?;
         return Ok(ArchiveCommitResp {
             archive_path: norm_archive,
@@ -649,11 +649,11 @@ fn commit_temp_index(
         None,
         ErrorCode::ExternalGitDrift,
     )?;
-    failpoint_hit("git_commit_after_update_ref");
+    acdd_core::platform::failpoint::hit("git_commit_after_update_ref");
 
     let changed = diff_tree_paths(worktree, base_head.as_str(), new_head.as_str())?;
     sync_default_index_paths(worktree, new_head.as_str(), &changed)?;
-    failpoint_hit("git_commit_after_index_sync");
+    acdd_core::platform::failpoint::hit("git_commit_after_index_sync");
     Ok(new_head)
 }
 

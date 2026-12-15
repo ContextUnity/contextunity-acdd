@@ -186,17 +186,17 @@ fn parse_json_or_at_file(root: &Path, raw: &str, flag: &str) -> Result<Value> {
     let trimmed = raw.trim();
     let payload = if let Some(rel) = trimmed.strip_prefix('@') {
         if rel.trim().is_empty() {
-            return Err(state_err_invalid(format!(
+            return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                 "empty @file path for {flag}\nhint: pass inline JSON or a workspace-relative @path (e.g. {flag} @.acdd/tmp/payload.json)"
-            )));
+            )).into());
         }
         let confined = paths::confined_file(root, Path::new(rel)).map_err(|err| {
-            state_err_invalid(format!(
+            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                 "invalid {flag} @file path '{rel}': {err}\nhint: use a workspace-relative path (e.g. {flag} @.acdd/tmp/payload.json)"
             ))
         })?;
         std::fs::read_to_string(&confined).map_err(|err| {
-            state_err_invalid(format!(
+            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                 "failed to read {flag} JSON payload '{}': {err}\nhint: verify the file exists inside the workspace or pass inline JSON",
                 confined.display()
             ))
@@ -204,15 +204,11 @@ fn parse_json_or_at_file(root: &Path, raw: &str, flag: &str) -> Result<Value> {
     } else {
         trimmed.to_owned()
     };
-    serde_json::from_str(&payload).map_err(|err| {
-        state_err_invalid(format!(
+    Ok(serde_json::from_str(&payload).map_err(|err| {
+        AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
             "invalid JSON payload for {flag}: {err}\nhint: pass valid JSON inline or via a workspace-relative @file (e.g. {flag} @.acdd/tmp/payload.json)"
         ))
-    })
-}
-
-fn state_err_invalid(msg: impl Into<String>) -> anyhow::Error {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg).into()
+    })?)
 }
 
 pub(super) fn dispatch(
@@ -534,7 +530,7 @@ pub(super) fn dispatch(
             worktree,
         } => {
             let submit_action = SubmitAction::from_str(&action).map_err(|err| {
-                state_err_invalid(format!(
+                AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                     "invalid submit --action '{action}': {err}\nhint: use --action pass or --action reject"
                 ))
             })?;
@@ -569,11 +565,12 @@ pub(super) fn dispatch(
                 .as_deref()
                 .map(|raw| {
                     let parsed = parse_json_or_at_file(root, raw, "--findings")?;
-                    serde_json::from_value::<RejectionFindings>(parsed).map_err(|err| {
-                        state_err_invalid(format!(
-                            "invalid rejection findings: {err}\n{REJECTION_FINDINGS_HINT}"
-                        ))
-                    })
+                    Ok::<_, anyhow::Error>(serde_json::from_value::<RejectionFindings>(parsed).map_err(|err| {
+                        AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!("invalid rejection findings: {err}\n{REJECTION_FINDINGS_HINT}"),
+                        )
+                    })?)
                 })
                 .transpose()?;
             let submit_node = node.clone();
@@ -705,7 +702,7 @@ pub(super) fn dispatch(
                     .as_deref()
                     .map(|raw| {
                         BlackboardTopic::from_str(raw).map_err(|err| {
-                            state_err_invalid(format!(
+                            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                                 "invalid blackboard --topic '{raw}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
                             ))
                         })
@@ -715,7 +712,7 @@ pub(super) fn dispatch(
                     .as_deref()
                     .map(|raw| {
                         BlackboardStatus::from_str(raw).map_err(|err| {
-                            state_err_invalid(format!(
+                            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                                 "invalid blackboard --status '{raw}': {err}\nhint: valid statuses are {BLACKBOARD_STATUSES_HINT}"
                             ))
                         })
@@ -741,17 +738,17 @@ pub(super) fn dispatch(
             }
             "post" => {
                 let raw_topic = topic.as_deref().ok_or_else(|| {
-                    state_err_invalid(format!(
+                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "--topic is required for blackboard --action post\nhint: pass --topic <{BLACKBOARD_TOPICS_HINT}> --payload \"<text>\""
                     ))
                 })?;
                 let topic_val = BlackboardTopic::from_str(raw_topic).map_err(|err| {
-                    state_err_invalid(format!(
+                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "invalid blackboard --topic '{raw_topic}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
                     ))
                 })?;
                 let payload_val = payload.ok_or_else(|| {
-                    state_err_invalid(format!(
+                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "--payload is required for blackboard --action post\nhint: pass --payload \"<text>\" alongside --topic <{BLACKBOARD_TOPICS_HINT}>"
                     ))
                 })?;
@@ -770,7 +767,7 @@ pub(super) fn dispatch(
             }
             "wait" => {
                 let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
-                    state_err_invalid(
+                    AcddError::new(ErrorCode::WorkflowSchemaInvalid,
                         "blackboard --action wait requires a positive --timeout <seconds> (> 0)",
                     )
                 })?;
@@ -792,9 +789,9 @@ pub(super) fn dispatch(
                     }),
                 )
             }
-            other => Err(state_err_invalid(format!(
+            other => Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                 "blackboard --action must be 'read', 'post', or 'wait', got '{other}'\nhint: use --action read [--topic ...] [--status ...] or --action post --topic <topic> --payload \"<text>\" or --action wait --timeout <seconds>"
-            ))),
+            )).into()),
         },
         Command::Swarm { command } => match command {
             SwarmCommand::Claim {
@@ -834,7 +831,7 @@ pub(super) fn dispatch(
                 timeout,
             } => {
                 let timeout_seconds = timeout.filter(|&t| t > 0).ok_or_else(|| {
-                    state_err_invalid("swarm wait requires a positive --timeout <seconds> (> 0)")
+                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, "swarm wait requires a positive --timeout <seconds> (> 0)")
                 })?;
                 state_ctx.query(
                     root,
@@ -860,7 +857,7 @@ pub(super) fn dispatch(
                 if target.is_none() {
                     target = action.take();
                 } else if !matches!(action.as_deref(), Some("clear" | "delete")) {
-                    return Err(state_err_invalid("conflicting action with --delete"));
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, "conflicting action with --delete").into());
                 }
                 action = Some("clear".into());
             }
@@ -870,15 +867,15 @@ pub(super) fn dispatch(
                 Some("clear" | "delete") => SnapshotAction::Clear,
                 Some("list") => SnapshotAction::List,
                 _ => {
-                    return Err(state_err_invalid(
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid,
                         "snapshot requires save, restore, list, or clear",
-                    ))
+                    ).into())
                 }
             };
             let run = effective_run_selector(state_ctx, run, worktree.is_some());
             let (task_ref, name) = match (run.is_some(), target) {
                 (true, Some(t)) => (
-                    Some(TaskRef::new(&t).map_err(|err| state_err_invalid(err.to_string()))?),
+                    Some(TaskRef::new(&t).map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?),
                     None,
                 ),
                 (false, Some(t)) => (None, Some(t)),

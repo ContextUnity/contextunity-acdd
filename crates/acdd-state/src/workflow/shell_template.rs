@@ -220,11 +220,6 @@ fn substitute_active_placeholder(
     }
 }
 
-/// Return `true` if `cmd` terminates inside an unquoted POSIX `#` comment.
-fn ends_inside_shell_comment(cmd: &str) -> bool {
-    scan_shell_template(cmd.trim_end(), &[]).ends_in_comment
-}
-
 /// Validate balanced POSIX shell quotes and ensure every substitution `placeholder`
 /// occurs strictly in `Unquoted`, non-escaped shell position before rendering.
 pub fn validate_shell_template_placeholders(
@@ -318,7 +313,7 @@ pub fn render_command_with_test_filter(
                         "chained command '{command_template}' requires '{{test_filter}}' when '--test' is passed"
                     ),
                 ))
-            } else if ends_inside_shell_comment(command_template) {
+            } else if scan_shell_template(command_template.trim_end(), &[]).ends_in_comment {
                 Err(AcddError::new(
                     ErrorCode::CommandTestFilterPlaceholderRequired,
                     format!(
@@ -494,7 +489,7 @@ pub fn render_command_with_scope_target(
             .into_iter()
             .map(|arg| format!("{before}{arg} {after}"))
             .collect())
-    } else if ends_inside_shell_comment(command) {
+    } else if scan_shell_template(command.trim_end(), &[]).ends_in_comment {
         Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!(

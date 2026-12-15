@@ -14,17 +14,9 @@ use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, RunName, WorkerId}
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
 use acdd_core::git::{git_common_dir, git_stdout, read_git_blob_utf8};
-use acdd_spec::{
-    effective_spec_collections as spec_effective_collections, match_spec_collection,
-    parse_spec_with_collections, SpecDocument, SpecStatus,
-};
+use acdd_spec::{match_spec_collection, parse_spec_with_collections, SpecDocument, SpecStatus};
 use std::collections::BTreeMap;
 use std::path::Path;
-
-/// Return configured spec collections or the default `milestones` + `plans` map.
-pub fn effective_spec_collections(config: &StateEngineConfig) -> BTreeMap<String, SpecConfig> {
-    spec_effective_collections(&config.spec_collections)
-}
 
 /// Resolve the owning collection `(key, &SpecConfig)` from an explicit hint or workspace-relative path.
 pub(crate) fn owning_collection_for<'a>(
@@ -58,7 +50,7 @@ pub(crate) fn compute_archive_relpath(
     run_collection: Option<&str>,
     spec_relpath: &str,
 ) -> Result<String, AcddError> {
-    let collections = effective_spec_collections(config);
+    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
     let col_key = run_collection
         .map(str::to_owned)
         .or_else(|| match_spec_collection(&collections, spec_relpath));
@@ -437,7 +429,7 @@ pub(crate) fn reconcile_restored_runs_with_archives(
     spec_collection_paths: &[String],
     spec_collections: &BTreeMap<String, SpecConfig>,
 ) -> Result<Vec<RunTombstoneRecord>, AcddError> {
-    let effective_collections = spec_effective_collections(spec_collections);
+    let effective_collections = acdd_spec::effective_spec_collections(spec_collections);
     let mut tombstones = Vec::new();
     for row in active_runs {
         if row.is_ephemeral {

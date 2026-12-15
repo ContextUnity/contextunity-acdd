@@ -22,8 +22,7 @@ use crate::usecases::archive_notes::{build_archive_render_input, build_provision
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::{
-    compute_archive_relpath, effective_spec_collections, owning_collection_for, read_confined_utf8,
-    snapshot_worktree_layout,
+    compute_archive_relpath, owning_collection_for, read_confined_utf8, snapshot_worktree_layout,
 };
 use crate::workflow::schema::{HandoffRepackMode, SavePolicy};
 use acdd_core::contracts::ids::{CommitOid, NodeCursor, RunId, SubtaskRef, TreeOid};
@@ -246,7 +245,7 @@ pub(super) fn execute_post_save_git(
             now_utc,
             req.summary.as_deref(),
         );
-        let collections = effective_spec_collections(config);
+        let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
         let owning = owning_collection_for(
             &collections,
             snapshot.run.collection.as_deref(),
@@ -682,7 +681,7 @@ pub(super) fn attach_container_blackboard_cleanup(
     let mut seen_patch_ids: BTreeSet<i64> = plan.blackboard_patches.iter().map(|p| p.id).collect();
     for patch in patches {
         if seen_patch_ids.insert(patch.id) {
-            plan.blackboard_patches.push(patch);
+            plan.push_blackboard_patch(patch);
         }
     }
 
@@ -706,12 +705,13 @@ pub(super) fn attach_container_blackboard_cleanup(
     }
 
     // Promote carried-over deferred items at run level by inserting carried-over notice if needed.
+    let mut notices = Vec::new();
     for p in &plan.blackboard_patches {
         if p.status == BlackboardStatus::CarriedOver {
             if let Some(src) = all_items.iter().find(|i| i.id == Some(p.id)) {
                 let key = (src.subtask_ref.clone(), src.payload.clone());
                 if existing_carried.insert(key) {
-                    plan.new_blackboard.push(BlackboardRecord {
+                    notices.push(BlackboardRecord {
                         id: None,
                         run_id: snapshot.run.run_id.clone(),
                         node_id: None,
@@ -730,6 +730,9 @@ pub(super) fn attach_container_blackboard_cleanup(
                 }
             }
         }
+    }
+    for notice in notices {
+        plan.push_blackboard(notice);
     }
     Ok(())
 }

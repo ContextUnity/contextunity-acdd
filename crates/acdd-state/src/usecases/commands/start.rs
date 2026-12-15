@@ -2,8 +2,8 @@
 
 use crate::git_ops::commit::{current_branch_name, current_head_commit};
 use crate::git_ops::worktree::{
-    canonicalize_macos_var, create_managed_worktree, create_run_worktree,
-    remove_worktree_and_branch, CreateWorktreeReq, RepoWorktreeLayout,
+    canonicalize_macos_var, create_managed_worktree, remove_worktree_and_branch, CreateWorktreeReq,
+    RepoWorktreeLayout,
 };
 use crate::machine::BuildGraphInput;
 use crate::store::traits::{exec_tx_with, StateBackend};
@@ -15,8 +15,8 @@ use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::{collect_external_satisfied_deps, verify_run_level_depends_on};
 use crate::usecases::dto::{StartReq, StartResp};
 use crate::usecases::lifecycle::{
-    append_trace_event, apply_effective_isolation, checkout_config, effective_spec_collections,
-    ensure_state_enabled, generate_run_id, read_confined_utf8, resolve_source_checkout,
+    append_trace_event, apply_effective_isolation, checkout_config, ensure_state_enabled,
+    generate_run_id, read_confined_utf8, resolve_source_checkout,
     resume_pending_tombstone_cleanups_dyn, to_machine_profile, validate_profile_fail_closed,
     with_repo_lock_and_maintenance_unchecked,
 };
@@ -202,8 +202,7 @@ fn start_holding_repo_lock(
     requested_specs: Vec<String>,
     source_override: Option<&Adapter>,
 ) -> Result<StartResp, AcddError> {
-    let inputs = req.inputs.take();
-    let event = req.event.take();
+    let (inputs, event) = req.take_payloads();
     let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
 
     let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
@@ -236,7 +235,7 @@ fn start_holding_repo_lock(
     let materialized_spec_path;
     let ephemeral_spec_to_write;
     if !requested_specs.is_empty() {
-        let collections = effective_spec_collections(&checkout);
+        let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
         let mut seen_paths = BTreeSet::new();
         let mut seen_ids = BTreeSet::new();
         let mut parsed_specs = Vec::with_capacity(requested_specs.len());
@@ -515,7 +514,7 @@ fn start_holding_repo_lock(
 
     let primary_str = primary.to_string_lossy().into_owned();
     let machine_spec = build_machine_spec_input(&spec_doc, &primary_str, &run_id, &checkout)?;
-    let spec_cols = effective_spec_collections(&checkout);
+    let spec_cols = acdd_spec::effective_spec_collections(&checkout.spec_collections);
     let machine_profile = to_machine_profile(&resolved_profile, Some(&spec_cols))?;
     let spec_json = crate::machine::swarm::spec_to_json(&spec_doc);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
@@ -548,8 +547,7 @@ fn start_holding_repo_lock(
             },
             &swarm_ctx,
         )?;
-    graph.run.spec_id = Some(spec_doc.id.clone());
-    graph.run.attached_specs = attached_specs;
+    graph.run.bind_specs(spec_doc.id.clone(), attached_specs);
 
     let ext_satisfied = collect_external_satisfied_deps(&checkout, &graph)?;
     apply_initial_external_dep_satisfaction(&mut graph, &ext_satisfied);
@@ -563,13 +561,12 @@ fn start_holding_repo_lock(
         crate::usecases::queries::collect_ready_cursors_with_fallback(&graph, &obs, false)?;
 
     let created_managed = if let Some(ref wt_req) = managed_wt_req {
-        let created = if spec_source == primary {
-            create_run_worktree(wt_req)?
-        } else {
-            create_managed_worktree(wt_req, Some(spec_source))?
-        };
-        graph.run.worktree = Some(created.worktree.to_string_lossy().into_owned());
-        graph.run.branch = Some(created.branch.clone());
+        let created =
+            create_managed_worktree(wt_req, (spec_source != primary).then_some(spec_source))?;
+        graph.run.assign_worktree(
+            created.worktree.to_string_lossy().into_owned(),
+            created.branch.clone(),
+        );
         let checked = (|| {
             if !graph.run.is_ephemeral {
                 let destination =
@@ -585,7 +582,8 @@ fn start_holding_repo_lock(
                     effective_isolation,
                     effective_worktrees,
                 );
-                let dest_spec_cols = effective_spec_collections(&destination);
+                let dest_spec_cols =
+                    acdd_spec::effective_spec_collections(&destination.spec_collections);
                 if to_machine_profile(&dest_profile, Some(&dest_spec_cols))?.profile_json
                     != machine_profile.profile_json
                 {
@@ -594,7 +592,8 @@ fn start_holding_repo_lock(
                         "managed checkout workflow differs from source",
                     ));
                 }
-                let dest_collections = effective_spec_collections(&destination);
+                let dest_collections =
+                    acdd_spec::effective_spec_collections(&destination.spec_collections);
                 let primary_rel = graph.run.spec_path.as_deref().unwrap_or_default();
                 let (_, dest_doc) = parse_spec_at_relpath(
                     &read_confined_utf8(&created.worktree, primary_rel)?,
@@ -632,15 +631,9 @@ fn start_holding_repo_lock(
                 }
                 let satisfied_before_check: Vec<bool> =
                     graph.dependencies.iter().map(|dep| dep.satisfied).collect();
-                for dep in &mut graph.dependencies {
-                    dep.satisfied = false;
-                }
+                graph.restore_dependency_satisfaction(std::iter::repeat(false));
                 let dest_satisfied = collect_external_satisfied_deps(&destination, &graph)?;
-                for (dep, was_satisfied) in
-                    graph.dependencies.iter_mut().zip(satisfied_before_check)
-                {
-                    dep.satisfied = was_satisfied;
-                }
+                graph.restore_dependency_satisfaction(satisfied_before_check);
                 if dest_satisfied != obs.external_satisfied_deps {
                     return Err(AcddError::new(
                         ErrorCode::SpecSchemaInvalid,
@@ -732,15 +725,7 @@ fn apply_initial_external_dep_satisfaction(
     if ext_satisfied.is_empty() {
         return;
     }
-    for dep in &mut graph.dependencies {
-        if ext_satisfied.iter().any(|(ws, rid, tref)| {
-            ws == &dep.depends_on_workspace
-                && rid == &dep.depends_on_run_id
-                && tref == &dep.depends_on_ref
-        }) {
-            dep.satisfied = true;
-        }
-    }
+    graph.satisfy_external_deps(ext_satisfied);
 
     let pre_ok = crate::machine::schedule::pre_task_barrier_satisfied(graph);
     if !pre_ok {
@@ -815,7 +800,7 @@ fn derive_spec_planning_scope(
         }
     };
 
-    for col in effective_spec_collections(checkout).values() {
+    for col in acdd_spec::effective_spec_collections(&checkout.spec_collections).values() {
         for raw in col.patterns() {
             push_entry(raw, false);
         }

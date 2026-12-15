@@ -15,7 +15,6 @@ use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{reader::SymbolSelector, CodeMapReader, LockedCodeMapSession};
 use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
 use acdd_spec::SpecStatus;
-use acdd_state::context::budget::pack_json_lens;
 use acdd_state::usecases::{
     StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
     StateQueryOutput,
@@ -620,12 +619,6 @@ pub(super) fn compute_specs_digest(
     combine_file_hashes(&digests)
 }
 
-pub(super) fn budget_scored_items(kind: &str, items: Vec<(u64, Value)>, max_bytes: usize) -> Value {
-    let mut envelope = serde_json::Map::new();
-    envelope.insert("kind".to_owned(), json!(kind));
-    pack_json_lens(envelope, items.into_iter(), max_bytes).0
-}
-
 #[derive(Default)]
 pub(super) struct FrontmatterMeta {
     pub(super) id: Option<String>,
@@ -1062,6 +1055,7 @@ pub(super) fn collect_memory_owner_overlaps(
 #[test]
 fn budget_items_packs_ordered_candidates_within_budget() {
     use acdd_core::format::estimate_json_bytes;
+    use acdd_state::context::budget::pack_json_lens;
 
     let scored_of = |items: Vec<Value>| -> Vec<(u64, Value)> {
         let total = items.len();
@@ -1070,6 +1064,9 @@ fn budget_items_packs_ordered_candidates_within_budget() {
             .enumerate()
             .map(|(index, item)| (u64::try_from(total - index).unwrap_or(u64::MAX), item))
             .collect()
+    };
+    let budget_scored_items = |kind: &str, items: Vec<(u64, Value)>, max_bytes: usize| {
+        pack_json_lens([("kind", json!(kind))], items.into_iter(), max_bytes).0
     };
     let items = vec![json!("a".repeat(100)), json!("é"), json!("b")];
     let expected = json!({"kind":"symbols", "items":["é", "b"], "total":3, "truncated":true});

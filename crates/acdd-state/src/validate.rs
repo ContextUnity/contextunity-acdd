@@ -8,9 +8,7 @@ use crate::store::traits::StateReader;
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::deps::try_resolve_effective_state_db;
 use crate::usecases::dto::{ValidateDiagnostic, ValidateResp};
-use crate::usecases::lifecycle::{
-    effective_modules_for_profile, effective_spec_collections, validate_profile_fail_closed,
-};
+use crate::usecases::lifecycle::{effective_modules_for_profile, validate_profile_fail_closed};
 use crate::usecases::overlay::{validate_spec_dependencies, StateRuntimeOverlay};
 use crate::workflow::{
     collect_workflow_glob_warnings, resolve_optional_workflow_ref_with_dirs,
@@ -30,7 +28,7 @@ use acdd_spec::discovery::{match_spec_collection, read_confined_utf8};
 use acdd_spec::overlay::{NoopRuntimeOverlay, SpecRuntimeOverlay};
 use acdd_spec::validate::{
     build_resp, fail, fail_state_err, load_strict_adapter, pass, scan_collection_specs,
-    validate_spec_static_checks, ScannedSpec,
+    validate_spec_static_checks,
 };
 use acdd_spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
 use serde_json::Value;
@@ -356,18 +354,21 @@ pub fn validate_document(
                     None
                 };
             let mut sink = Vec::new();
-            let (mut scanned_specs, _) = scan_collection_specs(root, &adapter, &mut sink);
-            if let Some(pos) = scanned_specs.iter().position(|e| e.rel_path == rel_display) {
-                scanned_specs[pos].doc = doc.clone();
-            } else {
-                scanned_specs.push(ScannedSpec {
-                    rel_path: rel_display.clone(),
-                    col: match_spec_collection(&adapter.specs, &rel_display)
-                        .and_then(|k| adapter.specs.get(&k).cloned()),
-                    doc: doc.clone(),
-                });
+            let (scanned_specs, _) = scan_collection_specs(root, &adapter, &mut sink);
+            let replaces_scanned = scanned_specs.iter().any(|e| e.rel_path == rel_display);
+            let mut active_docs: Vec<SpecDocument> = scanned_specs
+                .into_iter()
+                .map(|s| {
+                    if s.rel_path == rel_display {
+                        doc.clone()
+                    } else {
+                        s.doc
+                    }
+                })
+                .collect();
+            if !replaces_scanned {
+                active_docs.push(doc.clone());
             }
-            let active_docs: Vec<SpecDocument> = scanned_specs.into_iter().map(|s| s.doc).collect();
             let col = match_spec_collection(&adapter.specs, &rel_display)
                 .and_then(|k| adapter.specs.get(&k));
             let noop = NoopRuntimeOverlay;
@@ -433,7 +434,7 @@ pub fn validate_spec_for_run(
 
     let source = &config.worktree;
     let adapter = Adapter {
-        specs: effective_spec_collections(config),
+        specs: acdd_spec::effective_spec_collections(&config.spec_collections),
         workflows_dirs: config.workflows_dirs.clone(),
         modules: config.modules.clone(),
         linked_workspaces: config

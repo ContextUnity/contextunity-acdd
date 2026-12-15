@@ -174,15 +174,36 @@ pub struct ClaimResp {
     pub total_bytes: usize,
 }
 
-fn non_zero_tree_ref(tree: Option<&TreeOid>) -> Option<String> {
-    tree.filter(|t| !t.as_str().bytes().all(|b| b == b'0'))
-        .map(ToString::to_string)
+impl ClaimResp {
+    pub(super) fn attach_findings(&mut self, payload: Value) {
+        self.unresolved_findings = Some(payload);
+    }
+
+    pub(super) fn attach_pre_task_slice(&mut self, slice: Value) {
+        self.pre_task_slice = Some(slice);
+    }
+
+    pub(super) fn set_omitted_proof_pointers(&mut self, pointers: Vec<String>) {
+        self.omitted_proof_pointers = pointers;
+    }
+
+    pub(super) fn push_dependency_receipt(&mut self, receipt: Value) {
+        self.dependency_receipts.push(receipt);
+    }
+
+    pub(super) fn push_blackboard_entry(&mut self, entry: Value) {
+        self.blackboard.push(entry);
+    }
+
+    pub(super) fn insert_context_lens(&mut self, key: String, lens: Value) {
+        self.context_lenses.insert(key, lens);
+    }
 }
 
 /// Fallback baseline reference from a single [`GateNodeRecord`] without snapshot history.
 pub(crate) fn baseline_ref_from_node_record(node: &GateNodeRecord) -> Option<String> {
     let primary = node.baseline_commit.as_ref().map(ToString::to_string);
-    let secondary = non_zero_tree_ref(node.claim_tree.as_ref());
+    let secondary = node.claim_tree_ref();
     match node.isolation {
         crate::types::IsolationMode::InPlace => secondary.or(primary),
         crate::types::IsolationMode::Worktree => primary.or(secondary),
@@ -231,7 +252,7 @@ pub(crate) fn baseline_ref_for_node(
         })
         .map(|(_, c)| c.claim_tree.to_string());
     earliest
-        .or_else(|| parent_task.and_then(|p| non_zero_tree_ref(p.claim_tree.as_ref())))
+        .or_else(|| parent_task.and_then(|p| p.claim_tree_ref()))
         .or_else(|| baseline_ref_from_node_record(node))
 }
 

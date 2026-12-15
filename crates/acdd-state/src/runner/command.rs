@@ -170,13 +170,6 @@ pub(crate) fn render_deduped_segments(
 
 /// Execute gate command(s) in an isolated process group with bounded line/log capture.
 pub fn execute_gate_commands(req: &CommandExecReq) -> Result<CommandExecOutcome, AcddError> {
-    execute_gate_commands_inner(req, None)
-}
-
-pub(super) fn execute_gate_commands_inner(
-    req: &CommandExecReq,
-    timeout_override: Option<Duration>,
-) -> Result<CommandExecOutcome, AcddError> {
     if !req.worktree.is_dir() {
         return Err(AcddError::new(
             ErrorCode::GateVerificationFailed,
@@ -221,14 +214,13 @@ pub(super) fn execute_gate_commands_inner(
     let mut stderr_retained = String::new();
 
     for (idx, rendered_cmd) in segments {
-        let timeout = timeout_override.unwrap_or_else(|| {
-            let secs = invocations[idx]
+        let timeout = Duration::from_secs(
+            invocations[idx]
                 .timeout_seconds
                 .unwrap_or(req.limits.max_command_timeout_seconds)
                 .min(req.limits.max_command_timeout_seconds)
-                .max(1);
-            Duration::from_secs(secs)
-        });
+                .max(1),
+        );
         rendered_commands.push(rendered_cmd.clone());
 
         let mut cmd = shell_command(&rendered_cmd);
