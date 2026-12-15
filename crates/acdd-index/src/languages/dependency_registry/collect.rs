@@ -1,4 +1,3 @@
-use super::framework_packs;
 use super::parser::filename_matches;
 use super::parsers::MANIFEST_PARSERS;
 #[cfg(any(test, feature = "test-support"))]
@@ -7,8 +6,10 @@ use super::registry::{
     join_workspace_root, read_confined_manifest_string, DependencyRegistry, ManifestEntrypoint,
     ManifestSnapshots,
 };
-use anyhow::{Context, Result};
+use crate::languages::manifests::FrameworkManifest;
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
@@ -16,6 +17,14 @@ use std::{
 };
 
 impl DependencyRegistry {
+    /// Registry holding only the bundled framework manifests, without workspace dependencies.
+    pub(crate) fn bundled_framework_rules() -> Self {
+        let mut registry = Self::default();
+        load_standard_framework_manifests(&mut registry)
+            .expect("bundled framework manifests are validated at compile time");
+        registry
+    }
+
     /// Collects validated rules and dependency scopes without accessing the filesystem.
     ///
     /// # Errors
@@ -27,7 +36,7 @@ impl DependencyRegistry {
         workspaces: impl IntoIterator<Item = WorkspaceManifestSources<'a>>,
     ) -> Result<Self> {
         let mut registry = Self::default();
-        framework_packs::load_standard_framework_manifests(&mut registry)?;
+        load_standard_framework_manifests(&mut registry)?;
         let mut snapshots = ManifestSnapshots::new();
         for workspace in workspaces {
             let label = if workspace.name.is_empty() {
@@ -73,7 +82,7 @@ impl DependencyRegistry {
                         Some("toml" | "yaml" | "yml")
                     );
                 if is_framework {
-                    framework_packs::record_framework_manifest(
+                    record_framework_manifest(
                         &label,
                         &prefix,
                         path,
@@ -170,7 +179,7 @@ impl DependencyRegistry {
         discovered_manifests: Option<&[PathBuf]>,
     ) -> Result<Self> {
         let mut registry = Self::default();
-        framework_packs::load_standard_framework_manifests(&mut registry)?;
+        load_standard_framework_manifests(&mut registry)?;
         let mut roots = vec![(
             root.to_path_buf(),
             String::new(),
@@ -228,7 +237,7 @@ impl DependencyRegistry {
                     &mut snapshots,
                 );
             }
-            framework_packs::load_framework_manifests(
+            load_framework_manifests(
                 &root,
                 prefix.trim_end_matches('/'),
                 &prefix,
@@ -415,4 +424,169 @@ pub fn is_dependency_manifest_filename(filename: &str) -> bool {
             .iter()
             .any(|pattern| filename_matches(pattern, filename))
     })
+}
+
+pub(super) const STANDARD_FRAMEWORK_MANIFESTS: &[(&str, &str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/framework_manifests.rs"));
+
+static PARSED_STANDARD_FRAMEWORK_MANIFESTS: std::sync::OnceLock<
+    std::result::Result<HashMap<String, FrameworkManifest>, String>,
+> = std::sync::OnceLock::new();
+
+fn load_standard_framework_manifests(registry: &mut DependencyRegistry) -> Result<()> {
+    let manifests = PARSED_STANDARD_FRAMEWORK_MANIFESTS.get_or_init(|| {
+        STANDARD_FRAMEWORK_MANIFESTS
+            .iter()
+            .map(|&(name, extension, source)| {
+                FrameworkManifest::parse(name.to_owned(), extension, source)
+                    .with_context(|| format!("invalid standard framework manifest {name}"))
+                    .map(|manifest| (name.to_owned(), manifest))
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .collect()
+    });
+    registry.standard_framework_manifests = manifests
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))?
+        .clone();
+    Ok(())
+}
+
+fn record_framework_manifest(
+    workspace: &str,
+    origin_prefix: &str,
+    relative_path: &Path,
+    content: &str,
+    registry: &mut DependencyRegistry,
+    snapshots: &mut ManifestSnapshots,
+) -> Result<()> {
+    let extension = relative_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .context("framework manifest extension missing")?;
+    let name = relative_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .context("framework manifest filename must have a UTF-8 identifier")?
+        .to_owned();
+    let manifest = FrameworkManifest::parse(name.clone(), extension, content)?;
+    let manifest = registry
+        .standard_framework_manifests
+        .get(&name)
+        .map_or(manifest.clone(), |bundled| {
+            manifest.with_bundled_rules(bundled)
+        });
+    if registry
+        .framework_manifests
+        .insert((workspace.to_owned(), name.clone()), manifest)
+        .is_some()
+    {
+        bail!("duplicate framework manifest {name} in workspace {workspace}");
+    }
+    let origin = format!(
+        "{}{}",
+        origin_prefix,
+        relative_path.to_string_lossy().replace('\\', "/")
+    );
+    snapshots.insert(origin, Sha256::digest(content.as_bytes()));
+    Ok(())
+}
+
+fn ensure_real_directory(path: &Path, label: &str) -> Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("failed to inspect {label} {}", path.display()));
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        bail!("{label} must not be a symlink: {}", path.display());
+    }
+    if !metadata.is_dir() {
+        bail!("{label} path is not a directory: {}", path.display());
+    }
+    Ok(true)
+}
+
+fn load_framework_manifests(
+    root: &Path,
+    workspace: &str,
+    origin_prefix: &str,
+    registry: &mut DependencyRegistry,
+    snapshots: &mut ManifestSnapshots,
+) -> Result<()> {
+    if !ensure_real_directory(&root.join(".acdd"), "configuration directory")? {
+        return Ok(());
+    }
+    let directory = root.join(".acdd/frameworks");
+    if !ensure_real_directory(&directory, "framework manifest directory")? {
+        return Ok(());
+    }
+
+    for entry in fs::read_dir(&directory).with_context(|| {
+        format!(
+            "failed to read framework manifest directory {}",
+            directory.display()
+        )
+    })? {
+        let entry = entry.with_context(|| {
+            format!(
+                "failed to inspect entries in framework manifest directory {}",
+                directory.display()
+            )
+        })?;
+        let path = entry.path();
+        let Some("toml" | "yaml" | "yml") =
+            path.extension().and_then(|extension| extension.to_str())
+        else {
+            continue;
+        };
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("failed to inspect framework manifest {}", path.display()))?;
+        if file_type.is_symlink() {
+            bail!(
+                "framework manifest must not be a symlink: {}",
+                path.display()
+            );
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .context("framework manifest filename must have a UTF-8 identifier")?;
+        let metadata = entry
+            .metadata()
+            .with_context(|| format!("failed to inspect framework manifest {}", path.display()))?;
+        if metadata.len() > 4 * 1024 * 1024 {
+            bail!(
+                "framework manifest exceeds the 4 MiB limit: {}",
+                path.display()
+            );
+        }
+        let relative_path = path.strip_prefix(root).with_context(|| {
+            format!(
+                "framework manifest {} escaped its workspace root {}",
+                path.display(),
+                root.display()
+            )
+        })?;
+        let content = read_confined_manifest_string(root, relative_path)
+            .with_context(|| format!("failed to read framework manifest {}", path.display()))?;
+        record_framework_manifest(
+            workspace,
+            origin_prefix,
+            relative_path,
+            &content,
+            registry,
+            snapshots,
+        )
+        .with_context(|| format!("failed to load framework manifest {}", path.display()))?;
+    }
+    Ok(())
 }

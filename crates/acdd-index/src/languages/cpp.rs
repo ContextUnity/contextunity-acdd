@@ -10,6 +10,79 @@ use crate::ast::relations;
 use crate::ast::syntax::{text, ScopeBindings};
 use crate::models::{Facts, Node};
 use tree_sitter::Node as Syntax;
+
+/// C++ standard library headers a C++ file includes beyond the C standard headers.
+const CPP_STDLIB_HEADERS: &[&str] = &[
+    "algorithm",
+    "any",
+    "array",
+    "atomic",
+    "bitset",
+    "cassert",
+    "cctype",
+    "cerrno",
+    "cfloat",
+    "chrono",
+    "cinttypes",
+    "climits",
+    "cmath",
+    "condition_variable",
+    "cstddef",
+    "cstdint",
+    "cstdio",
+    "cstdlib",
+    "cstring",
+    "ctime",
+    "deque",
+    "exception",
+    "filesystem",
+    "format",
+    "forward_list",
+    "fstream",
+    "functional",
+    "future",
+    "initializer_list",
+    "iomanip",
+    "ios",
+    "iosfwd",
+    "iostream",
+    "istream",
+    "iterator",
+    "limits",
+    "list",
+    "map",
+    "memory",
+    "mutex",
+    "new",
+    "numeric",
+    "optional",
+    "ostream",
+    "queue",
+    "random",
+    "ranges",
+    "ratio",
+    "regex",
+    "set",
+    "shared_mutex",
+    "span",
+    "sstream",
+    "stack",
+    "stdexcept",
+    "streambuf",
+    "string",
+    "string_view",
+    "system_error",
+    "thread",
+    "tuple",
+    "type_traits",
+    "typeindex",
+    "typeinfo",
+    "unordered_map",
+    "unordered_set",
+    "utility",
+    "variant",
+    "vector",
+];
 struct Cpp;
 static CPP: Cpp = Cpp;
 
@@ -124,7 +197,7 @@ impl LanguageProfile for Cpp {
         &["CMakeLists.txt", "meson.build"]
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        c_family::is_cpp_stdlib(module)
+        c_family::is_stdlib_header(module, CPP_STDLIB_HEADERS)
     }
     fn family(&self) -> LanguageFamily {
         LanguageFamily("cpp")

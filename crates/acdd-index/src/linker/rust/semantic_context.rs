@@ -79,20 +79,6 @@ impl<'a> Context<'a> {
         (rule.provider == "rayon" && rule.members.iter().any(|allowed| allowed == member))
             .then_some(base)
     }
-    pub(in crate::linker) fn rust_alias_member(
-        &self,
-        owner: &'a Node,
-        reference: &crate::models::Reference,
-    ) -> Option<Symbol<'a>> {
-        let (base, member) = reference.expression.rsplit_once("::")?;
-        let TypeTarget::Local(target) =
-            self.rust_alias_target(owner, base, reference.position())?
-        else {
-            return None;
-        };
-        Some(self.member(target, member, true, owner))
-    }
-
     pub(in crate::linker) fn resolve_rust_symbol(
         &self,
         owner: &'a Node,
@@ -126,49 +112,6 @@ impl<'a> Context<'a> {
         None
     }
 
-    fn rust_alias_target(
-        &self,
-        owner: &'a Node,
-        name: &str,
-        at: crate::semantic::SourcePosition,
-    ) -> Option<TypeTarget<'a>> {
-        use crate::linker::value_flow::SymbolRole;
-        let mut symbol = self.resolve_symbol_raw(owner, name, at, SymbolRole::Type);
-        let mut visited = Vec::new();
-        for _ in 0..16 {
-            match symbol {
-                Symbol::Type(TypeTarget::Local(alias))
-                    if alias.language == crate::models::tags::LanguageId::Rust
-                        && alias.kind == crate::models::tags::NodeKind::Type =>
-                {
-                    if *alias.detail_entry(crate::models::details::NodeDetailKey::DEREF_UNPROVEN)
-                        == true
-                    {
-                        return None;
-                    }
-                    if visited.contains(&alias.id.as_str()) {
-                        return Some(TypeTarget::Unknown);
-                    }
-                    let Some(target) = alias
-                        .detail_entry(crate::models::details::NodeDetailKey::ALIAS_TARGET)
-                        .as_str()
-                    else {
-                        return Some(TypeTarget::Unknown);
-                    };
-                    visited.push(alias.id.as_str());
-                    symbol = self.resolve_symbol_raw(
-                        alias,
-                        target,
-                        crate::linker::value_flow::node_position(alias),
-                        SymbolRole::Type,
-                    );
-                }
-                Symbol::Type(target) if !visited.is_empty() => return Some(target),
-                _ => return (!visited.is_empty()).then_some(TypeTarget::Unknown),
-            }
-        }
-        Some(TypeTarget::Unknown)
-    }
     pub(in crate::linker) fn resolve_rust_external_or_crate_symbol(
         &self,
         owner: &'a Node,

@@ -318,13 +318,16 @@ fn bounded_error(message: &str, budget: usize) -> CallToolResult {
     }
 }
 
-pub(crate) fn stdio_with_flush_reload(
-    armed: Arc<AtomicBool>,
-    notify: Arc<tokio::sync::Notify>,
-) -> (tokio::io::Stdin, BoundedWriter<tokio::io::Stdout>) {
-    let mut writer = BoundedWriter::new(tokio::io::stdout());
-    writer.flush_reload = Some((armed, notify));
-    (tokio::io::stdin(), writer)
+impl BoundedWriter<tokio::io::Stdout> {
+    /// Stdio transport whose writer arms `notify` to reload after the next flushed response.
+    pub(crate) fn stdio_with_flush_reload(
+        armed: Arc<AtomicBool>,
+        notify: Arc<tokio::sync::Notify>,
+    ) -> (tokio::io::Stdin, Self) {
+        let mut writer = Self::new(tokio::io::stdout());
+        writer.flush_reload = Some((armed, notify));
+        (tokio::io::stdin(), writer)
+    }
 }
 
 /// Buffer a complete JSON-RPC line before publishing any of its bytes.

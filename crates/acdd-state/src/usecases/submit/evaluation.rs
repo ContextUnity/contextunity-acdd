@@ -12,7 +12,6 @@ use crate::usecases::lifecycle::{
 use acdd_core::contracts::ids::NodeCursor;
 use acdd_core::errors::AcddError;
 use serde_json::json;
-use std::path::Path;
 
 pub(super) fn handle_reject(
     backend: &dyn StateBackend,
@@ -108,11 +107,8 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
     input: &SubmitInput,
 ) -> Result<(TransitionPlan, SwarmSubmitEvaluation), AcddError> {
     let swarm_state = backend.load_swarm_runtime_state(&snapshot.run.run_id)?;
-    let parsed_spec = snapshot.run.spec_path.as_deref().and_then(|rel| {
-        let spec_root = crate::context::slices::run_spec_root(config, &snapshot.run);
-        let cols = acdd_spec::effective_spec_collections(&config.spec_collections);
-        let raw = acdd_core::fs::read_confined_utf8(&spec_root, Path::new(rel)).ok()?;
-        let (_, doc) = acdd_spec::discovery::parse_spec_at_relpath(&raw, rel, &cols).ok()?;
+    let parsed_spec = snapshot.run.spec_path.as_ref().and_then(|_| {
+        let doc = crate::context::slices::read_spec_readonly(config, &snapshot.run)?;
         let json = crate::machine::swarm::spec_to_json(&doc);
         let machine_spec = crate::usecases::commands::common::build_machine_spec_input(
             &doc,
@@ -123,7 +119,7 @@ pub(super) fn eval_submit_with_swarm_or_mark_stale(
         .ok();
         Some((json, machine_spec))
     });
-    let diff_json = crate::machine::swarm::build_diff_json(&obs.changed_paths);
+    let diff_json = crate::machine::swarm::SwarmEvalContext::diff_json(&obs.changed_paths);
     let swarm_ctx = crate::machine::swarm::SwarmEvalContext {
         spec_json: parsed_spec.as_ref().map(|(j, _)| j),
         spec_tasks: parsed_spec

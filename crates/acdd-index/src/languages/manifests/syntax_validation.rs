@@ -20,7 +20,7 @@ impl SyntaxRule {
         );
         let lang = LanguageId::parse(&self.language).context("unsupported manifest language")?;
         ensure!(
-            crate::languages::types::profile_available(lang.as_str()),
+            crate::languages::types::LanguageFamily::of_language(lang.as_str()).is_some(),
             "unsupported syntax language"
         );
         ActivationCondition::validate_slice(&self.activation)?;

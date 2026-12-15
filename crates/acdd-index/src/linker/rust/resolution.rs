@@ -1,5 +1,7 @@
 use crate::languages::LanguageProfile;
 use crate::linker::semantic_context::LanguageMemberLookup;
+#[cfg(feature = "lang-rust")]
+use crate::linker::value_flow::types::{Symbol, TypeTarget};
 use crate::models::{compact_graph::CompactGraph, Node, Reference};
 use hashbrown::HashMap;
 
@@ -374,4 +376,66 @@ pub(in crate::linker) fn impl_source<'a>(
         (types.len() == 1).then(|| types[0].id.clone()),
         source_heuristic,
     )
+}
+
+#[cfg(feature = "lang-rust")]
+impl<'a> crate::linker::semantic_context::Context<'a> {
+    fn rust_alias_member(
+        &self,
+        owner: &'a Node,
+        reference: &crate::models::Reference,
+    ) -> Option<Symbol<'a>> {
+        let (base, member) = reference.expression.rsplit_once("::")?;
+        let TypeTarget::Local(target) =
+            self.rust_alias_target(owner, base, reference.position())?
+        else {
+            return None;
+        };
+        Some(self.member(target, member, true, owner))
+    }
+
+    /// Follows a chain of Rust type aliases from `name` to the aliased type, bounded and cycle-safe.
+    pub(in crate::linker) fn rust_alias_target(
+        &self,
+        owner: &'a Node,
+        name: &str,
+        at: crate::semantic::SourcePosition,
+    ) -> Option<TypeTarget<'a>> {
+        use crate::linker::value_flow::SymbolRole;
+        let mut symbol = self.resolve_symbol_raw(owner, name, at, SymbolRole::Type);
+        let mut visited = Vec::new();
+        for _ in 0..16 {
+            match symbol {
+                Symbol::Type(TypeTarget::Local(alias))
+                    if alias.language == crate::models::tags::LanguageId::Rust
+                        && alias.kind == crate::models::tags::NodeKind::Type =>
+                {
+                    if *alias.detail_entry(crate::models::details::NodeDetailKey::DEREF_UNPROVEN)
+                        == true
+                    {
+                        return None;
+                    }
+                    if visited.contains(&alias.id.as_str()) {
+                        return Some(TypeTarget::Unknown);
+                    }
+                    let Some(target) = alias
+                        .detail_entry(crate::models::details::NodeDetailKey::ALIAS_TARGET)
+                        .as_str()
+                    else {
+                        return Some(TypeTarget::Unknown);
+                    };
+                    visited.push(alias.id.as_str());
+                    symbol = self.resolve_symbol_raw(
+                        alias,
+                        target,
+                        crate::linker::value_flow::node_position(alias),
+                        SymbolRole::Type,
+                    );
+                }
+                Symbol::Type(target) if !visited.is_empty() => return Some(target),
+                _ => return (!visited.is_empty()).then_some(TypeTarget::Unknown),
+            }
+        }
+        Some(TypeTarget::Unknown)
+    }
 }

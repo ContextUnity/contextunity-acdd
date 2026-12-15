@@ -538,13 +538,6 @@ impl CompositeDomainProvider {
             .collect()
     }
 
-    /// Return `true` if `full_name` is a registered plugin tool on an enabled domain.
-    pub fn has_enabled_plugin_tool(&self, full_name: &str) -> bool {
-        self.plugin_tools
-            .get(full_name)
-            .is_some_and(|tool| self.is_domain_enabled(&tool.domain_id))
-    }
-
     fn resolve_provider_capability<'s, 'q, T>(
         &'s self,
         qualified: &'q str,

@@ -83,98 +83,96 @@ impl<'a> PatchAccumulator<'a> {
             n.status = status;
         }
     }
-}
 
-pub(super) fn upsert_reconciled_node<'a>(
-    acc: &mut PatchAccumulator<'a>,
-    node: &'a GateNodeRecord,
-    status: NodeStatus,
-    template: &GateNodeRecord,
-    invariants: &InvariantsState,
-) {
-    acc.upsert(node, |patch| {
-        patch.new_status = status;
-        patch.tags = Some(template.tags.clone());
-        patch.scope = Some(template.scope.clone());
-        patch.invariants = Some(invariants.clone());
-    });
-}
-
-pub(super) fn is_active_status(status: NodeStatus) -> bool {
-    matches!(
-        status,
-        NodeStatus::Ready | NodeStatus::InProgress | NodeStatus::Stale | NodeStatus::Escalated
-    )
-}
-
-pub(super) fn cancel_node<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    node: &'a GateNodeRecord,
-    now_utc: &str,
-    acc: &mut PatchAccumulator<'a>,
-    claim_patches: &mut Vec<ClaimOutcomePatch>,
-    metadata: Option<(&[String], &[String], &InvariantsState)>,
-) {
-    if matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled) {
-        return;
-    }
-    if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
-        claim_patches.push(ClaimOutcomePatch {
-            node_id: node.node_id.clone(),
-            claim_revision: active.claim_revision,
-            outcome: ClaimOutcome::Cancelled,
-            ended_at: now_utc.to_owned(),
+    /// Reconciles `node` to `status`, carrying the target `template`'s tags and scope.
+    pub(super) fn upsert_reconciled_node(
+        &mut self,
+        node: &'a GateNodeRecord,
+        status: NodeStatus,
+        template: &GateNodeRecord,
+        invariants: &InvariantsState,
+    ) {
+        self.upsert(node, |patch| {
+            patch.new_status = status;
+            patch.tags = Some(template.tags.clone());
+            patch.scope = Some(template.scope.clone());
+            patch.invariants = Some(invariants.clone());
         });
     }
-    acc.upsert(node, |patch| {
-        patch.new_status = NodeStatus::Cancelled;
-        if let Some((tags, scope, inv)) = metadata {
-            patch.tags = Some(tags.to_vec());
-            patch.scope = Some(scope.to_vec());
-            patch.invariants = Some(inv.clone());
-        }
-    });
-}
 
-pub(super) fn cancel_subtree<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    node: &'a GateNodeRecord,
-    now_utc: &str,
-    acc: &mut PatchAccumulator<'a>,
-    claim_patches: &mut Vec<ClaimOutcomePatch>,
-) {
-    cancel_node(snapshot, node, now_utc, acc, claim_patches, None);
-    for child in collect_descendant_nodes(snapshot, &node.node_id) {
-        cancel_node(snapshot, child, now_utc, acc, claim_patches, None);
+    /// Cancels an unfinished `node` and its active claim, optionally stamping target metadata.
+    pub(super) fn cancel_node(
+        &mut self,
+        snapshot: &'a RunGraphSnapshot,
+        node: &'a GateNodeRecord,
+        now_utc: &str,
+        claim_patches: &mut Vec<ClaimOutcomePatch>,
+        metadata: Option<(&[String], &[String], &InvariantsState)>,
+    ) {
+        if matches!(node.status, NodeStatus::Completed | NodeStatus::Cancelled) {
+            return;
+        }
+        if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
+            claim_patches.push(ClaimOutcomePatch {
+                node_id: node.node_id.clone(),
+                claim_revision: active.claim_revision,
+                outcome: ClaimOutcome::Cancelled,
+                ended_at: now_utc.to_owned(),
+            });
+        }
+        self.upsert(node, |patch| {
+            patch.new_status = NodeStatus::Cancelled;
+            if let Some((tags, scope, inv)) = metadata {
+                patch.tags = Some(tags.to_vec());
+                patch.scope = Some(scope.to_vec());
+                patch.invariants = Some(inv.clone());
+            }
+        });
+    }
+
+    /// Cancels `node` and every descendant.
+    pub(super) fn cancel_subtree(
+        &mut self,
+        snapshot: &'a RunGraphSnapshot,
+        node: &'a GateNodeRecord,
+        now_utc: &str,
+        claim_patches: &mut Vec<ClaimOutcomePatch>,
+    ) {
+        self.cancel_node(snapshot, node, now_utc, claim_patches, None);
+        for child in collect_descendant_nodes(snapshot, &node.node_id) {
+            self.cancel_node(snapshot, child, now_utc, claim_patches, None);
+        }
+    }
+
+    /// Whether an ancestor reached from `parent_id` is completed or cancelled after the
+    /// accumulated patches.
+    pub(super) fn has_completed_or_cancelled_ancestor<'b>(
+        &self,
+        snapshot: &'b RunGraphSnapshot,
+        target_by_id: &BTreeMap<&'b str, &'b GateNodeRecord>,
+        mut parent_id: Option<&'b str>,
+    ) -> bool {
+        while let Some(pid) = parent_id {
+            if let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == pid) {
+                if matches!(
+                    self.effective_status(parent),
+                    NodeStatus::Completed | NodeStatus::Cancelled
+                ) {
+                    return true;
+                }
+                parent_id = parent.parent_id.as_deref();
+            } else if let Some(t_parent) = target_by_id.get(pid) {
+                parent_id = t_parent.parent_id.as_deref();
+            } else {
+                break;
+            }
+        }
+        false
     }
 }
 
 pub(super) fn is_target_precompleted_skip(t_node: &GateNodeRecord) -> bool {
     t_node.status == NodeStatus::Completed && t_node.claim_revision == 0
-}
-
-pub(super) fn has_completed_or_cancelled_ancestor<'b>(
-    snapshot: &'b RunGraphSnapshot,
-    target_by_id: &BTreeMap<&'b str, &'b GateNodeRecord>,
-    acc: &PatchAccumulator<'_>,
-    mut parent_id: Option<&'b str>,
-) -> bool {
-    while let Some(pid) = parent_id {
-        if let Some(parent) = snapshot.nodes.iter().find(|n| n.node_id == pid) {
-            if matches!(
-                acc.effective_status(parent),
-                NodeStatus::Completed | NodeStatus::Cancelled
-            ) {
-                return true;
-            }
-            parent_id = parent.parent_id.as_deref();
-        } else if let Some(t_parent) = target_by_id.get(pid) {
-            parent_id = t_parent.parent_id.as_deref();
-        } else {
-            break;
-        }
-    }
-    false
 }
 
 pub(super) fn rebind_active_subtree_err(msg: impl Into<String>) -> AcddError {

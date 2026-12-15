@@ -5,8 +5,7 @@ use super::catalog::rules::{
 };
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{
-    is_type_declaration, ArchSourceProvider, ExternalOccurrence, IndexedEdge, IndexedNode,
-    LintIndexData, LintViolation,
+    ArchSourceProvider, ExternalOccurrence, IndexedEdge, IndexedNode, LintIndexData, LintViolation,
 };
 use crate::db::source::VerifiedSourceCache;
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
@@ -824,21 +823,11 @@ fn eval_must_implement(
     let mut impl_nodes_by_receiver: HashMap<&str, Vec<&IndexedNode>> = HashMap::new();
     for node in nodes.values() {
         if node.kind == "impl" {
-            if let Some(recv) = node.receiver_type.as_deref() {
-                let clean_recv = recv
-                    .split('<')
-                    .next()
-                    .unwrap_or(recv)
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or(recv)
-                    .trim();
-                if !clean_recv.is_empty() {
-                    impl_nodes_by_receiver
-                        .entry(clean_recv)
-                        .or_default()
-                        .push(node);
-                }
+            if let Some(clean_recv) = node.receiver_base() {
+                impl_nodes_by_receiver
+                    .entry(clean_recv)
+                    .or_default()
+                    .push(node);
             }
         }
     }
@@ -882,7 +871,7 @@ fn eval_must_implement(
     let mut candidates: Vec<&IndexedNode> = nodes
         .values()
         .filter(|n| {
-            is_type_declaration(&n.kind)
+            n.is_type_declaration()
                 && !n.generated
                 && n.is_public()
                 && !index.file_role(&n.path).is_archive()
@@ -895,7 +884,7 @@ fn eval_must_implement(
     candidates.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.line.cmp(&b.line)));
 
     let mut name_counts: HashMap<&str, usize> = HashMap::new();
-    for n in nodes.values().filter(|n| is_type_declaration(&n.kind)) {
+    for n in nodes.values().filter(|n| n.is_type_declaration()) {
         *name_counts.entry(n.name.as_str()).or_default() += 1;
     }
 

@@ -63,7 +63,9 @@ fn strip_angle_header(module: &str) -> &str {
         .trim()
 }
 
-pub(in crate::languages) fn is_c_stdlib(module: &str) -> bool {
+/// Whether `module` names a C standard or POSIX system header, or one of the `language_headers` the
+/// including language adds to it.
+pub(in crate::languages) fn is_stdlib_header(module: &str, language_headers: &[&str]) -> bool {
     const HEADERS: &[&str] = &[
         "assert.h",
         "complex.h",
@@ -106,86 +108,10 @@ pub(in crate::languages) fn is_c_stdlib(module: &str) -> bool {
     ];
     let header = strip_angle_header(module);
     HEADERS.contains(&header)
+        || language_headers.contains(&header)
         || header.starts_with("sys/")
         || header.starts_with("arpa/")
         || header.starts_with("netinet/")
-}
-
-#[cfg(feature = "lang-cpp")]
-pub(in crate::languages) fn is_cpp_stdlib(module: &str) -> bool {
-    const HEADERS: &[&str] = &[
-        "algorithm",
-        "any",
-        "array",
-        "atomic",
-        "bitset",
-        "cassert",
-        "cctype",
-        "cerrno",
-        "cfloat",
-        "chrono",
-        "cinttypes",
-        "climits",
-        "cmath",
-        "condition_variable",
-        "cstddef",
-        "cstdint",
-        "cstdio",
-        "cstdlib",
-        "cstring",
-        "ctime",
-        "deque",
-        "exception",
-        "filesystem",
-        "format",
-        "forward_list",
-        "fstream",
-        "functional",
-        "future",
-        "initializer_list",
-        "iomanip",
-        "ios",
-        "iosfwd",
-        "iostream",
-        "istream",
-        "iterator",
-        "limits",
-        "list",
-        "map",
-        "memory",
-        "mutex",
-        "new",
-        "numeric",
-        "optional",
-        "ostream",
-        "queue",
-        "random",
-        "ranges",
-        "ratio",
-        "regex",
-        "set",
-        "shared_mutex",
-        "span",
-        "sstream",
-        "stack",
-        "stdexcept",
-        "streambuf",
-        "string",
-        "string_view",
-        "system_error",
-        "thread",
-        "tuple",
-        "type_traits",
-        "typeindex",
-        "typeinfo",
-        "unordered_map",
-        "unordered_set",
-        "utility",
-        "variant",
-        "vector",
-    ];
-    let header = strip_angle_header(module);
-    is_c_stdlib(header) || HEADERS.contains(&header)
 }
 
 pub(in crate::languages) fn include_path(

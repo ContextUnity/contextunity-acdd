@@ -1,4 +1,4 @@
-use super::types::{merge, ComputedKey, TypeTarget};
+use super::types::{ComputedKey, TypeTarget};
 use crate::semantic::SourcePosition;
 use hashbrown::HashMap;
 
@@ -6,11 +6,11 @@ use hashbrown::HashMap;
 fn uncertain_field_writes_invalidate_declared_summary() {
     let known = TypeTarget::Builtin("str".into());
     assert!(matches!(
-        merge(&known, &TypeTarget::Unknown),
+        known.merge(&TypeTarget::Unknown),
         TypeTarget::Unknown
     ));
     assert!(matches!(
-        merge(&known, &TypeTarget::Builtin("int".into())),
+        known.merge(&TypeTarget::Builtin("int".into())),
         TypeTarget::Ambiguous
     ));
 }

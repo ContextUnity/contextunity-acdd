@@ -86,19 +86,6 @@ pub(super) fn prototype_target<'a>(
         .then_some((owner, member))
 }
 
-pub(super) fn direct_prototype_owner<'a>(left: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-    if left.kind() != "member_expression" {
-        return None;
-    }
-    let property = left
-        .child_by_field_name("property")
-        .filter(|property| property.kind() == "property_identifier")?;
-    let owner = left
-        .child_by_field_name("object")
-        .filter(|object| object.kind() == "identifier")?;
-    (text(property, source) == "prototype").then(|| text(owner, source))
-}
-
 pub(super) fn prototype_assignment<'a>(
     node: Syntax<'_>,
     source: &'a str,
@@ -121,28 +108,6 @@ pub(super) fn prototype_assignment<'a>(
         return None;
     }
     prototype_target(assignment.child_by_field_name("left")?, source)
-}
-
-pub(super) fn prototype_identifier_assignment<'a>(
-    node: Syntax<'_>,
-    source: &'a str,
-) -> Option<(&'a str, &'a str, &'a str)> {
-    if node.kind() != "assignment_expression"
-        || !node.parent().is_some_and(|parent| {
-            parent.kind() == "expression_statement"
-                && parent.parent().is_some_and(|root| root.kind() == "program")
-        })
-        || node
-            .child_by_field_name("operator")
-            .is_some_and(|operator| text(operator, source) != "=")
-    {
-        return None;
-    }
-    let (owner, member) = prototype_target(node.child_by_field_name("left")?, source)?;
-    let implementation = node
-        .child_by_field_name("right")
-        .filter(|right| right.kind() == "identifier")?;
-    Some((owner, member, text(implementation, source)))
 }
 
 pub(super) fn lexical_prototype_owner<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {

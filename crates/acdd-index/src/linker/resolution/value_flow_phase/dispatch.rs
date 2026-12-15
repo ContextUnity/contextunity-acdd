@@ -1,6 +1,6 @@
 use super::super::context::*;
 use super::candidates;
-use super::context::{has_node_binding, PhaseContext};
+use super::context::PhaseContext;
 use super::inferred::{self, RefQuery, ReferenceState};
 use super::members;
 use super::parameters::TypedParameters;
@@ -597,8 +597,7 @@ where
                             ctx.input.flows.and_then(|flows| flows.get(&id)).copied()
                         });
                     node.path == *ctx.path
-                        && has_node_binding(
-                            ctx.input.interner,
+                        && ctx.input.interner.has_node_binding(
                             ctx.input.node_bindings,
                             node.id.as_str(),
                             q.first,
@@ -663,8 +662,7 @@ where
     let known_receiver = !q.tail.is_empty()
         && receiver_name
         && q.owner.is_some_and(|n| {
-            if has_node_binding(
-                ctx.input.interner,
+            if ctx.input.interner.has_node_binding(
                 ctx.input.node_rebindings,
                 n.id.as_str(),
                 q.first,

@@ -6,7 +6,7 @@ use acdd_core::lint::{LintAllowEntry, LintAllowFile, DEFAULT_LINT_ALLOW_PATH};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::{bail, Result};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// Resolve and confine an allow-baseline path to `root`, rejecting traversal and symlinks.
@@ -62,8 +62,17 @@ fn entry_for_violation(v: &LintViolation) -> LintAllowEntry {
     )
 }
 
-/// Build a deterministic `LintAllowFile` from serialized lint violation JSON objects.
-pub fn allow_file_from_violation_values(violations: &[Value]) -> LintAllowFile {
+/// Build a deterministic `LintAllowFile` from serialized lint violation JSON objects, carrying over
+/// the reason of each finding that `previous` already accepts.
+pub fn allow_file_from_violation_values(
+    violations: &[Value],
+    previous: Option<&LintAllowFile>,
+) -> LintAllowFile {
+    let reasons: HashMap<LintAllowEntry, &str> = previous
+        .into_iter()
+        .flat_map(|allow| &allow.entries)
+        .filter_map(|e| Some((e.finding(), e.reason.as_deref()?)))
+        .collect();
     let entries = violations
         .iter()
         .filter_map(|v| {
@@ -71,7 +80,11 @@ pub fn allow_file_from_violation_values(violations: &[Value]) -> LintAllowFile {
             let path = v.get("path")?.as_str()?;
             let symbol = v.get("symbol").and_then(Value::as_str);
             let target = v.get("target").and_then(Value::as_str);
-            Some(LintAllowEntry::from_parts(rule_id, path, symbol, target))
+            let finding = LintAllowEntry::from_parts(rule_id, path, symbol, target);
+            Some(LintAllowEntry {
+                reason: reasons.get(&finding).map(|r| (*r).to_owned()),
+                ..finding
+            })
         })
         .collect();
     LintAllowFile::from_entries(entries)
@@ -97,7 +110,7 @@ pub(super) fn filter_violations(
     if allow.entries.is_empty() || violations.is_empty() {
         return 0;
     }
-    let allowed: HashSet<&LintAllowEntry> = allow.entries.iter().collect();
+    let allowed: HashSet<LintAllowEntry> = allow.entries.iter().map(|e| e.finding()).collect();
     let before = violations.len();
     violations.retain(|v| !allowed.contains(&entry_for_violation(v)));
     before - violations.len()

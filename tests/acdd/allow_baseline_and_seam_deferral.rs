@@ -82,6 +82,30 @@ fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>)
     }
 }
 
+/// Regenerates the dead-tails allow baseline through the operator CLI and returns its JSON report.
+fn write_allow_cli(root: &Path) -> Value {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+    crate::common::isolate_acdd_env(&mut cmd)
+        .current_dir(root)
+        .args([
+            "lint",
+            "--categories",
+            "dead_tails",
+            "--severity",
+            "error",
+            "--write-allow",
+            "--format",
+            "json",
+        ]);
+    let cli_out = cmd.output().expect("spawn acdd lint --write-allow");
+    assert!(
+        cli_out.status.success(),
+        "acdd lint --write-allow failed: {}",
+        String::from_utf8_lossy(&cli_out.stderr)
+    );
+    serde_json::from_slice(&cli_out.stdout).expect("json output")
+}
+
 #[test]
 fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adapter() {
     // 0. LintAllowFile schema validation & roundtrip matrix.
@@ -101,14 +125,51 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
     ]);
     assert_eq!(allow.entries.len(), 1);
     assert_eq!(
+        allow.entries[0].reason, None,
+        "a legacy entry has no reason"
+    );
+    assert_eq!(
         acdd_core::lint::LintAllowFile::parse_yaml(&allow.to_yaml().unwrap()).unwrap(),
         allow
     );
+    // A reason is kept verbatim, survives the YAML roundtrip, and never splits one finding into two
+    // entries: an explicit reason wins over a legacy reasonless copy in any input order, and
+    // conflicting reasons resolve to the lexicographically first one.
+    let with_reason = |reason: &str| acdd_core::lint::LintAllowEntry {
+        reason: Some(reason.to_owned()),
+        ..allow.entries[0].clone()
+    };
+    for (entries, kept) in [
+        (
+            vec![
+                with_reason(" accepted facade "),
+                with_reason("other wording"),
+            ],
+            " accepted facade ",
+        ),
+        (
+            vec![allow.entries[0].clone(), with_reason("owner accepted")],
+            "owner accepted",
+        ),
+        (
+            vec![with_reason("owner accepted"), allow.entries[0].clone()],
+            "owner accepted",
+        ),
+    ] {
+        let reasoned = acdd_core::lint::LintAllowFile::from_entries(entries);
+        assert_eq!(reasoned.entries.len(), 1);
+        assert_eq!(reasoned.entries[0].reason.as_deref(), Some(kept));
+        assert_eq!(
+            acdd_core::lint::LintAllowFile::parse_yaml(&reasoned.to_yaml().unwrap()).unwrap(),
+            reasoned
+        );
+    }
     for raw in [
         "version: 1\nextra: true\n",
         "version: 2\nentries: []\n",
         "version: 1\nentries:\n  - rule_id: x\n    path: ../escape.rs\n",
         "version: 1\nentries:\n  - rule_id: \" \"\n    path: src/lib.rs\n",
+        "version: 1\nentries:\n  - rule_id: x\n    path: src/lib.rs\n    reason: \" \"\n",
     ] {
         assert_eq!(
             acdd_core::lint::LintAllowFile::parse_yaml(raw)
@@ -143,26 +204,7 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
 
     // 2. Operator regeneration via CLI `--write-allow` writes deterministic .acdd/lint/allow.yaml
     //    without breaking load_adapter or changing adapter.digest.
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut cmd)
-        .current_dir(root)
-        .args([
-            "lint",
-            "--categories",
-            "dead_tails",
-            "--severity",
-            "error",
-            "--write-allow",
-            "--format",
-            "json",
-        ]);
-    let cli_out = cmd.output().expect("spawn acdd lint --write-allow");
-    assert!(
-        cli_out.status.success(),
-        "acdd lint --write-allow failed: {}",
-        String::from_utf8_lossy(&cli_out.stderr)
-    );
-    let cli_json: Value = serde_json::from_slice(&cli_out.stdout).expect("json output");
+    let cli_json = write_allow_cli(root);
     assert_eq!(cli_json["allow_baseline"]["path"], DEFAULT_LINT_ALLOW_PATH);
     assert_eq!(cli_json["allow_baseline"]["written"], true);
     assert_eq!(cli_json["allow_baseline"]["entries"], 2);
@@ -217,6 +259,36 @@ fn allow_baseline_suppresses_accepted_allows_removal_fails_new_and_isolates_adap
         allow_before_bytes,
         "lint runs must never mutate allow.yaml"
     );
+
+    // 6b. Regeneration keeps the reason of each finding still present, also when the file repeats
+    //     that finding as a legacy reasonless entry, and drops removed findings.
+    let allow_path = root.join(DEFAULT_LINT_ALLOW_PATH);
+    let mut reasoned_allow =
+        acdd_core::lint::LintAllowFile::parse_yaml(&fs::read_to_string(&allow_path).unwrap())
+            .unwrap();
+    let mut legacy_copies = String::new();
+    for entry in &mut reasoned_allow.entries {
+        let symbol = entry.symbol.clone().unwrap();
+        legacy_copies += &format!(
+            "- rule_id: {}\n  path: {}\n  symbol: {symbol}\n",
+            entry.rule_id, entry.path
+        );
+        entry.reason = Some(format!("owner keeps {symbol}"));
+    }
+    fs::write(
+        &allow_path,
+        reasoned_allow.to_yaml().unwrap() + &legacy_copies,
+    )
+    .unwrap();
+    assert_eq!(write_allow_cli(root)["allow_baseline"]["entries"], 1);
+    let regenerated = fs::read_to_string(&allow_path).unwrap();
+    let kept = acdd_core::lint::LintAllowFile::parse_yaml(&regenerated).unwrap();
+    assert_eq!(kept.entries.len(), 1, "{regenerated}");
+    assert_eq!(
+        kept.entries[0].reason.as_deref(),
+        Some("owner keeps src.lib.accepted_two")
+    );
+    assert_eq!(regenerated, kept.to_yaml().unwrap(), "deterministic YAML");
 
     // 7. Malformed / unknown-field allow file fails closed with WorkflowSchemaInvalid;
     //    path traversal and symlink escapes fail closed.

@@ -203,13 +203,13 @@ fn design_depth_lints_matrix() {
         caller_body.push_str(&format!("    total += api_{i}()\n"));
     }
     ws.write("app/shallow.py", &shallow_src);
-    ws.write(
-        "app/consumer.py",
-        &format!(
-            "from app.shallow import {}\n\ndef use_all():\n    total = 0\n{caller_body}    return total\n",
-            caller_imports.join(", ")
-        ),
+    // Two caller modules: a module called from one module only is a sole-caller split.
+    let shallow_caller = format!(
+        "from app.shallow import {}\n\ndef use_all():\n    total = 0\n{caller_body}    return total\n",
+        caller_imports.join(", ")
     );
+    ws.write("app/consumer.py", &shallow_caller);
+    ws.write("app/report.py", &shallow_caller);
     // Type API: 8 externally called methods of a class declared in the same file are type
     // surface, not module behavior, so the file must not be reported as shallow.
     let mut type_src = String::from("class Api:\n");
@@ -219,12 +219,11 @@ fn design_depth_lints_matrix() {
         type_calls.push_str(&format!("    total += api.op_{i}()\n"));
     }
     ws.write("app/type_api.py", &type_src);
-    ws.write(
-        "app/type_consumer.py",
-        &format!(
-            "from app.type_api import Api\n\ndef use_type(api: Api):\n    total = 0\n{type_calls}    return total\n"
-        ),
+    let type_caller = format!(
+        "from app.type_api import Api\n\ndef use_type(api: Api):\n    total = 0\n{type_calls}    return total\n"
     );
+    ws.write("app/type_consumer.py", &type_caller);
+    ws.write("app/type_report.py", &type_caller);
     // Wide directory: 16 source files in wide/ (plus 3 markdown files ignored)
     for i in 0..16 {
         ws.write(format!("wide/f_{i:02}.py"), "def f():\n    return 1\n");
@@ -580,12 +579,11 @@ fn builtin_universal_rule_pack_matrix() {
         .collect::<Vec<_>>()
         .join(", ");
     inv_ws.write("app/shallow.py", &api);
-    inv_ws.write(
-        "app/consumer.py",
-        &format!(
-            "from app.shallow import {names}\ndef use_all():\n    t = 0\n{calls}    return t\n"
-        ),
+    let shallow_caller = format!(
+        "from app.shallow import {names}\ndef use_all():\n    t = 0\n{calls}    return t\n"
     );
+    inv_ws.write("app/consumer.py", &shallow_caller);
+    inv_ws.write("app/report.py", &shallow_caller);
     inv_ws.write(
         "app/ta.py",
         "from app.tb import pong\ndef ping():\n    return pong()\n",

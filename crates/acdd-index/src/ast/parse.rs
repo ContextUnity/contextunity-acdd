@@ -149,6 +149,57 @@ pub(super) fn parse_tree(profile: &dyn LanguageProfile, path: &str, source: &str
     .context("Tree-sitter parse cancelled")
 }
 
+/// Locates sorted UTF-8 byte ranges for syntax nodes matching `kind`, `start` (1-based line), and
+/// `name`, naming each candidate through [`LanguageProfile::declared_name`] in its own module and
+/// enclosing declaration scopes exactly as extraction stored it.
+pub(crate) fn find_symbol_byte_ranges(
+    profile: &dyn LanguageProfile,
+    path: &str,
+    text: &str,
+    kind: &str,
+    start: usize,
+    name: &str,
+) -> Result<Vec<std::ops::Range<usize>>> {
+    let mut parser = profile.create_parser(path)?;
+    parser.set_timeout_micros(2_000_000);
+    let tree = parser
+        .parse(text, None)
+        .context("source preview parse exceeds time budget")?;
+    let module = profile.module_name_for_source(path, text);
+    // Each entry carries the depth of its enclosing declaration scopes: DFS order keeps `scopes`
+    // below that depth equal to the entry's ancestors.
+    let mut stack = vec![(tree.root_node(), 0)];
+    let mut scopes = Vec::new();
+    let mut matches = Vec::new();
+    while let Some((syntax, depth)) = stack.pop() {
+        if syntax.start_position().row + 1 > start || syntax.end_position().row + 1 < start {
+            continue;
+        }
+        scopes.truncate(depth);
+        if let Some(symbol) = profile.symbol_with_source(syntax, text) {
+            let candidate = profile
+                .declared_name(syntax, text, (path, &module, &scopes))
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let line = syntax.start_position().row + 1;
+                    format!("anonymous@{}:{}", line, syntax.start_position().column + 1)
+                });
+            if syntax.start_position().row + 1 == start && symbol == kind && candidate == name {
+                matches.push(syntax.byte_range());
+            }
+            scopes.push(candidate);
+        }
+        let mut cursor = syntax.walk();
+        stack.extend(
+            syntax
+                .named_children(&mut cursor)
+                .map(|child| (child, scopes.len())),
+        );
+    }
+    matches.sort_by_key(|range| range.start);
+    Ok(matches)
+}
+
 /// Parses one source file into indexed facts.
 pub fn parse_file(
     profile: &dyn LanguageProfile,

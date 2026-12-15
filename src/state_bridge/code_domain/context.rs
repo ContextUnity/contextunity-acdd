@@ -501,17 +501,18 @@ impl CodeDomainProvider {
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let snapshot =
             open_strict_readonly_code_snapshot(&self.root, &req.worktree, self.code_db.as_deref());
-        let report =
-            acdd_index::db::lint::evaluate_edit_pulse(&acdd_index::db::lint::EditPulseRequest {
+        let report = acdd_index::db::evaluate_edit_pulse(
+            snapshot.as_ref().map(|s| s.reader()),
+            &acdd_index::db::lint::EditPulseRequest {
                 workspace_root: &req.worktree,
                 paths: &target_paths,
-                reader: snapshot.as_ref().map(|s| s.reader()),
                 architecture: Some(&worktree_adapter.architecture),
                 policy: &req.path_policy,
                 git_baseline: Some(effective_baseline_ref(req.baseline_ref.as_deref())),
                 adapter: Some(&worktree_adapter),
                 link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            })?;
+            },
+        )?;
         let memory_overlaps = collect_memory_owner_overlaps(
             &req.workspace_root,
             &req.worktree,

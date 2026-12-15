@@ -229,6 +229,7 @@ scope:
   - src/
   - tests/acdd/
   - tests/mcp/
+  - tests/commitment_integrity/spec_boundaries.rs
   - docs/architecture/
   - crates/acdd-state/AGENTS.md
   - src/AGENTS.md

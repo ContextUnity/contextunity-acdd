@@ -241,7 +241,7 @@ const BUILTIN_RULES: &[RuleDecl] = &[
     },
     RuleDecl {
         options: &[count(RuleOption::MinExternalFns, OptionKind::Count(7))],
-        ..rule("arch.design_depth.shallow_module", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Module exposes many externally called functions relative to hidden helpers.", "Deepen the module behind a narrower facade or merge pass-through helpers.")
+        ..rule("arch.design_depth.shallow_module", Arch, BuiltinRuleKind::Builtin, Warn, Some(DEPTH), "Module exposes more externally called callables than it hides.", "Deepen the module behind a narrower facade or merge pass-through helpers.")
     },
     RuleDecl {
         options: &[count(RuleOption::MaxEntries, OptionKind::Count(15))],

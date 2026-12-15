@@ -1,4 +1,3 @@
-use super::common::direct_module_assignment;
 use super::lazy_exports;
 use crate::ast::syntax::{field, text, ScopeBindings, Syntax};
 use crate::languages::types::LazyExport;
@@ -324,4 +323,16 @@ impl<'tree> ModuleExportCollector<'tree> {
             ),
         )
     }
+}
+
+pub(super) fn direct_module_assignment(node: Syntax<'_>) -> bool {
+    node.kind() == "assignment"
+        && node
+            .child_by_field_name("left")
+            .is_some_and(|left| left.kind() == "identifier")
+        && node
+            .parent()
+            .filter(|parent| parent.kind() == "expression_statement")
+            .and_then(|parent| parent.parent())
+            .is_some_and(|parent| parent.kind() == "module")
 }

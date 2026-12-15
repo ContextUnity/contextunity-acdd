@@ -4,10 +4,7 @@ mod patch;
 mod readiness;
 mod tasks;
 
-use patch::{
-    cancel_subtree, has_completed_or_cancelled_ancestor, is_deferred_swarm_def,
-    is_target_precompleted_skip, rebind_active_subtree_err,
-};
+use patch::{is_deferred_swarm_def, is_target_precompleted_skip, rebind_active_subtree_err};
 use readiness::{compute_reconciled_seq_order, reconcile_root_readiness};
 use tasks::SyncPlanBuilder;
 
@@ -201,11 +198,10 @@ pub(crate) fn plan_sync(
                         sync.acc.effective_status(node),
                         NodeStatus::Completed | NodeStatus::Cancelled
                     ) {
-                        cancel_subtree(
+                        sync.acc.cancel_subtree(
                             snapshot,
                             node,
                             &obs.now_utc,
-                            &mut sync.acc,
                             &mut sync.claim_patches,
                         );
                     }
@@ -215,10 +211,9 @@ pub(crate) fn plan_sync(
         for t_node in &target.nodes {
             if t_node.task_ref.is_none()
                 && !sync.existing_by_id.contains_key(t_node.node_id.as_str())
-                && !has_completed_or_cancelled_ancestor(
+                && !sync.acc.has_completed_or_cancelled_ancestor(
                     snapshot,
                     &sync.target_by_id,
-                    &sync.acc,
                     t_node.parent_id.as_deref(),
                 )
             {

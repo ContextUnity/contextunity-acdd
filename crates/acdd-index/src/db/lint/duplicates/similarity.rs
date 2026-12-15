@@ -6,8 +6,7 @@ use super::types::{
     DuplicateScanRequest, LiveDuplicateFile, MatchType, ReuseHint, SymbolDuplicateReport,
 };
 use crate::db::lint::types::{
-    classify_path, is_test_line, load_file_roles, load_test_line_spans, node_test_spans,
-    scope_is_test, TestLineSpans,
+    is_test_line, load_test_line_spans, node_test_spans, FileRoles, TestLineSpans,
 };
 use crate::models::{
     details::NodeDetailKey,
@@ -401,17 +400,11 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
     // threshold soundly bounds every prefilter below.
     let min_ratio = similar_ratio.min(hint_ratio);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
-    let roles = conn.map(load_file_roles).transpose()?.unwrap_or_default();
-    let role_of = |path: &str| {
-        roles
-            .get(path)
-            .copied()
-            .unwrap_or_else(|| classify_path(path))
-    };
-    let include_tests = scope_is_test(&roles, req.scope)
-        || req
-            .probe_paths
-            .is_some_and(|paths| !paths.is_empty() && paths.iter().all(|p| role_of(p).is_test()));
+    let roles = conn.map(FileRoles::load).transpose()?.unwrap_or_default();
+    let include_tests = roles.scope_is_test(req.scope)
+        || req.probe_paths.is_some_and(|paths| {
+            !paths.is_empty() && paths.iter().all(|p| roles.role(p).is_test())
+        });
     let mut test_spans = match (conn, include_tests) {
         (Some(c), false) => load_test_line_spans(c)?,
         _ => TestLineSpans::new(),
@@ -425,7 +418,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
         }
     }
     let skip_candidate = |path: &str, line: usize| {
-        let role = role_of(path);
+        let role = roles.role(path);
         let spans = test_spans.get(path).map_or(&[][..], Vec::as_slice);
         role.is_archive() || (!include_tests && is_test_line(spans, role.is_test(), line))
     };

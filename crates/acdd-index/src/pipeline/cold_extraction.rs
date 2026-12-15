@@ -1,12 +1,13 @@
 use super::budget::ByteBudget;
+use super::component_graph::assign_file_component;
 use super::hydration::{extraction_cache_key_and_limit, touch_cached_facts};
 use super::runtime::{
     ColdPipelineInputs, ExtractionWorkerContext, PipelineConsumerOutput, PipelineControl,
     PipelineCounters, PipelineItem, PipelineMetrics, PipelineWork,
 };
 use super::shared::{
-    assign_file_component, extract_typed_source_with_digest, file_role_classifier,
-    open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
+    extract_typed_source_with_digest, file_role_classifier, open_and_read_verified_source,
+    EXTRACTION_MEMORY_MULTIPLIER,
 };
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;

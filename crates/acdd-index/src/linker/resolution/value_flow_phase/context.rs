@@ -14,8 +14,6 @@ use crate::models::{
 use crate::typed_facts::FlowState;
 use hashbrown::{HashMap, HashSet};
 
-pub(super) use crate::linker::model::types::has_node_binding;
-
 pub(super) struct PhaseContext<'a, 'file, 'res> {
     pub(super) input: &'file ResolutionInput<'a>,
     pub(super) linker: &'file LinkerContext<'a>,

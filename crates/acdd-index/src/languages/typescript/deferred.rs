@@ -1,11 +1,9 @@
 //! Per-file deferred identifier and member candidates and JavaScript prototype aliases, recorded
 //! during the mutation walk and resolved once the whole file is known.
-use super::prototypes::{
-    direct_prototype_owner, prototype_identifier_assignment, prototype_target,
-};
+use super::prototypes::prototype_target;
 use super::value_flow;
 use crate::ast::relations;
-use crate::ast::syntax::text;
+use crate::ast::syntax::{text, Syntax};
 use crate::languages::types::SyntaxContext;
 use crate::models::{Facts, Node, ReceiverHint, Reference};
 use std::collections::{HashMap, HashSet};
@@ -580,4 +578,39 @@ pub(super) fn record_js_mutation_target(ctx: &SyntaxContext<'_, '_>, facts: &Fac
             }
         }
     });
+}
+
+fn direct_prototype_owner<'a>(left: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    if left.kind() != "member_expression" {
+        return None;
+    }
+    let property = left
+        .child_by_field_name("property")
+        .filter(|property| property.kind() == "property_identifier")?;
+    let owner = left
+        .child_by_field_name("object")
+        .filter(|object| object.kind() == "identifier")?;
+    (text(property, source) == "prototype").then(|| text(owner, source))
+}
+
+fn prototype_identifier_assignment<'a>(
+    node: Syntax<'_>,
+    source: &'a str,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    if node.kind() != "assignment_expression"
+        || !node.parent().is_some_and(|parent| {
+            parent.kind() == "expression_statement"
+                && parent.parent().is_some_and(|root| root.kind() == "program")
+        })
+        || node
+            .child_by_field_name("operator")
+            .is_some_and(|operator| text(operator, source) != "=")
+    {
+        return None;
+    }
+    let (owner, member) = prototype_target(node.child_by_field_name("left")?, source)?;
+    let implementation = node
+        .child_by_field_name("right")
+        .filter(|right| right.kind() == "identifier")?;
+    Some((owner, member, text(implementation, source)))
 }

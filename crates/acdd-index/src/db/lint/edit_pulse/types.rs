@@ -1,7 +1,6 @@
 //! Shared advisory finding and live-file overlay types for `evaluate_edit_pulse`.
 
 use super::super::duplicates::BaselineCallableEntry;
-use crate::db::facade::codemap_handle::CodeMapReader;
 use crate::models::DocSection;
 use crate::typed_facts::TypedFacts;
 use acdd_core::lint::{ArchitectureConfig, LintSeverity};
@@ -32,7 +31,6 @@ pub(super) const PRIORITY_DOC_LINK: u8 = 5;
 pub struct EditPulseRequest<'a> {
     pub workspace_root: &'a Path,
     pub paths: &'a [String],
-    pub reader: Option<&'a CodeMapReader>,
     pub architecture: Option<&'a ArchitectureConfig>,
     pub policy: &'a WorkspacePathPolicy,
     pub git_baseline: Option<&'a str>,

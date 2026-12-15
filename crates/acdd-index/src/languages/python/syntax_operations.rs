@@ -340,7 +340,7 @@ fn test_python_context() -> Arc<LanguageContext> {
 #[cfg(test)]
 fn parse_prepared_python(source: &str) -> tree_sitter::Tree {
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&super::common::language()).unwrap();
+    parser.set_language(&super::language()).unwrap();
     let tree = parser.parse(source, None).unwrap();
     prepare_file(tree.root_node(), source, &test_python_context());
     tree

@@ -26,6 +26,27 @@ pub(super) struct SymbolClaimRef {
     pub(super) end_line: Option<usize>,
 }
 
+impl SymbolClaimRef {
+    /// The claimed `(start, end, out_of_bounds)` line range when it lies past the source end
+    /// (`check_oob`) or misses every `matched` declaration.
+    pub(super) fn line_range_mismatch(
+        &self,
+        matched: &[&TargetCandidateNode],
+        source_lines: Option<usize>,
+        check_oob: bool,
+    ) -> Option<(usize, usize, bool)> {
+        let (Some(start), Some(end)) = (self.start_line, self.end_line) else {
+            return None;
+        };
+        if start == 0 || end < start {
+            return None;
+        }
+        let out_of_bounds = check_oob && source_lines.is_some_and(|lines| end > lines);
+        let disjoint_all = matched.iter().all(|t| end < t.line || start > t.end_line);
+        (out_of_bounds || disjoint_all).then_some((start, end, out_of_bounds))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DeclaredInvariantRef {
     id: String,
@@ -425,23 +446,6 @@ pub(super) fn load_symbol_claim_targets_for_paths(
     })
 }
 
-pub(super) fn claim_line_range_mismatch(
-    claim: &SymbolClaimRef,
-    matched: &[&TargetCandidateNode],
-    source_lines: Option<usize>,
-    check_oob: bool,
-) -> Option<(usize, usize, bool)> {
-    let (Some(start), Some(end)) = (claim.start_line, claim.end_line) else {
-        return None;
-    };
-    if start == 0 || end < start {
-        return None;
-    }
-    let out_of_bounds = check_oob && source_lines.is_some_and(|lines| end > lines);
-    let disjoint_all = matched.iter().all(|t| end < t.line || start > t.end_line);
-    (out_of_bounds || disjoint_all).then_some((start, end, out_of_bounds))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn check_symbol_claims(
     conn: &Connection,
@@ -543,7 +547,7 @@ fn check_symbol_claims(
         }
         let target = matched[0];
         if let Some((start, end, out_of_bounds)) =
-            claim_line_range_mismatch(claim, &matched, source_lines, is_lint_mode)
+            claim.line_range_mismatch(&matched, source_lines, is_lint_mode)
         {
             let raw = json!({
                 "kind": "stale_doc_sections",

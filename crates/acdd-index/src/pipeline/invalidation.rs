@@ -1,4 +1,4 @@
-use super::shared::component_owners;
+use super::component_graph::component_owners;
 use crate::{
     db::writer::{delta_queries, pipeline_session::PipelineDbSession},
     languages, linker,

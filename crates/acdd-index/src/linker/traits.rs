@@ -275,8 +275,7 @@ impl ReferencePhase<'_, '_> {
                 nodes.iter().copied().find(|node| {
                     node.path == *self.path
                         && node.kind == NodeKind::TemplateScope
-                        && super::model::types::has_node_binding(
-                            self.input.interner,
+                        && self.input.interner.has_node_binding(
                             self.input.node_bindings,
                             &node.id,
                             first,

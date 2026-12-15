@@ -1,103 +1,5 @@
 use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, Syntax};
 
-/// Returns the compiled Tree-sitter grammar for Python source files.
-pub fn language() -> tree_sitter::Language {
-    tree_sitter_python::language()
-}
-
-/// Maps a Tree-sitter Python syntax node kind to its indexed symbol category.
-pub fn kind(kind: &str) -> Option<&'static str> {
-    match kind {
-        "function_definition" | "lambda" => Some("function"),
-        "class_definition" => Some("class"),
-        "type_alias_statement" => Some("type"),
-        _ => None,
-    }
-}
-
-fn is_python_property_decorator(decorator: &str) -> bool {
-    let d = decorator.trim_start_matches('@').trim();
-    let name = d.split('(').next().unwrap_or(d).trim();
-    matches!(
-        name,
-        "property" | "cached_property" | "functools.cached_property"
-    ) || name
-        .rsplit_once('.')
-        .is_some_and(|(_, suffix)| matches!(suffix, "setter" | "deleter" | "getter"))
-}
-
-pub(super) fn python_callable_kind(
-    decorated_parent: Option<Syntax<'_>>,
-    class_owner: Option<Syntax<'_>>,
-    source: &str,
-) -> &'static str {
-    if class_owner.is_none() {
-        return "function";
-    }
-    let is_prop = decorated_parent.is_some_and(|parent| {
-        let mut cursor = parent.walk();
-        let matched = parent
-            .named_children(&mut cursor)
-            .filter(|n| n.kind() == "decorator")
-            .any(|n| is_python_property_decorator(text(n, source)));
-        matched
-    });
-    if is_prop {
-        "property"
-    } else {
-        "method"
-    }
-}
-
-pub(super) fn collect_python_ancestor_info<'a>(
-    parents: impl Iterator<Item = Syntax<'a>>,
-) -> (Option<Syntax<'a>>, Option<Syntax<'a>>, bool, bool) {
-    let mut decorated_parent = None;
-    let mut class_owner = None;
-    let mut conditional = false;
-    let mut is_conditional_member = false;
-    let mut in_module_scope = false;
-    let mut stage = 0u8;
-    for (idx, parent) in parents.enumerate() {
-        let pkind = parent.kind();
-        if idx == 0 && pkind == "decorated_definition" {
-            decorated_parent = Some(parent);
-            continue;
-        }
-        if stage == 0 {
-            stage = if pkind == "block" { 1 } else { 2 };
-        } else if stage == 1 {
-            if pkind == "class_definition" {
-                class_owner = Some(parent);
-            }
-            stage = 2;
-        }
-        match pkind {
-            "class_definition" => {
-                is_conditional_member = conditional;
-                break;
-            }
-            "function_definition" | "lambda" => break,
-            "module" => {
-                in_module_scope = true;
-                break;
-            }
-            "if_statement" | "elif_clause" | "else_clause" | "for_statement"
-            | "while_statement" | "try_statement" | "except_clause" | "finally_clause"
-            | "with_statement" | "match_statement" | "case_clause" => {
-                conditional = true;
-            }
-            _ => {}
-        }
-    }
-    (
-        decorated_parent,
-        class_owner,
-        is_conditional_member,
-        in_module_scope,
-    )
-}
-
 pub(super) fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
     if node.kind() == "assignment" {
         return field(node, source, "left");
@@ -130,18 +32,6 @@ pub(super) fn non_comment_named_children<'c, 'a>(
 ) -> impl Iterator<Item = Syntax<'a>> + 'c {
     node.named_children(cursor)
         .filter(|child| child.kind() != "comment")
-}
-
-pub(super) fn direct_module_assignment(node: Syntax<'_>) -> bool {
-    node.kind() == "assignment"
-        && node
-            .child_by_field_name("left")
-            .is_some_and(|left| left.kind() == "identifier")
-        && node
-            .parent()
-            .filter(|parent| parent.kind() == "expression_statement")
-            .and_then(|parent| parent.parent())
-            .is_some_and(|parent| parent.kind() == "module")
 }
 
 pub(super) fn typing_name(value: &str) -> &str {

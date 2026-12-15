@@ -1,122 +1,11 @@
 //! Core traits implemented by compiled language profiles and their linkers.
 
-/// Opaque per-language import resolver state shared by import and semantic resolution hooks.
-pub trait LanguageImportState: Send + Sync {
-    fn module_path_visible(&self, _namespace: &str, _requester: &str) -> bool {
-        true
-    }
-
-    fn resolve_path<'a>(
-        &'a self,
-        _module: &Node,
-        _tail: &str,
-        _requester: &str,
-        _by_qual: Option<&HashMap<&'a str, Vec<&'a Node>>>,
-    ) -> Vec<&'a Node> {
-        Vec::new()
-    }
-
-    fn external_binding_visible(
-        &self,
-        _provider: &Node,
-        _binding_name: &str,
-        _requester: &str,
-        _direct_in_provider: bool,
-    ) -> bool {
-        true
-    }
-
-    fn targets(&self, _module: &Node, _name: &str, _requester: &str) -> &[&Node] {
-        &[]
-    }
-
-    fn visible_bindings(&self, _module: &Node, _requester: &str) -> Vec<(&str, &[&Node])> {
-        Vec::new()
-    }
-
-    fn workspace_crate_root(
-        &self,
-        _dependencies: &DependencyRegistry,
-        _path: &str,
-        _crate_name: &str,
-    ) -> Option<&Node> {
-        None
-    }
-
-    fn tracks_binding(&self, _scope: &Node, _alias: &str) -> bool {
-        false
-    }
-
-    fn admits_binding(
-        &self,
-        _scope: &Node,
-        _alias: &str,
-        _owner: &Node,
-        _at: crate::semantic::SourcePosition,
-    ) -> bool {
-        true
-    }
-}
-
-/// Input for a language linker resolving one import.
-pub struct ImportContext<'ctx, 'a, 'input> {
-    /// Workspace-relative importing file.
-    pub path: &'input str,
-    /// Canonical symbol and path identities shared by linker indexes.
-    pub interner: &'ctx LinkerInterner<'a>,
-    /// Dependency data and framework manifests admitted for the indexed workspace.
-    pub dependencies: &'ctx DependencyRegistry,
-    /// Opaque language-owned state used for visibility and path resolution.
-    pub language_state: Option<&'a (dyn LanguageImportState + 'a)>,
-    /// Parsed import reference.
-    pub reference: &'input Reference,
-    /// Normalized import path from the language profile.
-    pub normalized: Option<&'input ImportPath>,
-    /// Namespace prefix that selected the indexed module.
-    pub selected_namespace: &'input str,
-    /// Language family of the importing file.
-    pub family: LanguageFamily,
-    /// Candidate modules for the import.
-    pub modules: &'ctx mut Vec<&'a Node>,
-    /// Candidate symbols selected by the linker.
-    pub candidates: &'ctx mut Vec<&'a Node>,
-    /// Modules grouped under language-specific import namespaces.
-    pub modules_by_namespace: &'ctx ModulesByNamespace<'a>,
-    /// Nodes grouped by source file.
-    pub by_module: &'ctx HashMap<&'a str, Vec<&'a Node>>,
-    /// Nodes grouped by fully qualified name.
-    pub by_qual: &'ctx HashMap<&'a str, Vec<&'a Node>>,
-    /// Explicit package re-exports discovered for the workspace.
-    pub package_exports: &'ctx PackageExports<'a>,
-    /// Reusable buffer for qualified-name lookup.
-    pub lookup_key: &'ctx mut String,
-}
-
-impl ImportContext<'_, '_, '_> {
-    /// Returns the imported symbol suffix, or an empty suffix for a module import.
-    pub fn tail(&self) -> Option<&str> {
-        let normalized = self.normalized?;
-        Some(if normalized.symbol_path {
-            normalized
-                .namespace
-                .strip_prefix(self.selected_namespace)
-                .unwrap_or("")
-                .trim_start_matches('.')
-        } else if self.reference.expression == "*"
-            || self.reference.module.as_deref() == Some(&self.reference.expression)
-        {
-            ""
-        } else {
-            &self.reference.expression
-        })
-    }
-}
-
 use crate::ast::{
     scope_analysis::ScopeAnalysis,
     syntax::{doc_comment, field, scope_bindings, symbol_name, text, ScopeBindings},
 };
 use crate::interner::{LinkerInterner, SymbolId};
+pub use crate::languages::import_context::{ImportContext, LanguageImportState};
 use crate::languages::{
     context::{publish_scope_projections, FileContext, LanguageContext, RuleIRHandle},
     dependency_registry::{parser::ModulePrefix, DependencyRegistry},
@@ -326,6 +215,15 @@ pub enum LanguageMemberResult<'a> {
 }
 
 impl<'a> LanguageMemberResult<'a> {
+    /// Classifies member-index hits: none is unknown, one is local, several remain candidates.
+    pub(crate) fn from_hits(hits: &[&'a Node]) -> Self {
+        match hits {
+            [] => Self::Unknown,
+            [node] => Self::Local(node),
+            _ => Self::Candidates(hits.to_vec()),
+        }
+    }
+
     /// Collects local candidate declarations from this member lookup result.
     pub fn into_nodes(self) -> Vec<&'a Node> {
         match self {
@@ -2038,6 +1936,16 @@ pub trait LanguageProfile: Send + Sync {
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
         symbol_name(node, source)
     }
+    /// The name a declaration contributes to qualified names, written in the file at `path`
+    /// inside `module` and its lexical scopes: one declaration has one name however it is spelled.
+    fn declared_name<'a>(
+        &self,
+        node: Syntax<'_>,
+        source: &'a str,
+        _scope: (&str, &str, &[String]),
+    ) -> Option<&'a str> {
+        self.symbol_name(node, source)
+    }
     /// Initializes per-file extraction state before walking the syntax tree.
     fn prepare(&self, _root: Syntax<'_>, _source: &str) -> FileContext {
         FileContext::default()
@@ -2290,6 +2198,22 @@ pub trait LanguageProfile: Send + Sync {
             "grammar-backed profile '{}' must be extracted via ast::parse_file",
             self.id()
         )
+    }
+}
+
+/// The crate-private vocabulary behind a profile's shared `mutates` emitter; the profile's
+/// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
+pub(crate) fn mutation_shape(
+    profile: &dyn LanguageProfile,
+) -> Option<&'static crate::ast::relations::MutationShape> {
+    match profile.id() {
+        #[cfg(feature = "lang-python")]
+        "python" => Some(&super::python::mutations::SHAPE),
+        #[cfg(feature = "lang-rust")]
+        "rust" => Some(&super::rust::mutations::SHAPE),
+        #[cfg(feature = "lang-typescript")]
+        "typescript" | "javascript" => Some(&super::typescript::mutations::SHAPE),
+        _ => None,
     }
 }
 

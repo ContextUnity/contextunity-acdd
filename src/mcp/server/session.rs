@@ -100,7 +100,7 @@ async fn serve_session(
     let service = if let Some(params) = resumed_initialize_params(&server) {
         rmcp::service::serve_directly(
             server,
-            super::super::response::stdio_with_flush_reload(
+            super::super::response::BoundedWriter::stdio_with_flush_reload(
                 reload_armed,
                 Arc::clone(&reload_notify),
             ),
@@ -108,10 +108,12 @@ async fn serve_session(
         )
     } else {
         server
-            .serve(super::super::response::stdio_with_flush_reload(
-                reload_armed,
-                Arc::clone(&reload_notify),
-            ))
+            .serve(
+                super::super::response::BoundedWriter::stdio_with_flush_reload(
+                    reload_armed,
+                    Arc::clone(&reload_notify),
+                ),
+            )
             .await?
     };
     #[cfg(unix)]

@@ -90,7 +90,7 @@ metadata. Run and gate state payloads retain all data admitted by their operatio
 `verify`, `submit`, `blackboard`) share `src/format/lifecycle.rs` and
 `src/format/coordination.rs` Markdown formatting:
 
-- **Claims (`ClaimResp`)**: `render_claim_markdown` delegates directly to
+- **Claims (`ClaimResp`)**: claim and context outputs delegate directly to
   [`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown/mod.rs) so
   MCP responses, CLI `claim`, and role-runner stdin share one canonical prompt
   renderer across all 6 budgeted tiers (`contract` + `guidance`,
@@ -98,9 +98,9 @@ metadata. Run and gate state payloads retain all data admitted by their operatio
   and `context_lenses`), plus the context-reset warning when
   `context_reset_required = true`.
 - **Verification, submission, state queries & blackboard**: `render_verify_markdown`,
-  `render_submit_markdown`, `render_state_command_markdown`,
-  `render_state_query_markdown`, and `render_blackboard_markdown` project
-  canonical typed records through `src/format/mod.rs::render_markdown`,
+  `render_state_command_markdown` (claims, submissions, and blackboard posts), and
+  `render_state_query_markdown` (status, lists, contexts, and blackboard reads and waits)
+  project canonical typed records through `src/format/core.rs::render_markdown`,
   preserving run/node/claim IDs, claim revisions, findings, candidate trees,
   durable receipts, and Prometheus metrics text. `CallPluginTool` delegates to
   `render_plugin_tool_markdown` (Markdown verbatim or JSON rendered via

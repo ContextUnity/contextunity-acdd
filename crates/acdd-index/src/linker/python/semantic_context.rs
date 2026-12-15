@@ -5,7 +5,7 @@ use crate::linker::semantic_context::{Context, Imported};
 use crate::linker::traits::ModulesByNamespace;
 use crate::linker::value_flow::resolve_type;
 use crate::linker::value_flow::types::{
-    collect_candidate_join, SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget,
+    SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget,
 };
 use crate::models::{Facts, Node, Reference};
 use crate::semantic::{SourcePosition, TypeExpr};
@@ -364,7 +364,7 @@ pub(in crate::linker) fn resolve_applied<'a>(
             [] => TypeTarget::Unknown,
             [single] => resolve_type(owner, single, at, context, SemanticLimits::default()),
             many => {
-                match collect_candidate_join(many.iter().map(|member| {
+                match TypeTarget::join(many.iter().map(|member| {
                     resolve_type(owner, member, at, context, SemanticLimits::default())
                 })) {
                     TypeTarget::Candidates {

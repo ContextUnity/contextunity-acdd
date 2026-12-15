@@ -518,7 +518,7 @@ impl SyntaxRule {
         match self.package_family.as_deref() {
             Some(family) => crate::languages::types::Ecosystem::from_family(family)
                 .and_then(|ecosystem| ecosystem.families().first().copied()),
-            None => crate::languages::types::family_for_language(&self.language),
+            None => crate::languages::types::LanguageFamily::of_language(&self.language),
         }
     }
 }

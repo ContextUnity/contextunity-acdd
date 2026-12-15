@@ -198,6 +198,22 @@ impl<'a> LinkerInterner<'a> {
             .and_then(|symbol| nodes.get(&symbol).copied())
     }
 
+    /// Whether `owner` declares a binding named `name` in the per-node binding index.
+    pub(crate) fn has_node_binding(
+        &self,
+        bindings: &HashMap<SymbolId, Vec<SymbolId>>,
+        owner: &str,
+        name: &str,
+    ) -> bool {
+        let (Some(owner), Some(name)) = (self.lookup_symbol(owner), self.lookup_symbol(name))
+        else {
+            return false;
+        };
+        bindings
+            .get(&owner)
+            .is_some_and(|bindings| bindings.binary_search(&name).is_ok())
+    }
+
     /// Resolves a `SymbolId` back to its original borrowed slice.
     #[inline]
     pub fn resolve_symbol(&self, id: SymbolId) -> &str {

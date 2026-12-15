@@ -2,9 +2,8 @@
 
 use super::types::{EditPulseFinding, LiveCodeFile, LiveDocFile, PRIORITY_DOC_LINK};
 use crate::db::lint::docs_lint::{
-    claim_line_range_mismatch, collect_claim_refs_from_details, is_document_link_target,
-    load_symbol_claim_targets_for_paths, match_symbol_claim, SymbolClaimRef, SymbolClaimTargets,
-    TargetCandidateNode,
+    collect_claim_refs_from_details, is_document_link_target, load_symbol_claim_targets_for_paths,
+    match_symbol_claim, SymbolClaimRef, SymbolClaimTargets, TargetCandidateNode,
 };
 use crate::db::schema::not_archived_sql;
 use crate::models::tags::{EdgeKind, NodeKind};
@@ -346,9 +345,7 @@ fn check_live_symbol_claims(
                     .ok()
                     .map(|src| src.lines().count().max(1))
             });
-        if let Some((start, end, _)) =
-            claim_line_range_mismatch(claim, &matched, source_lines, true)
-        {
+        if let Some((start, end, _)) = claim.line_range_mismatch(&matched, source_lines, true) {
             out.push(EditPulseFinding::new(
                 PRIORITY_DOC_LINK,
                 "doc_link",

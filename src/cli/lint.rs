@@ -246,7 +246,9 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
             .and_then(Value::as_u64)
             .map(|n| n as usize);
     }
-    let allow_obj = db_lint::allow::allow_file_from_violation_values(&all_violations);
+    let previous = db_lint::allow::load_allow_file(ctx.root, diff.custom_allow_path)?;
+    let allow_obj =
+        db_lint::allow::allow_file_from_violation_values(&all_violations, previous.as_ref());
     crate::state_bridge::code_domain::write_lint_allow_file(ctx.root, &rel_path, &allow_obj)?;
     let mut resp = reader.run_lint_with_diff(&lint_req, Some(&diff))?;
     resp["allow_baseline"] =
@@ -270,16 +272,19 @@ fn live_edit(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
     }
     let policy = acdd_core::path_policy::WorkspacePathPolicy::default();
     let snapshot = ctx.services.open_strict_readonly_codemap();
-    let report = db_lint::evaluate_edit_pulse(&db_lint::EditPulseRequest {
-        workspace_root: ctx.root,
-        paths: &live_paths,
-        reader: snapshot.as_ref().map(|s| s.reader()),
-        architecture: Some(&ctx.adapter.architecture),
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: Some(ctx.adapter),
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })?;
+    let reader = snapshot.as_ref().map(|s| s.reader());
+    let report = acdd_index::db::evaluate_edit_pulse(
+        reader,
+        &db_lint::EditPulseRequest {
+            workspace_root: ctx.root,
+            paths: &live_paths,
+            architecture: Some(&ctx.adapter.architecture),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: Some(ctx.adapter),
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )?;
     Ok(rendered(ctx, serde_json::to_value(&report)?))
 }
 

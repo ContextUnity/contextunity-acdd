@@ -1,6 +1,6 @@
 //! Dynamic shard materialization for `swarm:` containers.
 
-use super::ctx::{collect_known_gate_ids, effective_swarm_gates, SwarmEvalContext};
+use super::ctx::{collect_known_gate_ids, SwarmEvalContext};
 use super::over::{resolve_swarm_over_with_origin, topo_sort_shards};
 use crate::machine::inputs::{
     effective_task_tags, merge_task_and_gate_scope, MachineGateDef, MachineProfileInput,
@@ -14,6 +14,7 @@ use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::AcddError;
 use acdd_spec::InvariantsState;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Result of materializing a `swarm:` container's dynamic shards.
@@ -557,4 +558,21 @@ pub(crate) fn append_gate_subtree(
     }
 
     Ok(activate_entry)
+}
+
+/// Return the effective child gate definitions for a `swarm:` gate (synthesizing a
+/// single leaf gate when `sw.gates` is empty without mutating `profile`).
+fn effective_swarm_gates<'a>(
+    container_gate: &'a MachineGateDef,
+    sw: &'a SwarmDef<MachineGateDef>,
+) -> Cow<'a, [MachineGateDef]> {
+    if !sw.gates.is_empty() {
+        return Cow::Borrowed(&sw.gates);
+    }
+    let mut leaf = container_gate.clone();
+    leaf.swarm = None;
+    leaf.when = None;
+    leaf.pass = None;
+    leaf.fail = None;
+    Cow::Owned(vec![leaf])
 }

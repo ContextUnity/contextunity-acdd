@@ -4,10 +4,8 @@ use crate::machine::inputs::{MachineGateDef, MachineProfileInput};
 use crate::machine::tree::{find_shard_root, resolve_gate_def_in_snapshot};
 use crate::types::{GateNodeRecord, NodeKind, RunGraphSnapshot};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
-use acdd_core::contracts::swarm::SwarmDef;
 use acdd_core::errors::AcddError;
 use serde_json::{json, Map, Value};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Pure runtime context for `swarm.over`, `when:`, and `swarm.supervisor` evaluation.
@@ -31,6 +29,17 @@ pub(crate) struct SwarmEvalContext<'a> {
     pub supervisor_interventions: Option<&'a BTreeMap<String, u32>>,
 }
 
+impl SwarmEvalContext<'_> {
+    /// Build canonical `diff.*` JSON from observed changed paths.
+    pub(crate) fn diff_json(changed_paths: &[String]) -> Value {
+        json!({
+            "changed_paths": changed_paths,
+            "files": changed_paths,
+            "has_changes": !changed_paths.is_empty(),
+        })
+    }
+}
+
 /// Canonical scoped `@coordinator` mention token bound to `container_node_id`.
 pub(crate) fn scoped_coordinator_mention(agent: &str, container_node_id: &str) -> String {
     format!("@agent:{agent}@{container_node_id}")
@@ -43,15 +52,6 @@ pub(crate) fn coordinator_mentions(agent: &str, container_node_id: Option<&str>)
         out.push(scoped_coordinator_mention(agent, cid));
     }
     out
-}
-
-/// Build canonical `diff.*` JSON from observed changed paths.
-pub(crate) fn build_diff_json(changed_paths: &[String]) -> Value {
-    json!({
-        "changed_paths": changed_paths,
-        "files": changed_paths,
-        "has_changes": !changed_paths.is_empty(),
-    })
 }
 
 /// Convert a parsed [`acdd_spec::SpecDocument`] into JSON for `spec.*` `swarm.over` / `when:` lookups.
@@ -84,23 +84,6 @@ pub(crate) fn spec_to_json(spec: &acdd_spec::SpecDocument) -> Value {
         "acceptance_criteria": spec.acceptance_criteria,
         "tasks": tasks,
     })
-}
-
-/// Return the effective child gate definitions for a `swarm:` gate (synthesizing a
-/// single leaf gate when `sw.gates` is empty without mutating `profile`).
-pub(crate) fn effective_swarm_gates<'a>(
-    container_gate: &'a MachineGateDef,
-    sw: &'a SwarmDef<MachineGateDef>,
-) -> Cow<'a, [MachineGateDef]> {
-    if !sw.gates.is_empty() {
-        return Cow::Borrowed(&sw.gates);
-    }
-    let mut leaf = container_gate.clone();
-    leaf.swarm = None;
-    leaf.when = None;
-    leaf.pass = None;
-    leaf.fail = None;
-    Cow::Owned(vec![leaf])
 }
 
 /// A gate definition that may nest child gates and swarm template gates.

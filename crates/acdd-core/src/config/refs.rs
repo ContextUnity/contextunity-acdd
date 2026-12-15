@@ -3,7 +3,7 @@
 use crate::contracts::ids::is_valid_short_hex_prefix;
 use crate::errors::{AcddError, ErrorCode};
 use crate::format::sha256_hex;
-use crate::fs::{checked_child, is_normalized_relative, open_confined, safe_relative};
+use crate::fs::{checked_child, is_normalized_relative, open_confined};
 use crate::path_policy::normalize_rel_path;
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -17,24 +17,6 @@ pub struct ResolvedConfinedRef {
     pub rel_path: String,
     /// Raw UTF-8/byte contents read via `O_NOFOLLOW` confined open.
     pub bytes: Vec<u8>,
-}
-
-/// Validate a configured search-directory list (`specs_dirs`, `workflows_dirs`, `lint_dirs`).
-pub fn validate_confined_search_dirs(
-    dirs: &[String],
-    key_name: &str,
-    error_code: ErrorCode,
-) -> Result<(), AcddError> {
-    for dir in dirs {
-        let trimmed = dir.trim();
-        if trimmed.is_empty() || trimmed.contains('\\') || !safe_relative(Path::new(trimmed)) {
-            return Err(AcddError::new(
-                error_code,
-                format!("{key_name} entry '{dir}' must be a relative plain path"),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// Parse `<name> | <path>[:<sha256_prefix>]`, rejecting traversal and malformed SHA-256 pins.

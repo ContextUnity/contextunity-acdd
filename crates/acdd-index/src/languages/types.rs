@@ -58,7 +58,7 @@ impl Ecosystem {
     }
 }
 
-pub(crate) fn profile_available(id: &str) -> bool {
+fn profile_available(id: &str) -> bool {
     let provider = if id == "javascript" { "typescript" } else { id };
     matches!(
         provider,
@@ -85,76 +85,80 @@ pub(crate) fn profile_available(id: &str) -> bool {
     )
 }
 
-pub(crate) fn family_for_language(id: &str) -> Option<LanguageFamily> {
-    if !profile_available(id) {
-        return None;
+impl LanguageFamily {
+    /// Import family of a known language profile id, compiled or not.
+    pub(crate) fn of_language(id: &str) -> Option<Self> {
+        if !profile_available(id) {
+            return None;
+        }
+        Some(match id {
+            "html" | "vue" | "javascript" | "typescript" => LanguageFamily("javascript"),
+            "cpp" => LanguageFamily("cpp"),
+            "c" => LanguageFamily("c"),
+            "bash" => LanguageFamily("bash"),
+            "csharp" => LanguageFamily("csharp"),
+            "css" => LanguageFamily("css"),
+            "go" => LanguageFamily("go"),
+            "java" => LanguageFamily("java"),
+            "json" => LanguageFamily("json"),
+            "kotlin" => LanguageFamily("kotlin"),
+            "php" => LanguageFamily("php"),
+            "proto" => LanguageFamily("proto"),
+            "python" => LanguageFamily("python"),
+            "ruby" => LanguageFamily("ruby"),
+            "rust" => LanguageFamily("rust"),
+            "sql" => LanguageFamily("sql"),
+            "toml" => LanguageFamily("toml"),
+            "yaml" => LanguageFamily("yaml"),
+            _ => return None,
+        })
     }
-    Some(match id {
-        "html" | "vue" | "javascript" | "typescript" => LanguageFamily("javascript"),
-        "cpp" => LanguageFamily("cpp"),
-        "c" => LanguageFamily("c"),
-        "bash" => LanguageFamily("bash"),
-        "csharp" => LanguageFamily("csharp"),
-        "css" => LanguageFamily("css"),
-        "go" => LanguageFamily("go"),
-        "java" => LanguageFamily("java"),
-        "json" => LanguageFamily("json"),
-        "kotlin" => LanguageFamily("kotlin"),
-        "php" => LanguageFamily("php"),
-        "proto" => LanguageFamily("proto"),
-        "python" => LanguageFamily("python"),
-        "ruby" => LanguageFamily("ruby"),
-        "rust" => LanguageFamily("rust"),
-        "sql" => LanguageFamily("sql"),
-        "toml" => LanguageFamily("toml"),
-        "yaml" => LanguageFamily("yaml"),
-        _ => return None,
-    })
-}
 
-pub(crate) fn compiled_language_families() -> impl Iterator<Item = &'static str> {
-    let candidates: &[Option<&'static str>] = &[
-        #[cfg(feature = "lang-bash")]
-        Some("bash"),
-        #[cfg(feature = "lang-c")]
-        Some("c"),
-        #[cfg(feature = "lang-cpp")]
-        Some("cpp"),
-        #[cfg(feature = "lang-csharp")]
-        Some("csharp"),
-        #[cfg(feature = "lang-css")]
-        Some("css"),
-        #[cfg(feature = "lang-go")]
-        Some("go"),
-        #[cfg(feature = "lang-java")]
-        Some("java"),
-        #[cfg(feature = "lang-json")]
-        Some("json"),
-        #[cfg(feature = "lang-kotlin")]
-        Some("kotlin"),
-        #[cfg(feature = "lang-php")]
-        Some("php"),
-        #[cfg(feature = "lang-proto")]
-        Some("proto"),
-        #[cfg(feature = "lang-python")]
-        Some("python"),
-        #[cfg(feature = "lang-ruby")]
-        Some("ruby"),
-        #[cfg(feature = "lang-rust")]
-        Some("rust"),
-        Some("sql"),
-        #[cfg(feature = "lang-toml")]
-        Some("toml"),
-        #[cfg(any(
-            feature = "lang-typescript",
-            feature = "lang-html",
-            feature = "lang-vue"
-        ))]
-        Some("javascript"),
-        #[cfg(feature = "lang-yaml")]
-        Some("yaml"),
-    ];
-    candidates.iter().copied().flatten()
+    /// Families of the language profiles compiled into this build.
+    pub(crate) fn compiled() -> impl Iterator<Item = &'static str> {
+        let candidates: &[Option<&'static str>] = &[
+            #[cfg(feature = "lang-bash")]
+            Some("bash"),
+            #[cfg(feature = "lang-c")]
+            Some("c"),
+            #[cfg(feature = "lang-cpp")]
+            Some("cpp"),
+            #[cfg(feature = "lang-csharp")]
+            Some("csharp"),
+            #[cfg(feature = "lang-css")]
+            Some("css"),
+            #[cfg(feature = "lang-go")]
+            Some("go"),
+            #[cfg(feature = "lang-java")]
+            Some("java"),
+            #[cfg(feature = "lang-json")]
+            Some("json"),
+            #[cfg(feature = "lang-kotlin")]
+            Some("kotlin"),
+            #[cfg(feature = "lang-php")]
+            Some("php"),
+            #[cfg(feature = "lang-proto")]
+            Some("proto"),
+            #[cfg(feature = "lang-python")]
+            Some("python"),
+            #[cfg(feature = "lang-ruby")]
+            Some("ruby"),
+            #[cfg(feature = "lang-rust")]
+            Some("rust"),
+            Some("sql"),
+            #[cfg(feature = "lang-toml")]
+            Some("toml"),
+            #[cfg(any(
+                feature = "lang-typescript",
+                feature = "lang-html",
+                feature = "lang-vue"
+            ))]
+            Some("javascript"),
+            #[cfg(feature = "lang-yaml")]
+            Some("yaml"),
+        ];
+        candidates.iter().copied().flatten()
+    }
 }
 
 struct ThreadLocalParsers {
@@ -660,43 +664,6 @@ pub fn module_stem(path: &str) -> &str {
     path[file_start..]
         .rsplit_once('.')
         .map_or(path, |(stem, _)| &path[..file_start + stem.len()])
-}
-
-pub(crate) fn match_mapping<'a>(pattern: &str, value: &'a str) -> Option<&'a str> {
-    match pattern.split_once('*') {
-        Some((prefix, suffix)) if !suffix.contains('*') => {
-            value.strip_prefix(prefix)?.strip_suffix(suffix)
-        }
-        None if pattern == value => Some(""),
-        _ => None,
-    }
-}
-
-pub(crate) fn joined_scope(scope: &str, target: &str, floor: usize) -> Option<String> {
-    if target.starts_with('/') || target.contains('\\') || target.contains(':') {
-        return None;
-    }
-    let mut parts: Vec<&str> = scope.split('/').filter(|part| !part.is_empty()).collect();
-    for part in target.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if parts.len() <= floor {
-                    return None;
-                }
-                parts.pop();
-            }
-            _ => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
-}
-
-pub(crate) fn javascript_namespace(path: &str) -> String {
-    let (_, local_path) = workspace_path(path);
-    module_stem(local_path)
-        .trim_end_matches("/index")
-        .replace('/', ".")
 }
 
 pub(crate) fn parse_package_declaration(source: &str, block_comments: bool) -> Option<&str> {

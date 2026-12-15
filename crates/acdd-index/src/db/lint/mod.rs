@@ -44,8 +44,7 @@ pub(crate) use duplicates::{
     DuplicateScanRequest, DuplicateThresholds,
 };
 pub use edit_pulse::{
-    changed_public_signatures, evaluate_edit_pulse, normalize_sig, public_callable_nodes,
-    EditPulseRequest,
+    changed_public_signatures, normalize_sig, public_callable_nodes, EditPulseRequest,
 };
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;

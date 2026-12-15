@@ -886,11 +886,11 @@ pub(super) async fn call_tool(
     let is_static_route = Server::tool_router().has_route(&tool_name);
     let is_plugin_route = !is_static_route
         && prep.providers.as_ref().is_some_and(|p| {
-            p.has_enabled_plugin_tool(&tool_name)
-                || matches!(
-                    p.validate_plugin_tool_name(&tool_name),
-                    Err(ref err) if err.diag_code.as_deref() == Some(acdd_core::errors::DIAG_PLUGIN_DOMAIN_DISABLED)
-                )
+            p.validate_plugin_tool_name(&tool_name)
+                .err()
+                .is_none_or(|err| {
+                    err.diag_code.as_deref() == Some(acdd_core::errors::DIAG_PLUGIN_DOMAIN_DISABLED)
+                })
         });
 
     let result: Result<rmcp::model::CallToolResponse, rmcp::ErrorData> = if is_plugin_route {

@@ -1,22 +1,22 @@
-//! Shared leaf pipeline types, snapshot verification, component ownership, and DB target guards.
+//! Shared leaf pipeline types, snapshot verification, and DB target guards.
 
 use crate::models::SourceSnapshotMismatch;
 use crate::{
     ast, docs,
     languages::dependency_registry::DependencyRegistry,
-    models::{details::NodeDetailKey, Edge, Facts, FileEntry, Node},
+    models::{details::NodeDetailKey, Facts, FileEntry, Node},
     typed_facts::TypedFacts,
 };
 use acdd_core::config::{resolve_file_path, Adapter};
 use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig, FileRolePatterns};
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::Read,
-    path::{Path, PathBuf},
+    path::Path,
     sync::atomic::AtomicU64,
 };
 
@@ -258,124 +258,4 @@ pub(super) fn extract_typed_source_with_digest(
     };
     sanitize_extracted_facts(&mut typed);
     Ok(typed)
-}
-
-/// Assigns the full-build component ownership graph to extracted typed facts.
-///
-/// Replaces existing component nodes and edges using the same deterministic
-/// owner selection as a filesystem full build. Returns component owner paths.
-pub fn components(facts: &mut BTreeMap<String, TypedFacts>) -> BTreeSet<String> {
-    let owners = component_owners(facts.iter().filter_map(|(path, f)| {
-        f.nodes
-            .iter()
-            .any(|n| n.kind == crate::models::tags::NodeKind::Module)
-            .then_some(path.as_str())
-    }));
-    assign_components(facts, &owners);
-    owners.into_values().collect()
-}
-
-pub(super) fn component_owners<'a>(
-    paths: impl Iterator<Item = &'a str>,
-) -> BTreeMap<String, String> {
-    let mut owners: BTreeMap<String, String> = BTreeMap::new();
-    for path in paths {
-        let root = path.split_once('/').map_or(".", |(root, _)| root);
-        owners
-            .entry(root.to_owned())
-            .and_modify(|owner| {
-                if path < owner.as_str() {
-                    *owner = path.to_owned();
-                }
-            })
-            .or_insert_with(|| path.to_owned());
-    }
-    owners
-}
-
-pub(super) fn assign_file_component(
-    path: &str,
-    f: &mut TypedFacts,
-    owners: Option<&BTreeMap<String, String>>,
-) {
-    f.facts
-        .retain_nodes(|n| n.kind != crate::models::tags::NodeKind::Component);
-    f.edges.retain(|e| !e.src.starts_with("component:"));
-    if !f
-        .nodes
-        .iter()
-        .any(|n| n.kind == crate::models::tags::NodeKind::Module)
-    {
-        return;
-    }
-    let root = path.split_once('/').map_or(".", |(root, _)| root);
-    let id = format!("component:{root}");
-    if owners.is_some_and(|owners| owners.get(root).map(String::as_str) == Some(path)) {
-        f.nodes.push(Node {
-            native_semantic: None,
-            id: id.clone(),
-            kind: crate::models::tags::NodeKind::Component,
-            name: root.into(),
-            qualname: root.into(),
-            path: root.into(),
-            line: 1,
-            end_line: 1,
-            is_test: false,
-            language: crate::models::tags::LanguageId::Workspace,
-            generated: false,
-            details: Value::Null,
-        });
-    }
-    f.edges.push(Edge {
-        src: id,
-        dst: format!("module:{path}"),
-        kind: "contains".into(),
-        path: path.to_owned(),
-        line: 1,
-        evidence: "component ownership".into(),
-        confidence: "exact".into(),
-    });
-}
-
-pub(super) fn assign_components(
-    facts: &mut BTreeMap<String, TypedFacts>,
-    owners: &BTreeMap<String, String>,
-) {
-    for (path, f) in facts {
-        assign_file_component(path, f, Some(owners));
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SidecarDisposition {
-    Reject,
-    Allow,
-    Remove,
-}
-
-pub(super) fn manage_publication_sidecars(
-    output: &Path,
-    disposition: SidecarDisposition,
-) -> Result<()> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut name = output.as_os_str().to_owned();
-        name.push(suffix);
-        let sidecar = PathBuf::from(name);
-        match fs::symlink_metadata(&sidecar) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(err).with_context(|| format!("inspect sidecar {}", sidecar.display()))
-            }
-            Ok(metadata) if metadata.is_file() && disposition == SidecarDisposition::Allow => {}
-            Ok(metadata) if metadata.is_file() && disposition == SidecarDisposition::Remove => {
-                fs::remove_file(&sidecar)
-                    .with_context(|| format!("remove sidecar {}", sidecar.display()))?;
-            }
-            Ok(_) => bail!(
-                "cannot replace database with existing sidecar {}",
-                sidecar.display()
-            ),
-        }
-    }
-    Ok(())
 }

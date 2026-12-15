@@ -1,6 +1,4 @@
-use crate::languages::types::{
-    javascript_namespace, joined_scope, match_mapping, workspace_path, ImportPath,
-};
+use crate::languages::types::{module_stem, workspace_path, ImportPath};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -212,4 +210,41 @@ fn pnpm_workspace_patterns(content: &str) -> Option<Vec<String>> {
         .iter()
         .map(|pattern| pattern.as_str().map(str::to_owned))
         .collect()
+}
+
+pub(crate) fn match_mapping<'a>(pattern: &str, value: &'a str) -> Option<&'a str> {
+    match pattern.split_once('*') {
+        Some((prefix, suffix)) if !suffix.contains('*') => {
+            value.strip_prefix(prefix)?.strip_suffix(suffix)
+        }
+        None if pattern == value => Some(""),
+        _ => None,
+    }
+}
+
+pub(crate) fn joined_scope(scope: &str, target: &str, floor: usize) -> Option<String> {
+    if target.starts_with('/') || target.contains('\\') || target.contains(':') {
+        return None;
+    }
+    let mut parts: Vec<&str> = scope.split('/').filter(|part| !part.is_empty()).collect();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.len() <= floor {
+                    return None;
+                }
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+pub(crate) fn javascript_namespace(path: &str) -> String {
+    let (_, local_path) = workspace_path(path);
+    module_stem(local_path)
+        .trim_end_matches("/index")
+        .replace('/', ".")
 }

@@ -1,9 +1,8 @@
 use super::cold_extraction::run_cold_pipeline;
+use super::component_graph::components;
 use super::hooks::PipelineTestHooks;
 use super::runtime::ColdPipelineInputs;
-use super::shared::{
-    components, manage_publication_sidecars, BuildMode, SidecarDisposition, NONCE,
-};
+use super::shared::{BuildMode, NONCE};
 use crate::{
     ast,
     db::{
@@ -606,4 +605,35 @@ fn is_reserved_state_or_task_filename(file_name_lower: &str) -> bool {
         || file_name_lower.ends_with(".tasks.sqlite")
         || file_name_lower.starts_with("state.sqlite")
         || file_name_lower.ends_with(".state.sqlite")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidecarDisposition {
+    Reject,
+    Allow,
+    Remove,
+}
+
+fn manage_publication_sidecars(output: &Path, disposition: SidecarDisposition) -> Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = output.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = PathBuf::from(name);
+        match fs::symlink_metadata(&sidecar) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("inspect sidecar {}", sidecar.display()))
+            }
+            Ok(metadata) if metadata.is_file() && disposition == SidecarDisposition::Allow => {}
+            Ok(metadata) if metadata.is_file() && disposition == SidecarDisposition::Remove => {
+                fs::remove_file(&sidecar)
+                    .with_context(|| format!("remove sidecar {}", sidecar.display()))?;
+            }
+            Ok(_) => bail!(
+                "cannot replace database with existing sidecar {}",
+                sidecar.display()
+            ),
+        }
+    }
+    Ok(())
 }

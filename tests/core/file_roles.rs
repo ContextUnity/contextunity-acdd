@@ -214,21 +214,22 @@ fn every_surface_reports_the_persisted_role_of_a_configured_workspace() {
     assert_eq!(doc_edges("docs/rules.md"), ["documents"]);
     assert!(doc_edges("handbook/archive/archived.md").is_empty());
     let adapter = acdd_core::config::load_checkout_adapter(workspace.root()).unwrap();
-    let pulse =
-        acdd_index::db::lint::evaluate_edit_pulse(&acdd_index::db::lint::EditPulseRequest {
+    let pulse = acdd_index::db::evaluate_edit_pulse(
+        None,
+        &acdd_index::db::lint::EditPulseRequest {
             workspace_root: workspace.root(),
             paths: &[
                 "handbook/archive/archived.rs".into(),
                 "src/archive/mod.rs".into(),
             ],
-            reader: None,
             architecture: None,
             policy: &acdd_core::path_policy::WorkspacePathPolicy::default(),
             git_baseline: None,
             adapter: Some(&adapter),
             link_fn: None,
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     assert_eq!(pulse.skipped_paths, ["handbook/archive/archived.rs"]);
     assert_eq!(pulse.checked_paths, ["src/archive/mod.rs"]);
     // A scope of framework-declared test files includes its test pairs exactly like a tests/ scope; unscoped excludes both.

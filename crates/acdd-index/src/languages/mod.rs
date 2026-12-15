@@ -3,7 +3,8 @@ pub(crate) mod build_manifest;
 pub mod context;
 /// Workspace dependency discovery and classification.
 pub mod dependency_registry;
-mod import_selection;
+/// Import context and its selection operations shared by language linkers.
+pub mod import_context;
 #[doc(hidden)]
 /// Typed framework manifests consumed by existing language linkers.
 pub mod manifests;
@@ -29,10 +30,11 @@ pub(crate) mod vocabulary;
 pub(crate) use context::file_providers;
 pub use context::LanguageContext;
 pub(crate) use context::RuleIRHandle;
+pub(crate) use profile::mutation_shape;
 pub use profile::LanguageProfile;
 pub use types::*;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     path::Path,
@@ -87,62 +89,6 @@ pub fn profiles() -> impl Iterator<Item = &'static dyn LanguageProfile> + Clone 
 /// Looks up a compiled language profile by identifier.
 pub fn by_id(id: &str) -> Option<&'static dyn LanguageProfile> {
     profiles().find(|p| p.id() == id)
-}
-
-/// The crate-private vocabulary behind a profile's shared `mutates` emitter; the profile's
-/// [`SyntaxGrammarSpec::mutations`] kinds route syntax nodes to it.
-pub(crate) fn mutation_shape(
-    profile: &dyn LanguageProfile,
-) -> Option<&'static crate::ast::relations::MutationShape> {
-    match profile.id() {
-        #[cfg(feature = "lang-python")]
-        "python" => Some(&python::mutations::SHAPE),
-        #[cfg(feature = "lang-rust")]
-        "rust" => Some(&rust::mutations::SHAPE),
-        #[cfg(feature = "lang-typescript")]
-        "typescript" | "javascript" => Some(&typescript::mutations::SHAPE),
-        _ => None,
-    }
-}
-
-/// Locates sorted UTF-8 byte ranges for syntax nodes matching `kind`, `start` (1-based line), and `name`.
-pub(crate) fn find_symbol_byte_ranges(
-    profile: &dyn LanguageProfile,
-    path: &str,
-    text: &str,
-    kind: &str,
-    start: usize,
-    name: &str,
-) -> Result<Vec<std::ops::Range<usize>>> {
-    let mut parser = profile.create_parser(path)?;
-    parser.set_timeout_micros(2_000_000);
-    let tree = parser
-        .parse(text, None)
-        .context("source preview parse exceeds time budget")?;
-    let mut stack = vec![tree.root_node()];
-    let mut matches = Vec::new();
-    while let Some(syntax) = stack.pop() {
-        if syntax.start_position().row + 1 > start || syntax.end_position().row + 1 < start {
-            continue;
-        }
-        if syntax.start_position().row + 1 == start
-            && profile.symbol_with_source(syntax, text) == Some(kind)
-        {
-            let candidate = profile
-                .symbol_name(syntax, text)
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    format!("anonymous@{}:{}", start, syntax.start_position().column + 1)
-                });
-            if candidate == name {
-                matches.push(syntax.byte_range());
-            }
-        }
-        let mut cursor = syntax.walk();
-        stack.extend(syntax.named_children(&mut cursor));
-    }
-    matches.sort_by_key(|range| range.start);
-    Ok(matches)
 }
 
 /// Looks up a required language profile or returns an actionable feature diagnostic.
