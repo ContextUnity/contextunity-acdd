@@ -1,7 +1,7 @@
 use super::context::*;
 use super::input::ResolutionInput;
 use crate::docs::{markdown_slug, resolve_document_target};
-use crate::models::tags::{EdgeConfidence, EdgeKind};
+use crate::models::tags::EdgeKind;
 use crate::models::{Facts, Node};
 use hashbrown::HashMap;
 
@@ -43,7 +43,7 @@ fn emit_doc_citations(
                 (doc_id, target_doc.doc_id.as_str(), EdgeKind::CitesDoc),
                 (target_doc.doc_id.as_str(), doc_id, EdgeKind::CitedByDoc),
             ] {
-                graph.push_edge(path, src, dst, kind, line, target, EdgeConfidence::Exact);
+                graph.push_edge(path, src, dst, kind, line, target);
             }
         }
     }
@@ -102,15 +102,7 @@ fn emit_doc_invariant_claims(
                 (&invariant.id, &target_node.id, EdgeKind::Governs),
                 (&target_node.id, &invariant.id, EdgeKind::GovernedBy),
             ] {
-                graph.push_edge(
-                    path,
-                    src.clone(),
-                    dst.clone(),
-                    kind,
-                    claim_line,
-                    name,
-                    crate::models::tags::EdgeConfidence::Exact,
-                );
+                graph.push_edge(path, src.clone(), dst.clone(), kind, claim_line, name);
             }
         }
     }
@@ -207,7 +199,6 @@ pub(super) fn phase_documentation(
                         kind,
                         occurrence_line,
                         symbol.clone(),
-                        crate::models::tags::EdgeConfidence::Exact,
                     );
                 }
             }

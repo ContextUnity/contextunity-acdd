@@ -61,7 +61,6 @@ fn emit(
                 kind,
                 line,
                 expression.as_str(),
-                crate::models::tags::EdgeConfidence::Exact,
             );
             "resolved"
         }

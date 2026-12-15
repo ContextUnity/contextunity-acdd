@@ -3,10 +3,7 @@ use super::package_exports::{
     resolve_export,
 };
 use crate::interner::LinkerInterner;
-use crate::languages::{
-    dependency_registry::DependencyRegistry,
-    types::{self as languages},
-};
+use crate::languages::types::{self as languages};
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
     package_export, resolve_default_import, BuiltinPropertyLookup, ImportContext, ImportResolution,
@@ -175,9 +172,6 @@ impl LanguageLinker for PythonLinker {
             phase.profile,
             module,
             member,
-            phase.input.node_rebindings,
-            phase.input.interner,
-            phase.input.by_qual,
             lookup,
             &members,
         ) {
@@ -478,17 +472,7 @@ impl LanguageLinker for PythonLinker {
         &self,
         ctx: &mut crate::linker::traits::FileRelationContext<'_, 'a>,
     ) {
-        crate::linker::python::semantic_relations::compose_symbol_relations(
-            ctx.path,
-            ctx.facts,
-            ctx.references,
-            ctx.dependencies,
-            ctx.semantic_context,
-            ctx.by_module,
-            ctx.by_id,
-            ctx.prepared_semantic_facts,
-            ctx.graph,
-        );
+        crate::linker::python::semantic_relations::compose_symbol_relations(ctx);
     }
 
     fn resolve_import<'ctx, 'a, 'input>(
@@ -631,11 +615,11 @@ impl LanguageLinker for PythonLinker {
         interner: &LinkerInterner<'a>,
         module: &'a Node,
         member: &str,
-        by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        by_qual: &HashMap<&'a str, Vec<&'a Node>>,
+        index: &crate::linker::LinkerIndex<'a>,
         exports: &crate::linker::traits::PackageExports<'a>,
         lookup_key: &mut String,
     ) -> Vec<&'a Node> {
+        let (by_module, by_qual) = (index.by_module, index.by_qual);
         if Path::new(&module.path)
             .extension()
             .is_none_or(|extension| extension != "py")
@@ -682,19 +666,16 @@ impl LanguageLinker for PythonLinker {
         profile: &dyn crate::languages::LanguageProfile,
         path: &str,
         facts: &Facts,
-        modules: &crate::linker::traits::ModulesByNamespace<'_>,
-        dependencies: &DependencyRegistry,
-        interner: &LinkerInterner<'_>,
-        node_rebindings: &NodeBindingIndex,
+        context: &crate::linker::semantic_context::context::Context<'_>,
     ) -> bool {
         super::semantic_context::type_only_import_is_unproven(
             profile,
             path,
             facts,
-            modules,
-            dependencies,
-            interner,
-            node_rebindings,
+            context.index.modules_by_namespace,
+            context.dependencies,
+            context.interner,
+            context.index.node_rebindings,
         )
     }
     fn is_dynamic_typing_annotation(

@@ -85,6 +85,13 @@ pub(super) fn component_names(
     Some((pascal, kebab))
 }
 
+/// Rule-keyed scopes shared by every file admitted in one preparation pass.
+#[derive(Default)]
+struct ComponentCatalogs<'a> {
+    result: HashMap<ResultScopeKey, std::sync::Arc<ResultScope<'a>>>,
+    callable: HashMap<ComponentRuleKey, std::sync::Arc<CallableScope<'a>>>,
+}
+
 impl<'a> super::Context<'a> {
     fn collect_implicit_builtins(
         &self,
@@ -219,7 +226,8 @@ impl<'a> super::Context<'a> {
                 .as_str()
                 .filter(|_| binding["module"].is_null())
                 .and_then(|local| {
-                    self.exports
+                    self.index
+                        .package_exports
                         .get(provider.language.as_str())?
                         .get(&self.interner.lookup_path(provider_path)?)?
                         .get(&public_id)
@@ -242,18 +250,17 @@ impl<'a> super::Context<'a> {
         exported
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_result_scope(
         &self,
         all: &'a dyn crate::FactsLookup,
         scope: &str,
         config_node: &'a Node,
         module_id: SymbolId,
-        name: &str,
         addition: &languages::manifests::syntax::ComponentModule,
         rule: &languages::manifests::syntax::SyntaxRule,
-        dependencies: &languages::dependency_registry::DependencyRegistry,
     ) -> ResultScope<'a> {
+        let dependencies = self.dependencies;
+        let name = self.interner.resolve_symbol(module_id);
         let mut exports = HashMap::<SymbolId, Vec<(&Node, SymbolId)>>::new();
         for (provider_path, provider_facts) in all.iter_facts() {
             let Some((provider, _)) = scoped_matching_provider_module(
@@ -337,7 +344,6 @@ impl<'a> super::Context<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn populate_component_candidates(
         &mut self,
         all: &'a dyn crate::FactsLookup,
@@ -346,8 +352,8 @@ impl<'a> super::Context<'a> {
         directory: &str,
         extension: &str,
         rule: &languages::manifests::syntax::SyntaxRule,
-        dependencies: &languages::dependency_registry::DependencyRegistry,
     ) {
+        let dependencies = self.dependencies;
         let key = (
             self.interner
                 .lookup_path(scope)
@@ -410,19 +416,25 @@ impl<'a> super::Context<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn process_component_environment_rule(
         &mut self,
         all: &'a dyn crate::FactsLookup,
         path: &str,
-        path_id: PathId,
-        module_language: &str,
+        module: &Node,
         scope: &str,
         rule: &languages::manifests::syntax::SyntaxRule,
-        dependencies: &languages::dependency_registry::DependencyRegistry,
-        result_catalog: &mut HashMap<ResultScopeKey, std::sync::Arc<ResultScope<'a>>>,
-        callable_catalog: &mut HashMap<ComponentRuleKey, std::sync::Arc<CallableScope<'a>>>,
+        catalogs: &mut ComponentCatalogs<'a>,
     ) {
+        let module_language = module.language.as_str();
+        let path_id = self
+            .interner
+            .lookup_path(path)
+            .expect("component catalog path is interned");
+        let ComponentCatalogs {
+            result: result_catalog,
+            callable: callable_catalog,
+        } = catalogs;
+        let dependencies = self.dependencies;
         let languages::manifests::syntax::SyntaxOperation::ComponentEnvironment {
             package,
             config_file,
@@ -523,16 +535,8 @@ impl<'a> super::Context<'a> {
                     module_id,
                 );
                 if let hashbrown::hash_map::Entry::Vacant(entry) = result_catalog.entry(key) {
-                    let scope_val = self.build_result_scope(
-                        all,
-                        scope,
-                        config_node,
-                        module_id,
-                        name,
-                        addition,
-                        rule,
-                        dependencies,
-                    );
+                    let scope_val =
+                        self.build_result_scope(all, scope, config_node, module_id, addition, rule);
                     entry.insert(std::sync::Arc::new(scope_val));
                 }
                 self.result_scopes
@@ -587,15 +591,7 @@ impl<'a> super::Context<'a> {
             }
         }
         if config.enabled {
-            self.populate_component_candidates(
-                all,
-                scope,
-                path_id,
-                directory,
-                extension,
-                rule,
-                dependencies,
-            );
+            self.populate_component_candidates(all, scope, path_id, directory, extension, rule);
         }
     }
 
@@ -609,10 +605,7 @@ impl<'a> super::Context<'a> {
             (std::sync::Arc<ImplicitBuiltinMap>, bool),
         > = HashMap::new();
         let mut pinned_rules: Vec<std::sync::Arc<languages::LanguageContext>> = Vec::new();
-        let mut result_catalog: HashMap<ResultScopeKey, std::sync::Arc<ResultScope<'a>>> =
-            HashMap::new();
-        let mut callable_catalog: HashMap<ComponentRuleKey, std::sync::Arc<CallableScope<'a>>> =
-            HashMap::new();
+        let mut catalogs = ComponentCatalogs::default();
         for (path, source) in all.iter_facts() {
             let Some(module) = source
                 .nodes
@@ -652,13 +645,10 @@ impl<'a> super::Context<'a> {
                 self.process_component_environment_rule(
                     all,
                     path,
-                    path_id,
-                    module.language.as_str(),
+                    module,
                     scope,
                     rule,
-                    dependencies,
-                    &mut result_catalog,
-                    &mut callable_catalog,
+                    &mut catalogs,
                 );
             }
         }

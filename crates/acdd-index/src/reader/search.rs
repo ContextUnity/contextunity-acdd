@@ -351,40 +351,57 @@ pub(super) fn walk_search_scope_files(
     Ok(out)
 }
 
-pub(super) fn validated_search_bounds<'a>(
+/// Validated line window and matcher one search scans with.
+pub(super) struct SearchScan<'a> {
+    start: usize,
+    count: usize,
+    context: usize,
+    matcher: SearchMatcher<'a>,
+}
+
+/// Accumulated hits and byte accounting shared across the files of one search.
+#[derive(Default)]
+pub(super) struct SearchSink {
+    hits: Vec<SearchHit>,
+    approx_bytes: usize,
+    kept: usize,
+}
+
+/// Match options one search request carries.
+pub(super) struct SearchQuery<'q> {
+    pub(super) pattern: Option<&'q str>,
+    pub(super) regex: bool,
+    pub(super) context: Option<usize>,
+}
+
+pub(super) fn validated_search_bounds<'q>(
     bounds: &ReadBounds,
-    pattern: Option<&'a str>,
-    regex: bool,
-    context: Option<usize>,
-) -> Result<(usize, usize, usize, SearchMatcher<'a>)> {
+    query: &SearchQuery<'q>,
+) -> Result<SearchScan<'q>> {
     let start = bounds.start_line.unwrap_or(1);
     let count = bounds.line_count.unwrap_or(100);
     ensure!(
         start > 0 && count > 0 && count <= 10000,
         "line bounds require start_line >= 1 and line_count 1..=10000"
     );
-    Ok((
+    Ok(SearchScan {
         start,
         count,
-        context.unwrap_or(0).min(100),
-        SearchMatcher::new(pattern, regex)?,
-    ))
+        context: query.context.unwrap_or(0).min(100),
+        matcher: SearchMatcher::new(query.pattern, query.regex)?,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn search_directory_or_glob(
     root: &Path,
     adapter: &Adapter,
     raw_path: &str,
     bounds: &ReadBounds,
-    pattern: Option<&str>,
-    regex: bool,
-    context: Option<usize>,
+    query: &SearchQuery<'_>,
     preloaded_files: Option<&[ScopedSearchFile]>,
 ) -> Result<(Vec<SearchHit>, bool)> {
     const MAX_SEARCH_BYTES: usize = 48 * 1024;
-    let (start, count, context, matcher) =
-        validated_search_bounds(bounds, pattern, regex, context)?;
+    let scan = validated_search_bounds(bounds, query)?;
     let owned_files;
     let files: &[ScopedSearchFile] = match preloaded_files {
         Some(files) => files,
@@ -394,9 +411,7 @@ pub(super) fn search_directory_or_glob(
         }
     };
 
-    let mut hits = Vec::new();
-    let mut approx_bytes = 0usize;
-    let mut kept = 0;
+    let mut sink = SearchSink::default();
     let mut truncated = false;
 
     for file in files {
@@ -409,92 +424,92 @@ pub(super) fn search_directory_or_glob(
 
         let file_truncated = scan_matching_lines(
             BufReader::new(File::open(&file.path)?),
-            start,
-            count,
-            context,
+            &scan,
             MAX_SEARCH_BYTES,
             Some(&file.display_path),
-            &matcher,
-            &mut hits,
-            &mut approx_bytes,
-            &mut kept,
+            &mut sink,
         )?;
         if file_truncated {
             truncated = true;
             break;
         }
     }
-    Ok((hits, truncated))
+    Ok((sink.hits, truncated))
 }
 
-fn push_match_hit(
-    hits: &mut Vec<SearchHit>,
-    approx_bytes: &mut usize,
-    group_path: Option<&str>,
-    wrote_header: &mut bool,
-    number: usize,
-    text: &str,
-) {
-    if let Some(p) = group_path {
-        if !*wrote_header {
-            *approx_bytes += p.len() + 5;
-            *wrote_header = true;
+impl SearchSink {
+    pub(super) fn hits(&self) -> &[SearchHit] {
+        &self.hits
+    }
+
+    fn push_match_hit(
+        &mut self,
+        group_path: Option<&str>,
+        wrote_header: &mut bool,
+        number: usize,
+        text: &str,
+    ) {
+        if let Some(p) = group_path {
+            if !*wrote_header {
+                self.approx_bytes += p.len() + 5;
+                *wrote_header = true;
+            }
+        }
+        self.approx_bytes += text.len() + 16;
+        self.hits.push(SearchHit {
+            path: group_path.map(str::to_owned),
+            line: number,
+            text: text.to_owned(),
+        });
+    }
+
+    fn flush_prior_context(
+        &mut self,
+        prior: &VecDeque<(usize, String)>,
+        last: &mut usize,
+        (count, max_bytes): (usize, usize),
+        group_path: Option<&str>,
+        wrote_header: &mut bool,
+    ) {
+        for (n, text) in prior {
+            let header_cost = if !*wrote_header {
+                group_path.map_or(0, |p| p.len() + 5)
+            } else {
+                0
+            };
+            if *n > *last
+                && self.kept < count
+                && self.approx_bytes + header_cost + text.len() + 32 <= max_bytes
+            {
+                self.push_match_hit(group_path, wrote_header, *n, text);
+                self.kept += 1;
+                *last = *n;
+            }
         }
     }
-    *approx_bytes += text.len() + 16;
-    hits.push(SearchHit {
-        path: group_path.map(str::to_owned),
-        line: number,
-        text: text.to_owned(),
-    });
 }
 
-#[allow(clippy::too_many_arguments)]
-fn flush_prior_context(
-    prior: &VecDeque<(usize, String)>,
-    last: &mut usize,
-    kept: &mut usize,
-    (count, max_bytes): (usize, usize),
-    group_path: Option<&str>,
-    wrote_header: &mut bool,
-    hits: &mut Vec<SearchHit>,
-    approx_bytes: &mut usize,
-) {
-    for (n, text) in prior {
-        let header_cost = if !*wrote_header {
-            group_path.map_or(0, |p| p.len() + 5)
-        } else {
-            0
-        };
-        if *n > *last && *kept < count && *approx_bytes + header_cost + text.len() + 32 <= max_bytes
-        {
-            push_match_hit(hits, approx_bytes, group_path, wrote_header, *n, text);
-            *kept += 1;
-            *last = *n;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn scan_matching_lines(
     mut reader: impl BufRead,
-    start: usize,
-    count: usize,
-    context: usize,
+    scan: &SearchScan<'_>,
     max_bytes: usize,
     path_prefix: Option<&str>,
-    matcher: &SearchMatcher<'_>,
-    hits: &mut Vec<SearchHit>,
-    approx_bytes: &mut usize,
-    kept: &mut usize,
+    sink: &mut SearchSink,
 ) -> Result<bool> {
+    let SearchScan {
+        start,
+        count,
+        context,
+        matcher,
+    } = scan;
+    let (start, count, context) = (*start, *count, *context);
     let mut prior: VecDeque<(usize, String)> = VecDeque::new();
     let mut after = 0;
     let mut last = 0;
     let mut wrote_header = false;
     let mut raw_line = Vec::new();
     let mut number = 0;
-    let saved = (hits.len(), *approx_bytes, *kept);
+    let saved = (sink.hits.len(), sink.approx_bytes, sink.kept);
     loop {
         raw_line.clear();
         let bytes = reader
@@ -515,9 +530,9 @@ pub(super) fn scan_matching_lines(
             Ok(s) => s,
             Err(err) => {
                 if path_prefix.is_some() {
-                    hits.truncate(saved.0);
-                    *approx_bytes = saved.1;
-                    *kept = saved.2;
+                    sink.hits.truncate(saved.0);
+                    sink.approx_bytes = saved.1;
+                    sink.kept = saved.2;
                     return Ok(false);
                 }
                 return Err(err);
@@ -533,15 +548,12 @@ pub(super) fn scan_matching_lines(
         }
         if after > 0 {
             if matched {
-                flush_prior_context(
+                sink.flush_prior_context(
                     &prior,
                     &mut last,
-                    kept,
                     (count, max_bytes),
                     path_prefix,
                     &mut wrote_header,
-                    hits,
-                    approx_bytes,
                 );
             }
             let header_cost = if !wrote_header {
@@ -549,18 +561,11 @@ pub(super) fn scan_matching_lines(
             } else {
                 0
             };
-            if *kept >= count || *approx_bytes + header_cost + line.len() + 32 > max_bytes {
+            if sink.kept >= count || sink.approx_bytes + header_cost + line.len() + 32 > max_bytes {
                 return Ok(true);
             }
-            push_match_hit(
-                hits,
-                approx_bytes,
-                path_prefix,
-                &mut wrote_header,
-                number,
-                &line,
-            );
-            *kept += 1;
+            sink.push_match_hit(path_prefix, &mut wrote_header, number, &line);
+            sink.kept += 1;
             last = number;
         }
         after = after.saturating_sub(1);

@@ -1,5 +1,6 @@
 use crate::interner::{LinkerInterner, SymbolId};
 use crate::languages::profile::ProfileLinker;
+use crate::linker::model::types::LinkerIndex;
 use crate::models::{tags::NodeKind, Facts, Node};
 use crate::{
     languages::{
@@ -192,23 +193,15 @@ pub(super) struct InheritanceIndexes<'a> {
 }
 
 impl<'a> InheritanceIndexes<'a> {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn build<'index>(
+    pub(super) fn build(
         all: &'a (dyn crate::FactsLookup + Sync),
         interner: &LinkerInterner<'a>,
         #[cfg(feature = "lang-rust")] flows: Option<
-            &'index HashMap<SymbolId, &'a crate::typed_facts::FlowState>,
+            &'a HashMap<SymbolId, &'a crate::typed_facts::FlowState>,
         >,
-        by_id: &'index HashMap<SymbolId, &'a Node>,
-        by_qual: &'index HashMap<&'a str, Vec<&'a Node>>,
-        node_bindings: &'index super::NodeBindingIndex,
-        node_rebindings: &'index super::NodeBindingIndex,
-        by_module: &'index HashMap<&'a str, Vec<&'a Node>>,
-        namespaces: &'index NamespaceIndexes<'a>,
-        package_exports: &'index HashMap<&'static str, PackageExports<'a>>,
+        index: LinkerIndex<'a>,
         dependency_registry: &'a DependencyRegistry,
-        #[cfg(feature = "lang-rust")]
-        rust_forwarding: &'index super::rust::forwarding::RustForwarding<'a>,
+        #[cfg(feature = "lang-rust")] rust_forwarding: &super::rust::forwarding::RustForwarding<'a>,
     ) -> Self {
         let build_python = || {
             #[cfg(feature = "lang-python")]
@@ -216,31 +209,13 @@ impl<'a> InheritanceIndexes<'a> {
                 super::python::base_resolution::build_python_receivers(
                     all,
                     interner,
-                    by_id,
-                    by_qual,
-                    node_bindings,
-                    node_rebindings,
-                    by_module,
-                    &namespaces.profiles,
-                    &namespaces.normalized_imports,
-                    &namespaces.modules_by_namespace,
-                    package_exports,
+                    index,
                     dependency_registry,
                 )
             }
             #[cfg(not(feature = "lang-python"))]
             {
-                let _ = (
-                    interner,
-                    by_id,
-                    by_qual,
-                    node_bindings,
-                    node_rebindings,
-                    by_module,
-                    namespaces,
-                    package_exports,
-                    dependency_registry,
-                );
+                let _ = (interner, index, dependency_registry);
                 super::python::receivers::PythonReceivers::build(
                     all,
                     |_, _| super::python::receivers::Base::Unknown,

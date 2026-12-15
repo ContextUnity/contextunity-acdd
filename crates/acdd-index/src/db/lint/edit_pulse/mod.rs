@@ -281,13 +281,15 @@ pub(crate) fn evaluate(
 
     if !live_code.is_empty() {
         rules::evaluate_live_rules(
-            &canonical_root,
-            conn,
-            &arch_cfg,
-            &loaded_rules,
-            &live_code,
-            request.adapter,
-            request.link_fn,
+            &rules::LiveRuleContext {
+                root: &canonical_root,
+                conn,
+                arch: &arch_cfg,
+                loaded_rules: &loaded_rules,
+                live_code: &live_code,
+                adapter: request.adapter,
+                link_fn: request.link_fn,
+            },
             &mut report.findings,
         )?;
         let sig_pairs: Vec<(&LiveCodeFile, &TypedFacts)> = live_code

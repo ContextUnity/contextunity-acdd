@@ -240,7 +240,6 @@ mod tests {
             crate::models::tags::EdgeKind::Calls,
             10,
             "b()",
-            crate::models::tags::EdgeConfidence::Exact,
         );
         first.push_edge(
             "src/a.rs",
@@ -249,7 +248,6 @@ mod tests {
             crate::models::tags::EdgeKind::Calls,
             12,
             "b()",
-            crate::models::tags::EdgeConfidence::Exact,
         );
         first.push_coverage(
             "src/a.rs",
@@ -293,7 +291,6 @@ mod tests {
             crate::models::tags::EdgeKind::Calls,
             20,
             "a()",
-            crate::models::tags::EdgeConfidence::Exact,
         );
         second.push_coverage("src/a.rs", 22, "d()", "unresolved", "custom diagnostic");
         second.push_coverage(

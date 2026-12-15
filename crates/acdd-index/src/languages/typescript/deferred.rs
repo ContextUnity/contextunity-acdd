@@ -225,9 +225,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
         .filter(|edge| edge.kind == "contains")
         .map(|edge| (edge.dst.clone(), edge.src.clone()))
         .collect();
-    let mut methods = std::collections::HashSet::new();
-    let mut constructor_ids = std::collections::HashSet::new();
-    let mut valid_aliases = Vec::new();
+    let mut found = PrototypeFindings::default();
     for method in facts
         .nodes
         .iter()
@@ -269,9 +267,9 @@ fn finish_js_prototypes(facts: &mut Facts) {
         {
             continue;
         }
-        methods.insert(method.id.clone());
+        found.methods.insert(method.id.clone());
         if constructor.kind == crate::models::tags::NodeKind::Function {
-            constructor_ids.insert(constructor.id.clone());
+            found.constructor_ids.insert(constructor.id.clone());
         }
     }
     if !write_overflow && !assignment_overflow && !alias_overflow {
@@ -282,15 +280,13 @@ fn finish_js_prototypes(facts: &mut Facts) {
             &rebound,
             &assigned,
             &direct_constructors,
-            &mut methods,
-            &mut constructor_ids,
-            &mut valid_aliases,
+            &mut found,
         );
     }
     let valid_methods: std::collections::HashMap<String, String> = facts
         .nodes
         .iter()
-        .filter(|node| methods.contains(&node.id))
+        .filter(|node| found.methods.contains(&node.id))
         .filter_map(|node| {
             node.detail_entry(crate::models::details::NodeDetailKey::RECEIVER_TYPE)
                 .as_str()
@@ -299,7 +295,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
         .collect();
     for node in facts.nodes_mut() {
         if let Some((_, owner, member, line, column)) =
-            valid_aliases.iter().find(|(id, ..)| *id == node.id)
+            found.valid_aliases.iter().find(|(id, ..)| *id == node.id)
         {
             node.set_detail(
                 crate::models::details::NodeDetailKey::PROTOTYPE,
@@ -322,13 +318,13 @@ fn finish_js_prototypes(facts: &mut Facts) {
                 serde_json::json!(column),
             );
         }
-        if methods.contains(&node.id) {
+        if found.methods.contains(&node.id) {
             node.set_detail(
                 crate::models::details::NodeDetailKey::PROTOTYPE_VALID,
                 serde_json::json!(true),
             );
         }
-        if constructor_ids.contains(&node.id) {
+        if found.constructor_ids.contains(&node.id) {
             node.set_detail(
                 crate::models::details::NodeDetailKey::PROTOTYPE_CONSTRUCTOR,
                 serde_json::json!(true),
@@ -361,7 +357,14 @@ fn finish_js_prototypes(facts: &mut Facts) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Prototype methods, constructors, and aliases proven valid for one module.
+#[derive(Default)]
+struct PrototypeFindings {
+    methods: std::collections::HashSet<String>,
+    constructor_ids: std::collections::HashSet<String>,
+    valid_aliases: Vec<(String, String, String, usize, usize)>,
+}
+
 fn collect_valid_prototype_aliases(
     prototype_aliases: &[JsPrototypeAlias],
     module_qualname: &str,
@@ -369,9 +372,7 @@ fn collect_valid_prototype_aliases(
     rebound: &std::collections::HashSet<String>,
     assigned: &std::collections::HashSet<String>,
     direct_constructors: &std::collections::HashMap<&str, Vec<&Node>>,
-    methods: &mut std::collections::HashSet<String>,
-    constructor_ids: &mut std::collections::HashSet<String>,
-    valid_aliases: &mut Vec<(String, String, String, usize, usize)>,
+    found: &mut PrototypeFindings,
 ) {
     let mut target_counts = std::collections::HashMap::<&str, usize>::new();
     for alias in prototype_aliases {
@@ -420,11 +421,11 @@ fn collect_valid_prototype_aliases(
         {
             continue;
         }
-        methods.insert(function.id.clone());
+        found.methods.insert(function.id.clone());
         if constructor.kind == crate::models::tags::NodeKind::Function {
-            constructor_ids.insert(constructor.id.clone());
+            found.constructor_ids.insert(constructor.id.clone());
         }
-        valid_aliases.push((
+        found.valid_aliases.push((
             function.id.clone(),
             alias.owner.clone(),
             alias.member.clone(),

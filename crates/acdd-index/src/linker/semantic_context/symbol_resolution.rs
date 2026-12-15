@@ -76,7 +76,7 @@ impl<'a> Context<'a> {
         };
         match target {
             SymbolOperand::Node { id } => {
-                let Some(target) = self.interner.lookup_node(self.by_id, id) else {
+                let Some(target) = self.interner.lookup_node(self.index.by_id, id) else {
                     return Symbol::Unknown;
                 };
                 if target.path != definition.owner.path {
@@ -219,18 +219,20 @@ impl<'a> Context<'a> {
         let mut scope = owner.qualname.as_str();
         let mut lookup_key = String::with_capacity(128);
         loop {
-            let scope_nodes = self.by_qual.get(scope);
+            let scope_nodes = self.index.by_qual.get(scope);
             if let Some(nodes) = scope_nodes {
                 for node in nodes.iter().copied().filter(|node| node.path == owner.path) {
                     if let Some(symbol) = self.resolve_symbol_in_node(
                         owner,
                         node,
-                        scope,
-                        &name,
-                        head,
-                        member,
-                        at,
-                        role,
+                        &NameQuery {
+                            scope,
+                            name: &name,
+                            head,
+                            member,
+                            at,
+                            role,
+                        },
                         &mut lookup_key,
                     ) {
                         return symbol;
@@ -239,7 +241,8 @@ impl<'a> Context<'a> {
             }
             if !member.is_empty() && matches!(role, SymbolRole::Callable) {
                 if let Symbol::Type(TypeTarget::Local(receiver)) = self.classify(
-                    self.by_qual
+                    self.index
+                        .by_qual
                         .get(super::super::qualified(&mut lookup_key, scope, head))
                         .into_iter()
                         .flatten()
@@ -253,6 +256,7 @@ impl<'a> Context<'a> {
                 }
             }
             let local = self
+                .index
                 .by_qual
                 .get(super::super::qualified(&mut lookup_key, scope, &name))
                 .into_iter()
@@ -265,7 +269,8 @@ impl<'a> Context<'a> {
             if !member.is_empty() {
                 let owner_ws = languages::workspace_path(&owner.path).0;
                 if let Some(submodules) =
-                    self.by_qual
+                    self.index
+                        .by_qual
                         .get(super::super::qualified(&mut lookup_key, scope, head))
                 {
                     let eof = SourcePosition {
@@ -288,7 +293,7 @@ impl<'a> Context<'a> {
                                     module,
                                     member,
                                     &owner.qualname,
-                                    Some(self.by_qual),
+                                    Some(self.index.by_qual),
                                 );
                                 if !hits.is_empty() {
                                     let symbol = self.classify(hits.into_iter(), role);
@@ -302,12 +307,14 @@ impl<'a> Context<'a> {
                         if let Some(symbol) = self.resolve_symbol_in_node(
                             module,
                             module,
-                            module.qualname.as_str(),
-                            member,
-                            sub_head,
-                            sub_tail,
-                            eof,
-                            role,
+                            &NameQuery {
+                                scope: module.qualname.as_str(),
+                                name: member,
+                                head: sub_head,
+                                member: sub_tail,
+                                at: eof,
+                                role,
+                            },
                             &mut nested_key,
                         ) {
                             if !matches!(symbol, Symbol::Unknown) {
@@ -346,4 +353,15 @@ impl<'a> Context<'a> {
             Symbol::Unknown
         }
     }
+}
+
+/// One dotted symbol name being resolved inside a lexical scope.
+#[derive(Clone, Copy)]
+pub(super) struct NameQuery<'q> {
+    pub(super) scope: &'q str,
+    pub(super) name: &'q str,
+    pub(super) head: &'q str,
+    pub(super) member: &'q str,
+    pub(super) at: SourcePosition,
+    pub(super) role: SymbolRole,
 }

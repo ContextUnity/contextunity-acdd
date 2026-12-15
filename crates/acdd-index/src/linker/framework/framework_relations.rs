@@ -1,12 +1,12 @@
-use crate::interner::{LinkerInterner, SymbolId};
-use crate::languages::{self, LanguageProfile};
+use crate::interner::SymbolId;
+use crate::languages;
 #[cfg(feature = "lang-html")]
 use crate::linker::html::expression_registry as html_expression_registry;
 #[cfg(feature = "lang-html")]
 use crate::linker::html::render_context as html_render_context;
 use crate::linker::{
     facts::semantic::{
-        emit_route_match, CompositionInput, PreparedSemanticFacts, ENDPOINT_ROUTE_PRIMITIVE,
+        emit_route_match, CompositionInput, RouteSite, ENDPOINT_ROUTE_PRIMITIVE,
         NAMED_ROUTE_PRIMITIVE,
     },
     framework::routes,
@@ -44,37 +44,15 @@ fn resolve_unique_sql_table<'a>(
     }
 }
 
-/// Composes relations that require facts owned by more than one language.
-///
-#[allow(clippy::too_many_arguments)]
-fn compose_file_framework_relations<'a>(
-    path: &'a str,
-    facts: &'a Facts,
-    flows: Option<&'a HashMap<SymbolId, &'a FlowState>>,
+/// Emits the file's SQL table edges, including Rust typed-query macros bound to a local model.
+fn emit_sql_table_relations(
+    path: &str,
+    facts: &Facts,
     dependencies: &languages::dependency_registry::DependencyRegistry,
-    semantic_context: &semantic_context::Context<'a>,
-    interner: &LinkerInterner<'a>,
-    by_id: &HashMap<SymbolId, &'a Node>,
-    prepared: &PreparedSemanticFacts<'_>,
     sql_qualified: &HashMap<String, Vec<&Node>>,
     sql_tables: &HashMap<String, Vec<&Node>>,
-    route_index: &routes::RouteIndex<'_>,
-    http_target_contexts: &routes::HttpTargetContexts,
-    semantic_targets: &BTreeMap<languages::semantic::SemanticIdentity, BTreeSet<SymbolId>>,
-    occurrences: Option<&BTreeMap<String, Vec<u8>>>,
-    proto_rpcs: &crate::linker::framework::proto_rpc::ProtoRpcIndex<'a>,
-    #[cfg(feature = "lang-html")] render_contexts: &html_render_context::RenderContextRegistry<'a>,
-    #[cfg(feature = "lang-html")] expressions: &html_expression_registry::ExpressionRegistry<'a>,
-) -> Graph {
-    let path_arc = std::sync::Arc::<str>::from(path);
-    let mut graph = Graph {
-        edges: Vec::new(),
-        coverage: Vec::new(),
-        path_arc: Some(std::sync::Arc::clone(&path_arc)),
-        path_pool: hashbrown::HashSet::new(),
-        node_id_pool: hashbrown::HashSet::new(),
-        evidence_pool: hashbrown::HashSet::new(),
-    };
+    graph: &mut Graph,
+) {
     let has_type_queries = facts
         .references
         .iter()
@@ -123,7 +101,6 @@ fn compose_file_framework_relations<'a>(
                 crate::models::tags::EdgeKind::parse(&reference.kind),
                 reference.line,
                 reference.expression.as_str(),
-                crate::models::tags::EdgeConfidence::Exact,
             );
         }
     }
@@ -169,95 +146,9 @@ fn compose_file_framework_relations<'a>(
                 crate::models::tags::EdgeKind::QueriesTable,
                 reference.line,
                 reference.expression.as_str(),
-                crate::models::tags::EdgeConfidence::Exact,
             );
         }
     }
-    for owner in &facts.nodes {
-        if let Some(FlowState::Valid { facts: flow, .. }) = interner
-            .lookup_symbol(&owner.id)
-            .and_then(|id| flows.and_then(|flows| flows.get(&id).copied()))
-        {
-            crate::linker::facts::projections::compose(
-                &mut graph,
-                owner,
-                flow.as_ref(),
-                semantic_context,
-                by_id,
-                dependencies,
-            );
-        }
-    }
-    for (line, expression, error) in interner
-        .lookup_path(path)
-        .and_then(|path| prepared.errors.get(&path))
-        .into_iter()
-        .flatten()
-    {
-        graph.coverage.push(Coverage {
-            path: std::sync::Arc::clone(&path_arc),
-            line: *line,
-            expression: expression.clone(),
-            status: "unresolved".into(),
-            evidence: format!("invalid persisted semantic fact: {error}").into(),
-        });
-    }
-    crate::linker::python::semantic_relations::compose_file_relations(
-        path,
-        by_id,
-        dependencies,
-        semantic_context,
-        prepared,
-        semantic_targets,
-        &mut graph,
-    );
-    #[cfg(feature = "lang-rust")]
-    crate::linker::rust::cli_dispatch::compose_file_relations(
-        path,
-        facts,
-        dependencies,
-        semantic_context,
-        interner,
-        by_id,
-        &mut graph,
-    );
-    #[cfg(feature = "lang-html")]
-    crate::linker::html::relations::emit_render_targets(path, render_contexts, &mut graph);
-    emit_file_endpoint_and_route_relations(
-        path,
-        facts,
-        dependencies,
-        route_index,
-        http_target_contexts,
-        &mut graph,
-    );
-    #[cfg(feature = "lang-html")]
-    crate::linker::html::relations::emit_request_routes(
-        path,
-        facts,
-        flows,
-        interner,
-        route_index,
-        dependencies,
-        &mut graph,
-    );
-    #[cfg(feature = "lang-html")]
-    crate::linker::html::relations::emit_template_references(
-        path,
-        facts,
-        expressions,
-        render_contexts,
-        dependencies,
-        &mut graph,
-    );
-    crate::linker::framework::proto_rpc::compose_file_relations(
-        path,
-        facts,
-        occurrences,
-        proto_rpcs,
-        &mut graph,
-    );
-    graph
 }
 
 fn emit_file_endpoint_and_route_relations(
@@ -331,11 +222,13 @@ fn emit_file_endpoint_and_route_relations(
         let target_context = origin.and_then(|origin| http_target_contexts.get(path, origin));
         emit_route_match(
             graph,
-            path,
-            &reference.source,
-            reference.line,
+            RouteSite {
+                path,
+                src: &reference.source,
+                line: reference.line,
+                expression: &reference.expression,
+            },
             ENDPOINT_ROUTE_PRIMITIVE,
-            &reference.expression,
             route_index.match_route_in_context(method, url, target_context, path),
             None,
             &reference.expression,
@@ -365,11 +258,13 @@ fn emit_file_endpoint_and_route_relations(
         }
         emit_route_match(
             graph,
-            path,
-            &reference.source,
-            reference.line,
+            RouteSite {
+                path,
+                src: &reference.source,
+                line: reference.line,
+                expression: &reference.expression,
+            },
             NAMED_ROUTE_PRIMITIVE,
-            &reference.expression,
             routes::single_candidate(
                 route_index
                     .names
@@ -388,13 +283,11 @@ fn emit_file_endpoint_and_route_relations(
 /// Route handlers, HTTP clients, HTML requests, and template render contexts
 /// are indexed independently by their source profiles. This pass joins those
 /// explicit facts after language resolution and returns only graph output.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::linker) fn compose<'a>(
     all: &'a (dyn crate::FactsLookup + Sync),
     owners: Option<&std::collections::BTreeSet<String>>,
     flows: Option<&'a HashMap<SymbolId, &'a FlowState>>,
     dependencies: &languages::dependency_registry::DependencyRegistry,
-    _profiles: &HashMap<&'a str, &'static dyn LanguageProfile>,
     semantic_context: &semantic_context::Context<'a>,
     occurrences: Option<&BTreeMap<String, Vec<u8>>>,
     input: CompositionInput<'a, '_>,
@@ -474,27 +367,108 @@ pub(in crate::linker) fn compose<'a>(
     owned_files
         .par_iter()
         .map(|&(path, facts)| {
-            compose_file_framework_relations(
+            let path_arc = std::sync::Arc::<str>::from(path);
+            let mut graph = Graph {
+                edges: Vec::new(),
+                coverage: Vec::new(),
+                path_arc: Some(std::sync::Arc::clone(&path_arc)),
+                path_pool: hashbrown::HashSet::new(),
+                node_id_pool: hashbrown::HashSet::new(),
+                evidence_pool: hashbrown::HashSet::new(),
+            };
+            emit_sql_table_relations(
                 path,
                 facts,
-                flows,
+                dependencies,
+                &sql_qualified,
+                &sql_tables,
+                &mut graph,
+            );
+            for owner in &facts.nodes {
+                if let Some(FlowState::Valid { facts: flow, .. }) = interner
+                    .lookup_symbol(&owner.id)
+                    .and_then(|id| flows.and_then(|flows| flows.get(&id).copied()))
+                {
+                    crate::linker::facts::projections::compose(
+                        &mut graph,
+                        owner,
+                        flow.as_ref(),
+                        semantic_context,
+                        by_id,
+                        dependencies,
+                    );
+                }
+            }
+            for (line, expression, error) in interner
+                .lookup_path(path)
+                .and_then(|path| prepared.errors.get(&path))
+                .into_iter()
+                .flatten()
+            {
+                graph.coverage.push(Coverage {
+                    path: std::sync::Arc::clone(&path_arc),
+                    line: *line,
+                    expression: expression.clone(),
+                    status: "unresolved".into(),
+                    evidence: format!("invalid persisted semantic fact: {error}").into(),
+                });
+            }
+            crate::linker::python::semantic_relations::compose_file_relations(
+                path,
+                by_id,
+                dependencies,
+                semantic_context,
+                prepared,
+                &semantic_targets,
+                &mut graph,
+            );
+            #[cfg(feature = "lang-rust")]
+            crate::linker::rust::cli_dispatch::compose_file_relations(
+                path,
+                facts,
                 dependencies,
                 semantic_context,
                 interner,
                 by_id,
-                prepared,
-                &sql_qualified,
-                &sql_tables,
+                &mut graph,
+            );
+            #[cfg(feature = "lang-html")]
+            crate::linker::html::relations::emit_render_targets(path, &render_contexts, &mut graph);
+            emit_file_endpoint_and_route_relations(
+                path,
+                facts,
+                dependencies,
                 &route_index,
                 &http_target_contexts,
-                &semantic_targets,
+                &mut graph,
+            );
+            #[cfg(feature = "lang-html")]
+            crate::linker::html::relations::emit_request_routes(
+                path,
+                facts,
+                flows,
+                interner,
+                &route_index,
+                dependencies,
+                &mut graph,
+            );
+            #[cfg(feature = "lang-html")]
+            crate::linker::html::relations::emit_template_references(
+                path,
+                facts,
+                &expressions,
+                &render_contexts,
+                dependencies,
+                &mut graph,
+            );
+            crate::linker::framework::proto_rpc::compose_file_relations(
+                path,
+                facts,
                 occurrences,
                 &proto_rpcs,
-                #[cfg(feature = "lang-html")]
-                &render_contexts,
-                #[cfg(feature = "lang-html")]
-                &expressions,
-            )
+                &mut graph,
+            );
+            graph
         })
         .collect()
 }

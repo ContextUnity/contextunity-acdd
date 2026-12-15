@@ -682,6 +682,56 @@ pub(crate) fn binding_scope_kind(kind: &str) -> bool {
     kind == "class_definition" || callable_scope_kind(kind)
 }
 
+pub(super) fn module_export_enter_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_definition"
+            | "class_definition"
+            | "lambda"
+            | "assignment"
+            | "augmented_assignment"
+            | "delete_statement"
+            | "import_statement"
+            | "import_from_statement"
+            | "for_statement"
+            | "named_expression"
+            | "as_pattern"
+    )
+}
+
+pub(super) fn module_export_exit_kind(kind: &str) -> bool {
+    matches!(kind, "function_definition" | "class_definition" | "lambda")
+}
+
+pub(super) fn scope_boundary_kind(language: &str, kind: &str) -> bool {
+    match language {
+        "python" => matches!(kind, "function_definition" | "class_definition" | "lambda"),
+        "rust" => matches!(
+            kind,
+            "function_item"
+                | "function_signature_item"
+                | "closure_expression"
+                | "impl_item"
+                | "trait_item"
+                | "mod_item"
+        ),
+        "javascript" | "typescript" | "vue" => matches!(
+            kind,
+            "function_declaration"
+                | "function_expression"
+                | "generator_function_declaration"
+                | "generator_function"
+                | "generator_function_expression"
+                | "arrow_function"
+                | "method_definition"
+                | "method_declaration"
+                | "class_declaration"
+                | "class"
+        ),
+        _ => binding_scope_kind(kind),
+    }
+}
+
 /// Extracts scope bindings for a syntax node.
 pub fn scope_bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {
     let mut collector = BindingCollector::new_with_kind(node, source, node.kind());

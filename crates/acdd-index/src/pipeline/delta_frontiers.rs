@@ -267,7 +267,6 @@ fn extract_modified_and_detect_resolution_changes(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_changed_symbol_names(
     names: &mut BTreeSet<String>,
     name: &str,

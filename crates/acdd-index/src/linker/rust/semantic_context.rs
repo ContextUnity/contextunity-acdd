@@ -197,7 +197,7 @@ impl<'a> Context<'a> {
         }
         let sub_qual = format!("{}.{}", target.qualname, segment);
         let target_pkg = target.path.split_once("/src/").map_or("", |(p, _)| p);
-        if let Some(candidates) = self.by_qual.get(sub_qual.as_str()) {
+        if let Some(candidates) = self.index.by_qual.get(sub_qual.as_str()) {
             next.extend(candidates.iter().copied().filter(|node| {
                 node.language == crate::models::tags::LanguageId::Rust
                     && super::forwarding::is_module_scope(node)
@@ -316,6 +316,7 @@ pub(in crate::linker) fn special_property_lookup<'s, 'a>(
             for _ in 0..8 {
                 let mut key = String::new();
                 let mut fields = context
+                    .index
                     .by_qual
                     .get(crate::linker::model::types::qualified(
                         &mut key,

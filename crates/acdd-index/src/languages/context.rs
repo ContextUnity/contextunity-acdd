@@ -744,9 +744,11 @@ pub(crate) fn execute_call_rules<'source>(
             continue;
         }
         facts.push_semantic_fact(effective.fact(
-            ctx.owner,
-            position.row + ctx.offset + 1,
-            position.column,
+            crate::semantic::SemanticOccurrence {
+                owner_id: ctx.owner.to_owned(),
+                line: position.row + ctx.offset + 1,
+                column: position.column,
+            },
             literal.to_owned(),
             text(ctx.node, ctx.source).to_owned(),
             target,
@@ -797,9 +799,11 @@ pub(crate) fn file_providers(facts: &mut Facts, context: &LanguageContext) {
         };
         for literal in target.paths(&path, language.as_str()) {
             facts.push_semantic_fact(effective.fact(
-                &id,
-                1,
-                0,
+                crate::semantic::SemanticOccurrence {
+                    owner_id: id.clone(),
+                    line: 1,
+                    column: 0,
+                },
                 literal,
                 path.clone(),
                 target,
@@ -877,4 +881,15 @@ pub(crate) fn publish_scope_projections(
             output["fact_limit_exceeded"] = true.into();
         }
     }
+}
+
+/// Manifest rule inputs shared by route and projection extraction at one syntax node.
+#[derive(Clone, Copy)]
+pub struct RuleExtraction<'a> {
+    /// Language rule context for the indexed file.
+    pub rules: &'a LanguageContext,
+    /// Grammar-bound rule dispatch table.
+    pub rule_ir: &'a RuleIRHandle,
+    /// Lexical route registration context for the file.
+    pub routes: &'a super::routes::RouteContext,
 }

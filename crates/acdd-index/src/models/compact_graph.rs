@@ -219,6 +219,15 @@ pub struct CompactEdge {
     pub confidence: EdgeConfidence,
 }
 
+/// Borrowed handle to the edge just appended by [`CompactGraph::push_edge`].
+pub(crate) struct EdgeHandle<'g>(&'g mut CompactEdge);
+
+impl EdgeHandle<'_> {
+    pub(crate) fn confidence(self, confidence: EdgeConfidence) {
+        self.0.confidence = confidence;
+    }
+}
+
 impl TryFrom<&PublicEdge> for CompactEdge {
     type Error = InvalidEdgeTag;
 
@@ -377,7 +386,7 @@ impl CompactGraph {
         self.evidence_pool = hashbrown::HashSet::new();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Appends an exact edge; the returned handle lowers its confidence when the proof is weaker.
     pub(crate) fn push_edge<S, D, E, K>(
         &mut self,
         path: &str,
@@ -386,16 +395,14 @@ impl CompactGraph {
         kind: K,
         line: usize,
         evidence: E,
-        confidence: EdgeConfidence,
-    ) where
+    ) -> Option<EdgeHandle<'_>>
+    where
         S: SharedStr,
         D: SharedStr,
         E: Into<CompactTag>,
         K: Into<Option<EdgeKind>>,
     {
-        let Some(kind) = kind.into() else {
-            return;
-        };
+        let kind = kind.into()?;
         let path = self.shared_path(path);
         let src = shared_from_pool(&mut self.node_id_pool, src);
         let dst = shared_from_pool(&mut self.node_id_pool, dst);
@@ -406,8 +413,9 @@ impl CompactGraph {
             path,
             line,
             evidence: evidence.into(),
-            confidence,
+            confidence: EdgeConfidence::Exact,
         });
+        self.edges.last_mut().map(EdgeHandle)
     }
 
     pub(crate) fn push_coverage<P, S, E>(
@@ -441,15 +449,16 @@ impl CompactGraph {
         kind: K,
         confidence: EdgeConfidence,
     ) {
-        self.push_edge(
+        if let Some(edge) = self.push_edge(
             path,
             reference.source.as_str(),
             target,
             kind,
             reference.line,
             reference.expression.as_str(),
-            confidence,
-        );
+        ) {
+            edge.confidence(confidence);
+        }
     }
 
     pub fn reference_coverage<S: Into<CompactTag>>(
@@ -516,15 +525,7 @@ mod tests {
     #[test]
     fn push_edge_and_push_coverage_preserve_wire_parity() {
         let mut typed_graph = CompactGraph::default();
-        typed_graph.push_edge(
-            "a.rs",
-            "a",
-            "b",
-            EdgeKind::Calls,
-            1,
-            "call",
-            EdgeConfidence::Exact,
-        );
+        typed_graph.push_edge("a.rs", "a", "b", EdgeKind::Calls, 1, "call");
         typed_graph.push_coverage("a.rs", 1, "b", CoverageStatus::Resolved, "call");
         let mut wire_graph = CompactGraph::default();
         wire_graph

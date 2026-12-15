@@ -640,8 +640,7 @@ where
                 ctx.input.interner,
                 n,
                 q.tail,
-                ctx.input.by_module,
-                ctx.input.by_qual,
+                &ctx.input.index,
                 ctx.language_package_exports(),
                 lookup_key,
             ));
@@ -710,8 +709,7 @@ where
                         ctx.input.interner,
                         module,
                         q.tail,
-                        ctx.input.by_module,
-                        ctx.input.by_qual,
+                        &ctx.input.index,
                         ctx.language_package_exports(),
                         lookup_key,
                     ));

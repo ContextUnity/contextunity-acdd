@@ -22,9 +22,6 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
         dependency_registry,
         sort_per_file,
         occurrences,
-        by_id,
-        by_module,
-        profiles,
         semantic_context,
         prepared_semantic_facts,
         ..
@@ -65,7 +62,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
                 crate::typed_facts::decode_catalog_references(bytes, &facts.references)
             });
             let references = restored_references.as_deref().unwrap_or(&facts.references);
-            let profile = profiles.get(path).copied();
+            let profile = input.profiles.get(path).copied();
             let file_module: Cow<'_, str> = facts
                 .nodes
                 .iter()
@@ -106,8 +103,8 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
                         references,
                         dependencies: dependency_registry,
                         semantic_context,
-                        by_module,
-                        by_id,
+                        by_module: input.by_module,
+                        by_id: input.by_id,
                         prepared_semantic_facts,
                         graph: &mut file_resolver.graph,
                     },

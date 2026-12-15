@@ -12,18 +12,15 @@ use super::shared::{
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;
 use crate::{
-    db::writer::{self as db_writer, cache::ExtractionCache},
-    languages::dependency_registry::DependencyRegistry,
+    db::writer as db_writer,
     models::FileEntry,
     scanner::BuildCandidate,
     typed_facts::{SymbolCatalog, TypedFacts},
 };
-use acdd_core::config::Adapter;
 use acdd_core::file_roles::FileRoleClassifier;
 use anyhow::{bail, Context, Result};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
     sync::{atomic::Ordering, mpsc, Arc, Mutex},
     thread,
     time::Instant,
@@ -39,19 +36,15 @@ type CandidateExtraction = (
     String,
 );
 
-#[allow(clippy::too_many_arguments)]
 fn extract_candidate(
-    root: &Path,
-    candidate: BuildCandidate,
-    adapter: &Adapter,
-    dependencies: &DependencyRegistry,
+    worker: &ExtractionWorkerContext,
     classifier: &FileRoleClassifier,
-    extraction_cache: &ExtractionCache,
-    effective_ruleset_hash: &str,
+    candidate: BuildCandidate,
     source: &mut String,
 ) -> Result<CandidateExtraction> {
+    let adapter = &worker.adapter;
     let source_file = open_and_read_verified_source(
-        root,
+        &worker.root,
         adapter,
         &candidate.path,
         candidate.bytes,
@@ -72,12 +65,12 @@ fn extract_candidate(
         &file.digest,
         &file.path,
         &file.language,
-        effective_ruleset_hash,
+        &worker.effective_ruleset_hash,
         file.bytes,
         adapter.limits.max_file_bytes,
     );
     if let Some((mut facts, encoded, components, skeleton_blob)) =
-        extraction_cache.load_for_build(&key, cache_limit)
+        worker.extraction_cache.load_for_build(&key, cache_limit)
     {
         touch_cached_facts(&mut facts, file.mtime_ns);
         return Ok((file, facts, true, encoded, components, skeleton_blob, key));
@@ -88,7 +81,7 @@ fn extract_candidate(
         &file,
         source,
         &file.digest,
-        dependencies,
+        &worker.dependencies,
         &spec_paths,
         Some(&zones),
     )?;
@@ -289,19 +282,16 @@ pub(super) fn run_cold_pipeline(
 
 fn extraction_worker(context: ExtractionWorkerContext) {
     let ExtractionWorkerContext {
-        root,
-        adapter,
-        dependencies,
         extraction_cache,
-        effective_ruleset_hash,
         work_rx,
         result_tx,
         control,
         counters,
         test_hooks,
-    } = context;
+        ..
+    } = &context;
     let mut source = String::new();
-    let classifier = file_role_classifier(&adapter, &dependencies);
+    let classifier = file_role_classifier(&context.adapter, &context.dependencies);
     loop {
         let next = {
             let receiver = work_rx.lock().unwrap_or_else(|error| error.into_inner());
@@ -328,17 +318,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             hooks.overlap_barrier.wait();
         }
         let extraction_started = Instant::now();
-        let extracted = extract_candidate(
-            &root,
-            candidate,
-            &adapter,
-            &dependencies,
-            &classifier,
-            &extraction_cache,
-            &effective_ruleset_hash,
-            &mut source,
-        )
-        .and_then(
+        let extracted = extract_candidate(&context, &classifier, candidate, &mut source).and_then(
             |(file, mut facts, cache_hit, cached, components, cached_skeletons, key)| {
                 assign_file_component(&file.path, &mut facts, None);
                 let storage_rows = db_writer::prepare_catalog_storage_with_facts(&file, &facts)?;

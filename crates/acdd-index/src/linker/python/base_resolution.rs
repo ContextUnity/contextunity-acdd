@@ -2,11 +2,10 @@ use super::profile_linker::PYTHON_LINKER;
 use crate::interner::LinkerInterner;
 use crate::languages::{
     dependency_registry::DependencyRegistry,
-    profile::LanguageProfile,
-    types::{self as languages, ImportPath, LanguageFamily},
+    types::{self as languages, LanguageFamily},
 };
-use crate::linker::model::types::{qualified, NodeBindingIndex};
-use crate::linker::traits::{ImportContext, LanguageLinker, ModulesByNamespace, PackageExports};
+use crate::linker::model::types::{qualified, LinkerIndex, NodeBindingIndex};
+use crate::linker::traits::{ImportContext, LanguageLinker};
 use crate::models::{
     tags::{EdgeKind, LanguageId, NodeKind},
     Node, Reference,
@@ -74,14 +73,7 @@ fn collect_python_inheritance_imports<'a>(
 
 struct PythonBaseLookupCtx<'index, 'a> {
     interner: &'index LinkerInterner<'a>,
-    by_qual: &'index HashMap<&'a str, Vec<&'a Node>>,
-    node_bindings: &'index NodeBindingIndex,
-    node_rebindings: &'index NodeBindingIndex,
-    by_module: &'index HashMap<&'a str, Vec<&'a Node>>,
-    profiles: &'index HashMap<&'a str, &'static dyn LanguageProfile>,
-    normalized_imports: &'index HashMap<(&'a str, &'a str), Option<ImportPath>>,
-    modules_by_namespace: &'index ModulesByNamespace<'a>,
-    package_exports: &'index HashMap<&'static str, PackageExports<'a>>,
+    index: LinkerIndex<'a>,
     dependency_registry: &'a DependencyRegistry,
     inheritance_imports: &'index HashMap<(&'a str, &'a str, &'a str), Vec<&'a Reference>>,
 }
@@ -94,10 +86,11 @@ fn resolve_python_imported_base<'a>(
     key: &mut String,
 ) -> crate::linker::python::receivers::Base<'a> {
     use crate::linker::python::receivers::Base;
-    let Some(_profile) = ctx.profiles.get(class.path.as_str()).copied() else {
+    let Some(_profile) = ctx.index.profiles.get(class.path.as_str()).copied() else {
         return Base::Unknown;
     };
     let normalized = ctx
+        .index
         .normalized_imports
         .get(&(
             class.path.as_str(),
@@ -108,6 +101,7 @@ fn resolve_python_imported_base<'a>(
         return Base::Unknown;
     };
     let mut modules: Vec<_> = ctx
+        .index
         .modules_by_namespace
         .get(&LanguageFamily("python"))
         .and_then(|all_namespaces| all_namespaces.get(&normalized.namespace))
@@ -136,17 +130,17 @@ fn resolve_python_imported_base<'a>(
         family: LanguageFamily("python"),
         modules: &mut modules,
         candidates: &mut targets,
-        modules_by_namespace: ctx.modules_by_namespace,
-        by_module: ctx.by_module,
-        by_qual: ctx.by_qual,
-        package_exports: &ctx.package_exports["python"],
+        modules_by_namespace: ctx.index.modules_by_namespace,
+        by_module: ctx.index.by_module,
+        by_qual: ctx.index.by_qual,
+        package_exports: &ctx.index.package_exports["python"],
         lookup_key: key,
     });
     if !tail.is_empty() {
         targets = targets
             .iter()
             .flat_map(|target| {
-                nodes_by_qualname(ctx.by_qual, &format!("{}.{}", target.qualname, tail))
+                nodes_by_qualname(ctx.index.by_qual, &format!("{}.{}", target.qualname, tail))
                     .filter(move |node| node.path == target.path)
             })
             .collect();
@@ -196,18 +190,19 @@ fn resolve_python_base<'a>(
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         if scope_has_binding(
-            ctx.by_qual,
+            ctx.index.by_qual,
             ctx.interner,
-            ctx.node_rebindings,
+            ctx.index.node_rebindings,
             &class.path,
             scope,
             head_id,
         ) {
             return Base::Unknown;
         }
-        let local: Vec<_> = nodes_by_qualname(ctx.by_qual, qualified(&mut key, scope, expression))
-            .filter(|node| node.path == class.path && node.kind == NodeKind::Class)
-            .collect();
+        let local: Vec<_> =
+            nodes_by_qualname(ctx.index.by_qual, qualified(&mut key, scope, expression))
+                .filter(|node| node.path == class.path && node.kind == NodeKind::Class)
+                .collect();
         if local.len() == 1 {
             if imports
                 .iter()
@@ -227,9 +222,9 @@ fn resolve_python_base<'a>(
             let import = imports[0];
             if import.line > class.line
                 || scope_has_binding(
-                    ctx.by_qual,
+                    ctx.index.by_qual,
                     ctx.interner,
-                    ctx.node_rebindings,
+                    ctx.index.node_rebindings,
                     &class.path,
                     scope,
                     head_id,
@@ -240,9 +235,9 @@ fn resolve_python_base<'a>(
             return resolve_python_imported_base(ctx, class, import, tail, &mut key);
         }
         if scope_has_binding(
-            ctx.by_qual,
+            ctx.index.by_qual,
             ctx.interner,
-            ctx.node_bindings,
+            ctx.index.node_bindings,
             &class.path,
             scope,
             head_id,
@@ -259,34 +254,18 @@ fn resolve_python_base<'a>(
 }
 
 /// Builds Python class-hierarchy receiver lookups using indexed imports and workspace bindings.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_python_receivers<'index, 'a>(
+pub(in crate::linker) fn build_python_receivers<'a>(
     all: &'a (dyn crate::FactsLookup + Sync),
     interner: &LinkerInterner<'a>,
-    by_id: &'index HashMap<crate::interner::SymbolId, &'a Node>,
-    by_qual: &'index HashMap<&'a str, Vec<&'a Node>>,
-    node_bindings: &'index NodeBindingIndex,
-    node_rebindings: &'index NodeBindingIndex,
-    by_module: &'index HashMap<&'a str, Vec<&'a Node>>,
-    profiles: &'index HashMap<&'a str, &'static dyn LanguageProfile>,
-    normalized_imports: &'index HashMap<(&'a str, &'a str), Option<ImportPath>>,
-    modules_by_namespace: &'index ModulesByNamespace<'a>,
-    package_exports: &'index HashMap<&'static str, PackageExports<'a>>,
+    index: LinkerIndex<'a>,
     dependency_registry: &'a DependencyRegistry,
 ) -> crate::linker::python::receivers::PythonReceivers<'a> {
     use crate::linker::python::receivers::PythonReceivers;
 
-    let inheritance_imports = collect_python_inheritance_imports(all, interner, by_id);
+    let inheritance_imports = collect_python_inheritance_imports(all, interner, index.by_id);
     let lookup_ctx = PythonBaseLookupCtx {
         interner,
-        by_qual,
-        node_bindings,
-        node_rebindings,
-        by_module,
-        profiles,
-        normalized_imports,
-        modules_by_namespace,
-        package_exports,
+        index,
         dependency_registry,
         inheritance_imports: &inheritance_imports,
     };

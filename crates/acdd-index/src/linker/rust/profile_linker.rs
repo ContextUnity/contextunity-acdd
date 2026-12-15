@@ -100,17 +100,14 @@ fn builtin_receiver_key(raw: &str) -> Option<&'static str> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn resolve_visible_macro<'a>(
     facts: &'a Facts,
     owner_mod: &'a Node,
     macro_raw: &str,
-    by_qual: &HashMap<&str, Vec<&'a Node>>,
-    modules_by_ns: &HashMap<&str, Vec<&'a Node>>,
+    tables: &RustMemberBuildTables<'a>,
     forwarding: &RustForwarding<'a>,
     crate_exported_macros: &HashMap<(&str, &str), Vec<&'a Node>>,
     dependencies: &DependencyRegistry,
-    profile_paths: &[&str],
 ) -> Option<&'a Node> {
     let normalized_macro = macro_raw
         .strip_prefix("$crate::")
@@ -122,7 +119,7 @@ fn resolve_visible_macro<'a>(
         .split_once("/src/")
         .map_or("", |(prefix, _)| prefix);
     let collect_forwarded = |mod_qual: &str, mac_name: &str, out: &mut Vec<&'a Node>| {
-        for provider in modules_by_ns.get(mod_qual).into_iter().flatten() {
+        for provider in tables.modules_by_ns.get(mod_qual).into_iter().flatten() {
             for (name, targets) in forwarding.visible_bindings(provider, &owner_mod.qualname) {
                 if name == mac_name {
                     out.extend(
@@ -140,9 +137,10 @@ fn resolve_visible_macro<'a>(
             scope_qual,
             target_expr,
             dependencies,
-            profile_paths,
+            &tables.profile_paths,
         );
-        for cand in by_qual
+        for cand in tables
+            .by_qual
             .get(qual.as_str())
             .into_iter()
             .flatten()
@@ -159,7 +157,7 @@ fn resolve_visible_macro<'a>(
                 scope_qual,
                 mod_expr,
                 dependencies,
-                profile_paths,
+                &tables.profile_paths,
             );
             collect_forwarded(mod_qual.as_str(), mac_name, out);
             if mod_expr == "crate" {
@@ -180,7 +178,8 @@ fn resolve_visible_macro<'a>(
         while !scope.is_empty() {
             let qual = format!("{scope}.{normalized_macro}");
             candidates.extend(
-                by_qual
+                tables
+                    .by_qual
                     .get(qual.as_str())
                     .into_iter()
                     .flatten()
@@ -211,7 +210,7 @@ fn resolve_visible_macro<'a>(
                     &import_scope.qualname,
                     target_expr.strip_suffix('*').unwrap_or(target_expr),
                     dependencies,
-                    profile_paths,
+                    &tables.profile_paths,
                 );
                 collect_forwarded(target_ns.as_str(), &normalized_macro, &mut candidates);
             }
@@ -1065,12 +1064,10 @@ fn apply_macro_type_invocations<'a>(
                     facts,
                     owner_mod,
                     macro_raw,
-                    &tables.by_qual,
-                    &tables.modules_by_ns,
+                    tables,
                     forwarding,
                     &crate_exported_macros,
                     dependencies,
-                    &tables.profile_paths,
                 ) else {
                     continue;
                 };

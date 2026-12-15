@@ -32,6 +32,21 @@ pub type PackageExports<'a> = HashMap<PathId, HashMap<SymbolId, Option<&'a Node>
 /// Cross-file indexes available while resolving one import reference.
 pub type ModulesByNamespace<'a> = HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>;
 
+/// Borrowed lookup indexes shared by reference resolution and semantic admission.
+#[derive(Clone, Copy)]
+pub(crate) struct LinkerIndex<'a> {
+    pub(in crate::linker) by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
+    pub(in crate::linker) by_id: &'a HashMap<SymbolId, &'a Node>,
+    pub(in crate::linker) by_module: &'a HashMap<&'a str, Vec<&'a Node>>,
+    pub(in crate::linker) node_bindings: &'a NodeBindingIndex,
+    pub(in crate::linker) node_rebindings: &'a NodeBindingIndex,
+    pub(in crate::linker) profiles:
+        &'a HashMap<&'a str, &'static dyn crate::languages::LanguageProfile>,
+    pub(in crate::linker) normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
+    pub(in crate::linker) modules_by_namespace: &'a ModulesByNamespace<'a>,
+    pub(in crate::linker) package_exports: &'a HashMap<&'static str, PackageExports<'a>>,
+}
+
 /// Read-only property lookup interface decoupled from full semantic context.
 // Public until Wave 2a narrows LanguageLinker to pub(crate).
 pub trait BuiltinPropertyLookup {

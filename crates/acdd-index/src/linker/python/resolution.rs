@@ -166,17 +166,19 @@ pub(in crate::linker) fn pathlib_member(
         .then_some(canonical)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::linker) fn imported_module_member<'a>(
     profile: Option<&dyn LanguageProfile>,
     module: &'a Node,
     tail: &str,
-    node_rebindings: &crate::linker::model::types::NodeBindingIndex,
-    interner: &LinkerInterner<'_>,
-    by_qual: &HashMap<&'a str, Vec<&'a Node>>,
     lookup_key: &mut String,
     member_lookup: &LanguageMemberLookup<'_, 'a>,
 ) -> Option<receivers::PythonReceiverMember<'a>> {
+    let context = member_lookup.context();
+    let (node_rebindings, interner, by_qual) = (
+        context.index.node_rebindings,
+        context.interner,
+        context.index.by_qual,
+    );
     if !profile.is_some_and(|profile| profile.id() == "python")
         || module.kind != crate::models::tags::NodeKind::Module
         || module.language != crate::models::tags::LanguageId::Python
@@ -279,7 +281,8 @@ fn is_super_shadowed<'a>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Resolves a call-result receiver hint (`callee().member`) on a Python reference;
+/// other hints stay `Unknown`.
 fn resolve_python_call_result_member<
     'ctx,
     'a,
@@ -291,11 +294,7 @@ fn resolve_python_call_result_member<
     ExternalFor,
 >(
     context: &PythonResolutionView<'ctx, 'a, 'keys>,
-    profile: &'static dyn crate::languages::LanguageProfile,
-    owner_and_id: (Option<crate::interner::SymbolId>, Option<&'a Node>),
     reference: &Reference,
-    callee: &str,
-    member: &str,
     path_constructor_aliases: &HashMap<(&str, &str), &Reference>,
     candidates: &mut Vec<&'a Node>,
     lookup_key: &mut String,
@@ -319,7 +318,19 @@ where
 {
     let input = context.input;
     let path = context.path;
-    let (_, owner) = owner_and_id;
+    let Some(
+        ReceiverHint::CallResult { callee, member }
+        | ReceiverHint::TypedCallResult {
+            value: crate::semantic::ValueExpr::Call { callee, site: None },
+            member,
+        },
+    ) = reference.receiver_hint.as_ref()
+    else {
+        return receivers::PythonReceiverMember::Unknown;
+    };
+    let owner = input
+        .interner
+        .lookup_node(input.by_id, reference.source.as_str());
     let (head, tail) = callee.split_once('.').unwrap_or((callee, ""));
     let head_id = input.interner.lookup_symbol(head);
     let mut scope = owner.map_or(context.file_module, |owner| owner.qualname.as_str());
@@ -406,9 +417,13 @@ where
                 .get(&(scope, head))
                 .filter(|import| import.line == *import_line)
             {
-                if let Some(canonical) =
-                    pathlib_member(Some(profile), origin, &import.expression, tail, member)
-                {
+                if let Some(canonical) = pathlib_member(
+                    input.profiles.get(path).copied(),
+                    origin,
+                    &import.expression,
+                    tail,
+                    member,
+                ) {
                     return receivers::PythonReceiverMember::External(
                         origin.as_str(),
                         *import_line,
@@ -508,20 +523,10 @@ where
                 }
             }
         }
-        Some(
-            ReceiverHint::CallResult { callee, member }
-            | ReceiverHint::TypedCallResult {
-                value: crate::semantic::ValueExpr::Call { callee, site: None },
-                member,
-            },
-        ) => {
+        _ => {
             computed = resolve_python_call_result_member(
                 context,
-                profile,
-                (owner_id, owner),
                 reference,
-                callee,
-                member,
                 path_constructor_aliases,
                 candidates,
                 lookup_key,
@@ -529,7 +534,6 @@ where
                 &mut external_for,
             );
         }
-        _ => {}
     }
 
     (computed, literal_builtin)

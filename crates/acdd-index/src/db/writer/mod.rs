@@ -189,7 +189,7 @@ fn load_composed_sources(
     Ok(sources)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Restores one staged catalog chunk and returns its files with the payload restore time.
 fn load_staged_catalog_chunk(
     chunk_tx: &Connection,
     chunk: &[FileEntry],
@@ -198,8 +198,8 @@ fn load_staged_catalog_chunk(
     payload_spool: Option<&File>,
     composed_sources: &BTreeMap<String, CatalogStoragePayload>,
     logical_commitments: &mut BTreeMap<&'static str, BTreeMap<String, String>>,
-    restore_payload_ms: &mut f64,
-) -> Result<Vec<LoadedCatalogFile>> {
+) -> Result<(Vec<LoadedCatalogFile>, f64)> {
+    let mut restore_payload_ms = 0.0;
     let mut db_blobs = hashbrown::HashMap::new();
     let mut staged = Vec::with_capacity(chunk.len());
     for file in chunk {
@@ -278,10 +278,10 @@ fn load_staged_catalog_chunk(
                         .context("missing prepared commitment domain")?,
                 );
         }
-        *restore_payload_ms += elapsed_ms;
+        restore_payload_ms += elapsed_ms;
         loaded.push(file);
     }
-    Ok(loaded)
+    Ok((loaded, restore_payload_ms))
 }
 
 /// Populates an index with staged payloads.
@@ -433,7 +433,7 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                 entries,
                 &facts,
                 &mut |chunk_tx, chunk, facts| {
-                    load_staged_catalog_chunk(
+                    let (loaded, elapsed_ms) = load_staged_catalog_chunk(
                         chunk_tx,
                         chunk,
                         facts,
@@ -441,8 +441,9 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
                         payload_spool.as_ref(),
                         &composed_sources,
                         &mut logical_commitments,
-                        &mut restore_payload_ms,
-                    )
+                    )?;
+                    restore_payload_ms += elapsed_ms;
+                    Ok(loaded)
                 },
                 &graph_ranks,
                 build_inputs.schema_ready,

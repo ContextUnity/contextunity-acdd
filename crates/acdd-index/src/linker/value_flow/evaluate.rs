@@ -9,6 +9,13 @@ use crate::semantic::{SourcePosition, ValueExpr, ValueFlowFacts};
 use hashbrown::HashMap;
 use std::{borrow::Cow, sync::Arc};
 
+/// Shared inputs for one value-expression evaluation.
+pub(super) struct EvalEnv<'e, 'a, 't, R> {
+    resolver: &'e R,
+    definitions: Option<&'e Definitions<'a>>,
+    trace: Option<&'e ReadTrace<'a, 't>>,
+}
+
 impl<'a> ValueFlowIndex<'a> {
     pub fn resolve_value(
         &self,
@@ -60,6 +67,11 @@ impl<'a> ValueFlowIndex<'a> {
         }) {
             return result;
         }
+        let env = EvalEnv {
+            resolver,
+            definitions,
+            trace,
+        };
         match value {
             ValueExpr::Annotated { type_expr } => {
                 resolve_type(owner, type_expr, at, resolver, self.limits)
@@ -106,20 +118,14 @@ impl<'a> ValueFlowIndex<'a> {
                 false,
                 crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker()),
             ),
-            ValueExpr::Call { callee, site } => self.evaluate_call(
-                owner,
-                callee,
-                site.as_ref(),
-                at,
-                resolver,
-                definitions,
-                trace,
-            ),
+            ValueExpr::Call { callee, site } => {
+                self.evaluate_call(owner, callee, site.as_ref(), at, &env)
+            }
             ValueExpr::Field { receiver, member } => {
                 self.evaluate_field(owner, receiver, member, at, resolver, trace)
             }
             ValueExpr::Project { value, member } => {
-                self.evaluate_project(owner, value, member, at, resolver, definitions, trace)
+                self.evaluate_project(owner, value, member, at, &env)
             }
             ValueExpr::Object {
                 members,
@@ -129,16 +135,7 @@ impl<'a> ValueFlowIndex<'a> {
                 callee,
                 arg_index,
                 param_index,
-            } => self.evaluate_callback_param(
-                owner,
-                callee,
-                *arg_index,
-                *param_index,
-                at,
-                resolver,
-                definitions,
-                trace,
-            ),
+            } => self.evaluate_callback_param(owner, callee, *arg_index, *param_index, at, &env),
             _ => TypeTarget::Unknown,
         }
     }
@@ -173,17 +170,17 @@ impl<'a> ValueFlowIndex<'a> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_call(
+    fn evaluate_call<R: SemanticResolver<'a>>(
         &self,
         owner: &'a Node,
         callee: &str,
         site: Option<&crate::semantic::CallSiteEvidence>,
         at: SourcePosition,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: Option<&Definitions<'a>>,
-        trace: Option<&ReadTrace<'a, '_>>,
+        env: &EvalEnv<'_, 'a, '_, R>,
     ) -> TypeTarget<'a> {
+        let EvalEnv {
+            resolver, trace, ..
+        } = *env;
         if self
             .lookup(owner, callee, at, trace)
             .is_some_and(|receiver| {
@@ -199,15 +196,7 @@ impl<'a> ValueFlowIndex<'a> {
         }
         let at = site.map_or(at, |site| site.position);
         if let Some(receiver_expr) = site.and_then(|site| site.receiver.as_deref()) {
-            return self.evaluate_member_call(
-                owner,
-                callee,
-                receiver_expr,
-                at,
-                resolver,
-                definitions,
-                trace,
-            );
+            return self.evaluate_member_call(owner, callee, receiver_expr, at, env);
         }
         if let Some(target) = resolver.resolve_factory_result(owner, callee, at) {
             return target;
@@ -265,17 +254,19 @@ impl<'a> ValueFlowIndex<'a> {
             .unwrap_or(TypeTarget::Unknown)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_member_call(
+    fn evaluate_member_call<R: SemanticResolver<'a>>(
         &self,
         owner: &'a Node,
         callee: &str,
         receiver_expr: &ValueExpr,
         at: SourcePosition,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: Option<&Definitions<'a>>,
-        trace: Option<&ReadTrace<'a, '_>>,
+        env: &EvalEnv<'_, 'a, '_, R>,
     ) -> TypeTarget<'a> {
+        let EvalEnv {
+            resolver,
+            definitions,
+            trace,
+        } = *env;
         let linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
         let eval = crate::languages::profile::CallEvalContext {
@@ -371,17 +362,19 @@ impl<'a> ValueFlowIndex<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_project(
+    fn evaluate_project<R: SemanticResolver<'a>>(
         &self,
         owner: &'a Node,
         value: &ValueExpr,
         member: &str,
         at: SourcePosition,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: Option<&Definitions<'a>>,
-        trace: Option<&ReadTrace<'a, '_>>,
+        env: &EvalEnv<'_, 'a, '_, R>,
     ) -> TypeTarget<'a> {
+        let EvalEnv {
+            resolver,
+            definitions,
+            trace,
+        } = *env;
         let language_linker =
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
         let source = self.evaluate_tracked(owner, value, at, resolver, definitions, trace);
@@ -571,18 +564,20 @@ impl<'a> ValueFlowIndex<'a> {
         TypeTarget::Object(Arc::new(resolved))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn evaluate_callback_param(
+    fn evaluate_callback_param<R: SemanticResolver<'a>>(
         &self,
         owner: &'a Node,
         callee_expr: &ValueExpr,
         arg_index: usize,
         param_index: usize,
         at: SourcePosition,
-        resolver: &impl SemanticResolver<'a>,
-        definitions: Option<&Definitions<'a>>,
-        trace: Option<&ReadTrace<'a, '_>>,
+        env: &EvalEnv<'_, 'a, '_, R>,
     ) -> TypeTarget<'a> {
+        let EvalEnv {
+            resolver,
+            definitions,
+            trace,
+        } = *env;
         let ValueExpr::Call { callee, site } = callee_expr else {
             return TypeTarget::Unknown;
         };

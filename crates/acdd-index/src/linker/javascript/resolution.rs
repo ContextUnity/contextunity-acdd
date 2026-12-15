@@ -4,15 +4,10 @@ use crate::interner::SymbolId;
 use crate::languages::LanguageProfile;
 #[cfg(feature = "lang-typescript")]
 use crate::linker::resolution::input::ResolutionInput;
-use crate::linker::semantic_context::Context;
 use crate::linker::traits::{LanguageLinker, PackageExports};
 #[cfg(feature = "lang-typescript")]
 use crate::linker::value_flow;
-#[cfg(feature = "lang-typescript")]
-use crate::models::compact_graph::CompactGraph;
 use crate::models::{Facts, Node, Reference};
-#[cfg(feature = "lang-typescript")]
-use crate::semantic::ObjectOwnershipFact;
 use hashbrown::HashMap;
 #[cfg(feature = "lang-typescript")]
 use hashbrown::HashSet;
@@ -168,18 +163,19 @@ fn object_factory_binding_shadowed<'a>(
 }
 
 #[cfg(feature = "lang-typescript")]
-#[allow(clippy::too_many_arguments)]
 pub(in crate::linker) fn object_factory_this_member<'a>(
-    input: &ResolutionInput<'a>,
-    path: &str,
-    reference: &Reference,
-    aliases: &HashMap<&str, HashMap<&str, Vec<&'a Node>>>,
-    object_ownership: impl Fn(&Node) -> Option<&'a ObjectOwnershipFact>,
-    lexical_this_calls: &HashSet<(&str, usize, usize, &str)>,
-    language_context: &crate::languages::LanguageContext,
-    activation_signals: &crate::languages::manifests::semantic::FileActivationSignals,
-    graph: &mut CompactGraph,
+    context: &mut crate::linker::traits::ObjectReference<'a, '_, '_>,
 ) -> bool {
+    let crate::linker::traits::ObjectReference {
+        phase,
+        aliases,
+        ownership: object_ownership,
+        calls: lexical_this_calls,
+        language_context,
+        activation_signals,
+    } = context;
+    let (input, path, reference) = (phase.input, phase.path, phase.reference);
+    let graph = &mut *phase.graph;
     if !matches!(reference.kind.as_str(), "calls" | "references" | "mutates") {
         return false;
     }
@@ -381,22 +377,17 @@ pub(crate) fn builtin_origin<'a>(
     }))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::linker) fn commonjs_default_callable<'a>(
-    reference: &Reference,
-    profile: Option<&dyn LanguageProfile>,
+    phase: &crate::linker::traits::ReferencePhase<'a, '_>,
     first: &str,
-    owner: Option<&Node>,
     facts: &Facts,
     imported: &[&'a Node],
-    context: &Context<'a>,
-    interner: &LinkerInterner<'a>,
     linker: &dyn LanguageLinker,
-    by_module: &HashMap<&'a str, Vec<&'a Node>>,
-    by_qual: &HashMap<&'a str, Vec<&'a Node>>,
     package_exports: &PackageExports<'a>,
     lookup_key: &mut String,
 ) -> Option<&'a Node> {
+    let (reference, profile, owner) = (phase.reference, phase.profile, phase.owner);
+    let (context, interner) = (phase.input.semantic_context, phase.input.interner);
     if !matches!(reference.kind.as_str(), "calls" | "handles")
         || !profile.is_some_and(|profile| profile.id() == "javascript")
     {
@@ -415,8 +406,7 @@ pub(in crate::linker) fn commonjs_default_callable<'a>(
         interner,
         module,
         "default",
-        by_module,
-        by_qual,
+        &phase.input.index,
         package_exports,
         lookup_key,
     );

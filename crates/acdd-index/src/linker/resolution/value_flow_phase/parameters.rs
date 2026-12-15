@@ -279,13 +279,14 @@ where
                 spec.language_linker
                     .external_parameter_annotation(
                         ctx.profile,
-                        spec.raw_annotation,
-                        spec.raw_head,
-                        spec.head,
-                        spec.member,
+                        &crate::languages::ParameterAnnotation {
+                            raw: spec.raw_annotation,
+                            raw_head: spec.raw_head,
+                            head: spec.head,
+                            try_qualified,
+                        },
                         ctx.path,
                         ctx.input.dependency_registry,
-                        try_qualified,
                     )
                     .unwrap_or(ReceiverType::Unknown)
             }

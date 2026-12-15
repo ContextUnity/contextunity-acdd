@@ -317,7 +317,6 @@ impl<'a> ValueFlowIndex<'a> {
             &mut field_events,
             resolver,
             &definitions,
-            limits,
         );
         index.compute_call_result_hints(all, interner, by_id, resolver, limits);
         index
@@ -695,7 +694,6 @@ impl<'a> ValueFlowIndex<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_fixed_point_iteration(
         &mut self,
         owners: &[&'a Node],
@@ -709,8 +707,8 @@ impl<'a> ValueFlowIndex<'a> {
         )],
         resolver: &impl SemanticResolver<'a>,
         definitions: &Definitions<'a>,
-        limits: SemanticLimits,
     ) {
+        let alias_depth = self.limits.alias_depth;
         let inferred = collect_inferred_returns(owners, raw, &self.scopes);
         let replay_events = collect_replay_events(owners, ordered, &self.scopes);
         let mut epochs = Epochs::default();
@@ -720,7 +718,7 @@ impl<'a> ValueFlowIndex<'a> {
             (0..replay_events.len()).map(|_| None).collect();
         let mut field_reads: Vec<Option<ReadEpochs<'a>>> =
             (0..field_events.len()).map(|_| None).collect();
-        for iteration in 0..limits.alias_depth.min(8) {
+        for iteration in 0..alias_depth.min(8) {
             if !self.step_inferred_returns(
                 &inferred,
                 &mut inferred_reads,
