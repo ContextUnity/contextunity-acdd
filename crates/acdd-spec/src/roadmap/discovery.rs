@@ -505,7 +505,9 @@ pub(super) fn discover_specs_across_worktrees(
             if !is_primary_or_current && !is_active {
                 continue;
             }
-            let collection_name = resolve_collection_name(collections, &item.rel_path);
+            let collection_name =
+                crate::discovery::match_spec_collection(collections, &item.rel_path)
+                    .unwrap_or_else(|| "specs".to_owned());
             let (effective_spec, roadmap_visible) =
                 resolve_effective_spec_meta(&item.doc, &collection_name, collections);
             copies_by_id
@@ -616,7 +618,8 @@ pub(super) fn checkout_specs_from(
     let mut files = Vec::with_capacity(specs.len());
     for item in specs {
         files.push((
-            resolve_collection_name(collections, &item.rel_path),
+            crate::discovery::match_spec_collection(collections, &item.rel_path)
+                .unwrap_or_else(|| "specs".to_owned()),
             item.rel_path.clone(),
         ));
         active_docs.push(item.doc.clone());
@@ -689,11 +692,6 @@ fn resolve_effective_spec_meta(
         }
         Err(_) => (collection.to_owned(), true),
     }
-}
-
-fn resolve_collection_name(collections: &BTreeMap<String, SpecConfig>, rel_path: &str) -> String {
-    crate::discovery::match_spec_collection(collections, rel_path)
-        .unwrap_or_else(|| "specs".to_owned())
 }
 
 pub(super) fn effective_spec_globs(doc: &SpecDocument) -> Vec<String> {

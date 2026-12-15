@@ -78,16 +78,13 @@ pub fn is_safe_path_segment_id(segment: &str) -> bool {
         && !trimmed.contains("..")
 }
 
-fn delta_err(msg: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::SpecSchemaInvalid, msg)
-}
-
 fn validate_non_empty_id(id: &str, label: &str) -> Result<(), AcddError> {
     let trimmed = id.trim();
     if trimmed.is_empty() || trimmed != id {
-        return Err(delta_err(format!(
-            "{label} entry id '{id}' must be non-empty without surrounding whitespace"
-        )));
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!("{label} entry id '{id}' must be non-empty without surrounding whitespace"),
+        ));
     }
     Ok(())
 }
@@ -97,16 +94,22 @@ pub fn validate_spec_deltas(deltas: &[SpecDelta]) -> Result<(), AcddError> {
     for (idx, delta) in deltas.iter().enumerate() {
         let ctx = format!("spec_deltas[{idx}]");
         if !is_safe_path_segment_id(&delta.target) {
-            return Err(delta_err(format!(
-                "{ctx}.target '{}' must be a safe non-empty spec identifier",
-                delta.target
-            )));
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "{ctx}.target '{}' must be a safe non-empty spec identifier",
+                    delta.target
+                ),
+            ));
         }
         if delta.field.trim().is_empty() || delta.field.trim() != delta.field {
-            return Err(delta_err(format!(
-                "{ctx}.field '{}' must be non-empty without surrounding whitespace",
-                delta.field
-            )));
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "{ctx}.field '{}' must be non-empty without surrounding whitespace",
+                    delta.field
+                ),
+            ));
         }
         let mut added_set = BTreeSet::new();
         for id in &delta.added {
@@ -116,17 +119,21 @@ pub fn validate_spec_deltas(deltas: &[SpecDelta]) -> Result<(), AcddError> {
         for (id, mod_spec) in &delta.modified {
             validate_non_empty_id(id, &format!("{ctx}.modified"))?;
             if mod_spec.now.trim().is_empty() {
-                return Err(delta_err(format!(
-                    "{ctx}.modified.{id}.now must be non-empty"
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!("{ctx}.modified.{id}.now must be non-empty"),
+                ));
             }
         }
         for id in &delta.removed {
             validate_non_empty_id(id, &format!("{ctx}.removed"))?;
             if added_set.contains(id.as_str()) || delta.modified.contains_key(id.as_str()) {
-                return Err(delta_err(format!(
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
                     "{ctx}: entry '{id}' cannot appear in both 'removed' and 'added'/'modified'"
-                )));
+                ),
+                ));
             }
         }
     }

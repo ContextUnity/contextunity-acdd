@@ -11,7 +11,7 @@ parsing/validation/roadmap in [`crates/acdd-spec`](../../crates/acdd-spec/src/li
 and leaf contracts in [`crates/acdd-core`](../../crates/acdd-core/src/lib.rs)
 ([ADR 0003](../adr/0003-unified-profile-graph-and-state-machine.md)).
 Domain-specific code/docs hooks (`call:`, `checks:`, `context:`, and `<domain>_<name>`
-plugin tools) connect through [`DomainProvider`](../../crates/acdd-core/src/ports.rs)
+plugin tools) connect through [`DomainProvider`](../../crates/acdd-core/src/ports/mod.rs)
 implementations in [`src/state_bridge/`](../../src/state_bridge/mod.rs)
 ([ADR 0004](../adr/0004-domain-provider-spi-and-plugin-tools.md)).
 

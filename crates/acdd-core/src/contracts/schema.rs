@@ -119,9 +119,19 @@ impl SchemaDef {
 
     /// Construct an `"array"` schema with the given item schema.
     pub fn array(items: SchemaDef) -> Self {
-        let mut schema = Self::of_type("array");
-        schema.items = Some(Box::new(items));
-        schema
+        Self {
+            schema_type: "array".to_owned(),
+            properties: BTreeMap::new(),
+            required: Vec::new(),
+            additional_properties: None,
+            items: Some(Box::new(items)),
+            enum_values: None,
+            const_value: None,
+            min_length: None,
+            minimum: None,
+            min_properties: None,
+            min_items: None,
+        }
     }
 
     /// Construct a `"string"` schema that rejects the empty string.
@@ -151,44 +161,58 @@ impl SchemaDef {
     /// Validate that this `SchemaDef` itself is structurally sound.
     pub fn validate_schema(&self, path: &str) -> Result<(), AcddError> {
         if self.enum_values.as_ref().is_some_and(Vec::is_empty) {
-            return Err(schema_err(format!("{path}.enum must not be empty")));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.enum must not be empty"),
+            ));
         }
         if self.min_length.is_some() && self.schema_type != "string" {
-            return Err(schema_err(format!(
-                "{path}.minLength is only valid when type is 'string'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minLength is only valid when type is 'string'"),
+            ));
         }
         if let Some(min) = self.minimum {
             if self.schema_type != "integer" && self.schema_type != "number" {
-                return Err(schema_err(format!(
-                    "{path}.minimum is only valid when type is 'integer' or 'number'"
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{path}.minimum is only valid when type is 'integer' or 'number'"),
+                ));
             }
             if !min.is_finite() {
-                return Err(schema_err(format!("{path}.minimum must be finite")));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{path}.minimum must be finite"),
+                ));
             }
         }
         if self.min_properties.is_some() && self.schema_type != "object" {
-            return Err(schema_err(format!(
-                "{path}.minProperties is only valid when type is 'object'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minProperties is only valid when type is 'object'"),
+            ));
         }
         if self.min_items.is_some() && self.schema_type != "array" {
-            return Err(schema_err(format!(
-                "{path}.minItems is only valid when type is 'array'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{path}.minItems is only valid when type is 'array'"),
+            ));
         }
 
         match self.schema_type.as_str() {
             "object" => {
                 if self.items.is_some() {
-                    return Err(schema_err(format!("{path}.items is only valid for arrays")));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{path}.items is only valid for arrays"),
+                    ));
                 }
                 for req in &self.required {
                     if !self.properties.contains_key(req) {
-                        return Err(schema_err(format!(
-                            "{path}.required references undefined property '{req}'"
-                        )));
+                        return Err(AcddError::new(
+                            ErrorCode::WorkflowSchemaInvalid,
+                            format!("{path}.required references undefined property '{req}'"),
+                        ));
                     }
                 }
                 if let Some(AdditionalPropertiesDef::Schema(extra)) = &self.additional_properties {
@@ -203,12 +227,16 @@ impl SchemaDef {
                     || !self.required.is_empty()
                     || self.additional_properties.is_some()
                 {
-                    return Err(schema_err(format!(
-                        "{path} array schema cannot declare object fields"
-                    )));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{path} array schema cannot declare object fields"),
+                    ));
                 }
                 let Some(items) = &self.items else {
-                    return Err(schema_err(format!("{path}.items is required for arrays")));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{path}.items is required for arrays"),
+                    ));
                 };
                 items.validate_schema(&format!("{path}.items"))?;
             }
@@ -218,13 +246,17 @@ impl SchemaDef {
                     || self.items.is_some()
                     || self.additional_properties.is_some()
                 {
-                    return Err(schema_err(format!(
-                        "{path} scalar schema cannot declare container fields"
-                    )));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{path} scalar schema cannot declare container fields"),
+                    ));
                 }
             }
             other => {
-                return Err(schema_err(format!("{path}.type '{other}' is unsupported")));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{path}.type '{other}' is unsupported"),
+                ));
             }
         }
 
@@ -452,10 +484,6 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
         }
     }
     dp[n][m]
-}
-
-fn schema_err(message: String) -> AcddError {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, message)
 }
 
 #[cfg(test)]

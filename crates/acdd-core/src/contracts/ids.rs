@@ -9,12 +9,6 @@ use std::str::FromStr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdError(String);
 
-impl IdError {
-    fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
 impl fmt::Display for IdError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -33,12 +27,12 @@ impl From<IdError> for AcddError {
 pub fn validate_standard_ident(raw: &str, kind: &'static str) -> Result<(), IdError> {
     let bytes = raw.as_bytes();
     if bytes.is_empty() || bytes.len() > 64 {
-        return Err(IdError::new(format!(
+        return Err(IdError(format!(
             "{kind} '{raw}' must be 1..=64 ASCII characters matching ^[A-Za-z0-9][A-Za-z0-9_-]{{0,63}}$"
         )));
     }
     if !bytes[0].is_ascii_alphanumeric() {
-        return Err(IdError::new(format!(
+        return Err(IdError(format!(
             "{kind} '{raw}' must start with an ASCII alphanumeric character"
         )));
     }
@@ -46,7 +40,7 @@ pub fn validate_standard_ident(raw: &str, kind: &'static str) -> Result<(), IdEr
         .iter()
         .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
     {
-        return Err(IdError::new(format!(
+        return Err(IdError(format!(
             "{kind} '{raw}' contains invalid characters; only [A-Za-z0-9_-] are permitted"
         )));
     }
@@ -65,7 +59,7 @@ fn validate_full_oid(raw: &str, kind: &'static str) -> Result<(), IdError> {
     if valid {
         Ok(())
     } else {
-        Err(IdError::new(format!(
+        Err(IdError(format!(
             "{kind} '{raw}' must be a strictly lowercase 40- or 64-character hexadecimal Git OID"
         )))
     }
@@ -190,12 +184,12 @@ impl GateId {
     pub fn new(raw: impl Into<String>) -> Result<Self, IdError> {
         let s = raw.into();
         if s.chars().any(char::is_whitespace) || s.contains(['.', '/', ':']) {
-            return Err(IdError::new(format!(
+            return Err(IdError(format!(
                 "gate_id '{s}' must not contain '.', '/', ':', or whitespace"
             )));
         }
         if s == "__task__" || s == "__run__" || s.starts_with("__") {
-            return Err(IdError::new(format!(
+            return Err(IdError(format!(
                 "gate_id '{s}' uses a reserved identifier ('__*' prefix)"
             )));
         }
@@ -325,7 +319,7 @@ define_oid_newtype!(
 
 fn parse_gate_segments(raw: &str, context: &'static str) -> Result<Vec<GateId>, IdError> {
     if raw.is_empty() {
-        return Err(IdError::new(format!("{context} cannot be empty")));
+        return Err(IdError(format!("{context} cannot be empty")));
     }
     raw.split('.').map(GateId::new).collect()
 }
@@ -359,7 +353,9 @@ impl NodeCursor {
     /// Construct a validated root `NodeCursor` requiring at least one `GateId`.
     pub fn root(gates: Vec<GateId>) -> Result<Self, IdError> {
         if gates.is_empty() {
-            return Err(IdError::new("root NodeCursor requires at least one GateId"));
+            return Err(IdError(
+                "root NodeCursor requires at least one GateId".to_owned(),
+            ));
         }
         Ok(Self::Root(gates))
     }
@@ -378,7 +374,9 @@ impl NodeCursor {
         match self {
             Self::Root(gates) => {
                 if gates.is_empty() {
-                    return Err(IdError::new("root NodeCursor requires at least one GateId"));
+                    return Err(IdError(
+                        "root NodeCursor requires at least one GateId".to_owned(),
+                    ));
                 }
                 Ok(format!("root:{}", join_gates(gates)))
             }
@@ -409,7 +407,7 @@ impl NodeCursor {
                 }),
             };
         }
-        Err(IdError::new(format!(
+        Err(IdError(format!(
             "invalid gate_nodes.node_id '{raw}'; expected 'root:<gates>' or 'task:<task_ref>[:<gates>]'"
         )))
     }
@@ -435,12 +433,12 @@ impl NodeCursor {
             return Self::from_node_id(raw);
         }
         if raw.is_empty() {
-            return Err(IdError::new("NodeCursor cannot be empty"));
+            return Err(IdError("NodeCursor cannot be empty".to_owned()));
         }
         let mut parts = raw.split('.');
         let first = parts
             .next()
-            .ok_or_else(|| IdError::new("NodeCursor cannot be empty"))?;
+            .ok_or_else(|| IdError("NodeCursor cannot be empty".to_owned()))?;
         let rest: Vec<&str> = parts.collect();
         if is_task(first) {
             let task = TaskRef::new(first)?;
@@ -557,8 +555,8 @@ impl GateSelector {
     /// Construct a validated local `GateSelector` requiring at least one `GateId`.
     pub fn local(gates: Vec<GateId>) -> Result<Self, IdError> {
         if gates.is_empty() {
-            return Err(IdError::new(
-                "local GateSelector requires at least one GateId",
+            return Err(IdError(
+                "local GateSelector requires at least one GateId".to_owned(),
             ));
         }
         Ok(Self::Local(gates))
@@ -567,8 +565,8 @@ impl GateSelector {
     /// Construct a validated `AllTasksGate` selector requiring at least one `GateId`.
     pub fn all_tasks_gate(gates: Vec<GateId>) -> Result<Self, IdError> {
         if gates.is_empty() {
-            return Err(IdError::new(
-                "AllTasksGate selector requires at least one GateId after 'tasks.'",
+            return Err(IdError(
+                "AllTasksGate selector requires at least one GateId after 'tasks.'".to_owned(),
             ));
         }
         Ok(Self::AllTasksGate(gates))
@@ -592,8 +590,8 @@ impl FromStr for GateSelector {
             return Self::all_tasks_gate(parse_gate_segments(rest, "AllTasksGate selector")?);
         }
         if s == "tasks" {
-            return Err(IdError::new(
-                "GateSelector 'tasks' must specify a child gate (e.g. 'tasks.build')",
+            return Err(IdError(
+                "GateSelector 'tasks' must specify a child gate (e.g. 'tasks.build')".to_owned(),
             ));
         }
         Self::local(parse_gate_segments(s, "Local GateSelector")?)

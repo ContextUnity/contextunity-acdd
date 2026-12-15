@@ -1,8 +1,7 @@
 //! Language-agnostic lint selector: schema, matching of paths, and validation.
 
-use super::closed_enums::schema_invalid;
 use crate::contracts::facts::{EntrypointCategory, NodeDetailKey, NodeKind, TestRole, Visibility};
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::{glob_matches, is_valid_scope_glob, normalize_rel_path};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -132,7 +131,10 @@ impl ZoneSelector {
         ctx: &str,
     ) -> Result<(), AcddError> {
         if self.is_empty() {
-            return Err(schema_invalid(format!("{ctx} selector must not be empty")));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} selector must not be empty"),
+            ));
         }
         validate_zone_refs(&self.zones, known_zones, &format!("{ctx}.zones"))?;
         validate_scope_globs(&self.paths, &format!("{ctx}.paths"))?;
@@ -148,7 +150,10 @@ impl ZoneSelector {
 pub(super) fn validate_non_empty_strings(items: &[String], ctx: &str) -> Result<(), AcddError> {
     for item in items {
         if item.trim().is_empty() {
-            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} entries must not be empty"),
+            ));
         }
     }
     Ok(())
@@ -157,9 +162,10 @@ pub(super) fn validate_non_empty_strings(items: &[String], ctx: &str) -> Result<
 pub(super) fn validate_scope_globs(globs: &[String], ctx: &str) -> Result<(), AcddError> {
     for glob in globs {
         if !is_valid_scope_glob(glob) {
-            return Err(schema_invalid(format!(
-                "{ctx} contains invalid workspace-relative glob '{glob}'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} contains invalid workspace-relative glob '{glob}'"),
+            ));
         }
     }
     Ok(())
@@ -172,12 +178,16 @@ pub(super) fn validate_zone_refs(
 ) -> Result<(), AcddError> {
     for zone in zones {
         if zone.trim().is_empty() {
-            return Err(schema_invalid(format!("{ctx} entries must not be empty")));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} entries must not be empty"),
+            ));
         }
         if known_zones.is_some_and(|known| !known.contains(zone)) {
-            return Err(schema_invalid(format!(
-                "{ctx} references unknown zone '{zone}'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} references unknown zone '{zone}'"),
+            ));
         }
     }
     Ok(())

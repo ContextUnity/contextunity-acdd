@@ -5,21 +5,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{self, Write};
 
-struct Sha256Writer(Sha256);
-
-impl Write for Sha256Writer {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Zero-allocation [`std::io::Write`] sink that counts serialized bytes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct JsonByteCounter(pub usize);
@@ -62,20 +47,16 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 /// Streams `reader` into a SHA-256 digest without buffering the entire input in memory.
 pub fn sha256_reader<R: io::Read>(reader: &mut R) -> io::Result<[u8; 32]> {
-    let mut writer = Sha256Writer(Sha256::new());
-    io::copy(reader, &mut writer)?;
-    Ok(writer.0.finalize().into())
-}
-
-fn sha256_serde_json<T: Serialize + ?Sized>(val: &T) -> anyhow::Result<[u8; 32]> {
-    let mut writer = Sha256Writer(Sha256::new());
-    serde_json::to_writer(&mut writer, val)?;
-    Ok(writer.0.finalize().into())
+    let mut hasher = Sha256::new();
+    io::copy(reader, &mut hasher)?;
+    Ok(hasher.finalize().into())
 }
 
 /// Streams `val` directly as compact JSON into a lowercase hexadecimal SHA-256 digest.
 pub fn sha256_serde_json_hex<T: Serialize + ?Sized>(val: &T) -> anyhow::Result<String> {
-    Ok(hex::encode(sha256_serde_json(val)?))
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, val)?;
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn write_canonical_json_io<W: Write>(value: &Value, out: &mut W) -> io::Result<()> {
@@ -119,10 +100,9 @@ pub fn canonical_json_string(value: &Value) -> String {
 
 /// Computes the lowercase hexadecimal SHA-256 digest of `value`'s canonical JSON form without allocating a string.
 pub fn canonical_json_sha256(value: &Value) -> String {
-    let mut writer = Sha256Writer(Sha256::new());
-    let _ = write_canonical_json_io(value, &mut writer);
-    let digest: [u8; 32] = writer.0.finalize().into();
-    hex::encode(digest)
+    let mut hasher = Sha256::new();
+    let _ = write_canonical_json_io(value, &mut hasher);
+    hex::encode(hasher.finalize())
 }
 
 /// Counts the compact JSON byte length of `val` without allocating a buffer.

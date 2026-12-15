@@ -1,9 +1,9 @@
 //! Standalone `.acdd/lint/*.yaml` parsing, per-file validation, and cross-file merging into one `ArchitectureConfig`.
 
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use crate::lint::{
-    parse_settings, removed_key_hint, rule_entry_lines, schema_invalid, zone_key_lines,
-    ArchRuleSpec, ArchitectureConfig, RuleLayout, RuleOverride, RuleSettings, RuleSource,
+    parse_settings, removed_key_hint, rule_entry_lines, zone_key_lines, ArchRuleSpec,
+    ArchitectureConfig, RuleLayout, RuleOverride, RuleSettings, RuleSource,
 };
 use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
@@ -28,8 +28,12 @@ struct ParsedLintFile {
 
 /// Parse one lint file; removed legacy keys fail closed with their `settings:` migration hint.
 fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddError> {
-    let mut value: Value = serde_yaml::from_str(yaml)
-        .map_err(|err| schema_invalid(format!("invalid lint file '{rel_path}': {err}")))?;
+    let mut value: Value = serde_yaml::from_str(yaml).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid lint file '{rel_path}': {err}"),
+        )
+    })?;
     if value.is_null() {
         value = Value::Mapping(Mapping::new());
     }
@@ -40,13 +44,18 @@ fn parse_lint_file(rel_path: &str, yaml: &str) -> Result<ParsedLintFile, AcddErr
         .filter_map(Value::as_str)
     {
         if let Some(hint) = removed_key_hint(key) {
-            return Err(schema_invalid(format!(
-                "lint file '{rel_path}': top-level '{key}' was removed; {hint}"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("lint file '{rel_path}': top-level '{key}' was removed; {hint}"),
+            ));
         }
     }
-    let raw: LintFileConfig = serde_yaml::from_value(value)
-        .map_err(|err| schema_invalid(format!("invalid lint file '{rel_path}': {err}")))?;
+    let raw: LintFileConfig = serde_yaml::from_value(value).map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("invalid lint file '{rel_path}': {err}"),
+        )
+    })?;
     Ok(ParsedLintFile {
         zones: raw.zones,
         rules: raw.rules,
@@ -66,10 +75,10 @@ pub fn validate_lint_file_yaml(rel_path: &str, yaml: &str) -> Result<(), AcddErr
     let mut seen_ids = BTreeSet::new();
     for rule in parsed.rules {
         if !seen_ids.insert(rule.id.clone()) {
-            return Err(schema_invalid(format!(
-                "duplicate rule id '{}' in lint file '{rel_path}'",
-                rule.id
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("duplicate rule id '{}' in lint file '{rel_path}'", rule.id),
+            ));
         }
         rule.validate(None)?;
     }
@@ -112,27 +121,34 @@ pub fn architecture_from_lint_yaml(
         merged.rule_sources.extend(rule_sources);
         for (zone_name, globs) in parsed.zones {
             if merged.zones.contains_key(&zone_name) {
-                return Err(schema_invalid(format!(
-                    "duplicate architecture zone '{zone_name}' in '{rel_path}'"
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("duplicate architecture zone '{zone_name}' in '{rel_path}'"),
+                ));
             }
             merged.zones.insert(zone_name, globs);
         }
         for rule in parsed.rules {
             if !seen_rule_ids.insert(rule.id.clone()) {
-                return Err(schema_invalid(format!(
-                    "duplicate architecture rule id '{}' in '{rel_path}'",
-                    rule.id
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "duplicate architecture rule id '{}' in '{rel_path}'",
+                        rule.id
+                    ),
+                ));
             }
             merged.rules.push(rule);
         }
         for (id, over) in parsed.settings {
             if let Some(prev) = merged.settings.get(&id) {
-                return Err(schema_invalid(format!(
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
                     "conflicting settings for '{id}' in '{rel_path}' (already declared in '{}')",
                     prev.source
-                )));
+                ),
+                ));
             }
             merged.settings.insert(id, over);
         }
