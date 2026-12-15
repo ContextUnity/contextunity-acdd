@@ -99,7 +99,7 @@ status: planned
 
 ```yaml
 task_ref: special-case-and-production-path-rules
-target: "Add the special-case rule (production branches or returns on literals only test fixtures contain, and production reads of profile-declared test-environment flags) and the test-without-production-path rule, with catalog entries, fix hints, and pass/fail examples in at least two languages"
+target: "Add the test-env-leak rule (production reads of profile-declared test-environment flags or test-only guards, avoiding noisy general string-literal overlap) and the test-without-production-path rule, with catalog entries, fix hints, and pass/fail examples in at least two languages"
 contract_revision: 1
 depends_on:
   - test-weakening-and-suppression-growth
@@ -184,13 +184,13 @@ scope:
 status: planned
 ```
 
-- **Wave**: `4` | **Budget**: `~400` net prod LOC. A changed error path that becomes visible to CLI or MCP callers is recorded in `CHANGELOG.md`.
+- **Wave**: `4` | **Budget**: `~400` net prod LOC. `AR-009` already enforced `let_underscore_must_use` across the workspace, so this task remediates only the remaining non-`#[must_use]` swallowed errors reported by the new rule. A changed error path that becomes visible to CLI or MCP callers is recorded in `CHANGELOG.md`.
 
 ### task: test-strength-rule
 
 ```yaml
 task_ref: test-strength-rule
-target: "Have profiles declare assertion, presence-check, and sleep calls, ship the test-strength rule (presence-only assertions, no assertions, sleeps) with catalog entry, fix hint, and examples, replace this repository's test sleeps with deterministic waits, and record the remaining presence-only findings in the receipt"
+target: "Have profiles declare assertion, presence-check, and sleep calls, ship the test-strength rule (presence-only assertions, no assertions, sleeps) with catalog entry, fix hint, and examples, verify zero remaining test sleeps after LS-008, and record the remaining presence-only findings in the receipt"
 contract_revision: 1
 depends_on:
   - swallowed-error-remediation

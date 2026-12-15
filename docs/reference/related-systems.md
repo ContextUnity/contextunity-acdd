@@ -57,10 +57,16 @@ This page tracks related agentic development systems, specifications, and archit
 - **Focus:** Turns plain-language engineering and product rules into narrow, testable checks proven against local evaluation fixtures and enforced at pre-commit time.
 - **Adopted in ACDD:** Directly inspired `acdd lint eval`, ensuring every lint rule proves itself on fail/pass/skip fixtures before gating repository workflows.
 
-## Agent Harness Protocols
+## Agent Harness Protocols & Tool Enforcement
 
 ### Agent Client Protocol (ACP)
 
 - **Repository:** [agentclientprotocol/agent-client-protocol](https://github.com/agentclientprotocol/agent-client-protocol)
 - **Focus:** Open JSON-RPC 2.0 standard (originated by Zed Industries) decoupling coding agents from editors and orchestrators, with client-mediated filesystem, terminal, and permission controls.
 - **Overlap & adoption in ACDD:** Provides a standard protocol layer for driving external coding harnesses (Claude Code, Codex, Gemini CLI, OpenCode) under ACDD's `scope:` and `protected_paths` guardrails.
+
+### claude-code-lsp-enforcement-kit
+
+- **Repository:** [nesaminua/claude-code-lsp-enforcement-kit](https://github.com/nesaminua/claude-code-lsp-enforcement-kit)
+- **Focus:** Physical `PreToolUse` / `PostToolUse` hook enforcement for Claude Code that intercepts `Grep`, `Glob`, `Bash(grep/rg)`, and full-file `Read` calls on code symbols and blocks with parameterized LSP MCP suggestions (`cclsp`, `Serena`).
+- **Overlap & inspiration for ACDD:** Directly inspired ACDD's planned `acdd hook pre-tool` and `acdd init --hooks` (`UX-006`) — enforcing ACDD-first navigation (including `lean-ctx` guards and pre-write `scope:`/`protected_paths` enforcement) directly against the read-only SQLite code map in one Rust binary without Node.js scripts or casing regex heuristics.
