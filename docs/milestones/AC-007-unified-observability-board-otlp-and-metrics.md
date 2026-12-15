@@ -1,11 +1,12 @@
 ---
 id: AC-007-unified-observability-board-otlp-and-metrics
-title: "CLI MCP split and unified local observability server: acdd mcp, read-only acdd serve [--webui] [--telemetry], Live Gate Board UI, Architecture Map, Specs/Roadmap/Diff Viewer, OTLP/HTTP trace export, and Prometheus metrics"
+title: "CLI MCP split, read-only telemetry server (Prometheus + OTLP), and Live Gate Board"
 doc_type: contract
 status: planned
 depends_on:
   - AC-005-unified-swarm-gates-and-peer-board-coordination
   - AR-007-host-sqlite-engine-isolation-and-workspace-facade
+  - AR-010-lint-crate-and-subsystem-registry
 guidance:
   hitl: pro
 owners:
@@ -45,8 +46,6 @@ acceptance_criteria:
   - 'AC-2: GIVEN appended spans in .acdd/run/<run_id>/traces.jsonl (including GenAI token usage attributes gen_ai.usage.input_tokens, gen_ai.usage.output_tokens, optional gen_ai.usage.cache_read_tokens, and acdd.session.action/acdd.session.reuse_reason) and an OTLP/HTTP collector endpoint, WHEN the incremental OTLP shipper runs, THEN it forwards W3C SpanRecord batches from persisted byte-offset cursors preserving numeric GenAI token/session-reuse attributes while redacting sensitive fields and applying bounded backoff; when the collector is offline, it drops/retries gracefully without blocking CLI/serve.'
   - 'AC-3: GIVEN acdd mcp and acdd serve [--webui] [--telemetry], WHEN acdd mcp runs it serves stdio MCP (with install.sh and SIGHUP reload updated cleanly); WHEN acdd serve runs on 127.0.0.1 (default launching both --webui and --telemetry), THEN any POST/PUT/DELETE mutation route fails closed with 405, --webui serves GET /, GET /api/*, and GET /events SSE rendering the full Run execution DAG (linear | parallel | swarm status highlights + click-on-gate Node Inspector showing live worker claims, node-filtered blackboard/@mention messages, verify logs, and span waterfalls), and --telemetry serves headless GET /metrics + OTLP relay.'
   - 'AC-4: GIVEN the completed AC-007 tree, WHEN verified, THEN ADR-0003, ADR-0006, docs/architecture/, docs/reference/{workflows,tasks,cli,mcp-tools,mcp-setup,configuration}.md, docs/runbooks/, .acdd/workflows/*.yaml, skills/acdd/references/acdd-workflow-examples/*.yaml, skills/acdd/references/adapters.md, skills/acdd/SKILL.md, ROADMAP.md, and CHANGELOG.md pass acdd docs check and acdd validate with zero errors.'
-  - 'AC-5: GIVEN an indexed workspace served by acdd serve --webui, WHEN GET /api/map?view=communities|files|symbols is queried, THEN it returns read-only PageRank centrality, deterministic AST complexity, fan-in/fan-out coupling, Kosaraju cycle flags, and dead_tails counts filtered through WorkspacePathPolicy (zero raw source snippets or sensitive paths), supports a Planned Specs Blast-Radius overlay (combining indexed spec symbol citations from code-map.sqlite + owners/scope globs + inbound/outbound impact callers/callees, filterable by roadmap specs vs proposals), and GET /events streams Live Agent Lens pulses highlighting active task scopes and live agent tool targets in the offline HTML5 Canvas/SVG map.'
-  - 'AC-6: GIVEN a single workspace served by acdd serve --webui, WHEN GET /api/roadmap and GET /api/docs / GET /api/docs/content?path=... are queried, THEN /api/roadmap returns StateQuery::Roadmap waves/overlaps/task statuses and /api/docs serves strictly acdd.yaml-admitted docs/specs/ADRs/memories Markdown via open_confined (rejecting raw code, sensitive paths, and ../ escapes with 403/404); WHEN GET /api/diff?run=<id>&task=<ref> is queried on loopback 127.0.0.1 with loopback Host/Origin, THEN it returns bounded unified diff hunks strictly confined to that task scope (refusing non-loopback --bind without AC-009 auth with 403) wired directly into the Node Inspector and Architecture Map Changed overlay.'
 required_skills:
   - acdd
   - contract-planning
@@ -189,87 +188,24 @@ scope:
 status: planned
 ```
 
-- **Wave**: `2` | **Budget**: `~800` net LOC.
-- **Seam & mutation proof (`AC-3`)**: `tests/acdd/observability.rs` proves `acdd mcp` serves stdio handshake, `acdd serve` rejects `POST` routes with `405`, SSE streams gate/blackboard deltas, and Node Inspector endpoints filter claims and blackboard threads strictly to the selected node cursor.
-
-### task: architecture-map-and-live-lens
-
-```yaml
-task_ref: architecture-map-and-live-lens
-target: "Compute read-only PageRank centrality, deterministic AST complexity, coupling, cycle SCC, and dead-tail projections in crates/acdd-index/src/db/map.rs, expose GET /api/map and SSE live agent lens pulses in src/observability/http.rs, and render an interactive zoomable Architecture Map view in src/observability/page.html"
-subtasks:
-- subtask_ref: codemap-pagerank-and-complexity-aggregator
-  title: "Add read-only module/community, file, and symbol map queries with power-iteration PageRank, AST branch complexity, fan-in/fan-out coupling, Kosaraju cycle flags, dead_tails counts, and WorkspacePathPolicy sensitive-path filtering without source snippets"
-- subtask_ref: map-api-and-sse-live-lens
-  title: "Expose GET /api/map?view=communities|files|symbols&module=...&signal=... in src/observability/http.rs composing acdd-index map analytics (including Planned Specs Blast-Radius via indexed spec doc_edges + owners/scope + impact traversal) with acdd-state active task scopes and traces.jsonl SSE lens pulses while preserving INV-STATE-NO-INDEX"
-- subtask_ref: interactive-canvas-map-and-overlays
-  title: "Add an offline zero-dependency HTML5 Canvas/SVG Architecture Map tab to src/observability/page.html supporting zoom drill-down, Complexity/PageRank/Dead/Cycles/Planned-Blast-Radius overlays (filterable by roadmap specs vs proposals), and live agent lens highlights with tests/acdd/observability.rs seams"
-contract_revision: 1
-tags:
-- default
-depends_on:
-- cli-mcp-split-and-read-only-serve
-scope:
-- crates/acdd-core/src/telemetry.rs
-- crates/acdd-index/src/db/mod.rs
-- crates/acdd-index/src/db/map.rs
-- src/observability/mod.rs
-- src/observability/http.rs
-- src/observability/page.html
-- tests/acdd/observability.rs
-status: planned
-```
-
-- **Wave**: `3` | **Budget**: `~750` net LOC.
-- **Seam & mutation proof (`AC-5`)**: `tests/acdd/observability.rs` proves `/api/map` ranks hub modules above leaves via deterministic PageRank, flags synthetic cycle/dead_tail fixtures, omits sensitive paths and raw source bodies, and emits SSE lens pulses on trace appends.
-
-### task: roadmap-and-docs-projection
-
-```yaml
-task_ref: roadmap-and-docs-projection
-target: "Expose read-only GET /api/roadmap, confined GET /api/docs, and loopback-only task-scoped GET /api/diff in src/observability/http.rs (backed by StateQuery::Roadmap and crates/acdd-state/src/git_ops/), and render the Specs, Roadmap, Docs Reader, and Task Diff views in src/observability/page.html"
-subtasks:
-- subtask_ref: readonly-roadmap-and-admitted-docs-api
-  title: "Add GET /api/roadmap (Wave 0..N DAG, scope overlaps, active/archived specs, task statuses) and strictly confined GET /api/docs + GET /api/docs/content?path=... (open_confined + WorkspacePathPolicy admitting only acdd.yaml docs and specs roots plus code-map doc citations, rejecting raw code and sensitive paths)"
-- subtask_ref: task-scoped-diff-api-and-guard
-  title: "Add read-only task-scoped diff helper in crates/acdd-state/src/git_ops/ and expose loopback-only GET /api/diff?run=...&task=... (Host/Origin loopback guard, fail closed on non-loopback --bind without auth, confined strictly to task container_scope + WorkspacePathPolicy between base_head and candidate/deliver commit with byte/line caps and --no-ext-diff)"
-- subtask_ref: specs-roadmap-docs-and-diff-webui
-  title: "Add offline Specs & Roadmap tab, Markdown Document Viewer with bidirectional Map <-> Docs navigation, and unified Task Diff drawer (wired directly into the Live Gate Board Node Inspector so clicking a gate lists its changed files and opens colored +/- hunks beside review findings, plus Changed overlay on Architecture Map) to src/observability/page.html with tests/acdd/observability.rs seams"
-contract_revision: 1
-tags:
-- default
-depends_on:
-- architecture-map-and-live-lens
-scope:
-- crates/acdd-core/src/telemetry.rs
-- crates/acdd-state/src/git_ops/
-- crates/acdd-state/src/observability/
-- src/observability/mod.rs
-- src/observability/http.rs
-- src/observability/page.html
-- src/cli/serve.rs
-- tests/acdd/observability.rs
-status: planned
-```
-
-- **Wave**: `4` | **Budget**: `~650` net LOC.
-- **Seam & mutation proof (`AC-6`)**: `tests/acdd/observability.rs` proves `/api/docs` rejects `src/main.rs`, `.env`, and `../` escapes with `403`/`404`, `/api/diff` rejects non-loopback `--bind` or bad `Host`/`Origin` with `403`, and `/api/diff` omits any modified file outside the target task's admitted scope.
+- **Wave**: `2` | **Budget**: `~500` net LOC.
+- **Seam & mutation proof (`AC-3`)**: `tests/acdd/observability.rs` proves `acdd mcp` serves stdio handshake, `acdd serve` rejects `POST` routes with `405`, SSE streams gate/blackboard deltas, and Node Inspector endpoints filter claims and blackboard threads strictly to the selected node cursor. (Interactive Architecture Map Canvas, Roadmap/Docs viewer, and loopback Diff viewer live in [UX-007](UX-007-webui-architecture-map-and-diff-viewer.md).)
 
 ### task: observability-docs-and-runbooks
 
 ```yaml
 task_ref: observability-docs-and-runbooks
-target: "Co-evolve ADR-0003/ADR-0006, architecture/reference/runbook docs, executable workflow/profile examples, skills/acdd/SKILL.md, ROADMAP.md, and CHANGELOG.md for acdd mcp, acdd serve [--webui] [--telemetry], Architecture Map & Live Agent Lens, Specs/Roadmap, Docs & Task-Scoped Diff Viewer, Prometheus/Grafana scraping, and OTLP relay"
+target: "Co-evolve ADR-0003/ADR-0006, architecture/reference/runbook docs, executable workflow/profile examples, skills/acdd/SKILL.md, ROADMAP.md, and CHANGELOG.md for acdd mcp, acdd serve [--webui] [--telemetry], Live Gate Board, Prometheus/Grafana scraping, and OTLP relay"
 subtasks:
 - subtask_ref: cli-and-config-reference
-  title: "Update ADR-0003, ADR-0006, architecture/reference pages (profiles, tasks, cli, mcp-tools, mcp-setup, configuration), skills/acdd/references/adapters.md, and skills/acdd/SKILL.md for acdd mcp and acdd serve [--webui] [--telemetry] (including GET /api/map, Live Agent Lens, GET /api/roadmap, confined GET /api/docs, and loopback GET /api/diff)"
+  title: "Update ADR-0003, ADR-0006, architecture/reference pages (workflows, tasks, cli, mcp-tools, mcp-setup, configuration), skills/acdd/references/adapters.md, and skills/acdd/SKILL.md for acdd mcp and acdd serve [--webui] [--telemetry]"
 - subtask_ref: prometheus-otlp-quickstart-and-examples
   title: "Add Prometheus + Jaeger/Grafana runbook, update .acdd/workflows/*.yaml and skills/acdd/references/acdd-workflow-examples/*.yaml examples, update ROADMAP.md and CHANGELOG.md, and pass acdd docs check and acdd validate"
 contract_revision: 1
 tags:
 - docs
 depends_on:
-- roadmap-and-docs-projection
+- cli-mcp-split-and-read-only-serve
 scope:
 - docs/adr/0003-unified-profile-graph-and-state-machine.md
 - docs/adr/0006-budgeted-gate-context-and-dual-surface-parity.md
