@@ -1,10 +1,9 @@
 //! Task dependency and task-node reconciliation for pure `sync` planning.
 
 use super::patch::{
-    cancel_node, cancel_subtree, dep_satisfied_for_sync, gate_has_dynamic_when,
-    has_completed_or_cancelled_ancestor, is_static_spec_swarm_materialized,
+    dep_satisfied_for_sync, gate_has_dynamic_when, is_static_spec_swarm_materialized,
     is_target_precompleted_skip, rebind_active_subtree_err, reconcile_task_dependencies,
-    upsert_reconciled_node, PatchAccumulator,
+    PatchAccumulator,
 };
 use super::readiness::reconcile_container_children;
 use crate::machine::graph::{
@@ -117,11 +116,10 @@ impl<'a> SyncPlanBuilder<'a> {
                     self.acc.effective_status(existing_task),
                     NodeStatus::Completed | NodeStatus::Cancelled
                 ) {
-                    cancel_subtree(
+                    self.acc.cancel_subtree(
                         snapshot,
                         existing_task,
                         &obs.now_utc,
-                        &mut self.acc,
                         &mut self.claim_patches,
                     );
                 }
@@ -201,7 +199,8 @@ impl<'a> SyncPlanBuilder<'a> {
 
         let mut inv = existing_task.invariants.clone();
         inv.applicable = t_task.invariants.applicable.clone();
-        upsert_reconciled_node(&mut self.acc, existing_task, new_task_status, t_task, &inv);
+        self.acc
+            .upsert_reconciled_node(existing_task, new_task_status, t_task, &inv);
         if new_task_status == NodeStatus::Ready {
             if let Some(ref pid) = existing_task.parent_id {
                 if self.acc.status(snapshot, &self.added_nodes, pid) == Some(NodeStatus::Pending) {
@@ -276,13 +275,13 @@ impl<'a> SyncPlanBuilder<'a> {
                                 child.node_id
                             )));
                         }
-                        upsert_reconciled_node(&mut self.acc, child, demoted, t_node, &inv);
+                        self.acc
+                            .upsert_reconciled_node(child, demoted, t_node, &inv);
                     }
-                    None => cancel_node(
+                    None => self.acc.cancel_node(
                         snapshot,
                         child,
                         &obs.now_utc,
-                        &mut self.acc,
                         &mut self.claim_patches,
                         Some((&t_task.tags, &t_task.scope, &inv)),
                     ),
@@ -293,7 +292,8 @@ impl<'a> SyncPlanBuilder<'a> {
                     .get(child.node_id.as_str())
                     .copied()
                     .unwrap_or(t_task);
-                upsert_reconciled_node(&mut self.acc, child, demoted, gate_template, &inv);
+                self.acc
+                    .upsert_reconciled_node(child, demoted, gate_template, &inv);
             }
         }
 
@@ -305,10 +305,9 @@ impl<'a> SyncPlanBuilder<'a> {
                 .filter(|n| n.task_ref.as_ref() == Some(task_ref) && !n.is_shard_root())
             {
                 if !self.existing_by_id.contains_key(t_gate.node_id.as_str())
-                    && !has_completed_or_cancelled_ancestor(
+                    && !self.acc.has_completed_or_cancelled_ancestor(
                         snapshot,
                         &self.target_by_id,
-                        &self.acc,
                         t_gate.parent_id.as_deref(),
                     )
                 {
@@ -374,10 +373,9 @@ impl<'a> SyncPlanBuilder<'a> {
         pre_ok: bool,
         t_task: &GateNodeRecord,
     ) {
-        if has_completed_or_cancelled_ancestor(
+        if self.acc.has_completed_or_cancelled_ancestor(
             snapshot,
             &self.target_by_id,
-            &self.acc,
             t_task.parent_id.as_deref(),
         ) {
             return;

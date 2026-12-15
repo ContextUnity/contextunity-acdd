@@ -40,7 +40,7 @@ impl LanguageProfile for CProfile {
         "c"
     }
     fn is_stdlib(&self, module: &str) -> bool {
-        c_family::is_c_stdlib(module)
+        c_family::is_stdlib_header(module, &[])
     }
     fn family(&self) -> LanguageFamily {
         LanguageFamily("c")

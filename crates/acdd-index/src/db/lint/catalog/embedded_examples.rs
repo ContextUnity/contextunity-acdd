@@ -130,29 +130,113 @@ fn tangle() -> Fixtures {
     ]
 }
 
-/// Shallow module of `limit + 1` externally called functions, the smallest count the rule reports.
+/// Shallow modules of `limit + 1` externally called callables, the smallest count the rule reports, called from two
+/// modules; the passing rows keep that surface but hide more depth, own it as a type interface or entrypoints, or
+/// are called from one module only (a sole-caller split measured with its caller).
 fn shallow_module(limit: usize) -> Fixtures {
     let count = limit + 1;
-    let shallow_fail_mod: String = (0..count)
-        .map(|i| format!("def api_{i}():\n    return {i}\n"))
-        .collect();
-    let shallow_calls: String = (0..count)
-        .map(|i| format!("    t += api_{i}()\n"))
-        .collect();
-    let shallow_imports: String = (0..count)
-        .map(|i| format!("api_{i}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let shallow_caller = format!("from app.shallow import {shallow_imports}\ndef use_all():\n    t = 0\n{shallow_calls}    return t\n");
-    [vec![multi_fixture("many_external_fns", vec![
-                fixture_file("app/shallow.py", &shallow_fail_mod),
-                fixture_file("app/consumer.py", &shallow_caller),
-            ])],
-            vec![multi_fixture("deep_module", vec![
+    let lines = |item: &dyn Fn(usize) -> String| (0..count).map(item).collect::<String>();
+    let python_api = lines(&|i| format!("def api_{i}():\n    return {i}\n"));
+    let python_caller = |module: &str| {
+        let names: Vec<String> = (0..count).map(|i| format!("api_{i}")).collect();
+        let calls = lines(&|i| format!("    t += api_{i}()\n"));
+        format!(
+            "from app.{module} import {}\ndef use_all():\n    t = 0\n{calls}    return t\n",
+            names.join(", ")
+        )
+    };
+    let rust_calls = |receiver: &str| lines(&|i| format!("    t += {receiver}op_{i}();\n"));
+    let rust_caller = |head: &str, receiver: &str| {
+        format!(
+            "{head}pub fn use_all(s: &Store) -> u32 {{\n    let mut t = 0;\n{}    t\n}}\n",
+            rust_calls(receiver)
+        )
+    };
+    let rust_store = |owner: &str, ops: String| {
+        let user = rust_caller(&format!("use crate::{owner}::Store;\n"), "s.");
+        vec![
+            fixture_file(
+                "src/lib.rs",
+                "pub mod store;\npub mod ops;\npub mod user;\npub mod admin;\n",
+            ),
+            fixture_file("src/store.rs", "pub struct Store;\n"),
+            fixture_file("src/ops.rs", &ops),
+            fixture_file("src/user.rs", &user),
+            fixture_file("src/admin.rs", &user),
+        ]
+    };
+    let rust_method =
+        |i: usize| format!("    pub fn op_{i}(&self) -> u32 {{\n        {i}\n    }}\n");
+    let rust_methods = lines(&rust_method);
+    let half = |odd: usize| (odd..count).step_by(2).map(rust_method).collect::<String>();
+    let rust_deep_methods = lines(&|i| {
+        format!("    pub fn op_{i}(&self) -> u32 {{\n        self.h_{i}() + self.h_{count}()\n    }}\n    fn h_{i}(&self) -> u32 {{\n        {i}\n    }}\n")
+    });
+    let hidden_tail = format!("    fn h_{count}(&self) -> u32 {{\n        {count}\n    }}\n");
+    let python_class = format!(
+        "class Api:\n{}",
+        lines(&|i| format!("    def op_{i}(self):\n        return {i}\n"))
+    );
+    let python_class_caller = format!(
+        "from app.type_api import Api\ndef use_all(api: Api):\n    return 0{}\n",
+        lines(&|i| format!(" + api.op_{i}()"))
+    );
+    let rust_free =
+        |attr: &str| lines(&|i| format!("{attr}pub fn op_{i}() -> u32 {{\n    {i}\n}}\n"));
+    let rust_free_caller = |module: &str| {
+        format!(
+            "pub fn use_all() -> u32 {{\n    let mut t = 0;\n{}    t\n}}\n",
+            rust_calls(&format!("crate::{module}::"))
+        )
+    };
+    [
+        vec![
+            multi_fixture("many_external_fns", vec![
+                fixture_file("app/shallow.py", &python_api),
+                fixture_file("app/consumer.py", &python_caller("shallow")),
+                fixture_file("app/report.py", &python_caller("shallow")),
+            ]),
+            multi_fixture("methods_of_type_declared_elsewhere_are_surface", rust_store("store",
+                format!("use crate::store::Store;\nimpl Store {{\n{rust_methods}}}\n"),
+            )),
+            multi_fixture("same_named_local_type_does_not_own_methods", rust_store("store",
+                format!("pub struct Store;\nimpl crate::store::Store {{\n{rust_methods}}}\n"),
+            )),
+        ],
+        vec![
+            multi_fixture("deep_module", vec![
                 fixture_file("app/deep.py", "def entry():\n    return _h1() + _h2()\ndef _h1():\n    return 1\ndef _h2():\n    return 2\n"),
                 fixture_file("app/caller.py", "from app.deep import entry\ndef run():\n    return entry()\n"),
-            ])],
-            vec![single_fixture("stub_file_excluded", "app/stubs.pyi", &shallow_fail_mod)]]
+            ]),
+            multi_fixture("private_methods_are_hidden_depth", rust_store("store",
+                format!("use crate::store::Store;\nimpl Store {{\n{rust_deep_methods}{hidden_tail}}}\n"),
+            )),
+            multi_fixture("qualified_local_receiver_is_type_interface", rust_store("ops",
+                format!("pub struct Store;\nimpl self::Store {{\n{}}}\nimpl crate::ops::Store {{\n{}}}\n", half(0), half(1)),
+            )),
+            multi_fixture("methods_of_type_declared_in_module_are_type_interface", vec![
+                fixture_file("app/type_api.py", &python_class),
+                fixture_file("app/type_user.py", &python_class_caller),
+                fixture_file("app/type_report.py", &python_class_caller),
+            ]),
+            multi_fixture("python_sole_caller_split", vec![
+                fixture_file("app/split.py", &python_api),
+                fixture_file("app/owner.py", &python_caller("split")),
+            ]),
+            multi_fixture("rust_sole_caller_split", vec![
+                fixture_file("src/lib.rs", "pub mod split;\npub mod owner;\n"),
+                fixture_file("src/split.rs", &rust_free("")),
+                fixture_file("src/owner.rs", &rust_free_caller("split")),
+            ]),
+            multi_fixture("entrypoints_are_not_module_surface", vec![
+                fixture_file("src/lib.rs", "pub mod eps;\npub mod user;\npub mod admin;\n"),
+                fixture_file("src/eps.rs", &rust_free("#[tokio::main]\n")),
+                fixture_file("src/user.rs", &rust_free_caller("eps")),
+                fixture_file("src/admin.rs", &rust_free_caller("eps")),
+            ]),
+        ],
+        vec![single_fixture("stub_file_excluded", "app/stubs.pyi", &python_api)],
+    ]
 }
 
 /// Directory of `limit + 1` source files, the smallest count the rule reports.

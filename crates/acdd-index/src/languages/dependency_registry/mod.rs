@@ -11,8 +11,9 @@ mod tests;
 pub use collect::is_dependency_manifest_filename;
 pub(crate) use framework_packs::{
     active_component_module_additions, component_environment_config_path,
-    component_export_matches_provider, named_binding_project, StoredExportName,
+    component_export_matches_provider,
 };
 pub use registry::DependencyRegistry;
+pub(crate) use registry::{named_binding_project, StoredExportName};
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::{ManifestSource, WorkspaceManifestSources};

@@ -298,6 +298,9 @@ pub struct LintAllowEntry {
     pub symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// Owner-accepted reason the finding stays; `--write-allow` carries it over to the regenerated entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl LintAllowEntry {
@@ -319,6 +322,15 @@ impl LintAllowEntry {
             path: normalize_rel_path(p).unwrap_or_else(|| p.to_owned()),
             symbol: trim_opt(symbol),
             target: trim_opt(target),
+            reason: None,
+        }
+    }
+
+    /// The line-independent finding this entry accepts, without its reason.
+    pub fn finding(&self) -> Self {
+        Self {
+            reason: None,
+            ..self.clone()
         }
     }
 
@@ -339,12 +351,13 @@ impl LintAllowEntry {
                 ),
             ));
         }
-        if self.symbol.as_deref().is_some_and(|s| s.trim().is_empty())
-            || self.target.as_deref().is_some_and(|s| s.trim().is_empty())
+        if [&self.symbol, &self.target, &self.reason]
+            .into_iter()
+            .any(|v| v.as_deref().is_some_and(|s| s.trim().is_empty()))
         {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
-                "lint allow entry 'symbol'/'target' must not be empty",
+                "lint allow entry 'symbol'/'target'/'reason' must not be empty",
             ));
         }
         Ok(())
@@ -373,18 +386,23 @@ impl Default for LintAllowFile {
 impl LintAllowFile {
     const VERSION: u32 = 1;
 
-    /// Construct a normalized, deterministically sorted allow baseline from raw entries.
+    /// Construct a normalized, deterministically sorted allow baseline from raw entries, keeping
+    /// one entry per finding: an explicit reason wins over a reasonless copy, and among
+    /// conflicting reasons the lexicographically first one. Reason text is kept verbatim.
     pub fn from_entries(mut entries: Vec<LintAllowEntry>) -> Self {
         for e in &mut entries {
-            *e = LintAllowEntry::from_parts(
-                &e.rule_id,
-                &e.path,
-                e.symbol.as_deref(),
-                e.target.as_deref(),
-            );
+            *e = LintAllowEntry {
+                reason: e.reason.take(),
+                ..LintAllowEntry::from_parts(
+                    &e.rule_id,
+                    &e.path,
+                    e.symbol.as_deref(),
+                    e.target.as_deref(),
+                )
+            };
         }
-        entries.sort();
-        entries.dedup();
+        entries.sort_by_cached_key(|e| (e.finding(), e.reason.is_none(), e.reason.clone()));
+        entries.dedup_by(|a, b| a.finding() == b.finding());
         Self {
             version: Self::VERSION,
             entries,

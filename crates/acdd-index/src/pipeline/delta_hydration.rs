@@ -1,6 +1,6 @@
+use super::component_graph::assign_components;
 use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFrontiers};
 use super::invalidation::named_projection_candidates;
-use super::shared::assign_components;
 use crate::ast;
 use crate::db::writer::delta_queries;
 use crate::linker;

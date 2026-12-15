@@ -6,9 +6,7 @@ use super::constants::{
 };
 use super::linked::resolve_linked_workspaces;
 use super::lint_file;
-use super::refs::{
-    collect_confined_yaml_files, resolve_and_read_confined_ref, validate_confined_search_dirs,
-};
+use super::refs::{collect_confined_yaml_files, resolve_and_read_confined_ref};
 use super::schema::{
     default_lint_dirs, default_specs, default_specs_dirs, default_workflows_dirs,
     deserialize_optional_spec_fields, validate_and_normalize_specs, Adapter, AdapterFile,
@@ -754,4 +752,22 @@ pub fn read_policy_from_value(root: &Path, value: &Value) -> Result<Adapter> {
         architecture,
         debug: false,
     })
+}
+
+/// Validate a configured search-directory list (`specs_dirs`, `workflows_dirs`, `lint_dirs`).
+fn validate_confined_search_dirs(
+    dirs: &[String],
+    key_name: &str,
+    error_code: ErrorCode,
+) -> Result<(), AcddError> {
+    for dir in dirs {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() || trimmed.contains('\\') || !safe_relative(Path::new(trimmed)) {
+            return Err(AcddError::new(
+                error_code,
+                format!("{key_name} entry '{dir}' must be a relative plain path"),
+            ));
+        }
+    }
+    Ok(())
 }

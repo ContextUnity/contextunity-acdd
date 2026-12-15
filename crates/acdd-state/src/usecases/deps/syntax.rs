@@ -10,10 +10,8 @@ use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, 
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
 use acdd_core::fs::canonical_root;
-use acdd_core::git::list_owned_worktrees;
 use acdd_spec::deps::{parse_dep_syntax, ParsedDepSyntax};
 use acdd_spec::discovery::{load_ws_adapter, resolve_linked_workspace_root};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -93,15 +91,6 @@ pub fn try_resolve_effective_state_db(
     Ok(resolve_state_db_path(&primary, &load_ws_adapter(&primary)?))
 }
 
-pub(super) fn same_repository(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    acdd_core::git::primary_worktree_root(left)
-        .zip(acdd_core::git::primary_worktree_root(right))
-        .is_some_and(|(a, b)| a == b)
-}
-
 pub(crate) fn resolve_ws_context_canon(
     ws_path: &Path,
     local_db: Option<(&Path, &Path)>,
@@ -124,37 +113,6 @@ fn resolve_ws_context_canon_with_primary(
         _ => resolve_effective_state_db_path(&repo_primary, None, &adapter),
     };
     Ok((db_path, adapter.specs))
-}
-
-pub(crate) fn effective_active_run_config<'a>(
-    config: &'a StateEngineConfig,
-    run: &RunRecord,
-    primary: &Path,
-    owned: Option<&[PathBuf]>,
-) -> Result<Cow<'a, StateEngineConfig>, AcddError> {
-    let checkout = run
-        .worktree
-        .as_deref()
-        .and_then(|path| canonical_root(Path::new(path)).ok())
-        .filter(|path| canonical_root(&config.worktree).ok().as_ref() != Some(path))
-        .filter(|path| match owned {
-            Some(list) => list.contains(path),
-            None => list_owned_worktrees(primary).is_ok_and(|list| list.contains(path)),
-        });
-    let Some(checkout) = checkout else {
-        return Ok(Cow::Borrowed(config));
-    };
-    let adapter = load_ws_adapter(&checkout)?;
-    let mut effective = config.clone();
-    effective.state_db_override = Some(config.resolved_state_db_path().0);
-    effective.worktree = checkout;
-    effective.spec_collections = adapter.specs;
-    effective.linked_workspaces = adapter
-        .linked_workspaces
-        .into_iter()
-        .map(|linked| (linked.name, linked.path))
-        .collect();
-    Ok(Cow::Owned(effective))
 }
 
 pub(super) fn resolve_observation_context(

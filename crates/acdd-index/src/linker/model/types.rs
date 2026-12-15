@@ -9,21 +9,6 @@ use std::borrow::Cow;
 /// Per-node symbol IDs collected for declaration and rebinding lookups.
 pub type NodeBindingIndex = HashMap<SymbolId, Vec<SymbolId>>;
 
-pub(crate) fn has_node_binding(
-    interner: &LinkerInterner<'_>,
-    bindings: &NodeBindingIndex,
-    owner: &str,
-    name: &str,
-) -> bool {
-    let (Some(owner), Some(name)) = (interner.lookup_symbol(owner), interner.lookup_symbol(name))
-    else {
-        return false;
-    };
-    bindings
-        .get(&owner)
-        .is_some_and(|bindings| bindings.binary_search(&name).is_ok())
-}
-
 pub(crate) fn shadowed_by_late_import(
     alias_import_positions: &HashMap<(&str, &str), crate::semantic::SourcePosition>,
     scope: &str,
@@ -209,26 +194,4 @@ pub(crate) fn receiver_type_name(annotation: &str) -> Option<Cow<'_, str>> {
     } else {
         Cow::Borrowed(name)
     })
-}
-
-pub(in crate::linker) fn receiver_head(annotation: &str) -> &str {
-    let name = strip_rust_references(annotation, false).unwrap_or("");
-    let head = name
-        .split_once("::")
-        .or_else(|| name.split_once('.'))
-        .map(|(h, _)| h)
-        .unwrap_or(name);
-    let head = head.split_once('<').map(|(h, _)| h).unwrap_or(head);
-    head.split_once('[').map(|(h, _)| h).unwrap_or(head).trim()
-}
-
-impl<'a> crate::languages::profile::LanguageMemberResult<'a> {
-    /// Classifies member-index hits: none is unknown, one is local, several remain candidates.
-    pub(crate) fn from_hits(hits: &[&'a crate::models::Node]) -> Self {
-        match hits {
-            [] => Self::Unknown,
-            [node] => Self::Local(node),
-            _ => Self::Candidates(hits.to_vec()),
-        }
-    }
 }

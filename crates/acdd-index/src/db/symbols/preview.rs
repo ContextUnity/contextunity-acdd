@@ -430,7 +430,7 @@ fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize
     let start = node["line"].as_u64().context("invalid start line")? as usize;
     let name = node["name"].as_str().context("invalid node name")?;
     let matches =
-        crate::languages::find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
+        crate::ast::parse::find_symbol_byte_ranges(profile, path, text, kind, start, name)?;
     let id = node["id"].as_str().context("invalid node id")?;
     let selected = match crate::models::NodeId::stored_column(id, path, start, name) {
         None => matches.into_iter().next(),
@@ -449,6 +449,9 @@ fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize
 #[cfg(all(test, feature = "lang-python"))]
 mod tests {
     use super::*;
+
+    const FOREIGN_FIRST: &str = "mod foreign_first { impl crate::local_second::Store { pub fn foreign(&self) {} } } mod local_second { impl crate::local_second::Store { pub fn local(&self) {} }\n    pub struct Store;\n}\n";
+    const LOCAL_FIRST: &str = "mod local_second { impl crate::local_second::Store { pub fn local(&self) {} } pub struct Store; } mod foreign_first { impl crate::local_second::Store { pub fn foreign(&self) {} } }\n";
 
     #[test]
     fn test_symbol_boundary_recovery_and_preview_resilience() {
@@ -496,8 +499,57 @@ mod tests {
                 "    self.size = (\n        3\n    )\n",
                 "    self.size = (\n        3\n    )\n",
             ),
+            (
+                "rs:src/ops.rs:1:Store",
+                "impl",
+                "Store",
+                "impl self::Store { fn get(&self) {} } pub struct Store;\n",
+                "impl self::Store { fn get(&self) {} }",
+            ),
+            (
+                "rs:src/ops.rs:1:Store",
+                "impl",
+                "Store",
+                "impl crate::ops::Store {} pub struct Store;\n",
+                "impl crate::ops::Store {}",
+            ),
+            // Same-line impls in sibling inline modules: each candidate is named in its own module.
+            (
+                "rs:src/lib.rs:1:Store",
+                "impl",
+                "Store",
+                FOREIGN_FIRST,
+                "impl crate::local_second::Store { pub fn local(&self) {} }",
+            ),
+            (
+                "rs:src/lib.rs:1:crate::local_second::Store",
+                "impl",
+                "crate::local_second::Store",
+                FOREIGN_FIRST,
+                "impl crate::local_second::Store { pub fn foreign(&self) {} }",
+            ),
+            (
+                "rs:src/lib.rs:1:Store",
+                "impl",
+                "Store",
+                LOCAL_FIRST,
+                "impl crate::local_second::Store { pub fn local(&self) {} }",
+            ),
+            (
+                "rs:src/lib.rs:1:crate::local_second::Store",
+                "impl",
+                "crate::local_second::Store",
+                LOCAL_FIRST,
+                "impl crate::local_second::Store { pub fn foreign(&self) {} }",
+            ),
         ] {
-            let node = json!({"id":id,"kind":kind,"name":name,"qualname":format!("Pool.{name}"),"path":"case.py","line":1,"end_line":text.lines().count(),"language":"python"});
+            let path = id.split(':').nth(1).unwrap();
+            let language = match path.ends_with(".rs") {
+                true if !cfg!(feature = "lang-rust") => continue,
+                true => "rust",
+                false => "python",
+            };
+            let node = json!({"id":id,"kind":kind,"name":name,"path":path,"line":1,"end_line":text.lines().count(),"language":language});
             let (source, _) = source_preview(&conn, &node, text, &options, 8192).unwrap();
             assert_eq!(source, expected, "{id}");
         }

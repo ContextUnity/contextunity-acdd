@@ -1,12 +1,66 @@
 //! Read-only lookup and call-resolution helpers on [`ValueFlowIndex`], and rebinding target identity.
 
 use super::types::{
-    normalize_dotted_expression, reaching, same_target, BindingList, ComputedKey, ReadTrace,
-    SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowIndex, ValueFlowLookup,
+    same_target, Binding, BindingList, CollectionElements, ComputedKey, ReadTrace, Scope,
+    SemanticLimits, SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowLookup,
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, Reference};
 use crate::semantic::SourcePosition;
+use hashbrown::HashMap;
+use std::borrow::Cow;
+
+/// Per-file summary of inferred variable bindings, field types, and return targets.
+pub struct ValueFlowIndex<'a> {
+    pub(super) scopes: HashMap<&'a str, Scope<'a>>,
+    pub(super) returns: HashMap<&'a str, TypeTarget<'a>>,
+    pub(super) async_returns: HashMap<&'a str, TypeTarget<'a>>,
+    pub(super) return_collection_elements: HashMap<&'a str, TypeTarget<'a>>,
+    pub(super) async_return_collection_elements: HashMap<&'a str, TypeTarget<'a>>,
+    pub(super) fields: HashMap<&'a str, HashMap<String, TypeTarget<'a>>>,
+    pub(super) component_slots: HashMap<&'a str, HashMap<(String, String), TypeTarget<'a>>>,
+    pub(super) local_types: HashMap<&'a str, TypeTarget<'a>>,
+    pub(super) computed: HashMap<(&'a str, SourcePosition, &'a str, &'a str), TypeTarget<'a>>,
+    pub(super) collection_elements: CollectionElements<'a>,
+    pub(super) unknown: TypeTarget<'a>,
+    pub(super) ambiguous: TypeTarget<'a>,
+    pub(super) limits: SemanticLimits,
+}
+
+impl<'a> ValueFlowIndex<'a> {
+    /// Empty index sized for `capacity` scopes under `limits`.
+    pub(super) fn new_empty(capacity: usize, limits: SemanticLimits) -> Self {
+        Self {
+            scopes: HashMap::with_capacity(capacity),
+            returns: HashMap::with_capacity(capacity),
+            async_returns: HashMap::new(),
+            return_collection_elements: HashMap::new(),
+            async_return_collection_elements: HashMap::new(),
+            fields: HashMap::new(),
+            component_slots: HashMap::new(),
+            local_types: HashMap::with_capacity(capacity),
+            computed: HashMap::new(),
+            collection_elements: HashMap::new(),
+            unknown: TypeTarget::Unknown,
+            ambiguous: TypeTarget::Ambiguous,
+            limits,
+        }
+    }
+
+    /// Returns the declaration bound to `name` when `target` is an inline object literal.
+    pub fn object_member(target: &TypeTarget<'a>, name: &str) -> Option<&'a Node> {
+        match target {
+            TypeTarget::Object(members) => members.get(name).copied(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::linker) fn constant_type(&self, node: &Node) -> Option<&TypeTarget<'a>> {
+        (node.kind == crate::models::tags::NodeKind::Constant)
+            .then(|| self.returns.get(node.id.as_str()))
+            .flatten()
+    }
+}
 
 impl<'a> ValueFlowIndex<'a> {
     pub(in crate::linker) fn async_return_type(&self, node: &Node) -> Option<&TypeTarget<'a>> {
@@ -541,4 +595,39 @@ pub(super) fn finalize_binding_target<'a>(
         Some(_) => TypeTarget::Unknown,
         None => evaluated,
     }
+}
+
+fn normalize_dotted_expression(expression: &str) -> Cow<'_, str> {
+    let expression = expression.trim();
+    if !expression.contains('.') {
+        return Cow::Borrowed(expression);
+    }
+    if expression.split('.').all(|part| part.trim() == part) {
+        return Cow::Borrowed(expression);
+    }
+    let mut normalized = String::with_capacity(expression.len());
+    for (index, part) in expression.split('.').enumerate() {
+        if index > 0 {
+            normalized.push('.');
+        }
+        normalized.push_str(part.trim());
+    }
+    Cow::Owned(normalized)
+}
+
+fn reaching<'a, 'b>(writes: &'b [Binding<'a>], at: SourcePosition) -> Option<&'b TypeTarget<'a>> {
+    if let [binding] = writes {
+        return (binding.position < at && binding.valid_until.is_none_or(|until| at < until))
+            .then_some(&binding.target);
+    }
+    let end = writes.partition_point(|binding| binding.position < at);
+    for binding in writes[..end].iter().rev().take(32) {
+        if binding.valid_until.is_none_or(|until| at < until) {
+            return Some(&binding.target);
+        }
+        if !binding.restores_previous {
+            return None;
+        }
+    }
+    None
 }

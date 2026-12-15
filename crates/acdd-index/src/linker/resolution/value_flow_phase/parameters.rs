@@ -1,6 +1,8 @@
-use super::context::{has_node_binding, PhaseContext};
+use super::context::PhaseContext;
 use crate::languages::profile::LanguageLinker;
-use crate::linker::model::types::{qualified, receiver_head, receiver_type_name, ReceiverType};
+use crate::linker::model::types::{
+    qualified, receiver_type_name, strip_rust_references, ReceiverType,
+};
 use crate::models::{tags::NodeKind, Node};
 use hashbrown::HashMap;
 
@@ -31,8 +33,7 @@ where
             && ctx.input.by_qual.get(scope).is_some_and(|scope_nodes| {
                 scope_nodes.iter().any(|scope_node| {
                     scope_node.path == *ctx.path
-                        && has_node_binding(
-                            ctx.input.interner,
+                        && ctx.input.interner.has_node_binding(
                             ctx.input.node_rebindings,
                             scope_node.id.as_str(),
                             head,
@@ -87,8 +88,7 @@ where
                     .iter()
                     .filter(|scope_node| scope_node.path == *ctx.path)
                     .any(|scope_node| {
-                        has_node_binding(
-                            ctx.input.interner,
+                        ctx.input.interner.has_node_binding(
                             ctx.input.node_bindings,
                             scope_node.id.as_str(),
                             head,
@@ -195,8 +195,7 @@ where
     let mut type_candidates = Vec::new();
     for node in &ctx.facts.nodes {
         for (parameter, annotation) in node.parameter_types() {
-            let rebound = has_node_binding(
-                ctx.input.interner,
+            let rebound = ctx.input.interner.has_node_binding(
                 ctx.input.node_rebindings,
                 node.id.as_str(),
                 parameter,
@@ -293,4 +292,15 @@ where
         }
         _ => ReceiverType::Ambiguous,
     }
+}
+
+fn receiver_head(annotation: &str) -> &str {
+    let name = strip_rust_references(annotation, false).unwrap_or("");
+    let head = name
+        .split_once("::")
+        .or_else(|| name.split_once('.'))
+        .map(|(h, _)| h)
+        .unwrap_or(name);
+    let head = head.split_once('<').map(|(h, _)| h).unwrap_or(head);
+    head.split_once('[').map(|(h, _)| h).unwrap_or(head).trim()
 }

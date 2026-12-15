@@ -371,22 +371,45 @@ pub(crate) fn handle_blackboard_wait(
     }
 }
 
-pub(crate) fn node_has_ancestor(
-    parent_map: &std::collections::HashMap<&str, Option<&str>>,
-    node_id: &str,
-    ancestor_id: &str,
-) -> bool {
-    let mut cur = parent_map.get(node_id).copied().flatten();
-    while let Some(pid) = cur {
-        if pid == ancestor_id {
-            return true;
-        }
-        cur = parent_map.get(pid).copied().flatten();
-    }
-    false
+/// The subtree of one swarm container in a run graph.
+pub(crate) struct ContainerScope<'a> {
+    /// Node id of the container.
+    node_id: String,
+    /// Container selector as resolved for display.
+    label: String,
+    parents: std::collections::HashMap<&'a str, Option<&'a str>>,
 }
 
-pub(crate) fn resolve_container_node_id(
+impl<'a> ContainerScope<'a> {
+    /// Resolves the container `raw` (cursor, node id, or container gate id) in `snapshot`.
+    pub(crate) fn resolve(snapshot: &'a RunGraphSnapshot, raw: &str) -> Result<Self, AcddError> {
+        let (node_id, label) = resolve_container_node_id(snapshot, raw)?;
+        let parents = snapshot
+            .nodes
+            .iter()
+            .map(|n| (n.node_id.as_str(), n.parent_id.as_deref()))
+            .collect();
+        Ok(Self {
+            node_id,
+            label,
+            parents,
+        })
+    }
+
+    /// Whether `node_id` is the container or one of its descendants.
+    pub(crate) fn contains(&self, node_id: &str) -> bool {
+        let mut cur = Some(node_id);
+        while let Some(id) = cur {
+            if id == self.node_id {
+                return true;
+            }
+            cur = self.parents.get(id).copied().flatten();
+        }
+        false
+    }
+}
+
+fn resolve_container_node_id(
     snapshot: &RunGraphSnapshot,
     raw: &str,
 ) -> Result<(String, String), AcddError> {
@@ -434,18 +457,11 @@ pub(crate) fn handle_swarm_pulse(
         )
     })?;
 
-    let (container_node_id, container_cursor) = if let Some(ref raw) = req.container {
-        let (nid, disp) = resolve_container_node_id(&snapshot, raw)?;
-        (Some(nid), Some(disp))
-    } else {
-        (None, None)
-    };
-
-    let parent_map: std::collections::HashMap<&str, Option<&str>> = snapshot
-        .nodes
-        .iter()
-        .map(|n| (n.node_id.as_str(), n.parent_id.as_deref()))
-        .collect();
+    let container = req
+        .container
+        .as_deref()
+        .map(|raw| ContainerScope::resolve(&snapshot, raw))
+        .transpose()?;
 
     let mut active = 0usize;
     let mut ready = 0usize;
@@ -455,10 +471,11 @@ pub(crate) fn handle_swarm_pulse(
     let mut unsettled_container = false;
 
     for node in &snapshot.nodes {
-        if let Some(ref cid) = container_node_id {
-            if node.node_id != *cid && !node_has_ancestor(&parent_map, &node.node_id, cid) {
-                continue;
-            }
+        if container
+            .as_ref()
+            .is_some_and(|c| !c.contains(&node.node_id))
+        {
+            continue;
         }
         if node.kind == NodeKind::Container {
             match node.status {
@@ -485,12 +502,15 @@ pub(crate) fn handle_swarm_pulse(
 
     let settled = !unsettled_container && active == 0 && ready == 0 && pending == 0;
     let health = provider
-        .swarm_health(run.run_id.as_str(), container_cursor.as_deref())
+        .swarm_health(
+            run.run_id.as_str(),
+            container.as_ref().map(|c| c.label.as_str()),
+        )
         .map_err(|err| AcddError::new(ErrorCode::DomainCapabilityUnavailable, err.to_string()))?;
 
     Ok(acdd_core::SwarmPulseResp {
         run_id: run.run_id.as_str().to_owned(),
-        container: container_cursor,
+        container: container.map(|c| c.label),
         active,
         ready,
         completed,

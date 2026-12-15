@@ -54,24 +54,6 @@ pub enum ConfiguredReceiverAuthority {
 
 pub(crate) const MAX_CANDIDATE_BRANCH_JOINS: usize = 8;
 
-pub(super) fn normalize_dotted_expression(expression: &str) -> Cow<'_, str> {
-    let expression = expression.trim();
-    if !expression.contains('.') {
-        return Cow::Borrowed(expression);
-    }
-    if expression.split('.').all(|part| part.trim() == part) {
-        return Cow::Borrowed(expression);
-    }
-    let mut normalized = String::with_capacity(expression.len());
-    for (index, part) in expression.split('.').enumerate() {
-        if index > 0 {
-            normalized.push('.');
-        }
-        normalized.push_str(part.trim());
-    }
-    Cow::Owned(normalized)
-}
-
 pub(super) struct ComputedKey<'a> {
     pub(super) source: &'a str,
     pub(super) position: SourcePosition,
@@ -502,39 +484,6 @@ pub(super) struct Scope<'a> {
     pub(super) module: bool,
 }
 
-/// Per-file summary of inferred variable bindings, field types, and return targets.
-pub struct ValueFlowIndex<'a> {
-    pub(super) scopes: HashMap<&'a str, Scope<'a>>,
-    pub(super) returns: HashMap<&'a str, TypeTarget<'a>>,
-    pub(super) async_returns: HashMap<&'a str, TypeTarget<'a>>,
-    pub(super) return_collection_elements: HashMap<&'a str, TypeTarget<'a>>,
-    pub(super) async_return_collection_elements: HashMap<&'a str, TypeTarget<'a>>,
-    pub(super) fields: HashMap<&'a str, HashMap<String, TypeTarget<'a>>>,
-    pub(super) component_slots: HashMap<&'a str, HashMap<(String, String), TypeTarget<'a>>>,
-    pub(super) local_types: HashMap<&'a str, TypeTarget<'a>>,
-    pub(super) computed: HashMap<(&'a str, SourcePosition, &'a str, &'a str), TypeTarget<'a>>,
-    pub(super) collection_elements: CollectionElements<'a>,
-    pub(super) unknown: TypeTarget<'a>,
-    pub(super) ambiguous: TypeTarget<'a>,
-    pub(super) limits: SemanticLimits,
-}
-
-impl<'a> ValueFlowIndex<'a> {
-    /// Returns the declaration bound to `name` when `target` is an inline object literal.
-    pub fn object_member(target: &TypeTarget<'a>, name: &str) -> Option<&'a Node> {
-        match target {
-            TypeTarget::Object(members) => members.get(name).copied(),
-            _ => None,
-        }
-    }
-
-    pub(in crate::linker) fn constant_type(&self, node: &Node) -> Option<&TypeTarget<'a>> {
-        (node.kind == crate::models::tags::NodeKind::Constant)
-            .then(|| self.returns.get(node.id.as_str()))
-            .flatten()
-    }
-}
-
 pub(super) enum ScopeFacts<'a> {
     Borrowed(&'a ValueFlowFacts),
     Decoded(Box<ValueFlowFacts>),
@@ -660,26 +609,6 @@ pub(in crate::linker) fn import_path(module: &str) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn reaching<'a, 'b>(
-    writes: &'b [Binding<'a>],
-    at: SourcePosition,
-) -> Option<&'b TypeTarget<'a>> {
-    if let [binding] = writes {
-        return (binding.position < at && binding.valid_until.is_none_or(|until| at < until))
-            .then_some(&binding.target);
-    }
-    let end = writes.partition_point(|binding| binding.position < at);
-    for binding in writes[..end].iter().rev().take(32) {
-        if binding.valid_until.is_none_or(|until| at < until) {
-            return Some(&binding.target);
-        }
-        if !binding.restores_previous {
-            return None;
-        }
-    }
-    None
-}
-
 pub(super) fn duplicate_position(writes: &[Binding<'_>], index: usize) -> bool {
     let position = writes[index].position;
     index
@@ -698,113 +627,116 @@ pub(in crate::linker) fn symbol_type(symbol: Symbol<'_>) -> TypeTarget<'_> {
     }
 }
 
-pub(in crate::linker) fn collect_candidate_join<'a>(
-    targets_iter: impl IntoIterator<Item = TypeTarget<'a>>,
-) -> TypeTarget<'a> {
-    let mut targets = BTreeMap::<String, &'a Node>::new();
-    let mut complete = true;
-    let mut exhausted = false;
-    for target in targets_iter {
-        match target {
-            TypeTarget::Local(node)
-                if matches!(
-                    node.kind.as_str(),
-                    "class" | "struct" | "interface" | "enum"
-                ) =>
-            {
-                targets.insert(node.id.clone(), node);
-            }
-            TypeTarget::Candidates {
-                targets: nested,
-                complete: nested_complete,
-                exhausted: nested_exhausted,
-            } => {
-                complete &= nested_complete;
-                exhausted |= nested_exhausted;
-                for node in nested {
+impl<'a> TypeTarget<'a> {
+    /// Joins class-like branch targets into one candidate set, bounded by `MAX_CANDIDATE_BRANCH_JOINS`.
+    pub(in crate::linker) fn join(targets_iter: impl IntoIterator<Item = Self>) -> Self {
+        let mut targets = BTreeMap::<String, &'a Node>::new();
+        let mut complete = true;
+        let mut exhausted = false;
+        for target in targets_iter {
+            match target {
+                TypeTarget::Local(node)
+                    if matches!(
+                        node.kind.as_str(),
+                        "class" | "struct" | "interface" | "enum"
+                    ) =>
+                {
                     targets.insert(node.id.clone(), node);
                 }
+                TypeTarget::Candidates {
+                    targets: nested,
+                    complete: nested_complete,
+                    exhausted: nested_exhausted,
+                } => {
+                    complete &= nested_complete;
+                    exhausted |= nested_exhausted;
+                    for node in nested {
+                        targets.insert(node.id.clone(), node);
+                    }
+                }
+                _ => complete = false,
             }
-            _ => complete = false,
+            if targets.len() > MAX_CANDIDATE_BRANCH_JOINS {
+                exhausted = true;
+                complete = false;
+                targets.clear();
+                break;
+            }
         }
-        if targets.len() > MAX_CANDIDATE_BRANCH_JOINS {
-            exhausted = true;
-            complete = false;
-            targets.clear();
-            break;
+        if exhausted {
+            TypeTarget::Candidates {
+                targets: Vec::new(),
+                complete: false,
+                exhausted: true,
+            }
+        } else {
+            TypeTarget::Candidates {
+                targets: targets.into_values().collect(),
+                complete,
+                exhausted: false,
+            }
         }
     }
-    if exhausted {
-        TypeTarget::Candidates {
-            targets: Vec::new(),
-            complete: false,
-            exhausted: true,
-        }
-    } else {
-        TypeTarget::Candidates {
-            targets: targets.into_values().collect(),
-            complete,
-            exhausted: false,
-        }
-    }
-}
 
-pub(super) fn merge<'a>(left: &TypeTarget<'a>, right: &TypeTarget<'a>) -> TypeTarget<'a> {
-    if matches!(
-        left,
-        TypeTarget::ResultObject(_)
-            | TypeTarget::ExternalCallable { .. }
-            | TypeTarget::ConfiguredReceiver { .. }
-            | TypeTarget::RustDeref { .. }
-            | TypeTarget::RustReference { .. }
-            | TypeTarget::RustWrapper { .. }
-            | TypeTarget::RustIterator { .. }
-            | TypeTarget::RustCollection { .. }
-            | TypeTarget::RustTypedContainer { .. }
-            | TypeTarget::RustSlice { .. }
-            | TypeTarget::CallableReturn(_)
-            | TypeTarget::ClassType(_)
-            | TypeTarget::Promise(_)
-            | TypeTarget::Tuple(_)
-            | TypeTarget::Collection { .. }
-    ) && same_target(left, right)
-    {
-        return left.clone();
-    }
-    match (left, right) {
-        (TypeTarget::Local(a), TypeTarget::Local(b)) if a.id == b.id => left.clone(),
-        (TypeTarget::Callable(a), TypeTarget::Callable(b)) if a.id == b.id => left.clone(),
-        (
-            TypeTarget::External {
-                module: a,
-                import_line: x,
-            },
-            TypeTarget::External {
-                module: b,
-                import_line: y,
-            },
-        ) if a == b && x == y => left.clone(),
-        (TypeTarget::Builtin(a), TypeTarget::Builtin(b)) if a == b => left.clone(),
-        (
-            TypeTarget::Candidates {
-                targets: a,
-                complete: ac,
-                exhausted: ae,
-            },
-            TypeTarget::Candidates {
-                targets: b,
-                complete: bc,
-                exhausted: be,
-            },
-        ) if ac == bc
-            && ae == be
-            && a.len() == b.len()
-            && a.iter().zip(b).all(|(left, right)| left.id == right.id) =>
+    /// Joins two writes of one binding: equal targets stay, unknown absorbs, anything else is ambiguous.
+    pub(super) fn merge(&self, right: &Self) -> Self {
+        let left = self;
+        if matches!(
+            left,
+            TypeTarget::ResultObject(_)
+                | TypeTarget::ExternalCallable { .. }
+                | TypeTarget::ConfiguredReceiver { .. }
+                | TypeTarget::RustDeref { .. }
+                | TypeTarget::RustReference { .. }
+                | TypeTarget::RustWrapper { .. }
+                | TypeTarget::RustIterator { .. }
+                | TypeTarget::RustCollection { .. }
+                | TypeTarget::RustTypedContainer { .. }
+                | TypeTarget::RustSlice { .. }
+                | TypeTarget::CallableReturn(_)
+                | TypeTarget::ClassType(_)
+                | TypeTarget::Promise(_)
+                | TypeTarget::Tuple(_)
+                | TypeTarget::Collection { .. }
+        ) && same_target(left, right)
         {
-            left.clone()
+            return left.clone();
         }
-        (TypeTarget::Unknown, _) | (_, TypeTarget::Unknown) => TypeTarget::Unknown,
-        _ => TypeTarget::Ambiguous,
+        match (left, right) {
+            (TypeTarget::Local(a), TypeTarget::Local(b)) if a.id == b.id => left.clone(),
+            (TypeTarget::Callable(a), TypeTarget::Callable(b)) if a.id == b.id => left.clone(),
+            (
+                TypeTarget::External {
+                    module: a,
+                    import_line: x,
+                },
+                TypeTarget::External {
+                    module: b,
+                    import_line: y,
+                },
+            ) if a == b && x == y => left.clone(),
+            (TypeTarget::Builtin(a), TypeTarget::Builtin(b)) if a == b => left.clone(),
+            (
+                TypeTarget::Candidates {
+                    targets: a,
+                    complete: ac,
+                    exhausted: ae,
+                },
+                TypeTarget::Candidates {
+                    targets: b,
+                    complete: bc,
+                    exhausted: be,
+                },
+            ) if ac == bc
+                && ae == be
+                && a.len() == b.len()
+                && a.iter().zip(b).all(|(left, right)| left.id == right.id) =>
+            {
+                left.clone()
+            }
+            (TypeTarget::Unknown, _) | (_, TypeTarget::Unknown) => TypeTarget::Unknown,
+            _ => TypeTarget::Ambiguous,
+        }
     }
 }
 

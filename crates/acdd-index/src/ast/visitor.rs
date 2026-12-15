@@ -490,7 +490,7 @@ impl SinglePassExtractor<'_> {
         let line = node.start_position().row + offset + 1;
         let name = context
             .profile
-            .symbol_name(node, source)
+            .declared_name(node, source, (path, module, traversal.scopes))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("anonymous@{}:{}", line, node.start_position().column + 1));
         let prefix = context.profile.node_prefix(kind);
@@ -549,10 +549,9 @@ impl SinglePassExtractor<'_> {
                 .filter(|owner| traversal.scopes.last().map(String::as_str) != Some(*owner))
         })
         .flatten();
-        let qualname = if let Some(receiver) = prototype_owner.as_deref().or(out_of_line_owner) {
-            qualified(module, traversal.scopes, &format!("{receiver}.{name}"))
-        } else {
-            qualified(module, traversal.scopes, &name)
+        let qualname = match prototype_owner.as_deref().or(out_of_line_owner) {
+            Some(receiver) => qualified(module, traversal.scopes, &format!("{receiver}.{name}")),
+            None => qualified(module, traversal.scopes, &name),
         };
         let mut details = serde_json::Map::new();
         symbol_metadata_details(&metadata, kind, &mut details);

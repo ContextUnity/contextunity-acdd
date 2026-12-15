@@ -135,19 +135,26 @@ fn restricted_scope(restriction: &str, module: &str, path: &str) -> Option<Strin
     let module = module_namespace(module);
     let crate_root = crate_namespace(path);
     // `pub(crate)`, `pub(self)` and `pub(super)` are the one-segment forms of `pub(in ..)`.
-    let mut rest = match restriction {
+    let rest = match restriction {
         "crate" | "self" | "super" => restriction,
         _ => restriction.strip_prefix("in ")?,
     };
+    let scope = path_namespace(rest, module, &crate_root)?;
+    (within(module, &scope) && within(&scope, &crate_root)).then_some(scope)
+}
+
+/// The namespace a module path (`crate::a`, `self::b`, `super::c`) written inside the `module`
+/// namespace of the crate rooted at `crate_root` names.
+fn path_namespace(mut rest: &str, module: &str, crate_root: &str) -> Option<String> {
     let mut cur = module;
-    let scope = loop {
+    Some(loop {
         if let Some(tail) = rest.strip_prefix("super::") {
             cur = cur.rsplit_once('.')?.0;
             rest = tail;
             continue;
         }
         match rest {
-            "crate" => break crate_root.clone(),
+            "crate" => break crate_root.to_owned(),
             "self" => break cur.to_owned(),
             "super" => break cur.rsplit_once('.')?.0.to_owned(),
             _ => {}
@@ -159,13 +166,50 @@ fn restricted_scope(restriction: &str, module: &str, path: &str) -> Option<Strin
                 .into_iter()
                 .map(|entry| format!("{crate_root}{entry}"))
                 .find(|root| within(module, root))
-                .unwrap_or_else(|| crate_root.clone());
+                .unwrap_or_else(|| crate_root.to_owned());
             break format!("{anchor}.{}", tail.replace("::", "."));
         }
         let tail = rest.strip_prefix("self::").unwrap_or(rest);
         break format!("{cur}.{}", tail.replace("::", "."));
+    })
+}
+
+/// The nominal type an `impl` block names, without generic arguments.
+pub(super) fn impl_type_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
+    if node.kind() != "impl_item" {
+        return None;
+    }
+    let mut nominal = node.child_by_field_name("type")?;
+    while nominal.kind() == "generic_type" {
+        let Some(base) = nominal.child_by_field_name("type") else {
+            break;
+        };
+        nominal = base;
+    }
+    let raw = text(nominal, source).trim();
+    let clean = raw.split_once('<').map_or(raw, |(base, _)| base.trim_end());
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// The name a type path written in the file at `path`, inside `module` and its lexical `scopes`,
+/// declares a member owner under: a path to that same namespace (`self::Store`,
+/// `crate::ops::Store` inside `ops`) names the bare `Store`, as the unqualified spelling does.
+pub(super) fn local_type_name<'a>(
+    ty: &'a str,
+    (path, module, scopes): (&str, &str, &[String]),
+) -> &'a str {
+    let Some((prefix, name)) = ty.rsplit_once("::") else {
+        return ty;
     };
-    (within(module, &scope) && within(&scope, &crate_root)).then_some(scope)
+    let namespace = std::iter::once(module)
+        .chain(scopes.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(".");
+    let here = module_namespace(&namespace);
+    match path_namespace(prefix, here, &crate_namespace(path)) {
+        Some(scope) if scope == here => name,
+        _ => ty,
+    }
 }
 
 pub(crate) fn restricted_exports(module: &Node) -> Vec<RestrictedExport> {

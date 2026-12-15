@@ -1,6 +1,5 @@
 //! Python symbol metadata: signatures, receivers, decorators, overloads, and stub detection.
 
-use super::common::collect_python_ancestor_info;
 use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::types::{PythonFileState, SymbolMetadata};
@@ -234,4 +233,53 @@ fn is_python_stub_body(node: Syntax<'_>, source: &str) -> bool {
         return false;
     }
     true
+}
+
+pub(super) fn collect_python_ancestor_info<'a>(
+    parents: impl Iterator<Item = Syntax<'a>>,
+) -> (Option<Syntax<'a>>, Option<Syntax<'a>>, bool, bool) {
+    let mut decorated_parent = None;
+    let mut class_owner = None;
+    let mut conditional = false;
+    let mut is_conditional_member = false;
+    let mut in_module_scope = false;
+    let mut stage = 0u8;
+    for (idx, parent) in parents.enumerate() {
+        let pkind = parent.kind();
+        if idx == 0 && pkind == "decorated_definition" {
+            decorated_parent = Some(parent);
+            continue;
+        }
+        if stage == 0 {
+            stage = if pkind == "block" { 1 } else { 2 };
+        } else if stage == 1 {
+            if pkind == "class_definition" {
+                class_owner = Some(parent);
+            }
+            stage = 2;
+        }
+        match pkind {
+            "class_definition" => {
+                is_conditional_member = conditional;
+                break;
+            }
+            "function_definition" | "lambda" => break,
+            "module" => {
+                in_module_scope = true;
+                break;
+            }
+            "if_statement" | "elif_clause" | "else_clause" | "for_statement"
+            | "while_statement" | "try_statement" | "except_clause" | "finally_clause"
+            | "with_statement" | "match_statement" | "case_clause" => {
+                conditional = true;
+            }
+            _ => {}
+        }
+    }
+    (
+        decorated_parent,
+        class_owner,
+        is_conditional_member,
+        in_module_scope,
+    )
 }

@@ -699,23 +699,17 @@ impl LanguageProfile for Rust {
         visibility::rust_module_name(path)
     }
     fn symbol_name<'a>(&self, node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
-        if node.kind() == "impl_item" {
-            if let Some(ty) = node.child_by_field_name("type") {
-                let mut nominal = ty;
-                while nominal.kind() == "generic_type" {
-                    let Some(base) = nominal.child_by_field_name("type") else {
-                        break;
-                    };
-                    nominal = base;
-                }
-                let raw = text(nominal, source).trim();
-                let clean = raw.split_once('<').map_or(raw, |(base, _)| base.trim_end());
-                if !clean.is_empty() {
-                    return Some(clean);
-                }
-            }
-        }
-        symbol_name(node, source)
+        visibility::impl_type_name(node, source).or_else(|| symbol_name(node, source))
+    }
+    fn declared_name<'a>(
+        &self,
+        node: Syntax<'_>,
+        source: &'a str,
+        scope: (&str, &str, &[String]),
+    ) -> Option<&'a str> {
+        visibility::impl_type_name(node, source)
+            .map(|ty| visibility::local_type_name(ty, scope))
+            .or_else(|| symbol_name(node, source))
     }
     fn value_binding_applies(&self, reference: &Reference) -> bool {
         if reference.kind == "implements" {

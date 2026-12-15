@@ -1,11 +1,8 @@
-//! Leaf handle types (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`)
-//! isolated from higher-level query submodules (`analyze`, `lint`, `symbols`, `traversal`)
-//! so `db/` maintains an acyclic module dependency graph.
+//! Leaf `IndexError` type isolated from higher-level query submodules (`analyze`, `lint`,
+//! `symbols`, `traversal`) so `db/` maintains an acyclic module dependency graph.
 
 use crate::db::reader::types::IndexRebuildRequired;
 use crate::models::SourceSnapshotMismatch;
-use acdd_core::platform::lock::FileLockGuard;
-use rusqlite::Connection;
 use std::fmt;
 
 /// Typed diagnostic error for code-map database admission, query execution, and indexing.
@@ -99,63 +96,5 @@ impl std::error::Error for IndexError {
             Self::Storage(err) => Some(err.as_ref()),
             _ => None,
         }
-    }
-}
-
-/// Opaque read-only facade over an admitted code-map SQLite connection.
-pub struct CodeMapReader {
-    conn: Connection,
-}
-
-/// Generation-locked read-only code-map session guarding against concurrent index rebuilds.
-pub struct LockedCodeMapSession {
-    reader: CodeMapReader,
-    _lock: FileLockGuard,
-}
-
-impl LockedCodeMapSession {
-    pub(super) fn from_parts(conn: Connection, lock: FileLockGuard) -> Self {
-        Self {
-            reader: CodeMapReader { conn },
-            _lock: lock,
-        }
-    }
-
-    /// Borrow the underlying [`CodeMapReader`] within the lock lifetime.
-    pub fn reader(&self) -> &CodeMapReader {
-        &self.reader
-    }
-}
-
-impl CodeMapReader {
-    pub(crate) fn from_connection(conn: Connection) -> Self {
-        Self { conn }
-    }
-
-    pub(crate) fn conn(&self) -> &Connection {
-        &self.conn
-    }
-
-    /// Roll back any open read transaction on this connection.
-    pub fn rollback(&self) -> Result<(), IndexError> {
-        self.conn
-            .execute_batch("ROLLBACK")
-            .map_err(|err| IndexError::from_anyhow(err.into()))
-    }
-
-    /// Begin a deferred read transaction on this connection.
-    pub fn begin_deferred(&self) -> Result<(), IndexError> {
-        self.conn
-            .execute_batch("BEGIN DEFERRED")
-            .map_err(|err| IndexError::from_anyhow(err.into()))
-    }
-
-    /// Read a required string value from the `metadata` table by `key`.
-    pub fn metadata_value(&self, key: &str) -> Result<String, IndexError> {
-        self.conn
-            .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
-                row.get(0)
-            })
-            .map_err(|err| IndexError::from_anyhow(err.into()))
     }
 }

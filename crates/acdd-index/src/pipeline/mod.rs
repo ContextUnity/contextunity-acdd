@@ -3,6 +3,8 @@
 mod budget;
 mod cold;
 mod cold_extraction;
+/// Workspace component ownership graph assigned by full and delta builds.
+pub mod component_graph;
 mod delta;
 mod delta_frontiers;
 mod delta_hydration;

@@ -1,6 +1,6 @@
 //! Container readiness reconciliation and canonical `seq_order` computation for `sync`.
 
-use super::patch::{is_active_status, is_target_precompleted_skip, PatchAccumulator};
+use super::patch::{is_target_precompleted_skip, PatchAccumulator};
 use crate::machine::graph::{is_pre_task_root_node, is_swarm_container_node};
 use crate::machine::inputs::MachineProfileInput;
 use crate::machine::tree::{collect_descendant_nodes_with_added, resolve_gate_def_in_snapshot};
@@ -486,4 +486,11 @@ pub(super) fn compute_reconciled_seq_order(
         }
     }
     updates
+}
+
+fn is_active_status(status: NodeStatus) -> bool {
+    matches!(
+        status,
+        NodeStatus::Ready | NodeStatus::InProgress | NodeStatus::Stale | NodeStatus::Escalated
+    )
 }

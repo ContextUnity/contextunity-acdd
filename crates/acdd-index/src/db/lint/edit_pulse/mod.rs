@@ -137,8 +137,12 @@ fn push_duplicate_advisories(
     }
 }
 
-/// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot.
-pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseReport> {
+/// Evaluates confined live files strictly in RAM + optional read-only SQLite snapshot `conn`; the
+/// facade's `evaluate_edit_pulse` admits that snapshot.
+pub(crate) fn evaluate(
+    conn: Option<&Connection>,
+    request: &EditPulseRequest<'_>,
+) -> Result<EditPulseReport> {
     let canonical_root = request.workspace_root.canonicalize()?;
     let mut report = EditPulseReport::default();
     let mut seen_paths = HashSet::new();
@@ -201,7 +205,6 @@ pub fn evaluate_edit_pulse(request: &EditPulseRequest<'_>) -> Result<EditPulseRe
         None => HashMap::new(),
     };
 
-    let conn = request.reader.map(|r| r.conn());
     let (arch_cfg, loaded_rules) = rules::resolve_live_rules(conn, request.architecture)?;
     let known_zones = arch_cfg.zone_names();
     let parse = arch_cfg.settings.rule(BuiltinRuleId::SyntaxParse);

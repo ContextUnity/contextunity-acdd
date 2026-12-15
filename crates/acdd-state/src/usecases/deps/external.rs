@@ -5,12 +5,12 @@ use super::snapshot::{
     DepSnapshot, PreloadedDepContext,
 };
 use super::syntax::{
-    checkout_scoped_target_selector, effective_active_run_config, resolve_observation_context,
-    run_in_checkout, run_matches_selector, same_repository,
+    checkout_scoped_target_selector, resolve_observation_context, run_in_checkout,
+    run_matches_selector,
 };
 use crate::store::sqlite::SqliteStateReader;
 use crate::store::traits::StateReader;
-use crate::types::{NodeStatus, RunGraphSnapshot, RunTombstoneRecord, TerminalStatus};
+use crate::types::{NodeStatus, RunGraphSnapshot, RunRecord, RunTombstoneRecord, TerminalStatus};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones, primary_workspace_root};
 use acdd_core::config::SpecConfig;
@@ -25,6 +25,7 @@ use acdd_spec::discovery::{
 };
 use acdd_spec::overlay::{RuntimeDepResolution, SpecRuntimeOverlay};
 use acdd_spec::{SpecDocument, SpecStatus};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -575,4 +576,44 @@ pub fn verify_run_level_depends_on(
     }
 
     Ok(())
+}
+
+fn same_repository(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    acdd_core::git::primary_worktree_root(left)
+        .zip(acdd_core::git::primary_worktree_root(right))
+        .is_some_and(|(a, b)| a == b)
+}
+
+fn effective_active_run_config<'a>(
+    config: &'a StateEngineConfig,
+    run: &RunRecord,
+    primary: &Path,
+    owned: Option<&[PathBuf]>,
+) -> Result<Cow<'a, StateEngineConfig>, AcddError> {
+    let checkout = run
+        .worktree
+        .as_deref()
+        .and_then(|path| canonical_root(Path::new(path)).ok())
+        .filter(|path| canonical_root(&config.worktree).ok().as_ref() != Some(path))
+        .filter(|path| match owned {
+            Some(list) => list.contains(path),
+            None => list_owned_worktrees(primary).is_ok_and(|list| list.contains(path)),
+        });
+    let Some(checkout) = checkout else {
+        return Ok(Cow::Borrowed(config));
+    };
+    let adapter = load_ws_adapter(&checkout)?;
+    let mut effective = config.clone();
+    effective.state_db_override = Some(config.resolved_state_db_path().0);
+    effective.worktree = checkout;
+    effective.spec_collections = adapter.specs;
+    effective.linked_workspaces = adapter
+        .linked_workspaces
+        .into_iter()
+        .map(|linked| (linked.name, linked.path))
+        .collect();
+    Ok(Cow::Owned(effective))
 }

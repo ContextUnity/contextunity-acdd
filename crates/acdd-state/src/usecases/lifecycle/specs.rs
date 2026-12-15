@@ -128,28 +128,10 @@ pub(crate) fn auto_select_ready_cursor_in(
     obs: &ValidatedObservations,
     container: Option<&str>,
 ) -> Result<NodeCursor, AcddError> {
-    let scope = match container {
-        Some(raw) => {
-            let (container_nid, _) =
-                crate::usecases::swarm_ops::resolve_container_node_id(snapshot, raw)?;
-            let parent_map: std::collections::HashMap<&str, Option<&str>> = snapshot
-                .nodes
-                .iter()
-                .map(|n| (n.node_id.as_str(), n.parent_id.as_deref()))
-                .collect();
-            Some((raw, container_nid, parent_map))
-        }
-        None => None,
-    };
-    let in_scope = |nid: &str| -> bool {
-        match &scope {
-            None => true,
-            Some((_, container_nid, parent_map)) => {
-                nid == container_nid
-                    || crate::usecases::swarm_ops::node_has_ancestor(parent_map, nid, container_nid)
-            }
-        }
-    };
+    let scope = container
+        .map(|raw| crate::usecases::swarm_ops::ContainerScope::resolve(snapshot, raw))
+        .transpose()?;
+    let in_scope = |nid: &str| scope.as_ref().is_none_or(|s| s.contains(nid));
 
     let schedule = compute_schedule(snapshot, obs)?;
     if let Some(root_node_id) = schedule.ready_root_nodes.iter().find(|nid| in_scope(nid)) {
@@ -180,7 +162,7 @@ pub(crate) fn auto_select_ready_cursor_in(
     {
         return NodeCursor::from_node_id(&in_prog.node_id).map_err(AcddError::from);
     }
-    if let Some((raw, _, _)) = scope {
+    if let Some(raw) = container {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("no ready shard/gate found under container '{raw}'"),

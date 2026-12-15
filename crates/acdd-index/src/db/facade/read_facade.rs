@@ -1,4 +1,5 @@
-use super::codemap_handle::{CodeMapReader, IndexError};
+use super::codemap::CodeMapReader;
+use super::codemap_handle::IndexError;
 use crate::db::reader::{
     batch_enclosing_for_paths, batch_enclosing_ranges, find_enclosing_range,
     inspect_paged_with_path, preload_governance, EnclosingSymbol, PreloadedGovernance,
@@ -342,12 +343,11 @@ pub(crate) fn evaluate_edit_pulse_for_read(
     let req = crate::db::lint::EditPulseRequest {
         workspace_root: root,
         paths: &paths,
-        reader,
         architecture: Some(&adapter.architecture),
         policy: &policy,
         git_baseline: Some(revision),
         adapter: Some(adapter),
         link_fn: None,
     };
-    crate::db::lint::evaluate_edit_pulse(&req).map_err(IndexError::from_anyhow)
+    super::codemap::evaluate_edit_pulse(reader, &req).map_err(IndexError::from_anyhow)
 }

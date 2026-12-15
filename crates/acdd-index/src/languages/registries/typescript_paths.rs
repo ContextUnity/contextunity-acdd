@@ -1,6 +1,5 @@
-use crate::languages::types::{
-    javascript_namespace, joined_scope, match_mapping, module_stem, workspace_path, ImportPath,
-};
+use super::javascript_packages::{javascript_namespace, joined_scope, match_mapping};
+use crate::languages::types::{module_stem, workspace_path, ImportPath};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]

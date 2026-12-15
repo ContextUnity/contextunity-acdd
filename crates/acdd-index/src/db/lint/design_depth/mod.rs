@@ -5,6 +5,7 @@ pub(crate) mod universal;
 
 use super::types::{ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
+use crate::models::details::NodeDetailKey;
 use crate::models::tags::{EdgeKind, NodeKind};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
@@ -258,16 +259,196 @@ fn collect_tangles(
     }
 }
 
-fn is_shallow_member_excluded(
-    index: &LintIndexData,
-    exclusions: &GeneratedStubExclusions,
-    member: &IndexedNode,
-) -> bool {
-    is_node_excluded(index, member)
-        || exclusions.stub_node_hashes.contains(&member.hash)
-        || member.kind.as_str() != NodeKind::Function.as_str()
+/// How a module callable that nothing outside the module calls still counts: every such callable,
+/// including each private method, is hidden depth.
+enum MemberDepth {
+    /// Free function or method of a type declared in another file: module surface once called
+    /// from outside the module.
+    Surface,
+    /// Method of a type declared in the module, or a declared entrypoint: an outside call reaches
+    /// the type's interface or the framework boundary, which is neither module surface nor hidden
+    /// depth.
+    Interface,
 }
 
+/// Depth role of a measured module callable; `None` for non-callables, stubs, synthesized, test or
+/// excluded code, trait implementation members, and trait or interface declarations (each belongs
+/// to another declaration's interface).
+fn shallow_member_depth(
+    index: &LintIndexData,
+    exclusions: &GeneratedStubExclusions,
+    (module, container): (&IndexedNode, Option<&IndexedNode>),
+    member: &IndexedNode,
+) -> Option<MemberDepth> {
+    let implements_trait = [Some(member), container]
+        .into_iter()
+        .flatten()
+        .any(|n| n.impl_trait.is_some());
+    if is_node_excluded(index, member)
+        || exclusions.stub_node_hashes.contains(&member.hash)
+        || implements_trait
+        || member.details_keys.contains(&NodeDetailKey::Synthesized)
+        || container.is_some_and(|c| {
+            matches!(
+                NodeKind::parse(&c.kind),
+                Some(NodeKind::Trait | NodeKind::Interface)
+            )
+        })
+        || !matches!(
+            NodeKind::parse(&member.kind),
+            Some(NodeKind::Function | NodeKind::Method)
+        )
+    {
+        return None;
+    }
+    // The owning type is the declaration whose qualified name the member extends; an impl block
+    // on a type declared elsewhere carries that other declaration's path in its qualified name.
+    let owner_qualname = member
+        .qualname
+        .strip_suffix(member.name.as_str())
+        .and_then(|owner| owner.strip_suffix('.'));
+    let declared_here = owner_qualname.is_some_and(|owner| {
+        index.any_file_node(&module.path, |n| {
+            n.is_type_declaration() && n.qualname == owner
+        })
+    });
+    Some(if declared_here || member.entrypoint.is_some() {
+        MemberDepth::Interface
+    } else {
+        MemberDepth::Surface
+    })
+}
+
+fn is_module_node(node: &IndexedNode) -> bool {
+    matches!(node.kind.as_str(), "module" | "namespace")
+}
+
+/// Containment and call facts the shallow-module measure reads.
+struct ModuleGraph<'a> {
+    nodes: &'a HashMap<i64, IndexedNode>,
+    children: HashMap<i64, Vec<i64>>,
+    container: HashMap<i64, &'a IndexedNode>,
+    inbound_calls: HashMap<i64, Vec<i64>>,
+}
+
+impl<'a> ModuleGraph<'a> {
+    fn new(
+        index: &LintIndexData,
+        nodes: &'a HashMap<i64, IndexedNode>,
+        edges: &[IndexedEdge],
+    ) -> Self {
+        let mut graph = Self {
+            nodes,
+            children: HashMap::new(),
+            container: HashMap::new(),
+            inbound_calls: HashMap::new(),
+        };
+        for edge in edges {
+            let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
+                continue;
+            };
+            match edge.kind {
+                EdgeKind::Contains => {
+                    graph.children.entry(src.hash).or_default().push(dst.hash);
+                    graph.container.insert(dst.hash, src);
+                }
+                EdgeKind::Calls => graph
+                    .inbound_calls
+                    .entry(dst.hash)
+                    .or_default()
+                    .push(src.hash),
+                _ => {}
+            }
+        }
+        graph
+    }
+
+    /// `module` and every node it transitively contains.
+    fn subtree(&self, module: i64) -> HashSet<i64> {
+        let mut subtree = HashSet::from([module]);
+        let mut queue = VecDeque::from([module]);
+        while let Some(cur) = queue.pop_front() {
+            for &kid in self.children.get(&cur).into_iter().flatten() {
+                if subtree.insert(kid) {
+                    queue.push_back(kid);
+                }
+            }
+        }
+        subtree
+    }
+
+    /// Innermost module or namespace containing `node`.
+    fn enclosing_module(&self, node: i64) -> Option<i64> {
+        let mut cur = node;
+        while let Some(parent) = self.container.get(&cur) {
+            if is_module_node(parent) {
+                return Some(parent.hash);
+            }
+            cur = parent.hash;
+        }
+        None
+    }
+}
+
+/// Modules measured together: a module whose outside callers all sit in one other module is a
+/// sole-caller split of it and joins that module's group (following chains of such splits).
+struct ModuleGroups {
+    parent: HashMap<i64, i64>,
+    members: HashMap<i64, HashSet<i64>>,
+}
+
+impl ModuleGroups {
+    fn new(graph: &ModuleGraph<'_>) -> Self {
+        let mut modules: Vec<&IndexedNode> =
+            graph.nodes.values().filter(|n| is_module_node(n)).collect();
+        modules.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
+        let mut groups = Self {
+            parent: HashMap::new(),
+            members: HashMap::new(),
+        };
+        let mut sole_callers = Vec::new();
+        for module in &modules {
+            let subtree = graph.subtree(module.hash);
+            let callers: BTreeSet<i64> = subtree
+                .iter()
+                .filter_map(|member| graph.inbound_calls.get(member))
+                .flatten()
+                .filter(|caller| !subtree.contains(caller))
+                .filter_map(|&caller| graph.enclosing_module(caller))
+                .collect();
+            if let [sole] = callers.into_iter().collect::<Vec<_>>()[..] {
+                sole_callers.push((module.hash, sole));
+            }
+            groups.members.insert(module.hash, subtree);
+        }
+        for (module, sole) in sole_callers {
+            groups.join(module, sole);
+        }
+        groups
+    }
+
+    fn root(&self, module: i64) -> i64 {
+        let mut cur = module;
+        while let Some(&next) = self.parent.get(&cur) {
+            cur = next;
+        }
+        cur
+    }
+
+    /// Joins `module`'s group into `caller`'s; splits that call each other in a cycle stay one
+    /// group.
+    fn join(&mut self, module: i64, caller: i64) {
+        let (root, target) = (self.root(module), self.root(caller));
+        if root == target {
+            return;
+        }
+        self.parent.insert(root, target);
+        let members = self.members.remove(&root).unwrap_or_default();
+        self.members.entry(target).or_default().extend(members);
+    }
+}
+
+/// Measures each in-scope module that roots its group over the whole group.
 fn collect_shallow_modules(
     index: &LintIndexData,
     nodes: &HashMap<i64, IndexedNode>,
@@ -276,23 +457,12 @@ fn collect_shallow_modules(
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
-    let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut inbound_calls: HashMap<i64, Vec<i64>> = HashMap::new();
-    for edge in edges {
-        let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
-            continue;
-        };
-        match edge.kind {
-            EdgeKind::Contains => children.entry(src.hash).or_default().push(dst.hash),
-            EdgeKind::Calls => inbound_calls.entry(dst.hash).or_default().push(src.hash),
-            _ => {}
-        }
-    }
-
+    let graph = ModuleGraph::new(index, nodes, edges);
+    let groups = ModuleGroups::new(&graph);
     let mut modules: Vec<&IndexedNode> = nodes
         .values()
         .filter(|n| {
-            matches!(n.kind.as_str(), "module" | "namespace")
+            is_module_node(n)
                 && !is_node_excluded(index, n)
                 && !index.file_role(&n.path).is_generated()
                 && !exclusions.generated_files.contains(&n.path)
@@ -301,73 +471,72 @@ fn collect_shallow_modules(
                 && index.file_language(&n.path).is_some_and(is_source_language)
         })
         .collect();
-    modules.sort_by(|a, b| {
-        a.path
-            .cmp(&b.path)
-            .then_with(|| a.line.cmp(&b.line))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
+    modules.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
     for module in modules {
-        let mut subtree = HashSet::new();
-        let mut queue = VecDeque::new();
-        subtree.insert(module.hash);
-        queue.push_back(module.hash);
-        while let Some(cur) = queue.pop_front() {
-            if let Some(kids) = children.get(&cur) {
-                for &kid in kids {
-                    if subtree.insert(kid) {
-                        queue.push_back(kid);
-                    }
-                }
-            }
-        }
-        let mut shown_names = Vec::new();
-        let mut hidden_count = 0usize;
-        for &member_hash in &subtree {
-            if member_hash == module.hash {
-                continue;
-            }
-            let Some(member) = nodes.get(&member_hash) else {
-                continue;
-            };
-            if is_shallow_member_excluded(index, exclusions, member) {
-                continue;
-            }
-            let is_shown = inbound_calls
-                .get(&member_hash)
-                .is_some_and(|callers| callers.iter().any(|c| !subtree.contains(c)));
-            if is_shown {
-                shown_names.push(member.name.clone());
-            } else {
-                hidden_count += 1;
-            }
-        }
-        let shown_count = shown_names.len();
-        if shown_count
-            > cfg
-                .settings
-                .rule(BuiltinRuleId::DesignDepthShallowModule)
-                .limit(RuleOption::MinExternalFns)
-            && hidden_count <= shown_count
-        {
-            shown_names.sort();
-            push_violation(
-                violations,
-                cfg,
-                BuiltinRuleId::DesignDepthShallowModule,
-                (module.path.clone(), Some(module.line), Some(module.id.clone()), None),
-                format!(
-                    "shallow module '{}' exposes {} externally called functions while hiding {}: [{}]",
-                    module.name,
-                    shown_count,
-                    hidden_count,
-                    format_preview(&shown_names, PREVIEW_CAP)
-                ),
-                "Deepen the module behind a narrower facade or merge pass-through helpers.",
-            );
+        if let Some(group) = groups.members.get(&module.hash) {
+            measure_shallow_group(&graph, exclusions, module, group, (index, cfg), violations);
         }
     }
+}
+
+fn measure_shallow_group(
+    graph: &ModuleGraph<'_>,
+    exclusions: &GeneratedStubExclusions,
+    module: &IndexedNode,
+    group: &HashSet<i64>,
+    (index, cfg): (&LintIndexData, &ArchitectureConfig),
+    violations: &mut Vec<LintViolation>,
+) {
+    let mut shown_names = Vec::new();
+    let mut hidden_count = 0usize;
+    for &member_hash in group {
+        let Some(member) = graph.nodes.get(&member_hash) else {
+            continue;
+        };
+        let scope = (module, graph.container.get(&member_hash).copied());
+        let Some(depth) = shallow_member_depth(index, exclusions, scope, member) else {
+            continue;
+        };
+        let called_outside = graph
+            .inbound_calls
+            .get(&member_hash)
+            .is_some_and(|callers| callers.iter().any(|c| !group.contains(c)));
+        match (called_outside, depth) {
+            (false, _) => hidden_count += 1,
+            (true, MemberDepth::Surface) => shown_names.push(member.name.clone()),
+            (true, MemberDepth::Interface) => {}
+        }
+    }
+    let shown_count = shown_names.len();
+    if shown_count
+        <= cfg
+            .settings
+            .rule(BuiltinRuleId::DesignDepthShallowModule)
+            .limit(RuleOption::MinExternalFns)
+        || hidden_count > shown_count
+    {
+        return;
+    }
+    shown_names.sort();
+    push_violation(
+        violations,
+        cfg,
+        BuiltinRuleId::DesignDepthShallowModule,
+        (
+            module.path.clone(),
+            Some(module.line),
+            Some(module.id.clone()),
+            None,
+        ),
+        format!(
+            "shallow module '{}' exposes {} externally called callables while hiding {}: [{}]",
+            module.name,
+            shown_count,
+            hidden_count,
+            format_preview(&shown_names, PREVIEW_CAP)
+        ),
+        "Deepen the module behind a narrower facade or merge pass-through helpers.",
+    );
 }
 
 fn collect_wide_directory(

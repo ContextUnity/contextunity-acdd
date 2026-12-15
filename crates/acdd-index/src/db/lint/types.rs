@@ -332,33 +332,47 @@ pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
 }
 
 /// Persisted `files.file_role` per indexed path; paths absent from it are live files classified by `classify_path`.
-pub(super) fn load_file_roles(conn: &Connection) -> Result<HashMap<String, FileRole>> {
-    let mut stmt = conn.prepare("SELECT path, file_role FROM files")?;
-    let rows = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.map(|row| {
-        let (path, role) = row?;
-        Ok((path, FileRole::parse(&role).unwrap_or_default()))
-    })
-    .collect()
-}
+#[derive(Default)]
+pub(super) struct FileRoles(HashMap<String, FileRole>);
 
-/// Whether a non-empty lint `scope` is test code: every indexed file under it has a test role; built-in path
-/// conventions decide only when no indexed file matches.
-pub(super) fn scope_is_test(roles: &HashMap<String, FileRole>, scope: &str) -> bool {
-    if scope.is_empty() {
-        return false;
+impl FileRoles {
+    pub(super) fn load(conn: &Connection) -> Result<Self> {
+        let mut stmt = conn.prepare("SELECT path, file_role FROM files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (path, role) = row?;
+            Ok((path, FileRole::parse(&role).unwrap_or_default()))
+        })
+        .collect::<Result<_>>()
+        .map(Self)
     }
-    let (lower, upper) = path_bounds(scope);
-    let mut under = roles
-        .iter()
-        .filter(|(path, _)| *path == scope || (**path >= lower && **path < upper))
-        .peekable();
-    if under.peek().is_none() {
-        return classify_path(scope).is_test();
+
+    pub(super) fn role(&self, path: &str) -> FileRole {
+        self.0
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| classify_path(path))
     }
-    under.all(|(_, role)| role.is_test())
+
+    /// Whether a non-empty lint `scope` is test code: every indexed file under it has a test role; built-in path
+    /// conventions decide only when no indexed file matches.
+    pub(super) fn scope_is_test(&self, scope: &str) -> bool {
+        if scope.is_empty() {
+            return false;
+        }
+        let (lower, upper) = path_bounds(scope);
+        let mut under = self
+            .0
+            .iter()
+            .filter(|(path, _)| *path == scope || (**path >= lower && **path < upper))
+            .peekable();
+        if under.peek().is_none() {
+            return classify_path(scope).is_test();
+        }
+        under.all(|(_, role)| role.is_test())
+    }
 }
 
 pub(super) fn is_glob_pattern(pattern: &str) -> bool {
@@ -886,11 +900,19 @@ impl IndexedNode {
     pub(super) fn is_public(&self) -> bool {
         self.explicit_is_public == Some(true)
     }
-}
 
-pub(super) fn is_type_declaration(kind: &str) -> bool {
-    matches!(
-        NodeKind::parse(kind),
-        Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
-    )
+    /// Unqualified receiver type name without generic arguments.
+    pub(super) fn receiver_base(&self) -> Option<&str> {
+        let recv = self.receiver_type.as_deref()?;
+        let unqualified = recv.split('<').next().unwrap_or(recv);
+        let base = unqualified.rsplit(['.', ':']).next().unwrap_or(unqualified);
+        Some(base.trim()).filter(|b| !b.is_empty())
+    }
+
+    pub(super) fn is_type_declaration(&self) -> bool {
+        matches!(
+            NodeKind::parse(&self.kind),
+            Some(NodeKind::Class | NodeKind::Struct | NodeKind::Enum)
+        )
+    }
 }

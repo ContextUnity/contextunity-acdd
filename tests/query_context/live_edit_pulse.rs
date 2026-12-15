@@ -8,8 +8,8 @@ use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::platform::lock::acquire_exclusive_bounded;
 use acdd_index::db::cache::exclusive_lock;
 use acdd_index::db::lint::edit_pulse::types::EditPulseFinding;
-use acdd_index::db::lint::{evaluate_edit_pulse, EditPulseRequest};
 use acdd_index::db::LockedCodeMapSession;
+use acdd_index::db::{evaluate_edit_pulse, lint::EditPulseRequest};
 use acdd_index::typed_facts::{decode_statement_skeleton_tuples, decode_statement_skeletons};
 use rusqlite::Connection;
 #[cfg(unix)]
@@ -254,16 +254,18 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
         let mut samples = Vec::with_capacity(5);
         for _ in 0..5 {
             let started = Instant::now();
-            let report = evaluate_edit_pulse(&EditPulseRequest {
-                workspace_root: ws.root(),
-                paths: probe_paths,
-                reader: Some(codemap_session.reader()),
-                architecture: Some(&arch),
-                policy: &policy,
-                git_baseline: Some("HEAD"),
-                adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            })
+            let report = evaluate_edit_pulse(
+                Some(codemap_session.reader()),
+                &EditPulseRequest {
+                    workspace_root: ws.root(),
+                    paths: probe_paths,
+                    architecture: Some(&arch),
+                    policy: &policy,
+                    git_baseline: Some("HEAD"),
+                    adapter: None,
+                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                },
+            )
             .expect("fast-path edit pulse succeeds");
             samples.push(started.elapsed());
             last_report = Some(report);
@@ -319,16 +321,18 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
     let v1_reads = v1_conn
         .reader()
         .attach_table_read_counter(&["local_facts"], false);
-    let v1_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[String::from("src/m02.rs")],
-        reader: Some(v1_conn.reader()),
-        architecture: None,
-        policy: &policy,
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let v1_report = evaluate_edit_pulse(
+        Some(v1_conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[String::from("src/m02.rs")],
+            architecture: None,
+            policy: &policy,
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("v1 local_facts fallback succeeds");
     assert!(
         v1_reads.load(Ordering::SeqCst) > 0,
@@ -364,16 +368,18 @@ fn live_edit_pulse_skeleton_fast_path_cold_fallback_and_timing() {
     let allowed_reads = cold_conn
         .reader()
         .attach_table_read_counter(&["local_facts"], false);
-    let cold_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[String::from("src/m02.rs")],
-        reader: Some(cold_conn.reader()),
-        architecture: None,
-        policy: &policy,
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let cold_report = evaluate_edit_pulse(
+        Some(cold_conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[String::from("src/m02.rs")],
+            architecture: None,
+            policy: &policy,
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("cold local_facts fallback succeeds");
     assert!(
         allowed_reads.load(Ordering::SeqCst) > 0,
@@ -547,16 +553,18 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
             assert!(!wal_ws.path(".acdd/code-map.sqlite-wal").exists());
             assert!(!wal_ws.path(".acdd/code-map.sqlite-shm").exists());
             let policy = WorkspacePathPolicy::default();
-            let fallback = evaluate_edit_pulse(&EditPulseRequest {
-                workspace_root: wal_ws.root(),
-                paths: &[String::from("src/lib.rs")],
-                reader: None,
-                architecture: None,
-                policy: &policy,
-                git_baseline: None,
-                adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            });
+            let fallback = evaluate_edit_pulse(
+                None,
+                &EditPulseRequest {
+                    workspace_root: wal_ws.root(),
+                    paths: &[String::from("src/lib.rs")],
+                    architecture: None,
+                    policy: &policy,
+                    git_baseline: None,
+                    adapter: None,
+                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                },
+            );
             assert!(
                 fallback.is_ok(),
                 "RAM fallback must handle declined snapshot"
@@ -852,16 +860,18 @@ mod tests {
     }
 
     let started = Instant::now();
-    let report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &paths,
-        reader: Some(conn.reader()),
-        architecture: Some(&arch),
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let report = evaluate_edit_pulse(
+        Some(conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &paths,
+            architecture: Some(&arch),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("edit pulse evaluates full scenario");
     assert!(started.elapsed() < Duration::from_millis(500));
 
@@ -959,16 +969,18 @@ mod tests {
             acdd_core::config::lint_file::architecture_from_lint_yaml(&[("s.yaml", yaml)]).unwrap();
         resolved.rules = arch.rules.clone();
         for reader in [Some(conn.reader()), None] {
-            let resolved_report = evaluate_edit_pulse(&EditPulseRequest {
-                workspace_root: ws.root(),
-                paths: &resolved_paths,
+            let resolved_report = evaluate_edit_pulse(
                 reader,
-                architecture: Some(&resolved),
-                policy: &policy,
-                git_baseline: Some("HEAD"),
-                adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            })
+                &EditPulseRequest {
+                    workspace_root: ws.root(),
+                    paths: &resolved_paths,
+                    architecture: Some(&resolved),
+                    policy: &policy,
+                    git_baseline: Some("HEAD"),
+                    adapter: None,
+                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                },
+            )
             .unwrap();
             let findings = &resolved_report.findings;
             let advisories: Vec<u8> = findings
@@ -1023,24 +1035,26 @@ mod tests {
     );
     let f3_conn =
         LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
-    let f3_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[
-            String::from("src/owner_clone.rs"),
-            String::from("src/was_clone.rs"),
-            String::from("src/probe.rs"),
-            String::from("src/ignored_broken.rs"),
-            String::from("src/excluded/broken.rs"),
-            String::from("other/ignored_broken.rs"),
-            String::from("custom_plans/broken.rs"),
-        ],
-        reader: Some(f3_conn.reader()),
-        architecture: None,
-        policy: &policy,
-        git_baseline: None,
-        adapter: Some(&custom_adapter),
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let f3_report = evaluate_edit_pulse(
+        Some(f3_conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[
+                String::from("src/owner_clone.rs"),
+                String::from("src/was_clone.rs"),
+                String::from("src/probe.rs"),
+                String::from("src/ignored_broken.rs"),
+                String::from("src/excluded/broken.rs"),
+                String::from("other/ignored_broken.rs"),
+                String::from("custom_plans/broken.rs"),
+            ],
+            architecture: None,
+            policy: &policy,
+            git_baseline: None,
+            adapter: Some(&custom_adapter),
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     assert!(
         f3_report
@@ -1098,16 +1112,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     let unborn = Workspace::with_files(&[("src/lib.rs", "pub fn f() -> i32 { 1 }\n")]);
     unborn.run_git(&["init", "-q"]).unwrap();
     let policy = WorkspacePathPolicy::default();
-    let unborn_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: unborn.root(),
-        paths: &[String::from("src/lib.rs")],
-        reader: None,
-        architecture: None,
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let unborn_report = evaluate_edit_pulse(
+        None,
+        &EditPulseRequest {
+            workspace_root: unborn.root(),
+            paths: &[String::from("src/lib.rs")],
+            architecture: None,
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("unborn HEAD repo evaluates cleanly");
     assert!(!unborn_report
         .findings
@@ -1228,16 +1244,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     // DB snapshot mode: all 4 arch rules + signature_changed with external_callers & covering_tests.
     let conn =
         LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
-    let db_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &check_paths,
-        reader: Some(conn.reader()),
-        architecture: Some(&arch),
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let db_report = evaluate_edit_pulse(
+        Some(conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &check_paths,
+            architecture: Some(&arch),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     for rule_id in [
         "ARCH-CORE-PURE-NO-IO",
@@ -1279,16 +1297,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     let mut disabled_arch = arch.clone();
     disabled_arch.rules[3].common.enabled = Some(false);
     for reader in [Some(conn.reader()), None] {
-        let report = evaluate_edit_pulse(&EditPulseRequest {
-            workspace_root: ws.root(),
-            paths: &check_paths,
+        let report = evaluate_edit_pulse(
             reader,
-            architecture: Some(&disabled_arch),
-            policy: &policy,
-            git_baseline: Some("HEAD"),
-            adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-        })
+            &EditPulseRequest {
+                workspace_root: ws.root(),
+                paths: &check_paths,
+                architecture: Some(&disabled_arch),
+                policy: &policy,
+                git_baseline: Some("HEAD"),
+                adapter: None,
+                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            },
+        )
         .unwrap();
         let fired = |id: &str| {
             report
@@ -1304,16 +1324,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     }
 
     // RAM-only fallback (conn: None): single-file rules still run cleanly without SQLite.
-    let ram_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &check_paths,
-        reader: None,
-        architecture: Some(&arch),
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let ram_report = evaluate_edit_pulse(
+        None,
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &check_paths,
+            architecture: Some(&arch),
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     for rule_id in [
         "ARCH-CORE-PURE-NO-IO",
@@ -1365,16 +1387,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     ] {
         alias_ws.write("src/caller.rs", body);
         for (mode, conn_opt) in [("db", Some(alias_conn.reader())), ("ram", None)] {
-            let rep = evaluate_edit_pulse(&EditPulseRequest {
-                workspace_root: alias_ws.root(),
-                paths: &[String::from("src/caller.rs")],
-                reader: conn_opt,
-                architecture: Some(&alias_arch),
-                policy: &policy,
-                git_baseline: None,
-                adapter: None,
-                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-            })
+            let rep = evaluate_edit_pulse(
+                conn_opt,
+                &EditPulseRequest {
+                    workspace_root: alias_ws.root(),
+                    paths: &[String::from("src/caller.rs")],
+                    architecture: Some(&alias_arch),
+                    policy: &policy,
+                    git_baseline: None,
+                    adapter: None,
+                    link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+                },
+            )
             .unwrap();
             assert!(
                 rep.findings
@@ -1756,16 +1780,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
             None,
         )
         .unwrap();
-    let raw_live = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: parity_ws.root(),
-        paths: &[String::from("src/typed.rs")],
-        reader: Some(&raw_reader),
-        architecture: Some(&raw_arch),
-        policy: &policy,
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let raw_live = evaluate_edit_pulse(
+        Some(&raw_reader),
+        &EditPulseRequest {
+            workspace_root: parity_ws.root(),
+            paths: &[String::from("src/typed.rs")],
+            architecture: Some(&raw_arch),
+            policy: &policy,
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     let persisted_raw: Vec<&str> = raw_lint["items"]
         .as_array()
@@ -1794,20 +1820,22 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
         }
     }
     for (mode, conn_opt) in [("db", Some(parity_conn.reader())), ("ram", None)] {
-        let rep = evaluate_edit_pulse(&EditPulseRequest {
-            workspace_root: parity_ws.root(),
-            paths: &[
-                String::from("src/ext_sel.rs"),
-                String::from("app.py"),
-                String::from("src/typed.rs"),
-            ],
-            reader: conn_opt,
-            architecture: Some(&parity_arch),
-            policy: &policy,
-            git_baseline: None,
-            adapter: None,
-            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-        })
+        let rep = evaluate_edit_pulse(
+            conn_opt,
+            &EditPulseRequest {
+                workspace_root: parity_ws.root(),
+                paths: &[
+                    String::from("src/ext_sel.rs"),
+                    String::from("app.py"),
+                    String::from("src/typed.rs"),
+                ],
+                architecture: Some(&parity_arch),
+                policy: &policy,
+                git_baseline: None,
+                adapter: None,
+                link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+            },
+        )
         .unwrap();
         let live_ext: Vec<usize> = rep
             .findings
@@ -1934,16 +1962,18 @@ fn live_edit_pulse_arch_rules_ram_fallback_signatures_and_unborn_head() {
     );
     let f2_conn =
         LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
-    let f2_report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[String::from("src/api.rs")],
-        reader: Some(f2_conn.reader()),
-        architecture: None,
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let f2_report = evaluate_edit_pulse(
+        Some(f2_conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[String::from("src/api.rs")],
+            architecture: None,
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     let shifted_sig = f2_report
         .findings
@@ -2002,19 +2032,21 @@ fn live_edit_pulse_markdown_links_anchors_claims_and_broken_doc_edges() {
     let conn =
         LockedCodeMapSession::open_strict_readonly_snapshot(&ws.db(), ws.root(), None).unwrap();
     let policy = WorkspacePathPolicy::default();
-    let report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[
-            String::from("docs/guide.md"),
-            String::from("src/governed.rs"),
-        ],
-        reader: Some(conn.reader()),
-        architecture: None,
-        policy: &policy,
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let report = evaluate_edit_pulse(
+        Some(conn.reader()),
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[
+                String::from("docs/guide.md"),
+                String::from("src/governed.rs"),
+            ],
+            architecture: None,
+            policy: &policy,
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
 
     let doc_msgs: Vec<&str> = report
@@ -2091,16 +2123,18 @@ fn live_edit_ast_pattern_combinators_and_node_scope_match_persisted_semantics_an
     ast_pattern: { pattern: 'foo($$$)', not: 'bar($$$)' }
 ";
     let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
-    let report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[String::from("src/m.rs"), String::from("src/big.rs")],
-        reader: None,
-        architecture: Some(&arch),
-        policy: &WorkspacePathPolicy::default(),
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let report = evaluate_edit_pulse(
+        None,
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[String::from("src/m.rs"), String::from("src/big.rs")],
+            architecture: Some(&arch),
+            policy: &WorkspacePathPolicy::default(),
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("non-strict live pulse degrades instead of failing on match limits");
     let mut hits: Vec<(usize, &str)> = report
         .findings
@@ -2137,16 +2171,18 @@ fn live_edit_ast_pattern_compile_failures_isolate_to_the_rule_and_grammar_pair()
     ast_pattern: 'foo($$$)'
 ";
     let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
-    let report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[String::from("src/a.ts"), String::from("src/b.tsx")],
-        reader: None,
-        architecture: Some(&arch),
-        policy: &WorkspacePathPolicy::default(),
-        git_baseline: None,
-        adapter: None,
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let report = evaluate_edit_pulse(
+        None,
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[String::from("src/a.ts"), String::from("src/b.tsx")],
+            architecture: Some(&arch),
+            policy: &WorkspacePathPolicy::default(),
+            git_baseline: None,
+            adapter: None,
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .expect("a grammar-specific compile failure must not abort the pulse");
     let hit = |rule: &str, path: &str| {
         report
@@ -2260,16 +2296,18 @@ fn live_signature_diff_follows_configured_file_roles() {
     ws.write(control, &source("u16"));
     let adapter = acdd_core::config::load_checkout_adapter(ws.root()).unwrap();
     let policy = WorkspacePathPolicy::default();
-    let report = evaluate_edit_pulse(&EditPulseRequest {
-        workspace_root: ws.root(),
-        paths: &[encoder.to_owned(), control.to_owned()],
-        reader: None,
-        architecture: None,
-        policy: &policy,
-        git_baseline: Some("HEAD"),
-        adapter: Some(&adapter),
-        link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
-    })
+    let report = evaluate_edit_pulse(
+        None,
+        &EditPulseRequest {
+            workspace_root: ws.root(),
+            paths: &[encoder.to_owned(), control.to_owned()],
+            architecture: None,
+            policy: &policy,
+            git_baseline: Some("HEAD"),
+            adapter: Some(&adapter),
+            link_fn: Some(acdd_index::linker::link_compact_with_typed_registry),
+        },
+    )
     .unwrap();
     let changed: Vec<&str> = report
         .findings

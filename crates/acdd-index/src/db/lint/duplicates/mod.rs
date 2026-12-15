@@ -3,7 +3,7 @@ mod provenance;
 mod similarity;
 mod types;
 
-use super::types::{load_file_roles, scope_is_test, LintScope, LintViolation};
+use super::types::{FileRoles, LintScope, LintViolation};
 use crate::db::reader::selectors as reader;
 use acdd_core::contracts::facts::FileRole;
 use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
@@ -89,7 +89,7 @@ pub(crate) fn collect_file_duplicates(
     conn: &Connection,
     scope: &str,
 ) -> Result<(Vec<FileDuplicateGroup>, u64)> {
-    let include_tests = scope_is_test(&load_file_roles(conn)?, scope);
+    let include_tests = FileRoles::load(conn)?.scope_is_test(scope);
     let (lower, upper) = reader::path_bounds(scope);
     let mut stmt = conn.prepare(
         "SELECT f.digest, f.size, f.path, f.file_role

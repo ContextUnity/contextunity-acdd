@@ -1,9 +1,9 @@
-use super::lookup::{finalize_binding_target, resolve_type, stored_type_expr};
+use super::lookup::{finalize_binding_target, resolve_type, stored_type_expr, ValueFlowIndex};
 use super::types::{
-    duplicate_position, flow_dependent, merge, node_position, same_fields, same_target,
-    symbol_type, Binding, BindingEvent, BindingList, Definitions, Epochs, InitializedScope,
-    NamedNodes, ReadEpochs, ReadTrace, Scope, ScopeFacts, SemanticLimits, SemanticResolver, Symbol,
-    SymbolRole, TypeTarget, ValueFlowIndex, EMPTY_SCOPE_FACTS,
+    duplicate_position, flow_dependent, node_position, same_fields, same_target, symbol_type,
+    Binding, BindingEvent, BindingList, Definitions, Epochs, InitializedScope, NamedNodes,
+    ReadEpochs, ReadTrace, Scope, ScopeFacts, SemanticLimits, SemanticResolver, Symbol, SymbolRole,
+    TypeTarget, EMPTY_SCOPE_FACTS,
 };
 use super::validation::{valid_scope, valid_value};
 use crate::interner::{LinkerInterner, SymbolId};
@@ -321,24 +321,6 @@ impl<'a> ValueFlowIndex<'a> {
         );
         index.compute_call_result_hints(all, interner, by_id, resolver, limits);
         index
-    }
-
-    fn new_empty(capacity: usize, limits: SemanticLimits) -> Self {
-        Self {
-            scopes: HashMap::with_capacity(capacity),
-            returns: HashMap::with_capacity(capacity),
-            async_returns: HashMap::new(),
-            return_collection_elements: HashMap::new(),
-            async_return_collection_elements: HashMap::new(),
-            fields: HashMap::new(),
-            component_slots: HashMap::new(),
-            local_types: HashMap::with_capacity(capacity),
-            computed: HashMap::new(),
-            collection_elements: HashMap::new(),
-            unknown: TypeTarget::Unknown,
-            ambiguous: TypeTarget::Ambiguous,
-            limits,
-        }
     }
 
     fn record_scope_metadata(
@@ -667,7 +649,7 @@ impl<'a> ValueFlowIndex<'a> {
                     .or_default()
                     .entry(field.name.clone())
                     .or_insert_with(|| target.clone());
-                *entry = merge(entry, &target);
+                *entry = entry.merge(&target);
                 field_events.push((*owner, class, field, target));
             }
         }
@@ -908,7 +890,7 @@ impl<'a> ValueFlowIndex<'a> {
                 .or_default()
                 .entry(field.name.clone())
                 .or_insert_with(|| target.clone());
-            *entry = merge(entry, target);
+            *entry = entry.merge(target);
         }
         project_fields(&mut fields, owners, resolver);
         if !same_fields(&self.fields, &fields) {
@@ -951,7 +933,7 @@ impl<'a> ValueFlowIndex<'a> {
                     reference.expression.as_str(),
                     reference.kind.as_str(),
                 ))
-                .and_modify(|existing| *existing = merge(existing, &target))
+                .and_modify(|existing| *existing = existing.merge(&target))
                 .or_insert(target);
         }
     }

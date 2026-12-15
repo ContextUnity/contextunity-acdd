@@ -1,10 +1,11 @@
-//! Typed code-map database facade (`CodeMapReader`, `LockedCodeMapSession`, `IndexError`).
+//! Typed code-map database facade (`CodeMapReader`, `LockedCodeMapSession`) over `IndexError`.
 //!
 //! Confines all `rusqlite::Connection` handles and raw SQL queries inside `crates/acdd-index/src/db/`
 //! without exposing `Connection` or `Deref<Target = Connection>` to callers.
 
-use super::codemap_handle::{CodeMapReader, IndexError, LockedCodeMapSession};
+use super::codemap_handle::IndexError;
 use crate::db::analyze::{analyze_with_mode, collect_untouched_cochange_siblings, AnalyzeRequest};
+use crate::db::lint::edit_pulse::{self, types::EditPulseReport, EditPulseRequest};
 use crate::db::lint::{
     enforced_invariant_ids, run_lint_with_diff, syntax_paged, LintDiffContext, LintRequest,
 };
@@ -21,11 +22,32 @@ use crate::models::FileEntry;
 use acdd_core::config::Adapter;
 use acdd_core::lint::ArchRuleSpec;
 use acdd_core::path_policy::WorkspacePathPolicy;
+use acdd_core::platform::lock::FileLockGuard;
 use acdd_core::response::QueryOptions;
-use rusqlite::{params, params_from_iter, types::Value as SqlValue, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+/// Opaque read-only facade over an admitted code-map SQLite connection.
+pub struct CodeMapReader {
+    conn: Connection,
+}
+
+/// Generation-locked read-only code-map session guarding against concurrent index rebuilds.
+pub struct LockedCodeMapSession {
+    reader: CodeMapReader,
+    _lock: FileLockGuard,
+}
+
+/// Evaluates confined live files strictly in RAM, reading baselines and repository rules from the
+/// admitted `reader` snapshot when one is open.
+pub fn evaluate_edit_pulse(
+    reader: Option<&CodeMapReader>,
+    request: &EditPulseRequest<'_>,
+) -> anyhow::Result<EditPulseReport> {
+    edit_pulse::evaluate(reader.map(CodeMapReader::conn), request)
+}
 
 impl SeamIndex for CodeMapReader {
     fn seam_edges(
@@ -84,9 +106,52 @@ impl LockedCodeMapSession {
         let (conn, lock) = locked.into_parts();
         Ok(Self::from_parts(conn, lock))
     }
+
+    fn from_parts(conn: Connection, lock: FileLockGuard) -> Self {
+        Self {
+            reader: CodeMapReader { conn },
+            _lock: lock,
+        }
+    }
+
+    /// Borrow the underlying [`CodeMapReader`] within the lock lifetime.
+    pub fn reader(&self) -> &CodeMapReader {
+        &self.reader
+    }
 }
 
 impl CodeMapReader {
+    fn from_connection(conn: Connection) -> Self {
+        Self { conn }
+    }
+
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Roll back any open read transaction on this connection.
+    pub fn rollback(&self) -> Result<(), IndexError> {
+        self.conn
+            .execute_batch("ROLLBACK")
+            .map_err(|err| IndexError::from_anyhow(err.into()))
+    }
+
+    /// Begin a deferred read transaction on this connection.
+    pub fn begin_deferred(&self) -> Result<(), IndexError> {
+        self.conn
+            .execute_batch("BEGIN DEFERRED")
+            .map_err(|err| IndexError::from_anyhow(err.into()))
+    }
+
+    /// Read a required string value from the `metadata` table by `key`.
+    pub fn metadata_value(&self, key: &str) -> Result<String, IndexError> {
+        self.conn
+            .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .map_err(|err| IndexError::from_anyhow(err.into()))
+    }
+
     /// Open a validated read-only code-map reader against `root`.
     pub fn open(path: &Path, root: &Path) -> Result<Self, IndexError> {
         reader::open(path, root)

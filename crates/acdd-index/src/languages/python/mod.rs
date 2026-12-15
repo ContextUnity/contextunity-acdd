@@ -156,9 +156,10 @@ pub(crate) fn collect_logging_factories(
 }
 pub(crate) mod value_flow;
 
-use common::{collect_python_ancestor_info, direct_module_assignment, type_alias};
-pub(crate) use common::{kind, language};
+use common::type_alias;
 pub(crate) use lexical::lexical_binding_owner;
+use metadata::collect_python_ancestor_info;
+use module_exports::direct_module_assignment;
 pub(crate) use syntax_operations::receiver_registration::extract_class_method_registrations;
 
 struct Python;
@@ -253,11 +254,7 @@ impl LanguageProfile for Python {
         } else if node.kind() == "function_definition" {
             let mut parents = std::iter::successors(node.parent(), |n| n.parent());
             let (decorated_parent, class_owner, _, _) = collect_python_ancestor_info(&mut parents);
-            Some(common::python_callable_kind(
-                decorated_parent,
-                class_owner,
-                source,
-            ))
+            Some(python_callable_kind(decorated_parent, class_owner, source))
         } else {
             self.symbol(node)
         }
@@ -288,11 +285,7 @@ impl LanguageProfile for Python {
             "function_definition" => {
                 let (decorated_parent, class_owner, _, _) =
                     collect_python_ancestor_info(ancestors.iter().rev().copied());
-                Some(common::python_callable_kind(
-                    decorated_parent,
-                    class_owner,
-                    source,
-                ))
+                Some(python_callable_kind(decorated_parent, class_owner, source))
             }
             _ => kind(node_kind),
         }
@@ -770,3 +763,52 @@ fn call_to_file(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, rules: &Language
 
 /// Language profiles provided by this module.
 pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&PYTHON];
+
+/// Returns the compiled Tree-sitter grammar for Python source files.
+pub(crate) fn language() -> tree_sitter::Language {
+    tree_sitter_python::language()
+}
+
+/// Maps a Tree-sitter Python syntax node kind to its indexed symbol category.
+pub(crate) fn kind(kind: &str) -> Option<&'static str> {
+    match kind {
+        "function_definition" | "lambda" => Some("function"),
+        "class_definition" => Some("class"),
+        "type_alias_statement" => Some("type"),
+        _ => None,
+    }
+}
+
+fn is_python_property_decorator(decorator: &str) -> bool {
+    let d = decorator.trim_start_matches('@').trim();
+    let name = d.split('(').next().unwrap_or(d).trim();
+    matches!(
+        name,
+        "property" | "cached_property" | "functools.cached_property"
+    ) || name
+        .rsplit_once('.')
+        .is_some_and(|(_, suffix)| matches!(suffix, "setter" | "deleter" | "getter"))
+}
+
+fn python_callable_kind(
+    decorated_parent: Option<Syntax<'_>>,
+    class_owner: Option<Syntax<'_>>,
+    source: &str,
+) -> &'static str {
+    if class_owner.is_none() {
+        return "function";
+    }
+    let is_prop = decorated_parent.is_some_and(|parent| {
+        let mut cursor = parent.walk();
+        let matched = parent
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == "decorator")
+            .any(|n| is_python_property_decorator(text(n, source)));
+        matched
+    });
+    if is_prop {
+        "property"
+    } else {
+        "method"
+    }
+}

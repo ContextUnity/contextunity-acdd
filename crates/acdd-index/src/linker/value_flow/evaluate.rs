@@ -1,7 +1,7 @@
-use super::lookup::resolve_type;
+use super::lookup::{resolve_type, ValueFlowIndex};
 use super::types::{
-    collect_candidate_join, node_position, same_target, symbol_type, Definitions, ReadTrace,
-    SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowIndex,
+    node_position, same_target, symbol_type, Definitions, ReadTrace, SemanticResolver, Symbol,
+    SymbolRole, TypeTarget,
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::Node;
@@ -893,5 +893,5 @@ fn join_branch_targets<'a>(
     if allow_collapse && targets[1..].iter().all(|other| same_target(first, other)) {
         return targets.into_iter().next().unwrap();
     }
-    collect_candidate_join(targets)
+    TypeTarget::join(targets)
 }

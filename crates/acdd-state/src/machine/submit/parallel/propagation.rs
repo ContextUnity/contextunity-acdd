@@ -1,10 +1,10 @@
 //! Container and swarm completion propagation on gate acceptance.
 
 use super::barrier::finalize_parallel_barrier_failure;
+use super::findings::has_barrier_pending_siblings;
 use super::helpers::{
-    activate_node_and_parallel_children, activate_pass_chain, has_barrier_pending_siblings,
-    has_in_progress_sibling_branch, promote_parallel_window, resolve_parallel_parent,
-    PassChainOutcome,
+    activate_node_and_parallel_children, activate_pass_chain, has_in_progress_sibling_branch,
+    promote_parallel_window, resolve_parallel_parent, PassChainOutcome,
 };
 use super::task_unlock::{activate_tasks_after_pre_barrier, close_shard_root};
 use crate::machine::graph::{

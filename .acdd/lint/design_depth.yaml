@@ -11,6 +11,8 @@ settings:
               code: "def api_0():\n    return 0\ndef api_1():\n    return 1\ndef api_2():\n    return 2\ndef api_3():\n    return 3\ndef api_4():\n    return 4\ndef api_5():\n    return 5\ndef api_6():\n    return 6\ndef api_7():\n    return 7\n"
             - path: app/consumer.py
               code: "from app.shallow import api_0, api_1, api_2, api_3, api_4, api_5, api_6, api_7\ndef use_all():\n    t = 0\n    t += api_0()\n    t += api_1()\n    t += api_2()\n    t += api_3()\n    t += api_4()\n    t += api_5()\n    t += api_6()\n    t += api_7()\n    return t\n"
+            - path: app/report.py
+              code: "from app.shallow import api_0, api_1, api_2, api_3, api_4, api_5, api_6, api_7\ndef use_all():\n    t = 0\n    t += api_0()\n    t += api_1()\n    t += api_2()\n    t += api_3()\n    t += api_4()\n    t += api_5()\n    t += api_6()\n    t += api_7()\n    return t\n"
       pass:
         - name: hidden_helpers_outnumber_external_calls
           files:
