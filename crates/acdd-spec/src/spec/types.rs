@@ -366,11 +366,6 @@ impl SpecDocument {
             .collect()
     }
 
-    /// Return `true` when `item_ref` matches any task in `tasks` or any item in `items`.
-    pub fn has_item(&self, item_ref: &str) -> bool {
-        self.item_status(item_ref).is_some()
-    }
-
     /// Return the lifecycle status of a matching task or named item, if present.
     pub fn item_status(&self, item_ref: &str) -> Option<SpecStatus> {
         if let Some(task) = self.tasks.iter().find(|t| t.task_ref.as_str() == item_ref) {
@@ -416,11 +411,6 @@ pub struct ArchiveRenderInput {
     pub closure: ClosureSummary,
     /// Per-task updates keyed by `TaskRef`.
     pub tasks: BTreeMap<TaskRef, ArchiveTaskUpdate>,
-}
-
-/// Compute lowercase hex SHA-256 digest of raw specification bytes.
-pub(crate) fn compute_spec_digest(raw: &str) -> String {
-    acdd_core::format::sha256_hex(raw.as_bytes())
 }
 
 impl DeltaSpecView for SpecDocument {

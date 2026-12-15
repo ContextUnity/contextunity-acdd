@@ -1,7 +1,6 @@
 //! Rule example fixture contracts evaluated in memory by `acdd lint eval`.
 
-use super::closed_enums::schema_invalid;
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,24 +46,30 @@ impl RuleExampleFixture {
 
     fn validate(&self, ctx: &str) -> Result<(), AcddError> {
         if self.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
-            return Err(schema_invalid(format!("{ctx}.name must not be empty")));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}.name must not be empty"),
+            ));
         }
         let has_single = self.path.is_some() || self.code.is_some();
         let has_multi = !self.files.is_empty();
         if has_single && has_multi {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify either (path, code) or files, not both"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} must specify either (path, code) or files, not both"),
+            ));
         }
         if !has_single && !has_multi {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify (path, code) or non-empty files"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} must specify (path, code) or non-empty files"),
+            ));
         }
         if has_single && (self.path.is_none() || self.code.is_none()) {
-            return Err(schema_invalid(format!(
-                "{ctx} must specify both 'path' and 'code'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} must specify both 'path' and 'code'"),
+            ));
         }
         validate_file_list(ctx, self.resolved_files())?;
         let baseline = self
@@ -79,19 +84,22 @@ fn validate_file_list(ctx: &str, files: Vec<(&str, &str)>) -> Result<(), AcddErr
     let mut seen = BTreeSet::new();
     for (idx, (raw_path, code)) in files.into_iter().enumerate() {
         let Some(norm) = normalize_rel_path(raw_path) else {
-            return Err(schema_invalid(format!(
-                "{ctx} file[{idx}] has invalid workspace-relative path '{raw_path}'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} file[{idx}] has invalid workspace-relative path '{raw_path}'"),
+            ));
         };
         if code.trim().is_empty() {
-            return Err(schema_invalid(format!(
-                "{ctx} file[{idx}] ('{norm}') code must not be empty"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} file[{idx}] ('{norm}') code must not be empty"),
+            ));
         }
         if !seen.insert(norm.clone()) {
-            return Err(schema_invalid(format!(
-                "{ctx} contains duplicate file path '{norm}'"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} contains duplicate file path '{norm}'"),
+            ));
         }
     }
     Ok(())
@@ -117,9 +125,10 @@ impl RuleExamples {
 
     pub(super) fn validate(&self, ctx: &str) -> Result<(), AcddError> {
         if self.is_empty() {
-            return Err(schema_invalid(format!(
-                "{ctx} must contain at least one fail, pass, or skip fixture"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx} must contain at least one fail, pass, or skip fixture"),
+            ));
         }
         for (bucket, list) in [
             ("fail", &self.fail),

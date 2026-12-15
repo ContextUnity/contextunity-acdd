@@ -70,9 +70,7 @@ pub(super) fn assemble_roadmap_output(
 
     let mut planned_ids = Vec::new();
     for (spec_id, info) in &discovered.specs_by_id {
-        let has_active_run = active_runs_by_spec
-            .get(spec_id.as_str())
-            .is_some_and(|runs| discovered.has_resolved_active_run(spec_id, runs));
+        let has_active_run = discovered.has_active_run(spec_id, active_runs_by_spec);
         if !has_active_run
             && passes_schema_visibility(info, req)
             && info.doc.status != SpecStatus::Cancelled

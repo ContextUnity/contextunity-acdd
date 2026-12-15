@@ -1,14 +1,26 @@
-use crate::contracts::ids::{GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId};
+use crate::contracts::ids::{
+    validate_standard_ident, GateId, NodeCursor, RunId, TaskRef, TreeOid, WorkerId,
+};
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use crate::errors::{AcddError, ErrorCode, DIAG_PLUGIN_DOMAIN_DISABLED};
 use crate::path_policy::WorkspacePathPolicy;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+mod budget;
+mod capabilities;
+
+pub use budget::{BudgetFactsReq, BudgetSpansProvider, BudgetTestFacts};
+
+use capabilities::split_qualified;
+pub use capabilities::{
+    ActionCapability, CheckCapability, ContextCapability, ContextRef, ContextScopeMode,
+    DomainCapabilities, DomainToolDef, DomainToolOutput,
+};
 
 /// Canonical list of the 17 built-in static MCP tools that plugin tools must never collide with.
 const BUILTIN_MCP_TOOLS: [&str; 17] = [
@@ -46,164 +58,6 @@ const RETIRED_MCP_TOOLS: [&str; 4] = [
 /// Return `true` if `name` matches one of the 17 built-in static MCP tools.
 pub fn is_builtin_mcp_tool(name: &str) -> bool {
     BUILTIN_MCP_TOOLS.contains(&name)
-}
-
-/// Capability descriptor for a gate `call: <domain>.<action>` step.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ActionCapability {
-    /// Unqualified action name within the domain (`<action>`).
-    pub name: String,
-    /// Schema validating `with:` parameters passed to `execute_action`.
-    pub input_schema: SchemaDef,
-    /// Whether this action mutates external or domain state.
-    pub mutating: bool,
-    /// Whether `lookup_action_result` can recover an uncertain outcome after a crash.
-    pub supports_result_lookup: bool,
-}
-
-/// Capability descriptor for a gate `checks: [<domain>.<check>]` verifier.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct CheckCapability {
-    /// Unqualified check name within the domain (`<check>`).
-    pub name: String,
-    /// Schema validating optional check parameters.
-    pub input_schema: SchemaDef,
-}
-
-/// Parsed canonical `context:` reference (`paths.<name>`, `specs.<name>`, or `<domain>.<name>`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ContextRef {
-    /// Named path group lens (`paths.<name>`).
-    Paths(String),
-    /// Spec collection or built-in base selector lens (`specs.<name>`).
-    Specs(String),
-    /// Qualified domain lens (`<domain>.<name>`).
-    Domain {
-        /// Owning domain identifier.
-        domain: String,
-        /// Unqualified lens name within `domain`.
-        name: String,
-    },
-}
-
-impl ContextRef {
-    /// Parse a raw `<prefix>.<name>` context reference fail-closed.
-    pub fn parse(raw: &str) -> std::result::Result<Self, AcddError> {
-        let (domain, item) = split_qualified(raw, "context lens")?;
-        Ok(match domain {
-            "paths" => Self::Paths(item.to_owned()),
-            "specs" => Self::Specs(item.to_owned()),
-            _ => Self::Domain {
-                domain: domain.to_owned(),
-                name: item.to_owned(),
-            },
-        })
-    }
-
-    /// Render the canonical `<prefix>.<name>` wire string.
-    pub fn as_qualified_string(&self) -> String {
-        match self {
-            Self::Paths(name) => format!("paths.{name}"),
-            Self::Specs(name) => format!("specs.{name}"),
-            Self::Domain { domain, name } => format!("{domain}.{name}"),
-        }
-    }
-}
-
-impl fmt::Display for ContextRef {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Paths(name) => write!(f, "paths.{name}"),
-            Self::Specs(name) => write!(f, "specs.{name}"),
-            Self::Domain { domain, name } => write!(f, "{domain}.{name}"),
-        }
-    }
-}
-
-/// Scope selection policy for a [`ContextCapability`] when assembling `DomainContextReq.admitted_scope`.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextScopeMode {
-    /// Use full `admitted_scope` (including `extended_scope` and task fallback).
-    #[default]
-    Admitted,
-    /// Prefer `node.scope` when non-empty, falling back to `admitted_scope`.
-    NodeOnly,
-}
-
-/// Capability descriptor for a gate `context:` lens exported by a `DomainProvider`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ContextCapability {
-    /// Unqualified context lens name within the domain (`<lens>`).
-    pub name: String,
-    /// Scope selection policy (`admitted` or `node_only`).
-    #[serde(default)]
-    pub scope_mode: ContextScopeMode,
-    /// Optional default `profile.paths.<key>` lookup used to populate `lens_globs`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_paths_key: Option<String>,
-    /// Schema validating optional `with:` parameters passed to `provide_context`.
-    #[serde(default = "SchemaDef::object")]
-    pub input_schema: SchemaDef,
-}
-
-impl ContextCapability {
-    /// Construct a default `Admitted`-scope `ContextCapability` with an open object `input_schema`.
-    pub fn simple(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            scope_mode: ContextScopeMode::Admitted,
-            default_paths_key: None,
-            input_schema: SchemaDef::object(),
-        }
-    }
-}
-
-/// Optional MCP/CLI plugin tool exposed by an external `DomainProvider` as `<domain>_<name>`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct DomainToolDef {
-    /// Unqualified tool suffix; registered globally as `<domain>_<name>`.
-    pub name: String,
-    /// Concise human/agent description shown in MCP `list_tools`.
-    pub description: String,
-    /// JSON Schema subset validating incoming tool arguments.
-    pub input_schema: SchemaDef,
-    /// Whether invoking this tool is read-only.
-    pub read_only: bool,
-}
-
-/// Output returned by `DomainProvider::call_tool`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum DomainToolOutput {
-    /// Markdown response suitable for `ADR-0006` presentation.
-    Markdown(String),
-    /// Structured JSON payload compacted by the host response policy.
-    Json(Value),
-}
-
-/// Complete capability manifest exported by a `DomainProvider`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct DomainCapabilities {
-    /// Actions usable via `call: <domain>.<action>` and `with:`.
-    #[serde(default)]
-    pub actions: Vec<ActionCapability>,
-    /// Checks usable via `checks: [<domain>.<check>]`.
-    #[serde(default)]
-    pub checks: Vec<CheckCapability>,
-    /// Context capabilities usable via `context: [<domain>.<lens>]` or `{ context, with }`.
-    #[serde(default)]
-    pub context: Vec<ContextCapability>,
-    /// Whether this provider handles `paths.<name>` and `specs.<name>` collection context lenses.
-    #[serde(default)]
-    pub supports_collection_context: bool,
-    /// Optional plugin tools exposed as `<domain>_<name>`.
-    #[serde(default)]
-    pub tools: Vec<DomainToolDef>,
 }
 
 /// Request context passed to `DomainProvider::execute_action`.
@@ -545,41 +399,6 @@ impl DomainProvider for NoopDomainProvider {
     }
 }
 
-/// Inputs for [`BudgetSpansProvider::budget_test_facts`]: the exact baseline and candidate a budget is measured on.
-pub struct BudgetFactsReq {
-    /// Worktree whose Git objects hold the baseline and candidate trees.
-    pub worktree: PathBuf,
-    /// Baseline commit the budget is measured from.
-    pub baseline: String,
-    /// Candidate tree the budget is measured on.
-    pub candidate_tree: TreeOid,
-    /// Admitted task scope patterns.
-    pub scope: Vec<String>,
-    /// Workspace path policy deciding which changed paths count.
-    pub path_policy: WorkspacePathPolicy,
-    /// Alternate Git object directory holding `candidate_tree` objects, when external to the worktree.
-    pub alt_object_dir: Option<PathBuf>,
-}
-
-/// Test facts of the changed scoped files, read from the exact baseline and candidate blobs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BudgetTestFacts {
-    /// Candidate tree the facts were computed for; a mismatch at enforcement discards them.
-    pub candidate_tree: TreeOid,
-    /// Inline test line spans per path in the baseline blobs (applied to deleted lines).
-    pub baseline_spans: crate::file_roles::TestLineSpans,
-    /// Inline test line spans per path in the candidate blobs (applied to added lines).
-    pub candidate_spans: crate::file_roles::TestLineSpans,
-    /// Changed paths whose configured file role is test.
-    pub test_files: BTreeSet<String>,
-}
-
-/// Host capability computing [`BudgetTestFacts`] outside `repo.lock`; `None` means the facts are unavailable.
-pub trait BudgetSpansProvider: Send + Sync {
-    /// Test facts of the files changed between `req.baseline` and `req.candidate_tree`.
-    fn budget_test_facts(&self, req: &BudgetFactsReq) -> Option<BudgetTestFacts>;
-}
-
 struct RegisteredProvider {
     provider: Arc<dyn DomainProvider>,
     capabilities: DomainCapabilities,
@@ -616,7 +435,7 @@ impl CompositeDomainProvider {
         let mut composite = Self::default();
         for provider in providers {
             let domain_id = provider.domain_id().to_owned();
-            validate_component_name(&domain_id, "domain_id")?;
+            validate_standard_ident(&domain_id, "domain_id")?;
             if composite.providers.contains_key(&domain_id) {
                 return Err(AcddError::new(
                     ErrorCode::WorkflowSchemaInvalid,
@@ -625,7 +444,7 @@ impl CompositeDomainProvider {
             }
 
             let caps = provider.capabilities();
-            validate_capabilities(&domain_id, &caps)?;
+            caps.validate(&domain_id)?;
             if caps.supports_collection_context {
                 if let Some(ref existing) = composite.collection_context_domain {
                     return Err(AcddError::new(
@@ -996,100 +815,6 @@ impl CompositeDomainProvider {
         }
         Ok(entry)
     }
-}
-
-fn validate_component_name(name: &str, kind: &'static str) -> std::result::Result<(), AcddError> {
-    crate::contracts::ids::validate_standard_ident(name, kind).map_err(AcddError::from)
-}
-
-fn validate_capabilities(
-    domain_id: &str,
-    caps: &DomainCapabilities,
-) -> std::result::Result<(), AcddError> {
-    let mut seen_actions = BTreeSet::new();
-    for action in &caps.actions {
-        validate_component_name(&action.name, "action capability name")?;
-        if !seen_actions.insert(&action.name) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "duplicate action capability '{}.{}'",
-                    domain_id, action.name
-                ),
-            ));
-        }
-        action
-            .input_schema
-            .validate_schema(&format!("domains.{domain_id}.actions.{}", action.name))?;
-    }
-
-    let mut seen_checks = BTreeSet::new();
-    for check in &caps.checks {
-        validate_component_name(&check.name, "check capability name")?;
-        if !seen_checks.insert(&check.name) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("duplicate check capability '{}.{}'", domain_id, check.name),
-            ));
-        }
-        check
-            .input_schema
-            .validate_schema(&format!("domains.{domain_id}.checks.{}", check.name))?;
-    }
-
-    let mut seen_context = BTreeSet::new();
-    for ctx_cap in &caps.context {
-        validate_component_name(&ctx_cap.name, "context capability name")?;
-        if !seen_context.insert(&ctx_cap.name) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!(
-                    "duplicate context capability '{}.{}'",
-                    domain_id, ctx_cap.name
-                ),
-            ));
-        }
-        if let Some(ref key) = ctx_cap.default_paths_key {
-            validate_component_name(key, "default_paths_key")?;
-        }
-        ctx_cap
-            .input_schema
-            .validate_schema(&format!("domains.{domain_id}.context.{}", ctx_cap.name))?;
-    }
-
-    let mut seen_tools = BTreeSet::new();
-    for tool in &caps.tools {
-        validate_component_name(&tool.name, "plugin tool name")?;
-        if !seen_tools.insert(&tool.name) {
-            return Err(AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("duplicate tool '{}' in domain '{domain_id}'", tool.name),
-            ));
-        }
-        tool.input_schema
-            .validate_schema(&format!("domains.{domain_id}.tools.{}", tool.name))?;
-    }
-
-    Ok(())
-}
-
-fn split_qualified<'a>(
-    qualified: &'a str,
-    kind: &'static str,
-) -> std::result::Result<(&'a str, &'a str), AcddError> {
-    let Some((domain, item)) = qualified.split_once('.') else {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("{kind} reference '{qualified}' must be qualified as '<domain>.<name>'"),
-        ));
-    };
-    if domain.is_empty() || item.is_empty() || item.contains('.') {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("{kind} reference '{qualified}' must be qualified as '<domain>.<name>'"),
-        ));
-    }
-    Ok((domain, item))
 }
 
 fn collection_context_input_schema() -> SchemaDef {

@@ -1,8 +1,8 @@
 //! Built-in lint rule declarations, the `settings:` override layer, and its single resolver.
 
-use super::closed_enums::{schema_invalid, LintCategory, LintSeverity};
+use super::closed_enums::{LintCategory, LintSeverity};
 use super::rule_examples::RuleExamples;
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -66,6 +66,14 @@ closed_lint_enum! {
 }
 
 impl BuiltinRuleId {
+    /// Resolve a `settings:` key to its built-in rule, or fail with the list of valid ids.
+    fn resolve(id: &str) -> Result<Self, AcddError> {
+        id.parse().map_err(|_| {
+            let ids: Vec<&str> = BUILTIN_RULES.iter().map(|d| d.id).collect();
+            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("settings key '{id}' is not a built-in rule id; repository rules (.acdd/lint entries and acdd-rule blocks) are configured in their own entry. Built-in rule ids: {}", ids.join(", ")))
+        })
+    }
+
     /// Declaration of this rule (`BUILTIN_RULES` lists the rules in variant order).
     pub fn decl(self) -> &'static RuleDecl {
         &BUILTIN_RULES[self as usize]
@@ -316,10 +324,6 @@ impl RuleDecl {
         BUILTIN_RULES.iter().find(|decl| decl.id == id)
     }
 
-    fn option(&self, name: &str) -> Option<&'static OptionDecl> {
-        self.options.iter().find(|opt| opt.name.as_str() == name)
-    }
-
     /// Open-ended dotted id namespaces (id up to its last `.`, inclusive) of the built-in rules.
     pub fn namespaces() -> impl Iterator<Item = &'static str> {
         BUILTIN_RULES
@@ -330,10 +334,13 @@ impl RuleDecl {
     /// Validate a repository rule id: non-empty and not reserved by a built-in rule.
     pub fn validate_repository_rule_id(id: &str) -> Result<(), AcddError> {
         if id.trim().is_empty() {
-            return Err(schema_invalid("arch rule 'id' must not be empty"));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "arch rule 'id' must not be empty",
+            ));
         }
         match Self::find(id) {
-            Some(_) => Err(schema_invalid(format!("duplicate rule id '{id}': it is a built-in rule id; rename the repository rule (built-in rules are configured under 'settings:')"))),
+            Some(_) => Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("duplicate rule id '{id}': it is a built-in rule id; rename the repository rule (built-in rules are configured under 'settings:')"))),
             None => Ok(()),
         }
     }
@@ -383,9 +390,10 @@ impl CommonSettings {
     /// The single validator of common settings for every rule source.
     pub fn validate(&self, ctx: &str) -> Result<(), AcddError> {
         match self.invariant.as_deref() {
-            Some(v) if v.trim().is_empty() => Err(schema_invalid(format!(
-                "{ctx}.invariant must not be empty when specified"
-            ))),
+            Some(v) if v.trim().is_empty() => Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{ctx}.invariant must not be empty when specified"),
+            )),
             _ => Ok(()),
         }
     }
@@ -491,7 +499,7 @@ impl<'a> ResolvedRule<'a> {
     pub fn count(&self, name: RuleOption) -> Option<usize> {
         match self.over.and_then(|o| o.options.get(name.as_str())) {
             Some(OptionValue::Count(n)) => Some(*n),
-            _ => match self.decl.option(name.as_str())?.kind {
+            _ => match self.decl.options.iter().find(|opt| opt.name == name)?.kind {
                 OptionKind::Count(default) | OptionKind::Percent(default) => Some(default),
                 _ => None,
             },
@@ -577,13 +585,13 @@ impl<'a> ResolvedRule<'a> {
                 .iter()
                 .find(|o| o.kind == OptionKind::CountRequired && self.count(o.name).is_none())
             {
-                return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{}' is required when the rule is enabled", opt.name)));
+                return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("settings '{id}' in '{source}': option '{}' is required when the rule is enabled", opt.name)));
             }
         }
         for &(upper, floor) in self.decl.at_least {
             if let (Some(u), Some(f)) = (self.count(upper), self.count(floor)) {
                 if u < f {
-                    return Err(schema_invalid(format!("settings '{id}' in '{source}': option '{upper}' ({u}) must be >= '{floor}' ({f})")));
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("settings '{id}' in '{source}': option '{upper}' ({u}) must be >= '{floor}' ({f})")));
                 }
             }
         }
@@ -591,23 +599,29 @@ impl<'a> ResolvedRule<'a> {
     }
 }
 
-fn unknown_rule_hint(id: &str) -> AcddError {
-    let ids: Vec<&str> = BUILTIN_RULES.iter().map(|d| d.id).collect();
-    schema_invalid(format!("settings key '{id}' is not a built-in rule id; repository rules (.acdd/lint entries and acdd-rule blocks) are configured in their own entry. Built-in rule ids: {}", ids.join(", ")))
-}
-
 const COMMON_KEYS: [&str; 3] = ["enabled", "severity", "invariant"];
 
-fn unknown_option(decl: &RuleDecl, name: &str, ctx: &str) -> AcddError {
-    let valid: Vec<&str> = COMMON_KEYS
-        .into_iter()
-        .chain(["examples"])
-        .chain(decl.options.iter().map(|o| o.name.as_str()))
-        .collect();
-    schema_invalid(format!(
-        "unknown option '{name}' in {ctx}; valid keys: {}",
-        valid.join(", ")
-    ))
+impl RuleDecl {
+    /// Resolve the declared option `name` of a `settings:` entry, or fail listing the valid keys.
+    fn require_option(&self, name: &str, ctx: &str) -> Result<&'static OptionDecl, AcddError> {
+        self.options
+            .iter()
+            .find(|opt| opt.name.as_str() == name)
+            .ok_or_else(|| {
+                let valid: Vec<&str> = COMMON_KEYS
+                    .into_iter()
+                    .chain(["examples"])
+                    .chain(self.options.iter().map(|o| o.name.as_str()))
+                    .collect();
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "unknown option '{name}' in {ctx}; valid keys: {}",
+                        valid.join(", ")
+                    ),
+                )
+            })
+    }
 }
 
 /// Decode one lint file's `settings:` mapping into overrides keyed by built-in rule id.
@@ -619,23 +633,34 @@ pub fn parse_settings(
 ) -> Result<BTreeMap<String, RuleOverride>, AcddError> {
     let mut out = BTreeMap::new();
     for (id, mapping) in raw {
-        let decl = RuleDecl::find(&id).ok_or_else(|| unknown_rule_hint(&id))?;
+        let decl = BuiltinRuleId::resolve(&id)?.decl();
         let ctx = format!("settings.{id} in '{source}'");
-        let (common, mut rest) = CommonSettings::split(mapping)
-            .map_err(|err| schema_invalid(format!("invalid {ctx}: {err}")))?;
+        let (common, mut rest) = CommonSettings::split(mapping).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid {ctx}: {err}"),
+            )
+        })?;
         let examples = rest
             .remove("examples")
             .map(serde_yaml::from_value)
             .transpose()
-            .map_err(|err| schema_invalid(format!("invalid {ctx}.examples: {err}")))?;
+            .map_err(|err| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("invalid {ctx}.examples: {err}"),
+                )
+            })?;
         let mut options = BTreeMap::new();
         for (key, value) in rest {
             let name = key.as_str().unwrap_or_default().to_owned();
-            let opt = decl
-                .option(&name)
-                .ok_or_else(|| unknown_option(decl, &name, &ctx))?;
-            let value = serde_yaml::from_value(value)
-                .map_err(|_| schema_invalid(format!("{ctx}.{name} must be {}", opt.expected())))?;
+            let opt = decl.require_option(&name, &ctx)?;
+            let value = serde_yaml::from_value(value).map_err(|_| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx}.{name} must be {}", opt.expected()),
+                )
+            })?;
             options.insert(name, value);
         }
         let source = source.to_owned();
@@ -739,7 +764,7 @@ impl RuleSettings {
             declared = "(none)".to_owned();
         }
         let source = &self.0[id].source;
-        Err(schema_invalid(format!("settings.{id}.{option} in '{source}' names undeclared zone '{zone}'; declared zones: {declared}")))
+        Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("settings.{id}.{option} in '{source}' names undeclared zone '{zone}'; declared zones: {declared}")))
     }
 
     /// Validate every override against its declaration (ids, options, types, bounds, constraints).
@@ -747,20 +772,16 @@ impl RuleSettings {
     /// The single settings validator: lint file loading and the persisted adapter both end here.
     pub fn validate(&self) -> Result<(), AcddError> {
         for (id, over) in &self.0 {
-            let rule_id = id
-                .parse::<BuiltinRuleId>()
-                .map_err(|_| unknown_rule_hint(id))?;
+            let rule_id = BuiltinRuleId::resolve(id)?;
             let decl = rule_id.decl();
             let ctx = format!("settings.{id} in '{}'", over.source);
             for (name, value) in &over.options {
-                let opt = decl
-                    .option(name)
-                    .ok_or_else(|| unknown_option(decl, name, &ctx))?;
+                let opt = decl.require_option(name, &ctx)?;
                 if !opt.accepts(value) {
-                    return Err(schema_invalid(format!(
-                        "{ctx}.{name} must be {}",
-                        opt.expected()
-                    )));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{ctx}.{name} must be {}", opt.expected()),
+                    ));
                 }
             }
             over.common.validate(&ctx)?;
@@ -797,7 +818,8 @@ mod tests {
             }
             for &(upper, floor) in decl.at_least {
                 assert!(
-                    decl.option(upper.as_str()).is_some() && decl.option(floor.as_str()).is_some()
+                    decl.options.iter().any(|o| o.name == upper)
+                        && decl.options.iter().any(|o| o.name == floor)
                 );
             }
         }

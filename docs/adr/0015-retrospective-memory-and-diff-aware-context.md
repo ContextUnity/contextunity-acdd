@@ -65,7 +65,7 @@ Accepted.
 
 ### 5. Unified `ContextRef` + `ContextCapability` SPI & Diff-Aware Ranking
 
-- **Single `ContextRef` & `ContextCapability` SPI (`crates/acdd-core/src/ports.rs`)**:
+- **Single `ContextRef` & `ContextCapability` SPI (`crates/acdd-core/src/ports/mod.rs`)**:
   - Every `context:` entry (string shorthand or `{ context, with }` object symmetric with `checks:`) parses into `ContextRef::Paths(name) | ContextRef::Specs(name) | ContextRef::Domain { domain, name }`.
   - `DomainCapabilities` declares typed `ContextCapability { name, scope_mode: Admitted | NodeOnly, default_paths_key, input_schema }` plus `supports_collection_context: bool`, eliminating hardcoded `"code.symbols"`, `"code.tests"`, `"docs.invariants"`, and `paths`/`specs` domain-redirect hacks from `ports.rs` and `acdd-state/src/context/tiers.rs`.
   - `specs.<selector>` in `scope:` and `context:` resolves both literal collection keys (`specs.memories`) and built-in base selectors (`specs.memory`), keeping embedded `gate_templates.memory_synthesis` collection-name agnostic.

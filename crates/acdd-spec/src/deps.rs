@@ -57,12 +57,6 @@ fn validate_dep_ref_token(raw: &str, full_entry: &str, label: &str) -> Result<()
     Ok(())
 }
 
-/// Validate pure `depends_on` entry syntax without requiring local item context.
-pub(crate) fn validate_dep_entry_syntax(raw: &str) -> Result<(), AcddError> {
-    let empty = BTreeSet::new();
-    parse_dep_syntax(raw, &empty).map(|_| ())
-}
-
 /// Parse raw `depends_on` syntax into [`ParsedDepSyntax`].
 pub fn parse_dep_syntax(
     raw: &str,
@@ -252,7 +246,8 @@ pub fn resolve_dep_target(
     if let Some(target_doc) = active_specs.and_then(|specs| specs.iter().find(|s| s.id == run_sel))
     {
         let cancelled = target_doc.status == SpecStatus::Cancelled;
-        let task_exists = task_sel.is_none_or(|item_ref| target_doc.has_item(item_ref));
+        let task_exists =
+            task_sel.is_none_or(|item_ref| target_doc.item_status(item_ref).is_some());
         return Ok(DepTargetResolution::ActiveSpec {
             cancelled,
             task_exists,
@@ -399,7 +394,7 @@ pub fn validate_spec_dependencies(
     let mut validate_external_dep_ref = |trimmed: &str,
                                          require_task: bool|
      -> Result<(), AcddError> {
-        validate_dep_entry_syntax(trimmed)?;
+        parse_dep_syntax(trimmed, &BTreeSet::new())?;
         let self_spec_id = doc.id.as_str();
         let (alias, _) = trimmed.split_once('/').unwrap_or(("", trimmed));
         if !workspaces.contains_key(alias) {
@@ -781,7 +776,7 @@ fn parse_dep_node(
             spec_id: s.to_owned(),
             task_ref: Some(t.to_owned()),
         })
-    } else if allow_bare && default_spec.has_item(target_str) {
+    } else if allow_bare && default_spec.item_status(target_str).is_some() {
         Some(DepGraphNode {
             ws_root: target_ws,
             spec_id: default_spec.id.clone(),

@@ -102,18 +102,18 @@ struct TaskProjectedFields {
     subtasks: Vec<Subtask>,
 }
 
-fn spec_err(msg: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::SpecSchemaInvalid, msg)
-}
-
 fn deserialize_projected<T: serde::de::DeserializeOwned>(
     extra: &BTreeMap<String, Value>,
     context_label: &str,
 ) -> Result<T, AcddError> {
     let obj: serde_json::Map<String, Value> =
         extra.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    serde_json::from_value(Value::Object(obj))
-        .map_err(|err| spec_err(format!("invalid fields in {context_label}: {err}")))
+    serde_json::from_value(Value::Object(obj)).map_err(|err| {
+        AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!("invalid fields in {context_label}: {err}"),
+        )
+    })
 }
 
 fn normalize_task_extra_for_schema(extra: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -184,37 +184,50 @@ fn parse_step1_items(
 
     for block in blocks {
         if !seen_refs.insert(block.heading_ref.clone()) {
-            return Err(spec_err(format!(
-                "duplicate item block '### {}: {}' (item ref must be unique across the spec)",
-                block.item_token, block.heading_ref
-            )));
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "duplicate item block '### {}: {}' (item ref must be unique across the spec)",
+                    block.item_token, block.heading_ref
+                ),
+            ));
         }
         let block_label = format!("'### {}: {}'", block.item_token, block.heading_ref);
         let (item_core_map, item_extra) =
             split_yaml_mapping(block.yaml_slice, CORE_ITEM_FIELDS, &block_label)?;
         let item_core: TaskCoreYaml =
-            serde_yaml::from_value(serde_yaml::Value::Mapping(item_core_map))
-                .map_err(|err| spec_err(format!("invalid YAML in {block_label}: {err}")))?;
+            serde_yaml::from_value(serde_yaml::Value::Mapping(item_core_map)).map_err(|err| {
+                AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!("invalid YAML in {block_label}: {err}"),
+                )
+            })?;
 
         if let (Some(r), Some(tr)) = (&item_core.item_ref, &item_core.task_ref) {
             if r != tr {
-                return Err(spec_err(format!(
-                    "{} '{}' has conflicting 'ref' and 'task_ref'",
-                    block.item_token, block.heading_ref
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "{} '{}' has conflicting 'ref' and 'task_ref'",
+                        block.item_token, block.heading_ref
+                    ),
+                ));
             }
         }
         if let Some(yaml_ref) = item_core.task_ref.as_ref().or(item_core.item_ref.as_ref()) {
             if yaml_ref != &block.heading_ref {
-                return Err(spec_err(format!(
-                    "item block heading '### {}: {}' disagrees with YAML ref '{yaml_ref}'",
-                    block.item_token, block.heading_ref
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "item block heading '### {}: {}' disagrees with YAML ref '{yaml_ref}'",
+                        block.item_token, block.heading_ref
+                    ),
+                ));
             }
         }
         if strict_dep_syntax {
             for dep in &item_core.depends_on {
-                crate::deps::validate_dep_entry_syntax(dep)?;
+                crate::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
             }
         }
 
@@ -237,24 +250,35 @@ fn parse_spec_inner(
     strict_dep_syntax: bool,
 ) -> Result<SpecDocument, AcddError> {
     // Step 1: Core parsing (frontmatter YAML, item blocks, item ref uniqueness).
-    let digest = compute_spec_digest(raw);
+    let digest = acdd_core::format::sha256_hex(raw.as_bytes());
     let (frontmatter_str, body) = split_frontmatter_required(raw)?;
     let (core_map, extra) =
         split_yaml_mapping(frontmatter_str, CORE_SPEC_FIELDS, "spec frontmatter")?;
     let fm: SpecCoreFrontmatter = serde_yaml::from_value(serde_yaml::Value::Mapping(core_map))
-        .map_err(|err| spec_err(format!("invalid spec frontmatter YAML: {err}")))?;
+        .map_err(|err| {
+            AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("invalid spec frontmatter YAML: {err}"),
+            )
+        })?;
 
     if fm.id.trim().is_empty() {
-        return Err(spec_err("spec frontmatter 'id' cannot be empty"));
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "spec frontmatter 'id' cannot be empty",
+        ));
     }
     if !is_safe_path_segment_id(&fm.id) {
-        return Err(spec_err(format!(
+        return Err(AcddError::new(ErrorCode::SpecSchemaInvalid, format!(
             "spec frontmatter 'id' must be a single safe identifier without path separators or traversal, got '{}'",
             fm.id
         )));
     }
     if fm.title.trim().is_empty() {
-        return Err(spec_err("spec frontmatter 'title' cannot be empty"));
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "spec frontmatter 'title' cannot be empty",
+        ));
     }
     if fm.status == SpecStatus::Cancelled
         && fm
@@ -262,7 +286,8 @@ fn parse_spec_inner(
             .as_deref()
             .is_none_or(|r| r.trim().is_empty())
     {
-        return Err(spec_err(
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
             "cancelled spec requires non-empty 'cancellation_reason'",
         ));
     }
@@ -271,12 +296,15 @@ fn parse_spec_inner(
         .as_ref()
         .is_some_and(|c| c.status != SpecStatus::Completed)
     {
-        return Err(spec_err("spec closure.status must be 'completed'"));
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "spec closure.status must be 'completed'",
+        ));
     }
     validate_spec_deltas(&fm.spec_deltas)?;
     if strict_dep_syntax {
         for dep in &fm.depends_on {
-            crate::deps::validate_dep_entry_syntax(dep)?;
+            crate::deps::parse_dep_syntax(dep, &BTreeSet::new())?;
         }
     }
 
@@ -303,7 +331,8 @@ fn parse_spec_inner(
         .iter()
         .any(|r| r.name.trim().is_empty() || r.path.trim().is_empty())
     {
-        return Err(spec_err(
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
             "spec repositories entries require non-empty 'name' and 'path'",
         ));
     }
@@ -315,10 +344,13 @@ fn parse_spec_inner(
             .insert(token, (col_key.as_str(), item_def))
             .is_some()
         {
-            return Err(spec_err(format!(
-                "spec schema '{}' declares duplicate item token '{token}'",
-                resolved_schema.name
-            )));
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "spec schema '{}' declares duplicate item token '{token}'",
+                    resolved_schema.name
+                ),
+            ));
         }
     }
 
@@ -366,18 +398,24 @@ fn parse_spec_inner(
             let block_label = format!("'### {}: {}'", parsed.item_token, parsed.heading_ref);
             let tp: TaskProjectedFields = deserialize_projected(&parsed.extra, &block_label)?;
             if tp.contract_revision < 1 {
-                return Err(spec_err(format!(
-                    "task '{}' contract_revision must be >= 1",
-                    parsed.heading_ref
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "task '{}' contract_revision must be >= 1",
+                        parsed.heading_ref
+                    ),
+                ));
             }
             let mut seen_subtasks = BTreeSet::new();
             for sub in &tp.subtasks {
                 if !seen_subtasks.insert(sub.subtask_ref.clone()) {
-                    return Err(spec_err(format!(
-                        "duplicate subtask_ref '{}' in task '{}'",
-                        sub.subtask_ref, parsed.heading_ref
-                    )));
+                    return Err(AcddError::new(
+                        ErrorCode::SpecSchemaInvalid,
+                        format!(
+                            "duplicate subtask_ref '{}' in task '{}'",
+                            sub.subtask_ref, parsed.heading_ref
+                        ),
+                    ));
                 }
                 sub.validate(&parsed.heading_ref)?;
             }
@@ -456,10 +494,6 @@ fn is_valid_item_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn is_section_heading(line: &str) -> bool {
-    matches!(parse_atx_heading(line), Some((2..=4, _)))
-}
-
 fn is_yaml_info(info: &str) -> bool {
     matches!(info, "yaml" | "yml")
 }
@@ -469,7 +503,7 @@ fn section_contains_yaml_fence(lines: &[(usize, &str)], idx: usize) -> bool {
     for (_, line) in &lines[idx..] {
         match fences.step(line) {
             FenceLine::Open(info) if is_yaml_info(info) => return true,
-            FenceLine::Text if is_section_heading(line) => return false,
+            FenceLine::Text if matches!(parse_atx_heading(line), Some((2..=4, _))) => return false,
             _ => {}
         }
     }
@@ -515,7 +549,7 @@ fn scan_item_yaml_block(
     while *idx < lines.len() {
         let (sub_start, sub_line) = lines[*idx];
         match fences.step(sub_line) {
-            FenceLine::Text if is_section_heading(sub_line) => break,
+            FenceLine::Text if matches!(parse_atx_heading(sub_line), Some((2..=4, _))) => break,
             FenceLine::Open(info) if fence_open_byte.is_none() && is_yaml_info(info) => {
                 fence_open_byte = Some(sub_start + sub_line.len());
             }

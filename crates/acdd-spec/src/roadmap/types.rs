@@ -5,7 +5,7 @@ use crate::overlay::RuntimeActiveRun;
 use crate::spec::SpecDocument;
 use crate::types::{RoadmapDepEntry, RoadmapWorktreeCopy};
 use acdd_core::config::SpecConfig;
-use acdd_core::contracts::ids::RunId;
+use acdd_core::contracts::ids::{RunId, TaskRef};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -165,9 +165,12 @@ impl DiscoveredWorkspace {
         )
     }
 
-    pub(super) fn has_resolved_active_run(&self, spec_id: &str, runs: &[RuntimeActiveRun]) -> bool {
-        runs.iter()
-            .any(|run| self.active_run_spec(run, spec_id).is_some())
+    /// Whether any active run of `spec_id` in `active_runs_by_spec` still resolves to a discovered spec.
+    pub(super) fn has_active_run(&self, spec_id: &str, active_runs_by_spec: &ActiveRunMap) -> bool {
+        active_runs_by_spec.get(spec_id).is_some_and(|runs| {
+            runs.iter()
+                .any(|run| self.active_run_spec(run, spec_id).is_some())
+        })
     }
 
     pub(super) fn entry_spec_info(
@@ -193,6 +196,7 @@ impl DiscoveredWorkspace {
     }
 }
 
+#[derive(Default)]
 pub(super) struct DependencyGraphData {
     pub(super) spec_deps_resolved: BTreeMap<String, Vec<RoadmapDepEntry>>,
     pub(super) active_spec_deps_resolved: BTreeMap<RunId, Vec<RoadmapDepEntry>>,
@@ -209,4 +213,135 @@ pub(super) struct DependencyGraphData {
     pub(super) scoped_planned: BTreeSet<(PathBuf, String)>,
     pub(super) scoped_spec_blocks: BTreeMap<(PathBuf, String), BTreeSet<String>>,
     pub(super) scoped_task_blocks: BTreeMap<(PathBuf, String, String), BTreeSet<String>>,
+}
+
+impl DependencyGraphData {
+    pub(super) fn mark_external_blocker(&mut self, spec_id: &str) {
+        self.has_unsatisfied_external_blocker
+            .insert(spec_id.to_owned(), true);
+    }
+
+    pub(super) fn record_spec_deps(
+        &mut self,
+        spec_id: &str,
+        run_id: Option<&RunId>,
+        deps: Vec<RoadmapDepEntry>,
+    ) {
+        match run_id {
+            Some(run_id) => self.active_spec_deps_resolved.insert(run_id.clone(), deps),
+            None => self.spec_deps_resolved.insert(spec_id.to_owned(), deps),
+        };
+    }
+
+    pub(super) fn record_task_deps(
+        &mut self,
+        spec_id: &str,
+        task_ref: &str,
+        entries: Vec<(Option<ParsedDepSyntax>, RoadmapDepEntry)>,
+    ) {
+        self.task_deps_resolved
+            .insert((spec_id.to_owned(), task_ref.to_owned()), entries);
+    }
+
+    /// Record `label` as blocked by `spec_id` and, when named, by its `task_ref`.
+    pub(super) fn block_spec(&mut self, spec_id: &str, task_ref: Option<&str>, label: &str) {
+        if let Some(task_ref) = task_ref {
+            self.task_blocks
+                .entry((spec_id.to_owned(), task_ref.to_owned()))
+                .or_default()
+                .insert(label.to_owned());
+        }
+        self.spec_blocks
+            .entry(spec_id.to_owned())
+            .or_default()
+            .insert(label.to_owned());
+    }
+
+    pub(super) fn block_active_spec(&mut self, run_id: &RunId, label: &str) {
+        self.active_spec_blocks
+            .entry(run_id.clone())
+            .or_default()
+            .insert(label.to_owned());
+    }
+
+    pub(super) fn block_active_task(&mut self, run_id: &RunId, task_ref: &TaskRef, label: &str) {
+        self.active_task_blocks
+            .entry((run_id.clone(), task_ref.clone()))
+            .or_default()
+            .insert(label.to_owned());
+    }
+
+    /// Record that `source_spec` waits on `target_spec`; `blocks_spec` also marks the whole-spec blocker.
+    pub(super) fn record_unsatisfied_edge(
+        &mut self,
+        target_spec: &str,
+        source_spec: &str,
+        blocks_spec: bool,
+    ) {
+        self.forward_spec_edges
+            .entry(target_spec.to_owned())
+            .or_default()
+            .insert(source_spec.to_owned());
+        if blocks_spec {
+            self.unsatisfied_blockers
+                .entry(source_spec.to_owned())
+                .or_default()
+                .insert(target_spec.to_owned());
+        }
+    }
+
+    pub(super) fn record_scoped_planned_blocks(
+        &mut self,
+        checkout: &Path,
+        spec_id: &str,
+        task_ref: &TaskRef,
+        label: &str,
+    ) {
+        let key = (checkout.to_path_buf(), spec_id.to_owned());
+        self.scoped_planned.insert(key.clone());
+        if !task_ref.is_whole_spec() {
+            self.scoped_task_blocks
+                .entry((key.0.clone(), key.1.clone(), task_ref.to_string()))
+                .or_default()
+                .insert(label.to_owned());
+        }
+        self.scoped_spec_blocks
+            .entry(key)
+            .or_default()
+            .insert(label.to_owned());
+    }
+
+    /// Record the reverse (blocked-by) edges a parsed dependency adds on its local targets.
+    pub(super) fn record_reverse_block(
+        &mut self,
+        parsed: &ParsedDepSyntax,
+        source_spec_id: &str,
+        source_task_ref: Option<&str>,
+    ) {
+        match parsed {
+            ParsedDepSyntax::LocalTask(target_task) => {
+                if let Some(t_ref) = source_task_ref {
+                    self.task_blocks
+                        .entry((source_spec_id.to_owned(), target_task.clone()))
+                        .or_default()
+                        .insert(t_ref.to_owned());
+                }
+            }
+            ParsedDepSyntax::LocalSpec {
+                spec_id,
+                task_ref,
+                item_ref,
+            } => {
+                let label = source_label(source_spec_id, source_task_ref);
+                let target_item = task_ref.as_deref().or(item_ref.as_deref());
+                self.block_spec(spec_id, target_item, &label);
+            }
+            ParsedDepSyntax::LinkedSpec { .. } => {}
+        }
+    }
+}
+
+/// Blocker label of a spec (`<spec>`) or one of its tasks (`<spec>:<task>`).
+pub(super) fn source_label(spec_id: &str, task_ref: Option<&str>) -> String {
+    task_ref.map_or_else(|| spec_id.to_owned(), |task| format!("{spec_id}:{task}"))
 }

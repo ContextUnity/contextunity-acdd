@@ -1,7 +1,6 @@
 //! `ast_pattern` schema: a plain pattern string or a combinator tree of `any_of`, `not`, `inside`, `has`.
 
-use super::closed_enums::schema_invalid;
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_yaml::{Mapping, Value};
@@ -121,7 +120,12 @@ impl AstPatternSpec {
     pub fn validate(&self, ctx: &str) -> Result<(), AcddError> {
         let mut pending = vec![(self, ctx.to_owned(), 1)];
         while let Some((spec, ctx, depth)) = pending.pop() {
-            let invalid = |what: &str| Err(schema_invalid(format!("{ctx} {what}")));
+            let invalid = |what: &str| {
+                Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{ctx} {what}"),
+                ))
+            };
             if depth > MAX_DEPTH {
                 return invalid("nests combinators deeper than 16 levels");
             }
@@ -131,19 +135,28 @@ impl AstPatternSpec {
                 }
                 Self::Pattern(_) => continue,
                 Self::Invalid(path, why) => {
-                    return Err(schema_invalid(format!("{ctx}{path} {why}")))
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{ctx}{path} {why}"),
+                    ))
                 }
                 Self::Combinator(combinator) => combinator,
             };
             match (&combinator.pattern, &combinator.any_of) {
                 (Some(pattern), None) if pattern.trim().is_empty() => {
-                    return Err(schema_invalid(format!("{ctx}.pattern must not be empty")))
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{ctx}.pattern must not be empty"),
+                    ))
                 }
                 (Some(_), None) => {}
                 (None, Some(any_of)) if !any_of.is_empty() => {}
                 (Some(_), Some(_)) => return invalid("sets both 'pattern' and 'any_of'"),
                 (None, Some(_)) => {
-                    return Err(schema_invalid(format!("{ctx}.any_of must not be empty")))
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!("{ctx}.any_of must not be empty"),
+                    ))
                 }
                 (None, None) => return invalid("requires 'pattern' or a non-empty 'any_of'"),
             }

@@ -96,10 +96,6 @@ fn matches_role_pattern(path: &str, raw_pattern: &str) -> bool {
         || path.ends_with(&format!("/{pat}"))
 }
 
-fn matches_any(path: &str, patterns: &[String]) -> bool {
-    patterns.iter().any(|p| matches_role_pattern(path, p))
-}
-
 /// Whether any directory segment of `rel` is `archive` (ASCII case-insensitive).
 pub fn has_archive_segment(rel: &str) -> bool {
     rel.split(['/', '\\'])
@@ -129,6 +125,8 @@ impl FileRoleClassifier {
         let cfg = &self.config;
         let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
         let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
+        let matches_any =
+            |patterns: &[String]| patterns.iter().any(|p| matches_role_pattern(path, p));
         let in_doc_root = under_doc_root(path, &cfg.documentation_roots);
         if in_doc_root && has_archive_segment(dir) {
             return FileRole::Archive;
@@ -136,10 +134,10 @@ impl FileRoleClassifier {
         if in_doc_root || DOC_EXTENSIONS.contains(&ext) {
             return FileRole::Documentation;
         }
-        if matches_any(path, &cfg.patterns.production) {
+        if matches_any(&cfg.patterns.production) {
             return FileRole::Production;
         }
-        if matches_any(path, &cfg.patterns.generated)
+        if matches_any(&cfg.patterns.generated)
             || path.starts_with("generated/")
             || path.contains("/generated/")
             || file.contains(".generated.")
@@ -157,10 +155,7 @@ impl FileRoleClassifier {
             || file.contains(".test.")
             || file.contains(".spec.")
             || TEST_FILE_SUFFIXES.iter().any(|s| file.ends_with(s));
-        if in_dir(&["test", "tests", "__tests__"])
-            || test_file
-            || matches_any(path, &cfg.patterns.test)
-        {
+        if in_dir(&["test", "tests", "__tests__"]) || test_file || matches_any(&cfg.patterns.test) {
             return FileRole::Test;
         }
         FileRole::Production

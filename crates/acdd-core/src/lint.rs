@@ -2,7 +2,7 @@
 
 use crate::contracts::facts::{EdgeConfidence, EdgeKind};
 use crate::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
-use crate::errors::AcddError;
+use crate::errors::{AcddError, ErrorCode};
 use crate::path_policy::normalize_rel_path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,6 @@ mod rule_examples;
 mod selector;
 mod settings;
 pub use ast_pattern::AstPatternSpec;
-pub(crate) use closed_enums::schema_invalid;
 pub use closed_enums::{LintCategory, LintSeverity};
 pub use positions::{rule_entry_lines, zone_key_lines, RuleLayout, RuleSource};
 pub use rule_examples::{RuleExampleFile, RuleExampleFixture, RuleExamples};
@@ -132,9 +131,10 @@ impl ArchRuleSpec {
         self.common.validate(&rule_ctx)?;
         for (field, opt) in [("message", &self.message), ("fix", &self.fix)] {
             if opt.as_deref().is_some_and(|v| v.trim().is_empty()) {
-                return Err(schema_invalid(format!(
-                    "{rule_ctx}.{field} must not be empty when specified"
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("{rule_ctx}.{field} must not be empty when specified"),
+                ));
             }
         }
         if let Some(examples) = &self.examples {
@@ -150,34 +150,38 @@ impl ArchRuleSpec {
         validate_scope_globs(&self.entrypoints, &format!("{rule_ctx}.entrypoints"))?;
         validate_zone_refs(&self.zones, known_zones, &format!("{rule_ctx}.zones"))?;
         if self.depth == Some(0) {
-            return Err(schema_invalid(format!(
-                "{rule_ctx}.depth must be at least 1"
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("{rule_ctx}.depth must be at least 1"),
+            ));
         }
         match self.kind {
             ArchRuleKind::ForbidDependency
             | ArchRuleKind::AllowOnlyDependencies
             | ArchRuleKind::MustImplement => {
                 if self.from.is_none() || self.to.is_none() {
-                    return Err(schema_invalid(format!(
-                        "{rule_ctx} ({}) requires both 'from' and 'to' selectors",
-                        self.kind
-                    )));
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "{rule_ctx} ({}) requires both 'from' and 'to' selectors",
+                            self.kind
+                        ),
+                    ));
                 }
             }
             ArchRuleKind::SingleOwner => {
                 if self.owner_paths.is_empty() || self.to.is_none() {
-                    return Err(schema_invalid(format!("{rule_ctx} (single_owner) requires non-empty 'owner_paths' and 'to' selector")));
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{rule_ctx} (single_owner) requires non-empty 'owner_paths' and 'to' selector")));
                 }
             }
             ArchRuleKind::BoundaryEntry => {
                 if self.to.is_none() || self.entrypoints.is_empty() {
-                    return Err(schema_invalid(format!("{rule_ctx} (boundary_entry) requires 'to' selector and non-empty 'entrypoints'")));
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{rule_ctx} (boundary_entry) requires 'to' selector and non-empty 'entrypoints'")));
                 }
             }
             ArchRuleKind::AstPattern => {
                 let (Some(_), Some(pattern)) = (&self.from, &self.ast_pattern) else {
-                    return Err(schema_invalid(format!("{rule_ctx} (ast_pattern) requires 'from' selector and non-empty 'ast_pattern'")));
+                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!("{rule_ctx} (ast_pattern) requires 'from' selector and non-empty 'ast_pattern'")));
                 };
                 pattern.validate(&format!("{rule_ctx}.ast_pattern"))?;
             }
@@ -224,12 +228,18 @@ impl ArchitectureConfig {
         self.settings.validate()?;
         for (zone_name, globs) in &self.zones {
             if zone_name.trim().is_empty() {
-                return Err(schema_invalid("architecture.zones name must not be empty"));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "architecture.zones name must not be empty",
+                ));
             }
             if globs.is_empty() {
-                return Err(schema_invalid(format!(
-                    "architecture.zones.{zone_name} must contain at least one glob pattern"
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!(
+                        "architecture.zones.{zone_name} must contain at least one glob pattern"
+                    ),
+                ));
             }
             validate_scope_globs(globs, &format!("architecture.zones.{zone_name}"))?;
         }
@@ -238,10 +248,10 @@ impl ArchitectureConfig {
         let mut seen_ids = BTreeSet::new();
         for rule in &self.rules {
             if !seen_ids.insert(rule.id.as_str()) {
-                return Err(schema_invalid(format!(
-                    "duplicate architecture.rules id '{}'",
-                    rule.id
-                )));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("duplicate architecture.rules id '{}'", rule.id),
+                ));
             }
             rule.validate(Some(&known_zones))?;
         }
@@ -315,20 +325,25 @@ impl LintAllowEntry {
     /// Validate entry fields fail-closed.
     pub fn validate(&self) -> Result<(), AcddError> {
         if self.rule_id.trim().is_empty() {
-            return Err(schema_invalid(
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
                 "lint allow entry 'rule_id' must not be empty",
             ));
         }
         if normalize_rel_path(&self.path).is_none() {
-            return Err(schema_invalid(format!(
-                "lint allow entry 'path' must be normalized relative, got '{}'",
-                self.path
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "lint allow entry 'path' must be normalized relative, got '{}'",
+                    self.path
+                ),
+            ));
         }
         if self.symbol.as_deref().is_some_and(|s| s.trim().is_empty())
             || self.target.as_deref().is_some_and(|s| s.trim().is_empty())
         {
-            return Err(schema_invalid(
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
                 "lint allow entry 'symbol'/'target' must not be empty",
             ));
         }
@@ -378,8 +393,12 @@ impl LintAllowFile {
 
     /// Parse and strictly validate a YAML allow-baseline payload.
     pub fn parse_yaml(yaml: &str) -> Result<Self, AcddError> {
-        let parsed: Self = serde_yaml::from_str(yaml)
-            .map_err(|err| schema_invalid(format!("invalid lint allow file: {err}")))?;
+        let parsed: Self = serde_yaml::from_str(yaml).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid lint allow file: {err}"),
+            )
+        })?;
         parsed.validate()?;
         Ok(Self::from_entries(parsed.entries))
     }
@@ -387,11 +406,14 @@ impl LintAllowFile {
     /// Validate schema version and every entry fail-closed.
     pub fn validate(&self) -> Result<(), AcddError> {
         if self.version != Self::VERSION {
-            return Err(schema_invalid(format!(
-                "unsupported lint allow file version {}; expected {}",
-                self.version,
-                Self::VERSION
-            )));
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "unsupported lint allow file version {}; expected {}",
+                    self.version,
+                    Self::VERSION
+                ),
+            ));
         }
         self.entries.iter().try_for_each(LintAllowEntry::validate)
     }
@@ -399,8 +421,12 @@ impl LintAllowFile {
     /// Serialize to deterministic YAML after normalizing and sorting entries.
     pub fn to_yaml(&self) -> Result<String, AcddError> {
         self.validate()?;
-        serde_yaml::to_string(&Self::from_entries(self.entries.clone()))
-            .map_err(|err| schema_invalid(format!("failed to serialize lint allow file: {err}")))
+        serde_yaml::to_string(&Self::from_entries(self.entries.clone())).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("failed to serialize lint allow file: {err}"),
+            )
+        })
     }
 }
 

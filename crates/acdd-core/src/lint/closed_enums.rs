@@ -6,10 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
 
-pub(crate) fn schema_invalid(msg: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, msg.into())
-}
-
 macro_rules! closed_lint_enum {
     ($(#[$meta:meta])* $vis:vis enum $name:ident { $($(#[$vmeta:meta])* $variant:ident => $wire:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -35,7 +31,7 @@ macro_rules! closed_lint_enum {
             fn from_str(raw: &str) -> Result<Self, Self::Err> {
                 match raw {
                     $($wire => Ok(Self::$variant),)+
-                    other => Err(schema_invalid(format!(
+                    other => Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "unknown {} '{other}'; expected one of: {}",
                         stringify!($name),
                         Self::ALL.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(", ")

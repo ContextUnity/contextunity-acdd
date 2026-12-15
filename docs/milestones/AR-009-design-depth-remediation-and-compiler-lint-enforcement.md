@@ -11,6 +11,8 @@ guidance:
 owners:
   - crates/acdd-core/src/
   - crates/acdd-index/src/
+  - crates/acdd-index/build.rs
+  - crates/acdd-index/build_manifests.rs
   - crates/acdd-spec/src/
   - crates/acdd-state/src/
   - src/
@@ -24,6 +26,7 @@ owners:
   - .acdd/lint/
   - docs/architecture/
   - docs/reference/
+  - docs/adr/
   - src/AGENTS.md
   - crates/acdd-core/AGENTS.md
   - crates/acdd-index/AGENTS.md
@@ -106,6 +109,9 @@ scope:
   - crates/acdd-spec/src/
   - tests/
   - docs/architecture/
+  - docs/adr/
+  - docs/reference/tasks.md
+  - docs/reference/workflows.md
   - crates/acdd-core/AGENTS.md
   - crates/acdd-spec/AGENTS.md
 status: planned
@@ -117,13 +123,15 @@ status: planned
 
 ```yaml
 task_ref: index-design-depth
-target: "Inline or deepen the acdd-index pass-through wrappers (semantic/types push helpers, typed_facts, value_flow with_* helpers, linker semantic_context lookups) and give Facts, Node, DependencyGraphData, and the other acdd-index records owning builders so no sibling module writes their fields"
+target: "Inline or deepen the acdd-index pass-through wrappers (semantic/types push helpers, typed_facts, value_flow with_* helpers, linker semantic_context lookups) and give Facts, Node, and the other acdd-index records owning builders so no sibling module writes their fields"
 contract_revision: 1
 depends_on:
   - core-and-spec-design-depth
 tags: [default]
 scope:
   - crates/acdd-index/src/
+  - crates/acdd-index/build.rs
+  - crates/acdd-index/build_manifests.rs
   - tests/core/
   - tests/languages/
   - tests/linker/

@@ -5,7 +5,7 @@ doc_type: architecture
 
 # Domain Extensions — `DomainProvider` Shim-Crates
 
-ContextUnity ACDD separates generic lifecycle orchestration (`crates/acdd-state`) from domain-specific verification, context retrieval, and automation via the [`DomainProvider`](../../crates/acdd-core/src/ports.rs) trait in `acdd-core`. New verification domains connect as thin **shim-crates** (`crates/acdd-domain-<name>`) wrapping existing Rust ecosystem libraries without touching `acdd-state` or `acdd-index`.
+ContextUnity ACDD separates generic lifecycle orchestration (`crates/acdd-state`) from domain-specific verification, context retrieval, and automation via the [`DomainProvider`](../../crates/acdd-core/src/ports/mod.rs) trait in `acdd-core`. New verification domains connect as thin **shim-crates** (`crates/acdd-domain-<name>`) wrapping existing Rust ecosystem libraries without touching `acdd-state` or `acdd-index`.
 
 ## 1. Thin Shim-Crate Architecture
 
@@ -27,7 +27,7 @@ src/state_bridge/services.rs (build_domain_providers -> CompositeDomainProvider)
 
 ## 2. Implementing `DomainProvider`
 
-Every domain implements [`DomainProvider`](../../crates/acdd-core/src/ports.rs) (`Send + Sync`):
+Every domain implements [`DomainProvider`](../../crates/acdd-core/src/ports/mod.rs) (`Send + Sync`):
 
 1. **`domain_id(&self) -> &str`**: Return a unique lowercase alphanumeric identifier matching `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$` (for example `"openapi"` or `"sql_lint"`).
 2. **`capabilities(&self) -> DomainCapabilities`**: Declare every supported capability upfront so `CompositeDomainProvider` and `acdd validate` validate workflow references fail-closed:
@@ -174,7 +174,7 @@ gates_patch:
 - **`checks:`**: Executed automatically during `acdd verify` / `acdd_verify`; `acdd submit` / `acdd_submit` validates live freshness via `observe_freshness` against the recorded `execution_digest` without re-running `run_check`. Any `execution_digest_salt` folds into the claim-bound `execution_digest`, bound to the active `TreeOid`.
 - **`context:`**: Materialized into Tier 6 `ClaimResp.context_lenses` in YAML declaration order during `acdd claim` / `acdd_claim`, trimmed cleanly if the `ResponsePolicy.max_output_bytes` budget is tight.
 - **`call:` + `with:`**: Runs an in-process action gate (`proof: call`), validating `with:` against `ActionCapability.input_schema` and recording `DomainActionResult` in `gate_artifacts`.
-- **`tools_add:` / `default_tools:`**: Admits `<domain>_<name>` plugin tools on specific gates. `CompositeDomainProvider` rejects any `<domain>_<name>` colliding with the 17 built-in tools or reserved retired names (`RETIRED_MCP_TOOLS`) checked by [`is_builtin_mcp_tool`](../../crates/acdd-core/src/ports.rs) (`BUILTIN_MCP_TOOLS`) fail-closed (`WorkflowSchemaInvalid`).
+- **`tools_add:` / `default_tools:`**: Admits `<domain>_<name>` plugin tools on specific gates. `CompositeDomainProvider` rejects any `<domain>_<name>` colliding with the 17 built-in tools or reserved retired names (`RETIRED_MCP_TOOLS`) checked by [`is_builtin_mcp_tool`](../../crates/acdd-core/src/ports/mod.rs) (`BUILTIN_MCP_TOOLS`) fail-closed (`WorkflowSchemaInvalid`).
 
 ## 4. Wiring, Module Toggles, and Fail-Closed Validation
 

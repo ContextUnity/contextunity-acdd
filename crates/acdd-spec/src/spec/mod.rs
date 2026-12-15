@@ -82,7 +82,10 @@ status: planned
         assert_eq!(doc.tasks[0].contract_revision, 1);
         assert_eq!(doc.tasks[1].tags, vec!["code"]);
         assert_eq!(doc.tasks[1].contract_revision, 2);
-        assert_eq!(doc.digest, compute_spec_digest(valid_spec));
+        assert_eq!(
+            doc.digest,
+            acdd_core::format::sha256_hex(valid_spec.as_bytes())
+        );
 
         let bad_cases: &[(&str, &str)] = &[
             ("missing_frontmatter", "# No frontmatter\n"),
@@ -257,7 +260,10 @@ status: planned
         .unwrap();
         assert_eq!(rendered_1, rendered_2);
         assert_eq!(digest_1, digest_2);
-        assert_eq!(digest_1, compute_spec_digest(&rendered_1));
+        assert_eq!(
+            digest_1,
+            acdd_core::format::sha256_hex(rendered_1.as_bytes())
+        );
 
         let archived = parse_spec(&rendered_1).unwrap();
         assert_eq!(archived.status, SpecStatus::Completed);

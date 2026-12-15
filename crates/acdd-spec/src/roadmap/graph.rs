@@ -2,8 +2,8 @@
 
 use super::discovery::{checkout_spec_id, checkout_specs_from, scan_checkout_specs};
 use super::types::{
-    ActiveRunMap, CheckoutSpecs, DependencyGraphData, DiscoveredWorkspace, LinkedWsCache,
-    RoadmapConfig, SpecInfo,
+    source_label, ActiveRunMap, CheckoutSpecs, DependencyGraphData, DiscoveredWorkspace,
+    LinkedWsCache, RoadmapConfig, SpecInfo,
 };
 use crate::deps::{parse_dep_syntax, resolve_dep_target, DepTargetResolution, ParsedDepSyntax};
 use crate::discovery::{
@@ -52,9 +52,7 @@ impl DependencyGraphBuilder<'_> {
                 self.warnings
                     .push(format!("{ctx} malformed depends_on '{raw}': {err}"));
                 if record_in_graph && source_task_ref.is_none() {
-                    self.graph
-                        .has_unsatisfied_external_blocker
-                        .insert(source_spec_id.to_owned(), true);
+                    self.graph.mark_external_blocker(source_spec_id);
                 }
                 return Ok((
                     None,
@@ -88,23 +86,11 @@ impl DependencyGraphBuilder<'_> {
         };
 
         if record_in_graph {
-            record_reverse_block(
-                &parsed,
-                source_spec_id,
-                source_task_ref,
-                &mut self.graph.spec_blocks,
-                &mut self.graph.task_blocks,
-            );
+            let label = source_label(source_spec_id, source_task_ref);
+            self.graph
+                .record_reverse_block(&parsed, source_spec_id, source_task_ref);
             if let Some(target_run) = &active_target {
-                let label = source_task_ref.map_or_else(
-                    || source_spec_id.to_owned(),
-                    |source_task| format!("{source_spec_id}:{source_task}"),
-                );
-                self.graph
-                    .active_spec_blocks
-                    .entry(target_run.clone())
-                    .or_default()
-                    .insert(label);
+                self.graph.block_active_spec(target_run, &label);
             }
             if let (
                 Some(target_run),
@@ -118,15 +104,8 @@ impl DependencyGraphBuilder<'_> {
                 },
             ) = (active_target, &parsed)
             {
-                let label = source_task_ref.map_or_else(
-                    || source_spec_id.to_owned(),
-                    |source_task| format!("{source_spec_id}:{source_task}"),
-                );
                 self.graph
-                    .active_task_blocks
-                    .entry((target_run, TaskRef::new(task_ref)?))
-                    .or_default()
-                    .insert(label);
+                    .block_active_task(&target_run, &TaskRef::new(task_ref)?, &label);
             }
             if !entry.satisfied && !matches!(parsed, ParsedDepSyntax::LocalTask(_)) {
                 match &parsed {
@@ -136,24 +115,15 @@ impl DependencyGraphBuilder<'_> {
                     } if discovered.specs_by_id.contains_key(target_spec)
                         && (target_spec != source_spec_id || source_task_ref.is_none()) =>
                     {
-                        self.graph
-                            .forward_spec_edges
-                            .entry(target_spec.clone())
-                            .or_default()
-                            .insert(source_spec_id.to_owned());
-                        if source_task_ref.is_none() {
-                            self.graph
-                                .unsatisfied_blockers
-                                .entry(source_spec_id.to_owned())
-                                .or_default()
-                                .insert(target_spec.clone());
-                        }
+                        self.graph.record_unsatisfied_edge(
+                            target_spec,
+                            source_spec_id,
+                            source_task_ref.is_none(),
+                        );
                     }
                     _ => {
                         if source_task_ref.is_none() {
-                            self.graph
-                                .has_unsatisfied_external_blocker
-                                .insert(source_spec_id.to_owned(), true);
+                            self.graph.mark_external_blocker(source_spec_id);
                         }
                     }
                 }
@@ -176,38 +146,19 @@ pub(super) fn build_dependency_graph(
     include_archived: bool,
     warnings: &mut Vec<String>,
 ) -> Result<DependencyGraphData, AcddError> {
-    let graph = DependencyGraphData {
-        spec_deps_resolved: BTreeMap::new(),
-        active_spec_deps_resolved: BTreeMap::new(),
-        task_deps_resolved: BTreeMap::new(),
-        forward_spec_edges: BTreeMap::new(),
-        unsatisfied_blockers: BTreeMap::new(),
-        has_unsatisfied_external_blocker: BTreeMap::new(),
-        spec_blocks: BTreeMap::new(),
-        active_spec_blocks: BTreeMap::new(),
-        task_blocks: BTreeMap::new(),
-        active_task_blocks: BTreeMap::new(),
-        scoped_planned: BTreeSet::new(),
-        scoped_spec_blocks: BTreeMap::new(),
-        scoped_task_blocks: BTreeMap::new(),
-    };
     let mut builder = DependencyGraphBuilder {
         discovered,
         root,
         overlay,
         linked_cache: LinkedWsCache::default(),
-        graph,
+        graph: DependencyGraphData::default(),
         warnings: Vec::new(),
     };
 
     let planned = discovered
         .specs_by_id
         .values()
-        .filter(|info| {
-            !active_runs_by_spec
-                .get(&info.spec_id)
-                .is_some_and(|runs| discovered.has_resolved_active_run(&info.spec_id, runs))
-        })
+        .filter(|info| !discovered.has_active_run(&info.spec_id, active_runs_by_spec))
         .chain(
             discovered
                 .archived_by_id
@@ -266,17 +217,12 @@ pub(super) fn build_dependency_graph(
             )?;
             deps_out.push(entry);
         }
-        if let Some(run) = run {
-            builder
-                .graph
-                .active_spec_deps_resolved
-                .insert(run.run_id.clone(), deps_out);
-            continue;
-        }
         builder
             .graph
-            .spec_deps_resolved
-            .insert(info.spec_id.clone(), deps_out);
+            .record_spec_deps(&info.spec_id, run.map(|run| &run.run_id), deps_out);
+        if run.is_some() {
+            continue;
+        }
 
         let local_refs: BTreeSet<&str> =
             info.doc.tasks.iter().map(|t| t.task_ref.as_str()).collect();
@@ -290,8 +236,7 @@ pub(super) fn build_dependency_graph(
             }
             builder
                 .graph
-                .task_deps_resolved
-                .insert((info.spec_id.clone(), t_ref.to_owned()), t_entries);
+                .record_task_deps(&info.spec_id, t_ref, t_entries);
         }
     }
 
@@ -324,11 +269,7 @@ fn record_active_blocks(
         .collect();
     for (&source_run, &(source_spec, source)) in &snapshots {
         for (target_task, source_task) in &source.local_task_blocks {
-            graph
-                .active_task_blocks
-                .entry((source_run.clone(), target_task.clone()))
-                .or_default()
-                .insert(source_task.to_string());
+            graph.block_active_task(source_run, target_task, source_task.as_ref());
         }
         let run_wt = discovered.owning_checkout_for_run(source);
         let in_scope = !current_only
@@ -340,13 +281,12 @@ fn record_active_blocks(
         }
         let ext_deps = overlay.active_run_external_deps(source_run, &discovered.owned_worktrees)?;
         for dep in &ext_deps {
-            let key = (dep.target_run_id.clone(), dep.target_task_ref.clone());
             if &dep.target_run_id == source_run {
-                graph
-                    .active_task_blocks
-                    .entry(key)
-                    .or_default()
-                    .insert(dep.source_task_ref.to_string());
+                graph.block_active_task(
+                    &dep.target_run_id,
+                    &dep.target_task_ref,
+                    dep.source_task_ref.as_ref(),
+                );
                 continue;
             }
             let checkout_raw = PathBuf::from(&dep.target_workspace);
@@ -391,18 +331,10 @@ fn record_active_blocks(
                 });
             let (target_spec, completed) = if let Some((target_spec, target)) = target {
                 if !dep.target_task_ref.is_whole_spec() {
-                    graph
-                        .active_task_blocks
-                        .entry((target.run_id.clone(), dep.target_task_ref.clone()))
-                        .or_default()
-                        .insert(label.clone());
+                    graph.block_active_task(&target.run_id, &dep.target_task_ref, &label);
                 }
                 let completed = target.completed_task_refs.contains(&dep.target_task_ref);
-                graph
-                    .active_spec_blocks
-                    .entry(target.run_id.clone())
-                    .or_default()
-                    .insert(label.clone());
+                graph.block_active_spec(&target.run_id, &label);
                 (target_spec.clone(), completed)
             } else if let Some((target_spec, _)) = discovered
                 .specs_by_id
@@ -411,26 +343,16 @@ fn record_active_blocks(
                     checkout.as_path() == Path::new(".") || info.checkout == checkout
                 })
             {
-                if !dep.target_task_ref.is_whole_spec() {
-                    graph
-                        .task_blocks
-                        .entry((target_spec.clone(), dep.target_task_ref.to_string()))
-                        .or_default()
-                        .insert(label.clone());
-                }
-                graph
-                    .spec_blocks
-                    .entry(target_spec.clone())
-                    .or_default()
-                    .insert(label.clone());
+                let target_task =
+                    (!dep.target_task_ref.is_whole_spec()).then(|| dep.target_task_ref.to_string());
+                graph.block_spec(target_spec, target_task.as_deref(), &label);
                 (target_spec.clone(), false)
             } else if let Some(checkout) =
                 scoped.filter(|checkout| checkout_spec_id(discovered, checkout, selector).is_some())
             {
                 let spec_id = checkout_spec_id(discovered, checkout, selector)
                     .expect("planned checkout spec");
-                record_scoped_planned_blocks(
-                    graph,
+                graph.record_scoped_planned_blocks(
                     checkout,
                     &spec_id,
                     &dep.target_task_ref,
@@ -441,78 +363,11 @@ fn record_active_blocks(
                 continue;
             };
             if !dep.satisfied && !completed && *source_spec != target_spec {
-                graph
-                    .forward_spec_edges
-                    .entry(target_spec.clone())
-                    .or_default()
-                    .insert(source_spec.clone());
+                graph.record_unsatisfied_edge(&target_spec, source_spec, false);
             }
         }
     }
     Ok(())
-}
-
-fn record_scoped_planned_blocks(
-    graph: &mut DependencyGraphData,
-    checkout: &Path,
-    spec_id: &str,
-    task_ref: &TaskRef,
-    label: &str,
-) {
-    let key = (checkout.to_path_buf(), spec_id.to_owned());
-    graph.scoped_planned.insert(key.clone());
-    if !task_ref.is_whole_spec() {
-        graph
-            .scoped_task_blocks
-            .entry((key.0.clone(), key.1.clone(), task_ref.to_string()))
-            .or_default()
-            .insert(label.to_owned());
-    }
-    graph
-        .scoped_spec_blocks
-        .entry(key)
-        .or_default()
-        .insert(label.to_owned());
-}
-
-fn record_reverse_block(
-    parsed: &ParsedDepSyntax,
-    source_spec_id: &str,
-    source_task_ref: Option<&str>,
-    spec_blocks: &mut BTreeMap<String, BTreeSet<String>>,
-    task_blocks: &mut BTreeMap<(String, String), BTreeSet<String>>,
-) {
-    match parsed {
-        ParsedDepSyntax::LocalTask(target_task) => {
-            if let Some(t_ref) = source_task_ref {
-                task_blocks
-                    .entry((source_spec_id.to_owned(), target_task.clone()))
-                    .or_default()
-                    .insert(t_ref.to_owned());
-            }
-        }
-        ParsedDepSyntax::LocalSpec {
-            spec_id,
-            task_ref,
-            item_ref,
-        } => {
-            let label = match source_task_ref {
-                Some(t_ref) => format!("{source_spec_id}:{t_ref}"),
-                None => source_spec_id.to_owned(),
-            };
-            if let Some(target_item) = task_ref.as_ref().or(item_ref.as_ref()) {
-                task_blocks
-                    .entry((spec_id.clone(), target_item.clone()))
-                    .or_default()
-                    .insert(label.clone());
-            }
-            spec_blocks
-                .entry(spec_id.clone())
-                .or_default()
-                .insert(label);
-        }
-        ParsedDepSyntax::LinkedSpec { .. } => {}
-    }
 }
 
 fn map_dep_resolution(resolution: DepTargetResolution) -> (&'static str, bool) {
@@ -632,7 +487,7 @@ impl DependencyGraphBuilder<'_> {
                     config.worktree.to_path_buf(),
                     ws_alias.clone(),
                 );
-                if !self.linked_cache.aliases.contains_key(&key) {
+                let checkout = self.linked_cache.alias_checkout(key, || {
                     let spec_repos = resolve_spec_repositories(&source.checkout, &source.doc);
                     let checkout = if config.linked_workspaces.contains_key(ws_alias)
                         || spec_repos.contains_key(ws_alias)
@@ -646,9 +501,9 @@ impl DependencyGraphBuilder<'_> {
                     } else {
                         None
                     };
-                    self.linked_cache.aliases.insert(key.clone(), checkout);
-                }
-                let Some(checkout) = self.linked_cache.aliases[&key].clone() else {
+                    Ok(checkout)
+                })?;
+                let Some(checkout) = checkout else {
                     return Ok((to_entry(("missing", false)), None));
                 };
                 if checkout != self.root && !self.discovered.owned_worktrees.contains(&checkout) {
@@ -831,6 +686,20 @@ fn resolve_linked_dep(
 }
 
 impl LinkedWsCache {
+    /// Cached checkout of a linked-workspace alias, resolving and remembering it on first use.
+    fn alias_checkout(
+        &mut self,
+        key: (PathBuf, String, PathBuf, String),
+        resolve: impl FnOnce() -> Result<Option<PathBuf>, AcddError>,
+    ) -> Result<Option<PathBuf>, AcddError> {
+        if let Some(cached) = self.aliases.get(&key) {
+            return Ok(cached.clone());
+        }
+        let checkout = resolve()?;
+        self.aliases.insert(key, checkout.clone());
+        Ok(checkout)
+    }
+
     fn workspace(
         &mut self,
         checkout: &Path,

@@ -28,10 +28,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn config_schema_err(message: impl Into<String>) -> AcddError {
-    AcddError::new(ErrorCode::WorkflowSchemaInvalid, message)
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ExternalSpecFile {
@@ -213,10 +209,10 @@ fn load_lint_architecture(
             != Some(LINT_ALLOW_FILE_NAME)
         {
             let yaml = std::str::from_utf8(&file.bytes).map_err(|err| {
-                config_schema_err(format!(
-                    "lint file '{}' is not valid UTF-8: {err}",
-                    file.rel_path
-                ))
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    format!("lint file '{}' is not valid UTF-8: {err}", file.rel_path),
+                )
             })?;
             sources.push((file.rel_path.as_str(), yaml));
         }
@@ -264,7 +260,8 @@ fn insert_if_some<T: serde::Serialize>(
     value: Option<&T>,
 ) -> std::result::Result<(), AcddError> {
     if let Some(val) = value {
-        let json_val = serde_json::to_value(val).map_err(|e| config_schema_err(e.to_string()))?;
+        let json_val = serde_json::to_value(val)
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
         map.insert(key.to_owned(), json_val);
     }
     Ok(())
@@ -322,31 +319,51 @@ fn parse_adapter_config_file(
     let Some(path) = selected else {
         return Ok((AdapterFile::default(), None, None));
     };
-    let metadata = fs::symlink_metadata(path).map_err(|e| config_schema_err(e.to_string()))?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     if metadata.file_type().is_symlink() {
-        return Err(config_schema_err("adapter must not be a symlink"));
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "adapter must not be a symlink",
+        ));
     }
     let canonical = path
         .canonicalize()
-        .map_err(|e| config_schema_err(e.to_string()))?;
+        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     if !canonical.starts_with(canonical_root) {
-        return Err(config_schema_err("adapter must be inside workspace root"));
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "adapter must be inside workspace root",
+        ));
     }
     let explicit_adapter_path = adapter_path.is_some().then(|| canonical.clone());
-    let content = fs::read_to_string(&canonical).map_err(|e| config_schema_err(e.to_string()))?;
+    let content = fs::read_to_string(&canonical)
+        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     let parsed: AdapterFile = if checkout_only {
-        let mut yaml_val: serde_yaml::Value = serde_yaml::from_str(&content)
-            .map_err(|e| config_schema_err(format!("invalid acdd.yaml schema: {e}")))?;
+        let mut yaml_val: serde_yaml::Value = serde_yaml::from_str(&content).map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid acdd.yaml schema: {e}"),
+            )
+        })?;
         if let Some(map) = yaml_val.as_mapping_mut() {
             for legacy_key in ["architecture", "profiles_dirs"] {
                 map.remove(serde_yaml::Value::String(legacy_key.to_owned()));
             }
         }
-        serde_yaml::from_value(yaml_val)
-            .map_err(|e| config_schema_err(format!("invalid acdd.yaml schema: {e}")))?
+        serde_yaml::from_value(yaml_val).map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid acdd.yaml schema: {e}"),
+            )
+        })?
     } else {
-        serde_yaml::from_str(&content)
-            .map_err(|e| config_schema_err(format!("invalid acdd.yaml schema: {e}")))?
+        serde_yaml::from_str(&content).map_err(|e| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("invalid acdd.yaml schema: {e}"),
+            )
+        })?
     };
     Ok((parsed, explicit_adapter_path, Some(content)))
 }
@@ -369,11 +386,11 @@ fn load_adapter_inner(
     });
     raw.response
         .validate()
-        .map_err(|e| config_schema_err(e.to_string()))?;
+        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     if let Some(limits) = &raw.limits {
         limits
             .validate()
-            .map_err(|e| config_schema_err(e.to_string()))?;
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     }
     let roadmap = raw.roadmap.clone().unwrap_or_default();
     roadmap.validate()?;
@@ -383,7 +400,7 @@ fn load_adapter_inner(
     }
     modules
         .validate()
-        .map_err(|e| config_schema_err(e.to_string()))?;
+        .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
     let specs_dirs = raw.specs_dirs.clone().unwrap_or_else(default_specs_dirs);
     validate_confined_search_dirs(&specs_dirs, "specs_dirs", ErrorCode::SpecSchemaInvalid)?;
     let workflows_dirs = raw
@@ -417,11 +434,17 @@ fn load_adapter_inner(
         .clone()
         .unwrap_or_else(|| DEFAULT_STATE_DB.to_owned());
     if state_db.trim().is_empty() {
-        return Err(config_schema_err("state_db must not be empty"));
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "state_db must not be empty",
+        ));
     }
     let retain_traces = raw.retain_traces.unwrap_or(DEFAULT_RETAIN_TRACES);
     if retain_traces == 0 {
-        return Err(config_schema_err("retain_traces must be at least 1"));
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "retain_traces must be at least 1",
+        ));
     }
 
     let identity = adapter_index_identity(selected.is_some().then_some(&raw), &architecture)?;
@@ -460,17 +483,21 @@ fn load_adapter_inner(
         }
         let relative = Path::new(&item);
         if !safe_relative(relative) {
-            return Err(config_schema_err(
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
                 "adapter roots must be relative plain paths",
             ));
         }
-        let candidate =
-            checked_child(root, relative).map_err(|e| config_schema_err(e.to_string()))?;
+        let candidate = checked_child(root, relative)
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
         if candidate.exists() {
-            let metadata =
-                fs::symlink_metadata(&candidate).map_err(|e| config_schema_err(e.to_string()))?;
+            let metadata = fs::symlink_metadata(&candidate)
+                .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
             if metadata.file_type().is_symlink() {
-                return Err(config_schema_err("adapter root must not be a symlink"));
+                return Err(AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "adapter root must not be a symlink",
+                ));
             }
             values.push(candidate);
         }
@@ -483,12 +510,13 @@ fn load_adapter_inner(
         }
         let relative = Path::new(item);
         if !safe_relative(relative) {
-            return Err(config_schema_err(
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
                 "adapter document roots must be relative plain paths",
             ));
         }
-        let candidate =
-            checked_child(root, relative).map_err(|e| config_schema_err(e.to_string()))?;
+        let candidate = checked_child(root, relative)
+            .map_err(|e| AcddError::new(ErrorCode::WorkflowSchemaInvalid, e.to_string()))?;
         if candidate.exists() {
             roots.push(candidate);
         }
