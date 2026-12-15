@@ -20,15 +20,35 @@ type NodeLookupMaps<'a> = (HashMap<i64, &'a str>, HashMap<&'a str, &'a str>);
 
 #[derive(Default)]
 pub(super) struct ProjectionTimings {
-    pub(super) file_domains_ms: f64,
-    pub(super) node_domain_ms: f64,
-    pub(super) graph_edges_ms: f64,
-    pub(super) graph_occurrences_ms: f64,
-    pub(super) graph_unique_edges_ms: f64,
-    pub(super) graph_shared_owners_ms: f64,
-    pub(super) graph_coverage_ms: f64,
-    pub(super) graph_dependencies_ms: f64,
-    pub(super) graph_domains_ms: f64,
+    file_domains_ms: f64,
+    node_domain_ms: f64,
+    graph_edges_ms: f64,
+    graph_occurrences_ms: f64,
+    graph_unique_edges_ms: f64,
+    graph_shared_owners_ms: f64,
+    graph_coverage_ms: f64,
+    graph_dependencies_ms: f64,
+    graph_domains_ms: f64,
+}
+
+impl ProjectionTimings {
+    /// The `seal_*_ms` entries of the build report.
+    pub(super) fn report(&self) -> serde_json::Map<String, serde_json::Value> {
+        [
+            ("seal_file_domains_ms", self.file_domains_ms),
+            ("seal_node_domain_ms", self.node_domain_ms),
+            ("seal_graph_edges_ms", self.graph_edges_ms),
+            ("seal_graph_occurrences_ms", self.graph_occurrences_ms),
+            ("seal_graph_unique_edges_ms", self.graph_unique_edges_ms),
+            ("seal_graph_shared_owners_ms", self.graph_shared_owners_ms),
+            ("seal_graph_coverage_ms", self.graph_coverage_ms),
+            ("seal_graph_dependencies_ms", self.graph_dependencies_ms),
+            ("seal_graph_domains_ms", self.graph_domains_ms),
+        ]
+        .into_iter()
+        .map(|(key, ms)| (key.to_owned(), serde_json::Value::from(ms)))
+        .collect()
+    }
 }
 
 struct ProjectedNode<'a> {

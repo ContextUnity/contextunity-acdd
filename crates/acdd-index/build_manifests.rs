@@ -36,11 +36,6 @@ fn collect_framework_manifests(directory: &Path, manifests: &mut Vec<(String, St
     }
 }
 
-pub fn generate_framework_manifests(directory_path: &str) -> Vec<PathBuf> {
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
-    generate_framework_manifests_to(Path::new(directory_path), &output)
-}
-
 pub fn generate_framework_manifests_to(directory: &Path, out_dir: &Path) -> Vec<PathBuf> {
     let root_meta =
         std::fs::symlink_metadata(directory).expect("read framework manifest root metadata");

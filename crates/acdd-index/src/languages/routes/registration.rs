@@ -128,8 +128,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
             handlers.push(json!(handler));
         }
     } else {
-        facts.pending_flow_nodes.push(facts.nodes.len());
-        facts.nodes.push(Node {
+        facts.push_deferred_node(Node {
     native_semantic: None,
         id: id.clone(),
         kind: crate::models::tags::NodeKind::Route,
@@ -143,7 +142,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
         generated: false,
         details: json!({"method":route.method,"route_path":route.path,"handler":route.handler,"handlers":route.handler.into_iter().collect::<Vec<_>>(),"route_name":route.route_name,"include_module":route.include_module,"include_namespace":route.include_namespace,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: route.origins.into_iter().map(crate::semantic::FrameworkFact::RuleOrigin).collect(), ..Default::default() })), ..Default::default() }}),
     });
-        facts.edges.push(Edge {
+        facts.push_edge(Edge {
             src: format!("module:{}", parent.path),
             dst: id.clone(),
             kind: "contains".into(),
@@ -155,7 +154,7 @@ fn add(route: Route<'_>, owner: &str, facts: &mut Facts, offset: usize) {
     }
     if let Some(handler) = route.handler {
         if route.direct {
-            facts.edges.push(Edge {
+            facts.push_edge(Edge {
                 src: id,
                 dst: handler.into(),
                 kind: "handles".into(),
@@ -550,7 +549,7 @@ pub(crate) fn dependency_injection(
         if expression.is_empty() {
             continue;
         }
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: ctx.owner.to_owned(),
             dynamic: false,
             expression: expression.to_owned(),

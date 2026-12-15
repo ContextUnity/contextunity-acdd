@@ -81,7 +81,7 @@ fn register_rust_crate_anchors<'a>(
 
     let zero_pos = crate::semantic::SourcePosition { line: 0, column: 0 };
     for &(facts, module) in rust_modules {
-        let Some(module_id) = context.symbol_id(&module.id) else {
+        let Some(module_id) = context.lookup_symbol(&module.id) else {
             continue;
         };
         if let Some(prefix) = rust_crate_root_prefix(&module.path) {
@@ -115,9 +115,9 @@ fn register_rust_crate_anchors<'a>(
             ("super", super_module),
         ]
         .map(|(anchor, target)| {
-            target.and_then(|node| context.symbol_id(anchor).map(|id| (id, node)))
+            target.and_then(|node| context.lookup_symbol(anchor).map(|id| (id, node)))
         });
-        let aliases = context.imports.entry(module_id).or_default();
+        let aliases = context.import_aliases_mut(module_id);
         for (anchor_id, target) in anchors.into_iter().flatten() {
             aliases
                 .entry(anchor_id)
@@ -158,13 +158,13 @@ fn apply_forwarded_module_globs<'a>(
         };
         let glob_position = reference.position();
         let module_id = context
-            .symbol_id(&module.id)
+            .lookup_symbol(&module.id)
             .expect("Rust module id is interned");
         for (name, targets) in rust_forwarding.visible_bindings(module, &module.qualname) {
-            let Some(name_id) = context.symbol_id(name) else {
+            let Some(name_id) = context.lookup_symbol(name) else {
                 continue;
             };
-            let aliases = context.imports.entry(module_id).or_default();
+            let aliases = context.import_aliases_mut(module_id);
             if has_local_scope_member(facts, &module.qualname, name, true) {
                 aliases.remove(&name_id);
                 continue;
@@ -278,7 +278,7 @@ fn apply_nested_use_globs<'a>(context: &mut Context<'a>, imports: &RustGlobImpor
                 && reference.alias.as_deref() == Some("*")
         }) {
             let Some(owner) = context
-                .symbol_id(&reference.source)
+                .lookup_symbol(&reference.source)
                 .and_then(|id| imports.by_id.get(&id).copied())
             else {
                 continue;
@@ -291,7 +291,7 @@ fn apply_nested_use_globs<'a>(context: &mut Context<'a>, imports: &RustGlobImpor
                 continue;
             }
             let owner_id = context
-                .symbol_id(&owner.id)
+                .lookup_symbol(&owner.id)
                 .expect("Rust import owner id is interned");
             for (name, targets) in imports
                 .rust_forwarding
@@ -304,10 +304,10 @@ fn apply_nested_use_globs<'a>(context: &mut Context<'a>, imports: &RustGlobImpor
                 }) {
                     continue;
                 }
-                let Some(name_id) = context.symbol_id(name) else {
+                let Some(name_id) = context.lookup_symbol(name) else {
                     continue;
                 };
-                let aliases = context.imports.entry(owner_id).or_default();
+                let aliases = context.import_aliases_mut(owner_id);
                 if has_local_scope_member(facts, &owner.qualname, name, false) {
                     aliases.remove(&name_id);
                     continue;
@@ -424,7 +424,7 @@ fn register_cargo_import_aliases<'a>(
     expr: &str,
     alias_counts: &hashbrown::HashMap<(&str, &str), usize>,
 ) {
-    let Some(owner_id) = context.symbol_id(&reference.source) else {
+    let Some(owner_id) = context.lookup_symbol(&reference.source) else {
         return;
     };
     let Some(alias) = reference
@@ -436,8 +436,8 @@ fn register_cargo_import_aliases<'a>(
     };
     if alias == "*" {
         if expr.trim_end_matches("::*") == "rayon::prelude" {
-            if let Some(namespace) = context.symbol_id(expr) {
-                context.imports.entry(owner_id).or_default().insert(
+            if let Some(namespace) = context.lookup_symbol(expr) {
+                context.import_aliases_mut(owner_id).insert(
                     namespace,
                     Imported::External(expr.to_owned(), reference.position(), reference, true),
                 );
@@ -453,8 +453,8 @@ fn register_cargo_import_aliases<'a>(
     {
         return;
     }
-    if let Some(alias_id) = context.symbol_id(alias) {
-        let aliases = context.imports.entry(owner_id).or_default();
+    if let Some(alias_id) = context.lookup_symbol(alias) {
+        let aliases = context.import_aliases_mut(owner_id);
         if matches!(aliases.get(&alias_id), None | Some(Imported::Unknown)) {
             aliases.insert(
                 alias_id,
@@ -527,7 +527,7 @@ fn collect_super_glob_additions<'a>(
                     .trim_end_matches("::*")
                     == "super"
         }) {
-            let Some(owner_id) = context.symbol_id(&reference.source) else {
+            let Some(owner_id) = context.lookup_symbol(&reference.source) else {
                 continue;
             };
             let Some(owner) = imports.by_id.get(&owner_id) else {
@@ -577,7 +577,7 @@ fn collect_super_glob_additions<'a>(
             let [provider] = providers.as_slice() else {
                 continue;
             };
-            let Some(provider_id) = context.symbol_id(&provider.id) else {
+            let Some(provider_id) = context.lookup_symbol(&provider.id) else {
                 continue;
             };
             for (&name, imported) in context.imports.get(&provider_id).into_iter().flatten() {
@@ -628,8 +628,8 @@ fn collect_scoped_reexport_additions<'a>(
                 continue;
             }
             let (Some(owner_id), Some(provider_id)) = (
-                context.symbol_id(&reference.source),
-                context.symbol_id(&provider.id),
+                context.lookup_symbol(&reference.source),
+                context.lookup_symbol(&provider.id),
             ) else {
                 continue;
             };
@@ -646,7 +646,7 @@ fn collect_scoped_reexport_additions<'a>(
                 if original.alias.as_deref() == Some("*") {
                     continue;
                 }
-                let provider_name = context.symbol_name(provider_name_id);
+                let provider_name = context.resolve_symbol(provider_name_id);
                 if !glob && provider_name != tail {
                     continue;
                 }
@@ -665,7 +665,7 @@ fn collect_scoped_reexport_additions<'a>(
                 }) else {
                     continue;
                 };
-                let Some(name_id) = context.symbol_id(name) else {
+                let Some(name_id) = context.lookup_symbol(name) else {
                     continue;
                 };
                 if conflicts.contains(&(owner_id, name_id))
@@ -708,7 +708,7 @@ fn propagate_ancestor_external_imports<'a>(
             break;
         }
         for (owner, name, origin, position, reference) in additions {
-            let aliases = context.imports.entry(owner).or_default();
+            let aliases = context.import_aliases_mut(owner);
             if matches!(aliases.get(&name), Some(Imported::External(existing, ..)) if existing != &origin)
             {
                 conflicts.insert((owner, name));
@@ -721,9 +721,7 @@ fn propagate_ancestor_external_imports<'a>(
         }
         for &(owner, name) in &conflicts {
             context
-                .imports
-                .entry(owner)
-                .or_default()
+                .import_aliases_mut(owner)
                 .insert(name, Imported::Unknown);
         }
     }

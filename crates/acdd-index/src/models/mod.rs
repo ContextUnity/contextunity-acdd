@@ -1,6 +1,7 @@
 pub mod compact_graph;
 pub mod details;
 pub mod facts;
+pub(crate) mod navigation;
 pub mod node_id;
 pub mod semantic;
 pub mod string_test_facts;

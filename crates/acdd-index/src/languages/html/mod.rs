@@ -19,7 +19,8 @@ mod javascript;
 mod request_attributes;
 mod template_tags;
 use common::{
-    attribute_value, for_each_tag_attribute, has_attribute, is_html_entity, source_node, NodeFields,
+    attribute_value, find_attribute, for_each_tag_attribute, is_html_entity, source_node,
+    NodeFields,
 };
 use request_attributes::{extract_request_attributes, request_url_status};
 use serde_json::{json, Value};
@@ -320,13 +321,12 @@ impl LanguageProfile for Html {
         if tag_name.eq_ignore_ascii_case("script")
             && !attribute_value(ctx.node, ctx.source, "type")
                 .is_some_and(|script_type| script_type.eq_ignore_ascii_case("module"))
-            && !has_attribute(ctx.node, ctx.source, "async")
-            && !has_attribute(ctx.node, ctx.source, "defer")
+            && find_attribute(ctx.node, ctx.source, "async", |_| ()).is_none()
+            && find_attribute(ctx.node, ctx.source, "defer", |_| ()).is_none()
             && request_url_status(value, "") == "local_unverified"
         {
             if let Some(reference) = facts.references.last_mut() {
-                reference.receiver_hint =
-                    Some(crate::models::ReceiverHint::HtmlClassicScriptSource);
+                reference.set_receiver_hint(crate::models::ReceiverHint::HtmlClassicScriptSource);
             }
         }
     }
@@ -441,7 +441,7 @@ fn preprocess_template<'a>(
                     pack: rule.pack.clone(),
                     rule: rule.id.clone(),
                 };
-                for reference in &mut facts.references[first_reference..] {
+                for reference in &mut facts.references_mut()[first_reference..] {
                     if reference.receiver_hint.is_none() {
                         reference.receiver_hint =
                             Some(crate::models::ReceiverHint::ConfiguredReference {
@@ -449,10 +449,8 @@ fn preprocess_template<'a>(
                             });
                     }
                 }
-                facts
-                    .pending_flow_nodes
-                    .extend(first_node..facts.nodes.len());
-                for node in &mut facts.nodes[first_node..] {
+                facts.defer_flows_from(first_node);
+                for node in &mut facts.nodes_mut()[first_node..] {
                     *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
                         json!(crate::semantic::ValueFlowFacts {
                             framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
@@ -536,10 +534,7 @@ fn record_tag_activation_signals(
                 })
             });
         if let Some(key) = matched {
-            facts
-                .activation_signals
-                .syntax_attributes
-                .insert(key.clone());
+            facts.activation_signals.record([key.clone()]);
         }
         Ok(std::ops::ControlFlow::Continue(()))
     });
@@ -655,7 +650,7 @@ fn record_script_island_scope(
     };
     if first_full_line <= last_full_line || exclusive_inline {
         let island_id = format!("html-js-island:{path}:{}", body.start_byte());
-        context.facts.nodes.push(source_node(
+        context.facts.push_node(source_node(
             path,
             "javascript",
             NodeFields {

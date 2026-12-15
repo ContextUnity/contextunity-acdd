@@ -214,13 +214,13 @@ impl TemplateDocument<'_, '_> {
             if let Some(flows) = self.flows.as_deref_mut() {
                 flows.insert(id.clone(), flow);
             } else {
-                self.facts.pending_flow_nodes.push(self.facts.nodes.len());
+                self.facts.defer_next_node_flow();
                 *scope_node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
                     serde_json::to_value(flow).expect("valid Vue scope flow");
             }
         }
-        self.facts.nodes.push(scope_node);
-        self.facts.edges.push(Edge {
+        self.facts.push_node(scope_node);
+        self.facts.push_edge(Edge {
             src: parent.into(),
             dst: id.clone(),
             kind: "contains".into(),
@@ -331,7 +331,7 @@ impl TemplateDocument<'_, '_> {
                     &mut typed_bindings,
                 );
             } else if name == "v-slot" || name.starts_with("v-slot:") || name.starts_with('#') {
-                bindings.extend(binding_names(expression, self.parser));
+                bindings.extend(loop_bindings(expression, self.parser).0);
                 slot_directives += 1;
                 slot_provider = self
                     .slot_provider_for_attr(name, tag, parent_component, slot_directives)
@@ -367,7 +367,7 @@ impl TemplateDocument<'_, '_> {
                     .get(tag)
                     .map_or(tag, String::as_str)
                     .to_owned();
-                self.facts.references.push(Reference {
+                self.facts.push_reference(Reference {
                     source: owner.clone(),
                     expression: component,
                     kind: "references".into(),
@@ -462,7 +462,7 @@ impl TemplateDocument<'_, '_> {
         let row = point.row;
         let root = tree.root_node();
         if root.has_error() {
-            self.facts.errors.push(Diagnostic {
+            self.facts.push_error(Diagnostic {
                 path: path.into(),
                 line: row + 1,
                 message: "unsupported Vue JavaScript template expression".into(),
@@ -489,7 +489,7 @@ impl TemplateDocument<'_, '_> {
                     .child_by_field_name("parameters")
                     .or_else(|| node.child_by_field_name("parameter"));
                 let bindings = parameters
-                    .map(|n| binding_names(text(n, source), self.parser))
+                    .map(|n| loop_bindings(text(n, source), self.parser).0)
                     .unwrap_or_default();
                 let new_owner =
                     self.scope(&scope_owners[owner_idx], node, bindings, Vec::new(), None);
@@ -615,10 +615,6 @@ fn strip_balanced_outer_parens(input: &str) -> &str {
     trimmed
 }
 
-fn binding_names(pattern: &str, parser: &mut Parser) -> Vec<String> {
-    loop_bindings(pattern, parser).0
-}
-
 fn loop_bindings(pattern: &str, parser: &mut Parser) -> (Vec<String>, Option<String>) {
     let pattern = strip_balanced_outer_parens(pattern).trim();
     if pattern.is_empty() {
@@ -691,7 +687,7 @@ fn kebab_case(name: &str) -> String {
 fn reference(node: Syntax<'_>, source: &str, owner: &str, kind: &str, facts: &mut Facts) {
     let point = node.start_position();
     let expression = text(node, source);
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         source: owner.into(),
         expression: expression.into(),
         kind: kind.into(),

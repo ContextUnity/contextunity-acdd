@@ -1,6 +1,6 @@
 use super::fixtures::builtin_rule;
 use crate::db::commitments::{read_metadata_optional, MetadataKey};
-use crate::db::lint::types::{IndexedEdge, IndexedNode, LintViolation, RuleSource};
+use crate::db::lint::types::{IndexedNode, LintViolation, RuleSource};
 use crate::db::reader::selectors::SymbolSelector;
 use crate::db::schema::not_archived_sql;
 use crate::models::details::NodeDetailKey;
@@ -551,10 +551,6 @@ pub(in crate::db::lint) fn edge_kind_and_confidence_match_rule(
     } else {
         rule.confidences.contains(&confidence)
     }
-}
-
-pub(in crate::db::lint) fn edge_matches_rule(edge: &IndexedEdge, rule: &ArchRuleSpec) -> bool {
-    edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, rule)
 }
 
 /// Canonical rule catalog entry exposed across CLI, MCP, guide, docs check, and website.

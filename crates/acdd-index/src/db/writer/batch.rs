@@ -342,11 +342,11 @@ mod tests {
         for index in 0..251 {
             let key = format!("symbol_{index}_λ'");
             assert_eq!(
-                original.get_or_insert(&key).unwrap(),
-                batched.get_or_insert(&key).unwrap()
+                original.get_or_insert_value(&key, None).unwrap(),
+                batched.get_or_insert_value(&key, None).unwrap()
             );
             assert_eq!(
-                batched.get_or_insert(&key).unwrap(),
+                batched.get_or_insert_value(&key, None).unwrap(),
                 crate::models::stable_hash64(&key)
             );
         }
@@ -361,14 +361,14 @@ mod tests {
             .hash_to_key
             .insert(crate::models::stable_hash64(key), "different key".into());
         assert!(batched
-            .get_or_insert(key)
+            .get_or_insert_value(key, None)
             .unwrap_err()
             .to_string()
             .contains("collision"));
         drop(batched);
         let mut delta = SharedKeyCache::new(&cold, true).unwrap();
         assert_eq!(
-            delta.get_or_insert("symbol_0_λ'").unwrap(),
+            delta.get_or_insert_value("symbol_0_λ'", None).unwrap(),
             crate::models::stable_hash64("symbol_0_λ'")
         );
         assert_eq!(row_count(&cold, "shared_keys"), 251);
@@ -385,7 +385,7 @@ mod tests {
         });
         facts.flows.ingest(&mut facts.facts.nodes[0]);
         let source = facts.nodes[0].id.clone();
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source,
             expression: "untrusted.dynamic.text".into(),
             kind: "calls".into(),
@@ -474,7 +474,10 @@ mod tests {
                 .map(|n| {
                     (
                         Cow::Borrowed(n.id.as_str()),
-                        Some(CachedNodePath::new(&n.id, n.path.clone())),
+                        Some(CachedNodePath::from_shared(
+                            &n.id,
+                            std::sync::Arc::from(n.path.as_str()),
+                        )),
                     )
                 })
                 .collect();

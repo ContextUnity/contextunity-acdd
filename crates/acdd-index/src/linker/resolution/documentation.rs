@@ -1,7 +1,8 @@
 use super::context::*;
+use super::input::ResolutionInput;
 use crate::docs::{markdown_slug, resolve_document_target};
 use crate::models::tags::{EdgeConfidence, EdgeKind};
-use crate::models::Node;
+use crate::models::{Facts, Node};
 use hashbrown::HashMap;
 
 fn emit_doc_citations(
@@ -115,18 +116,16 @@ fn emit_doc_invariant_claims(
     }
 }
 
-pub(super) fn phase_documentation<'a, 'file>(resolver: &mut FileResolver<'a, 'file>)
-where
-    'a: 'file,
-{
-    let input = resolver.input;
-    let path = resolver.path;
-    let facts = resolver.facts;
+pub(super) fn phase_documentation(
+    input: &ResolutionInput<'_>,
+    path: &str,
+    facts: &Facts,
+    graph: &mut crate::models::compact_graph::CompactGraph,
+) {
     let all = input.all;
     let by_name = input.by_name;
     let by_qual = input.by_qual;
     let by_suffix = input.by_suffix;
-    let graph = &mut resolver.graph;
     let doc_nodes_by_id: HashMap<&str, &Node> = facts
         .nodes
         .iter()

@@ -536,7 +536,8 @@ impl CodeMapReader {
     }
     /// Classify free text with SQLite's parser (the single owner of "is this SQL?").
     pub fn classify_sql(&self, text: &str) -> reader::SqlStatementClass {
-        reader::diagnostics::classify_sql(self.conn(), text)
+        reader::diagnostics::classify_sql_statement(self.conn(), text)
+            .unwrap_or(reader::SqlStatementClass::NotSql)
     }
     /// Execute `code_map_analyze` / `acdd query analyze` with the requested mode.
     pub fn analyze_with_mode(&self, req: &AnalyzeRequest<'_>) -> Result<Value, IndexError> {
@@ -835,9 +836,10 @@ mod tests {
             )));
         assert!(matches!(interrupted, IndexError::OperationInterrupted(_)));
 
-        let too_big = IndexError::from_anyhow(IndexError::row_budget(
-            "query result exceeds the 8 MiB row budget",
-        ));
+        let too_big = IndexError::from_anyhow(
+            IndexError::RowBudgetExceeded("query result exceeds the 8 MiB row budget".to_owned())
+                .into(),
+        );
         assert!(matches!(too_big, IndexError::RowBudgetExceeded(_)));
     }
 

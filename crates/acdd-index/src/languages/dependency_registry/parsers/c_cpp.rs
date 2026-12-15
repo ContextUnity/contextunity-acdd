@@ -18,15 +18,15 @@ impl ManifestParser for CCppParser {
     fn parse(&self, filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::CCpp);
         if filename == "meson.build" {
-            parse_meson_dependencies(content, &mut parsed.dependencies);
+            parse_meson_dependencies(content, &mut parsed);
         } else {
-            parse_cmake_dependencies(content, &mut parsed.dependencies);
+            parse_cmake_dependencies(content, &mut parsed);
         }
         parsed.finish()
     }
 }
 
-fn parse_cmake_dependencies(content: &str, out: &mut Vec<String>) {
+fn parse_cmake_dependencies(content: &str, parsed: &mut ParsedManifest) {
     let cleaned: String = content
         .lines()
         .map(|line| line.split('#').next().unwrap_or(line))
@@ -55,12 +55,12 @@ fn parse_cmake_dependencies(content: &str, out: &mut Vec<String>) {
             .map(|token| token.trim_matches(['"', '\'']))
             .filter(|token| !token.is_empty() && !token.starts_with("${"))
         {
-            out.push(pkg.to_owned());
+            parsed.push_dependency(pkg);
         }
     }
 }
 
-fn parse_meson_dependencies(content: &str, out: &mut Vec<String>) {
+fn parse_meson_dependencies(content: &str, parsed: &mut ParsedManifest) {
     for raw in content.lines() {
         let line = raw.split('#').next().unwrap_or(raw);
         let mut rest = line;
@@ -79,7 +79,7 @@ fn parse_meson_dependencies(content: &str, out: &mut Vec<String>) {
             if let Some(end) = body.find(quote) {
                 let pkg = body[..end].trim();
                 if !pkg.is_empty() {
-                    out.push(pkg.to_owned());
+                    parsed.push_dependency(pkg);
                 }
             }
         }

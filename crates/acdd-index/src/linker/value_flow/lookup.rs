@@ -1,24 +1,20 @@
-//! Read-only lookup and call-resolution helpers on [`ValueFlowIndex`].
+//! Read-only lookup and call-resolution helpers on [`ValueFlowIndex`], and rebinding target identity.
 
 use super::types::{
-    normalize_dotted_expression, reaching, ComputedKey, ReadTrace, SemanticResolver, Symbol,
-    SymbolRole, TypeTarget, ValueFlowIndex, ValueFlowLookup,
+    normalize_dotted_expression, reaching, same_target, BindingList, ComputedKey, ReadTrace,
+    SemanticResolver, Symbol, SymbolRole, TypeTarget, ValueFlowIndex, ValueFlowLookup,
 };
 use crate::languages::profile::ProfileLinker;
 use crate::models::{Node, Reference};
 use crate::semantic::SourcePosition;
 
 impl<'a> ValueFlowIndex<'a> {
-    /// Resolves the reaching type bound to `name` in `owner` at source position `at`.
-    pub fn lookup(&self, owner: &Node, name: &str, at: SourcePosition) -> Option<&TypeTarget<'a>> {
-        self.lookup_tracked(owner, name, at, None)
-    }
-
     pub(in crate::linker) fn async_return_type(&self, node: &Node) -> Option<&TypeTarget<'a>> {
         self.async_returns.get(node.id.as_str())
     }
 
-    pub(in crate::linker) fn lookup_tracked(
+    /// Resolves the reaching type bound to `name` in `owner` at source position `at`, recording reads on `trace`.
+    pub fn lookup(
         &self,
         owner: &Node,
         name: &str,
@@ -34,24 +30,12 @@ impl<'a> ValueFlowIndex<'a> {
                 return Some(&self.unknown);
             }
             if let Some(writes) = scope.bindings.get(name) {
-                let linker = crate::languages::by_id(owner.language.as_str()).map(|p| p.linker());
-                let setup_complete = is_parent
-                    && linker.is_some_and(|l| l.setup_scope_complete(owner, scope.module));
-                let immutable_capture =
-                    is_parent && linker.is_some_and(|l| l.stable_immutable_capture(writes));
-                let uniform_capture = is_parent
-                    && writes.first().is_some_and(|first| {
-                        !matches!(first.target, TypeTarget::Unknown | TypeTarget::Ambiguous)
-                            && writes.iter().all(|write| {
-                                super::types::same_target(&first.target, &write.target)
-                            })
-                    });
-                if is_parent
-                    && writes.len() > 1
-                    && !setup_complete
-                    && !immutable_capture
-                    && !uniform_capture
-                {
+                let (setup_complete, ambiguous) = if is_parent {
+                    parent_capture(owner, scope.module, writes)
+                } else {
+                    (false, false)
+                };
+                if ambiguous {
                     return Some(&self.unknown);
                 }
                 if let Some(trace) = trace {
@@ -128,12 +112,8 @@ impl<'a> ValueFlowIndex<'a> {
         TypeTarget::Unknown
     }
 
-    /// Returns the inferred return type recorded for `callable`.
-    pub fn return_type(&self, callable: &Node) -> Option<&TypeTarget<'a>> {
-        self.return_type_tracked(callable, None)
-    }
-
-    pub(in crate::linker) fn return_type_tracked(
+    /// Returns the inferred return type recorded for `callable`, recording the read on `trace`.
+    pub fn return_type(
         &self,
         callable: &Node,
         trace: Option<&ReadTrace<'a, '_>>,
@@ -158,11 +138,6 @@ impl<'a> ValueFlowIndex<'a> {
         })
     }
 
-    /// Returns the inferred field type for `name` on declaration `class`.
-    pub fn field_type(&self, class: &Node, name: &str) -> Option<&TypeTarget<'a>> {
-        self.field_type_tracked(class, name, None)
-    }
-
     /// Returns a component slot prop type declared in the exact provider module.
     pub fn component_slot_type(
         &self,
@@ -175,7 +150,8 @@ impl<'a> ValueFlowIndex<'a> {
             .and_then(|slots| slots.get(&(slot.to_owned(), binding.to_owned())))
     }
 
-    pub(in crate::linker) fn field_type_tracked(
+    /// Returns the inferred field type for `name` on declaration `class`, recording the read on `trace`.
+    pub fn field_type(
         &self,
         class: &Node,
         name: &str,
@@ -201,7 +177,7 @@ impl<'a> ValueFlowIndex<'a> {
             owner: established,
             position,
             member,
-        } = self.lookup(owner, expression, at)?
+        } = self.lookup(owner, expression, at, None)?
         else {
             return None;
         };
@@ -227,9 +203,9 @@ impl<'a> ValueFlowIndex<'a> {
             return Some(&self.unknown);
         }
         let linker = crate::languages::by_id(owner.language.as_str()).map(|p| p.linker());
-        if let Some(target) = self.lookup_tracked(owner, expression, at, trace) {
+        if let Some(target) = self.lookup(owner, expression, at, trace) {
             let returned = match target {
-                TypeTarget::Callable(callable) => self.return_type_tracked(callable, trace),
+                TypeTarget::Callable(callable) => self.return_type(callable, trace),
                 TypeTarget::CallableReturn(ret) => Some(ret.as_ref()),
                 TypeTarget::ClassType(inner) => Some(inner.as_ref()),
                 other => linker.and_then(|l| {
@@ -282,13 +258,11 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &dyn SemanticResolver<'a>,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Symbol<'a> {
-        if let Some(TypeTarget::Callable(callable)) =
-            self.lookup_tracked(owner, expression, at, trace)
-        {
+        if let Some(TypeTarget::Callable(callable)) = self.lookup(owner, expression, at, trace) {
             return Symbol::Callable(callable);
         }
         if let Some((receiver, member)) = expression.rsplit_once('.') {
-            if self.lookup_tracked(owner, receiver, at, trace).is_none()
+            if self.lookup(owner, receiver, at, trace).is_none()
                 && matches!(
                     resolver.resolve_symbol(owner, receiver, at, SymbolRole::Type),
                     Symbol::Type(TypeTarget::Local(node))
@@ -315,7 +289,7 @@ impl<'a> ValueFlowIndex<'a> {
         resolver: &dyn SemanticResolver<'a>,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
-        if let Some(target) = self.lookup_tracked(owner, expression, at, trace) {
+        if let Some(target) = self.lookup(owner, expression, at, trace) {
             return Some(target);
         }
         if let Some((receiver, member)) = expression.rsplit_once('.') {
@@ -325,7 +299,7 @@ impl<'a> ValueFlowIndex<'a> {
                 .value_expression(owner, receiver, at, resolver, trace)
                 .and_then(|target| linker.and_then(|l| l.local_receiver_class(target)))
             {
-                return self.field_type_tracked(class, member, trace);
+                return self.field_type(class, member, trace);
             }
         }
         self.borrow_symbol(
@@ -340,7 +314,7 @@ impl<'a> ValueFlowIndex<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
         match symbol {
-            Symbol::Callable(node) => self.return_type_tracked(node, trace),
+            Symbol::Callable(node) => self.return_type(node, trace),
             Symbol::Type(TypeTarget::Local(node)) => self.local_types.get(node.id.as_str()),
             Symbol::Ambiguous => Some(&self.ambiguous),
             Symbol::Type(TypeTarget::Ambiguous) => Some(&self.ambiguous),
@@ -354,7 +328,7 @@ impl<'a> ValueFlowIndex<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
         match symbol {
-            Symbol::Callable(node) => self.return_type_tracked(node, trace),
+            Symbol::Callable(node) => self.return_type(node, trace),
             Symbol::Ambiguous => Some(&self.ambiguous),
             _ => None,
         }
@@ -471,35 +445,35 @@ pub(crate) fn stored_type_expr(annotation: &str, language: &str) -> crate::seman
 }
 
 impl<'a> ValueFlowLookup<'a> for ValueFlowIndex<'a> {
-    fn lookup_tracked(
+    fn lookup(
         &self,
         owner: &Node,
         name: &str,
         at: SourcePosition,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
-        ValueFlowIndex::lookup_tracked(self, owner, name, at, trace)
+        ValueFlowIndex::lookup(self, owner, name, at, trace)
     }
 
-    fn return_type_tracked(
+    fn return_type(
         &self,
         callable: &Node,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
-        ValueFlowIndex::return_type_tracked(self, callable, trace)
+        ValueFlowIndex::return_type(self, callable, trace)
     }
 
     fn async_return_type(&self, node: &Node) -> Option<&TypeTarget<'a>> {
         ValueFlowIndex::async_return_type(self, node)
     }
 
-    fn field_type_tracked(
+    fn field_type(
         &self,
         class: &Node,
         name: &str,
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
-        ValueFlowIndex::field_type_tracked(self, class, name, trace)
+        ValueFlowIndex::field_type(self, class, name, trace)
     }
 
     fn type_of_expression_tracked(
@@ -511,5 +485,60 @@ impl<'a> ValueFlowLookup<'a> for ValueFlowIndex<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>> {
         ValueFlowIndex::type_of_expression_tracked(self, owner, expression, at, resolver, trace)
+    }
+}
+
+/// What reading a multi-write binding from a parent scope means for `owner`: whether the parent's
+/// setup finished (reads see the final write) and whether the writes disagree (the read is ambiguous).
+fn parent_capture(owner: &Node, module: bool, writes: &BindingList<'_>) -> (bool, bool) {
+    let linker = crate::languages::by_id(owner.language.as_str()).map(|p| p.linker());
+    let setup_complete = linker.is_some_and(|l| l.setup_scope_complete(owner, module));
+    let immutable_capture = linker.is_some_and(|l| l.stable_immutable_capture(writes));
+    let uniform_capture = writes.first().is_some_and(|first| {
+        !matches!(first.target, TypeTarget::Unknown | TypeTarget::Ambiguous)
+            && writes
+                .iter()
+                .all(|write| super::types::same_target(&first.target, &write.target))
+    });
+    let ambiguous = writes.len() > 1 && !setup_complete && !immutable_capture && !uniform_capture;
+    (setup_complete, ambiguous)
+}
+
+fn normalize_binding_target<'t, 'a>(
+    mut target: &'t TypeTarget<'a>,
+    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
+) -> &'t TypeTarget<'a> {
+    if let Some(linker) = linker {
+        loop {
+            let next = linker.unwrap_reference(target);
+            if std::ptr::eq(target, next) {
+                break;
+            }
+            target = next;
+        }
+    }
+    target
+}
+
+/// Keeps the prior target of a rebinding when the new one is unknown or the same after unwrapping
+/// references; conflicting targets become unknown.
+pub(super) fn finalize_binding_target<'a>(
+    owner: &Node,
+    prev_target: Option<TypeTarget<'a>>,
+    evaluated: TypeTarget<'a>,
+) -> TypeTarget<'a> {
+    let linker = crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
+    match prev_target {
+        Some(prev)
+            if matches!(evaluated, TypeTarget::Unknown)
+                || same_target(
+                    normalize_binding_target(&prev, linker),
+                    normalize_binding_target(&evaluated, linker),
+                ) =>
+        {
+            prev
+        }
+        Some(_) => TypeTarget::Unknown,
+        None => evaluated,
     }
 }

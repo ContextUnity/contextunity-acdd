@@ -12,13 +12,12 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use crate::commitments::{hash, ALGORITHM, DOMAINS};
-use crate::commitments::{CommitmentDomain, FtsDomain};
+use crate::commitments::{aggregate_domain_digest, CommitmentDomain, FtsDomain};
+pub use crate::commitments::{ALGORITHM, DOMAINS};
+pub use acdd_core::format::sha256_hex as hash;
 #[cfg(test)]
 pub(crate) use base::fts_digest_vocab;
-pub(crate) use base::{
-    encode_blob, encode_int, encode_real, encode_text, encode_text_bytes, new_leaf_hasher,
-};
+pub(crate) use base::{encode_blob, encode_int, encode_real, encode_text, new_leaf_hasher};
 pub use base::{
     key, read_metadata, read_metadata_optional, write_metadata, MetadataKey,
     MAX_QUERY_RESULT_BYTES, MAX_SQLITE_VALUE_BYTES,
@@ -26,7 +25,7 @@ pub use base::{
 pub(crate) use domain_leaves::{hash_shared_owner_leaves, SharedOwnerKind, SharedOwnerRow};
 pub(crate) use snapshot::{fts_commitment_digests, seal_snapshot_from_projection, SnapshotTimings};
 
-use base::{aggregate, batch_insert_commitments, load_paths, root, stored, FTS};
+use base::{batch_insert_commitments, load_paths, root, stored, FTS};
 use fts5_fastpath::fts_digest;
 
 fn leaves(
@@ -153,14 +152,14 @@ pub(crate) fn seal_owners_with_dirty_fts(
         }
         batch_insert_commitments(conn, table, &changed)?;
         let digest = if owners.is_none() {
-            aggregate(table, &changed)
+            aggregate_domain_digest(table, &changed)
         } else {
             let entries = existing.entry((*table).to_owned()).or_default();
             for owner in owners.into_iter().flatten() {
                 entries.remove(&key(table, owner));
             }
             entries.extend(changed);
-            aggregate(table, entries)
+            aggregate_domain_digest(table, entries)
         };
         conn.prepare_cached("INSERT OR REPLACE INTO domain_commitments VALUES(?1,0,unhex(?2))")?
             .execute(params![table, digest])?;
@@ -248,7 +247,7 @@ pub(crate) fn verify_owners(conn: &Connection, owners: Option<&BTreeSet<String>>
             [table],
             |r| r.get(0),
         )?;
-        if aggregate(table, &all) != stored {
+        if aggregate_domain_digest(table, &all) != stored {
             bail!("domain root mismatch: {table}");
         }
     }
@@ -267,4 +266,31 @@ pub(crate) fn verify_owners(conn: &Connection, owners: Option<&BTreeSet<String>>
         bail!("output root mismatch");
     }
     Ok(())
+}
+
+/// Replaces the inventory snapshot of the sealed index at `db` with `entries` and reseals its
+/// output root, so readers admit an inventory of any size without a matching file tree.
+///
+/// # Errors
+///
+/// Fails when the database cannot be opened or written, or its domain roots are missing.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reseal_inventory_snapshot(
+    db: &std::path::Path,
+    entries: &[crate::models::FileEntry],
+) -> Result<()> {
+    use rusqlite::OpenFlags;
+    let path = acdd_core::fs::confined_database_open_path(db)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let mut conn = Connection::open_with_flags(path, flags)?;
+    let tx = conn.transaction()?;
+    let corpus = acdd_core::format::sha256_serde_json_hex(entries)?;
+    write_metadata(
+        &tx,
+        MetadataKey::InventorySnapshot,
+        &serde_json::to_string(entries)?,
+    )?;
+    write_metadata(&tx, MetadataKey::CorpusHash, &corpus)?;
+    write_metadata(&tx, MetadataKey::OutputRoot, &root(&tx)?)?;
+    Ok(tx.commit()?)
 }

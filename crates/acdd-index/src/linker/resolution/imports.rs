@@ -2,11 +2,9 @@ use super::context::*;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{LanguageFamily, LanguageProfile};
 use crate::linker::{
-    model::types::qualified,
     semantic_context,
     traits::{
-        import_provider_modules, ImportContext, ImportResolution, ImportScopeState, LanguageLinker,
-        GENERIC_LINKER,
+        import_provider_modules, ImportContext, ImportResolution, LanguageLinker, GENERIC_LINKER,
     },
 };
 use crate::models::tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind};
@@ -39,16 +37,7 @@ fn apply_wildcard_import<'a, 'file>(
 ) where
     'a: 'file,
 {
-    let mut state = ImportScopeState {
-        input: resolver.input,
-        path: resolver.path,
-        file_module: resolver.file_module,
-        facts: resolver.facts,
-        references: resolver.references,
-        aliases: &mut resolver.aliases,
-        external_aliases: &mut resolver.external_aliases,
-        lookup_key: &mut resolver.lookup_key,
-    };
+    let mut state = resolver.import_scope_state();
     if language_linker.apply_wildcard_import(
         &mut state,
         item.r,
@@ -63,13 +52,7 @@ fn apply_wildcard_import<'a, 'file>(
         if let Some(module_nodes) = input.by_module.get(target_module.path.as_str()) {
             for n in module_nodes {
                 if n.kind != crate::models::tags::NodeKind::Module && !n.name.is_empty() {
-                    resolver
-                        .aliases
-                        .entry(item.scope)
-                        .or_default()
-                        .entry(n.name.as_str())
-                        .or_default()
-                        .push(n);
+                    resolver.record_aliases(item.scope, n.name.as_str(), [*n]);
                 }
             }
         }
@@ -80,15 +63,7 @@ fn apply_wildcard_import<'a, 'file>(
                 let Some(name) = import_ref.alias.as_deref().filter(|alias| *alias != "*") else {
                     continue;
                 };
-                let locally_declared = input
-                    .by_qual
-                    .get(qualified(&mut resolver.lookup_key, item.scope, name))
-                    .is_some_and(|nodes| {
-                        nodes.iter().any(|n| {
-                            n.path == *resolver.path
-                                && n.kind != crate::models::tags::NodeKind::ModuleDeclaration
-                        })
-                    });
+                let locally_declared = resolver.declares_locally(item.scope, name);
                 let already_bound = locally_declared
                     || resolver
                         .aliases
@@ -105,17 +80,8 @@ fn apply_wildcard_import<'a, 'file>(
                 if let Some(target_ext) =
                     external_origin_at(input, target_module, name, item.scope, item.r.line, true)
                 {
-                    resolver
-                        .aliases
-                        .entry(item.scope)
-                        .or_default()
-                        .entry(name)
-                        .or_default();
-                    resolver
-                        .external_aliases
-                        .entry(item.scope)
-                        .or_default()
-                        .insert(name, Some(target_ext));
+                    resolver.record_aliases(item.scope, name, []);
+                    resolver.record_external_alias(item.scope, name, Some(target_ext));
                 }
             }
         }
@@ -162,15 +128,7 @@ fn apply_aliased_import<'a, 'file>(
     'a: 'file,
 {
     let input = resolver.input;
-    let local_declaration = input
-        .by_qual
-        .get(qualified(&mut resolver.lookup_key, item.scope, alias))
-        .is_some_and(|nodes| {
-            nodes.iter().any(|n| {
-                n.path == *resolver.path
-                    && n.kind != crate::models::tags::NodeKind::ModuleDeclaration
-            })
-        });
+    let local_declaration = resolver.declares_locally(item.scope, alias);
     let mut targets = if local_declaration {
         Vec::new()
     } else {
@@ -217,25 +175,12 @@ fn apply_aliased_import<'a, 'file>(
         }
         if targets.is_empty() {
             if let Some(target_ext) = inherited_ext {
-                resolver
-                    .external_aliases
-                    .entry(item.scope)
-                    .or_default()
-                    .insert(alias, Some(target_ext));
+                resolver.record_external_alias(item.scope, alias, Some(target_ext));
             }
         }
     }
     if targets.is_empty() && !local_declaration {
-        let mut state = ImportScopeState {
-            input: resolver.input,
-            path: resolver.path,
-            file_module: resolver.file_module,
-            facts: resolver.facts,
-            references: resolver.references,
-            aliases: &mut resolver.aliases,
-            external_aliases: &mut resolver.external_aliases,
-            lookup_key: &mut resolver.lookup_key,
-        };
+        let mut state = resolver.import_scope_state();
         language_linker.apply_aliased_external_fallback(
             &mut state,
             item.r,
@@ -257,27 +202,13 @@ fn apply_aliased_import<'a, 'file>(
             *provenance = None;
         }
     } else if item.external.is_some() && !local_declaration {
-        resolver
-            .external_aliases
-            .entry(item.scope)
-            .or_default()
-            .insert(alias, Some((item.symbol.clone(), item.r.line)));
+        resolver.record_external_alias(item.scope, alias, Some((item.symbol.clone(), item.r.line)));
     }
     if item.is_type_only && !item.unproven_guard {
-        resolver
-            .type_only_aliases
-            .entry(item.scope)
-            .or_default()
-            .insert(alias);
+        resolver.record_type_only_alias(item.scope, alias);
     }
     if !item.unproven_guard {
-        resolver
-            .aliases
-            .entry(item.scope)
-            .or_default()
-            .entry(alias)
-            .or_default()
-            .extend(targets.clone());
+        resolver.record_aliases(item.scope, alias, targets.iter().copied());
         item.imported_targets = targets;
     }
 }
@@ -490,6 +421,7 @@ where
     let facts = resolver.facts;
     let profile = input.profiles.get(path).copied();
     let language_linker = profile.map_or(&GENERIC_LINKER as &dyn LanguageLinker, |p| p.linker());
+    let mut lookup_key = String::new();
     let language_package_exports = input
         .package_exports
         .get(profile.map_or("", |profile| profile.id()))
@@ -543,7 +475,7 @@ where
             by_module: input.by_module,
             by_qual: input.by_qual,
             package_exports: language_package_exports,
-            lookup_key: &mut resolver.lookup_key,
+            lookup_key: &mut lookup_key,
         });
         candidates.sort_by(|a, b| a.id.cmp(&b.id));
         candidates.dedup_by_key(|n| &n.id);
@@ -625,15 +557,6 @@ where
             &item,
         );
     }
-    let mut state = ImportScopeState {
-        input: resolver.input,
-        path: resolver.path,
-        file_module: resolver.file_module,
-        facts: resolver.facts,
-        references: resolver.references,
-        aliases: &mut resolver.aliases,
-        external_aliases: &mut resolver.external_aliases,
-        lookup_key: &mut resolver.lookup_key,
-    };
+    let mut state = resolver.import_scope_state();
     language_linker.apply_module_star_reexports(&mut state);
 }

@@ -336,7 +336,7 @@ pub(super) fn collect_dom_global_shadow_fact(
     }
 }
 
-fn pattern_binds_name(pattern: Syntax<'_>, source: &str, name: &str) -> bool {
+pub(super) fn pattern_binds_name(pattern: Syntax<'_>, source: &str, name: &str) -> bool {
     match pattern.kind() {
         "identifier" | "shorthand_property_identifier_pattern" => {
             text(pattern, source).trim() == name
@@ -363,10 +363,6 @@ fn pattern_binds_name(pattern: Syntax<'_>, source: &str, name: &str) -> bool {
         }
         _ => false,
     }
-}
-
-pub(super) fn pattern_binds_require(pattern: Syntax<'_>, source: &str) -> bool {
-    pattern_binds_name(pattern, source, "require")
 }
 
 pub(super) fn collect_pattern_binding_names(

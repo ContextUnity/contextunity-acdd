@@ -115,7 +115,8 @@ impl<'a> RenderContextRegistry<'a> {
                 node.language == crate::models::tags::LanguageId::Python
                     && matches!(node.kind.as_str(), "module" | "function" | "method")
             }) {
-                let Some(flow) = node_value_flow(node, semantic_context.symbol_id(&node.id), flows)
+                let Some(flow) =
+                    node_value_flow(node, semantic_context.lookup_symbol(&node.id), flows)
                 else {
                     continue;
                 };

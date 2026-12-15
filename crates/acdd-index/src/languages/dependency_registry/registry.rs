@@ -365,62 +365,58 @@ pub(super) fn join_workspace_root(scope: &str, relative: &str) -> String {
     }
 }
 
-pub(super) fn record_family_dependencies(
-    registry: &mut DependencyRegistry,
-    family: LanguageFamily,
-    scope: &str,
-    origin: &str,
-    dependencies: &[String],
-) {
-    let origins = registry
-        .scoped_origins
-        .entry(family)
-        .or_default()
-        .entry(scope.to_owned())
-        .or_default();
-    for dependency in dependencies {
-        let recorded = origins.entry(dependency.clone()).or_default();
-        if recorded.is_empty() || preferred_manifest(origin, recorded) {
-            *recorded = origin.to_owned();
+impl DependencyRegistry {
+    pub(super) fn record_family_dependencies(
+        &mut self,
+        family: LanguageFamily,
+        scope: &str,
+        origin: &str,
+        dependencies: &[String],
+    ) {
+        let origins = self
+            .scoped_origins
+            .entry(family)
+            .or_default()
+            .entry(scope.to_owned())
+            .or_default();
+        for dependency in dependencies {
+            let recorded = origins.entry(dependency.clone()).or_default();
+            if recorded.is_empty() || preferred_manifest(origin, recorded) {
+                *recorded = origin.to_owned();
+            }
         }
+        self.scoped_packages
+            .entry(family)
+            .or_default()
+            .entry(scope.to_owned())
+            .or_default()
+            .extend(dependencies.iter().cloned());
+        self.packages
+            .entry(family)
+            .or_default()
+            .extend(dependencies.iter().cloned());
     }
-    registry
-        .scoped_packages
-        .entry(family)
-        .or_default()
-        .entry(scope.to_owned())
-        .or_default()
-        .extend(dependencies.iter().cloned());
-    registry
-        .packages
-        .entry(family)
-        .or_default()
-        .extend(dependencies.iter().cloned());
-}
 
-pub(super) fn finish_registry(
-    mut registry: DependencyRegistry,
-    snapshots: ManifestSnapshots,
-) -> Result<DependencyRegistry> {
-    registry.javascript_packages.apply_pnpm_workspaces();
-    registry.typescript_paths.resolve_all();
-    registry.prepare_scoped_policies()?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"acdd-dependency-registry-v1\0");
-    let standard_digest = DependencyRegistry::standard_manifests_digest_static();
-    hasher.update((standard_digest.len() as u64).to_be_bytes());
-    hasher.update(standard_digest.as_bytes());
-    for (path, digest) in snapshots {
-        hasher.update((path.len() as u64).to_be_bytes());
-        hasher.update(path.as_bytes());
-        hasher.update(digest);
+    pub(super) fn finish(mut self, snapshots: ManifestSnapshots) -> Result<Self> {
+        self.javascript_packages.apply_pnpm_workspaces();
+        self.typescript_paths.resolve_all();
+        self.prepare_scoped_policies()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"acdd-dependency-registry-v1\0");
+        let standard_digest = DependencyRegistry::standard_manifests_digest_static();
+        hasher.update((standard_digest.len() as u64).to_be_bytes());
+        hasher.update(standard_digest.as_bytes());
+        for (path, digest) in snapshots {
+            hasher.update((path.len() as u64).to_be_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update(digest);
+        }
+        self.digest = hex::encode(hasher.finalize());
+        self.prepare_language_contexts();
+        self.validate_type_flow_policies()?;
+        Ok(self)
     }
-    registry.digest = hex::encode(hasher.finalize());
-    registry.prepare_language_contexts();
-    registry.validate_type_flow_policies()?;
-    Ok(registry)
 }
-
 static STANDARD_FRAMEWORK_MANIFESTS_DIGEST: std::sync::OnceLock<String> =
     std::sync::OnceLock::new();
 

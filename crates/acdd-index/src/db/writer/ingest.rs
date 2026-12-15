@@ -19,18 +19,15 @@ pub struct LocalFactsBatchWriter<'conn> {
 }
 
 impl<'conn> LocalFactsBatchWriter<'conn> {
-    fn with_prefix(conn: &'conn Connection, prefix: &'static str) -> Result<Self> {
+    pub fn new(conn: &'conn Connection, replace: bool) -> Result<Self> {
+        let prefix = if replace {
+            "INSERT OR REPLACE INTO local_facts VALUES"
+        } else {
+            "INSERT INTO local_facts VALUES"
+        };
         Ok(Self {
             rows: MultiValueBatch::new(conn, prefix)?,
         })
-    }
-
-    pub fn new(conn: &'conn Connection) -> Result<Self> {
-        Self::with_prefix(conn, "INSERT INTO local_facts VALUES")
-    }
-
-    pub(super) fn new_replace(conn: &'conn Connection) -> Result<Self> {
-        Self::with_prefix(conn, "INSERT OR REPLACE INTO local_facts VALUES")
     }
 
     pub fn push(&mut self, file: &FileEntry, blob: Vec<u8>) -> Result<()> {
@@ -49,17 +46,13 @@ impl<'conn> LocalFactsBatchWriter<'conn> {
     }
 }
 
+pub const STATEMENT_SKELETONS_INSERT: &str = "INSERT OR REPLACE INTO statement_skeletons VALUES";
+
 pub struct StatementSkeletonsBatchWriter<'conn> {
-    rows: MultiValueBatch<'conn, 2, BorrowedSqlValue<'static>>,
+    pub(super) rows: MultiValueBatch<'conn, 2, BorrowedSqlValue<'static>>,
 }
 
-impl<'conn> StatementSkeletonsBatchWriter<'conn> {
-    pub fn new(conn: &'conn Connection) -> Result<Self> {
-        Ok(Self {
-            rows: MultiValueBatch::new(conn, "INSERT OR REPLACE INTO statement_skeletons VALUES")?,
-        })
-    }
-
+impl StatementSkeletonsBatchWriter<'_> {
     pub fn push(&mut self, path: &str, blob: Vec<u8>) -> Result<()> {
         self.rows.push([
             BorrowedSqlValue::OwnedText(path.to_owned()),
@@ -381,7 +374,9 @@ fn persist_local_facts_entry<'tx>(
     );
     if let Some(skeleton_blob) = entry.skeleton_blob.take() {
         skeletons_writer
-            .get_or_insert(StatementSkeletonsBatchWriter::new(tx)?)
+            .get_or_insert(StatementSkeletonsBatchWriter {
+                rows: MultiValueBatch::new(tx, STATEMENT_SKELETONS_INSERT)?,
+            })
             .push(&file.path, skeleton_blob)?;
     }
     let Some(blob) = entry.blob.take() else {
@@ -391,7 +386,7 @@ fn persist_local_facts_entry<'tx>(
         writer.push(file, blob)?;
     } else {
         replace_writer
-            .get_or_insert(LocalFactsBatchWriter::new_replace(tx)?)
+            .get_or_insert(LocalFactsBatchWriter::new(tx, true)?)
             .push(file, blob)?;
     }
     Ok(())
@@ -427,7 +422,7 @@ fn persist_file_owners(
         |keys| keys.iter().map(String::as_str).collect(),
     );
     for key in keys {
-        let key_hash = shared_key_cache.get_or_insert(key)?;
+        let key_hash = shared_key_cache.get_or_insert_value(key, None)?;
         shared_owner_rows.push([
             commitments::SharedOwnerKind::Reference as i64,
             key_hash,
@@ -437,7 +432,7 @@ fn persist_file_owners(
     }
     for n in &f.nodes {
         if *n.detail_entry(NodeDetailKey::DEFAULT_EXPORT) == true {
-            let key_hash = shared_key_cache.get_or_insert(&n.id)?;
+            let key_hash = shared_key_cache.get_or_insert_value(&n.id, None)?;
             shared_owner_rows.push([
                 commitments::SharedOwnerKind::DefaultExport as i64,
                 key_hash,
@@ -579,7 +574,7 @@ fn persist_files_impl<'data>(
     let local_facts_batch_rows = multi_value_batch_rows::<6>(tx)?.min(COLD_LOCAL_FACTS_BATCH_ROWS);
     let mut insert_local_facts_writer = loader
         .is_none()
-        .then(|| LocalFactsBatchWriter::new(tx))
+        .then(|| LocalFactsBatchWriter::new(tx, false))
         .transpose()?;
     let mut replace_local_facts_writer: Option<LocalFactsBatchWriter<'_>> = None;
     let mut skeletons_writer: Option<StatementSkeletonsBatchWriter<'_>> = None;
@@ -696,7 +691,8 @@ fn persist_files_impl<'data>(
                         search.clear();
                         search.push_str(text);
                     } else {
-                        write_node_search_text(&mut search, n, f);
+                        search.clear();
+                        append_node_search_text(&mut search, n, f);
                     }
                     push_node_search_row(
                         tx,
@@ -708,7 +704,8 @@ fn persist_files_impl<'data>(
                         search,
                     )?;
                 }
-                let key_hash = shared_key_cache.get_or_insert_node(&n.qualname, row_node_id)?;
+                let key_hash =
+                    shared_key_cache.get_or_insert_value(&n.qualname, Some(row_node_id))?;
                 shared_owner_rows.push([
                     commitments::SharedOwnerKind::Symbol as i64,
                     key_hash,
@@ -771,11 +768,6 @@ fn persist_files_impl<'data>(
         local_facts_leaves,
         node_leaves,
     })
-}
-
-pub(super) fn write_node_search_text(search: &mut String, node: &Node, facts: &TypedFacts) {
-    search.clear();
-    append_node_search_text(search, node, facts);
 }
 
 pub(super) fn append_node_search_text(search: &mut String, node: &Node, facts: &TypedFacts) {

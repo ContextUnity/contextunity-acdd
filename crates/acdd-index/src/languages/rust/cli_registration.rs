@@ -85,7 +85,7 @@ fn build_scope_frames(node: Syntax<'_>, source: &str) -> Vec<RegistrationScopeFr
                 is_mod,
                 ..Default::default()
             };
-            registrations::populate_scope_items(&mut frame, container, source);
+            frame.populate(container, source);
             frame
         })
         .collect()
@@ -277,7 +277,7 @@ fn dispatch_scope_shadowed(
     }
     let mods = [module.to_owned()];
     for f in registrations::scope_active(frames).iter().rev() {
-        if registrations::frame_has_local(f, parser_derive, NS_TYPE | NS_MACRO) {
+        if f.has_local(parser_derive, NS_TYPE | NS_MACRO) {
             return true;
         }
         if f.imports.contains_key(parser_derive) {
@@ -599,13 +599,10 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
                                 if !handler.contains("::")
                                     && (scan.local_values.contains(&handler)
                                         || arm_locals.contains(&handler)
-                                        || registrations::scope_active(&frames).iter().skip(1).any(
-                                            |f| {
-                                                registrations::frame_has_local(
-                                                    f, &handler, NS_VALUE,
-                                                )
-                                            },
-                                        ))
+                                        || registrations::scope_active(&frames)
+                                            .iter()
+                                            .skip(1)
+                                            .any(|f| f.has_local(&handler, NS_VALUE)))
                                 {
                                     continue;
                                 }
@@ -647,8 +644,7 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
                                         })),
                                         ..Default::default()
                                     };
-                                    facts.pending_flow_nodes.push(facts.nodes.len());
-                                    facts.nodes.push(Node {
+                                    facts.push_deferred_node(Node {
                                         native_semantic: None,
                                         id: id.clone(),
                                         kind: NodeKind::CliCommandRegistration,
@@ -668,7 +664,7 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
                                             "value_flow": origin,
                                         }),
                                     });
-                                    facts.edges.push(Edge {
+                                    facts.push_edge(Edge {
                                         src: mod_id.clone(),
                                         dst: id,
                                         kind: "contains".into(),

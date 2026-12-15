@@ -325,6 +325,7 @@ pub(super) fn source_preview(
     } else {
         0
     };
+    let escaped_cost = |text: &str| -> usize { text.chars().map(escaped_char_cost).sum() };
     let mut leading = String::new();
     let mut leading_count = 0;
     if options.offset == 0 && starts_on_clean_line {
@@ -416,10 +417,6 @@ fn escaped_char_cost(ch: char) -> usize {
         ch if ch <= '\u{1f}' => 6,
         ch => ch.len_utf8(),
     }
-}
-
-fn escaped_cost(text: &str) -> usize {
-    text.chars().map(escaped_char_cost).sum()
 }
 
 fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize>>> {

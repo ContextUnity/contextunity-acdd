@@ -3,6 +3,8 @@ pub(crate) mod build_manifest;
 pub mod context;
 /// Workspace dependency discovery and classification.
 pub mod dependency_registry;
+mod import_selection;
+#[doc(hidden)]
 /// Typed framework manifests consumed by existing language linkers.
 pub mod manifests;
 /// Core trait implemented by compiled language profiles.
@@ -15,7 +17,6 @@ pub mod routes;
 pub mod semantic;
 /// SQL embedded-query profile and identifier identity.
 pub mod sql;
-#[doc(hidden)]
 pub mod support;
 #[cfg(any(feature = "lang-html", feature = "lang-vue"))]
 pub mod template;

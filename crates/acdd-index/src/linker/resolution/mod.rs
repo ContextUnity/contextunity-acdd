@@ -1,6 +1,6 @@
 use crate::languages::module_name;
 use crate::languages::profile::ProfileLinker;
-use crate::linker::model::compact::{sort_graph, GraphPart};
+use crate::linker::model::compact::GraphPart;
 use crate::linker::semantic_context;
 use crate::models::tags::NodeKind;
 use rayon::prelude::*;
@@ -97,7 +97,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
                 )
             });
             value_flow_phase::phase_value_flow(&mut file_resolver);
-            documentation::phase_documentation(&mut file_resolver);
+            documentation::phase_documentation(&input, path, facts, &mut file_resolver.graph);
             if let Some(profile) = profile {
                 profile.linker().compose_file_relations(
                     &mut crate::linker::traits::FileRelationContext {
@@ -114,7 +114,7 @@ pub(super) fn resolve<'a>(input: ResolutionInput<'a>) -> Vec<GraphPart> {
                 );
             }
             if sort_per_file {
-                sort_graph(&mut file_resolver.graph);
+                file_resolver.graph.sort();
             }
             debug_assert_eq!(file_resolver.path_arc.as_ref(), path);
             std::mem::take(&mut file_resolver.graph)

@@ -100,12 +100,6 @@ fn builtin_receiver_key(raw: &str) -> Option<&'static str> {
     }
 }
 
-fn finalize_member_list(methods: &mut Vec<&Node>) {
-    methods.sort_by_key(|method| &method.id);
-    methods.dedup_by_key(|method| method.id.as_str());
-    super::linker_impl::disambiguate_rust_cfg_siblings(methods);
-}
-
 #[allow(clippy::too_many_arguments)]
 fn resolve_visible_macro<'a>(
     facts: &'a Facts,
@@ -1189,11 +1183,14 @@ fn finalize_rust_members<'a>(
                 .or_default();
         }
     }
-    for methods in index.trait_members.values_mut() {
-        finalize_member_list(methods);
-    }
-    for methods in index.builtin_trait_members.values_mut() {
-        finalize_member_list(methods);
+    for methods in index
+        .trait_members
+        .values_mut()
+        .chain(index.builtin_trait_members.values_mut())
+    {
+        methods.sort_by_key(|method| &method.id);
+        methods.dedup_by_key(|method| method.id.as_str());
+        super::linker_impl::disambiguate_rust_cfg_siblings(methods);
     }
     for ((_, member, associated), methods) in traits.iter() {
         if *associated {

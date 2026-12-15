@@ -194,10 +194,11 @@ pub(crate) fn collect_pass_through_violations(
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
     cfg: &ArchitectureConfig,
+    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) {
     let sig_info = load_callable_sig_info(conn);
-    let mut outbound_calls: HashMap<i64, HashSet<i64>> = HashMap::new();
+    let mut outbound_calls: HashMap<i64, HashMap<i64, &IndexedEdge>> = HashMap::new();
     let mut trait_members: HashSet<i64> = HashSet::new();
     let mut boundary_facades: HashSet<i64> = HashSet::new();
     let registry = index.dependency_registry(conn, None);
@@ -211,19 +212,22 @@ pub(crate) fn collect_pass_through_violations(
             outbound_calls
                 .entry(edge.src_hash)
                 .or_default()
-                .insert(edge.dst_hash);
+                .entry(edge.dst_hash)
+                .or_insert(edge);
         } else if edge.kind == EdgeKind::Contains
-            && nodes
-                .get(&edge.src_hash)
-                .is_some_and(|owner| owner.impl_trait.is_some())
+            && nodes.get(&edge.src_hash).is_some_and(|owner| {
+                owner.impl_trait.is_some() || matches!(owner.kind.as_str(), "trait" | "interface")
+            })
         {
             trait_members.insert(edge.dst_hash);
         }
     }
+    let mut reader = CallSiteReader::new(conn, index, sources);
     for node in sorted_prod_callables(index, nodes) {
         if node.impl_trait.is_some()
             || trait_members.contains(&node.hash)
             || boundary_facades.contains(&node.hash)
+            || node.entrypoint.is_some()
             || node.decorators.iter().any(|d| {
                 matches!(
                     d.as_str(),
@@ -240,6 +244,10 @@ pub(crate) fn collect_pass_through_violations(
         let Some(callees) = outbound_calls.get(&node.hash) else {
             continue;
         };
+        let mut delegations = callees.values();
+        let (Some(call), None) = (delegations.next(), delegations.next()) else {
+            continue;
+        };
         if span
             > cfg
                 .settings
@@ -247,7 +255,8 @@ pub(crate) fn collect_pass_through_violations(
                 .limit(RuleOption::MaxLines)
             || info.cognitive_complexity > 0
             || info.params.is_empty()
-            || callees.len() != 1
+            || adapts_other_package(nodes, registry, node, call)
+            || fixes_delegate_argument(nodes, &mut reader, info, call)
         {
             continue;
         }
@@ -303,6 +312,36 @@ impl<'a> CallSiteReader<'a> {
             .as_deref()?;
         parse_call_args_on_line(src, line, callee_name)
     }
+}
+
+/// Whether `wrapper` forwards to a callee owned by another manifest package, which makes it the adapter
+/// between the two packages rather than a layer inside one.
+fn adapts_other_package(
+    nodes: &HashMap<i64, IndexedNode>,
+    registry: Option<&DependencyRegistry>,
+    wrapper: &IndexedNode,
+    call: &IndexedEdge,
+) -> bool {
+    let Some(callee) = nodes.get(&call.dst_hash) else {
+        return false;
+    };
+    let wrapper_pkg = manifest_package_scope(registry, &wrapper.language, &wrapper.path);
+    let callee_pkg = manifest_package_scope(registry, &callee.language, &callee.path);
+    wrapper_pkg.is_some() && callee_pkg.is_some() && wrapper_pkg != callee_pkg
+}
+
+/// Whether the wrapper's delegation call passes more arguments than the wrapper receives, so it supplies a
+/// fixed value of its own. Forwarding into a delegate's omitted optional parameters fixes nothing.
+fn fixes_delegate_argument(
+    nodes: &HashMap<i64, IndexedNode>,
+    reader: &mut CallSiteReader<'_>,
+    wrapper: &CallableSigInfo,
+    call: &IndexedEdge,
+) -> bool {
+    nodes
+        .get(&call.dst_hash)
+        .and_then(|callee| reader.read_call_args(&call.path, call.line, &callee.name))
+        .is_some_and(|args| args.positional_count + args.keyword_names.len() > wrapper.params.len())
 }
 
 /// Whether a production call reaches an exported callee from a different manifest package, which

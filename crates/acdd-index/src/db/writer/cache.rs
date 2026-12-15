@@ -268,12 +268,6 @@ impl ExtractionCache {
         Self { root }
     }
 
-    /// Loads cached typed facts if valid and within payload byte limit.
-    pub fn load(&self, key: &str, max_payload_bytes: u64) -> Option<TypedFacts> {
-        self.load_with_encoded(key, max_payload_bytes)
-            .map(|(facts, _)| facts)
-    }
-
     /// Loads facts and, for V5/V6 entries, their canonical encoded payload.
     pub fn load_with_encoded(
         &self,

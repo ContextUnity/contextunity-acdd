@@ -139,7 +139,7 @@ pub(super) fn emit_callable_arg(
         _ => false,
     };
     if is_callable_arg && !raw.is_empty() {
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: ctx.owner.into(),
             expression: raw.into(),
             kind: "calls".into(),

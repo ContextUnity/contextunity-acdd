@@ -560,17 +560,16 @@ pub(super) fn collect_cognitive_complexity_violations(
         // Only callables inside the growth-only band need baseline sources.
         let ratchet = over_limit
             .iter()
-            .filter(|c| !above_ceiling(&cognitive, c.3))
+            .filter(|c| {
+                cognitive
+                    .count(RuleOption::MaxCognitiveComplexityCeiling)
+                    .is_none_or(|ceiling| c.3 <= ceiling)
+            })
             .map(|c| c.1.as_str());
         load_baseline_cognitive_scores(baseline_source, ratchet.collect())
     });
     report_cognitive_complexity(arch, over_limit, baseline.as_ref(), violations);
     Ok(())
-}
-
-fn above_ceiling(rule: &ResolvedRule<'_>, score: usize) -> bool {
-    rule.count(RuleOption::MaxCognitiveComplexityCeiling)
-        .is_some_and(|ceiling| score > ceiling)
 }
 
 /// Shared live/eval reporter: callables above the ceiling always report; callables between limit and ceiling ratchet against `baseline` when present.
@@ -584,11 +583,12 @@ fn report_cognitive_complexity(
         .settings
         .rule(BuiltinRuleId::SyntaxCognitiveComplexityExceeded);
     let limit = rule.limit(RuleOption::MaxCognitiveComplexity);
+    let ceiling = rule.count(RuleOption::MaxCognitiveComplexityCeiling);
     for (qualname, path, line, score) in over_limit {
         let message = match baseline {
-            _ if above_ceiling(&rule, score) => format!(
+            _ if ceiling.is_some_and(|ceiling| score > ceiling) => format!(
                 "callable '{qualname}' has cognitive complexity {score} (limit {limit}, ceiling {})",
-                rule.count(RuleOption::MaxCognitiveComplexityCeiling).unwrap_or(limit)
+                ceiling.unwrap_or(limit)
             ),
             Some(scores) => match scores.get(&(path.clone(), qualname.clone())).copied() {
                 Some(base) if score <= base => continue,

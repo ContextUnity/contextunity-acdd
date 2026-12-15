@@ -5,9 +5,7 @@ use super::flow_store::{FlowState, FlowStore};
 use super::semantic_store::{SemanticEntry, SemanticState};
 use crate::models::facts::Facts;
 use crate::models::semantic::NodeSemanticEntry;
-use crate::models::types::{
-    CallableFingerprints, Diagnostic, DocSection, Edge, Node, ReceiverHint, Reference,
-};
+use crate::models::types::{Diagnostic, DocSection, Edge, Node, ReceiverHint, Reference};
 
 pub trait BinaryEncode {
     fn encode(&self, buf: &mut Vec<u8>);
@@ -121,7 +119,7 @@ impl<T: BinaryEncode> BinaryEncode for Vec<T> {
         self.as_slice().encode(buf);
     }
 }
-fn collection_count(bytes: &[u8], cursor: &mut usize) -> Option<usize> {
+pub(super) fn collection_count(bytes: &[u8], cursor: &mut usize) -> Option<usize> {
     let count = usize::try_from(u32::decode(bytes, cursor)?).ok()?;
     (count <= bytes.len().saturating_sub(*cursor)).then_some(count)
 }
@@ -164,7 +162,7 @@ impl<T: BinaryDecode + Ord> BinaryDecode for std::collections::BTreeSet<T> {
     }
 }
 
-fn encode_items<I>(items: I, buf: &mut Vec<u8>)
+pub(super) fn encode_items<I>(items: I, buf: &mut Vec<u8>)
 where
     I: ExactSizeIterator,
     I::Item: BinaryEncode,
@@ -305,14 +303,14 @@ macro_rules! struct_codecs {
 }
 
 macro_rules! validated_struct_codec {
-    ($ty:ty { $($field:ident),+ $(,)? } => $validate:ident) => {
+    ($ty:ty { $($field:ident),+ $(,)? } => $validate:expr) => {
         impl BinaryEncode for $ty {
             fn encode(&self, buf: &mut Vec<u8>) { $(self.$field.encode(buf);)+ }
         }
         impl BinaryDecode for $ty {
             fn decode(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
                 let value = Self { $($field: BinaryDecode::decode(bytes, cursor)?,)+ };
-                $validate(value)
+                Some(value).and_then($validate)
             }
         }
     };
@@ -329,7 +327,7 @@ struct_codecs! {
     Diagnostic { path, line, message };
 }
 macro_rules! enum_codec {
-    ($ty:ty, $validate:ident { $($tag:literal => $variant:ident $( { $($field:ident),+ } )?),+ $(,)? }) => {
+    ($ty:ty { $($tag:literal => $variant:ident $( { $($field:ident),+ } )?),+ $(,)? } => $validate:expr) => {
         impl BinaryEncode for $ty {
             fn encode(&self, buf: &mut Vec<u8>) {
                 match self { $(Self::$variant $({ $($field),+ })? => {
@@ -345,12 +343,12 @@ macro_rules! enum_codec {
                     $($tag => Self::$variant $({ $($field: BinaryDecode::decode(bytes, cursor)?),+ })?,)+
                     _ => return None,
                 };
-                $validate(value)
+                Some(value).and_then($validate)
             }
         }
     };
     ($ty:ty { $($tag:literal => $variant:ident $( { $($field:ident),+ } )?),+ $(,)? }) => {
-        enum_codec!($ty, identity_codec { $($tag => $variant $( { $($field),+ } )?),+ });
+        enum_codec!($ty { $($tag => $variant $( { $($field),+ } )?),+ } => Some);
     };
 }
 macro_rules! tuple_enum_codec {
@@ -399,17 +397,14 @@ macro_rules! tagged_state_codec {
         }
     };
 }
-fn identity_codec<T>(value: T) -> Option<T> {
-    Some(value)
-}
-enum_codec!(ReceiverHint, validate_receiver_hint {
+enum_codec!(ReceiverHint {
     0 => StringLiteral { member }, 1 => CallResult { callee, member }, 2 => ConstructorResult { callee, member },
     3 => Super { member }, 4 => VueSetupBinding, 5 => VueComponentTag, 6 => VueTypedPropMember { field_id },
     7 => VueSetupMacroCallable, 8 => VueSetupRuntimeCallable, 9 => TypeOnlyImport, 10 => HtmlClassicScriptSource,
     11 => ConfiguredTypedMember { origin, field_id }, 12 => ConfiguredMacroCallable { origin, producer },
     13 => ConfiguredReference { origin }, 14 => NamedRoute { origin, key }, 15 => TypedCallResult { value, member },
     16 => CallableArg,
-});
+} => validate_receiver_hint);
 
 struct_codecs! {
     crate::semantic::types::CallableParameter { name, type_expr, callback_params };
@@ -478,12 +473,12 @@ impl BinaryDecode for crate::models::StatementFingerprint {
 }
 validated_struct_codec!(crate::semantic::types::CallableSignature {
     has_receiver, params, return_type
-} => validate_callable_signature);
+} => |value| value.valid().then_some(value));
 
 enum_codec!(crate::semantic::types::TypeExpr { 0 => Named { name }, 1 => Applied { base, args }, 2 => Unknown, 3 => RustRange { item }, 4 => RustArray { item }, 5 => RustCallArguments { args } });
 enum_codec!(crate::semantic::types::StaticArgument { 0 => String { value }, 1 => Unknown });
 enum_codec!(crate::semantic::types::RustProjection { 0 => GenericCall, 1 => Array, 2 => Tuple, 3 => BranchJoin, 4 => Reference { mutable }, 5 => Dereference, 6 => Vector, 7 => Some, 8 => Ok, 9 => ClosureMap, 10 => ClosureAndThen, 11 => ClosureFilterMap, 12 => ClosureFlatMap, 13 => FlatMapItem, 14 => ClosureMapOr, 15 => ClosureRow, 16 => FilterEntryItem, 17 => IteratorItem, 18 => LocalKey, 19 => ErrorPayload, 20 => Index, 21 => ElementIndex, 22 => RangeSlice, 23 => GetRange, 24 => MapTrim, 25 => MapString, 26 => UnwrapOrStr, 27 => MapOrStr, 28 => MapAsStr, 29 => MapU64, 30 => MapI64, 31 => MapBool, 32 => MapPathStr, 33 => MapPathBuf, 34 => MapCloned, 35 => FilterMapOk, 36 => MapArray, 37 => MapObject, 38 => MapTomlTable, 39 => IdentitySome });
-enum_codec!(crate::semantic::types::ValueExpr, validate_value_expr {
+enum_codec!(crate::semantic::types::ValueExpr {
     0 => Annotated { type_expr }, 1 => Construct { callee }, 2 => Alias { name }, 3 => Call { callee, site },
     4 => Await { value }, 5 => LoopElement { iterable, body_end }, 6 => Scoped { value, body_end },
     7 => BranchJoin { alternatives }, 8 => Field { receiver, member }, 9 => Project { value, member },
@@ -492,11 +487,11 @@ enum_codec!(crate::semantic::types::ValueExpr, validate_value_expr {
     13 => RustField { value, member },
     14 => RustProject { value, operation },
     15 => RustClosure,
-});
+} => |value| value.valid_call_sites(0).then_some(value));
 enum_codec!(crate::semantic::types::ObjectMemberTarget { 0 => SameName, 1 => Alias { name } });
 enum_codec!(crate::models::string_test_facts::StringTestForm { 0 => Prefix, 1 => Suffix, 2 => Contains, 3 => Equals });
 enum_codec!(crate::semantic::types::ComponentMacroRole { 0 => Props, 1 => Emits, 2 => Slots, 3 => Marker });
-enum_codec!(crate::semantic::types::StaticString, validate_static_string { 0 => Literal { value }, 1 => Unknown });
+enum_codec!(crate::semantic::types::StaticString { 0 => Literal { value }, 1 => Unknown } => validate_static_string);
 enum_codec!(crate::semantic::types::SymbolOperand { 0 => Node { id }, 1 => Name { expression }, 2 => Unknown });
 enum_codec!(crate::semantic::types::AttachmentRelation { 0 => UsesModel, 1 => References });
 enum_codec!(crate::semantic::types::NamedTargetKind { 0 => Object, 1 => Callable, 2 => ListenerScope });
@@ -513,13 +508,7 @@ enum_codec!(crate::semantic::relations::SemanticFactRole {
 });
 validated_struct_codec!(crate::semantic::types::NamedDefinitionUncertainty {
     domain, key, origin
-} => validate_named_uncertainty);
-
-fn validate_named_uncertainty(
-    value: crate::semantic::types::NamedDefinitionUncertainty,
-) -> Option<crate::semantic::types::NamedDefinitionUncertainty> {
-    value.valid().then_some(value)
-}
+} => |value| value.valid().then_some(value));
 
 fn validate_statement_fingerprint(
     value: crate::models::StatementFingerprint,
@@ -527,17 +516,6 @@ fn validate_statement_fingerprint(
     (value.line > 0 && value.end_line >= value.line && value.token_count > 0).then_some(value)
 }
 
-fn validate_callable_signature(
-    value: crate::semantic::types::CallableSignature,
-) -> Option<crate::semantic::types::CallableSignature> {
-    value.valid().then_some(value)
-}
-
-fn validate_value_expr(
-    value: crate::semantic::types::ValueExpr,
-) -> Option<crate::semantic::types::ValueExpr> {
-    value.valid_call_sites(0).then_some(value)
-}
 fn validate_static_string(
     value: crate::semantic::types::StaticString,
 ) -> Option<crate::semantic::types::StaticString> {
@@ -552,13 +530,7 @@ fn validate_static_string(
 }
 validated_struct_codec!(crate::semantic::types::ValueFlowFacts {
     bindings, branch_joins, immutable_initializers, return_type, fields, framework
-} => validate_value_flow_facts);
-
-fn validate_value_flow_facts(
-    value: crate::semantic::types::ValueFlowFacts,
-) -> Option<crate::semantic::types::ValueFlowFacts> {
-    value.valid_for_cache().then_some(value)
-}
+} => |value| value.valid_for_cache().then_some(value));
 
 tagged_state_codec!(FlowState, buf, bytes, cursor {
     0 => (FlowState::Valid { facts }) => {
@@ -660,360 +632,6 @@ impl BinaryDecode for TypedFacts {
 
 pub fn encode_references(references: &[Reference], buf: &mut Vec<u8>) {
     references.encode(buf);
-}
-
-pub fn decode_references(bytes: &[u8]) -> Option<Vec<Reference>> {
-    let mut cursor = 0;
-    let references = Vec::decode(bytes, &mut cursor)?;
-    (cursor == bytes.len()).then_some(references)
-}
-
-const STRING_TABLE_MAGIC: &[u8] = b"ACDD-STRTAB\x01";
-
-struct StringTableEncoder<'a> {
-    index: hashbrown::HashMap<&'a str, u32>,
-    strings: Vec<&'a str>,
-}
-
-impl<'a> StringTableEncoder<'a> {
-    fn new() -> Self {
-        Self {
-            index: hashbrown::HashMap::new(),
-            strings: Vec::new(),
-        }
-    }
-
-    fn intern(&mut self, value: &'a str, out: &mut Vec<u8>) {
-        use std::hash::BuildHasher;
-        let hash = self.index.hasher().hash_one(value);
-        let next_id = u32::try_from(self.strings.len()).expect("string table fits u32");
-        let id = match self
-            .index
-            .raw_entry_mut()
-            .from_hash(hash, |&existing| existing == value)
-        {
-            hashbrown::hash_map::RawEntryMut::Occupied(occupied) => *occupied.get(),
-            hashbrown::hash_map::RawEntryMut::Vacant(vacant) => {
-                vacant.insert_hashed_nocheck(hash, value, next_id);
-                self.strings.push(value);
-                next_id
-            }
-        };
-        id.encode(out);
-    }
-
-    fn intern_opt(&mut self, value: &'a Option<String>, out: &mut Vec<u8>) {
-        value.is_some().encode(out);
-        if let Some(value) = value {
-            self.intern(value, out);
-        }
-    }
-}
-
-fn decode_str_from_table<'a>(
-    table: &[&'a str],
-    bytes: &[u8],
-    cursor: &mut usize,
-) -> Option<&'a str> {
-    let idx = usize::try_from(u32::decode(bytes, cursor)?).ok()?;
-    table.get(idx).copied()
-}
-
-fn decode_string_from_table(table: &[&str], bytes: &[u8], cursor: &mut usize) -> Option<String> {
-    Some(decode_str_from_table(table, bytes, cursor)?.to_owned())
-}
-
-fn decode_opt_string_from_table(
-    table: &[&str],
-    bytes: &[u8],
-    cursor: &mut usize,
-) -> Option<Option<String>> {
-    if bool::decode(bytes, cursor)? {
-        Some(Some(decode_string_from_table(table, bytes, cursor)?))
-    } else {
-        Some(None)
-    }
-}
-
-impl TypedFacts {
-    /// Encodes `TypedFacts` using a deduplicated binary string table for repeated paths, kinds,
-    /// languages, and symbol identifiers.
-    pub fn encode_with_string_table(&self, buf: &mut Vec<u8>) {
-        let mut table = StringTableEncoder::new();
-        let mut body = Vec::with_capacity(self.facts.nodes.len() * 64 + 128);
-
-        (self.facts.nodes.len() as u32).encode(&mut body);
-        for node in &self.facts.nodes {
-            table.intern(&node.id, &mut body);
-            table.intern(node.kind.as_str(), &mut body);
-            table.intern(&node.name, &mut body);
-            table.intern(&node.qualname, &mut body);
-            table.intern(&node.path, &mut body);
-            node.line.encode(&mut body);
-            node.end_line.encode(&mut body);
-            node.is_test.encode(&mut body);
-            table.intern(node.language.as_str(), &mut body);
-            node.generated.encode(&mut body);
-            node.details.encode(&mut body);
-            node.native_semantic.encode(&mut body);
-        }
-
-        (self.facts.edges.len() as u32).encode(&mut body);
-        for edge in &self.facts.edges {
-            table.intern(&edge.src, &mut body);
-            table.intern(&edge.dst, &mut body);
-            table.intern(&edge.kind, &mut body);
-            table.intern(&edge.path, &mut body);
-            edge.line.encode(&mut body);
-            table.intern(&edge.evidence, &mut body);
-            table.intern(&edge.confidence, &mut body);
-        }
-
-        (self.facts.references.len() as u32).encode(&mut body);
-        for reference in &self.facts.references {
-            table.intern(&reference.source, &mut body);
-            table.intern(&reference.expression, &mut body);
-            table.intern(&reference.kind, &mut body);
-            reference.line.encode(&mut body);
-            reference.column.encode(&mut body);
-            table.intern_opt(&reference.alias, &mut body);
-            table.intern_opt(&reference.module, &mut body);
-            reference.dynamic.encode(&mut body);
-            reference.receiver_hint.encode(&mut body);
-        }
-
-        (self.facts.docs.len() as u32).encode(&mut body);
-        for doc in &self.facts.docs {
-            table.intern(&doc.doc_id, &mut body);
-            table.intern(&doc.path, &mut body);
-            table.intern(&doc.section_title, &mut body);
-            table.intern(&doc.doc_type, &mut body);
-            doc.content.encode(&mut body);
-            doc.invariants.encode(&mut body);
-            doc.referenced_symbols.encode(&mut body);
-            doc.mtime.encode(&mut body);
-            doc.size.encode(&mut body);
-            doc.is_invariant.encode(&mut body);
-        }
-
-        (self.facts.errors.len() as u32).encode(&mut body);
-        for error in &self.facts.errors {
-            table.intern(&error.path, &mut body);
-            error.line.encode(&mut body);
-            error.message.encode(&mut body);
-        }
-
-        encode_items(self.facts.pending_flow_nodes.iter(), &mut body);
-        (self.facts.activation_signals.syntax_attributes.len() as u32).encode(&mut body);
-        for attribute in &self.facts.activation_signals.syntax_attributes {
-            table.intern(attribute, &mut body);
-        }
-
-        (self.facts.statement_fingerprints.len() as u32).encode(&mut body);
-        for entry in &self.facts.statement_fingerprints {
-            table.intern(&entry.node_id, &mut body);
-            entry.statements.encode(&mut body);
-        }
-
-        let flow_entries = self.flows.cache_entries();
-        (flow_entries.len() as u32).encode(&mut body);
-        for (owner, state) in flow_entries {
-            table.intern(owner, &mut body);
-            state.encode(&mut body);
-        }
-
-        let uncertainty_entries = self.flows.named_uncertainty_entries();
-        (uncertainty_entries.len() as u32).encode(&mut body);
-        for (owner, markers) in uncertainty_entries {
-            table.intern(owner, &mut body);
-            markers.encode(&mut body);
-        }
-
-        let fault_entries = self.flows.named_uncertainty_faults();
-        (fault_entries.len() as u32).encode(&mut body);
-        for owner in fault_entries {
-            table.intern(owner, &mut body);
-        }
-
-        let semantic_entries = self.facts.semantic.entries();
-        (semantic_entries.len() as u32).encode(&mut body);
-        for (index, entry) in semantic_entries {
-            index.encode(&mut body);
-            table.intern(&entry.owner, &mut body);
-            entry.line.encode(&mut body);
-            table.intern(&entry.qualname, &mut body);
-            entry.state.encode(&mut body);
-        }
-
-        buf.extend_from_slice(STRING_TABLE_MAGIC);
-        (table.strings.len() as u32).encode(buf);
-        for s in &table.strings {
-            s.encode(buf);
-        }
-        buf.extend_from_slice(&body);
-    }
-
-    /// Decodes `TypedFacts` from either string-table format or legacy un-tabled binary format.
-    pub fn decode_with_string_table(bytes: &[u8], cursor: &mut usize) -> Option<Self> {
-        let rest = bytes.get(*cursor..)?;
-        if !rest.starts_with(STRING_TABLE_MAGIC) {
-            return Self::decode(bytes, cursor);
-        }
-        *cursor += STRING_TABLE_MAGIC.len();
-        let table_len = collection_count(bytes, cursor)?;
-        let mut table = Vec::with_capacity(table_len);
-        for _ in 0..table_len {
-            let len = usize::try_from(u32::decode(bytes, cursor)?).ok()?;
-            let end = cursor.checked_add(len)?;
-            let value = std::str::from_utf8(bytes.get(*cursor..end)?).ok()?;
-            *cursor = end;
-            table.push(value);
-        }
-
-        let node_count = collection_count(bytes, cursor)?;
-        let mut nodes = Vec::with_capacity(node_count);
-        for _ in 0..node_count {
-            nodes.push(Node {
-                id: decode_string_from_table(&table, bytes, cursor)?,
-                kind: crate::models::tags::NodeKind::parse(&decode_string_from_table(
-                    &table, bytes, cursor,
-                )?)?,
-                name: decode_string_from_table(&table, bytes, cursor)?,
-                qualname: decode_string_from_table(&table, bytes, cursor)?,
-                path: decode_string_from_table(&table, bytes, cursor)?,
-                line: usize::decode(bytes, cursor)?,
-                end_line: usize::decode(bytes, cursor)?,
-                is_test: bool::decode(bytes, cursor)?,
-                language: crate::models::tags::LanguageId::parse(&decode_string_from_table(
-                    &table, bytes, cursor,
-                )?)?,
-                generated: bool::decode(bytes, cursor)?,
-                details: serde_json::Value::decode(bytes, cursor)?,
-                native_semantic: Option::decode(bytes, cursor)?,
-            });
-        }
-
-        let edge_count = collection_count(bytes, cursor)?;
-        let mut edges = Vec::with_capacity(edge_count);
-        for _ in 0..edge_count {
-            edges.push(Edge {
-                src: decode_string_from_table(&table, bytes, cursor)?,
-                dst: decode_string_from_table(&table, bytes, cursor)?,
-                kind: decode_string_from_table(&table, bytes, cursor)?,
-                path: decode_string_from_table(&table, bytes, cursor)?,
-                line: usize::decode(bytes, cursor)?,
-                evidence: decode_string_from_table(&table, bytes, cursor)?,
-                confidence: decode_string_from_table(&table, bytes, cursor)?,
-            });
-        }
-
-        let ref_count = collection_count(bytes, cursor)?;
-        let mut references = Vec::with_capacity(ref_count);
-        for _ in 0..ref_count {
-            references.push(Reference {
-                source: decode_string_from_table(&table, bytes, cursor)?,
-                expression: decode_string_from_table(&table, bytes, cursor)?,
-                kind: decode_string_from_table(&table, bytes, cursor)?,
-                line: usize::decode(bytes, cursor)?,
-                column: usize::decode(bytes, cursor)?,
-                alias: decode_opt_string_from_table(&table, bytes, cursor)?,
-                module: decode_opt_string_from_table(&table, bytes, cursor)?,
-                dynamic: bool::decode(bytes, cursor)?,
-                receiver_hint: Option::decode(bytes, cursor)?,
-            });
-        }
-
-        let doc_count = collection_count(bytes, cursor)?;
-        let mut docs = Vec::with_capacity(doc_count);
-        for _ in 0..doc_count {
-            docs.push(DocSection {
-                doc_id: decode_string_from_table(&table, bytes, cursor)?,
-                path: decode_string_from_table(&table, bytes, cursor)?,
-                section_title: decode_string_from_table(&table, bytes, cursor)?,
-                doc_type: decode_string_from_table(&table, bytes, cursor)?,
-                content: String::decode(bytes, cursor)?,
-                invariants: Vec::decode(bytes, cursor)?,
-                referenced_symbols: Vec::decode(bytes, cursor)?,
-                mtime: f64::decode(bytes, cursor)?,
-                size: u64::decode(bytes, cursor)?,
-                is_invariant: bool::decode(bytes, cursor)?,
-            });
-        }
-
-        let error_count = collection_count(bytes, cursor)?;
-        let mut errors = Vec::with_capacity(error_count);
-        for _ in 0..error_count {
-            errors.push(Diagnostic {
-                path: decode_string_from_table(&table, bytes, cursor)?,
-                line: usize::decode(bytes, cursor)?,
-                message: String::decode(bytes, cursor)?,
-            });
-        }
-
-        let pending_flow_nodes = Vec::decode(bytes, cursor)?;
-        let signal_count = collection_count(bytes, cursor)?;
-        let mut syntax_attributes = std::collections::BTreeSet::new();
-        for _ in 0..signal_count {
-            syntax_attributes.insert(decode_string_from_table(&table, bytes, cursor)?);
-        }
-        let fp_count = collection_count(bytes, cursor)?;
-        let mut statement_fingerprints = Vec::with_capacity(fp_count);
-        for _ in 0..fp_count {
-            statement_fingerprints.push(CallableFingerprints {
-                node_id: decode_string_from_table(&table, bytes, cursor)?,
-                statements: Vec::decode(bytes, cursor)?,
-            });
-        }
-        let mut facts = Facts {
-            nodes,
-            edges,
-            references,
-            docs,
-            errors,
-            pending_flow_nodes,
-            activation_signals: crate::languages::manifests::semantic::FileActivationSignals {
-                syntax_attributes,
-            },
-            statement_fingerprints,
-            ..Default::default()
-        };
-
-        let mut flows = FlowStore::default();
-        let flow_count = collection_count(bytes, cursor)?;
-        for _ in 0..flow_count {
-            let owner = decode_string_from_table(&table, bytes, cursor)?;
-            let state = FlowState::decode(bytes, cursor)?;
-            flows.restore_cache_entry(owner, Some(state), Vec::new(), false);
-        }
-
-        let uncertainty_count = collection_count(bytes, cursor)?;
-        for _ in 0..uncertainty_count {
-            let owner = decode_string_from_table(&table, bytes, cursor)?;
-            let uncertainties =
-                Vec::<crate::semantic::types::NamedDefinitionUncertainty>::decode(bytes, cursor)?;
-            flows.restore_cache_entry(owner, None, uncertainties, false);
-        }
-
-        let fault_count = collection_count(bytes, cursor)?;
-        for _ in 0..fault_count {
-            let owner = decode_string_from_table(&table, bytes, cursor)?;
-            flows.restore_cache_entry(owner, None, Vec::new(), true);
-        }
-
-        let semantic_count = collection_count(bytes, cursor)?;
-        for _ in 0..semantic_count {
-            let index = usize::decode(bytes, cursor)?;
-            let entry = SemanticEntry {
-                owner: decode_string_from_table(&table, bytes, cursor)?,
-                line: usize::decode(bytes, cursor)?,
-                qualname: decode_string_from_table(&table, bytes, cursor)?,
-                state: SemanticState::decode(bytes, cursor)?,
-            };
-            facts.semantic.restore_cache_entry(index, entry);
-        }
-        facts.semantic.mark_complete();
-        Some(Self { facts, flows })
-    }
 }
 
 #[cfg(test)]

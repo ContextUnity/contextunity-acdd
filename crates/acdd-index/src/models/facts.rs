@@ -1,4 +1,5 @@
 use super::types::{CallableFingerprints, Diagnostic, DocSection, Edge, Node, Reference};
+use crate::semantic::relations::{SemanticFact, SemanticTarget};
 use crate::typed_facts::flow_store::FlowStore;
 use crate::typed_facts::node_view::NodeView;
 use crate::typed_facts::semantic_store::SemanticStore;
@@ -74,6 +75,190 @@ impl Serialize for Facts {
 }
 
 impl Facts {
+    pub fn push_node(&mut self, node: Node) {
+        self.nodes.push(node);
+    }
+
+    /// Defers the value-flow facts of the node that the next push appends.
+    pub fn defer_next_node_flow(&mut self) {
+        self.pending_flow_nodes.push(self.nodes.len());
+    }
+
+    /// Defers the value-flow facts of every node from `first` on.
+    pub fn defer_flows_from(&mut self, first: usize) {
+        self.pending_flow_nodes.extend(first..self.nodes.len());
+    }
+
+    /// Appends a node whose value-flow facts the deferred projection fills in later.
+    pub fn push_deferred_node(&mut self, node: Node) {
+        self.pending_flow_nodes.push(self.nodes.len());
+        self.nodes.push(node);
+    }
+
+    pub fn push_edge(&mut self, edge: Edge) {
+        self.edges.push(edge);
+    }
+
+    pub fn push_reference(&mut self, reference: Reference) {
+        self.references.push(reference);
+    }
+
+    pub fn push_error(&mut self, error: Diagnostic) {
+        self.errors.push(error);
+    }
+
+    /// Element-level access to the declaration, relationship, and reference rows at once; rows
+    /// change in place but are never added or removed, which keeps deferred node indexes valid.
+    pub fn rows_mut(&mut self) -> (&mut [Node], &mut [Edge], &mut [Reference]) {
+        (&mut self.nodes, &mut self.edges, &mut self.references)
+    }
+
+    /// Marks every call reference at `position` in `source` to `callee` as statically resolved.
+    pub fn mark_call_static(
+        &mut self,
+        source: &str,
+        position: crate::semantic::SourcePosition,
+        callee: &str,
+    ) {
+        for reference in &mut self.references {
+            if reference.kind == "calls"
+                && reference.source == source
+                && reference.position() == position
+                && reference.expression == callee
+            {
+                reference.mark_static();
+            }
+        }
+    }
+
+    pub fn take_pending_flows(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.pending_flow_nodes)
+    }
+
+    pub fn take_fingerprints(&mut self) -> Vec<CallableFingerprints> {
+        std::mem::take(&mut self.statement_fingerprints)
+    }
+
+    pub fn set_fingerprints(&mut self, fingerprints: Vec<CallableFingerprints>) {
+        self.statement_fingerprints = fingerprints;
+    }
+
+    pub fn push_fingerprints(&mut self, fingerprints: CallableFingerprints) {
+        self.statement_fingerprints.push(fingerprints);
+    }
+
+    pub fn fingerprints_mut(&mut self) -> &mut [CallableFingerprints] {
+        &mut self.statement_fingerprints
+    }
+
+    pub fn set_references(&mut self, references: Vec<Reference>) {
+        self.references = references;
+    }
+
+    /// Stores a semantic fact and, when it attaches to a declaration, the reference that keys it.
+    pub fn push_semantic_fact(&mut self, fact: SemanticFact) {
+        if matches!(&fact.identity.target, SemanticTarget::ImportedSymbol { .. }) {
+            return;
+        }
+        let key = fact.identity.dependency_key();
+        let occurrence = fact.occurrence.clone();
+        if self.semantic.push(&mut self.nodes, fact) {
+            self.references.push(Reference {
+                source: occurrence.owner_id,
+                expression: key,
+                kind: "semantic_key".into(),
+                line: occurrence.line,
+                column: occurrence.column,
+                alias: None,
+                module: None,
+                dynamic: false,
+                receiver_hint: None,
+            });
+        }
+    }
+
+    /// Drops what the stage persists elsewhere: edges, semantic store, deferred flows, and
+    /// unless kept the references, documentation, and navigation data of every node.
+    pub fn strip_for_stage(&mut self, keep_references: bool, keep_navigation_data: bool) {
+        self.edges = Vec::new();
+        self.semantic = Default::default();
+        self.pending_flow_nodes = Vec::new();
+        if !keep_references {
+            self.references = Vec::new();
+        }
+        if !keep_navigation_data {
+            self.docs = Vec::new();
+            for node in &mut self.nodes {
+                node.strip_navigation_data();
+            }
+        }
+    }
+
+    pub fn nodes_mut(&mut self) -> &mut [Node] {
+        &mut self.nodes
+    }
+
+    pub fn references_mut(&mut self) -> &mut [Reference] {
+        &mut self.references
+    }
+
+    pub fn retain_edges(&mut self, keep: impl FnMut(&Edge) -> bool) {
+        self.edges.retain(keep);
+    }
+
+    pub fn retain_references(&mut self, keep: impl FnMut(&Reference) -> bool) {
+        self.references.retain(keep);
+    }
+
+    /// Moves every fact of `other` onto the end of `self`: deferred node indexes follow `node_mapping`
+    /// and the semantic store follows `node_mapping` and `ids`.
+    pub fn append_remapped(
+        &mut self,
+        other: &mut Facts,
+        node_mapping: &std::collections::HashMap<usize, usize>,
+        ids: &std::collections::HashMap<String, String>,
+    ) {
+        self.pending_flow_nodes.extend(
+            std::mem::take(&mut other.pending_flow_nodes)
+                .into_iter()
+                .map(|index| node_mapping[&index]),
+        );
+        self.semantic
+            .append_remapped(&mut other.semantic, node_mapping, ids);
+        self.nodes.append(&mut other.nodes);
+        self.edges.append(&mut other.edges);
+        self.references.append(&mut other.references);
+        self.docs.append(&mut other.docs);
+        self.errors.append(&mut other.errors);
+    }
+
+    /// Puts rows appended by deferred events back into source order; `base` holds the
+    /// node, edge and reference counts before the first deferred event.
+    #[cfg(feature = "lang-python")]
+    pub fn restore_append_order(
+        &mut self,
+        base: (usize, usize, usize),
+        nodes: Vec<(usize, usize)>,
+        edges: Vec<(usize, usize)>,
+        references: Vec<(usize, usize)>,
+    ) {
+        restore_append_order(&mut self.nodes, base.0, nodes);
+        restore_append_order(&mut self.edges, base.1, edges);
+        restore_append_order(&mut self.references, base.2, references);
+    }
+
+    pub fn swap_remove_node(&mut self, index: usize) -> Node {
+        self.nodes.swap_remove(index)
+    }
+
+    pub fn extend_edges(&mut self, edges: impl IntoIterator<Item = Edge>) {
+        self.edges.extend(edges);
+    }
+
+    pub fn clear_pending_flows(&mut self) {
+        self.pending_flow_nodes.clear();
+    }
+
     pub fn retain_nodes(&mut self, keep: impl FnMut(&Node) -> bool) {
         let tracked: std::collections::HashSet<_> = self
             .pending_flow_nodes
@@ -112,7 +297,7 @@ impl Facts {
                 false
             }
         });
-        self.semantic.retain_remapped(&mapping);
+        self.semantic.remap_order(&mapping, true);
         let ids: std::collections::HashSet<String> =
             self.nodes.iter().map(|node| node.id.clone()).collect();
         self.statement_fingerprints
@@ -156,7 +341,7 @@ impl Facts {
                 *index = *new;
             }
         }
-        self.semantic.remap_order(old_to_new);
+        self.semantic.remap_order(old_to_new, false);
     }
 }
 
@@ -245,4 +430,38 @@ impl FactsLookup for std::collections::BTreeMap<&str, &Facts> {
     fn keys_facts<'a>(&'a self) -> Box<dyn Iterator<Item = &'a str> + 'a> {
         Box::new(self.keys().copied())
     }
+}
+
+#[cfg(feature = "lang-python")]
+fn restore_append_order<T>(values: &mut Vec<T>, base_len: usize, batches: Vec<(usize, usize)>) {
+    if values.len() == base_len {
+        return;
+    }
+    let append_only =
+        batches
+            .iter()
+            .try_fold((0usize, 0usize), |(total, previous), &(frontier, count)| {
+                if frontier < previous
+                    || frontier > base_len
+                    || (count != 0 && frontier != base_len)
+                {
+                    return None;
+                }
+                total.checked_add(count).map(|total| (total, frontier))
+            });
+    if append_only.is_some_and(|(total, _)| total == values.len() - base_len) {
+        return;
+    }
+    let mut original = std::mem::take(values);
+    let appended = original.split_off(base_len);
+    let mut original = original.into_iter();
+    let mut appended = appended.into_iter();
+    let mut cursor = 0;
+    for (frontier, count) in batches {
+        values.extend(original.by_ref().take(frontier - cursor));
+        cursor = frontier;
+        values.extend(appended.by_ref().take(count));
+    }
+    values.extend(original);
+    debug_assert!(appended.next().is_none());
 }

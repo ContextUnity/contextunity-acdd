@@ -318,10 +318,10 @@ fn enrich_vue_module_flows(
     }
     let mut enrich = |flow: &mut ValueFlowFacts| {
         for fact in typed_slots.drain(..) {
-            flow.push_vue_slot(fact);
+            flow.push(fact);
         }
         for fact in macro_calls.iter().cloned() {
-            flow.push_component_macro(fact);
+            flow.push(fact);
         }
         for fact in macro_calls.iter() {
             if let (Some(binding), Some(annotation)) = (&fact.binding, &fact.annotation) {
@@ -329,9 +329,7 @@ fn enrich_vue_module_flows(
                     if value.name == *binding
                         && matches!(&value.value, crate::semantic::ValueExpr::Call { callee, .. } if *callee == fact.callee)
                     {
-                        value.value = crate::semantic::ValueExpr::Annotated {
-                            type_expr: annotation.clone(),
-                        };
+                        value.annotate(annotation.clone());
                     }
                 }
             }
@@ -491,26 +489,23 @@ fn annotate_vue_setup_references(
     shadowed_producers: &HashSet<String>,
     setup_reassignments: &HashSet<String>,
 ) {
+    let (nodes, _, references) = facts.rows_mut();
     let typed_prop_fields = collect_typed_prop_fields(
         path,
-        &facts.nodes,
+        nodes,
         typed_props,
         duplicate_typed_props,
         macro_calls,
         setup_reassignments,
     );
-    let nodes_by_id: HashMap<&str, &Node> = facts
-        .nodes
-        .iter()
-        .map(|node| (node.id.as_str(), node))
-        .collect();
-    let template_scopes: HashSet<&str> = facts
-        .nodes
+    let nodes_by_id: HashMap<&str, &Node> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let template_scopes: HashSet<&str> = nodes
         .iter()
         .filter(|node| node.kind == crate::models::tags::NodeKind::TemplateScope)
         .map(|node| node.id.as_str())
         .collect();
-    for reference in &mut facts.references {
+    for reference in references {
         if reference.kind == "calls" {
             let at = Position {
                 line: reference.line,
@@ -532,7 +527,7 @@ fn annotate_vue_setup_references(
                                 if !shadowed_producers.contains(producer) && !setup_reassignments.contains(producer))
                             && (in_template || *declaration < at)
                     })
-                && !setup_callable_shadowed(owner, reference.expression.as_str(), &facts.nodes);
+                && !setup_callable_shadowed(owner, reference.expression.as_str(), nodes);
             if eligible {
                 reference.receiver_hint = setup_callables
                     .get(reference.expression.as_str())
@@ -559,7 +554,7 @@ fn annotate_vue_setup_references(
                 continue;
             };
             let owner = nodes_by_id.get(reference.source.as_str()).copied();
-            if !setup_callable_shadowed(owner, binding, &facts.nodes) {
+            if !setup_callable_shadowed(owner, binding, nodes) {
                 reference.receiver_hint = Some(ReceiverHint::ConfiguredTypedMember {
                     origin: (*origin).clone(),
                     field_id: (*field_id).to_owned(),
@@ -612,15 +607,14 @@ fn extract_file_routes(path: &str, module: &str, facts: &mut Facts, rules: &Lang
             continue;
         }
         let name = format!("{method} {route_path}");
-        facts.pending_flow_nodes.push(facts.nodes.len());
-        facts.nodes.push(Node {
+        facts.push_deferred_node(Node {
     native_semantic: None,
             id: id.clone(), kind: crate::models::tags::NodeKind::Route, name: name.clone(),
             qualname: format!("{module}.{name}"), path: path.into(), line: 1, end_line: 1,
             is_test: false, language: crate::models::tags::LanguageId::Vue, generated: false,
             details: serde_json::json!({"method":method,"route_path":route_path,"handler":null,"handlers":[],"route_name":null,"include_module":null,"include_namespace":null,"value_flow":ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(origin)], ..Default::default() })), ..Default::default() }}),
         });
-        facts.edges.push(crate::models::Edge {
+        facts.push_edge(crate::models::Edge {
             src: format!("module:{path}"),
             dst: id,
             kind: "contains".into(),

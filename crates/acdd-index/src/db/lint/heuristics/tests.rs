@@ -76,7 +76,7 @@ fn read_with_digest_verifies_without_querying_files() {
     conn.execute_batch("DROP TABLE files").unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let bytes = std::fs::read(root.join("Cargo.toml")).unwrap();
-    let digest = crate::db::commitments::hash(&bytes);
+    let digest = acdd_core::format::sha256_hex(&bytes);
     let mut cache = crate::db::source::VerifiedSourceCache::new();
     let source = cache.read_with_digest(&conn, root, "Cargo.toml", &digest);
     assert_eq!(source.unwrap().as_bytes(), bytes);

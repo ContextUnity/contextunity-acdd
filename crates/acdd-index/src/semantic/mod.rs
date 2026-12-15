@@ -1,6 +1,7 @@
 //! Language-neutral evidence for statically inferred receiver types.
 
 pub mod builtins;
+mod framework;
 pub mod relations;
 pub mod types;
 
@@ -121,9 +122,9 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .remove("value_flow");
-            typed.flows.insert_classic(
+            typed.flows.insert(
                 "scope".into(),
-                serde_json::from_value(encoded.clone()).unwrap(),
+                serde_json::from_value::<ValueFlowFacts>(encoded.clone()).unwrap(),
             );
             let reopened = decode_facts(&encode_facts(&typed).unwrap()).unwrap();
             assert_eq!(

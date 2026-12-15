@@ -557,12 +557,6 @@ pub(crate) fn commonjs_bindings(
     candidates
 }
 
-pub(crate) fn ts_module_name(path: &str) -> String {
-    crate::languages::types::module_stem(path)
-        .trim_end_matches("/index")
-        .replace('/', ".")
-}
-
 pub(crate) fn normalize_ts_import(
     owner: &str,
     module: &str,

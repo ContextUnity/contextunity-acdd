@@ -9,7 +9,6 @@ use acdd_core::format::stable_hash64;
 use hashbrown::{HashMap, HashSet};
 use std::{
     borrow::Borrow,
-    collections::BTreeMap,
     hash::{BuildHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -202,7 +201,10 @@ impl<'a> LinkerInterner<'a> {
     /// Resolves a `SymbolId` back to its original borrowed slice.
     #[inline]
     pub fn resolve_symbol(&self, id: SymbolId) -> &str {
-        self.id_to_symbol[id.0 as usize].as_str()
+        match &self.id_to_symbol[id.0 as usize] {
+            InternedSymbol::Borrowed(symbol) => symbol,
+            InternedSymbol::Owned(symbol) => symbol,
+        }
     }
 
     /// Interns a borrowed path string using single-hash lookup/insert, returning its `PathId`.
@@ -269,12 +271,6 @@ impl<'a> LinkerInterner<'a> {
         self.id_to_symbol.is_empty() && self.id_to_path.is_empty()
     }
 
-    /// Pre-interns catalog paths, node identities and semantic occurrence owners.
-    /// An interned occurrence owner is not proof that its declaration exists.
-    pub fn from_catalog<F: AsRef<Facts>>(all: &'a BTreeMap<String, F>) -> Self {
-        Self::from_catalog_lookup(all)
-    }
-
     fn intern_file_node_symbols(
         &mut self,
         file_path: &'a str,
@@ -339,7 +335,9 @@ impl<'a> LinkerInterner<'a> {
         }
     }
 
-    pub(crate) fn from_catalog_lookup(all: &'a dyn crate::FactsLookup) -> Self {
+    /// Pre-interns catalog paths, node identities and semantic occurrence owners.
+    /// An interned occurrence owner is not proof that its declaration exists.
+    pub fn from_catalog(all: &'a dyn crate::FactsLookup) -> Self {
         let num_paths = all.len();
         let num_nodes: usize = all.values_facts().map(|f| f.nodes.len()).sum();
         let estimated_symbols = num_nodes.saturating_mul(3);
@@ -353,40 +351,45 @@ impl<'a> LinkerInterner<'a> {
             }
             interner.set_file_import_mask(path_id, Self::file_import_mask(facts));
             interner.intern_file_node_symbols(file_path, facts, &mut suffixed_paths);
-            for edge in &facts.edges {
-                interner.intern_symbol(
-                    crate::models::compact_graph::CompactTag::known(edge.kind.as_str())
-                        .unwrap_or(edge.kind.as_str()),
-                );
-                interner.intern_symbol(
-                    crate::models::compact_graph::CompactTag::known(edge.confidence.as_str())
-                        .unwrap_or(edge.confidence.as_str()),
-                );
-            }
-            for reference in &facts.references {
-                interner.intern_symbol(&reference.expression);
-                interner.intern_symbol(
-                    crate::models::compact_graph::CompactTag::known(reference.kind.as_str())
-                        .unwrap_or(reference.kind.as_str()),
-                );
-                if let Some(module) = reference.module.as_deref() {
-                    interner.intern_symbol(module);
-                }
-                if let Some(alias) = reference.alias.as_deref() {
-                    interner.intern_symbol(alias);
-                }
-            }
-            for (_, entry) in facts.semantic.entries() {
-                if let crate::typed_facts::SemanticState::Valid { facts, .. } = &entry.state {
-                    for fact in facts {
-                        interner.intern_symbol(&fact.expression);
-                        interner.intern_symbol(&fact.occurrence.owner_id);
-                    }
-                }
-            }
+            interner.intern_file_relations(facts);
         }
 
         interner
+    }
+
+    /// Interns the edge tags, reference spellings, and semantic owners of one file.
+    fn intern_file_relations(&mut self, facts: &'a Facts) {
+        for edge in &facts.edges {
+            self.intern_symbol(
+                crate::models::compact_graph::CompactTag::known(edge.kind.as_str())
+                    .unwrap_or(edge.kind.as_str()),
+            );
+            self.intern_symbol(
+                crate::models::compact_graph::CompactTag::known(edge.confidence.as_str())
+                    .unwrap_or(edge.confidence.as_str()),
+            );
+        }
+        for reference in &facts.references {
+            self.intern_symbol(&reference.expression);
+            self.intern_symbol(
+                crate::models::compact_graph::CompactTag::known(reference.kind.as_str())
+                    .unwrap_or(reference.kind.as_str()),
+            );
+            if let Some(module) = reference.module.as_deref() {
+                self.intern_symbol(module);
+            }
+            if let Some(alias) = reference.alias.as_deref() {
+                self.intern_symbol(alias);
+            }
+        }
+        for (_, entry) in facts.semantic.entries() {
+            if let crate::typed_facts::SemanticState::Valid { facts, .. } = &entry.state {
+                for fact in facts {
+                    self.intern_symbol(&fact.expression);
+                    self.intern_symbol(&fact.occurrence.owner_id);
+                }
+            }
+        }
     }
 
     /// Computes a 64-bit Bloom bitmask from all `reference.kind == "imports"` module/expression root segments
@@ -441,22 +444,99 @@ fn intern_module_path_suffixes<'a>(interner: &mut LinkerInterner<'a>, path: &'a 
     }
 }
 
-/// Module-level convenience function forwarding to `LinkerInterner::package_mask`.
-#[inline]
-pub fn package_mask(package: &str) -> u64 {
-    LinkerInterner::package_mask(package)
-}
+impl<'a> LinkerInterner<'a> {
+    /// Interns the callees, static string arguments, and nested receivers of a call-site value.
+    pub(crate) fn intern_call_site(&mut self, expression: &'a crate::semantic::ValueExpr) {
+        use crate::semantic::ValueExpr;
+        match expression {
+            ValueExpr::Call { callee, site } => {
+                self.intern_symbol(callee);
+                if let Some(site) = site {
+                    for argument in &site.arguments {
+                        if let crate::semantic::StaticArgument::String { value } = argument {
+                            self.intern_symbol(value);
+                        }
+                    }
+                    if let Some(receiver) = site.receiver.as_deref() {
+                        self.intern_call_site(receiver);
+                    }
+                }
+            }
+            ValueExpr::Await { value } | ValueExpr::Scoped { value, .. } => {
+                self.intern_call_site(value)
+            }
+            ValueExpr::BranchJoin { alternatives } => {
+                for alternative in alternatives {
+                    self.intern_call_site(alternative);
+                }
+            }
+            ValueExpr::Project { value, .. }
+            | ValueExpr::RustField { value, .. }
+            | ValueExpr::RustProject { value, .. }
+            | ValueExpr::CallbackParam { callee: value, .. } => self.intern_call_site(value),
+            ValueExpr::RustClosure
+            | ValueExpr::Annotated { .. }
+            | ValueExpr::Construct { .. }
+            | ValueExpr::Alias { .. }
+            | ValueExpr::LoopElement { .. }
+            | ValueExpr::Field { .. }
+            | ValueExpr::Object { .. }
+            | ValueExpr::Unknown => {}
+        }
+    }
 
-/// Module-level convenience function forwarding to `LinkerInterner::file_import_mask`.
-#[inline]
-pub fn file_import_mask(facts: &Facts) -> u64 {
-    LinkerInterner::file_import_mask(facts)
+    /// Interns the binding, field, and rule-origin symbols of valid flows in symbol-id order.
+    pub(crate) fn intern_flow_states(
+        &mut self,
+        flows: &HashMap<SymbolId, &'a crate::typed_facts::FlowState>,
+    ) {
+        let mut flow_entries: Vec<_> = flows.iter().map(|(&id, &state)| (id, state)).collect();
+        flow_entries.sort_unstable_by_key(|(id, _)| *id);
+        for (_, state) in flow_entries {
+            let crate::typed_facts::FlowState::Valid { facts, .. } = state else {
+                continue;
+            };
+            for binding in &facts.bindings {
+                self.intern_symbol(&binding.name);
+                self.intern_call_site(&binding.value);
+            }
+            for join in &facts.branch_joins {
+                self.intern_symbol(&join.name);
+                self.intern_call_site(&join.value);
+            }
+            for field in &facts.fields {
+                self.intern_symbol(&field.name);
+                self.intern_call_site(&field.value);
+            }
+            for result in facts.factory_results() {
+                self.intern_symbol(&result.binding);
+                self.intern_symbol(&result.origin.pack);
+                self.intern_symbol(&result.origin.rule);
+            }
+            for binding in facts.named_bindings() {
+                self.intern_symbol(&binding.domain);
+                self.intern_symbol(&binding.origin.pack);
+                self.intern_symbol(&binding.origin.rule);
+                if let crate::semantic::StaticString::Literal { value } = &binding.key {
+                    self.intern_symbol(value);
+                }
+            }
+            for configuration in facts.component_configurations() {
+                self.intern_symbol(&configuration.origin.pack);
+                self.intern_symbol(&configuration.origin.rule);
+                for module in &configuration.modules {
+                    self.intern_symbol(module);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{Node, Reference};
+    use std::collections::BTreeMap;
 
     #[test]
     fn symbol_id_round_trip() {
@@ -618,7 +698,7 @@ mod tests {
     #[test]
     fn file_import_mask_filtering() {
         let mut facts = Facts::default();
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: "src1".into(),
             expression: "django".into(),
             kind: "imports".into(),
@@ -629,7 +709,7 @@ mod tests {
             dynamic: false,
             receiver_hint: None,
         });
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: "src2".into(),
             expression: "fastapi".into(),
             kind: "imports".into(),
@@ -641,7 +721,7 @@ mod tests {
             receiver_hint: None,
         });
         // A calls reference must not affect the imports mask
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: "src3".into(),
             expression: "unrelated_call".into(),
             kind: "calls".into(),

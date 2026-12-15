@@ -85,7 +85,9 @@ pub enum RouteMatchError {
     Ambiguous,
 }
 
-fn single_candidate<'a>(candidates: &[&'a Node]) -> Result<Option<&'a Node>, RouteMatchError> {
+pub(super) fn single_candidate<'a>(
+    candidates: &[&'a Node],
+) -> Result<Option<&'a Node>, RouteMatchError> {
     match candidates {
         [route] => Ok(Some(*route)),
         [] => Ok(None),
@@ -154,10 +156,6 @@ impl<'a> RouteIndex<'a> {
             entries_by_len,
             names,
         }
-    }
-
-    pub fn match_route_name(&self, name: &str) -> Result<Option<&'a Node>, RouteMatchError> {
-        single_candidate(self.names.get(name).map(Vec::as_slice).unwrap_or_default())
     }
 
     pub(crate) fn match_route_in_context(

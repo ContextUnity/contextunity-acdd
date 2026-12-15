@@ -384,7 +384,7 @@ pub trait SemanticResolver<'a> {
 /// Read-only interface for language value-flow helpers without depending on evaluation orchestration.
 // Public until Wave 2a narrows LanguageLinker to pub(crate).
 pub trait ValueFlowLookup<'a> {
-    fn lookup_tracked(
+    fn lookup(
         &self,
         owner: &Node,
         name: &str,
@@ -392,7 +392,7 @@ pub trait ValueFlowLookup<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> Option<&TypeTarget<'a>>;
 
-    fn return_type_tracked(
+    fn return_type(
         &self,
         callable: &Node,
         trace: Option<&ReadTrace<'a, '_>>,
@@ -400,7 +400,7 @@ pub trait ValueFlowLookup<'a> {
 
     fn async_return_type(&self, node: &Node) -> Option<&TypeTarget<'a>>;
 
-    fn field_type_tracked(
+    fn field_type(
         &self,
         class: &Node,
         name: &str,
@@ -563,6 +563,20 @@ pub(crate) struct Epochs<'a> {
     pub(super) fields: u64,
 }
 
+impl<'a> Epochs<'a> {
+    pub(super) fn bump_return(&mut self, id: &'a str) {
+        *self.returns.entry(id).or_default() += 1;
+    }
+
+    pub(super) fn bump_scope(&mut self, id: &'a str) {
+        *self.scopes.entry(id).or_default() += 1;
+    }
+
+    pub(super) fn bump_fields(&mut self) {
+        self.fields += 1;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ReadEpochs<'a> {
     pub(super) returns: Vec<(&'a str, u64)>,
@@ -571,6 +585,12 @@ pub(crate) struct ReadEpochs<'a> {
 }
 
 impl ReadEpochs<'_> {
+    pub(super) fn reset(&mut self) {
+        self.returns.clear();
+        self.scopes.clear();
+        self.fields = None;
+    }
+
     pub(super) fn dirty(&self, epochs: &Epochs<'_>) -> bool {
         self.returns
             .iter()
@@ -592,9 +612,7 @@ pub struct ReadTrace<'a, 'b> {
 
 impl<'a, 'b> ReadTrace<'a, 'b> {
     pub(super) fn new(epochs: &'b Epochs<'a>, mut reads: ReadEpochs<'a>) -> Self {
-        reads.returns.clear();
-        reads.scopes.clear();
-        reads.fields = None;
+        reads.reset();
         Self {
             epochs,
             reads: RefCell::new(reads),

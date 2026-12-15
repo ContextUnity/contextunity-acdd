@@ -112,11 +112,6 @@ pub const DOMAINS: &[&str] = &[
     CommitmentDomain::DocSections.as_str(),
 ];
 
-/// Returns a lowercase SHA-256 digest of the supplied bytes.
-pub fn hash(bytes: &[u8]) -> String {
-    acdd_core::format::sha256_hex(bytes)
-}
-
 /// Starts a digest bound to the commitment algorithm and table, shared by leaf and domain hashing.
 pub(crate) fn table_hasher(table: &str) -> Sha256 {
     let mut h = Sha256::new();

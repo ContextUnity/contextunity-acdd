@@ -243,7 +243,7 @@ pub(super) fn resolve_local_macro_call<'a>(
         return true;
     }
     if let Some((provider, pack)) =
-        crate::languages::rust::declarative_macro_classification(&reference.expression)
+        crate::languages::rust::macros::declarative_macro_classification(&reference.expression)
     {
         graph.reference_coverage(
             path,

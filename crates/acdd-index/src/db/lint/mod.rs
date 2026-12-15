@@ -49,7 +49,7 @@ pub use edit_pulse::{
 };
 pub use eval::{eval_rules, RuleEvalRequest};
 use hygiene::baseline_source::BaselineSource;
-pub(crate) use hygiene::dead_tails::{collect_dead_tails, DeadTailsNode};
+pub(crate) use hygiene::dead_tails::{collect_dead_tails_with_root, DeadTailsNode};
 pub use syntax::syntax_paged;
 pub use types::source_test_spans;
 use types::{ArchSourceProvider, LintIndexData, LintScope, LintViolation};
@@ -108,7 +108,7 @@ pub fn run_lint_with_diff(
     let integrity_rules = (active_rules.iter()).any(|r| r.spec.kind == ArchRuleKind::DocIntegrity);
     let doc_rule_runs = (BuiltinRuleId::ALL.iter()).any(|&id| {
         requested(&id)
-            && registry::shares_document_findings(id)
+            && registry::evaluator(id) == registry::Evaluator::DocFindings
             && arch_cfg.settings.rule(id).enabled()
     });
     let need_doc_findings =

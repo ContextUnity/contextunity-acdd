@@ -3,12 +3,8 @@ use crate::ast::syntax::{field, scope_bindings, text, ScopeBindings};
 use crate::models::Facts;
 use acdd_core::contracts::facts::EntrypointCategory;
 use std::collections::{HashMap, HashSet};
-pub(crate) use template_loaders::{BindingWriteCollector, BindingWrites};
+pub(crate) use template_loaders::{type_parameter_names, BindingWriteCollector, BindingWrites};
 use tree_sitter::Node as Syntax;
-
-pub(crate) fn lexical_type_parameters(scope: Syntax<'_>, source: &str) -> Vec<String> {
-    template_loaders::type_parameter_names(scope, source)
-}
 
 pub(crate) fn lexical_binding_owner<'tree>(
     node: Syntax<'tree>,
@@ -160,13 +156,13 @@ impl MainGuardTracker {
 
     pub(crate) fn finish(self, module: &str, bindings: &ScopeBindings, facts: &mut Facts) {
         let rebound: HashSet<&str> = bindings.rebindings.iter().map(String::as_str).collect();
-        let imported: HashSet<&str> = facts
-            .references
+        let (nodes, _, references) = facts.rows_mut();
+        let imported: HashSet<&str> = references
             .iter()
             .filter(|r| r.kind == "imports" && r.source.starts_with("module:"))
             .filter_map(|r| r.alias.as_deref())
             .collect();
-        for node in &mut facts.nodes {
+        for node in nodes {
             if node.kind != crate::models::tags::NodeKind::Function
                 || node
                     .qualname

@@ -699,6 +699,134 @@ impl<'a> Context<'a> {
         context.populate_class_members(all, by_qual);
         context
     }
+
+    pub(super) fn prepare_registry_bindings(&mut self) {
+        use crate::semantic::{NamedBindingRole, SymbolOperand, TypeExpr};
+        let prepared: Vec<_> = self
+            .named
+            .registries
+            .iter()
+            .map(|(key, registries)| {
+                let targets: Vec<_> = registries
+                    .iter()
+                    .map(|registry| {
+                        let definition = &registry.definition;
+                        let NamedBindingRole::RegistryDefinition {
+                            receiver:
+                                SymbolOperand::Name {
+                                    expression: receiver,
+                                },
+                            target,
+                        } = &definition.fact.role
+                        else {
+                            return Ok(None);
+                        };
+                        let Some(annotation) = definition.owner.parameter_type(receiver) else {
+                            return Ok(None);
+                        };
+                        let receiver = crate::linker::value_flow::resolve_type(
+                            definition.owner,
+                            &TypeExpr::Named {
+                                name: annotation.to_owned(),
+                            },
+                            definition.fact.position,
+                            self,
+                            crate::linker::value_flow::SemanticLimits::default(),
+                        );
+                        let TypeTarget::External {
+                            module,
+                            import_line,
+                        } = receiver
+                        else {
+                            return Ok(None);
+                        };
+                        let expected = format!(
+                            "{}.{}",
+                            registry.receiver_type.module, registry.receiver_type.export
+                        );
+                        if (module != registry.receiver_type.module && module != expected)
+                            || !self.registry_receiver_import(
+                                definition.owner,
+                                annotation,
+                                &registry.receiver_type,
+                                import_line,
+                                definition.fact.position,
+                            )
+                        {
+                            return Ok(None);
+                        }
+                        let symbol = match target {
+                            SymbolOperand::Name { expression } => self.resolve_symbol(
+                                definition.owner,
+                                expression,
+                                definition.fact.position,
+                                SymbolRole::Callable,
+                            ),
+                            SymbolOperand::Node { id } => self
+                                .interner
+                                .lookup_node(self.by_id, id)
+                                .filter(|node| {
+                                    node.path == definition.owner.path
+                                        && matches!(node.kind.as_str(), "function" | "method")
+                                })
+                                .map_or(Symbol::Unknown, Symbol::Callable),
+                            SymbolOperand::Unknown => Symbol::Unknown,
+                        };
+                        match symbol {
+                            Symbol::Callable(node) => Ok(Some(node)),
+                            Symbol::Ambiguous => Err(()),
+                            _ => Ok(None),
+                        }
+                    })
+                    .collect();
+                (*key, targets)
+            })
+            .collect();
+        for (key, targets) in prepared {
+            if let Some(registries) = self.named.registries.get_mut(&key) {
+                for (registry, target) in registries.iter_mut().zip(targets) {
+                    registry.target = target;
+                }
+            }
+        }
+    }
+
+    fn registry_receiver_import(
+        &self,
+        owner: &'a Node,
+        annotation: &str,
+        expected: &languages::manifests::projections::ImportedReceiverType,
+        import_line: usize,
+        at: SourcePosition,
+    ) -> bool {
+        let (alias, member) = annotation.split_once('.').unwrap_or((annotation, ""));
+        let mut scope = owner.qualname.as_str();
+        loop {
+            for node in self.nodes_in_path(scope, &owner.path) {
+                let import = self
+                    .lookup_symbol(&node.id)
+                    .and_then(|node| self.imports.get(&node))
+                    .and_then(|imports| {
+                        self.lookup_symbol(alias)
+                            .and_then(|alias| imports.get(&alias))
+                    });
+                if let Some(import) = import {
+                    return matches!(import, Imported::External(module, position, reference, _)
+                        if module == &expected.module
+                            && position.line == import_line && *position < at
+                            && reference.source == node.id
+                            && reference.module.as_deref() == Some(expected.module.as_str())
+                            && reference.alias.as_deref() == Some(alias)
+                            && ((member.is_empty() && reference.expression == expected.export)
+                                || (member == expected.export && reference.expression == expected.module)));
+                }
+            }
+            let Some((parent, _)) = scope.rsplit_once('.') else {
+                return false;
+            };
+            scope = parent;
+        }
+    }
 }
 
 fn collect_receiver_type_and_factory_rules(

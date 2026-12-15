@@ -76,25 +76,25 @@ fn replay_preserves_duplicate_positions_and_strict_source_order() {
     let owner = &all["test.py"].nodes[0];
     let index = ValueFlowIndex::build(&all, &BuiltinResolver);
     assert!(matches!(
-        index.lookup(owner, "value", position(3, 0)),
+        index.lookup(owner, "value", position(3, 0), None),
         Some(TypeTarget::Unknown)
     ));
     assert!(
-        matches!(index.lookup(owner, "value", position(5, 0)), Some(TypeTarget::Builtin(name)) if name == "str")
+        matches!(index.lookup(owner, "value", position(5, 0), None), Some(TypeTarget::Builtin(name)) if name == "str")
     );
     assert!(
-        matches!(index.lookup(owner, "value", position(7, 0)), Some(TypeTarget::Builtin(name)) if name == "int")
+        matches!(index.lookup(owner, "value", position(7, 0), None), Some(TypeTarget::Builtin(name)) if name == "int")
     );
     assert!(matches!(
-        index.lookup(owner, "ordered", position(7, 8)),
+        index.lookup(owner, "ordered", position(7, 8), None),
         Some(TypeTarget::Unknown)
     ));
     assert!(matches!(
-        index.lookup(owner, "ordered", position(7, 19)),
+        index.lookup(owner, "ordered", position(7, 19), None),
         Some(TypeTarget::Builtin(name)) if name == "str"
     ));
     assert!(matches!(
-        index.lookup(owner, "ordered", position(7, 21)),
+        index.lookup(owner, "ordered", position(7, 21), None),
         Some(TypeTarget::Unknown)
     ));
 }
@@ -136,7 +136,7 @@ fn semantic_limits_reject_excessive_or_invalid_facts() {
     let owner = &all["limits.py"].nodes[0];
     let default_index = ValueFlowIndex::build(&all, &BuiltinResolver);
     assert!(matches!(
-        default_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }),
+        default_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }, None),
         Some(TypeTarget::Builtin(name)) if name == "str"
     ));
 
@@ -149,7 +149,7 @@ fn semantic_limits_reject_excessive_or_invalid_facts() {
         },
     );
     assert!(!matches!(
-        bounded_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }),
+        bounded_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }, None),
         Some(TypeTarget::Builtin(_))
     ));
 
@@ -162,7 +162,7 @@ fn semantic_limits_reject_excessive_or_invalid_facts() {
     let invalid_index = ValueFlowIndex::build(&invalid, &BuiltinResolver);
     let owner = &invalid["limits.py"].nodes[0];
     assert!(!matches!(
-        invalid_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }),
+        invalid_index.lookup(owner, "value", SourcePosition { line: 2, column: 0 }, None),
         Some(TypeTarget::Builtin(_))
     ));
 }
@@ -367,21 +367,21 @@ fn inferred_factory_returns_relink_bindings_and_leave_cycles_unknown() {
     let nodes = &all["test.py"].nodes;
     let index = ValueFlowIndex::build(&all, &Resolver(nodes));
     assert!(
-        matches!(index.return_type(&nodes[0]), Some(TypeTarget::Local(node)) if node.name == "Worker")
+        matches!(index.return_type(&nodes[0], None), Some(TypeTarget::Local(node)) if node.name == "Worker")
     );
     assert!(
-        matches!(index.lookup(&nodes[5], "client", position(13)), Some(TypeTarget::Local(node)) if node.name == "Worker")
+        matches!(index.lookup(&nodes[5], "client", position(13), None), Some(TypeTarget::Local(node)) if node.name == "Worker")
     );
     assert!(matches!(
-        index.return_type(&nodes[3]),
+        index.return_type(&nodes[3], None),
         Some(TypeTarget::Unknown)
     ));
     assert!(matches!(
-        index.return_type(&nodes[4]),
+        index.return_type(&nodes[4], None),
         Some(TypeTarget::Unknown)
     ));
     assert!(matches!(
-        index.return_type(&nodes[6]),
+        index.return_type(&nodes[6], None),
         Some(TypeTarget::Unknown)
     ));
 }

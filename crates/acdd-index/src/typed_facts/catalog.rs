@@ -5,7 +5,7 @@ use crate::{
         tags::{EdgeKind, LanguageId, NodeKind},
         types::{CallableFingerprints, Node, Reference},
     },
-    typed_facts::{binary::decode_references, bundle::TypedFacts, flow_store::FlowStore},
+    typed_facts::{binary::BinaryDecode, bundle::TypedFacts, flow_store::FlowStore},
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -70,10 +70,9 @@ impl SymbolCatalog {
         let mut payload = CatalogStoragePayload::default();
         if retain_storage {
             payload.flows = facts.flows.clone();
-            payload.statement_fingerprints =
-                std::mem::take(&mut facts.facts.statement_fingerprints);
+            payload.statement_fingerprints = facts.facts.take_fingerprints();
         } else {
-            facts.facts.statement_fingerprints.clear();
+            facts.facts.take_fingerprints();
         }
         if facts
             .nodes
@@ -100,7 +99,7 @@ impl SymbolCatalog {
             }
             // Imports and receiver hints participate in workspace indexes. Plain
             // Python occurrences are consumed only by the per-file reference pass.
-            facts.facts.references.retain(|reference| {
+            facts.facts.retain_references(|reference| {
                 !matches!(
                     reference.kind.as_str(),
                     kind if kind == EdgeKind::Calls.as_str()
@@ -108,11 +107,9 @@ impl SymbolCatalog {
                 ) || reference.receiver_hint.is_some()
             });
         }
-        for node in &mut facts.nodes {
+        for node in facts.nodes_mut() {
             if !retain_storage {
-                if let Some(details) = node.details.as_object_mut() {
-                    details.retain(|key, _| !storage_only_detail(key));
-                }
+                node.retain_details(|key| !storage_only_detail(key));
             }
             let Some(details) = node.details.as_object() else {
                 continue;
@@ -127,17 +124,14 @@ impl SymbolCatalog {
                 .filter(|(key, _)| !storage_only_detail(key))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
-            let original = std::mem::replace(&mut node.details, Value::Object(lean));
+            let original = node.replace_details(Value::Object(lean));
             if retain_storage {
                 payload.node_details.push((node.id.clone(), original));
             }
         }
         for (index, doc) in facts.docs.iter_mut().enumerate() {
-            let stored = (
-                index,
-                std::mem::take(&mut doc.content),
-                std::mem::take(&mut doc.invariants),
-            );
+            let (content, invariants) = doc.take_body();
+            let stored = (index, content, invariants);
             if retain_storage {
                 payload.docs.push(stored);
             }
@@ -171,40 +165,28 @@ impl CatalogStoragePayload {
             return;
         };
         if let Some((_, original)) = self.node_details.iter().find(|(id, _)| id == source_id) {
-            let mut original = original.clone();
-            if let (Some(original), Some(lean)) =
-                (original.as_object_mut(), node.details.as_object_mut())
-            {
-                original.extend(std::mem::take(lean));
-            }
-            node.details = original;
+            node.restore_details_under(original.clone());
         }
     }
 
     pub fn restore(mut self, facts: &mut TypedFacts) {
         if let Some(mut references) = self.references {
             append_composed_references(&mut references, &facts.references);
-            facts.facts.references = references;
+            facts.facts.set_references(references);
         }
         let mut originals: hashbrown::HashMap<_, _> = self.node_details.into_iter().collect();
-        for node in &mut facts.nodes {
-            if let Some(mut original) = originals.remove(&node.id) {
-                if let (Some(original), Some(lean)) =
-                    (original.as_object_mut(), node.details.as_object_mut())
-                {
-                    // Preserve semantic updates made during workspace composition.
-                    original.extend(std::mem::take(lean));
-                }
-                node.details = original;
+        for node in facts.nodes_mut() {
+            if let Some(original) = originals.remove(&node.id) {
+                // Preserve semantic updates made during workspace composition.
+                node.restore_details_under(original);
             }
         }
         for (index, content, invariants) in self.docs {
-            facts.docs[index].content = content;
-            facts.docs[index].invariants = invariants;
+            facts.docs[index].restore_body(content, invariants);
         }
-        facts.flows.append(&mut self.flows);
+        facts.flows_mut().append(&mut self.flows);
         if facts.facts.statement_fingerprints.is_empty() {
-            facts.facts.statement_fingerprints = self.statement_fingerprints;
+            facts.facts.set_fingerprints(self.statement_fingerprints);
         }
     }
 }
@@ -241,10 +223,13 @@ pub(crate) fn decode_catalog_references(bytes: &[u8], composed: &[Reference]) ->
         zstd::stream::read::Decoder::with_context(bytes, context)
             .read_to_end(decoded)
             .expect("catalog reference compression is lossless");
-        decode_references(decoded).unwrap_or_else(|| {
-            serde_json::from_slice(decoded)
-                .expect("catalog reference JSON was serialized internally")
-        })
+        let mut cursor = 0;
+        Vec::<Reference>::decode(decoded, &mut cursor)
+            .filter(|_| cursor == decoded.len())
+            .unwrap_or_else(|| {
+                serde_json::from_slice(decoded)
+                    .expect("catalog reference JSON was serialized internally")
+            })
     });
     append_composed_references(&mut references, composed);
     references

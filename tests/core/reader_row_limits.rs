@@ -64,18 +64,29 @@ fn rows_enforces_the_exact_serialized_json_limit() {
 #[cfg(feature = "lang-python")]
 #[test]
 fn inventory_snapshot_reads_over_limit_and_restores_sqlite_cell_cap() {
-    use acdd_index::db::commitments::{read_metadata, MetadataKey, MAX_SQLITE_VALUE_BYTES};
+    use acdd_index::db::commitments::{
+        read_metadata, reseal_inventory_snapshot, MetadataKey, MAX_SQLITE_VALUE_BYTES,
+    };
+    use acdd_index::models::FileEntry;
 
-    // Long distinct paths make the production inventory exceed the public SQL cell cap.
-    // Each relative path is 832 bytes, so FILES paths alone exceed the 8 MiB cap while
-    // the absolute path stays under the 1024-byte macOS PATH_MAX.
-    const FILES: usize = 11_000;
+    // A sealed snapshot of FILES long distinct paths exceeds the public SQL cell cap without
+    // a matching file tree: the paths alone carry more than MAX_SQLITE_VALUE_BYTES.
+    const FILES: usize = 1_024;
     let workspace = crate::common::Workspace::new();
-    let directory = vec!["d".repeat(240); 3].join("/");
-    for index in 0..FILES {
-        workspace.write(format!("{directory}/{index:05}_{}.py", "f".repeat(100)), "");
-    }
+    workspace.write("seed.py", "");
     workspace.build();
+    let template = {
+        let opened = reader::open(&workspace.db(), workspace.root()).unwrap();
+        reader::inventory_snapshot(&opened).unwrap().remove(0)
+    };
+    let directory = "d".repeat(MAX_SQLITE_VALUE_BYTES as usize / FILES);
+    let entries: Vec<FileEntry> = (0..FILES)
+        .map(|index| FileEntry {
+            path: format!("{directory}/{index:05}.py"),
+            ..template.clone()
+        })
+        .collect();
+    reseal_inventory_snapshot(&workspace.db(), &entries).unwrap();
 
     let opened = reader::open(&workspace.db(), workspace.root()).unwrap();
     assert_eq!(

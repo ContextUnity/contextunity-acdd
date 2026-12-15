@@ -3,12 +3,11 @@
 use super::prototypes::{
     direct_prototype_owner, prototype_identifier_assignment, prototype_target,
 };
-use super::types::simple_reference;
 use super::value_flow;
 use crate::ast::relations;
 use crate::ast::syntax::text;
 use crate::languages::types::SyntaxContext;
-use crate::models::{Facts, Node, ReceiverHint};
+use crate::models::{Facts, Node, ReceiverHint, Reference};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -111,13 +110,14 @@ fn finish_ts_identifier_candidates(facts: &mut Facts, candidates: Vec<TsCandidat
         .iter()
         .map(|node| (node.id.as_str(), node.binding_names().collect()))
         .collect();
+    let mut added = Vec::new();
     for candidate in candidates {
         let Some(local_names) = bindings.get(candidate.source.as_str()) else {
             continue;
         };
         if !candidate.is_member {
             if type_imports.contains(&candidate.expression) {
-                facts.references.push(simple_reference(
+                added.push(Reference::plain(
                     candidate.source,
                     candidate.expression,
                     "references",
@@ -142,7 +142,7 @@ fn finish_ts_identifier_candidates(facts: &mut Facts, candidates: Vec<TsCandidat
             let hint = type_imports
                 .contains(receiver)
                 .then_some(ReceiverHint::TypeOnlyImport);
-            facts.references.push(simple_reference(
+            added.push(Reference::plain(
                 candidate.source,
                 candidate.expression,
                 "references",
@@ -151,6 +151,9 @@ fn finish_ts_identifier_candidates(facts: &mut Facts, candidates: Vec<TsCandidat
                 hint,
             ));
         }
+    }
+    for reference in added {
+        facts.push_reference(reference);
     }
 }
 
@@ -218,11 +221,11 @@ fn finish_js_prototypes(facts: &mut Facts) {
             .or_default()
             .push(node);
     }
-    let parents: std::collections::HashMap<&str, &str> = facts
+    let parents: std::collections::HashMap<String, String> = facts
         .edges
         .iter()
         .filter(|edge| edge.kind == "contains")
-        .map(|edge| (edge.dst.as_str(), edge.src.as_str()))
+        .map(|edge| (edge.dst.clone(), edge.src.clone()))
         .collect();
     let mut methods = std::collections::HashSet::new();
     let mut constructor_ids = std::collections::HashSet::new();
@@ -296,7 +299,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
                 .map(|owner| (node.id.clone(), owner.to_owned()))
         })
         .collect();
-    for node in &mut facts.nodes {
+    for node in facts.nodes_mut() {
         if let Some((_, owner, member, line, column)) =
             valid_aliases.iter().find(|(id, ..)| *id == node.id)
         {
@@ -341,7 +344,7 @@ fn finish_js_prototypes(facts: &mut Facts) {
                 .as_str();
             let mut ancestor = node.id.as_str();
             for _ in 0..16 {
-                let Some(parent) = parents.get(ancestor).copied() else {
+                let Some(parent) = parents.get(ancestor).map(String::as_str) else {
                     break;
                 };
                 if valid_methods
@@ -477,7 +480,7 @@ pub(super) fn record_ts_member_candidate(ctx: &SyntaxContext<'_, '_>, facts: &mu
     if let Some(hint @ ReceiverHint::TypedCallResult { .. }) =
         value_flow::computed_member_hint(ctx.node, ctx.source, ctx.offset, true)
     {
-        facts.references.push(simple_reference(
+        facts.push_reference(Reference::plain(
             ctx.owner,
             text(ctx.node, ctx.source),
             "references",

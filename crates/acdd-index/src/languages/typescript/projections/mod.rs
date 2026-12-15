@@ -432,15 +432,16 @@ pub(super) fn finalize_projections(
     if pending.is_empty() {
         return;
     }
-    let file_import_mask = crate::interner::file_import_mask(facts);
+    let file_import_mask = crate::interner::LinkerInterner::file_import_mask(facts);
     let mut fallback = FlowStore::default();
     if flows.is_none() {
-        for node in &mut facts.nodes {
+        for node in facts.nodes_mut() {
             fallback.ingest(node);
         }
     }
     let store = flows.as_deref().unwrap_or(&fallback);
     let mut output = HashMap::<String, ValueFlowFacts>::new();
+    let mut static_calls = Vec::new();
     for candidate in pending {
         let Some(owner) = facts.nodes.iter().find(|node| node.id == candidate.owner) else {
             continue;
@@ -477,16 +478,11 @@ pub(super) fn finalize_projections(
                     continue;
                 }
                 if candidate.static_call {
-                    for reference in &mut facts.references {
-                        if reference.kind == "calls"
-                            && reference.source == candidate.owner
-                            && reference.line == candidate.position.line
-                            && reference.column == candidate.position.column
-                            && reference.expression == candidate.callee
-                        {
-                            reference.dynamic = false;
-                        }
-                    }
+                    static_calls.push((
+                        candidate.owner.clone(),
+                        candidate.position,
+                        candidate.callee.clone(),
+                    ));
                 }
                 None
             }
@@ -514,6 +510,9 @@ pub(super) fn finalize_projections(
             flow,
         );
     }
+    for (source, position, callee) in static_calls {
+        facts.mark_call_static(&source, position, &callee);
+    }
     let typed = flows.is_some();
     let store = flows.unwrap_or(&mut fallback);
     for (owner, extra) in output {
@@ -537,7 +536,7 @@ pub(super) fn finalize_projections(
         store.insert(owner, flow);
     }
     if !typed {
-        for node in &mut facts.nodes {
+        for node in facts.nodes_mut() {
             if let Some(state) = store.state(node) {
                 node.set_detail(
                     crate::models::details::NodeDetailKey::VALUE_FLOW,

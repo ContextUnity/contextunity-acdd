@@ -255,7 +255,7 @@ pub(crate) struct CallableMetrics {
 
 impl CallableMetrics {
     /// Publishes the callable's complexity details, typed string-test facts, and statement fingerprints.
-    pub(crate) fn publish(self, node: &mut Node, fingerprints: &mut Vec<CallableFingerprints>) {
+    pub(crate) fn publish(self, node: &mut Node) -> Option<CallableFingerprints> {
         if self.cognitive_complexity > 0 {
             node.set_detail(
                 NodeDetailKey::COGNITIVE_COMPLEXITY,
@@ -269,15 +269,12 @@ impl CallableMetrics {
             );
         }
         if self.string_tests.count > 0 {
-            let semantic = node.native_semantic.get_or_insert_with(Default::default);
-            semantic.string_tests = Some(self.string_tests);
+            node.set_string_tests(self.string_tests);
         }
-        if !self.statements.is_empty() {
-            fingerprints.push(CallableFingerprints {
-                node_id: node.id.clone(),
-                statements: self.statements,
-            });
-        }
+        (!self.statements.is_empty()).then(|| CallableFingerprints {
+            node_id: node.id.clone(),
+            statements: self.statements,
+        })
     }
 }
 

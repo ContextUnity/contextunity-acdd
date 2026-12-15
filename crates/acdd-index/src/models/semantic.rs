@@ -34,7 +34,7 @@ macro_rules! semantic_fields {
     };
 }
 
-pub(crate) fn take_strings(values: Vec<Value>) -> Vec<String> {
+fn take_strings(values: Vec<Value>) -> Vec<String> {
     values
         .into_iter()
         .map(|value| match value {
@@ -44,7 +44,7 @@ pub(crate) fn take_strings(values: Vec<Value>) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn take_string_pairs(fields: serde_json::Map<String, Value>) -> Vec<(String, String)> {
+fn take_string_pairs(fields: serde_json::Map<String, Value>) -> Vec<(String, String)> {
     fields
         .into_iter()
         .map(|(key, value)| match value {
@@ -155,5 +155,77 @@ impl<'a> NodeSemanticDto<'a> {
             view.string_tests = None;
         }
         view.has_any().then_some(view)
+    }
+}
+
+impl NodeSemanticEntry {
+    /// Moves well-typed semantic entries of `details` into `native`; ill-typed ones stay in `details`
+    /// and withdraw the matching native field.
+    pub(crate) fn ingest(details: &mut Value, native: &mut Option<Box<Self>>) {
+        let Some(details) = details.as_object_mut() else {
+            return;
+        };
+        for &(key, bit) in Self::SEMANTIC_FIELDS {
+            let Some(value) = details.remove(key) else {
+                continue;
+            };
+            if value.is_null() && native.as_deref().is_some_and(|entry| entry.has(key)) {
+                continue;
+            }
+            if !Self::admits(key, &value) {
+                details.insert(key.to_owned(), value);
+                if let Some(entry) = native.as_mut() {
+                    entry.revoke(key, bit);
+                }
+                continue;
+            }
+            let empty = value.as_array().is_some_and(Vec::is_empty)
+                || value.as_object().is_some_and(serde_json::Map::is_empty);
+            if empty && native.is_none() {
+                details.insert(key.to_owned(), value);
+                continue;
+            }
+            native
+                .get_or_insert_with(Default::default)
+                .admit(key, bit, value);
+        }
+    }
+
+    /// Whether a semantic detail value has the typed shape this entry stores.
+    fn admits(key: &str, value: &Value) -> bool {
+        match (key, value) {
+            (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
+                fields.values().all(Value::is_string)
+            }
+            (NodeDetailKey::BINDINGS | NodeDetailKey::REBINDINGS, Value::Array(values)) => {
+                values.iter().all(Value::is_string)
+            }
+            _ => false,
+        }
+    }
+
+    /// Withdraws an admitted field whose detail value no longer has its typed shape.
+    fn revoke(&mut self, key: &str, bit: u8) {
+        self.admitted &= !bit;
+        match key {
+            NodeDetailKey::BINDINGS => self.bindings.clear(),
+            NodeDetailKey::REBINDINGS => self.rebindings.clear(),
+            _ => self.param_types.clear(),
+        }
+    }
+
+    /// Admits a detail value that [`Self::admits`] accepted.
+    fn admit(&mut self, key: &str, bit: u8, value: Value) {
+        self.admitted |= bit;
+        match (key, value) {
+            (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
+                self.param_types = take_string_pairs(fields)
+            }
+            (NodeDetailKey::BINDINGS, Value::Array(values)) => self.bindings = take_strings(values),
+            (NodeDetailKey::REBINDINGS, Value::Array(values)) => {
+                self.rebindings = take_strings(values)
+            }
+            _ => unreachable!(),
+        }
     }
 }

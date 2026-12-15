@@ -100,10 +100,17 @@ where
         let references = resolver.references;
         let file_module = resolver.file_module;
         let language_context = resolver.language_context;
-        let aliases = &resolver.aliases;
-        let external_aliases = &resolver.external_aliases;
-        let type_only_aliases = &resolver.type_only_aliases;
-        let reference_extension = resolver.reference_extension.as_deref();
+        let FileResolver {
+            graph,
+            aliases,
+            external_aliases,
+            type_only_aliases,
+            reference_extension,
+            ..
+        } = resolver;
+        let (aliases, external_aliases, type_only_aliases) =
+            (&*aliases, &*external_aliases, &*type_only_aliases);
+        let reference_extension = reference_extension.as_deref();
         let interner = input.interner;
         let flows = input.flows;
         let by_id = input.by_id;
@@ -199,7 +206,7 @@ where
                 dynamic_type_aliases,
                 ordinary_member_receivers,
             },
-            &mut resolver.graph,
+            graph,
         )
     }
 
@@ -236,10 +243,6 @@ where
                 self.input.interner,
             )
         })
-    }
-
-    pub(super) fn configured_autoimport(&self, name: &str) -> bool {
-        self.input.semantic_context.autoimport(self.path, name)
     }
 
     pub(super) fn object_ownership(
@@ -290,7 +293,11 @@ where
     }
 
     pub(super) fn builtin_in_scope(&self, expression: &str, reference: &Reference) -> bool {
-        if self.configured_autoimport(expression) {
+        if self
+            .input
+            .semantic_context
+            .autoimport(self.path, expression)
+        {
             return true;
         }
         if self.configured_component_macro(expression, reference.position(), &reference.source) {

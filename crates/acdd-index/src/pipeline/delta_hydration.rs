@@ -13,10 +13,6 @@ use std::{
     time::Instant,
 };
 
-fn reference_keys(facts: &TypedFacts) -> Vec<&str> {
-    facts.collect_reference_keys(true)
-}
-
 pub(super) struct DeltaHydrationAndLink {
     pub(super) facts: BTreeMap<String, TypedFacts>,
     pub(super) graph: CompactGraph,
@@ -161,7 +157,11 @@ pub(super) fn hydrate_and_link_delta(
     let mut tokens = BTreeSet::new();
     let mut doc_symbols = BTreeSet::new();
     for f in facts.values() {
-        tokens.extend(reference_keys(f).into_iter().map(str::to_owned));
+        tokens.extend(
+            f.collect_reference_keys(true)
+                .into_iter()
+                .map(str::to_owned),
+        );
         doc_symbols.extend(
             f.docs
                 .iter()

@@ -46,7 +46,7 @@ impl LanguageLinker for PythonLinker {
             match eval.resolver.resolve_super_member(eval.owner, member) {
                 Symbol::Callable(callable) => eval
                     .index
-                    .return_type_tracked(callable, eval.trace)
+                    .return_type(callable, eval.trace)
                     .cloned()
                     .unwrap_or(TypeTarget::Unknown),
                 _ => TypeTarget::Unknown,
@@ -510,20 +510,13 @@ impl LanguageLinker for PythonLinker {
             };
             let child_namespace = format!("{}.{}", normalized.namespace, tail);
             let workspace = languages::workspace_path(context.path).0;
-            context.modules.extend(
-                context
-                    .modules_by_namespace
-                    .get(&context.family)
-                    .and_then(|namespaces| namespaces.get(&child_namespace))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|node| languages::workspace_path(&node.path).0 == workspace),
-            );
+            context.extend_modules_in_namespace(&child_namespace, |node| {
+                languages::workspace_path(&node.path).0 == workspace
+            });
             if let Some(stub) = prefer_runtime_module(context.modules) {
                 result.paired_stub = Some(stub);
             }
-            context.candidates.extend(context.modules.iter().copied());
+            context.promote_modules();
             result.child_module = context.candidates.len() == 1;
             return result;
         }
@@ -547,11 +540,8 @@ impl LanguageLinker for PythonLinker {
                 .iter()
                 .all(|candidate| candidate.kind == crate::models::tags::NodeKind::Variable)
             {
-                context.candidates.clear();
-                if let Some(target) = export {
-                    context.candidates.push(target);
-                    result.reexport_symbol = true;
-                }
+                context.set_candidates(export);
+                result.reexport_symbol = export.is_some();
                 return result;
             }
         }
@@ -562,16 +552,9 @@ impl LanguageLinker for PythonLinker {
         if context.candidates.is_empty() {
             let child_namespace = format!("{}.{}", context.selected_namespace, tail);
             let parent_workspace = languages::workspace_path(&module.path).0;
-            context.candidates.extend(
-                context
-                    .modules_by_namespace
-                    .get(&context.family)
-                    .and_then(|namespaces| namespaces.get(&child_namespace))
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|node| languages::workspace_path(&node.path).0 == parent_workspace),
-            );
+            context.extend_candidates_in_namespace(&child_namespace, |node| {
+                languages::workspace_path(&node.path).0 == parent_workspace
+            });
             if let Some(stub) = prefer_runtime_module(context.candidates) {
                 result.paired_stub = Some(stub);
             }
@@ -579,22 +562,13 @@ impl LanguageLinker for PythonLinker {
         }
         if context.candidates.is_empty() {
             if let Some(stub) = result.paired_stub {
-                context.lookup_key.clear();
-                context.lookup_key.push_str(&stub.qualname);
-                context.lookup_key.push('.');
-                context.lookup_key.push_str(&tail);
-                let target = context.lookup_key.as_str();
-                context.candidates.extend(
-                    context
-                        .by_module
-                        .get(stub.path.as_str())
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .filter(|node| {
-                            node.kind != crate::models::tags::NodeKind::Component
-                                && node.qualname == target
-                        }),
+                context.extend_candidates_keyed(
+                    &stub.path,
+                    &[&stub.qualname, ".", &tail],
+                    |target, node| {
+                        node.kind != crate::models::tags::NodeKind::Component
+                            && node.qualname == target
+                    },
                 );
                 result.stub_symbol = !context.candidates.is_empty();
             }
@@ -603,7 +577,7 @@ impl LanguageLinker for PythonLinker {
             if let Some(target) =
                 resolve_export(context.package_exports, context.interner, module, &tail)
             {
-                context.candidates.push(target);
+                context.push_candidate(target);
                 result.reexport_symbol = true;
             }
         }
@@ -778,7 +752,7 @@ impl LanguageLinker for PythonLinker {
         }
         match resolver.resolve_member(target, "__call__", owner, at) {
             crate::linker::value_flow::Symbol::Callable(call_fn) => {
-                index.return_type_tracked(call_fn, trace)
+                index.return_type(call_fn, trace)
             }
             _ => None,
         }

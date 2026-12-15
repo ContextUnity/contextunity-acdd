@@ -597,9 +597,10 @@ impl LintIndexData {
 
     /// Persisted role of `path`; unindexed live paths fall back to the built-in classifier.
     pub(super) fn file_role(&self, path: &str) -> FileRole {
-        self.files
-            .get(path)
-            .map_or_else(|| classify_path(path), |f| f.role)
+        match self.files.get(path) {
+            Some(file) => file.role,
+            None => classify_path(path),
+        }
     }
 
     pub(super) fn is_file_test(&self, path: &str) -> bool {

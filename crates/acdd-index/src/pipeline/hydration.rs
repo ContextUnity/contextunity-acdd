@@ -1,6 +1,5 @@
 use super::shared::{
-    extract_typed_source_with_digest, hash_source_bytes, open_and_read_verified_source,
-    sanitize_extracted_facts,
+    extract_typed_source_with_digest, open_and_read_verified_source, sanitize_extracted_facts,
 };
 use crate::{
     db::writer::cache::{self as extraction_cache, ExtractionCache},
@@ -37,7 +36,7 @@ pub(super) fn extraction_cache_key_and_limit(
 pub(super) fn touch_cached_facts(facts: &mut TypedFacts, mtime_ns: u128) {
     let mtime = mtime_ns as f64 / 1e9;
     for section in &mut facts.docs {
-        section.mtime = mtime;
+        section.touch(mtime);
     }
     sanitize_extracted_facts(facts);
 }
@@ -53,7 +52,7 @@ pub(super) fn extract_typed_with_cache(
 ) -> Result<TypedFacts> {
     let _source_file =
         open_and_read_verified_source(root, adapter, &file.path, file.bytes, None, source)?;
-    let source_digest = hash_source_bytes(source);
+    let source_digest = acdd_core::format::sha256_hex(source.as_bytes());
     if source_digest != file.digest {
         return Err(SourceSnapshotMismatch(format!(
             "source changed during extraction: {}",
@@ -69,7 +68,7 @@ pub(super) fn extract_typed_with_cache(
         file.bytes,
         adapter.limits.max_file_bytes,
     );
-    if let Some(mut facts) = extraction_cache.load(&key, cache_limit) {
+    if let Some((mut facts, _)) = extraction_cache.load_with_encoded(&key, cache_limit) {
         touch_cached_facts(&mut facts, file.mtime_ns);
         return Ok(facts);
     }

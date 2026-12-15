@@ -1,7 +1,6 @@
 use crate::{
     db::commitments::{
-        encode_blob, encode_int as encode_integer, encode_text, encode_text_bytes, key as leaf_key,
-        new_leaf_hasher,
+        encode_blob, encode_int as encode_integer, encode_text, key as leaf_key, new_leaf_hasher,
     },
     models::{stable_hash64, Node},
 };
@@ -46,7 +45,7 @@ impl<'a> NodeDomain<'a> {
         encode_integer(hasher, i64::from(is_test));
         encode_text(hasher, node.language.as_str());
         encode_integer(hasher, i64::from(node.generated));
-        encode_text_bytes(hasher, details);
+        encode_text(hasher, details);
         encode_integer(hasher, stable_hash64(&node.id));
         Ok(())
     }

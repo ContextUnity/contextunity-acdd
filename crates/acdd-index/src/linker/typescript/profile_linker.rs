@@ -3,10 +3,7 @@ use crate::languages::{
     dependency_registry, manifests,
     profile::LanguageProfile,
     types::{self as languages, ImportPath, LanguageFamily},
-    typescript::{
-        commonjs::{normalize_ts_import, ts_module_name},
-        dom::receivers::typed_dom_receiver,
-    },
+    typescript::{commonjs::normalize_ts_import, dom::receivers::typed_dom_receiver, TYPESCRIPT},
 };
 use crate::linker::model::types::NodeBindingIndex;
 use crate::linker::traits::{
@@ -742,10 +739,7 @@ impl LanguageLinker for TypeScriptLinker {
                 .unwrap_or(context.reference.expression.as_str());
             let providers = configured_component_modules(context, imported_name);
             if !providers.is_empty() {
-                context.modules.clear();
-                context.candidates.clear();
-                context.modules.extend(providers.iter().copied());
-                context.candidates.extend(providers);
+                context.select(providers);
                 return result;
             }
         }
@@ -753,11 +747,9 @@ impl LanguageLinker for TypeScriptLinker {
             matches!(extension, "ts" | "tsx" | "mts" | "cts" | "vue")
         });
         if !typescript_source {
-            context
-                .candidates
-                .retain(|node| !matches!(node.kind.as_str(), "type" | "interface"));
+            context.retain_candidates(|node| !matches!(node.kind.as_str(), "type" | "interface"));
         }
-        if let (Some([module]), Some(name)) = (
+        if let (Some(&[module]), Some(name)) = (
             Some(context.modules.as_slice()),
             context.tail().map(str::to_owned),
         ) {
@@ -773,11 +765,11 @@ impl LanguageLinker for TypeScriptLinker {
                             && binding["module"].is_null()
                     })));
                 if (name != "default" || exported.is_some()) && !direct_type_export {
-                    context.candidates.clear();
+                    context.clear_candidates();
                 }
                 if let Some(node) = exported {
                     result.reexport_symbol = node.path != module.path || node.name != name;
-                    context.candidates.push(node);
+                    context.push_candidate(node);
                 }
             }
         }
@@ -1334,7 +1326,7 @@ fn required_full_facts(
                 return None;
             }
             let (workspace, local) = languages::workspace_path(path);
-            let names = [ts_module_name(path), ts_module_name(local)];
+            let names = [TYPESCRIPT.module_name(path), TYPESCRIPT.module_name(local)];
             requested
                 .iter()
                 .any(|(owner, name, relative)| {

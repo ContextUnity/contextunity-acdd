@@ -21,10 +21,6 @@ fn kind(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_package_name(source: &str) -> Option<&str> {
-    parse_package_declaration(source, false)
-}
-
 struct Go;
 static GO: Go = Go;
 
@@ -159,7 +155,7 @@ impl LanguageProfile for Go {
         "go"
     }
     fn module_name_for_source(&self, path: &str, source: &str) -> String {
-        let pkg = parse_package_name(source);
+        let pkg = parse_package_declaration(source, false);
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
         match (dir, pkg) {
             ("", Some(pkg)) => pkg.to_string(),

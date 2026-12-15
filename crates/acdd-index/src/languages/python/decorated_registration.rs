@@ -451,15 +451,14 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             if !seen_ids.insert(id.clone()) {
                 continue;
             }
-            facts.pending_flow_nodes.push(facts.nodes.len());
-            facts.nodes.push(Node {
+            facts.push_deferred_node(Node {
     native_semantic: None,
                 id: id.clone(), kind: registration_kind_tag, name: name.clone(),
                 qualname: format!("{}.tool.{name}", module.qualname), path: function.path.clone(),
                 line, end_line: line, is_test: function.is_test, language: crate::models::tags::LanguageId::Python, generated: false,
                 details: json!({"framework":provider,"pack":rule.pack,"rule":rule.id,"receiver":receiver,"advertised_name":advertised_name,"name_status":name_status,"handler":function.id,"value_flow":crate::semantic::ValueFlowFacts { framework: Some(Box::new(crate::semantic::FrameworkScopeFacts { facts: vec![crate::semantic::FrameworkFact::RuleOrigin(crate::semantic::ExtractionRuleOrigin { pack: rule.pack.clone(), rule: rule.id.clone() })], ..Default::default() })), ..Default::default() }}),
             });
-            facts.edges.push(Edge {
+            facts.push_edge(Edge {
                 src: module.id.clone(),
                 dst: id.clone(),
                 kind: "contains".into(),
@@ -468,7 +467,7 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
                 evidence: "configured registration decorator".into(),
                 confidence: "exact".into(),
             });
-            facts.edges.push(Edge {
+            facts.push_edge(Edge {
                 src: id,
                 dst: function.id.clone(),
                 kind: "handles".into(),

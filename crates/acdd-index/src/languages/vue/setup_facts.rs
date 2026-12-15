@@ -1,5 +1,5 @@
 use super::common::{source_position, Position};
-use crate::ast::syntax::{text, walk, Syntax};
+use crate::ast::syntax::{text, walk_in_order, Syntax};
 use crate::languages::{context::LanguageContext, manifests, typescript};
 use crate::models::ReceiverHint;
 use crate::semantic::{
@@ -32,6 +32,32 @@ pub(super) struct SetupFactOutputs<'a> {
     pub component_reassignments: &'a mut HashSet<String>,
 }
 
+impl SetupFactOutputs<'_> {
+    /// Records a reassigned identifier in the setup or the component scope.
+    fn record_reassignment(&mut self, setup_script: bool, name: &str) {
+        let target = if setup_script {
+            &mut *self.setup_reassignments
+        } else {
+            &mut *self.component_reassignments
+        };
+        target.insert(name.to_owned());
+    }
+
+    fn invalidate_typed_slots(&mut self) {
+        *self.typed_slots_invalid = true;
+    }
+
+    fn push_macro_call(&mut self, fact: ComponentMacroFact) {
+        self.macro_calls.push(fact);
+    }
+
+    /// Counts one typed slot call and returns how many were seen so far.
+    fn count_typed_slot_call(&mut self) -> usize {
+        *self.typed_slot_calls += 1;
+        *self.typed_slot_calls
+    }
+}
+
 fn record_setup_reassignment(
     node: Syntax<'_>,
     source: &str,
@@ -49,12 +75,7 @@ fn record_setup_reassignment(
     else {
         return;
     };
-    let target = if setup_script {
-        &mut *output.setup_reassignments
-    } else {
-        &mut *output.component_reassignments
-    };
-    target.insert(text(target_node, source).to_owned());
+    output.record_reassignment(setup_script, text(target_node, source));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,7 +126,7 @@ fn record_setup_declaration_facts(
                 .child_by_field_name("value")
                 .is_some_and(|value| is_slot_call(value, source, rules))
         {
-            *output.typed_slots_invalid = true;
+            output.invalidate_typed_slots();
             *slots_stopped = true;
         }
     }
@@ -169,14 +190,13 @@ fn record_setup_import_shadow_and_slots(
             .filter(|node| node.kind() == "call_expression")
         {
             if let Some(fact) = macro_fact(call, source, rules, None) {
-                output.macro_calls.push(fact);
+                output.push_macro_call(fact);
             }
             if depth == 0 && typescript && !*slots_stopped && is_slot_call(call, source, rules) {
-                *output.typed_slot_calls += 1;
-                if *output.typed_slot_calls > 1
-                    || collect_typed_slot_call(call, source, output.typed_slots)
+                let typed_slot_calls = output.count_typed_slot_call();
+                if typed_slot_calls > 1 || collect_typed_slot_call(call, source, output.typed_slots)
                 {
-                    *output.typed_slots_invalid = true;
+                    output.invalidate_typed_slots();
                     *slots_stopped = true;
                 }
             }
@@ -196,7 +216,7 @@ pub(super) fn collect_setup_facts(
     let mut contexts = Vec::new();
     let statements: Vec<_> = root.named_children(&mut root.walk()).collect();
     for statement in statements.into_iter().rev() {
-        walk(statement, &mut |node, entering| {
+        walk_in_order(statement, false, &mut |node, entering| {
             if !entering {
                 contexts.pop();
                 return;

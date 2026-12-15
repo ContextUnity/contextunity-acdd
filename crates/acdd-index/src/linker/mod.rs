@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use model::compact::{compare_coverage, compare_edges, sort_graph, GraphPart};
+use model::compact::{compare_coverage, compare_edges, GraphPart};
 pub(crate) mod facts;
 pub(crate) mod framework;
 pub(crate) mod html;
@@ -492,50 +492,6 @@ struct CompactLinkInputs<'maps, 'facts, 'uncertainties> {
     faults: Option<&'maps HashSet<interner::SymbolId>>,
 }
 
-fn intern_call_site_symbols<'a>(
-    interner: &mut interner::LinkerInterner<'a>,
-    expression: &'a crate::semantic::ValueExpr,
-) {
-    use crate::semantic::ValueExpr;
-    match expression {
-        ValueExpr::Call { callee, site } => {
-            interner.intern_symbol(callee);
-            if let Some(site) = site {
-                for argument in &site.arguments {
-                    if let crate::semantic::StaticArgument::String { value } = argument {
-                        interner.intern_symbol(value);
-                    }
-                }
-                if let Some(receiver) = site.receiver.as_deref() {
-                    intern_call_site_symbols(interner, receiver);
-                }
-            }
-        }
-        ValueExpr::Await { value } | ValueExpr::Scoped { value, .. } => {
-            intern_call_site_symbols(interner, value)
-        }
-        ValueExpr::BranchJoin { alternatives } => {
-            for alternative in alternatives {
-                intern_call_site_symbols(interner, alternative);
-            }
-        }
-        ValueExpr::Project { value, .. }
-        | ValueExpr::RustField { value, .. }
-        | ValueExpr::RustProject { value, .. }
-        | ValueExpr::CallbackParam { callee: value, .. } => {
-            intern_call_site_symbols(interner, value)
-        }
-        ValueExpr::RustClosure
-        | ValueExpr::Annotated { .. }
-        | ValueExpr::Construct { .. }
-        | ValueExpr::Alias { .. }
-        | ValueExpr::LoopElement { .. }
-        | ValueExpr::Field { .. }
-        | ValueExpr::Object { .. }
-        | ValueExpr::Unknown => {}
-    }
-}
-
 fn language_context_key_hash(
     workspace: &str,
     families: &std::collections::BTreeSet<&'static str>,
@@ -730,51 +686,6 @@ fn intern_manifest_rule_symbols<'a>(
     }
 }
 
-fn intern_flow_symbols<'a>(
-    interner: &mut interner::LinkerInterner<'a>,
-    flows: &HashMap<interner::SymbolId, &'a crate::typed_facts::FlowState>,
-) {
-    let mut flow_entries: Vec<_> = flows.iter().map(|(&id, &state)| (id, state)).collect();
-    flow_entries.sort_unstable_by_key(|(id, _)| *id);
-    for (_, state) in flow_entries {
-        let crate::typed_facts::FlowState::Valid { facts, .. } = state else {
-            continue;
-        };
-        for binding in &facts.bindings {
-            interner.intern_symbol(&binding.name);
-            intern_call_site_symbols(interner, &binding.value);
-        }
-        for join in &facts.branch_joins {
-            interner.intern_symbol(&join.name);
-            intern_call_site_symbols(interner, &join.value);
-        }
-        for field in &facts.fields {
-            interner.intern_symbol(&field.name);
-            intern_call_site_symbols(interner, &field.value);
-        }
-        for result in facts.factory_results() {
-            interner.intern_symbol(&result.binding);
-            interner.intern_symbol(&result.origin.pack);
-            interner.intern_symbol(&result.origin.rule);
-        }
-        for binding in facts.named_bindings() {
-            interner.intern_symbol(&binding.domain);
-            interner.intern_symbol(&binding.origin.pack);
-            interner.intern_symbol(&binding.origin.rule);
-            if let crate::semantic::StaticString::Literal { value } = &binding.key {
-                interner.intern_symbol(value);
-            }
-        }
-        for configuration in facts.component_configurations() {
-            interner.intern_symbol(&configuration.origin.pack);
-            interner.intern_symbol(&configuration.origin.rule);
-            for module in &configuration.modules {
-                interner.intern_symbol(module);
-            }
-        }
-    }
-}
-
 fn intern_workspace_and_flow_symbols<'a>(
     all: &'a dyn crate::FactsLookup,
     dependency_registry: &'a languages::dependency_registry::DependencyRegistry,
@@ -796,7 +707,7 @@ fn intern_workspace_and_flow_symbols<'a>(
         }
     }
     if let Some(flows) = flows {
-        intern_flow_symbols(interner, flows);
+        interner.intern_flow_states(flows);
     }
     if let Some(uncertainties) = uncertainties {
         let mut uncertainty_entries: Vec<_> = uncertainties
@@ -945,7 +856,7 @@ fn merge_compact_graph_parts(
             .windows(2)
             .all(|rows| compare_coverage(&rows[0], &rows[1]).is_le())
     {
-        sort_graph(&mut result);
+        result.sort();
     }
     result.clear_pools();
     result

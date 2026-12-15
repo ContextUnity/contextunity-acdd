@@ -56,10 +56,6 @@ pub fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> Result<(String, 
     )
 }
 
-fn decode_prepared_storage(bytes: &[u8]) -> Result<PreparedCatalogStorage> {
-    cache::decode_prepared_catalog_storage_payload(bytes)
-}
-
 fn non_empty_detail(value: &Value) -> bool {
     !value.is_null()
         && !value.as_str().is_some_and(str::is_empty)
@@ -232,7 +228,7 @@ fn load_staged_catalog_chunk(
                         StagedPreparedStorage::Spilled(slice) => {
                             let bytes = payload_store::read_spool(spool, slice)?;
                             (
-                                decode_prepared_storage(&bytes)?,
+                                cache::decode_prepared_catalog_storage_payload(&bytes)?,
                                 restoring.elapsed().as_secs_f64() * 1000.,
                             )
                         }
@@ -574,7 +570,11 @@ pub fn populate_owned(conn: &mut Connection, params: PopulateOwnedParams<'_>) ->
         let index_and_seal_ms = index_and_seal.elapsed().as_secs_f64() * 1000.;
         let persist_ms = writing.elapsed().as_secs_f64() * 1000.;
         conn.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;")?;
-        let mut report = json!({"files":entries.len(),"nodes":node_id,"node_row_count":node_row_count,"node_row_insert_ms":node_row_insert_ms,"edges":graph.edges.len(),"doc_sections":docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_file_domains_ms":projection_timings.file_domains_ms,"seal_node_domain_ms":projection_timings.node_domain_ms,"seal_graph_edges_ms":projection_timings.graph_edges_ms,"seal_graph_occurrences_ms":projection_timings.graph_occurrences_ms,"seal_graph_unique_edges_ms":projection_timings.graph_unique_edges_ms,"seal_graph_shared_owners_ms":projection_timings.graph_shared_owners_ms,"seal_graph_coverage_ms":projection_timings.graph_coverage_ms,"seal_graph_dependencies_ms":projection_timings.graph_dependencies_ms,"seal_graph_domains_ms":projection_timings.graph_domains_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":local_facts_batch_rows}});
+        let mut report = json!({"files":entries.len(),"nodes":node_id,"node_row_count":node_row_count,"node_row_insert_ms":node_row_insert_ms,"edges":graph.edges.len(),"doc_sections":docs_count,"output_root":seal,"schema_version":config::ENGINE_SCHEMA_VERSION,"link_ms":0.0,"persist_ms":persist_ms,"rows_ms":rows_ms,"bulk_paths_ms":bulk_paths_ms,"persist_files_ms":persist_files_ms,"fts_insert_ms":fts_insert_ms,"doc_fts_insert_ms":doc_fts_insert_ms,"persist_graph_ms":persist_graph_ms,"indexes_ms":indexes_ms,"seal_ms":seal_ms,"seal_projection_ms":seal_projection_ms,"seal_fts_ms":seal_fts_ms,"seal_snapshot_ms":seal_snapshot_ms,"seal_snapshot_logical_domains_ms":snapshot_timings.logical_domains_ms,"seal_snapshot_install_ms":snapshot_timings.install_ms,"encode_facts_ms":encode_facts_ms,"sqlite_ingestion":{"mode":"deferred-index-batched","secondary_indexes_deferred":true,"batch_rows":local_facts_batch_rows}});
+        report
+            .as_object_mut()
+            .expect("report is an object")
+            .extend(projection_timings.report());
         report["graph_phases_ms"] = json!({"occurrences_and_dependencies":graph_timings.occurrences,"unique_edges":graph_timings.edges,"coverage_dictionaries":graph_timings.dictionaries,"coverage_and_unresolved":graph_timings.coverage});
         report["index_and_seal_ms"] = json!(index_and_seal_ms);
         report["restore_payload_ms"] = json!(restore_payload_ms);
@@ -617,21 +617,7 @@ fn prune_facts_for_stage(facts: &mut TypedFacts, keep_node_navigation_data: bool
     facts
         .flows
         .retain_persistence_facts(keep_node_navigation_data);
-    facts.facts.edges = Vec::new();
-    facts.facts.semantic = Default::default();
-    facts.facts.pending_flow_nodes = Vec::new();
-    if !html {
-        facts.facts.references = Vec::new();
-    }
-    if !keep_node_navigation_data {
-        facts.facts.docs = Vec::new();
-        for node in &mut facts.facts.nodes {
-            node.details = Value::Null;
-            node.native_semantic = None;
-            node.name = String::new();
-            node.qualname = String::new();
-        }
-    }
+    facts.facts.strip_for_stage(html, keep_node_navigation_data);
 }
 
 fn cached(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<usize> {

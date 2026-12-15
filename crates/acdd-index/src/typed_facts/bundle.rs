@@ -1,6 +1,5 @@
 use super::flow_store::FlowStore;
 use crate::models::facts::{Facts, PublicNodesView};
-use crate::models::semantic::NodeSemanticEntry;
 use crate::models::types::{Node, ReceiverHint, Reference};
 use crate::semantic::types::{
     NamedBindingRole, SourcePosition, StaticString, ValueExpr, ValueFlowFacts,
@@ -37,22 +36,21 @@ fn named_selector_reference(
     }
 }
 
-fn normalize_empty_details(node: &mut Node) {
-    if node
-        .details
-        .as_object()
-        .is_some_and(serde_json::Map::is_empty)
-    {
-        node.details = Value::Null;
-    }
-}
-
 impl TypedFacts {
+    pub fn parts_mut(&mut self) -> (&mut Facts, &mut FlowStore) {
+        (&mut self.facts, &mut self.flows)
+    }
+
+    pub fn flows_mut(&mut self) -> &mut FlowStore {
+        &mut self.flows
+    }
+
     /// Project compact selectors into existing indexed reference storage.
     pub fn project_named_selectors(&mut self) {
+        let mut references = Vec::new();
         for node in &self.facts.nodes {
             for marker in self.flows.named_uncertainties(&node.id) {
-                self.facts.references.push(named_selector_reference(
+                references.push(named_selector_reference(
                     node,
                     &marker.key,
                     "semantic_named_definition",
@@ -76,7 +74,7 @@ impl TypedFacts {
                 } else {
                     "semantic_named_reference"
                 };
-                self.facts.references.push(named_selector_reference(
+                references.push(named_selector_reference(
                     node,
                     &fact.key,
                     kind,
@@ -90,7 +88,7 @@ impl TypedFacts {
                 else {
                     continue;
                 };
-                self.facts.references.push(Reference {
+                references.push(Reference {
                     source: node.id.clone(),
                     expression: format!("{method} {url}"),
                     kind: "calls_endpoint".into(),
@@ -105,6 +103,9 @@ impl TypedFacts {
                 });
             }
         }
+        for reference in references {
+            self.facts.push_reference(reference);
+        }
     }
 
     pub fn nodes_view(&self) -> PublicNodesView<'_, '_> {
@@ -112,31 +113,31 @@ impl TypedFacts {
     }
 
     pub fn push_node(&mut self, mut node: Node) {
-        NodeSemanticEntry::ingest(&mut node);
+        node.ingest_semantics();
         self.flows.ingest(&mut node);
         self.facts
             .semantic
             .ingest(self.facts.nodes.len(), &mut node);
-        normalize_empty_details(&mut node);
-        self.facts.nodes.push(node);
+        node.drop_empty_details();
+        self.facts.push_node(node);
     }
 
     pub fn from_public(mut facts: Facts) -> Self {
-        let mut flows = std::mem::take(&mut facts.semantic.flows);
+        let mut flows = facts.semantic.take_flows();
         for (index, node) in facts.nodes.iter_mut().enumerate() {
-            NodeSemanticEntry::ingest(node);
+            node.ingest_semantics();
             flows.ingest(node);
             facts.semantic.ingest(index, node);
-            normalize_empty_details(node);
+            node.drop_empty_details();
         }
         facts.semantic.mark_complete();
-        facts.pending_flow_nodes.clear();
+        facts.clear_pending_flows();
         Self { facts, flows }
     }
 
     pub fn into_public(mut self) -> Facts {
-        self.facts.semantic.flows = self.flows;
-        self.facts.pending_flow_nodes.clear();
+        self.facts.semantic.set_flows(self.flows);
+        self.facts.clear_pending_flows();
         self.facts
     }
 

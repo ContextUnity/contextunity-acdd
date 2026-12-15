@@ -103,10 +103,6 @@ pub(crate) enum Member<'a> {
     Unknown,
 }
 
-pub(super) fn name_rebound(owner: &Node, name: &str) -> bool {
-    owner.rebinding_names().any(|candidate| candidate == name)
-}
-
 pub(super) type FactoryImport<'a> = Option<(&'a Node, SymbolId, SourcePosition)>;
 
 #[derive(Clone, Copy)]
@@ -125,7 +121,7 @@ pub(super) enum FactoryDeclarations<'a> {
 }
 
 pub(crate) struct Context<'a> {
-    pub(super) interner: &'a crate::interner::LinkerInterner<'a>,
+    pub(in crate::linker) interner: &'a crate::interner::LinkerInterner<'a>,
     pub(in crate::linker) dependencies: &'a DependencyRegistry,
     pub(super) named: crate::linker::facts::named_bindings::NamedBindings<'a>,
     pub(super) flows: Option<&'a HashMap<SymbolId, &'a crate::typed_facts::FlowState>>,
@@ -163,21 +159,26 @@ pub(crate) struct Context<'a> {
     pub(in crate::linker) shadowed_root_bindings: HashSet<(PathId, SymbolId)>,
 }
 
+impl<'a> std::ops::Deref for Context<'a> {
+    type Target = crate::interner::LinkerInterner<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.interner
+    }
+}
+
 impl<'a> Context<'a> {
     pub(in crate::linker) fn mark_root_shadowed(&mut self, path: &str, name: &str) {
-        if let (Some(path_id), Some(sym_id)) = (
-            self.interner.lookup_path(path),
-            self.interner.lookup_symbol(name),
-        ) {
+        if let (Some(path_id), Some(sym_id)) = (self.lookup_path(path), self.lookup_symbol(name)) {
             self.shadowed_root_bindings.insert((path_id, sym_id));
         }
     }
 
     pub(in crate::linker) fn is_root_shadowed(&self, path: &str, name: &str) -> bool {
-        let Some(path_id) = self.interner.lookup_path(path) else {
+        let Some(path_id) = self.lookup_path(path) else {
             return false;
         };
-        let Some(sym_id) = self.interner.lookup_symbol(name) else {
+        let Some(sym_id) = self.lookup_symbol(name) else {
             return false;
         };
         self.shadowed_root_bindings.contains(&(path_id, sym_id))
@@ -308,22 +309,17 @@ impl<'a> Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(in crate::linker) fn symbol_name(&self, symbol: SymbolId) -> &str {
-        self.interner.resolve_symbol(symbol)
-    }
-
-    pub(super) fn path_id(&self, path: &str) -> Option<PathId> {
-        self.interner.lookup_path(path)
-    }
-
-    pub(in crate::linker) fn symbol_id(&self, symbol: &str) -> Option<SymbolId> {
-        self.interner.lookup_symbol(symbol)
+    pub(in crate::linker) fn import_aliases_mut(
+        &mut self,
+        owner: SymbolId,
+    ) -> &mut HashMap<SymbolId, Imported<'a>> {
+        self.imports.entry(owner).or_default()
     }
 
     pub(super) fn factory_declares(&self, owner: &Node, name: &str) -> bool {
-        let name_id = self.symbol_id(name);
+        let name_id = self.lookup_symbol(name);
         match self
-            .symbol_id(&owner.id)
+            .lookup_symbol(&owner.id)
             .and_then(|owner| self.factory_declarations.get(&owner))
         {
             Some(FactoryDeclarations::Raw(declaration)) => declaration
@@ -353,14 +349,14 @@ impl<'a> Context<'a> {
                     lexical.path == owner.path
                         && (self.factory_declares(lexical, name)
                             || self
-                                .symbol_id(&lexical.id)
-                                .zip(self.symbol_id(name))
+                                .lookup_symbol(&lexical.id)
+                                .zip(self.lookup_symbol(name))
                                 .is_some_and(|key| self.factory_bindings.contains_key(&key))
                             || self
-                                .symbol_id(&lexical.id)
+                                .lookup_symbol(&lexical.id)
                                 .and_then(|owner| self.imports.get(&owner))
                                 .is_some_and(|imports| {
-                                    self.symbol_id(name)
+                                    self.lookup_symbol(name)
                                         .is_some_and(|name| imports.contains_key(&name))
                                 }))
                 })
@@ -388,10 +384,10 @@ impl<'a> Context<'a> {
         owner: &Node,
         callee: &str,
     ) -> Option<TypeTarget<'a>> {
-        let callee_id = self.symbol_id(callee)?;
+        let callee_id = self.lookup_symbol(callee)?;
         let mut providers = self
             .result_scopes
-            .get(&self.path_id(owner.path.as_str())?)
+            .get(&self.lookup_path(owner.path.as_str())?)
             .into_iter()
             .flatten()
             .filter_map(|scope| scope.exports.get(&callee_id))
@@ -418,14 +414,14 @@ impl<'a> Context<'a> {
         let definition = self
             .named
             .factories
-            .get(&(self.interner.lookup_symbol(&provider.id)?, binding))?;
+            .get(&(self.lookup_symbol(&provider.id)?, binding))?;
         let [fact] = definition.facts.as_slice() else {
             return Some(TypeTarget::Ambiguous);
         };
         if let Some(required) = &fact.configured_module {
-            let required = self.symbol_id(required)?;
-            let provider_path = self.path_id(provider.path.as_str())?;
-            let consumer_path = self.path_id(consumer.path.as_str())?;
+            let required = self.lookup_symbol(required)?;
+            let provider_path = self.lookup_path(provider.path.as_str())?;
+            let consumer_path = self.lookup_path(consumer.path.as_str())?;
             let consumer_scopes = self.result_scopes.get(&consumer_path);
             let admitted = self
                 .result_scopes
@@ -475,7 +471,7 @@ impl<'a> Context<'a> {
         &self,
         path: &str,
     ) -> Option<impl Iterator<Item = &languages::manifests::syntax::ReceiverTypeRule>> {
-        let path = self.path_id(path)?;
+        let path = self.lookup_path(path)?;
         self.receiver_types.get(&path).map(|rules| rules.iter())
     }
 
@@ -484,7 +480,7 @@ impl<'a> Context<'a> {
         path: &str,
     ) -> Option<impl Iterator<Item = (&str, &str, &languages::manifests::syntax::ReceiverTypeRule)>>
     {
-        let path = self.path_id(path)?;
+        let path = self.lookup_path(path)?;
         self.receiver_types
             .get(&path)
             .map(|rules| rules.iter_with_meta())
@@ -543,9 +539,9 @@ impl<'a> Context<'a> {
             .dependencies
             .class_hierarchy_authority_for_path(path, base, None)?;
         if let Some(authority) = self
-            .path_id(path)
-            .zip(self.symbol_id(pack))
-            .zip(self.symbol_id(base))
+            .lookup_path(path)
+            .zip(self.lookup_symbol(pack))
+            .zip(self.lookup_symbol(base))
             .and_then(|((path_id, pack_id), base_id)| {
                 self.hierarchy_results
                     .get(&path_id)
@@ -572,7 +568,7 @@ impl<'a> Context<'a> {
         path: &str,
         name: &str,
     ) -> Option<&languages::manifests::syntax::ReceiverTypeRule> {
-        let path = self.path_id(path)?;
+        let path = self.lookup_path(path)?;
         let mut candidates = self
             .receiver_types
             .get(&path)?
@@ -590,8 +586,8 @@ impl<'a> Context<'a> {
         symbol: &str,
         at: SourcePosition,
     ) -> bool {
-        self.symbol_id(&owner.id)
-            .zip(self.symbol_id(alias))
+        self.lookup_symbol(&owner.id)
+            .zip(self.lookup_symbol(alias))
             .is_some_and(|(owner_id, alias_id)| {
                 matches!(
                     self.imports
@@ -609,15 +605,15 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::linker) fn component_builtin(&self, path: &str, tag: &str) -> Option<&str> {
-        let tag = self.symbol_id(tag)?;
+        let tag = self.lookup_symbol(tag)?;
         self.component_builtins
-            .get(&self.path_id(path)?)?
+            .get(&self.lookup_path(path)?)?
             .get(&tag)
             .map(String::as_str)
     }
 
     pub(in crate::linker) fn component_candidates(&self, path: &str, tag: &str) -> Vec<&'a Node> {
-        let (Some(path), Some(tag)) = (self.path_id(path), self.symbol_id(tag)) else {
+        let (Some(path), Some(tag)) = (self.lookup_path(path), self.lookup_symbol(tag)) else {
             return Vec::new();
         };
         let mut candidates: Vec<_> = self
@@ -635,10 +631,10 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::linker) fn autoimport(&self, path: &str, name: &str) -> bool {
-        let Some(path) = self.path_id(path) else {
+        let Some(path) = self.lookup_path(path) else {
             return false;
         };
-        let Some(name) = self.symbol_id(name) else {
+        let Some(name) = self.lookup_symbol(name) else {
             return false;
         };
         self.autoimports
@@ -653,10 +649,10 @@ impl<'a> Context<'a> {
     /// Only configured, complete exported callables supplement ordinary lexical calls.
     pub(in crate::linker) fn implicit_callables(&self, owner: &Node, name: &str) -> Vec<&'a Node> {
         let mut candidates = Vec::new();
-        let Some(name_id) = self.symbol_id(name) else {
+        let Some(name_id) = self.lookup_symbol(name) else {
             return candidates;
         };
-        let Some(path) = self.path_id(&owner.path) else {
+        let Some(path) = self.lookup_path(&owner.path) else {
             return candidates;
         };
         for scope in self
@@ -712,7 +708,7 @@ impl<'a> Context<'a> {
         reference: &Reference,
     ) -> Option<(&'a Node, &CallableCandidates<'a>)> {
         let source = reference.module.as_deref()?;
-        let path = self.path_id(path)?;
+        let path = self.lookup_path(path)?;
         let mut selected: Option<(&Node, &CallableCandidates<'a>)> = None;
         for scope in self.callable_scopes.get(&path).into_iter().flatten() {
             if scope.incomplete {
@@ -730,10 +726,10 @@ impl<'a> Context<'a> {
                 {
                     return None;
                 }
-                let module = scope.modules.get(&self.path_id(tail)?)?;
+                let module = scope.modules.get(&self.lookup_path(tail)?)?;
                 let target = module
                     .exports
-                    .get(&self.symbol_id(reference.expression.as_str())?)?;
+                    .get(&self.lookup_symbol(reference.expression.as_str())?)?;
                 if target.incomplete || target.nodes.is_empty() {
                     return None;
                 }
@@ -746,8 +742,8 @@ impl<'a> Context<'a> {
         let selected = selected?;
         let alias = reference.alias.as_deref()?;
         let owner = reference.source.as_str();
-        let owner_id = self.symbol_id(owner)?;
-        let alias_id = self.symbol_id(alias)?;
+        let owner_id = self.lookup_symbol(owner)?;
+        let alias_id = self.lookup_symbol(alias)?;
         let rebound = match self.factory_declarations.get(&owner_id) {
             Some(FactoryDeclarations::Indexed { rebindings, .. }) => {
                 rebindings.is_some_and(|names| names.binary_search(&alias_id).is_ok())
@@ -764,8 +760,8 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::linker) fn autoimport_evidence(&self, path: &str, name: &str) -> Option<&str> {
-        let path = self.path_id(path)?;
-        let name = self.symbol_id(name)?;
+        let path = self.lookup_path(path)?;
+        let name = self.lookup_symbol(name)?;
         self.autoimports
             .get(&path)
             .and_then(|names| names.get(&name))
@@ -790,9 +786,9 @@ impl<'a> Context<'a> {
                 node.path == owner.path
                     && (node.binding_names().any(|candidate| candidate == name)
                         || node.rebinding_names().any(|candidate| candidate == name)
-                        || self.symbol_id(&node.id).is_some_and(|node_id| {
+                        || self.lookup_symbol(&node.id).is_some_and(|node_id| {
                             self.imports.get(&node_id).is_some_and(|imports| {
-                                self.symbol_id(name)
+                                self.lookup_symbol(name)
                                     .is_some_and(|name| imports.contains_key(&name))
                             })
                         })
@@ -828,8 +824,8 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::linker) fn node_has_rebinding(&self, owner: &Node, alias: &str) -> bool {
-        self.symbol_id(&owner.id)
-            .zip(self.symbol_id(alias))
+        self.lookup_symbol(&owner.id)
+            .zip(self.lookup_symbol(alias))
             .is_some_and(|(owner, alias)| {
                 self.node_rebindings
                     .get(&owner)
@@ -899,13 +895,14 @@ impl<'a> Context<'a> {
             return None;
         }
         let scope = crate::linker::facts::named_bindings::project(&owner.path, self.dependencies);
-        let Some(scope_id) = self.interner.lookup_path(scope) else {
+        let Some(scope_id) = self.lookup_path(scope) else {
             return Some(Symbol::Unknown);
         };
-        let (Some(domain), Some(key)) = (self.symbol_id(domain), self.symbol_id(key)) else {
+        let (Some(domain), Some(key)) = (self.lookup_symbol(domain), self.lookup_symbol(key))
+        else {
             return Some(Symbol::Unknown);
         };
-        let owner_path = self.path_id(&owner.path)?;
+        let owner_path = self.lookup_path(&owner.path)?;
         if self
             .named
             .registry_uncertain(scope_id, domain, key, owner_path, self.interner)
@@ -919,7 +916,9 @@ impl<'a> Context<'a> {
             }
             let definition = &registry.definition;
             match &definition.fact.key {
-                StaticString::Literal { value } if self.symbol_id(value.as_str()) != Some(key) => {
+                StaticString::Literal { value }
+                    if self.lookup_symbol(value.as_str()) != Some(key) =>
+                {
                     continue;
                 }
                 StaticString::Unknown => return Some(Symbol::Unknown),
@@ -943,133 +942,6 @@ impl<'a> Context<'a> {
             });
         }
         result
-    }
-
-    pub(super) fn prepare_registry_bindings(&mut self) {
-        use crate::semantic::{NamedBindingRole, SymbolOperand, TypeExpr};
-        let prepared: Vec<_> = self
-            .named
-            .registries
-            .iter()
-            .map(|(key, registries)| {
-                let targets: Vec<_> = registries
-                    .iter()
-                    .map(|registry| {
-                        let definition = &registry.definition;
-                        let NamedBindingRole::RegistryDefinition {
-                            receiver:
-                                SymbolOperand::Name {
-                                    expression: receiver,
-                                },
-                            target,
-                        } = &definition.fact.role
-                        else {
-                            return Ok(None);
-                        };
-                        let Some(annotation) = definition.owner.parameter_type(receiver) else {
-                            return Ok(None);
-                        };
-                        let receiver = crate::linker::value_flow::resolve_type(
-                            definition.owner,
-                            &TypeExpr::Named {
-                                name: annotation.to_owned(),
-                            },
-                            definition.fact.position,
-                            self,
-                            crate::linker::value_flow::SemanticLimits::default(),
-                        );
-                        let TypeTarget::External {
-                            module,
-                            import_line,
-                        } = receiver
-                        else {
-                            return Ok(None);
-                        };
-                        let expected = format!(
-                            "{}.{}",
-                            registry.receiver_type.module, registry.receiver_type.export
-                        );
-                        if (module != registry.receiver_type.module && module != expected)
-                            || !self.registry_receiver_import(
-                                definition.owner,
-                                annotation,
-                                &registry.receiver_type,
-                                import_line,
-                                definition.fact.position,
-                            )
-                        {
-                            return Ok(None);
-                        }
-                        let symbol = match target {
-                            SymbolOperand::Name { expression } => self.resolve_symbol(
-                                definition.owner,
-                                expression,
-                                definition.fact.position,
-                                SymbolRole::Callable,
-                            ),
-                            SymbolOperand::Node { id } => self
-                                .interner
-                                .lookup_node(self.by_id, id)
-                                .filter(|node| {
-                                    node.path == definition.owner.path
-                                        && matches!(node.kind.as_str(), "function" | "method")
-                                })
-                                .map_or(Symbol::Unknown, Symbol::Callable),
-                            SymbolOperand::Unknown => Symbol::Unknown,
-                        };
-                        match symbol {
-                            Symbol::Callable(node) => Ok(Some(node)),
-                            Symbol::Ambiguous => Err(()),
-                            _ => Ok(None),
-                        }
-                    })
-                    .collect();
-                (*key, targets)
-            })
-            .collect();
-        for (key, targets) in prepared {
-            if let Some(registries) = self.named.registries.get_mut(&key) {
-                for (registry, target) in registries.iter_mut().zip(targets) {
-                    registry.target = target;
-                }
-            }
-        }
-    }
-
-    fn registry_receiver_import(
-        &self,
-        owner: &'a Node,
-        annotation: &str,
-        expected: &languages::manifests::projections::ImportedReceiverType,
-        import_line: usize,
-        at: SourcePosition,
-    ) -> bool {
-        let (alias, member) = annotation.split_once('.').unwrap_or((annotation, ""));
-        let mut scope = owner.qualname.as_str();
-        loop {
-            for node in self.nodes_in_path(scope, &owner.path) {
-                let import = self
-                    .symbol_id(&node.id)
-                    .and_then(|node| self.imports.get(&node))
-                    .and_then(|imports| {
-                        self.symbol_id(alias).and_then(|alias| imports.get(&alias))
-                    });
-                if let Some(import) = import {
-                    return matches!(import, Imported::External(module, position, reference, _)
-                        if module == &expected.module
-                            && position.line == import_line && *position < at
-                            && reference.source == node.id
-                            && reference.module.as_deref() == Some(expected.module.as_str())
-                            && reference.alias.as_deref() == Some(alias)
-                            && ((member.is_empty() && reference.expression == expected.export)
-                                || (member == expected.export && reference.expression == expected.module)));
-                }
-            }
-            let Some((parent, _)) = scope.rsplit_once('.') else {
-                return false;
-            };
-            scope = parent;
-        }
     }
 
     pub(in crate::linker) fn with_member_state(
@@ -1148,9 +1020,12 @@ impl<'a> Context<'a> {
         node: &Node,
         alias: &str,
     ) -> Option<&Imported<'a>> {
-        self.symbol_id(&node.id)
+        self.lookup_symbol(&node.id)
             .and_then(|owner| self.imports.get(&owner))
-            .and_then(|aliases| self.symbol_id(alias).and_then(|alias| aliases.get(&alias)))
+            .and_then(|aliases| {
+                self.lookup_symbol(alias)
+                    .and_then(|alias| aliases.get(&alias))
+            })
     }
 
     pub(in crate::linker) fn member(

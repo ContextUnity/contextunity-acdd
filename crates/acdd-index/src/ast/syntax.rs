@@ -14,7 +14,8 @@ pub(crate) fn first_operand(node: Syntax<'_>) -> Option<Syntax<'_>> {
 
 /// Extracts child field text by field name.
 pub fn field<'a>(node: Syntax<'_>, source: &'a str, name: &str) -> Option<&'a str> {
-    node.child_by_field_name(name).map(|n| text(n, source))
+    node.child_by_field_name(name)
+        .map(|n| &source[n.byte_range()])
 }
 
 pub(crate) fn strip_outer_parentheses(value: &str) -> &str {
@@ -90,7 +91,7 @@ pub fn bounded_expression(value: &str) -> String {
     format!(
         "{}… [sha256:{}]",
         value.chars().take(256).collect::<String>(),
-        crate::commitments::hash(value.as_bytes())
+        acdd_core::format::sha256_hex(value.as_bytes())
     )
 }
 
@@ -146,7 +147,7 @@ pub(crate) fn collect<'tree, C: SyntaxCollector<'tree>>(
     root: Syntax<'tree>,
     mut collector: C,
 ) -> C::Output {
-    walk(root, &mut |node, entering| {
+    walk_in_order(root, false, &mut |node, entering| {
         if entering {
             collector.enter(node);
         } else {
@@ -154,11 +155,6 @@ pub(crate) fn collect<'tree, C: SyntaxCollector<'tree>>(
         }
     });
     collector.finish()
-}
-
-/// Delivers balanced enter/exit events in source order for standalone profile hooks.
-pub(crate) fn walk<'tree>(root: Syntax<'tree>, visitor: &mut impl FnMut(Syntax<'tree>, bool)) {
-    walk_in_order(root, false, visitor);
 }
 
 #[cfg(feature = "lang-vue")]
@@ -517,10 +513,6 @@ pub(crate) fn binding_names<'a>(node: Syntax<'_>, source: &'a str, out: &mut Has
 }
 
 impl<'source, 'tree> BindingCollector<'source, 'tree> {
-    pub(crate) fn new(node: Syntax<'tree>, source: &'source str) -> Self {
-        Self::new_with_kind(node, source, node.kind())
-    }
-
     pub(crate) fn new_with_kind(node: Syntax<'tree>, source: &'source str, kind: &str) -> Self {
         let is_callable = callable_scope_kind(kind);
         let is_module = matches!(
@@ -575,10 +567,6 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
             params: param_names,
             names: Default::default(),
         }
-    }
-
-    pub(crate) fn enter(&mut self, n: Syntax<'tree>) {
-        self.enter_with_kind(n, n.kind());
     }
 
     pub(crate) fn enter_with_kind(&mut self, n: Syntax<'tree>, kind: &str) {
@@ -667,10 +655,6 @@ impl<'source, 'tree> BindingCollector<'source, 'tree> {
     }
 }
 
-pub(crate) fn binding_scope(n: Syntax<'_>) -> bool {
-    binding_scope_kind(n.kind())
-}
-
 fn callable_scope_kind(kind: &str) -> bool {
     matches!(
         kind,
@@ -698,11 +682,12 @@ pub(crate) fn binding_scope_kind(kind: &str) -> bool {
     kind == "class_definition" || callable_scope_kind(kind)
 }
 
-pub(crate) fn bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {
-    let mut collector = BindingCollector::new(node, source);
-    walk(node, &mut |node, entering| {
+/// Extracts scope bindings for a syntax node.
+pub fn scope_bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {
+    let mut collector = BindingCollector::new_with_kind(node, source, node.kind());
+    walk_in_order(node, false, &mut |node, entering| {
         if entering {
-            collector.enter(node);
+            collector.enter_with_kind(node, node.kind());
         } else {
             collector.exit();
         }
@@ -726,11 +711,6 @@ pub fn symbol_name<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> {
         .or(inferred)
 }
 
-/// Extracts scope bindings for a syntax node.
-pub fn scope_bindings(node: Syntax<'_>, source: &str) -> ScopeBindings {
-    bindings(node, source)
-}
-
 pub(crate) fn parse_island(
     parser: &mut tree_sitter::Parser,
     input: &str,
@@ -751,4 +731,180 @@ pub(crate) fn parse_island(
         new_end_position: position,
     });
     Some(tree)
+}
+
+/// Whether identifiers of the language may be spelled with `\u` escapes.
+pub(super) fn supports_unicode_identifier_escapes(language_id: &str) -> bool {
+    matches!(
+        language_id,
+        "javascript"
+            | "typescript"
+            | "tsx"
+            | "vue"
+            | "java"
+            | "kotlin"
+            | "csharp"
+            | "rust"
+            | "python"
+            | "go"
+            | "c"
+            | "cpp"
+            | "php"
+    )
+}
+
+/// Whether a syntax node kind holds literal text (strings, characters, regexes, templates).
+pub(super) fn is_literal_container_kind(kind: &str) -> bool {
+    kind.contains("string")
+        || kind.contains("char")
+        || kind.contains("regex")
+        || kind.contains("template")
+        || kind.contains("heredoc")
+}
+
+/// Whether `token` is a reserved word of the language.
+pub(super) fn is_language_keyword(language_id: &str, token: &str) -> bool {
+    let common = matches!(
+        token,
+        "if" | "else"
+            | "for"
+            | "while"
+            | "loop"
+            | "break"
+            | "continue"
+            | "return"
+            | "import"
+            | "from"
+            | "export"
+            | "default"
+            | "class"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "impl"
+            | "interface"
+            | "type"
+            | "const"
+            | "let"
+            | "var"
+            | "async"
+            | "await"
+            | "try"
+            | "catch"
+            | "finally"
+            | "throw"
+            | "new"
+            | "in"
+            | "as"
+            | "is"
+            | "of"
+            | "true"
+            | "false"
+            | "null"
+            | "self"
+            | "this"
+            | "super"
+            | "static"
+            | "public"
+            | "private"
+            | "protected"
+            | "void"
+            | "switch"
+            | "case"
+    );
+    if common {
+        return true;
+    }
+    match language_id {
+        "rust" => matches!(
+            token,
+            "fn" | "pub"
+                | "mut"
+                | "mod"
+                | "use"
+                | "crate"
+                | "match"
+                | "where"
+                | "ref"
+                | "move"
+                | "dyn"
+                | "unsafe"
+                | "extern"
+                | "Self"
+                | "macro_rules"
+        ),
+        "python" => matches!(
+            token,
+            "def"
+                | "lambda"
+                | "pass"
+                | "yield"
+                | "raise"
+                | "with"
+                | "None"
+                | "True"
+                | "False"
+                | "and"
+                | "or"
+                | "not"
+                | "elif"
+                | "except"
+                | "global"
+                | "nonlocal"
+                | "assert"
+                | "del"
+        ),
+        "typescript" | "javascript" | "vue" => matches!(
+            token,
+            "function"
+                | "undefined"
+                | "typeof"
+                | "instanceof"
+                | "delete"
+                | "yield"
+                | "declare"
+                | "namespace"
+                | "readonly"
+                | "implements"
+                | "extends"
+                | "abstract"
+                | "keyof"
+                | "infer"
+        ),
+        "go" => matches!(
+            token,
+            "func"
+                | "package"
+                | "defer"
+                | "go"
+                | "chan"
+                | "select"
+                | "range"
+                | "map"
+                | "fallthrough"
+                | "nil"
+        ),
+        "java" | "kotlin" | "csharp" => matches!(
+            token,
+            "extends"
+                | "implements"
+                | "package"
+                | "final"
+                | "abstract"
+                | "synchronized"
+                | "volatile"
+                | "transient"
+                | "native"
+                | "fun"
+                | "val"
+                | "object"
+                | "when"
+                | "internal"
+                | "override"
+                | "sealed"
+                | "using"
+                | "namespace"
+        ),
+        _ => false,
+    }
 }

@@ -8,7 +8,7 @@ use crate::languages::{
     profile::{LanguageProfile, TreeExtractor},
     routes, types,
 };
-use crate::models::{details::NodeDetailKey, tags::NodeKind, Facts};
+use crate::models::{tags::NodeKind, Facts};
 use crate::typed_facts::{FlowStore, TypedFacts};
 use acdd_core::contracts::facts::FileRole;
 use anyhow::{Context, Result};
@@ -28,63 +28,16 @@ pub(crate) fn compact_node_details(facts: &mut Facts, path: &str) {
         *declarations_per_line.entry(node.line).or_insert(0usize) += 1;
     }
     for node in facts.nodes.iter_mut().filter(|node| node.path == path) {
-        let empty = if let Some(details) = node.details.as_object_mut() {
-            // A default export is public: persist one visibility answer for every reader.
-            if details.get(NodeDetailKey::DEFAULT_EXPORT) == Some(&serde_json::Value::Bool(true)) {
-                details.insert(
-                    NodeDetailKey::IS_PUBLIC.into(),
-                    serde_json::Value::Bool(true),
-                );
-            }
-            details.retain(|key, value| match key.as_str() {
-                "value_flow" => !value.is_null(),
-                "bindings" | "rebindings" => {
-                    !value.as_array().is_some_and(|values| values.is_empty())
-                }
-                // A persisted field `is_public: false` is the positive module-private fact;
-                // producers omit it for restricted or unknown field visibility.
-                "is_public" => {
-                    value != &serde_json::Value::Bool(false) || node.kind == NodeKind::Field
-                }
-                k if k == NodeDetailKey::ASYNC
-                    || k == NodeDetailKey::DEFAULT_EXPORT
-                    || k == "is_method" =>
-                {
-                    value != &serde_json::Value::Bool(false)
-                }
-                "is_static" => value != &serde_json::Value::Bool(false),
-                _ => true,
-            });
-            let has_other_details = details.keys().any(|key| key != "column");
-            let keep_column = !matches!(
-                node.kind.as_str(),
-                k if k == NodeKind::Function.as_str() || k == NodeKind::Method.as_str()
-            ) || has_other_details
-                || details
-                    .get("column")
-                    .and_then(serde_json::Value::as_u64)
-                    .is_some_and(|column| column > 0)
-                || declarations_per_line
-                    .get(&node.line)
-                    .is_some_and(|count| *count > 1);
-            if !keep_column {
-                details.remove("column");
-            }
-            details.is_empty()
-        } else {
-            false
-        };
-        if empty && node.native_semantic.is_none() {
-            node.details = serde_json::Value::Null;
-        }
+        let shares_line = declarations_per_line
+            .get(&node.line)
+            .is_some_and(|count| *count > 1);
+        node.compact_details(shares_line);
     }
 }
 
 pub(crate) fn clear_direct_module_markers(facts: &mut Facts) {
-    for node in &mut facts.nodes {
-        if let Some(details) = node.details.as_object_mut() {
-            details.remove("entrypoint_direct_module");
-        }
+    for node in facts.nodes_mut() {
+        node.take_detail("entrypoint_direct_module");
     }
 }
 
@@ -124,7 +77,10 @@ pub(crate) fn extract_tree_with_language_context(
     facts: &mut Facts,
     flows: Option<&mut FlowStore>,
 ) -> ScopeBindings {
-    let rule_ir = ctx.language_context.bind_rule_ir(&ctx.root.language());
+    let rule_ir = ctx
+        .language_context
+        .rule_ir
+        .bind(&ctx.root.language(), ctx.language_context);
     let route_context = if ctx.profile.route_extraction_enabled() {
         routes::RouteContext::prepare(ctx.root, ctx.source, ctx.language_context)
     } else {
@@ -278,6 +234,7 @@ pub(crate) fn parse_file_typed(
     file_role: FileRole,
 ) -> Result<()> {
     let tree = parse_tree(profile, path, source)?;
+    let (facts, flows) = typed.parts_mut();
     extract_tree_with_language_context(
         TreeExtractContext {
             profile,
@@ -289,8 +246,8 @@ pub(crate) fn parse_file_typed(
             language_context,
             file_role,
         },
-        &mut typed.facts,
-        Some(&mut typed.flows),
+        facts,
+        Some(flows),
     );
     typed.project_named_selectors();
     Ok(())

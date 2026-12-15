@@ -341,7 +341,7 @@ impl DependencyRegistry {
             } else {
                 let mut context = self.build_language_context(path);
                 if !self.rule_ir.contains_key(workspace_path(path).0) {
-                    context.rule_ir = RuleIRHandle::prepare(&context);
+                    context.rule_ir = RuleIRHandle::default();
                 }
                 let context = Arc::new(context);
                 LEGACY_LANGUAGE_CONTEXT_CACHE.with(|cache| {
@@ -521,10 +521,7 @@ impl DependencyRegistry {
                 continue;
             }
             let mut context = self.build_language_context(&path);
-            let rule_ir = self
-                .rule_ir
-                .entry(key.0.clone())
-                .or_insert_with(|| RuleIRHandle::prepare(&context));
+            let rule_ir = self.rule_ir.entry(key.0.clone()).or_default();
             context.rule_ir = rule_ir.clone();
             self.language_contexts.insert(key, Arc::new(context));
         }
@@ -719,8 +716,8 @@ impl DependencyRegistry {
     /// Existing scoped policy relation used by both linking and selective hydration.
     pub fn named_scope_admits(&self, consumer: &str, provider: &str, domain: &str) -> bool {
         use crate::languages::manifests::{projections::NamedBindingForm, syntax::SyntaxOperation};
-        let provider_scope = named_binding_scope(provider, self);
-        if named_binding_scope(consumer, self) == provider_scope {
+        let provider_scope = named_binding_project(provider, self);
+        if named_binding_project(consumer, self) == provider_scope {
             return true;
         }
         self.language_context_for_path(consumer)
@@ -734,7 +731,7 @@ impl DependencyRegistry {
                         binding: NamedBindingForm::CallReference { provider_scopes, .. },
                     } if configured == domain
                         && provider_scopes.iter().any(|scope| {
-                            self.named_provider_scope(scope) == Some(provider_scope.as_str())
+                            self.named_provider_scope(scope) == Some(provider_scope)
                         })
                 )
             })
@@ -763,11 +760,6 @@ pub(crate) fn named_binding_project<'a>(
         .filter_map(|family| dependencies.nearest_manifest_scope_for_path(family, path))
         .max_by_key(|scope| scope.len())
         .unwrap_or(workspace_path(path).0)
-}
-
-/// Computes named binding scope for a file path.
-pub fn named_binding_scope(path: &str, dependencies: &DependencyRegistry) -> String {
-    named_binding_project(path, dependencies).to_owned()
 }
 
 pub(crate) fn component_environment_config_path(

@@ -6,7 +6,7 @@ use super::runtime::{
 };
 use super::shared::{
     assign_file_component, extract_typed_source_with_digest, file_role_classifier,
-    hash_source_bytes, open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
+    open_and_read_verified_source, EXTRACTION_MEMORY_MULTIPLIER,
 };
 use super::staging::consume_pipeline_results;
 use crate::models::SourceSnapshotMismatch;
@@ -64,7 +64,7 @@ fn extract_candidate(
         ))
         .into());
     }
-    let source_digest = hash_source_bytes(source);
+    let source_digest = acdd_core::format::sha256_hex(source.as_bytes());
     let role = classifier.classify(&candidate.path);
     let file = candidate.into_entry(source_digest, role);
     let (key, cache_limit) = extraction_cache_key_and_limit(

@@ -1,10 +1,11 @@
 use super::framework_packs;
+use super::parser::filename_matches;
 use super::parsers::MANIFEST_PARSERS;
 #[cfg(any(test, feature = "test-support"))]
 use super::registry::WorkspaceManifestSources;
 use super::registry::{
-    finish_registry, join_workspace_root, read_confined_manifest_string,
-    record_family_dependencies, DependencyRegistry, ManifestEntrypoint, ManifestSnapshots,
+    join_workspace_root, read_confined_manifest_string, DependencyRegistry, ManifestEntrypoint,
+    ManifestSnapshots,
 };
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
@@ -101,7 +102,7 @@ impl DependencyRegistry {
                 }
             }
         }
-        finish_registry(registry, snapshots)
+        registry.finish(snapshots)
     }
 
     /// Projects the serialized effective framework manifest and python dependency declaration for `path` and `pack`.
@@ -235,7 +236,7 @@ impl DependencyRegistry {
                 &mut snapshots,
             )?;
         }
-        finish_registry(registry, snapshots)
+        registry.finish(snapshots)
     }
 }
 
@@ -337,7 +338,7 @@ fn record_dependency_manifest(
                 continue;
             }
             parsed_families.push(family);
-            record_family_dependencies(registry, family, &scope, &origin, &parsed.dependencies);
+            registry.record_family_dependencies(family, &scope, &origin, &parsed.dependencies);
         }
     }
 }
@@ -408,7 +409,10 @@ fn walked_manifest_paths(root: &Path, ignored_names: BTreeSet<String>) -> Vec<Pa
 
 /// Reports whether a filename matches any registered parser manifest pattern.
 pub fn is_dependency_manifest_filename(filename: &str) -> bool {
-    MANIFEST_PARSERS
-        .iter()
-        .any(|parser| parser.matches_filename(filename))
+    MANIFEST_PARSERS.iter().any(|parser| {
+        parser
+            .filenames()
+            .iter()
+            .any(|pattern| filename_matches(pattern, filename))
+    })
 }

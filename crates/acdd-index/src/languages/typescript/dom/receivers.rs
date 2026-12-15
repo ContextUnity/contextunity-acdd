@@ -174,12 +174,6 @@ fn scope_chain_shadowed(
     })
 }
 
-pub(super) fn array_type_shadowed(node: Syntax<'_>, file: &FileContext) -> bool {
-    scope_chain_shadowed(node, file, |state, scope| {
-        state.shadowed_array_type_scopes.contains(&scope)
-    })
-}
-
 fn element_type_from_annotation<'a>(
     annotation: Syntax<'_>,
     arrow: Syntax<'_>,
@@ -200,7 +194,11 @@ fn element_type_from_annotation<'a>(
                 return None;
             }
             let arguments = annotation.child_by_field_name("type_arguments")?;
-            if arguments.named_child_count() != 1 || array_type_shadowed(arrow, file) {
+            if arguments.named_child_count() != 1
+                || scope_chain_shadowed(arrow, file, |state, scope| {
+                    state.shadowed_array_type_scopes.contains(&scope)
+                })
+            {
                 return None;
             }
             arguments.named_child(0)?

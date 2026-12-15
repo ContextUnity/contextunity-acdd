@@ -1,4 +1,4 @@
-use super::places::{Place, PlaceFrames, PlaceVocab, ELEMENT_SEGMENT};
+use super::places::{FrameSites, Place, PlaceScopes, PlaceVocab, ELEMENT_SEGMENT};
 use super::syntax::{text, Syntax};
 use crate::models::{Edge, Facts, Node, Reference};
 
@@ -33,7 +33,7 @@ pub(crate) fn reference(facts: &mut Facts, owner: &str, expression: &str, kind: 
     if expression.is_empty() || expression == "_" {
         return;
     }
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         source: owner.into(),
         expression: expression.into(),
         kind: kind.into(),
@@ -111,7 +111,7 @@ fn type_references_impl(
                         .references
                         .last_mut()
                         .expect("reference was pushed")
-                        .column = position.column;
+                        .set_column(position.column);
                 }
             }
             "type_identifier" | "identifier" => {
@@ -137,7 +137,7 @@ fn type_references_impl(
                             .references
                             .last_mut()
                             .expect("reference was pushed")
-                            .column = position.column;
+                            .set_column(position.column);
                     }
                 }
             }
@@ -254,7 +254,7 @@ fn add_field(
         return n.id.clone();
     }
     let id = crate::models::NodeId::new("field", owner.path, line, &qualname).to_string();
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         native_semantic: None,
         id: id.clone(),
         kind: crate::models::tags::NodeKind::Field,
@@ -269,7 +269,7 @@ fn add_field(
         generated: false,
         details: serde_json::Value::Null,
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: owner.id.into(),
         dst: id.clone(),
         kind: "contains".into(),
@@ -300,11 +300,11 @@ fn writes_operand(node: Syntax<'_>, source: &str, shape: &MutationShape) -> bool
             .is_some_and(|op| shape.unary_writes.contains(&text(op, source)))
 }
 
-pub(crate) fn mutation(
+pub(crate) fn mutation<F: AsRef<FrameSites> + AsMut<FrameSites>>(
     span: RelationSpan<'_, '_>,
     facts: &mut Facts,
     shape: &MutationShape,
-    (places, ancestors): (&mut PlaceFrames, &[Syntax<'_>]),
+    (mut places, ancestors): (PlaceScopes<'_, F>, &[Syntax<'_>]),
 ) {
     let node = span.node;
     places.record(&shape.places, (node, ancestors), span.source);
@@ -402,7 +402,7 @@ pub(crate) fn mutation(
         );
         // Annotation-only declarations (`balance: int`) declare the field but store nothing.
         if stores {
-            facts.edges.push(Edge {
+            facts.push_edge(Edge {
                 src: p_id,
                 dst: id,
                 kind: "mutates".into(),

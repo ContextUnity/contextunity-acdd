@@ -143,10 +143,13 @@ pub(super) fn pass_through(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
+    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     with_graph(conn, index, |index, nodes, edges| {
-        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
+        universal::collect_pass_through_violations(
+            conn, index, nodes, edges, cfg, sources, violations,
+        );
     })
 }
 

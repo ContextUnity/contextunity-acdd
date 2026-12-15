@@ -3,15 +3,20 @@ use super::paths::pattern_identifier;
 use super::types::{static_name, type_expr_inner};
 use crate::ast::syntax::text;
 use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 mod calls;
 mod closures;
-mod evaluated;
-use evaluated::{kid, value_expr_within_depth, Evaluated};
 
 const MAX_ADAPTER_CHAIN_DEPTH: usize = 7;
+
+/// Values of the child expressions a handler combines, keyed by syntax node id.
+type Evaluated = HashMap<usize, ValueExpr>;
+
+fn kid(done: &Evaluated, node: Node<'_>) -> ValueExpr {
+    done.get(&node.id()).cloned().unwrap_or(ValueExpr::Unknown)
+}
 
 pub(in super::super) fn value(node: Node<'_>, source: &str) -> ValueExpr {
     let file_facts = file_macro_facts(node, source);
@@ -202,7 +207,7 @@ fn combine(
             .and_then(|name| static_name(name, source))
             .map_or(ValueExpr::Unknown, |callee| ValueExpr::Construct { callee }),
         "macro_invocation" => macro_invocation_expr(node, source, shadowed_macros),
-        "call_expression" => calls::call_expression_expr(node, source, done),
+        "call_expression" => calls::call_expression_expr(node, source, &|child| kid(done, child)),
         "index_expression" => index_value_expr(node, done),
         "field_expression" => field_value_expr(node, source, done),
         "identifier" | "self" | "scoped_identifier" => ValueExpr::Alias {
@@ -615,7 +620,7 @@ fn block_tail_expr<'a>(node: Node<'a>) -> Option<Node<'a>> {
 }
 
 pub(super) fn sanitize_binding_value(value: ValueExpr) -> ValueExpr {
-    if value_expr_within_depth(&value, 0) {
+    if value.within_nesting_bound(0) {
         value
     } else {
         ValueExpr::Unknown

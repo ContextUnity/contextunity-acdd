@@ -689,7 +689,11 @@ impl CompiledSyntaxGrammar {
 
     /// The string-literal or string-test role of `kind_id`, when the profile declares one.
     pub(crate) fn string_role(&self, kind_id: u16) -> Option<StringRole> {
-        self.classify(kind_id).and_then(|kind| kind.string_role)
+        self.kinds
+            .get(usize::from(kind_id))
+            .copied()
+            .flatten()
+            .and_then(|kind| kind.string_role)
     }
 
     pub(crate) fn string_literals(&self) -> Option<&'static StringLiteralSpec> {

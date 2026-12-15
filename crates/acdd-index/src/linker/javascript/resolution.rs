@@ -107,7 +107,7 @@ pub(in crate::linker) fn has_returned_object_builtin_this_member(
     let (Some(field), None) = (fields.next(), fields.next()) else {
         return false;
     };
-    let Some(value_flow::TypeTarget::Builtin(receiver)) = input.value_flow.return_type(field)
+    let Some(value_flow::TypeTarget::Builtin(receiver)) = input.value_flow.return_type(field, None)
     else {
         return false;
     };

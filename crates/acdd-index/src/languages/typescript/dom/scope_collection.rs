@@ -3,8 +3,7 @@ use crate::ast::syntax::{field, text, Syntax};
 use crate::languages::context::FileContext;
 use crate::languages::typescript::scope_facts::{
     self, collect_array_shadow_fact, collect_dom_global_shadow_fact, collect_pattern_binding_names,
-    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_require,
-    written_identifier,
+    collect_rebound_parameter_fact, nearest_binding_scope, pattern_binds_name, written_identifier,
 };
 
 fn record_dom_local_writes(node: Syntax<'_>, source: &str, file: &mut FileContext) {
@@ -91,15 +90,15 @@ pub(in super::super) fn collect_scope_facts(
         let (binding, var_scoped) = match node.kind() {
             "variable_declarator" => (
                 node.child_by_field_name("name")
-                    .is_some_and(|name| pattern_binds_require(name, source)),
+                    .is_some_and(|name| pattern_binds_name(name, source, "require")),
                 node.parent()
                     .is_some_and(|parent| parent.kind() == "variable_declaration"),
             ),
             "formal_parameters" | "required_parameter" | "optional_parameter"
-            | "formal_parameter" => (pattern_binds_require(node, source), true),
+            | "formal_parameter" => (pattern_binds_name(node, source, "require"), true),
             "arrow_function" => (
                 node.child_by_field_name("parameter")
-                    .is_some_and(|parameter| pattern_binds_require(parameter, source)),
+                    .is_some_and(|parameter| pattern_binds_name(parameter, source, "require")),
                 true,
             ),
             "function_expression" | "generator_function" | "generator_function_expression" => (
@@ -110,10 +109,10 @@ pub(in super::super) fn collect_scope_facts(
                 field(node, source, "name").is_some_and(|name| name.trim() == "require"),
                 false,
             ),
-            "import_statement" => (import_binds_require(node, source), false),
+            "import_statement" => (import_binds_name(node, source, "require"), false),
             "catch_clause" => (
                 node.child_by_field_name("parameter")
-                    .is_some_and(|pattern| pattern_binds_require(pattern, source)),
+                    .is_some_and(|pattern| pattern_binds_name(pattern, source, "require")),
                 false,
             ),
             _ => (false, false),
@@ -193,10 +192,6 @@ pub(super) fn import_binds_name(node: Syntax<'_>, source: &str, name: &str) -> b
         stack.extend(current.named_children(&mut cursor));
     }
     false
-}
-
-pub(super) fn import_binds_require(node: Syntax<'_>, source: &str) -> bool {
-    import_binds_name(node, source, "require")
 }
 
 pub(in super::super) fn has_type_import_modifier(node: Syntax<'_>) -> bool {

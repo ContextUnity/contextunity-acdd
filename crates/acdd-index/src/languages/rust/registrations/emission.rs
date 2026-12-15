@@ -50,8 +50,7 @@ fn emit_pending(
         if !state.signals.is_empty() {
             facts
                 .activation_signals
-                .syntax_attributes
-                .extend(std::mem::take(&mut state.signals));
+                .record(std::mem::take(&mut state.signals));
         }
         let Some(list) = state.pending.get(&ctx.node.start_byte()) else { return };
         let Some(m) = facts.nodes.first() else { return };
@@ -145,8 +144,7 @@ fn emit_pending(
             if facts.nodes.iter().any(|n| n.id == id) {
                 continue;
             }
-            facts.pending_flow_nodes.push(facts.nodes.len());
-            facts.nodes.push(Node {
+            facts.push_deferred_node(Node {
                 native_semantic: None,
                 id: id.clone(),
                 kind,
@@ -160,7 +158,7 @@ fn emit_pending(
                 generated: false,
                 details,
             });
-            facts.edges.push(Edge {
+            facts.push_edge(Edge {
                 src: mod_id.clone(),
                 dst: id.clone(),
                 kind: "contains".into(),
@@ -170,7 +168,7 @@ fn emit_pending(
                 confidence: "exact".into(),
             });
             if let Some(dst) = direct_dst {
-                facts.edges.push(Edge {
+                facts.push_edge(Edge {
                     src: id,
                     dst,
                     kind: "handles".into(),

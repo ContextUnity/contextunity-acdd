@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+pub use acdd_core::format::sha256_hex as digest;
 pub use acdd_core::fs::{canonical_root, checked_child, safe_relative};
 use rayon::prelude::*;
 
@@ -217,11 +218,6 @@ pub(crate) fn bounded_batch_size(
     ((memory_budget.max(1) / estimated_item_bytes)
         .max(1)
         .min(max_items.max(1) as u64)) as usize
-}
-
-/// Computes the SHA-256 digest of file bytes.
-pub fn digest(bytes: &[u8]) -> String {
-    acdd_core::format::sha256_hex(bytes)
 }
 
 /// Reads a confined file entry and skips files that cannot be indexed.

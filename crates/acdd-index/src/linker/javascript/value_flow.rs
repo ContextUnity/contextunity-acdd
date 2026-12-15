@@ -48,7 +48,7 @@ pub(in crate::linker) fn evaluate_call<'a>(
             let (base_receiver, fields) =
                 receiver_expr.split_once('.').unwrap_or((receiver_expr, ""));
             let mut target = index
-                .lookup_tracked(owner, base_receiver, at, trace)
+                .lookup(owner, base_receiver, at, trace)
                 .cloned()
                 .or_else(|| {
                     match resolver.resolve_symbol(owner, base_receiver, at, SymbolRole::Type) {
@@ -59,7 +59,7 @@ pub(in crate::linker) fn evaluate_call<'a>(
             for field in fields.split('.').filter(|field| !field.is_empty()) {
                 let next = match target.as_ref() {
                     Some(TypeTarget::Local(class)) => {
-                        index.field_type_tracked(class, field, trace).cloned()
+                        index.field_type(class, field, trace).cloned()
                     }
                     Some(TypeTarget::Builtin(name)) => resolver
                         .property_type(owner, name, field)

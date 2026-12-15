@@ -65,11 +65,6 @@ impl IndexError {
         Err(Self::OperationInterrupted("graph query exceeds two second budget".to_owned()).into())
     }
 
-    /// Typed row-budget overrun carrying the caller's guidance text.
-    pub(crate) fn row_budget(msg: &str) -> anyhow::Error {
-        Self::RowBudgetExceeded(msg.to_owned()).into()
-    }
-
     /// Returns `true` when the error indicates the code-map index must be rebuilt.
     pub fn is_rebuild_required(&self) -> bool {
         matches!(self, Self::RebuildRequired(_))

@@ -46,6 +46,13 @@ pub(super) struct ModelIndex {
 }
 
 impl ModelIndex {
+    /// Remembers the resolved base chain of class `id`.
+    pub(super) fn remember(&mut self, id: String, resolved: Vec<String>) {
+        self.cache.insert(id, resolved);
+    }
+}
+
+impl ModelIndex {
     pub(super) fn build(facts: &Facts, factories: HashMap<String, Vec<(String, usize)>>) -> Self {
         let mut result = Self {
             factories,

@@ -598,7 +598,7 @@ impl<'a, 'tree> SyntaxContext<'a, 'tree> {
         alias: Option<String>,
         module: Option<String>,
     ) {
-        facts.references.push(Reference {
+        facts.push_reference(Reference {
             source: self.owner.into(),
             dynamic: false,
             expression,
@@ -749,7 +749,7 @@ pub fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_imports: boo
     } else {
         None
     };
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         source: ctx.owner.into(),
         dynamic: !callee
             .chars()

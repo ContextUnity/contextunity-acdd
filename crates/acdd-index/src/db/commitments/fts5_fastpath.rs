@@ -21,34 +21,21 @@ fn fts5_segment_rowid(segid: i64, pgno: i64) -> Option<i64> {
     segid.checked_shl(37)?.checked_add(pgno)
 }
 
-fn decode_fts5_varint(bytes: &[u8]) -> Option<(u64, usize)> {
+/// Reads one FTS5 varint at `*at`, advances `at` past it, and narrows it to `T`.
+fn next_varint<T: TryFrom<u64>>(bytes: &[u8], at: &mut usize) -> Option<T> {
+    let bytes = bytes.get(*at..)?;
     let mut val = 0u64;
     for i in 0..8 {
         let b = *bytes.get(i)?;
         val = (val << 7) | u64::from(b & 0x7f);
         if b & 0x80 == 0 {
-            return Some((val, i + 1));
+            *at += i + 1;
+            return T::try_from(val).ok();
         }
     }
-    let b8 = *bytes.get(8)?;
-    Some(((val << 8) | u64::from(b8), 9))
-}
-
-fn decode_fts5_varint32(bytes: &[u8]) -> Option<(u32, usize)> {
-    let (v, n) = decode_fts5_varint(bytes)?;
-    Some((u32::try_from(v).ok()?, n))
-}
-
-fn next_v32(s: &[u8], i: &mut usize) -> Option<u32> {
-    let (value, n) = decode_fts5_varint32(s.get(*i..)?)?;
-    *i += n;
-    Some(value)
-}
-
-fn next_v64(s: &[u8], i: &mut usize) -> Option<u64> {
-    let (value, n) = decode_fts5_varint(s.get(*i..)?)?;
-    *i += n;
-    Some(value)
+    val = (val << 8) | u64::from(*bytes.get(8)?);
+    *at += 9;
+    T::try_from(val).ok()
 }
 
 fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
@@ -60,31 +47,31 @@ fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
     if v2 {
         i += 4;
     }
-    let n_level = next_v32(s, &mut i)?;
-    let mut n_segment = next_v32(s, &mut i)?;
+    let n_level = next_varint::<u32>(s, &mut i)?;
+    let mut n_segment = next_varint::<u32>(s, &mut i)?;
     if n_level > FTS5_MAX_SEGMENT || n_segment > FTS5_MAX_SEGMENT {
         return None;
     }
-    let _write_counter = next_v64(s, &mut i)?;
+    let _write_counter = next_varint::<u64>(s, &mut i)?;
     let mut segments = Vec::with_capacity(n_segment as usize);
     for _ in 0..n_level {
-        let n_merge = next_v32(s, &mut i)?;
-        let n_total = next_v32(s, &mut i)?;
+        let n_merge = next_varint::<u32>(s, &mut i)?;
+        let n_total = next_varint::<u32>(s, &mut i)?;
         if n_total < n_merge || n_segment < n_total {
             return None;
         }
         n_segment -= n_total;
         let level_start = segments.len();
         for _ in 0..n_total {
-            let segid = next_v32(s, &mut i)?;
-            let pgno_first = next_v32(s, &mut i)?;
-            let pgno_last = next_v32(s, &mut i)?;
+            let segid = next_varint::<u32>(s, &mut i)?;
+            let pgno_first = next_varint::<u32>(s, &mut i)?;
+            let pgno_last = next_varint::<u32>(s, &mut i)?;
             if v2 {
-                let _ = next_v64(s, &mut i)?;
-                let _ = next_v64(s, &mut i)?;
-                let n_pg_tomb = next_v32(s, &mut i)?;
-                let n_entry_tomb = next_v64(s, &mut i)?;
-                let _ = next_v64(s, &mut i)?;
+                let _ = next_varint::<u64>(s, &mut i)?;
+                let _ = next_varint::<u64>(s, &mut i)?;
+                let n_pg_tomb = next_varint::<u32>(s, &mut i)?;
+                let n_entry_tomb = next_varint::<u64>(s, &mut i)?;
+                let _ = next_varint::<u64>(s, &mut i)?;
                 if n_pg_tomb > 0 || n_entry_tomb > 0 {
                     return None;
                 }
@@ -132,7 +119,7 @@ impl Fts5SegCursor<'_> {
         self.eod = if sz >= p.len() {
             p.len() + 1
         } else {
-            usize::try_from(next_v32(p, &mut self.pgidx)?).ok()?
+            usize::try_from(next_varint::<u32>(p, &mut self.pgidx)?).ok()?
         };
         Some(true)
     }
@@ -143,7 +130,7 @@ impl Fts5SegCursor<'_> {
         if !(4..=p.len()).contains(&sz) || self.off >= sz {
             return None;
         }
-        let n_new = usize::try_from(next_v32(&p[..sz], &mut self.off)?).ok()?;
+        let n_new = usize::try_from(next_varint::<u32>(&p[..sz], &mut self.off)?).ok()?;
         let end = self.off.checked_add(n_new)?;
         if n_new == 0 || n_keep > self.term.len() || end > sz {
             return None;
@@ -156,7 +143,7 @@ impl Fts5SegCursor<'_> {
         } else {
             self.eod = self
                 .eod
-                .checked_add(usize::try_from(next_v32(p, &mut self.pgidx)?).ok()?)?;
+                .checked_add(usize::try_from(next_varint::<u32>(p, &mut self.pgidx)?).ok()?)?;
         }
         loop {
             let p = self.pages.get(self.leaf)?;
@@ -165,7 +152,7 @@ impl Fts5SegCursor<'_> {
                 return None;
             }
             if self.off < sz {
-                self.rowid = next_v64(&p[..sz], &mut self.off)? as i64;
+                self.rowid = next_varint::<u64>(&p[..sz], &mut self.off)? as i64;
                 break;
             }
             self.next_page()?;
@@ -180,7 +167,7 @@ impl Fts5SegCursor<'_> {
         if self.off >= sz || sz > p.len() {
             return None;
         }
-        let n = next_v32(&p[..sz], &mut self.off)?;
+        let n = next_varint::<u32>(&p[..sz], &mut self.off)?;
         Some((usize::try_from(n >> 1).ok()?, n & 1 != 0))
     }
 }
@@ -252,13 +239,13 @@ fn decode_fts5_doc_postings(
     let mut pos_off = 0usize;
     let (mut cur_col, mut cur_off) = (0u32, 0u32);
     while pos_off < poslist.len() {
-        let val = next_v32(poslist, &mut pos_off)?;
+        let val = next_varint::<u32>(poslist, &mut pos_off)?;
         if val == 0 {
             return None;
         }
         if val == 1 {
-            cur_col = next_v32(poslist, &mut pos_off)?;
-            cur_off = next_v32(poslist, &mut pos_off)?.checked_sub(2)?;
+            cur_col = next_varint::<u32>(poslist, &mut pos_off)?;
+            cur_off = next_varint::<u32>(poslist, &mut pos_off)?.checked_sub(2)?;
         } else {
             cur_off = cur_off.checked_add(val - 2)?;
         }
@@ -286,18 +273,18 @@ fn advance_term_or_delta(
     check_first_be: bool,
 ) -> Option<bool> {
     if off >= cursor.eod {
-        let (ft_off, _) = decode_fts5_varint32(page.get(sz..)?)?;
+        let ft_off = next_varint::<u32>(page, &mut { sz })?;
         let n_keep = if off == usize::try_from(ft_off).ok()? {
             0
         } else {
-            usize::try_from(next_v32(&page[..sz], &mut off)?).ok()?
+            usize::try_from(next_varint::<u32>(&page[..sz], &mut off)?).ok()?
         };
         cursor.off = off;
         cursor.load_term(n_keep)?;
     } else {
         let first = usize::from(u16::from_be_bytes([page[0], page[1]]));
         let start = off;
-        let value = next_v64(&page[..sz], &mut off)?;
+        let value = next_varint::<u64>(&page[..sz], &mut off)?;
         cursor.rowid = if check_first_be && start == first {
             value as i64
         } else {
@@ -352,7 +339,8 @@ fn decode_fts5_segment_pages(pages: &[Vec<u8>], state: &mut Fts5DecodeState<'_>)
     if sz_leaf0 < 4 || sz_leaf0 >= first_page.len() {
         return None;
     }
-    let (first_term_off, n_ft) = decode_fts5_varint32(first_page.get(sz_leaf0..)?)?;
+    let mut pgidx = sz_leaf0;
+    let first_term_off = next_varint::<u32>(first_page, &mut pgidx)?;
     if first_term_off != 4 {
         return None;
     }
@@ -360,7 +348,7 @@ fn decode_fts5_segment_pages(pages: &[Vec<u8>], state: &mut Fts5DecodeState<'_>)
         pages,
         leaf: leaf_idx,
         off: 4,
-        pgidx: sz_leaf0 + n_ft,
+        pgidx,
         eod: usize::try_from(first_term_off).ok()?,
         term: Vec::new(),
         rowid: 0,

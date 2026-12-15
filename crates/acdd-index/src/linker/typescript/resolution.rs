@@ -150,7 +150,7 @@ pub(in crate::linker) fn property_reference<'a>(
     }
 
     let at = reference.position();
-    let target = input.value_flow.lookup(owner, receiver, at);
+    let target = input.value_flow.lookup(owner, receiver, at, None);
     let object_factory = input
         .semantic_context
         .factory_member_receiver(owner, receiver, at);

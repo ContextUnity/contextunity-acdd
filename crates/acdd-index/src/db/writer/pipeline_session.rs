@@ -1,5 +1,6 @@
 use super::{
-    ingest::{LocalFactsBatchWriter, StatementSkeletonsBatchWriter},
+    batch::MultiValueBatch,
+    ingest::{LocalFactsBatchWriter, StatementSkeletonsBatchWriter, STATEMENT_SKELETONS_INSERT},
     payload_store::PayloadStore,
     temp_table::TempTableGuard,
 };
@@ -17,10 +18,12 @@ pub struct PipelineDbSession {
 }
 
 impl PipelineDbSession {
-    /// Opens an existing admitted code-map database for delta indexing.
-    pub fn open_admitted(db: &Path, root: &Path) -> Result<Self> {
+    /// Opens an existing admitted code-map database for delta indexing and reads the policy it was
+    /// admitted under.
+    pub fn open_admitted(db: &Path, root: &Path) -> Result<(Self, Adapter)> {
         let connection = db_reader::open(db, root)?;
-        Ok(Self { connection })
+        let adapter = db_reader::read_policy(root, &connection)?;
+        Ok((Self { connection }, adapter))
     }
 
     pub(crate) fn from_connection(connection: Connection) -> Self {
@@ -46,10 +49,6 @@ impl PipelineDbSession {
             .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
                 row.get::<_, String>(0)
             })?)
-    }
-
-    pub fn read_policy(&self, root: &Path) -> Result<Adapter> {
-        db_reader::read_policy(root, &self.connection)
     }
 
     pub fn inventory_snapshot(&self) -> Result<Vec<FileEntry>> {
@@ -165,8 +164,10 @@ impl<'a> PipelineStagingSession<'a> {
             &mut PayloadStore,
         ) -> Result<bool>,
     {
-        let mut local_facts_writer = LocalFactsBatchWriter::new(&self.transaction)?;
-        let mut skeletons_writer = StatementSkeletonsBatchWriter::new(&self.transaction)?;
+        let mut local_facts_writer = LocalFactsBatchWriter::new(&self.transaction, false)?;
+        let mut skeletons_writer = StatementSkeletonsBatchWriter {
+            rows: MultiValueBatch::new(&self.transaction, STATEMENT_SKELETONS_INSERT)?,
+        };
         let should_commit = drive(
             entries,
             &mut local_facts_writer,
