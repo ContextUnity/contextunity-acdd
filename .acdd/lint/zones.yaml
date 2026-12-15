@@ -41,8 +41,6 @@ settings:
   syntax.cognitive_complexity_exceeded:
     invariant: INV-BOUNDED-STRUCTURAL-COMPLEXITY
     max_cognitive_complexity_ceiling: 60
-  arch.language_hardcode:
-    zones: [shared_indexer]
 
 zones:
   core:
@@ -69,23 +67,6 @@ zones:
     - "crates/acdd-state/src/machine/**"
   state_sqlite:
     - "crates/acdd-state/src/store/sqlite/**"
-  shared_indexer:
-    - "crates/acdd-index/src/*.rs"
-    - "crates/acdd-index/src/ast/**"
-    - "crates/acdd-index/src/db/**"
-    - "crates/acdd-index/src/models/**"
-    - "crates/acdd-index/src/pipeline/**"
-    - "crates/acdd-index/src/reader/**"
-    - "crates/acdd-index/src/scanner/**"
-    - "crates/acdd-index/src/semantic/**"
-    - "crates/acdd-index/src/typed_facts/**"
-    - "crates/acdd-index/src/linker/*.rs"
-    - "crates/acdd-index/src/linker/facts/**"
-    - "crates/acdd-index/src/linker/framework/**"
-    - "crates/acdd-index/src/linker/model/**"
-    - "crates/acdd-index/src/linker/resolution/**"
-    - "crates/acdd-index/src/linker/semantic_context/**"
-    - "crates/acdd-index/src/linker/value_flow/**"
   index_db:
     - "crates/acdd-index/src/db/**"
   host_format:

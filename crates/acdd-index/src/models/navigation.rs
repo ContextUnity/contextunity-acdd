@@ -128,10 +128,6 @@ impl NavigationDetails<'_> {
         if semantic.has(NodeDetailKey::PARAM_TYPES) && !has_detail(NodeDetailKey::PARAM_TYPES) {
             map.serialize_entry(NodeDetailKey::PARAM_TYPES, &ParameterTypesView(semantic))?;
         }
-        let tests = semantic.string_tests.as_ref();
-        if let Some(tests) = tests.filter(|_| !has_detail(NodeDetailKey::STRING_TESTS)) {
-            map.serialize_entry(NodeDetailKey::STRING_TESTS, tests)?;
-        }
         Ok(())
     }
 }

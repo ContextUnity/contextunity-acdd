@@ -51,7 +51,5 @@ pub(super) static RUST_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     visibility_modifiers: &[("visibility_modifier", Visibility::Public)],
     mutations: mutations::KINDS,
     string_literals: Some(&string_forms::LITERALS),
-    string_tests: Some(&string_forms::TESTS),
-    syntax_tokens: &["::", "#["],
     ..SyntaxGrammarSpec::DEFAULT
 };

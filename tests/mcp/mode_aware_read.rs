@@ -299,11 +299,7 @@ fn governance_summary_overview_zones_and_batched_enclosing_symbols() {
             "arch.design_depth.wide_directory",
             "arch.design_depth.field_leak",
             "arch.design_depth.pass_through",
-            "arch.design_depth.test_only_param",
-            "syntax.text_classifier",
-            "syntax.error_text_match",
-            "duplicates.classifier_overlap",
-            "arch.language_hardcode"
+            "arch.design_depth.test_only_param"
         ])
     );
 

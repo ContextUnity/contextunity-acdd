@@ -73,6 +73,7 @@ ROUTE_MAP = {
     "docs/reference/workflows.md": "/docs/workflows/workflow-options/",
     "docs/reference/acdd_workflow.yaml.example": "/docs/workflows/overriding-workflows/",
     "docs/reference/related-systems.md": "/docs/getting-started/related-systems/",
+    "docs/reference/lint-rule-recipes.md": "/docs/lint/rule-recipes/",
 }
 
 BUILTIN_WORKFLOW_DOCS = [
@@ -381,6 +382,12 @@ def main() -> None:
         "lint/writing-docs-and-rules.md",
         weight=10,
         title="Writing Docs & Linter Rules",
+    )
+    emit_from_repo(
+        "docs/reference/lint-rule-recipes.md",
+        "lint/rule-recipes.md",
+        weight=20,
+        title="Lint Rule Recipes & Anti-Pattern Guards",
     )
 
     # 4. ACDD Workflows

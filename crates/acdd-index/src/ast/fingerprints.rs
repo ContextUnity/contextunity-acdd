@@ -1,9 +1,5 @@
-//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, call arities, and
-//! string-test facts.
+//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and call arities.
 
-use super::string_test_facts::StringTestCollector;
-use crate::languages::types::CompiledSyntaxGrammar;
-use crate::models::string_test_facts::StringTests;
 use crate::models::{
     stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
 };
@@ -120,7 +116,6 @@ pub(crate) struct CallableMetricsTracker {
     pub(crate) max_nesting_depth: usize,
     current_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
-    string_tests: StringTestCollector,
     /// Fewest arguments any body call of the callable passes, keyed by the bare callee name.
     call_arity: BTreeMap<String, usize>,
     /// Whether the current top-level child of the callable is its body (or the callable has no body field),
@@ -140,14 +135,10 @@ impl CallableMetricsTracker {
         kind: &str,
         root_id: usize,
         (source, offset): (&str, usize),
-        grammar: Option<&CompiledSyntaxGrammar>,
     ) {
         let node_id = node.id();
         if node_id == root_id {
             return;
-        }
-        if let Some(grammar) = grammar {
-            super::string_test_facts::observe(grammar, node, source, &mut self.string_tests);
         }
         if self.stack.is_empty() {
             self.in_body = node
@@ -251,7 +242,6 @@ impl CallableMetricsTracker {
             cognitive_complexity: self.cognitive_complexity,
             max_nesting_depth: self.max_nesting_depth,
             statements: self.statements,
-            string_tests: self.string_tests.finish(),
             call_arity: self.call_arity,
         }
     }
@@ -268,7 +258,6 @@ pub(crate) struct CallableMetrics {
     cognitive_complexity: usize,
     max_nesting_depth: usize,
     statements: Vec<StatementFingerprint>,
-    string_tests: StringTests,
     call_arity: BTreeMap<String, usize>,
 }
 
@@ -293,9 +282,6 @@ impl CallableMetrics {
                 NodeDetailKey::MAX_NESTING_DEPTH,
                 self.max_nesting_depth.into(),
             );
-        }
-        if self.string_tests.count > 0 {
-            node.set_string_tests(self.string_tests);
         }
         (!self.statements.is_empty()).then(|| CallableFingerprints {
             node_id: node.id.clone(),

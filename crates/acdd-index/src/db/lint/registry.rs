@@ -8,7 +8,7 @@ use super::docs_lint::{self, DocIntegrityFinding};
 use super::duplicates::LintDiffContext;
 use super::hygiene::baseline_source::BaselineSource;
 use super::types::{ArchSourceProvider, LintIndexData, LintViolation};
-use super::{design_depth, duplicates, heuristics, hygiene, syntax};
+use super::{design_depth, duplicates, hygiene, syntax};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId};
 use anyhow::Result;
 use rusqlite::Connection;
@@ -50,10 +50,6 @@ pub(super) enum Evaluator {
     PassThrough,
     TestOnlyParam,
     Duplicates,
-    TextClassifier,
-    ErrorTextMatch,
-    ClassifierOverlap,
-    LanguageHardcode,
     DeadTails,
     Cycles,
     DocFindings,
@@ -80,10 +76,6 @@ pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
         R::DuplicatesExact | R::DuplicatesBlock | R::DuplicatesSimilar | R::DuplicatesReuseHint => {
             E::Duplicates
         }
-        R::SyntaxTextClassifier => E::TextClassifier,
-        R::SyntaxErrorTextMatch => E::ErrorTextMatch,
-        R::DuplicatesClassifierOverlap => E::ClassifierOverlap,
-        R::ArchLanguageHardcode => E::LanguageHardcode,
         R::DeadTailsUnreachable
         | R::DeadTailsPhantomTested
         | R::DeadTailsDanglingCall
@@ -182,16 +174,6 @@ impl Evaluator {
                 design_depth::test_only_param(conn, cx.index, arch, cx.sources, out)
             }
             Self::Duplicates => cx.collect_duplicates(enabled, out),
-            Self::TextClassifier => heuristics::collect_text_classifiers(conn, cx.index, arch, out),
-            Self::ErrorTextMatch => {
-                heuristics::collect_error_text_matches(conn, cx.index, arch, out)
-            }
-            Self::ClassifierOverlap => {
-                heuristics::collect_classifier_overlaps(conn, cx.index, arch, out)
-            }
-            Self::LanguageHardcode => {
-                heuristics::collect_language_hardcode(conn, cx.index, arch, cx.sources, out)
-            }
             Self::DeadTails => {
                 let deferred = cx.diff.map_or(&[][..], |d| d.deferred_public_seams);
                 let (root, scope) = (cx.sources.root(), &cx.index.scope);

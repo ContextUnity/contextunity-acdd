@@ -1,5 +1,4 @@
 use acdd_core::config::lint_file::{architecture_from_lint_yaml, validate_lint_file_yaml};
-use acdd_core::config::{policy, read_policy_from_value, Adapter};
 use acdd_core::errors::ErrorCode;
 use acdd_core::lint::{
     ArchRuleKind, ArchitectureConfig, BuiltinRuleId, CommonSettings, LintSeverity, RuleOption,
@@ -96,7 +95,6 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
         ("string_count", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: ten\n"), "an integer in 1..=1000"),
         ("zero_count", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 0\n"), "an integer in 1..=1000"),
         ("count_above_bound", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity_ceiling: 18446744073709551615\n"), "an integer in 1..=1000"),
-        ("overlap_above_stored_tests", "settings:\n  duplicates.classifier_overlap:\n    min_literal_tests: 33\n".into(), "an integer in 1..=32"),
         ("repository_id_is_builtin","rules:\n  - id: syntax.parse\n    kind: forbid_cycles\n".into(), "built-in rule id"),
         ("names_wrong_type", "settings:\n  arch.design_depth.field_leak:\n    guarded_types: 5\n".into(), "list of non-empty strings"),
         ("ceiling_below_limit", format!("settings:\n  {cognitive}:\n    max_cognitive_complexity: 30\n    max_cognitive_complexity_ceiling: 25\n"), "must be >="),
@@ -183,113 +181,6 @@ fn lint_settings_layer_resolves_defaults_and_fails_closed() {
     assert_eq!(NodeDetailKey::COGNITIVE_COMPLEXITY, "cognitive_complexity");
     assert_eq!(NodeDetailKey::MAX_NESTING_DEPTH, "max_nesting_depth");
     assert_eq!(NodeDetailKey::FACT_LIMIT_EXCEEDED, "fact_limit_exceeded");
-}
-
-#[test]
-fn language_hardcode_zone_option_validates_against_declared_zones() {
-    let rule = "arch.language_hardcode";
-    let zones = "zones:\n  shared:\n    - \"src/**\"\n  other:\n    - \"lib/**\"\n";
-    let table: &[(&str, String, Option<&str>)] = &[
-        (
-            "declared",
-            format!("{zones}settings:\n  {rule}:\n    zones: [shared, other]\n"),
-            None,
-        ),
-        (
-            "empty_list",
-            format!("{zones}settings:\n  {rule}:\n    zones: []\n"),
-            None,
-        ),
-        (
-            "undeclared",
-            format!("{zones}settings:\n  {rule}:\n    zones: [shared, nope]\n"),
-            Some("undeclared zone 'nope'; declared zones: other, shared"),
-        ),
-        (
-            "declared_in_no_file",
-            format!("settings:\n  {rule}:\n    zones: [shared]\n"),
-            Some("undeclared zone 'shared'; declared zones: (none)"),
-        ),
-        (
-            "wrong_type",
-            format!("{zones}settings:\n  {rule}:\n    zones: 3\n"),
-            Some("a list of declared zone names"),
-        ),
-        (
-            "blank_name",
-            format!("{zones}settings:\n  {rule}:\n    zones: [\" \"]\n"),
-            Some("a list of declared zone names"),
-        ),
-    ];
-    for (label, yaml, failure) in table {
-        let merged = architecture_from_lint_yaml(&[("z.yaml", yaml)]);
-        match failure {
-            None => {
-                let cfg = merged.expect(label);
-                let effective = cfg.settings.rule(rule.parse().unwrap()).effective();
-                assert_eq!(effective.last().unwrap().name, "zones", "{label}");
-            }
-            Some(needle) => {
-                let err = merged.expect_err(label);
-                assert_eq!(err.code, ErrorCode::WorkflowSchemaInvalid, "{label}: {err}");
-                assert!(err.to_string().contains(needle), "{label}: {err}");
-            }
-        }
-    }
-    // The persisted adapter policy keeps a declared zone and fails closed on one its architecture no longer declares.
-    let root = std::path::Path::new("/ws");
-    let adapter = Adapter {
-        roots: vec![root.to_path_buf()],
-        architecture: architecture_from_lint_yaml(&[("z.yaml", &table[0].1)]).unwrap(),
-        ..Default::default()
-    };
-    let mut persisted = policy(root, &adapter);
-    let restored = read_policy_from_value(root, &persisted).unwrap();
-    assert_eq!(restored.architecture, adapter.architecture);
-    persisted["architecture"]["zones"]
-        .as_object_mut()
-        .unwrap()
-        .remove("other");
-    let err = read_policy_from_value(root, &persisted).unwrap_err();
-    let code = err
-        .downcast_ref::<acdd_core::errors::AcddError>()
-        .map(|e| e.code);
-    assert_eq!(code, Some(ErrorCode::WorkflowSchemaInvalid), "{err:#}");
-    assert!(
-        format!("{err:#}").contains("undeclared zone 'other'; declared zones: shared"),
-        "{err:#}"
-    );
-    // A standalone lint file cannot see zones declared elsewhere, so only the merge checks zone names; the zones
-    // may be declared by a different file than the one holding the settings.
-    validate_lint_file_yaml(
-        "s.yaml",
-        &format!("settings:\n  {rule}:\n    zones: [shared]\n"),
-    )
-    .unwrap();
-    let split = [
-        ("z.yaml", zones.to_owned()),
-        (
-            "s.yaml",
-            format!("settings:\n  {rule}:\n    zones: [other]\n"),
-        ),
-    ];
-    let files: Vec<(&str, &str)> = split.iter().map(|(p, y)| (*p, y.as_str())).collect();
-    let cfg = architecture_from_lint_yaml(&files).unwrap();
-    assert_eq!(
-        cfg.settings
-            .rule(rule.parse().unwrap())
-            .names(RuleOption::Zones),
-        ["other"]
-    );
-    assert_eq!(
-        cfg.settings.zone_refs().collect::<Vec<_>>(),
-        [(rule, "zones", "other")]
-    );
-    assert!(ArchitectureConfig::default()
-        .settings
-        .rule(rule.parse().unwrap())
-        .names(RuleOption::Zones)
-        .is_empty());
 }
 
 #[cfg(feature = "lang-rust")]

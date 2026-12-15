@@ -12,7 +12,8 @@ Prefer registered MCP tools; use the CLI (`acdd ...`) for offline operations it
 owns, and fall back to local search only when ACDD is unavailable. Active tool
 schemas are the authority; see [tool catalog](references/tool-catalog.md) for
 signatures, [workflow reference](references/workflow-reference.md) for `WorkflowDef`
-options, and [routing example](references/agents.md.example) for repo setup.
+options, [lint rules guide](references/lint-rules.md) for authoring repository lint
+rules, and [routing example](references/agents.md.example) for repo setup.
 
 For repository onboarding or setup, follow the
 [onboarding guide](references/onboarding.md). Before authoring or refactoring any
@@ -166,6 +167,15 @@ preserving `immutable: true` on non-committing gates), and `save.report` (writte
    restore via Git or `acdd reopen` and renew verification/review.
 
 
+
+## Large scopes & parallel subtasks
+
+- **Prefer separate same-wave tasks** (each with its own worktree and disjoint `scope:`) whenever independent modules or crates can land separately.
+- **Use `subtasks` inside one wide task** when multiple crates/packages or `>15-20` files must land in one atomic commit (e.g., a repo-wide refactor or shared lint-threshold ratchet):
+  1. Declare per-crate/per-module `subtasks` with strictly disjoint write paths in the task spec (plus an optional final sequential subtask for shared config/threshold updates).
+  2. Never send one builder to edit 3+ crates at once: dispatch one worker per `subtask_ref` inside the claimed task worktree — **in parallel** only across strictly disjoint paths (never two writers on the same file), or **sequentially** when files overlap.
+  3. Each worker marks `acdd subtask <task_ref> <subtask_ref> --status in_progress`, runs scoped check/tests for its slice, and records terminal proof via `acdd subtask <task_ref> <subtask_ref> --status completed --evidence "<verified summary>"` (MCP: `acdd_state(action="subtask", ...)`).
+  4. Once every subtask is `completed` or `cancelled`, run the task-level `acdd verify` and `acdd submit` (`save: commit | handoff` enforces terminal evidence on all subtasks).
 
 ## Context refresh after compaction
 

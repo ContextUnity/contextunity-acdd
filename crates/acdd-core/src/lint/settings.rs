@@ -45,10 +45,6 @@ closed_lint_enum! {
         DuplicatesBlock => "duplicates.block",
         DuplicatesSimilar => "duplicates.similar",
         DuplicatesReuseHint => "duplicates.reuse_hint",
-        SyntaxTextClassifier => "syntax.text_classifier",
-        SyntaxErrorTextMatch => "syntax.error_text_match",
-        DuplicatesClassifierOverlap => "duplicates.classifier_overlap",
-        ArchLanguageHardcode => "arch.language_hardcode",
         DeadTailsUnreachable => "dead_tails.unreachable",
         DeadTailsPhantomTested => "dead_tails.phantom_tested",
         DeadTailsDanglingCall => "dead_tails.dangling_call",
@@ -92,8 +88,6 @@ closed_lint_enum! {
         MaxEntries => "max_entries",
         GuardedTypes => "guarded_types",
         MaxLines => "max_lines",
-        MinLiteralTests => "min_literal_tests",
-        MinOverlapPercent => "min_overlap_percent",
         MinLines => "min_lines",
         MinSimilarPercent => "min_similar_percent",
         Zones => "zones",
@@ -215,7 +209,6 @@ use LintSeverity::{Error, Warn};
 const PACK: &str = "INV-BUILTIN-RULE-PACK";
 const DEPTH: &str = "INV-DESIGN-DEPTH-LINTS";
 const NO_SHIMS: &str = "INV-NO-DEAD-CODE-SHIMS";
-const HEURISTIC: &str = "INV-HEURISTIC-RULES-LANGUAGE-AGNOSTIC";
 
 /// The closed set of built-in rules; the single source of built-in rule ids and their defaults.
 #[rustfmt::skip]
@@ -266,19 +259,6 @@ const BUILTIN_RULES: &[RuleDecl] = &[
         options: &[count(RuleOption::MinSimilarPercent, OptionKind::Percent(DUPLICATE_HINT_PERCENT))],
         ..rule("duplicates.reuse_hint", Duplicates, BuiltinRuleKind::BuiltinDuplicates, Warn, None, "Cross-package semantic duplicate reuse hint in diff scope.", "Reuse the existing canonical owner instead of reimplementing.")
     },
-    RuleDecl {
-        options: &[count(RuleOption::MinLiteralTests, OptionKind::Count(3))],
-        ..rule("syntax.text_classifier", Syntax, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Production callable decides through several string-literal prefix, suffix, substring, or equality tests.", "Replace the literal tests with a typed classification owned by one canonical module, or read the patterns from configuration.")
-    },
-    rule("syntax.error_text_match", Syntax, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Production callable branches on string-literal tests of an error rendered as text.", "Return or match a typed error (an enum or error code) instead of testing the rendered message."),
-    RuleDecl {
-        options: &[OptionDecl { max: RuleDecl::MAX_STORED_STRING_TESTS, ..count(RuleOption::MinLiteralTests, OptionKind::Count(3)) }, OptionDecl { max: 100, ..count(RuleOption::MinOverlapPercent, OptionKind::Count(60)) }],
-        ..rule("duplicates.classifier_overlap", Duplicates, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "Callables in different modules test strongly overlapping sets of string literals.", "Keep one canonical classifier and call it from the other module instead of repeating the literal set.")
-    },
-    RuleDecl {
-        options: &[count(RuleOption::Zones, OptionKind::Zones)],
-        ..rule("arch.language_hardcode", Arch, BuiltinRuleKind::Builtin, Warn, Some(HEURISTIC), "String literal in a configured zone equals a grammar node kind, keyword, language id, or profile-declared syntax token.", "Read the language knowledge from the language profile or loaded grammar instead of repeating it as a literal in language-agnostic code.")
-    },
     rule("dead_tails.unreachable", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is unreachable from entrypoints, exports, framework subclass_entrypoints, or planned_seams.", "Remove the unreachable callable or wire it from a live entrypoint, export, or status: planned spec."),
     rule("dead_tails.phantom_tested", DeadTails, BuiltinRuleKind::BuiltinGraph, Warn, Some(NO_SHIMS), "Production callable is reachable only from tests.", "Remove the test-only production callable or connect it to a production caller."),
     rule("dead_tails.dangling_call", DeadTails, BuiltinRuleKind::BuiltinGraph, Error, Some(NO_SHIMS), "Unresolved internal reference or call.", "Fix the unresolved internal reference or declare the missing target."),
@@ -316,9 +296,6 @@ const NON_RULE_KEYS: &[&str] = &[
 ];
 
 impl RuleDecl {
-    /// Literal tests stored per callable; overlap compares only stored literals, so its threshold is bounded by it.
-    pub const MAX_STORED_STRING_TESTS: usize = 32;
-
     /// Return the declaration of built-in rule `id`.
     pub fn find(id: &str) -> Option<&'static Self> {
         BUILTIN_RULES.iter().find(|decl| decl.id == id)

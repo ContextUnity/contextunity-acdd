@@ -268,7 +268,6 @@ pub(crate) fn live_detail_keys(
             NodeDetailKey::ParamTypes,
             semantic.has(NodeDetailKey::PARAM_TYPES) && !semantic.param_types.is_empty(),
         ),
-        (NodeDetailKey::StringTests, semantic.string_tests.is_some()),
     ] {
         if present && details.get(key.as_str()).is_none() {
             keys.push(key);

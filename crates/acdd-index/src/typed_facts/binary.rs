@@ -324,8 +324,7 @@ macro_rules! validated_struct_codec {
 }
 
 struct_codecs! {
-    NodeSemanticEntry { bindings, rebindings, param_types, admitted, string_tests };
-    crate::models::string_test_facts::StringTests { count, error_texts, tests }; crate::models::string_test_facts::StringTest { form, literal, error_text };
+    NodeSemanticEntry { bindings, rebindings, param_types, admitted };
     crate::languages::manifests::semantic::FileActivationSignals { syntax_attributes };
     Node { id, kind, name, qualname, path, line, end_line, is_test, language, generated, details, native_semantic };
     Edge { src, dst, kind, path, line, evidence, confidence };
@@ -496,7 +495,6 @@ enum_codec!(crate::semantic::types::ValueExpr {
     15 => RustClosure,
 } => |value| value.valid_call_sites(0).then_some(value));
 enum_codec!(crate::semantic::types::ObjectMemberTarget { 0 => SameName, 1 => Alias { name } });
-enum_codec!(crate::models::string_test_facts::StringTestForm { 0 => Prefix, 1 => Suffix, 2 => Contains, 3 => Equals });
 enum_codec!(crate::semantic::types::ComponentMacroRole { 0 => Props, 1 => Emits, 2 => Slots, 3 => Marker });
 enum_codec!(crate::semantic::types::StaticString { 0 => Literal { value }, 1 => Unknown } => validate_static_string);
 enum_codec!(crate::semantic::types::SymbolOperand { 0 => Node { id }, 1 => Name { expression }, 2 => Unknown });

@@ -218,7 +218,6 @@ fn typed_semantic_keys_follow_one_presence_rule_with_stored_over_native_preceden
         rebindings: vec!["a".into()],
         param_types: vec![("x".into(), "u32".into())],
         admitted: 7,
-        ..Default::default()
     };
     for key in [
         NodeDetailKey::Bindings,

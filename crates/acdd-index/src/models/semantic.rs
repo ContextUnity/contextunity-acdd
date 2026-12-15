@@ -1,4 +1,3 @@
-use super::string_test_facts::StringTests;
 use acdd_core::contracts::facts::NodeDetailKey;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
@@ -10,8 +9,6 @@ pub struct NodeSemanticEntry {
     pub rebindings: Vec<String>,
     pub param_types: Vec<(String, String)>,
     pub(crate) admitted: u8,
-    /// Typed per-callable string-test facts, projected under [`NodeDetailKey::STRING_TESTS`].
-    pub string_tests: Option<StringTests>,
 }
 
 macro_rules! semantic_fields {
@@ -27,9 +24,6 @@ macro_rules! semantic_fields {
                 self.$field.extend(incoming.$field);
                 self.admitted |= $bit;
             })+
-            if incoming.string_tests.is_some() {
-                self.string_tests = incoming.string_tests;
-            }
         }
     };
 }
@@ -57,9 +51,9 @@ fn take_string_pairs(fields: serde_json::Map<String, Value>) -> Vec<(String, Str
 impl NodeSemanticEntry {
     semantic_fields!("bindings" => 1 => bindings, "rebindings" => 2 => rebindings, "param_types" => 4 => param_types);
 
-    /// Whether the entry carries no admitted field and no typed fact.
+    /// Whether the entry carries no admitted field.
     pub(crate) fn is_empty(&self) -> bool {
-        self.admitted == 0 && self.string_tests.is_none()
+        self.admitted == 0
     }
 
     pub fn binding_names(&self) -> Option<&[String]> {
@@ -112,8 +106,6 @@ pub(crate) struct NodeSemanticDto<'a> {
     pub rebindings: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub param_types: Option<ParameterTypesView<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub string_tests: Option<&'a StringTests>,
 }
 
 impl<'a> NodeSemanticDto<'a> {
@@ -125,7 +117,6 @@ impl<'a> NodeSemanticDto<'a> {
             param_types: entry
                 .has("param_types")
                 .then_some(ParameterTypesView(entry)),
-            string_tests: entry.string_tests.as_ref(),
         };
         view.has_any().then_some(view)
     }
@@ -134,7 +125,6 @@ impl<'a> NodeSemanticDto<'a> {
         self.bindings.is_some()
             || self.rebindings.is_some()
             || self.param_types.is_some()
-            || self.string_tests.is_some()
     }
 
     pub fn filtered_for_base(
@@ -150,9 +140,6 @@ impl<'a> NodeSemanticDto<'a> {
         }
         if base.contains_key("param_types") {
             view.param_types = None;
-        }
-        if base.contains_key(NodeDetailKey::STRING_TESTS) {
-            view.string_tests = None;
         }
         view.has_any().then_some(view)
     }
