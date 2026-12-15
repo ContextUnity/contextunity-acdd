@@ -1,17 +1,16 @@
 //! Dynamic shard materialization for `swarm:` containers.
 
-use super::ctx::{collect_known_gate_ids, SwarmEvalContext};
+use super::ctx::SwarmEnv;
 use super::over::{resolve_swarm_over_with_origin, topo_sort_shards};
 use crate::machine::inputs::{
-    effective_task_tags, merge_task_and_gate_scope, MachineGateDef, MachineProfileInput,
-    MachineTaskSpec,
+    effective_task_tags, merge_task_and_gate_scope, MachineGateDef, MachineTaskSpec,
 };
-use crate::machine::tree::{make_node_record, SubtreeEmitState, SubtreeOwner};
+use crate::machine::tree::{make_node_record, NodeSpec, SubtreeEmitState, SubtreeOwner};
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, SubtaskRecord, TaskDependencyRecord};
 use crate::workflow::when::{WhenEvalContext, WhenExpr};
 use acdd_core::contracts::ids::{GateId, NodeCursor, RunId, TaskRef};
 use acdd_core::contracts::swarm::SwarmDef;
-use acdd_core::errors::AcddError;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_spec::InvariantsState;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -101,20 +100,21 @@ fn allocate_shard_task_ref(
 }
 
 /// Materialize dynamic shards for an activated `swarm:` `Container` node.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn materialize_swarm_container(
+    env: &SwarmEnv<'_>,
     run_id: &RunId,
     existing_task_refs: &mut BTreeSet<String>,
-    profile: &MachineProfileInput,
     container: &GateNodeRecord,
     container_ready: bool,
     container_gate: &MachineGateDef,
-    sw: &SwarmDef<MachineGateDef>,
-    swarm_ctx: &SwarmEvalContext<'_>,
-    gate_outputs: &BTreeMap<String, Value>,
     seq_counter: &mut u32,
 ) -> Result<SwarmMaterialization, AcddError> {
-    let known_gates = collect_known_gate_ids(profile);
+    let sw = container_gate.swarm.as_ref().ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("gate '{}' is not a swarm container", container_gate.id),
+        )
+    })?;
     let container_when_expr = container_gate
         .when
         .as_deref()
@@ -125,19 +125,19 @@ pub(crate) fn materialize_swarm_container(
         .is_some_and(|expr| expr.references_item() || !expr.referenced_tags().is_empty());
     if let Some(ref expr) = container_when_expr {
         expr.validate_with_gates(
-            &profile.tags,
-            &known_gates,
+            &env.profile.tags,
+            env.known_gates,
             &format!("gates.{}", container_gate.id),
         )?;
         if !per_item_when {
             let ctx = WhenEvalContext {
                 tags: &container.tags,
-                spec: swarm_ctx.spec_json,
-                input: swarm_ctx.run_inputs,
+                spec: env.ctx.spec_json,
+                input: env.ctx.run_inputs,
                 item: None,
-                event: swarm_ctx.run_event,
-                diff: swarm_ctx.diff_json,
-                gates: Some(gate_outputs),
+                event: env.ctx.run_event,
+                diff: env.ctx.diff_json,
+                gates: Some(env.gate_outputs),
             };
             if !expr.eval_with(&ctx) {
                 return Ok(SwarmMaterialization {
@@ -150,13 +150,13 @@ pub(crate) fn materialize_swarm_container(
 
     let resolved = resolve_swarm_over_with_origin(
         &sw.over,
-        swarm_ctx.spec_json,
-        swarm_ctx.run_inputs,
-        gate_outputs,
+        env.ctx.spec_json,
+        env.ctx.run_inputs,
+        env.gate_outputs,
     )?;
     let from_spec_tasks = resolved.from_spec_tasks;
     let spec_task_map: BTreeMap<&str, (usize, &MachineTaskSpec)> = if from_spec_tasks {
-        swarm_ctx
+        env.ctx
             .spec_tasks
             .map(|tasks| {
                 tasks
@@ -183,15 +183,15 @@ pub(crate) fn materialize_swarm_container(
         let spec_task = spec_task_map.get(item.id.as_str()).map(|(_, t)| *t);
         if let Some(ref expr) = container_when_expr {
             if per_item_when {
-                let tags = shard_tags(spec_task, &item.tags, &profile.tags)?;
+                let tags = shard_tags(spec_task, &item.tags, &env.profile.tags)?;
                 let ctx = WhenEvalContext {
                     tags: &tags,
-                    spec: swarm_ctx.spec_json,
-                    input: swarm_ctx.run_inputs,
+                    spec: env.ctx.spec_json,
+                    input: env.ctx.run_inputs,
                     item: Some(&item.item),
-                    event: swarm_ctx.run_event,
-                    diff: swarm_ctx.diff_json,
-                    gates: Some(gate_outputs),
+                    event: env.ctx.run_event,
+                    diff: env.ctx.diff_json,
+                    gates: Some(env.gate_outputs),
                 };
                 if !expr.eval_with(&ctx) {
                     continue;
@@ -235,7 +235,7 @@ pub(crate) fn materialize_swarm_container(
         ..Default::default()
     };
     let (inherit_branch, inherit_worktree, inherit_baseline) =
-        if profile.git.isolation == crate::types::IsolationMode::Worktree {
+        if env.profile.git.isolation == crate::types::IsolationMode::Worktree {
             (None, None, None)
         } else {
             (
@@ -255,7 +255,7 @@ pub(crate) fn materialize_swarm_container(
         let task_seq = *seq_counter;
         *seq_counter += 1;
 
-        let tags = shard_tags(spec_task, &shard.tags, &profile.tags)?;
+        let tags = shard_tags(spec_task, &shard.tags, &env.profile.tags)?;
 
         let is_root_wave = if let Some(task) = spec_task {
             task.depends_on
@@ -287,7 +287,7 @@ pub(crate) fn materialize_swarm_container(
         if let Some(ref args) = shard.args {
             shard_input_obj.insert("args".into(), args.clone());
         }
-        if let Some(run_in) = swarm_ctx.run_inputs {
+        if let Some(run_in) = env.ctx.run_inputs {
             shard_input_obj.insert("run_inputs".into(), run_in.clone());
         }
         let shard_input_val = Value::Object(shard_input_obj);
@@ -297,7 +297,7 @@ pub(crate) fn materialize_swarm_container(
         let owner = SubtreeOwner {
             run_id,
             task_ref: Some(&task_ref),
-            isolation: profile.git.isolation,
+            isolation: env.profile.git.isolation,
             branch: inherit_branch,
             worktree: inherit_worktree,
             baseline_commit: inherit_baseline,
@@ -311,18 +311,20 @@ pub(crate) fn materialize_swarm_container(
         let shard_root_idx = out.added_nodes.len();
         out.added_nodes.push(make_node_record(
             &owner,
-            task_node_id.clone(),
-            Some(container.node_id.clone()),
-            NodeKind::Container,
-            "__task__".to_owned(),
-            task_seq,
-            if shard_ready {
-                NodeStatus::Ready
-            } else {
-                NodeStatus::Pending
+            NodeSpec {
+                node_id: task_node_id.clone(),
+                parent_id: Some(container.node_id.clone()),
+                kind: NodeKind::Container,
+                gate_id: "__task__".to_owned(),
+                seq_order: task_seq,
+                status: if shard_ready {
+                    NodeStatus::Ready
+                } else {
+                    NodeStatus::Pending
+                },
+                max_attempts: 3,
+                scope: task_scope.clone(),
             },
-            3,
-            task_scope.clone(),
         ));
         let mut emit_state = SubtreeEmitState {
             nodes: &mut out.added_nodes,
@@ -334,19 +336,15 @@ pub(crate) fn materialize_swarm_container(
         };
         let mut activated_child = false;
         for g in child_gates.iter() {
-            let try_activate = shard_ready && !activated_child;
+            let mode = EntryMode::Pending.child(shard_ready && !activated_child);
             if append_gate_subtree(
-                profile,
+                env,
                 &owner,
                 &mut emit_state,
                 g,
                 Some(&task_node_id),
                 Vec::new(),
-                try_activate,
-                false,
-                swarm_ctx,
-                &known_gates,
-                gate_outputs,
+                mode,
             )? {
                 activated_child = true;
             }
@@ -365,7 +363,7 @@ pub(crate) fn materialize_swarm_container(
         }
 
         if let Some(task) = spec_task {
-            let updated_at = swarm_ctx.created_at.unwrap_or("").to_owned();
+            let updated_at = env.ctx.created_at.unwrap_or("").to_owned();
             for (sub_idx, sub) in task.subtasks.iter().enumerate() {
                 out.added_subtasks.push(SubtaskRecord {
                     run_id: run_id.clone(),
@@ -410,20 +408,40 @@ pub(crate) fn materialize_swarm_container(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// How an appended gate subtree enters the graph.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EntryMode {
+    /// Pending until an upstream gate completes.
+    Pending,
+    /// Entry gate activated as `ready`.
+    Activate,
+    /// Already completed (skipped by `when:`).
+    ForceCompleted,
+}
+
+impl EntryMode {
+    /// Entry mode of a child subtree: activated when `activate` holds, otherwise
+    /// completed under a completed parent and pending elsewhere.
+    pub(crate) fn child(self, activate: bool) -> Self {
+        match (activate, self) {
+            (true, _) => Self::Activate,
+            (false, Self::ForceCompleted) => Self::ForceCompleted,
+            (false, _) => Self::Pending,
+        }
+    }
+}
+
 pub(crate) fn append_gate_subtree(
-    profile: &MachineProfileInput,
+    env: &SwarmEnv<'_>,
     owner: &SubtreeOwner<'_>,
     state: &mut SubtreeEmitState<'_>,
     gate: &MachineGateDef,
     parent_id: Option<&str>,
     prefix_gates: Vec<GateId>,
-    activate_entry: bool,
-    force_completed: bool,
-    swarm_ctx: &SwarmEvalContext<'_>,
-    known_gates: &BTreeSet<String>,
-    gate_outputs: &BTreeMap<String, Value>,
+    mode: EntryMode,
 ) -> Result<bool, AcddError> {
+    let activate_entry = mode == EntryMode::Activate;
+    let force_completed = mode == EntryMode::ForceCompleted;
     let mut path_gates = prefix_gates;
     path_gates.push(gate.id.clone());
     let node_id = match owner.task_ref {
@@ -435,17 +453,17 @@ pub(crate) fn append_gate_subtree(
     if !force_completed && gate.swarm.is_none() {
         if let Some(ref raw_when) = gate.when {
             let expr = WhenExpr::parse(raw_when)?;
-            expr.validate_with_gates(&profile.tags, known_gates, "when")?;
+            expr.validate_with_gates(&env.profile.tags, env.known_gates, "when")?;
             let defer = !activate_entry && expr.references_dynamic_runtime();
             if !defer && (owner.task_ref.is_some() || activate_entry) {
                 let ctx = WhenEvalContext {
                     tags: owner.tags,
-                    spec: swarm_ctx.spec_json,
-                    input: swarm_ctx.run_inputs,
+                    spec: env.ctx.spec_json,
+                    input: env.ctx.run_inputs,
                     item: owner.shard_item,
-                    event: swarm_ctx.run_event,
-                    diff: swarm_ctx.diff_json,
-                    gates: Some(gate_outputs),
+                    event: env.ctx.run_event,
+                    diff: env.ctx.diff_json,
+                    gates: Some(env.gate_outputs),
                 };
                 skipped_by_when = !expr.eval_with(&ctx);
             }
@@ -475,49 +493,44 @@ pub(crate) fn append_gate_subtree(
     let container_idx = state.push_node(
         make_node_record(
             owner,
-            node_id.clone(),
-            parent_id.map(str::to_owned),
-            kind,
-            gate.id.as_str().to_owned(),
-            seq,
-            status,
-            gate.max_attempts.max(1),
-            scope,
+            NodeSpec {
+                node_id: node_id.clone(),
+                parent_id: parent_id.map(str::to_owned),
+                kind,
+                gate_id: gate.id.as_str().to_owned(),
+                seq_order: seq,
+                status,
+                max_attempts: gate.max_attempts.max(1),
+                scope,
+            },
         ),
         owner.shard_input,
     );
     if skipped_by_when {
         for child in &gate.children {
             append_gate_subtree(
-                profile,
+                env,
                 owner,
                 state,
                 child,
                 Some(&node_id),
                 path_gates.clone(),
-                false,
-                true,
-                swarm_ctx,
-                known_gates,
-                gate_outputs,
+                EntryMode::ForceCompleted,
             )?;
         }
         return Ok(false);
     }
 
-    if let Some(ref sw) = gate.swarm {
+    if gate.swarm.is_some() {
         if activate_entry {
             let container_clone = state.nodes[container_idx].clone();
             let mat = materialize_swarm_container(
+                env,
                 owner.run_id,
                 state.existing_task_refs,
-                profile,
                 &container_clone,
                 true,
                 gate,
-                sw,
-                swarm_ctx,
-                gate_outputs,
                 state.seq_counter,
             )?;
             return Ok(state.absorb_swarm(container_idx, mat));
@@ -535,19 +548,15 @@ pub(crate) fn append_gate_subtree(
     };
     let mut active_children = 0usize;
     for child in &gate.children {
-        let try_activate = activate_entry && active_children < parallel_limit;
+        let child_mode = mode.child(activate_entry && active_children < parallel_limit);
         if append_gate_subtree(
-            profile,
+            env,
             owner,
             state,
             child,
             Some(&node_id),
             path_gates.clone(),
-            try_activate,
-            force_completed,
-            swarm_ctx,
-            known_gates,
-            gate_outputs,
+            child_mode,
         )? {
             active_children += 1;
         }

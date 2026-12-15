@@ -158,15 +158,18 @@ impl DocsDomainProvider {
         let active_docs: Vec<acdd_spec::SpecDocument> =
             scanned.iter().map(|s| s.doc.clone()).collect();
         let mut warnings = Vec::new();
+        let ctx = acdd_spec::validate::SpecCheckCtx {
+            root: &req.worktree,
+            adapter: &worktree_adapter,
+            overlay: &acdd_spec::overlay::NoopRuntimeOverlay,
+            active_docs: &active_docs,
+        };
         for item in &scanned {
             acdd_spec::validate::validate_spec_static_checks(
-                &req.worktree,
-                &worktree_adapter,
-                &acdd_spec::overlay::NoopRuntimeOverlay,
+                &ctx,
                 item.col.as_ref(),
                 &item.rel_path,
                 &item.doc,
-                &active_docs,
                 true,
                 &mut diagnostics,
                 &mut warnings,

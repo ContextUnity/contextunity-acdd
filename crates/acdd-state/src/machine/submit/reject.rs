@@ -1,29 +1,31 @@
 //! Rejection evaluation: structured findings, attempt and cumulative review-cycle escalation, and declarative `fail:` routing.
 
+use super::eval_ctx::{Attempt, EvalCtx};
 use super::parallel::{
     compute_reset_gate_id, finalize_parallel_barrier_failure, reset_reentry_before_anchor,
-    resolve_fail_route,
+    resolve_fail_route, FindingsMeta,
 };
 use crate::machine::graph::build_preconditions;
-use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation, SubmitInput};
-use crate::machine::swarm::SwarmEvalContext;
-use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeStatus, RunGraphSnapshot, TransitionPlan,
-    ValidatedObservations,
-};
+use crate::machine::inputs::{SubmitEvaluation, SubmitInput};
+use crate::types::{ClaimOutcome, ClaimOutcomePatch, NodeStatus, TransitionPlan};
 use acdd_core::errors::{AcddError, ErrorCode};
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_reject(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    claim_revision: u32,
-    obs: &ValidatedObservations,
+    ctx: EvalCtx<'_>,
+    attempt: Attempt<'_>,
     input: &SubmitInput,
-    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx,
+    } = ctx;
+    let Attempt {
+        node,
+        gate,
+        claim_revision,
+    } = attempt;
     let max_review_cycles = profile.max_review_cycles;
     let findings = input.rejection_findings.as_ref().ok_or_else(|| {
         AcddError::new(
@@ -103,10 +105,12 @@ pub(super) fn evaluate_reject(
                 &node.node_id,
                 claim_revision,
                 findings,
-                child_reset_context,
-                None,
-                Some(true),
-                latest_trace_row_id,
+                FindingsMeta {
+                    reset_worker_context: child_reset_context,
+                    barrier_pending: Some(true),
+                    trace_row_id: latest_trace_row_id,
+                    ..FindingsMeta::default()
+                },
                 &obs.now_utc,
             )?;
             let mut park_patch =
@@ -135,19 +139,12 @@ pub(super) fn evaluate_reject(
             }));
         }
         return finalize_parallel_barrier_failure(
-            snapshot,
-            profile,
-            parent_node,
-            parent_gate,
-            node,
-            gate,
-            claim_revision,
+            ctx,
+            (parent_node, parent_gate),
+            attempt,
             ClaimOutcome::Rejected,
             Some(findings),
-            obs,
-            max_review_cycles,
             &[],
-            swarm_ctx,
         );
     }
 
@@ -176,10 +173,12 @@ pub(super) fn evaluate_reject(
         &node.node_id,
         claim_revision,
         findings,
-        reset_worker_context,
-        reset_gate_id,
-        None,
-        latest_trace_row_id,
+        FindingsMeta {
+            reset_worker_context,
+            reset_gate_id,
+            trace_row_id: latest_trace_row_id,
+            ..FindingsMeta::default()
+        },
         &obs.now_utc,
     )?;
 

@@ -1,24 +1,18 @@
 use super::archive::RecoveredArchiveGitState;
 use super::freshness::ensure_fresh_trace;
+use super::freshness::SubmitPreflight;
 use crate::git_ops::integrate::verify_tasks_integrated_with_mode;
 use crate::git_ops::snapshot::{current_scope_tree, diff_scope_changed_paths};
 use crate::machine::graph::is_post_task_root_node;
 use crate::machine::verify::detect_scope_violations;
 use crate::machine::MachineProfileInput;
-use crate::store::traits::StateBackend;
-use crate::types::{
-    GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, SaveAction, ValidatedObservations,
-};
-use crate::usecases::config::StateEngineConfig;
+use crate::types::{NodeKind, NodeStatus, SaveAction, ValidatedObservations};
 use crate::usecases::deps::collect_external_satisfied_deps;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::collect_integration_inputs;
 use crate::workflow::schema::{HandoffScopeMode, SavePolicy};
-use crate::workflow::ResolvedWorkflow;
-use acdd_core::contracts::ids::{NodeCursor, TreeOid};
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
-use acdd_core::path_policy::WorkspacePathPolicy;
-use std::path::Path;
 
 pub(super) fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bool {
     gates.iter().any(|g| {
@@ -33,22 +27,10 @@ pub(super) fn workflow_uses_diff(gates: &[crate::machine::MachineGateDef]) -> bo
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_submit_observations<'m>(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    resolved_profile: &ResolvedWorkflow,
-    machine_profile: &'m MachineProfileInput,
-    node: &GateNodeRecord,
-    machine_gate: &crate::machine::MachineGateDef,
-    cursor: &NodeCursor,
-    target_worktree: &Path,
-    admitted_scope: &[String],
-    current_tree: &TreeOid,
-    policy: &WorkspacePathPolicy,
-    recovered: Option<&RecoveredArchiveGitState>,
+    pf: &SubmitPreflight<'m>,
     req: &SubmitReq,
+    recovered: Option<&RecoveredArchiveGitState>,
     verified_hint: Option<&(TreeOid, String)>,
     lock_free: bool,
 ) -> Result<
@@ -59,6 +41,18 @@ pub(super) fn prepare_submit_observations<'m>(
     ),
     AcddError,
 > {
+    let SubmitPreflight {
+        config,
+        snapshot,
+        machine_profile,
+        node,
+        machine_gate,
+        ref target_worktree,
+        ref admitted_scope,
+        ref policy,
+        ref current_tree,
+        ..
+    } = *pf;
     if recovered.is_some_and(|rec| rec.already_committed) {
         let mut relaxed = machine_profile.clone();
         relaxed.relax_need_for_gate(&node.gate_id);
@@ -145,21 +139,7 @@ pub(super) fn prepare_submit_observations<'m>(
         ));
     }
 
-    let expected_digest = ensure_fresh_trace(
-        backend,
-        snapshot,
-        resolved_profile,
-        machine_profile,
-        node,
-        machine_gate,
-        cursor,
-        admitted_scope,
-        current_tree,
-        &scope_changed_paths,
-        policy,
-        req,
-        verified_hint,
-    )?;
+    let expected_digest = ensure_fresh_trace(pf, req, &scope_changed_paths, verified_hint)?;
 
     let changed_paths = if lock_free && workflow_uses_diff(&machine_profile.gates) {
         if has_real_claim_tree {

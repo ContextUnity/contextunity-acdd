@@ -80,7 +80,11 @@ fn handle_claim_with_container(
 ) -> Result<crate::context::ClaimResp, AcddError> {
     ensure_state_enabled(config)?;
     let primary = primary_workspace_root(config);
-    let has_git = crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some();
+    let repo = ClaimRepo {
+        has_git: crate::usecases::lifecycle::resolve_repo_layout_optional(&primary)?.is_some(),
+        primary: &primary,
+        layout: None,
+    };
 
     let lock_free_resp = crate::usecases::submit::retry_on_backend_conflict(|| {
         let loaded =
@@ -106,15 +110,9 @@ fn handle_claim_with_container(
                 if gate_def.save != crate::workflow::SavePolicy::None {
                     return Some(false);
                 }
-                let (_, _, create_wt_req) = plan_claim_worktree(
-                    config,
-                    &primary,
-                    has_git,
-                    &loaded,
-                    node,
-                    req.worktree.as_deref(),
-                )
-                .ok()?;
+                let (_, _, create_wt_req) =
+                    plan_claim_worktree(config, repo, &loaded, node, req.worktree.as_deref())
+                        .ok()?;
                 Some(create_wt_req.is_none())
             })
             .unwrap_or(false);
@@ -124,18 +122,7 @@ fn handle_claim_with_container(
         }
         let mut resolved_req = req.clone();
         resolved_req.node = Some(cursor.to_string());
-        claim_with_loaded(
-            config,
-            backend,
-            provider,
-            None,
-            &primary,
-            resolved_req,
-            loaded,
-            has_git,
-            true,
-        )
-        .map(Some)
+        claim_with_loaded(config, backend, provider, repo, resolved_req, loaded, true).map(Some)
     })?;
 
     if let Some(resp) = lock_free_resp {
@@ -157,30 +144,31 @@ fn handle_claim_with_container(
             resolve_claim_cursor(&loaded.snapshot, &sched_obs, req.node.as_deref(), container)?;
         let mut resolved_req = req.clone();
         resolved_req.node = Some(cursor.to_string());
-        claim_with_loaded(
-            config,
-            backend,
-            provider,
-            layout,
+        let repo = ClaimRepo {
             primary,
-            resolved_req,
-            loaded,
-            layout.is_some(),
-            false,
-        )
+            layout,
+            has_git: layout.is_some(),
+        };
+        claim_with_loaded(config, backend, provider, repo, resolved_req, loaded, false)
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Primary checkout facts shared by `claim_with_loaded` and `plan_claim_worktree` on both claim paths.
+#[derive(Clone, Copy)]
+struct ClaimRepo<'a> {
+    primary: &'a Path,
+    /// Held repository layout on the locked path; `None` on the lock-free path.
+    layout: Option<&'a RepoWorktreeLayout>,
+    has_git: bool,
+}
+
 fn claim_with_loaded(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     provider: &CompositeDomainProvider,
-    layout: Option<&RepoWorktreeLayout>,
-    primary: &Path,
+    repo: ClaimRepo<'_>,
     req: ClaimReq,
     loaded: LoadedRunGraph,
-    has_git: bool,
     lock_free: bool,
 ) -> Result<crate::context::ClaimResp, AcddError> {
     let run_id = loaded.snapshot.run.run_id.clone();
@@ -237,14 +225,8 @@ fn claim_with_loaded(
         None
     };
     let span_id = SpanId::new().to_string();
-    let (planned_wt, planned_branch, create_wt_req) = plan_claim_worktree(
-        config,
-        primary,
-        has_git,
-        &loaded,
-        node,
-        req.worktree.as_deref(),
-    )?;
+    let (planned_wt, planned_branch, create_wt_req) =
+        plan_claim_worktree(config, repo, &loaded, node, req.worktree.as_deref())?;
     if create_wt_req.is_some() {
         let precheck_input = ClaimInput {
             node_cursor: cursor.clone(),
@@ -301,7 +283,7 @@ fn claim_with_loaded(
         } else {
             current_scope_tree(&target_worktree, None, &policy)?
         };
-        let baseline_commit = if !skip_git_tree && has_git {
+        let baseline_commit = if !skip_git_tree && repo.has_git {
             current_head_commit(&target_worktree).ok()
         } else {
             None
@@ -346,7 +328,7 @@ fn claim_with_loaded(
                         worktree: target_worktree,
                         candidate_tree: existing.claim_tree,
                         path_policy: policy,
-                        primary,
+                        primary: repo.primary,
                         detail: req.detail,
                     })?;
                 let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
@@ -388,7 +370,7 @@ fn claim_with_loaded(
                         worktree: target_worktree,
                         candidate_tree: claim.claim_tree.clone(),
                         path_policy: policy,
-                        primary,
+                        primary: repo.primary,
                         detail: req.detail,
                     })?;
                 let swarm_state = backend.load_swarm_runtime_state(&loaded.snapshot.run.run_id)?;
@@ -467,15 +449,15 @@ fn claim_with_loaded(
         Ok(resp) => resp,
         Err(err) => {
             if let Some((wt, br)) = created_managed {
-                let _ = remove_worktree_and_branch(primary, Some(&wt), Some(&br), true);
+                let _ = remove_worktree_and_branch(repo.primary, Some(&wt), Some(&br), true);
             }
             return Err(err);
         }
     };
 
     let _ = append_trace_event(
-        layout,
-        primary,
+        repo.layout,
+        repo.primary,
         &run_id,
         &json!({
             "kind": "gate_claim",
@@ -521,8 +503,7 @@ fn ensure_claimed_spec_matches_run(run: &RunRecord, worktree: &Path) -> Result<(
 
 fn plan_claim_worktree(
     config: &StateEngineConfig,
-    primary: &Path,
-    has_git: bool,
+    repo: ClaimRepo<'_>,
     loaded: &LoadedRunGraph,
     node: &GateNodeRecord,
     override_wt: Option<&Path>,
@@ -531,7 +512,7 @@ fn plan_claim_worktree(
     let profile = &loaded.profile;
     if let Some(wt) = override_wt {
         let canon = canonicalize_macos_var(wt);
-        let branch = if has_git && canon.exists() {
+        let branch = if repo.has_git && canon.exists() {
             current_branch_name(&canon)?
         } else {
             node.branch.clone()
@@ -550,7 +531,7 @@ fn plan_claim_worktree(
                 .or(parent_wt)
                 .or(snapshot.run.worktree.as_deref());
             ensure_no_managed_worktree_collision(
-                primary,
+                repo.primary,
                 snapshot.run.run_name.as_str(),
                 &canon,
                 branch.as_deref(),
@@ -573,13 +554,14 @@ fn plan_claim_worktree(
             }
             let is_mutating_gate = find_profile_gate_def_for_node(snapshot, profile, node)
                 .is_some_and(|g| g.save != crate::workflow::SavePolicy::None);
-            if has_git
+            if repo.has_git
                 && is_mutating_gate
                 && snapshot.run.isolation == IsolationMode::Worktree
                 && profile.git.worktrees == WorktreeLifecycle::Managed
             {
                 if let Some(ref tref) = parent_task.task_ref {
-                    let wt_path = primary
+                    let wt_path = repo
+                        .primary
                         .join(WORKTREES_DIR)
                         .join(format!("{}-{tref}", snapshot.run.run_name));
                     let canon_wt = canonicalize_macos_var(&wt_path);
@@ -596,7 +578,7 @@ fn plan_claim_worktree(
                         canon_wt,
                         Some(branch_name.clone()),
                         Some(CreateWorktreeReq {
-                            primary_worktree: primary.to_path_buf(),
+                            primary_worktree: repo.primary.to_path_buf(),
                             worktree_path: wt_path,
                             branch_name,
                             base_ref,
@@ -609,7 +591,7 @@ fn plan_claim_worktree(
     }
 
     let wt = resolve_node_worktree(config, &snapshot.run, node, None);
-    let branch = if has_git && wt.exists() {
+    let branch = if repo.has_git && wt.exists() {
         current_branch_name(&wt)?
     } else {
         snapshot.run.branch.clone()

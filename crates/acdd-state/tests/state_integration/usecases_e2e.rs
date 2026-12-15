@@ -1834,13 +1834,41 @@ gates:
             None,
         ),
     ];
+    // A numeric approval whose target is not a budget-enforced gate or its container (none, missing, root gate, review gates) is rejected at post time.
+    for recipient_node in [
+        None,
+        Some("root:missing"),
+        Some("design.review"),
+        Some("t1.review"),
+        Some("t1.review.impl_review"),
+    ] {
+        let err = loc_eng
+            .execute(StateCommand::BlackboardPost(BlackboardPostReq {
+                run: Some(loc_rid.to_string()),
+                node: None,
+                recipient_node: recipient_node.map(str::to_owned),
+                subtask_ref: None,
+                gate: None,
+                author: "coordinator".to_owned(),
+                topic: BlackboardTopic::Decisions,
+                payload: "{\"approved_max_net_loc\": 4}".to_owned(),
+            }))
+            .unwrap_err();
+        assert_eq!(
+            err.code,
+            ErrorCode::WorkflowSchemaInvalid,
+            "{recipient_node:?}"
+        );
+    }
     for (posts, expect_err) in budget_rows {
+        // The lifting approval is addressed by `recipient_node` only and still binds to the task container.
+        let by_recipient = expect_err.is_none();
         for (author, payload) in posts {
             loc_eng
                 .execute(StateCommand::BlackboardPost(BlackboardPostReq {
                     run: Some(loc_rid.to_string()),
-                    node: Some("t1.build".to_owned()),
-                    recipient_node: None,
+                    node: (!by_recipient).then(|| "t1.build".to_owned()),
+                    recipient_node: by_recipient.then(|| "t1.build".to_owned()),
                     subtask_ref: None,
                     gate: Some("build".to_owned()),
                     author: (*author).to_owned(),

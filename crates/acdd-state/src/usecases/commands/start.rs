@@ -185,13 +185,11 @@ pub(crate) fn handle_start_dyn(
             layout,
             primary,
             req,
-            requested_specs,
             source_override,
         )
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn start_holding_repo_lock(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
@@ -199,9 +197,9 @@ fn start_holding_repo_lock(
     layout: Option<&RepoWorktreeLayout>,
     primary: &Path,
     mut req: StartReq,
-    requested_specs: Vec<String>,
     source_override: Option<&Adapter>,
 ) -> Result<StartResp, AcddError> {
+    let requested_specs = collect_requested_specs(&req);
     let (inputs, event) = req.take_payloads();
     let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
 

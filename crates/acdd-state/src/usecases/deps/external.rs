@@ -18,7 +18,9 @@ use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::canonical_root;
 use acdd_core::git::{list_owned_worktrees, read_git_blob_utf8};
-use acdd_spec::deps::{parse_dep_syntax, resolve_dep_target, DepTargetResolution, ParsedDepSyntax};
+use acdd_spec::deps::{
+    parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
+};
 use acdd_spec::discovery::{
     is_git_repo, load_ws_adapter, parse_spec_at_relpath, read_confined_utf8,
     resolve_linked_workspace_root, resolve_spec_repositories,
@@ -401,11 +403,13 @@ fn is_external_task_satisfied(
         preloaded: Some(preloaded),
     };
     match resolve_dep_target(
-        ws_path,
-        collections,
+        DepScope {
+            ws_path,
+            collections,
+            active_specs: None,
+            archived_specs: Some(preloaded.archived_specs),
+        },
         &overlay,
-        None,
-        Some(preloaded.archived_specs),
         target,
         task_sel,
         target_run_id.as_str(),
@@ -507,11 +511,13 @@ pub fn verify_run_level_depends_on(
             preloaded: None,
         };
         match resolve_dep_target(
-            &ws_path,
-            &ws_collections,
+            DepScope {
+                ws_path: &ws_path,
+                collections: &ws_collections,
+                active_specs: None,
+                archived_specs: None,
+            },
             &overlay,
-            None,
-            None,
             &run_sel,
             task_sel.as_deref(),
             trimmed,

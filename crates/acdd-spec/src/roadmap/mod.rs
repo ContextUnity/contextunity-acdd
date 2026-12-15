@@ -86,12 +86,10 @@ pub fn build_roadmap(
         }
     }
 
-    let mut graph_warnings = Vec::new();
-    let graph = build_dependency_graph(
+    let (graph, graph_warnings) = build_dependency_graph(
         &discovered,
         &primary_canon,
-        &current_root,
-        req.current_only,
+        req.current_only.then_some(current_root.as_path()),
         config,
         overlay,
         &active_runs_by_spec,
@@ -100,7 +98,6 @@ pub fn build_roadmap(
                 .spec_id
                 .as_ref()
                 .is_some_and(|id| discovered.archived_by_id.contains_key(id)),
-        &mut graph_warnings,
     )?;
     discovered.warnings.extend(graph_warnings);
 

@@ -205,22 +205,34 @@ fn archived_resolution(
     }
 }
 
+/// Workspace slice a dependency target is resolved against.
+pub struct DepScope<'a> {
+    /// Workspace checkout root.
+    pub ws_path: &'a Path,
+    /// Spec collections of that workspace.
+    pub collections: &'a BTreeMap<String, SpecConfig>,
+    /// Preloaded active specs, when available.
+    pub active_specs: Option<&'a [SpecDocument]>,
+    /// Preloaded archived specs, when available.
+    pub archived_specs: Option<&'a BTreeMap<String, (String, SpecDocument)>>,
+}
+
 /// Resolve an external `depends_on` target across [`SpecRuntimeOverlay`], active specs, and archives.
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_dep_target(
-    ws_path: &Path,
-    collections: &BTreeMap<String, SpecConfig>,
+    scope: DepScope<'_>,
     overlay: &dyn SpecRuntimeOverlay,
-    active_specs: Option<&[SpecDocument]>,
-    archived_specs: Option<&BTreeMap<String, (String, SpecDocument)>>,
     run_sel: &str,
     task_sel: Option<&str>,
     dep_label: &str,
     run_checkout: Option<&Path>,
 ) -> Result<DepTargetResolution, AcddError> {
-    if let Some(res) =
-        overlay.resolve_active_run_dep(ws_path, collections, run_sel, task_sel, run_checkout)?
-    {
+    if let Some(res) = overlay.resolve_active_run_dep(
+        scope.ws_path,
+        scope.collections,
+        run_sel,
+        task_sel,
+        run_checkout,
+    )? {
         return Ok(match res {
             RuntimeDepResolution::ActiveRun {
                 run_id,
@@ -243,7 +255,9 @@ pub fn resolve_dep_target(
         });
     }
 
-    if let Some(target_doc) = active_specs.and_then(|specs| specs.iter().find(|s| s.id == run_sel))
+    if let Some(target_doc) = scope
+        .active_specs
+        .and_then(|specs| specs.iter().find(|s| s.id == run_sel))
     {
         let cancelled = target_doc.status == SpecStatus::Cancelled;
         let task_exists =
@@ -254,9 +268,13 @@ pub fn resolve_dep_target(
         });
     }
 
-    if let Some(res) =
-        overlay.resolve_tombstone_dep(ws_path, collections, run_sel, task_sel, dep_label)?
-    {
+    if let Some(res) = overlay.resolve_tombstone_dep(
+        scope.ws_path,
+        scope.collections,
+        run_sel,
+        task_sel,
+        dep_label,
+    )? {
         return Ok(match res {
             RuntimeDepResolution::ActiveRun {
                 run_id,
@@ -279,7 +297,16 @@ pub fn resolve_dep_target(
         });
     }
 
-    if let Some(preloaded) = archived_specs {
+    resolve_archived_dep(&scope, run_sel, task_sel)
+}
+
+/// Resolve `run_sel` among `scope`'s archived specs: the preloaded archive map when present, else an archive scan.
+fn resolve_archived_dep(
+    scope: &DepScope<'_>,
+    run_sel: &str,
+    task_sel: Option<&str>,
+) -> Result<DepTargetResolution, AcddError> {
+    if let Some(preloaded) = scope.archived_specs {
         return Ok(preloaded
             .get(run_sel)
             .map_or(DepTargetResolution::NotFound, |(path, doc)| {
@@ -289,16 +316,18 @@ pub fn resolve_dep_target(
 
     let mut scratch_warnings = Vec::new();
     if let Some(found) = crate::discovery::visit_archived_specs(
-        ws_path,
-        collections,
+        scope.ws_path,
+        scope.collections,
         false,
         None,
         &mut scratch_warnings,
         |col_name, rel_posix, raw| {
-            let owning = collections
+            let owning = scope
+                .collections
                 .get_key_value(col_name)
                 .map(|(k, v)| (k.as_str(), v));
-            let parsed = crate::spec::parse_spec_with_collections(raw, owning, collections).ok()?;
+            let parsed =
+                crate::spec::parse_spec_with_collections(raw, owning, scope.collections).ok()?;
             if parsed.id != run_sel {
                 return None;
             }
@@ -477,11 +506,13 @@ pub fn validate_spec_dependencies(
         }
 
         match resolve_dep_target(
-            ws_path,
-            &workspace.collections,
+            DepScope {
+                ws_path,
+                collections: &workspace.collections,
+                active_specs: Some(&workspace.active),
+                archived_specs: Some(&workspace.archived),
+            },
             overlay,
-            Some(&workspace.active),
-            Some(&workspace.archived),
             &run_sel,
             task_sel.as_deref(),
             trimmed,

@@ -67,8 +67,8 @@ use crate::types::{
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::{
-    compute_archive_relpath, load_active_run_graph, parse_cursor_for_snapshot,
-    resolve_bound_node_worktree,
+    compute_archive_relpath, parse_cursor_for_snapshot, primary_workspace_root,
+    resolve_bound_node_worktree, LoadedRunGraph,
 };
 use crate::usecases::verify::{find_machine_gate, resolve_commands, split_qualified_check};
 use crate::workflow::ResolvedWorkflow;
@@ -79,52 +79,68 @@ use acdd_core::fs::checked_child;
 use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_core::ports::{CompositeDomainProvider, DomainCheckReq, FreshnessObservation};
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-pub(super) struct SubmitPreflight {
-    pub(super) primary: std::path::PathBuf,
-    pub(super) target_worktree: std::path::PathBuf,
-    pub(super) snapshot: RunGraphSnapshot,
-    pub(super) resolved_profile: ResolvedWorkflow,
-    pub(super) node: GateNodeRecord,
-    pub(super) machine_gate: MachineGateDef,
+/// One pass submission resolved against its loaded run graph, claimed node, and bound worktree.
+pub(super) struct SubmitPreflight<'a> {
+    pub(super) config: &'a StateEngineConfig,
+    pub(super) backend: &'a dyn StateBackend,
+    pub(super) primary: PathBuf,
+    pub(super) target_worktree: PathBuf,
+    pub(super) snapshot: &'a RunGraphSnapshot,
+    pub(super) resolved_profile: &'a ResolvedWorkflow,
+    pub(super) machine_profile: &'a MachineProfileInput,
+    pub(super) node: &'a GateNodeRecord,
+    pub(super) machine_gate: &'a MachineGateDef,
     pub(super) cursor: NodeCursor,
     pub(super) admitted_scope: Vec<String>,
-    pub(super) current_tree: TreeOid,
     pub(super) policy: WorkspacePathPolicy,
+    /// Observed candidate tree; the zero tree until observed or when Git observation is skipped.
+    pub(super) current_tree: TreeOid,
     pub(super) existing_fresh: Option<GateTraceRecord>,
 }
 
-pub(super) fn inspect_submit_preflight(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    primary: &Path,
+impl<'a> SubmitPreflight<'a> {
+    /// Resolve `node`'s machine gate, bound worktree, admitted scope, and path policy.
+    pub(super) fn resolve(
+        config: &'a StateEngineConfig,
+        backend: &'a dyn StateBackend,
+        loaded: &'a LoadedRunGraph,
+        (cursor, node): (NodeCursor, &'a GateNodeRecord),
+        worktree: Option<&Path>,
+    ) -> Result<Self, AcddError> {
+        let snapshot = &loaded.snapshot;
+        let machine_gate = find_machine_gate(snapshot, &loaded.machine_profile, node)?;
+        let target_worktree = resolve_bound_node_worktree(config, snapshot, node, worktree)?;
+        Ok(Self {
+            config,
+            backend,
+            primary: primary_workspace_root(config),
+            policy: loaded.path_policy(config, backend, Some(&target_worktree))?,
+            target_worktree,
+            snapshot,
+            resolved_profile: &loaded.profile,
+            machine_profile: &loaded.machine_profile,
+            node,
+            machine_gate,
+            cursor,
+            admitted_scope: container_scope(snapshot, node),
+            current_tree: TreeOid::new("0".repeat(40))?,
+            existing_fresh: None,
+        })
+    }
+}
+
+pub(super) fn inspect_submit_preflight<'a>(
+    config: &'a StateEngineConfig,
+    backend: &'a dyn StateBackend,
     req: &SubmitReq,
-    preloaded: Option<&crate::usecases::lifecycle::LoadedRunGraph>,
+    loaded: &'a LoadedRunGraph,
     lock_free: bool,
-) -> Result<Option<SubmitPreflight>, AcddError> {
-    let owned_loaded;
-    let loaded = match preloaded {
-        Some(l) => l,
-        None => {
-            owned_loaded = load_active_run_graph(
-                config,
-                backend,
-                req.run.as_deref(),
-                req.worktree.as_deref(),
-            )?;
-            &owned_loaded
-        }
-    };
+) -> Result<Option<SubmitPreflight<'a>>, AcddError> {
     let cursor = parse_cursor_for_snapshot(&loaded.snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
-    let Some(node) = loaded
-        .snapshot
-        .nodes
-        .iter()
-        .find(|n| n.node_id == node_id)
-        .cloned()
-    else {
+    let Some(node) = loaded.snapshot.nodes.iter().find(|n| n.node_id == node_id) else {
         return Ok(None);
     };
     if node.status == NodeStatus::InProgress && node.worker_id.as_ref() != Some(&req.worker_id) {
@@ -142,28 +158,35 @@ pub(super) fn inspect_submit_preflight(
     {
         return Ok(None);
     }
-    let machine_gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, &node)?.clone();
-    let target_worktree =
-        resolve_bound_node_worktree(config, &loaded.snapshot, &node, req.worktree.as_deref())?;
+    let mut pf = SubmitPreflight::resolve(
+        config,
+        backend,
+        loaded,
+        (cursor, node),
+        req.worktree.as_deref(),
+    )?;
+    let SubmitPreflight {
+        snapshot,
+        machine_gate,
+        ref target_worktree,
+        ..
+    } = pf;
 
     if machine_gate.save.archive()
-        && !loaded.snapshot.run.is_ephemeral
+        && !snapshot.run.is_ephemeral
         && machine_gate.save.post_action() == SaveAction::Commit
     {
-        if let Some(ref spec_rel) = loaded.snapshot.run.spec_path {
-            let archive_rel = compute_archive_relpath(
-                config,
-                loaded.snapshot.run.collection.as_deref(),
-                spec_rel,
-            )?;
+        if let Some(ref spec_rel) = snapshot.run.spec_path {
+            let archive_rel =
+                compute_archive_relpath(config, snapshot.run.collection.as_deref(), spec_rel)?;
             let trailer_needle = format!(
                 "{CLAIM_TRAILER_KEY}: {}/{}/{}",
-                loaded.snapshot.run.run_id, node.node_id, node.claim_revision
+                snapshot.run.run_id, node.node_id, node.claim_revision
             );
-            if checked_child(&target_worktree, Path::new(&archive_rel)).is_ok_and(|p| p.is_file())
+            if checked_child(target_worktree, Path::new(&archive_rel)).is_ok_and(|p| p.is_file())
                 && find_claim_commit_in_range(
-                    &target_worktree,
-                    loaded.snapshot.run.target_base_commit.as_ref(),
+                    target_worktree,
+                    snapshot.run.target_base_commit.as_ref(),
                     &trailer_needle,
                 )?
                 .is_some()
@@ -183,43 +206,39 @@ pub(super) fn inspect_submit_preflight(
         return Ok(None);
     }
 
-    let policy = loaded.path_policy(config, backend, Some(&target_worktree))?;
-    let current_tree = if lock_free {
-        TreeOid::new("0".repeat(40))?
-    } else {
-        current_scope_tree(&target_worktree, None, &policy)?
-    };
-    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&current_tree) {
+    if !lock_free {
+        pf.current_tree = current_scope_tree(&pf.target_worktree, None, &pf.policy)?;
+    }
+    if machine_gate.save.immutable() && node.claim_tree.as_ref() != Some(&pf.current_tree) {
         return Ok(None);
     }
 
-    let admitted_scope = container_scope(&loaded.snapshot, &node);
     let is_unscoped_root =
-        node.task_ref.is_none() && node.kind == NodeKind::Gate && admitted_scope.is_empty();
+        node.task_ref.is_none() && node.kind == NodeKind::Gate && pf.admitted_scope.is_empty();
     let changed_paths = if lock_free {
         Vec::new()
     } else {
         diff_scope_changed_paths(
-            &target_worktree,
+            &pf.target_worktree,
             node.isolation,
             node.baseline_commit.as_ref(),
             node.claim_tree.as_ref(),
-            &policy,
+            &pf.policy,
         )?
     };
     let pre_obs = ValidatedObservations {
-        current_tree: Some(current_tree.clone()),
+        current_tree: Some(pf.current_tree.clone()),
         changed_paths,
-        path_policy: Some(policy.clone()),
+        path_policy: Some(pf.policy.clone()),
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),
         ..ValidatedObservations::default()
     };
-    let scope_mode = crate::machine::scope::effective_scope_mode(&loaded.snapshot, &node);
+    let scope_mode = crate::machine::scope::effective_scope_mode(snapshot, node);
     if !detect_scope_violations(
-        &loaded.snapshot,
+        snapshot,
         &loaded.machine_profile,
         &pre_obs,
-        &admitted_scope,
+        &pf.admitted_scope,
         is_unscoped_root,
         scope_mode,
     )
@@ -228,22 +247,9 @@ pub(super) fn inspect_submit_preflight(
         return Ok(None);
     }
 
-    let existing_fresh =
-        select_fresh_candidate_trace(&loaded.snapshot, &node, TraceStatus::Passed, &current_tree);
-
-    Ok(Some(SubmitPreflight {
-        primary: primary.to_path_buf(),
-        target_worktree,
-        snapshot: loaded.snapshot.clone(),
-        resolved_profile: loaded.profile.clone(),
-        node,
-        machine_gate,
-        cursor,
-        admitted_scope,
-        current_tree,
-        policy,
-        existing_fresh,
-    }))
+    pf.existing_fresh =
+        select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, &pf.current_tree);
+    Ok(Some(pf))
 }
 
 fn select_fresh_candidate_trace(
@@ -454,22 +460,24 @@ fn mark_drifted_need_predecessors_stale(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn ensure_fresh_trace(
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    resolved_profile: &ResolvedWorkflow,
-    machine_profile: &MachineProfileInput,
-    node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
-    cursor: &NodeCursor,
-    _admitted_scope: &[String],
-    current_tree: &TreeOid,
-    changed_paths: &[String],
-    policy: &WorkspacePathPolicy,
+    pf: &SubmitPreflight<'_>,
     req: &SubmitReq,
+    changed_paths: &[String],
     verified_hint: Option<&(TreeOid, String)>,
 ) -> Result<Option<String>, AcddError> {
+    let SubmitPreflight {
+        backend,
+        snapshot,
+        resolved_profile,
+        machine_profile,
+        node,
+        machine_gate,
+        ref cursor,
+        ref policy,
+        ref current_tree,
+        ..
+    } = *pf;
     if machine_gate.save.immutable() {
         if let Some(ref claim_tree) = node.claim_tree {
             if claim_tree != current_tree {

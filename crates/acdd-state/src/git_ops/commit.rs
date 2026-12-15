@@ -744,6 +744,11 @@ fn prepare_archive_link_rewrites(
     let spec_dir = norm_spec.rfind('/').map_or("", |i| &norm_spec[..i]);
     let archive_dir = norm_archive.rfind('/').map_or("", |i| &norm_archive[..i]);
     let mut errors = Vec::new();
+    let links = ArchiveLinks {
+        worktree,
+        norm_spec,
+        norm_archive,
+    };
 
     let archive_markdown = process_markdown_links(archive_markdown, |line_no, path_part| {
         let new_path = if spec_dir == archive_dir {
@@ -756,15 +761,12 @@ fn prepare_archive_link_rewrites(
         } else {
             path_part.to_owned()
         };
-        check_archive_link(
-            worktree,
+        links.check(
             norm_archive,
             line_no,
             archive_dir,
             &new_path,
             true,
-            norm_spec,
-            norm_archive,
             &mut errors,
         );
         (new_path != path_part).then_some(new_path)
@@ -809,17 +811,7 @@ fn prepare_archive_link_rewrites(
                 .filter(|r| r == norm_spec)
                 .map(|_| relative_path_between(doc_dir, norm_archive));
             let effective = rewritten.as_deref().unwrap_or(path_part);
-            check_archive_link(
-                worktree,
-                &doc_rel,
-                line_no,
-                doc_dir,
-                effective,
-                false,
-                norm_spec,
-                norm_archive,
-                &mut errors,
-            );
+            links.check(&doc_rel, line_no, doc_dir, effective, false, &mut errors);
             rewritten
         });
         if updated != original {
@@ -863,35 +855,41 @@ fn relative_path_between(from_dir: &str, to_path: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_archive_link(
-    worktree: &Path,
-    doc_relpath: &str,
-    line_no: usize,
-    doc_dir: &str,
-    path_part: &str,
-    is_archive: bool,
-    norm_spec: &str,
-    norm_archive: &str,
-    errors: &mut Vec<String>,
-) {
-    match resolve_relative_path(doc_dir, path_part) {
-        None => errors.push(format!(
-            "{doc_relpath}:{line_no}: link escapes workspace '{path_part}'"
-        )),
-        Some(r) if r == norm_spec => errors.push(format!(
-            "{doc_relpath}:{line_no}: dangling link '{path_part}'"
-        )),
-        Some(r)
-            if r != norm_archive
-                && (!is_archive || acdd_core::fs::is_doc_path(&r))
-                && !checked_child(worktree, Path::new(&r)).is_ok_and(|p| p.exists()) =>
-        {
-            errors.push(format!(
-                "{doc_relpath}:{line_no}: missing target '{path_part}'"
-            ));
+/// Workspace and the spec -> archive move that relative doc links are checked against.
+struct ArchiveLinks<'a> {
+    worktree: &'a Path,
+    norm_spec: &'a str,
+    norm_archive: &'a str,
+}
+
+impl ArchiveLinks<'_> {
+    fn check(
+        &self,
+        doc_relpath: &str,
+        line_no: usize,
+        doc_dir: &str,
+        path_part: &str,
+        is_archive: bool,
+        errors: &mut Vec<String>,
+    ) {
+        match resolve_relative_path(doc_dir, path_part) {
+            None => errors.push(format!(
+                "{doc_relpath}:{line_no}: link escapes workspace '{path_part}'"
+            )),
+            Some(r) if r == self.norm_spec => errors.push(format!(
+                "{doc_relpath}:{line_no}: dangling link '{path_part}'"
+            )),
+            Some(r)
+                if r != self.norm_archive
+                    && (!is_archive || acdd_core::fs::is_doc_path(&r))
+                    && !checked_child(self.worktree, Path::new(&r)).is_ok_and(|p| p.exists()) =>
+            {
+                errors.push(format!(
+                    "{doc_relpath}:{line_no}: missing target '{path_part}'"
+                ));
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 

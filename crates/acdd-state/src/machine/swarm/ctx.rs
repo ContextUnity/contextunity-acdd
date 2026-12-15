@@ -29,6 +29,15 @@ pub(crate) struct SwarmEvalContext<'a> {
     pub supervisor_interventions: Option<&'a BTreeMap<String, u32>>,
 }
 
+/// Profile, run context, and prior gate outputs shared by swarm materialization.
+pub(crate) struct SwarmEnv<'a> {
+    pub profile: &'a MachineProfileInput,
+    pub ctx: &'a SwarmEvalContext<'a>,
+    pub gate_outputs: &'a BTreeMap<String, Value>,
+    /// Gate and proof ids valid in `when:` expressions of `profile`.
+    pub known_gates: &'a BTreeSet<String>,
+}
+
 impl SwarmEvalContext<'_> {
     /// Build canonical `diff.*` JSON from observed changed paths.
     pub(crate) fn diff_json(changed_paths: &[String]) -> Value {

@@ -73,18 +73,29 @@ impl SubtreeEmitState<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn make_node_record(
-    owner: &SubtreeOwner<'_>,
-    node_id: String,
-    parent_id: Option<String>,
-    kind: NodeKind,
-    gate_id: String,
-    seq_order: u32,
-    status: NodeStatus,
-    max_attempts: u32,
-    scope: Vec<String>,
-) -> GateNodeRecord {
+/// Per-node fields of a materialized graph node; the rest is inherited from the [`SubtreeOwner`].
+pub(crate) struct NodeSpec {
+    pub node_id: String,
+    pub parent_id: Option<String>,
+    pub kind: NodeKind,
+    pub gate_id: String,
+    pub seq_order: u32,
+    pub status: NodeStatus,
+    pub max_attempts: u32,
+    pub scope: Vec<String>,
+}
+
+pub(crate) fn make_node_record(owner: &SubtreeOwner<'_>, spec: NodeSpec) -> GateNodeRecord {
+    let NodeSpec {
+        node_id,
+        parent_id,
+        kind,
+        gate_id,
+        seq_order,
+        status,
+        max_attempts,
+        scope,
+    } = spec;
     GateNodeRecord {
         run_id: owner.run_id.clone(),
         node_id,

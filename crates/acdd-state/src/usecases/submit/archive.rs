@@ -3,15 +3,13 @@
 use crate::git_ops::commit::find_claim_commit_in_range;
 use crate::git_ops::snapshot::current_scope_tree;
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::MachineGateDef;
 use crate::observability::build_completed_run_digest;
-use crate::store::traits::{exec_tx_with, StateBackend};
+use crate::store::traits::exec_tx_with;
 use crate::types::{
-    GateNodeRecord, NodeStatus, NodeVersionExpectation, RunGraphSnapshot, RunTombstoneRecord,
-    SaveAction, StoragePreconditions, TerminalStatus, TransitionPlan,
+    NodeStatus, NodeVersionExpectation, RunTombstoneRecord, SaveAction, StoragePreconditions,
+    TerminalStatus, TransitionPlan,
 };
 use crate::usecases::archive_notes::{build_archive_render_input, build_provisional_receipt};
-use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::{
     build_tombstone_cleanup_manifest_from_snapshot, compute_archive_relpath, owning_collection_for,
@@ -23,7 +21,6 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::sha256_hex;
 use acdd_core::fs::checked_child;
 use acdd_core::git::read_git_blob_utf8;
-use acdd_core::path_policy::WorkspacePathPolicy;
 use acdd_spec::{
     render_archive_markdown_with_collections, ArchiveTaskUpdate, SpecDocument, SpecStatus,
 };
@@ -31,6 +28,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use super::freshness::SubmitPreflight;
 use super::post_save::list_all_blackboard_items;
 
 pub(super) struct RecoveredArchiveGitState {
@@ -40,17 +38,20 @@ pub(super) struct RecoveredArchiveGitState {
     pub(super) current_tree: TreeOid,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn probe_interrupted_archive(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
-    target_worktree: &Path,
+    pf: &SubmitPreflight<'_>,
     req: &SubmitReq,
-    policy: &WorkspacePathPolicy,
 ) -> Result<Option<RecoveredArchiveGitState>, AcddError> {
+    let SubmitPreflight {
+        config,
+        backend,
+        snapshot,
+        node,
+        machine_gate,
+        ref target_worktree,
+        ref policy,
+        ..
+    } = *pf;
     if !machine_gate.save.archive() || snapshot.run.is_ephemeral {
         return Ok(None);
     }
@@ -388,19 +389,22 @@ fn is_git_tracked(worktree: &Path, rel_path: &str) -> bool {
     .is_ok_and(|out| out.status.success())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn finalize_with_prune(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
+    pf: &SubmitPreflight<'_>,
     layout: Option<&RepoWorktreeLayout>,
-    primary: &Path,
-    target_worktree: &Path,
-    snapshot: &RunGraphSnapshot,
     plan: &TransitionPlan,
     archive_path: Option<String>,
     closed_commit: Option<CommitOid>,
     now_utc: &str,
 ) -> Result<(), AcddError> {
+    let SubmitPreflight {
+        config,
+        backend,
+        ref primary,
+        ref target_worktree,
+        snapshot,
+        ..
+    } = *pf;
     let mut cleanup_manifest =
         build_tombstone_cleanup_manifest_from_snapshot(config, snapshot, primary);
     if archive_path.is_none() {

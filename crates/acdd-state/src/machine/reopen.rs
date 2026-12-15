@@ -192,7 +192,6 @@ fn reopen_completed_task_dependents<'a>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn reopen_ancestors<'a>(
     snapshot: &'a RunGraphSnapshot,
     profile: &crate::machine::inputs::MachineProfileInput,

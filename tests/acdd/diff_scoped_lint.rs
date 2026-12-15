@@ -5,7 +5,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run_acdd(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_acdd"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+    crate::common::isolate_acdd_env(&mut cmd)
         .current_dir(root)
         .args(args)
         .output()

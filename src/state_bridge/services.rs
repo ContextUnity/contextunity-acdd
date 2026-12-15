@@ -4,23 +4,23 @@
 use super::{
     code_domain::CodeDomainProvider,
     common::{
-        build_composite_providers, execute_state_command_with_budget,
-        execute_state_query as run_state_query, open_strict_readonly_code_snapshot,
-        resolve_gate_proof as lookup_gate_proof,
+        build_composite_providers, execute_state_query as run_state_query,
+        open_strict_readonly_code_snapshot, resolve_gate_proof as lookup_gate_proof,
+        state_engine_config,
     },
     docs_domain::DocsDomainProvider,
     spec_domain::SpecDomainProvider,
 };
 use acdd_core::config::{load_adapter_report, Adapter};
-use acdd_core::errors::AcddError;
+use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::git::primary_worktree_root;
 use acdd_core::ports::{CompositeDomainProvider, DomainProvider};
 use acdd_index::db::{CodeMapReader, IndexError, LockedCodeMapSession};
 use acdd_index::pipeline as writer;
 use acdd_state::types::NodeStatus;
 use acdd_state::usecases::{
-    ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngineConfig, StateQuery,
-    StateQueryOutput,
+    ClaimEnvelopeBudget, StateCommand, StateCommandOutput, StateEngine, StateEngineConfig,
+    StateQuery, StateQueryOutput,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -319,17 +319,32 @@ impl WorkspaceServices {
         explicit_config: bool,
         claim_envelope_budget: Option<ClaimEnvelopeBudget>,
     ) -> Result<StateCommandOutput, AcddError> {
-        execute_state_command_with_budget(
+        if let StateCommand::Snapshot(req) = &cmd {
+            for root in [
+                &self.workspace_root,
+                req.worktree.as_ref().unwrap_or(&self.target_root),
+            ] {
+                acdd_core::fs::check_git_entry_no_symlinks(root)
+                    .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
+            }
+        }
+        let mut engine_cfg = state_engine_config(
             &self.workspace_root,
             &self.target_root,
             self.state_db.as_deref(),
             self.code_db.as_deref(),
             &self.adapter,
-            Arc::clone(&self.providers),
-            cmd,
-            explicit_config,
-            claim_envelope_budget,
-        )
+        )?;
+        engine_cfg.claim_envelope_budget = claim_envelope_budget;
+        if let StateCommand::Snapshot(req) = cmd {
+            return acdd_state::usecases::execute_snapshot_readonly(&engine_cfg, req);
+        }
+        let engine = StateEngine::open(engine_cfg, Arc::clone(&self.providers))?;
+        if explicit_config {
+            engine.execute_with_source_config(cmd, &self.adapter)
+        } else {
+            engine.execute(cmd)
+        }
     }
 
     /// Resolve a gate node's configured [`acdd_state::workflow::ProofDef`] read-only.

@@ -250,10 +250,8 @@ pub(crate) fn plan_sync(
     // 2. Reconcile existing tasks (`INV-SYNC-COMPLETED-IMMUTABLE`: never mutate Completed/Cancelled).
     for existing_task in existing_tasks {
         sync.reconcile_existing_task(
-            snapshot,
             current_profile,
             effective_profile,
-            &target,
             obs,
             input.rebind_workflow,
             pre_ok,
@@ -271,7 +269,7 @@ pub(crate) fn plan_sync(
         {
             continue;
         }
-        sync.instantiate_new_task(snapshot, effective_profile, &target, obs, pre_ok, t_task);
+        sync.instantiate_new_task(effective_profile, obs, pre_ok, t_task);
     }
 
     // 4. Reconcile root-level readiness when `rebind_workflow == true`.

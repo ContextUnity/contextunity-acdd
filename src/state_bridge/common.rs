@@ -15,10 +15,7 @@ use acdd_core::subsystems::SubsystemId;
 use acdd_index::db::{reader::SymbolSelector, CodeMapReader, LockedCodeMapSession};
 use acdd_index::scanner::{nested_files_ignoring, skips_rel_path, WalkOptions};
 use acdd_spec::SpecStatus;
-use acdd_state::usecases::{
-    StateCommand, StateCommandOutput, StateEngine, StateEngineConfig, StateQuery, StateQueryEngine,
-    StateQueryOutput,
-};
+use acdd_state::usecases::{StateEngineConfig, StateQuery, StateQueryEngine, StateQueryOutput};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -182,38 +179,6 @@ pub(crate) fn unsupported_domain_action(
         format!("{domain} domain does not expose action '{action}'"),
     )
     .into())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_state_command_with_budget(
-    root: &Path,
-    worktree: &Path,
-    state_db: Option<&Path>,
-    code_db: Option<&Path>,
-    config: &Adapter,
-    providers: Arc<CompositeDomainProvider>,
-    cmd: StateCommand,
-    explicit_config: bool,
-    claim_envelope_budget: Option<acdd_state::usecases::ClaimEnvelopeBudget>,
-) -> Result<StateCommandOutput, AcddError> {
-    if let StateCommand::Snapshot(req) = &cmd {
-        acdd_core::fs::check_git_entry_no_symlinks(root)
-            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
-        let wt = req.worktree.as_deref().unwrap_or(worktree);
-        acdd_core::fs::check_git_entry_no_symlinks(wt)
-            .map_err(|e| AcddError::new(ErrorCode::ExternalGitDrift, e.to_string()))?;
-    }
-    let mut engine_cfg = state_engine_config(root, worktree, state_db, code_db, config)?;
-    engine_cfg.claim_envelope_budget = claim_envelope_budget;
-    if let StateCommand::Snapshot(req) = cmd {
-        return acdd_state::usecases::execute_snapshot_readonly(&engine_cfg, req);
-    }
-    let engine = StateEngine::open(engine_cfg, providers)?;
-    if explicit_config {
-        engine.execute_with_source_config(cmd, config)
-    } else {
-        engine.execute(cmd)
-    }
 }
 
 /// Execute a read-only [`StateQuery`] against the workspace state query engine (`SQLITE_OPEN_READ_ONLY`)

@@ -66,7 +66,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
         Command::Read { .. } => (OperationKind::Navigation, "acdd_read", None),
         Command::Guide { mcp, .. } => (OperationKind::Guide, guide_title(*mcp), None),
         Command::Ast { .. } => (OperationKind::Navigation, "ast_grep_search", None),
-        Command::Search { .. } => (OperationKind::Navigation, "acdd_search", None),
+        Command::Search(_) => (OperationKind::Navigation, "acdd_search", None),
         Command::Lint(_) => (OperationKind::Navigation, "code_map_lint", None),
         Command::Query {
             command: QueryCommand::Sql { .. },
@@ -107,7 +107,7 @@ fn command_presentation(command: &Command) -> (OperationKind, &'static str, Opti
 fn command_discovery(command: &Command) -> Option<format::DiscoveryKind> {
     match command {
         Command::Ast { .. } => Some(format::DiscoveryKind::Ast),
-        Command::Search { .. } => Some(format::DiscoveryKind::Search),
+        Command::Search(_) => Some(format::DiscoveryKind::Search),
         Command::Query { command } => match command {
             QueryCommand::Overview { .. } => Some(format::DiscoveryKind::Overview),
             QueryCommand::Inspect { .. } => Some(format::DiscoveryKind::Inspect),
@@ -465,54 +465,30 @@ impl Cli {
         };
         let settings =
             paths::ResolvedPaths::resolve(&root, self.config.as_deref(), workflow_at_root)?;
-        let database = acdd_core::config::resolve_code_db_path(&root, self.db.as_deref());
-        let state_db = self.state_db.as_ref().map(|path| {
-            if path.is_absolute() {
-                path.clone()
-            } else {
-                root.join(path)
-            }
-        });
-        let workflow_argument = self.workflow.as_ref().map(|path| {
-            if path.is_absolute() {
-                path.clone()
-            } else {
-                root.join(path)
-            }
-        });
-
         self.run_selected(
             output,
             cache_dir,
             root,
             effective_root.as_deref(),
-            sources.root_from_cli,
-            sources.run_from_cli,
-            sources.stdout_is_tty,
             settings,
-            database,
-            state_db,
-            workflow_argument,
+            sources,
         )
         .await?;
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_selected(
         self,
         output: &mut dyn io::Write,
         cache_dir: Option<&Path>,
         root: PathBuf,
         effective_root: Option<&Path>,
-        root_from_cli: bool,
-        run_from_cli: bool,
-        stdout_is_tty: bool,
         settings: paths::ResolvedPaths,
-        db: PathBuf,
-        state_db: Option<PathBuf>,
-        workflow_argument: Option<PathBuf>,
+        sources: &CliRunSources,
     ) -> Result<()> {
+        let db = acdd_core::config::resolve_code_db_path(&root, self.db.as_deref());
+        let state_db = self.state_db.as_ref().map(|path| root.join(path));
+        let workflow_argument = self.workflow.as_ref().map(|path| root.join(path));
         let output_format = OutputFormat::from(self.format);
         let command = self.command.unwrap_or(Command::Serve);
         if matches!(
@@ -592,10 +568,10 @@ impl Cli {
         )?;
         let state_ctx = dispatch_state::CliStateOpts {
             services: &services,
-            root_from_cli,
-            run_from_cli,
+            root_from_cli: sources.root_from_cli,
+            run_from_cli: sources.run_from_cli,
             explicit_config: self.config.is_some(),
-            stdout_is_tty,
+            stdout_is_tty: sources.stdout_is_tty,
             output_format,
             title,
         };
@@ -652,7 +628,7 @@ impl Cli {
                 | Command::Scan { .. }
                 | Command::Delta { .. }
                 | Command::Ast { .. }
-                | Command::Search { .. }
+                | Command::Search(_)
                 | Command::Lint(_)
                 | Command::Query { .. }
                 | Command::Docs { .. }) => dispatch_code::dispatch(&code_ctx, cmd),

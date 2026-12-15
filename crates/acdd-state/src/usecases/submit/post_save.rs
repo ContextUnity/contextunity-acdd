@@ -1,5 +1,6 @@
 //! Post-save Git persistence (`save.post`) and container blackboard cleanup.
 
+use super::freshness::SubmitPreflight;
 use crate::context::slices::extract_predecessor_gate_proofs;
 use crate::git_ops::commit::{
     archive_spec_with_git, create_scoped_commit_with_expected, current_branch_name,
@@ -12,7 +13,7 @@ use crate::git_ops::worktree::{
     cleanup_locked_refs, lock_cleanup_repos, try_lock_secondary_repo, RepoWorktreeLayout,
 };
 use crate::machine::inputs::MachineProofKind;
-use crate::machine::{plan_container_blackboard_cleanup, MachineGateDef};
+use crate::machine::plan_container_blackboard_cleanup;
 use crate::store::traits::StateBackend;
 use crate::types::{
     BlackboardListReq, BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord,
@@ -71,26 +72,30 @@ fn format_gate_commit_message(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_post_save_git(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
     locked: Option<&RepoWorktreeLayout>,
-    primary: &Path,
-    target_worktree: &Path,
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
     closes_container: bool,
-    cursor: &NodeCursor,
-    admitted_scope: &[String],
-    protected_paths: &[String],
-    current_tree: &TreeOid,
     expected_scoped_tree: &TreeOid,
     now_utc: &str,
-    req: &SubmitReq,
-    policy: &WorkspacePathPolicy,
 ) -> Result<PersistPostSaveOutcome, AcddError> {
+    let SubmitPreflight {
+        config,
+        backend,
+        ref primary,
+        ref target_worktree,
+        snapshot,
+        machine_profile,
+        node,
+        machine_gate,
+        ref cursor,
+        ref admitted_scope,
+        ref policy,
+        ref current_tree,
+        ..
+    } = *pf;
+    let protected_paths = &machine_profile.protected_paths;
     let should_commit = machine_gate.save.post_action() == SaveAction::Commit;
     let should_snapshot = machine_gate.save.post_action() == SaveAction::Snapshot;
     let cleanup_run_snapshots = locked.is_some()
@@ -158,20 +163,7 @@ pub(super) fn execute_post_save_git(
                 ));
             }
         }
-        let _ = render_gate_report(
-            rel,
-            config,
-            backend,
-            snapshot,
-            node,
-            machine_gate,
-            closes_container,
-            cursor,
-            current_tree,
-            None,
-            now_utc,
-            req,
-        )?;
+        let _ = render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
     }
 
     let mut repack_base_head: Option<CommitOid> = None;
@@ -335,19 +327,12 @@ pub(super) fn execute_post_save_git(
         .as_deref()
         .map(|rel| {
             materialize_report_file(
+                pf,
+                req,
                 rel,
-                config,
-                backend,
-                primary,
-                snapshot,
-                node,
-                machine_gate,
                 closes_container,
-                cursor,
-                current_tree,
                 committed_oid.as_ref(),
                 now_utc,
-                req,
             )
         })
         .transpose()?;
@@ -440,41 +425,27 @@ fn expand_report_relpath(
     Ok(rendered)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn materialize_report_file(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
     report_rel: &str,
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    primary: &Path,
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
     closes_container: bool,
-    cursor: &NodeCursor,
-    current_tree: &TreeOid,
     committed_oid: Option<&CommitOid>,
     now_utc: &str,
-    req: &SubmitReq,
 ) -> Result<String, AcddError> {
-    let dest = checked_child(primary, Path::new(report_rel)).map_err(|err| {
+    let dest = checked_child(&pf.primary, Path::new(report_rel)).map_err(|err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("invalid confined save.report path '{report_rel}': {err}"),
         )
     })?;
     let bytes = render_gate_report(
+        pf,
+        req,
         report_rel,
-        config,
-        backend,
-        snapshot,
-        node,
-        machine_gate,
         closes_container,
-        cursor,
-        current_tree,
         committed_oid,
         now_utc,
-        req,
     )?;
     atomic_write(&dest, &bytes, false).map_err(|err| {
         AcddError::new(
@@ -485,21 +456,24 @@ fn materialize_report_file(
     Ok(report_rel.to_owned())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_gate_report(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
     report_rel: &str,
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    machine_gate: &MachineGateDef,
     closes_container: bool,
-    cursor: &NodeCursor,
-    current_tree: &TreeOid,
     committed_oid: Option<&CommitOid>,
     now_utc: &str,
-    req: &SubmitReq,
 ) -> Result<Vec<u8>, AcddError> {
+    let SubmitPreflight {
+        config,
+        backend,
+        snapshot,
+        node,
+        machine_gate,
+        ref cursor,
+        ref current_tree,
+        ..
+    } = *pf;
     let proof_value = match &machine_gate.proof {
         MachineProofKind::CustomSchema(_) => req.custom_evidence.clone(),
         _ => None,

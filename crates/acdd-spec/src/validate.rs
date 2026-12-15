@@ -144,19 +144,28 @@ pub fn scan_collection_specs(
     (specs, failed_count)
 }
 
+/// Workspace context shared by every spec validated in one pass; callers forward it intact to [`validate_spec_static_checks`].
+#[derive(Clone, Copy)]
+pub struct SpecCheckCtx<'a> {
+    /// Workspace root.
+    pub root: &'a Path,
+    /// Loaded workspace adapter.
+    pub adapter: &'a Adapter,
+    /// Runtime overlay for dependency and status reconciliation.
+    pub overlay: &'a dyn SpecRuntimeOverlay,
+    /// All active spec documents of the workspace.
+    pub active_docs: &'a [SpecDocument],
+}
+
 /// Validate a parsed `SpecDocument`'s static invariants, collection ID, planned task statuses,
 /// optional task scope globs, empty guidance warning, and dependency graph via `overlay`.
 ///
 /// Returns `true` if any failure diagnostic was emitted for this spec.
-#[allow(clippy::too_many_arguments)]
 pub fn validate_spec_static_checks(
-    root: &Path,
-    adapter: &Adapter,
-    overlay: &dyn SpecRuntimeOverlay,
+    ctx: &SpecCheckCtx<'_>,
     col: Option<&SpecConfig>,
     rel_path: &str,
     spec: &SpecDocument,
-    active_docs: &[SpecDocument],
     validate_task_scopes: bool,
     diagnostics: &mut Vec<ValidateDiagnostic>,
     warnings: &mut Vec<Value>,
@@ -190,8 +199,8 @@ pub fn validate_spec_static_checks(
 
     if spec.status == SpecStatus::Planned {
         validate_planned_spec_task_statuses(
-            root,
-            overlay,
+            ctx.root,
+            ctx.overlay,
             rel_path,
             spec,
             diagnostics,
@@ -213,7 +222,9 @@ pub fn validate_spec_static_checks(
         }
     }
 
-    for issue in validate_spec_dependencies(root, adapter, overlay, spec, active_docs) {
+    for issue in
+        validate_spec_dependencies(ctx.root, ctx.adapter, ctx.overlay, spec, ctx.active_docs)
+    {
         diagnostics.push(fail(issue.diag_code, rel_path, 1, 1, issue.message));
         doc_failed = true;
     }
