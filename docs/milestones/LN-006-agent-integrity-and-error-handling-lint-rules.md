@@ -66,7 +66,7 @@ Swallowed errors are the most common harmful pattern in LLM-written code (one st
 
 These rules stay language-agnostic: each profile declares which calls are fallible (from return-type facts), which forms discard a result, which forms are explicit discards with a reason, which callees are cleanup calls, and which calls are assertions, presence checks, and sleeps. They run after the agent-integrity tasks so that one wave at a time touches the shared profile and lint scopes.
 
-Non-goals: no exception-flow analysis across calls, no auto-fix, and no Clippy lint configuration (owned by [AR-009](AR-009-design-depth-remediation-and-compiler-lint-enforcement.md)).
+Non-goals: no exception-flow analysis across calls, no auto-fix, and no Clippy lint configuration (owned by [AR-009](archive/AR-009-design-depth-remediation-and-compiler-lint-enforcement.md)).
 
 ## Tasks in this milestone
 
