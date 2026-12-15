@@ -31,6 +31,7 @@ pub struct TemporaryGitIndex {
 
 impl Drop for TemporaryGitIndex {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
         let _ = fs::remove_file(&self.index_path);
     }
 }
@@ -87,7 +88,8 @@ impl TemporaryGitIndex {
         }
         // Git rejects a 0-byte existing file in GIT_INDEX_FILE; ensure clean start.
         if fs::symlink_metadata(&self.index_path).is_ok_and(|m| m.len() == 0) {
-            let _ = fs::remove_file(&self.index_path);
+            fs::remove_file(&self.index_path)
+                .map_err(|e| snapshot_path_error(self.index_path.display(), e))?;
         }
         let args = if tree_or_head == "--empty" {
             ["read-tree", "--empty"]

@@ -50,10 +50,7 @@ mod tests {
     use super::io::current_host_id;
     use super::*;
     use crate::harness::RunHarness;
-    use acdd_core::config::{default_specs, WORKTREES_DIR};
-    use acdd_core::response::ResponsePolicy;
-    use acdd_core::subsystems::SubsystemRegistry;
-    use std::collections::BTreeMap;
+    use acdd_core::config::WORKTREES_DIR;
 
     #[test]
     fn cleanup_manifest_and_pid_guard_invariants() {
@@ -82,24 +79,9 @@ mod tests {
                 );
             }
         }
-        let cfg = crate::usecases::config::StateEngineConfig {
-            workspace_root: root.to_path_buf(),
-            worktree: root.to_path_buf(),
-            state_db_override: None,
-            code_db_path: None,
-            spec_collections: default_specs(),
-            workflows_dirs: Vec::new(),
-            linked_workspaces: BTreeMap::new(),
-            modules: SubsystemRegistry::default(),
-            response_policy: ResponsePolicy::default(),
-            retain_traces: 10,
-            max_snapshot_file_bytes: None,
-            allowed_binary_extensions: None,
-            claim_envelope_budget: None,
-        };
 
         // 1. Manual worktrees profile never populates worktrees/branches into cleanup_manifest.
-        let manual_manifest = build_tombstone_cleanup_manifest_from_snapshot(&cfg, &graph, root);
+        let manual_manifest = build_tombstone_cleanup_manifest_from_snapshot(&graph, root);
         assert!(manual_manifest
             .iter()
             .any(|e| e.kind == "spec_file" && e.path_or_ref == SPEC));
@@ -127,7 +109,7 @@ mod tests {
                 .unwrap()
                 .clone()
         });
-        let manifest = build_tombstone_cleanup_manifest_from_snapshot(&cfg, &managed_graph, root);
+        let manifest = build_tombstone_cleanup_manifest_from_snapshot(&managed_graph, root);
         assert!(manifest
             .iter()
             .any(|e| e.kind == "spec_file" && e.path_or_ref == SPEC));

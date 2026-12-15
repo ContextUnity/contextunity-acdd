@@ -123,7 +123,7 @@ pub(super) fn admitted_file(
     let path = stripped.as_deref().unwrap_or(path);
     // Every spelling under an admitted owner (`rel`, `[name]/rel`, absolute) is checked against the
     // owner's policy identities before any filesystem access, then again after confinement.
-    let (base, rel, prefix) = split_linked_workspace(root, adapter, path)?;
+    let (base, rel, prefix) = split_linked_workspace(root, adapter, path);
     if !Path::new(rel.as_ref()).is_absolute() {
         let base_ci = acdd_core::fs::is_case_insensitive_volume(base);
         check_scope_sensitive(adapter, &rel, prefix.as_deref(), base_ci)?;
@@ -542,8 +542,11 @@ fn find_enclosing_symbol(
     if start_line <= 0 {
         return Ok(None);
     }
-    let start = start_line as u64;
-    let end = end_line.unwrap_or(start_line).max(start_line) as u64;
+    let start = start_line.cast_unsigned();
+    let end = end_line
+        .unwrap_or(start_line)
+        .max(start_line)
+        .cast_unsigned();
     Ok(
         batch_enclosing_ranges_for_read(conn, path, &[(start, end)])?
             .remove(&(start, end))
@@ -600,7 +603,9 @@ fn read_outline_content(
         metadata.len() <= adapter.limits.max_file_bytes,
         "outline file exceeds max_file_bytes"
     );
-    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
+    );
     handle
         .take(adapter.limits.max_file_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -611,11 +616,7 @@ fn read_outline_content(
     let digest = acdd_core::format::sha256_hex(&bytes);
     let text = String::from_utf8(bytes).context("outline file is not valid UTF-8")?;
     if markdown {
-        return Ok((
-            crate::docs::render_outline(path, &text, &adapter.spec_paths())?,
-            false,
-            digest,
-        ));
+        return Ok((crate::docs::render_outline(&text)?, false, digest));
     }
     let profile =
         crate::languages::for_path(file).context("no compiled language profile for outline")?;
@@ -668,7 +669,7 @@ fn read_non_snippet_value(
         .max(inline_budget / 2);
     let (content, truncated, next_start_line, single_file, file_digest) = if mode
         == ReadMode::Search
-        && is_directory_or_glob_search(root, adapter, path)?
+        && is_directory_or_glob_search(root, adapter, path)
     {
         let preloaded_files = targets.and_then(|t| t.search_files.get(path).map(Vec::as_slice));
         let (hits, truncated) = search_directory_or_glob(
@@ -685,7 +686,7 @@ fn read_non_snippet_value(
         let file = admitted_file(root, adapter, path)?;
         let (content, truncated, next_start_line, digest) = match mode {
             ReadMode::Delta => (
-                compute_file_delta(root, &file, request.baseline.as_deref(), node_ctx)?,
+                compute_file_delta(&file, request.baseline.as_deref(), node_ctx)?,
                 false,
                 None,
                 None,
@@ -706,8 +707,7 @@ fn read_non_snippet_value(
             }
             _ => {
                 let mut reader = BufReader::new(shields::HashingReader::new(File::open(&file)?));
-                let (c, t, n) =
-                    extract_file_slice(&mut reader, mode, &bounds, request, max_slice_bytes)?;
+                let (c, t, n) = extract_file_slice(&mut reader, mode, &bounds, max_slice_bytes)?;
                 let d = Some(reader.into_inner().finish_hex()?);
                 (c, t, n, d)
             }
@@ -814,8 +814,8 @@ fn acdd_read_single(
             let sym = if let Some(pre) = preloaded {
                 pre.enclosing_for_lines(
                     &path,
-                    start as u64,
-                    end_line.unwrap_or(start).max(start) as u64,
+                    start.cast_unsigned(),
+                    end_line.unwrap_or(start).max(start).cast_unsigned(),
                 )
             } else {
                 find_enclosing_symbol(conn, &path, start, end_line)?
@@ -888,7 +888,6 @@ fn extract_file_slice(
     mut reader: impl BufRead,
     mode: ReadMode,
     bounds: &ReadBounds,
-    _request: &ReadRequest,
     max_slice_bytes: usize,
 ) -> Result<(String, bool, Option<usize>)> {
     let start = bounds.start_line.unwrap_or(1);
@@ -956,7 +955,6 @@ fn extract_file_slice(
 
 /// Compute a path-confined unified diff against HEAD or the active node baseline/claim_tree.
 fn compute_file_delta(
-    _root: &Path,
     file: &Path,
     baseline: Option<&str>,
     node_ctx: Option<&ActiveNodeContext>,

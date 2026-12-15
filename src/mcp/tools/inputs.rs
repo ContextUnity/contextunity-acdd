@@ -388,6 +388,10 @@ impl Explain {
         resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
     }
 }
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent search flags on the MCP wire schema"
+)]
 #[derive(Deserialize, JsonSchema)]
 /// Unified federated search parameters across code symbols, docs, rules, and config.
 pub struct SearchSymbols {

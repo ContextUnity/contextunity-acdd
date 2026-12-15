@@ -75,6 +75,7 @@ impl WaitSlot {
         #[cfg(unix)]
         if let Some(ref p) = self.sock_path {
             if let Ok(sender) = std::os::unix::net::UnixDatagram::unbound() {
+                #[expect(clippy::let_underscore_must_use, reason = "wakeup hint; waiters poll")]
                 let _ = sender.send_to(b"1", p);
             }
         }
@@ -199,11 +200,13 @@ pub(super) fn write_exclusive_registration(
         .ok()?;
     if file.write_all(bytes).is_err() || file.sync_all().is_err() {
         drop(file);
+        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
         let _ = std::fs::remove_file(&tmp_path);
         return None;
     }
     drop(file);
     if std::fs::rename(&tmp_path, &final_path).is_err() {
+        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
         let _ = std::fs::remove_file(&tmp_path);
         return None;
     }
@@ -233,6 +236,7 @@ pub(crate) fn subscribe_disk_waiter(
         let hash8 = short_db_hash(&key);
         let sp = PathBuf::from(format!("/tmp/acdd-w-{hash8}-{pid}-{seq}.sock"));
         if std::fs::symlink_metadata(&sp).is_ok_and(|m| !m.file_type().is_symlink()) {
+            #[expect(clippy::let_underscore_must_use, reason = "bind reports failures")]
             let _ = std::fs::remove_file(&sp);
         }
         match std::os::unix::net::UnixDatagram::bind(&sp) {
@@ -335,6 +339,7 @@ pub(crate) fn notify_disk_waiters(db_path: &Path, summary: &CommitSummary) {
                         err.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
                     ) {
+                        #[expect(clippy::let_underscore_must_use, reason = "stale registration")]
                         let _ = std::fs::remove_file(&path);
                     }
                 }
@@ -375,6 +380,7 @@ impl WaitHandle for SqliteWaitHandle {
                 if now >= deadline {
                     return false;
                 }
+                #[expect(clippy::let_underscore_must_use, reason = "deadline loop bounds recv")]
                 let _ = sock.set_read_timeout(Some(deadline - now));
                 match sock.recv(&mut buf) {
                     Ok(_) => {
@@ -429,6 +435,7 @@ impl Drop for SqliteWaitHandle {
             slots.retain(|s| !Arc::ptr_eq(s, &self.slot));
         }
         #[cfg(unix)]
+        #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
         {
             if let Some(ref rp) = self.slot.reg_path {
                 if self

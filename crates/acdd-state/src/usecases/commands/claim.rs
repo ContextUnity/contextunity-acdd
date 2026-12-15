@@ -273,11 +273,7 @@ fn claim_with_loaded(
             &loaded.machine_profile,
             node,
         )
-        .is_ok_and(|g| {
-            loaded
-                .machine_profile
-                .save_none_skips_git_tree(&loaded.snapshot, node, g)
-        });
+        .is_ok_and(|g| loaded.machine_profile.save_none_skips_git_tree(g));
         let claim_tree = if skip_git_tree {
             TreeOid::new("0".repeat(40))?
         } else {
@@ -449,12 +445,14 @@ fn claim_with_loaded(
         Ok(resp) => resp,
         Err(err) => {
             if let Some((wt, br)) = created_managed {
+                #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
                 let _ = remove_worktree_and_branch(repo.primary, Some(&wt), Some(&br), true);
             }
             return Err(err);
         }
     };
 
+    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     let _ = append_trace_event(
         repo.layout,
         repo.primary,

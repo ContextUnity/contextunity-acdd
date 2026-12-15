@@ -7,10 +7,6 @@ pub(crate) struct CSharpParser;
 pub(crate) static CSHARP_PARSER: CSharpParser = CSharpParser;
 
 impl ManifestParser for CSharpParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::CSharp
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["*.csproj"]
     }

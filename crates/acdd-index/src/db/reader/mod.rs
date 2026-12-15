@@ -26,8 +26,6 @@ pub use search::{documentation_hubs, overview_for_path, overview_with_options};
 pub use selectors::{directory_path, indexed_path_suggestions, path_bounds};
 pub(crate) use selectors::{select_detail_with_path, strip_selector_uri_prefix};
 pub use sql::rows;
-#[cfg_attr(not(test), allow(unused_imports))]
-pub(crate) use sql::rows_with_mode;
 pub use types::*;
 
 #[cfg(test)]
@@ -144,7 +142,7 @@ mod tests {
             assert_eq!(res[0]["details"].is_object(), mode == RowMode::Structural);
         }
         let big = "x".repeat(3 * 1024 * 1024);
-        let err = rows_with_mode(
+        let err = sql::rows_with_mode(
             &conn,
             "SELECT ?1 a UNION ALL SELECT ?1||'1' UNION ALL SELECT ?1||'2'",
             &[&big],

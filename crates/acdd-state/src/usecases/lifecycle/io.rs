@@ -236,6 +236,7 @@ pub fn prune_old_run_trace_dirs(
             kept_count = kept_count.saturating_add(1);
             kept_bytes = kept_bytes.saturating_add(bytes);
         } else {
+            #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
             let _ = fs::remove_dir_all(old_dir);
         }
     }
@@ -285,7 +286,15 @@ pub fn append_trace_event(
         .join(run_id.as_str())
         .join("traces.jsonl");
     if let Some(parent) = primary_worktree.join(&rel).parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|err| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "failed to create trace directory '{}': {err}",
+                    parent.display()
+                ),
+            )
+        })?;
     }
     let mut line = serde_json::to_string(event).map_err(|err| {
         AcddError::new(

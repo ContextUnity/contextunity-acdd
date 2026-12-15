@@ -1,5 +1,9 @@
 use super::hydration::extract_typed_with_cache;
-use super::invalidation::*;
+use super::invalidation::{
+    changed_rust_impl_methods, delta_components, module_exposes_provider_contract,
+    named_projection_candidates, persisted_possible_call_owners, resolution_identity_changed_facts,
+    route_include_closure, semantic_fact_owners, unchanged_trait_dispatch_owners,
+};
 use crate::db::{
     cache,
     writer::{

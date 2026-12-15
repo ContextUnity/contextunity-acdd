@@ -16,7 +16,7 @@ pub(in crate::linker) use context::{Context, Imported, LanguageMemberLookup, Mem
 
 use crate::languages::profile::ProfileLinker;
 
-use context::*;
+use context::{languages, HashMap, HashSet, Node, SymbolId, TypeTarget};
 
 pub(in crate::linker) fn component_names(
     path: &str,

@@ -168,6 +168,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
                 file: PathBuf,
             }
             impl Drop for PermGuard {
+                #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
                 fn drop(&mut self) {
                     let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
                     let _ = fs::set_permissions(&self.file, fs::Permissions::from_mode(0o644));
@@ -212,6 +213,7 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
             wal: PathBuf,
         }
         impl Drop for PermGuard {
+            #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
             fn drop(&mut self) {
                 let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o755));
                 let _ = fs::set_permissions(&self.file, fs::Permissions::from_mode(0o644));
@@ -448,6 +450,10 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
                     if table_name == "gate_nodes"
                         && !deleted_hook.swap(true, std::sync::atomic::Ordering::SeqCst)
                     {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "outcome asserted below"
+                        )]
                         if let Ok(wconn) = Connection::open(&db_hook) {
                             let _ = wconn.execute_batch(
                                 "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;",
@@ -476,8 +482,10 @@ fn sqlite_v1_to_v2_migration_and_readonly_wal_without_shm() {
         b_backend.after_commit_maintenance().unwrap();
         drop(b_backend);
 
-        let _ = fs::remove_file(&b_db);
+        fs::remove_file(&b_db).unwrap();
+        #[expect(clippy::let_underscore_must_use, reason = "WAL may be absent")]
         let _ = fs::remove_file(git_ws.join(".acdd/state.sqlite-wal"));
+        #[expect(clippy::let_underscore_must_use, reason = "SHM may be absent")]
         let _ = fs::remove_file(git_ws.join(".acdd/state.sqlite-shm"));
         let b_restored = RunHarness::open_sqlite_with_archive_reconciler(b_opts).unwrap();
         assert!(b_restored
@@ -543,8 +551,9 @@ INSERT INTO gate_artifacts (run_id,node_id,claim_revision,kind,payload_json,snap
         let ws =
             "PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;UPDATE runs SET generation=2;";
         w.execute_batch(ws).unwrap();
-        let _ = w.set_db_config(NO_CKPT, true);
+        w.set_db_config(NO_CKPT, true).unwrap();
     }
+    #[expect(clippy::let_underscore_must_use, reason = "SHM may be absent")]
     let _ = fs::remove_file(p("r-shm"));
     let (ro_b, wal_l) = (fs::read(&ro).unwrap(), fs::metadata(&wal_p).unwrap().len());
     assert!(wal_l > 0);
@@ -653,6 +662,7 @@ fn waiters_confine_to_owning_db_reject_symlinks_and_publish_atomically() {
         "/tmp/acdd-w-{sym_hash}-{}-symtest.sock",
         std::process::id()
     ));
+    #[expect(clippy::let_underscore_must_use, reason = "socket may be absent")]
     let _ = fs::remove_file(&sock_path);
     let recv_sock = std::os::unix::net::UnixDatagram::bind(&sock_path).unwrap();
     recv_sock
@@ -678,7 +688,7 @@ fn waiters_confine_to_owning_db_reject_symlinks_and_publish_atomically() {
         "commit must not delete files under symlinked waiters ancestor"
     );
     drop(recv_sock);
-    let _ = fs::remove_file(&sock_path);
+    fs::remove_file(&sock_path).unwrap();
 }
 
 #[cfg(unix)]

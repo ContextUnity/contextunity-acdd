@@ -120,6 +120,10 @@ impl SpanGuard {
     pub async fn finish_async(mut self) {
         let (span_payload, debug_payload) = self.take_flush_payloads();
         if span_payload.is_some() || debug_payload.is_some() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "telemetry persistence is best-effort"
+            )]
             let _ = tokio::task::spawn_blocking(move || {
                 if let Some(payload) = span_payload {
                     flush_payload_sync(payload);
@@ -148,7 +152,7 @@ impl SpanGuard {
             status: self.status.clone(),
             started_utc: self.started_utc.clone(),
             finished_utc: now_utc_iso_ms(),
-            duration_ms: self.started_at.elapsed().as_millis() as u64,
+            duration_ms: u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
             attributes: self.attributes.clone(),
             retain_traces: self.retain_traces,
             max_retained_trace_mib: self.max_retained_trace_mib,
@@ -250,6 +254,10 @@ fn flush_payload_sync(payload: SpanFlushPayload) {
                 open_opts.mode(0o600);
             }
             if let Ok(mut file) = open_confined(&primary, &rel, &mut open_opts) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "trace persistence is best-effort"
+                )]
                 let _ = file.write_all(line.as_bytes());
             }
         }
@@ -291,6 +299,10 @@ fn enforce_trace_retention(
     };
     // Fail closed if `state.sqlite` exists but cannot be opened/queried (corrupt/locked/symlink).
     let max_total_bytes = max_retained_trace_mib.saturating_mul(1024 * 1024);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "retention is best-effort; failures keep traces"
+    )]
     let _ = prune_old_run_trace_dirs_for_state_db(
         primary,
         resolved_state_db,
@@ -309,6 +321,10 @@ fn utc_date_and_timestamp() -> (String, String) {
 }
 
 fn report_log_error(operation: &str, destination: &Path, error: &dyn std::fmt::Display) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "stderr is the last-resort sink"
+    )]
     let _ = writeln!(
         std::io::stderr().lock(),
         "debug log {operation} {}: {error}",

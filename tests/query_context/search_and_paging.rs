@@ -752,7 +752,7 @@ fn duplicates_paged_symbol_clone_matrix() {
             traversal::duplicates_paged(&conn, None, None, None, case.min_lines, &options(50))
                 .unwrap();
         assert_eq!(
-            result["total_duplicate_groups"].as_u64().unwrap() as usize,
+            crate::common::assertions::json_usize(&result["total_duplicate_groups"]),
             case.expect_groups,
             "{}: group count",
             case.label

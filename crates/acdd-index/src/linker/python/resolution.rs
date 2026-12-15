@@ -499,7 +499,7 @@ where
         }
         Some(ReceiverHint::Super { member }) => {
             if !is_super_shadowed(input, path, owner, aliases) {
-                if let Some((owner_id, owner)) = owner_id.zip(owner).filter(|&(owner_id, owner)| {
+                if let Some((_, owner)) = owner_id.zip(owner).filter(|&(owner_id, owner)| {
                     owner
                         .detail_entry(crate::models::details::NodeDetailKey::RECEIVER_NAME)
                         .as_str()
@@ -510,7 +510,6 @@ where
                                 })
                         })
                 }) {
-                    let _ = owner_id;
                     if let Some((scope, _)) = owner.qualname.rsplit_once('.') {
                         if let Some([class]) = by_qual.get(scope).map(Vec::as_slice) {
                             if class.kind == crate::models::tags::NodeKind::Class

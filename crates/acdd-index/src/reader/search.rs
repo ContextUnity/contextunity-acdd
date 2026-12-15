@@ -91,49 +91,45 @@ pub(super) fn split_linked_workspace<'a>(
     root: &'a Path,
     adapter: &'a Adapter,
     raw_path: &'a str,
-) -> Result<(&'a Path, Cow<'a, str>, Option<String>)> {
+) -> (&'a Path, Cow<'a, str>, Option<String>) {
     if raw_path.starts_with('[') {
         if let Some((prefix, rest)) = raw_path.split_once("]/") {
             let ws_name = prefix.trim_start_matches('[');
             if let Some(lw) = adapter.linked_workspaces.iter().find(|w| w.name == ws_name) {
-                return Ok((
+                return (
                     lw.path.as_path(),
                     Cow::Borrowed(rest.strip_prefix("./").unwrap_or(rest)),
                     Some(format!("[{ws_name}]/")),
-                ));
+                );
             }
         }
     }
     // Absolute spellings inside a linked workspace map to that owning root and its `[name]/` prefix.
     for lw in &adapter.linked_workspaces {
         if let Some(rel) = strip_root_path(raw_path, &lw.path) {
-            return Ok((&lw.path, Cow::Owned(rel), Some(format!("[{}]/", lw.name))));
+            return (&lw.path, Cow::Owned(rel), Some(format!("[{}]/", lw.name)));
         }
     }
     let rel = raw_path.strip_prefix("./").unwrap_or(raw_path);
-    Ok((root, Cow::Borrowed(rel), None))
+    (root, Cow::Borrowed(rel), None)
 }
 
 fn has_glob_meta(path: &str) -> bool {
     path.contains(['*', '?', '[', ']'])
 }
 
-pub(super) fn is_directory_or_glob_search(
-    root: &Path,
-    adapter: &Adapter,
-    path: &str,
-) -> Result<bool> {
-    let (_, rel_spec, linked) = split_linked_workspace(root, adapter, path)?;
+pub(super) fn is_directory_or_glob_search(root: &Path, adapter: &Adapter, path: &str) -> bool {
+    let (_, rel_spec, linked) = split_linked_workspace(root, adapter, path);
     let rel_spec = rel_spec.as_ref();
     if linked.is_none() && path.starts_with('[') && path.contains("]/") {
-        return Ok(false);
+        return false;
     }
     if rel_spec.is_empty() || rel_spec == "." || has_glob_meta(rel_spec) {
-        return Ok(true);
+        return true;
     }
-    Ok(resolve_file_path(root, adapter, path)
+    resolve_file_path(root, adapter, path)
         .map(|resolved| resolved.is_dir())
-        .unwrap_or(false))
+        .unwrap_or(false)
 }
 
 fn is_binary_prefix(file: &Path) -> Result<bool> {
@@ -200,7 +196,7 @@ fn resolve_search_scope<'a>(
     adapter: &'a Adapter,
     raw_path: &'a str,
 ) -> Result<Option<WalkScope<'a>>> {
-    let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path)?;
+    let (base_root, rel_spec, linked_prefix) = split_linked_workspace(root, adapter, raw_path);
     let rel_spec = rel_spec.as_ref();
     let base_ci = acdd_core::fs::is_case_insensitive_volume(base_root);
     ensure!(

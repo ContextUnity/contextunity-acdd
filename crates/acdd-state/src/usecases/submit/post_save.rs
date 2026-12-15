@@ -58,11 +58,8 @@ fn format_gate_commit_message(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let mut msg = format!("{summary}\n\nGate: {cursor}\nRun: {run_name}");
-        if let Some(spec_id) = spec_line {
-            let _ = write!(msg, "\nSpec: {spec_id}");
-        }
-        return msg;
+        let spec = spec_line.map_or_else(String::new, |id| format!("\nSpec: {id}"));
+        return format!("{summary}\n\nGate: {cursor}\nRun: {run_name}{spec}");
     }
 
     match spec_line {
@@ -538,72 +535,108 @@ fn render_gate_report(
         return Ok(format!("{text}\n").into_bytes());
     }
 
+    let report = MarkdownGateReport {
+        pf,
+        req,
+        committed_oid,
+        now_utc,
+        proof: proof_value.as_ref(),
+        predecessors: predecessor_proofs.as_ref(),
+        highlights: &highlights,
+    };
     let mut md = String::new();
-    let _ = writeln!(md, "# Report: {} ({})\n", snapshot.run.run_name, cursor);
-    let _ = writeln!(md, "- **Run ID:** `{}`", snapshot.run.run_id);
-    let _ = writeln!(md, "- **Profile:** `{}`", snapshot.run.profile_id);
-    if let Some(ref sid) = snapshot.run.spec_id {
-        let _ = writeln!(md, "- **Spec ID:** `{sid}`");
-    }
-    if let Some(ref sp) = snapshot.run.spec_path {
-        let _ = writeln!(md, "- **Spec Path:** `{sp}`");
-    }
-    let _ = writeln!(md, "- **Worker:** `{}`", req.worker_id);
-    let _ = writeln!(md, "- **Accepted At:** `{now_utc}`");
-    let _ = writeln!(md, "- **Candidate Tree:** `{current_tree}`");
-    if let Some(oid) = committed_oid {
-        let _ = writeln!(md, "- **Committed OID:** `{oid}`");
-    }
-    if !req.verified_invariants.is_empty() {
-        let _ = writeln!(
+    write!(md, "{report}").map_err(|err| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("failed to render save.report markdown: {err}"),
+        )
+    })?;
+    Ok(md.into_bytes())
+}
+
+/// Markdown `save.report` body rendered through `fmt::Display` so formatting errors propagate.
+struct MarkdownGateReport<'a, 'pf> {
+    pf: &'a SubmitPreflight<'pf>,
+    req: &'a SubmitReq,
+    committed_oid: Option<&'a CommitOid>,
+    now_utc: &'a str,
+    proof: Option<&'a Value>,
+    predecessors: Option<&'a serde_json::Map<String, Value>>,
+    highlights: &'a [&'a BlackboardRecord],
+}
+
+impl std::fmt::Display for MarkdownGateReport<'_, '_> {
+    fn fmt(&self, md: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (snapshot, req) = (self.pf.snapshot, self.req);
+        writeln!(
             md,
-            "- **Verified Invariants:** {}",
-            req.verified_invariants
-                .iter()
-                .map(|i| format!("`{i}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
+            "# Report: {} ({})\n",
+            snapshot.run.run_name, self.pf.cursor
+        )?;
+        writeln!(md, "- **Run ID:** `{}`", snapshot.run.run_id)?;
+        writeln!(md, "- **Profile:** `{}`", snapshot.run.profile_id)?;
+        if let Some(ref sid) = snapshot.run.spec_id {
+            writeln!(md, "- **Spec ID:** `{sid}`")?;
+        }
+        if let Some(ref sp) = snapshot.run.spec_path {
+            writeln!(md, "- **Spec Path:** `{sp}`")?;
+        }
+        writeln!(md, "- **Worker:** `{}`", req.worker_id)?;
+        writeln!(md, "- **Accepted At:** `{}`", self.now_utc)?;
+        writeln!(md, "- **Candidate Tree:** `{}`", self.pf.current_tree)?;
+        if let Some(oid) = self.committed_oid {
+            writeln!(md, "- **Committed OID:** `{oid}`")?;
+        }
+        if !req.verified_invariants.is_empty() {
+            writeln!(
+                md,
+                "- **Verified Invariants:** {}",
+                req.verified_invariants
+                    .iter()
+                    .map(|i| format!("`{i}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )?;
+        }
 
-    if let Some(summary) = req.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        let _ = writeln!(md, "\n## Summary\n\n{summary}");
-    }
+        if let Some(summary) = req.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+            writeln!(md, "\n## Summary\n\n{summary}")?;
+        }
 
-    if let Some(ref proof) = proof_value {
-        let _ = writeln!(md, "\n## Gate Proof (`{}`)\n", node.gate_id);
-        if let Some(exec_sum) = proof.get("executive_summary").and_then(Value::as_str) {
-            if !exec_sum.trim().is_empty() {
-                let _ = writeln!(md, "{exec_sum}\n");
+        if let Some(proof) = self.proof {
+            writeln!(md, "\n## Gate Proof (`{}`)\n", self.pf.node.gate_id)?;
+            if let Some(exec_sum) = proof.get("executive_summary").and_then(Value::as_str) {
+                if !exec_sum.trim().is_empty() {
+                    writeln!(md, "{exec_sum}\n")?;
+                }
+            }
+            let pretty = serde_json::to_string_pretty(proof).unwrap_or_default();
+            writeln!(md, "```json\n{pretty}\n```")?;
+        }
+
+        if let Some(preds) = self.predecessors {
+            writeln!(md, "\n## Predecessor Stage Proofs")?;
+            for (pred_gate, pred_val) in preds {
+                let pretty = serde_json::to_string_pretty(pred_val).unwrap_or_default();
+                writeln!(md, "\n### `{pred_gate}`\n\n```json\n{pretty}\n```")?;
             }
         }
-        let pretty = serde_json::to_string_pretty(proof).unwrap_or_default();
-        let _ = writeln!(md, "```json\n{pretty}\n```");
-    }
 
-    if let Some(ref preds) = predecessor_proofs {
-        let _ = writeln!(md, "\n## Predecessor Stage Proofs");
-        for (pred_gate, pred_val) in preds {
-            let pretty = serde_json::to_string_pretty(pred_val).unwrap_or_default();
-            let _ = writeln!(md, "\n### `{pred_gate}`\n\n```json\n{pretty}\n```");
+        if !self.highlights.is_empty() {
+            writeln!(md, "\n## Blackboard Highlights\n")?;
+            for item in self.highlights.iter().take(20) {
+                writeln!(
+                    md,
+                    "- **[{} · {}]** `{}`: {}",
+                    item.topic.as_str(),
+                    item.status.as_str(),
+                    item.author,
+                    item.payload.trim()
+                )?;
+            }
         }
+        Ok(())
     }
-
-    if !highlights.is_empty() {
-        let _ = writeln!(md, "\n## Blackboard Highlights\n");
-        for item in highlights.iter().take(20) {
-            let _ = writeln!(
-                md,
-                "- **[{} · {}]** `{}`: {}",
-                item.topic.as_str(),
-                item.status.as_str(),
-                item.author,
-                item.payload.trim()
-            );
-        }
-    }
-
-    Ok(md.into_bytes())
 }
 
 pub(super) fn list_all_blackboard_items(

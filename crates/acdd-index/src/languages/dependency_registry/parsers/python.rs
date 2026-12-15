@@ -7,10 +7,6 @@ pub(crate) struct PythonParser;
 pub(crate) static PYTHON_PARSER: PythonParser = PythonParser;
 
 impl ManifestParser for PythonParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Python
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &[
             "pyproject.toml",

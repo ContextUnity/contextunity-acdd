@@ -1,6 +1,5 @@
 #[path = "common/mod.rs"]
-#[allow(dead_code)]
-mod common;
+pub mod common;
 
 #[cfg(feature = "lang-python")]
 use acdd_core::response::{CoverageOptions, Detail, QueryOptions, ResponsePolicy, SourceOptions};

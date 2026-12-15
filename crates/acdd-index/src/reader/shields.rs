@@ -296,7 +296,7 @@ pub(super) fn resolve_preload_targets(
     let mut out = Vec::new();
     let mut search_files = BTreeMap::new();
     for raw in &scope_inputs {
-        if !is_directory_or_glob_search(root, adapter, raw).unwrap_or(false) {
+        if !is_directory_or_glob_search(root, adapter, raw) {
             if !out.contains(raw) {
                 out.push(raw.clone());
             }

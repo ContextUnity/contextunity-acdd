@@ -279,7 +279,7 @@ operation = {kind="named_binding",domain="local_filters",binding={kind="template
             .iter()
             .enumerate()
             {
-                let line = index as i64 + 1;
+                let line = i64::try_from(index + 1).unwrap();
                 let expression = format!("template.filter.{key}");
                 let statuses: Vec<String> = connection.prepare("SELECT rc.status FROM resolution_coverage rc JOIN path_dictionary p ON p.path_id=rc.path_id JOIN coverage_expressions e ON e.expression_id=rc.expression_id WHERE p.path='app/site/templates/page.html' AND rc.line=?1 AND e.expression=?2").unwrap().query_map(rusqlite::params![line, expression], |row| row.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
                 assert_eq!(

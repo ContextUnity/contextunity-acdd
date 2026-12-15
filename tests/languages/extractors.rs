@@ -21,6 +21,10 @@ mod scope_allocations {
 
     fn record(size: usize, align: usize, pointer: *mut u8) {
         if align == 1 && !pointer.is_null() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "thread-local storage is gone during thread teardown; those allocations are not counted"
+            )]
             let _ = SELECTED.try_with(|selected| {
                 let (expected, count) = selected.get();
                 if expected != 0 && size == expected {

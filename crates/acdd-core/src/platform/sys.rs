@@ -226,7 +226,7 @@ pub fn read_process_start_time(pid: u32) -> Option<u64> {
         if trimmed.is_empty() {
             None
         } else {
-            Some(crate::format::stable_hash64(trimmed) as u64)
+            Some(crate::format::stable_hash64(trimmed).cast_unsigned())
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]

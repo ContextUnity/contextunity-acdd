@@ -460,6 +460,10 @@ pub fn is_rel_path_ignored(
     let load_gi = |dir_abs: &Path, content: &str| {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(dir_abs);
         for line in content.lines() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "git skips malformed ignore patterns; the walker matches that behavior"
+            )]
             let _ = builder.add_line(None, line);
         }
         builder.build().ok()

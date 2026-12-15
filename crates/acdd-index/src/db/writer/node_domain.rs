@@ -50,7 +50,7 @@ impl<'a> NodeDomain<'a> {
         Ok(())
     }
 
-    pub(super) fn finish(self) -> Result<BTreeMap<String, String>> {
+    pub(super) fn finish(self) -> BTreeMap<String, String> {
         finish_hashers("nodes", self.hashers)
     }
 }
@@ -61,7 +61,7 @@ pub(super) fn local_facts_leaf(
     language: &str,
     is_test: bool,
     facts_blob: &[u8],
-) -> Result<(String, String)> {
+) -> (String, String) {
     let mut hasher = new_leaf_hasher("local_facts", path);
     hasher.update([0xff]);
     encode_text(&mut hasher, path);
@@ -72,7 +72,7 @@ pub(super) fn local_facts_leaf(
     encode_blob(&mut hasher, facts_blob);
     let key = leaf_key("local_facts", path);
     let digest = hex::encode(hasher.finalize());
-    Ok((key, digest))
+    (key, digest)
 }
 
 pub(super) fn row_hasher<'map, 'owner>(
@@ -87,9 +87,9 @@ pub(super) fn row_hasher<'map, 'owner>(
     hasher
 }
 
-pub(super) fn finish_hashers(table: &'static str, hashers: OwnerHashers<'_>) -> Result<Leaves> {
-    Ok(hashers
+pub(super) fn finish_hashers(table: &'static str, hashers: OwnerHashers<'_>) -> Leaves {
+    hashers
         .into_iter()
         .map(|(owner, hasher)| (leaf_key(table, owner), hex::encode(hasher.finalize())))
-        .collect())
+        .collect()
 }

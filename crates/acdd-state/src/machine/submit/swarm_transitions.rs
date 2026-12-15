@@ -24,7 +24,7 @@ use crate::types::{
 };
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::contracts::swarm::SwarmSupervisorDef;
-use acdd_core::errors::AcddError;
+use acdd_core::errors::{AcddError, ErrorCode};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -146,7 +146,7 @@ fn enqueue_ready_from(ctx: &mut CascadeCtx<'_, '_>, start: usize) {
     }
 }
 
-fn unblock_and_enqueue(ctx: &mut CascadeCtx<'_, '_>) {
+fn unblock_and_enqueue(ctx: &mut CascadeCtx<'_, '_>) -> Result<(), AcddError> {
     let before = ctx.plan.node_patches.len();
     let mut watch_ids = Vec::new();
     unblock_newly_ready_tasks(
@@ -156,8 +156,9 @@ fn unblock_and_enqueue(ctx: &mut CascadeCtx<'_, '_>) {
         ctx.eval.obs,
         &mut watch_ids,
         ctx.plan,
-    );
+    )?;
     enqueue_ready_from(ctx, before);
+    Ok(())
 }
 
 fn enqueue_ready_watches(ctx: &mut CascadeCtx<'_, '_>, watch_ids: &[&str]) {
@@ -537,7 +538,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
             {
                 if !try_skip_node_via_when(&mut ctx, node, gate_def, true)? {
-                    unblock_and_enqueue(&mut ctx);
+                    unblock_and_enqueue(&mut ctx)?;
                     if all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
                         cascade_next_activation(&mut ctx, node, gate_def, NodeStatus::Completed)?;
                     }
@@ -559,7 +560,12 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 gate_def,
                 &mut local_seq,
             )?;
-            let added_count = mat.added_nodes.len() as u32;
+            let added_count = u32::try_from(mat.added_nodes.len()).map_err(|_| {
+                AcddError::new(
+                    ErrorCode::WorkflowSchemaInvalid,
+                    "swarm materialization exceeds the u32 sequence space",
+                )
+            })?;
             if added_count > 0 {
                 for seq in ctx.live_seqs.values_mut() {
                     if *seq > container_seq {

@@ -448,7 +448,7 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
             }
             preview["next_source_offset"]
                 .as_u64()
-                .map(|offset| offset as usize)
+                .map(|offset| usize::try_from(offset).unwrap())
         } else {
             let text = first_response["result"]["content"][0]["text"]
                 .as_str()
@@ -621,11 +621,12 @@ fn source_preview_preserves_utf8_crlf_boundaries_and_line_continuation() {
                         assert!(preview["next_source_offset"].is_null());
                         break;
                     }
-                    let next_offset = preview["next_source_offset"].as_u64().unwrap() as usize;
+                    let next_offset =
+                        crate::common::assertions::json_usize(&preview["next_source_offset"]);
                     assert!(next_offset > offset && next_offset <= lines);
                     assert_eq!(
                         next_offset,
-                        offset + preview["body_lines"].as_u64().unwrap() as usize
+                        offset + crate::common::assertions::json_usize(&preview["body_lines"])
                     );
                     offset = next_offset;
                     query.generation = Some(result["generation"].as_str().unwrap().to_owned());
@@ -3236,9 +3237,8 @@ fn source_continuation_requires_the_pinned_index_generation() {
         )
     };
     let first = inspect(0, &options(30)).unwrap();
-    let offset = first["source_preview"]["next_source_offset"]
-        .as_u64()
-        .unwrap() as usize;
+    let offset =
+        crate::common::assertions::json_usize(&first["source_preview"]["next_source_offset"]);
     assert_eq!(offset, 35);
     assert!(inspect(offset, &options(30)).is_err());
     let mut pinned = options(30);

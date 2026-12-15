@@ -7,4 +7,4 @@ pub mod metrics;
 mod tests;
 
 pub use digest::build_completed_run_digest;
-pub use metrics::render_prometheus_text;
+pub use metrics::PrometheusText;

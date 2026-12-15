@@ -52,7 +52,6 @@ pub(in crate::linker) fn explicit_reexport_targets<'a>(
     input: &crate::linker::resolution::input::ResolutionInput<'a>,
     file_module: &str,
     target: &crate::linker::traits::ExplicitModuleTarget,
-    lookup_key: &mut String,
 ) -> Vec<&'a Node> {
     let Some(rust_modules) = input
         .modules_by_namespace
@@ -63,7 +62,6 @@ pub(in crate::linker) fn explicit_reexport_targets<'a>(
     let Some(forwarding) = input.semantic_context.import_state("rust") else {
         return Vec::new();
     };
-    let _ = lookup_key;
     let mut split = target.namespace.len();
     let mut out = Vec::new();
     while let Some(dot) = target.namespace[..split].rfind('.') {

@@ -68,9 +68,10 @@ pub(super) fn handle_reject(
         .find(|p| p.node_id == node_id)
         .map(|p| p.new_status)
         .unwrap_or(NodeStatus::Pending);
-    let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
+    let unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
 
     let primary = primary_workspace_root(config);
+    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     let _ = append_trace_event(
         trace_layout,
         &primary,
@@ -252,7 +253,7 @@ pub(super) fn apply_swarm_plan_tx(
 pub(super) fn collect_unblocked_cursors(
     plan: &TransitionPlan,
     submitted_node_id: &str,
-) -> Result<Vec<String>, AcddError> {
+) -> Vec<String> {
     let mut out = Vec::new();
     for patch in &plan.node_patches {
         if patch.node_id != submitted_node_id && patch.new_status == NodeStatus::Ready {
@@ -261,5 +262,5 @@ pub(super) fn collect_unblocked_cursors(
             }
         }
     }
-    Ok(out)
+    out
 }

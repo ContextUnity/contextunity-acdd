@@ -369,7 +369,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
                         (encoded, skeletons)
                     }
                 };
-                let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts)?;
+                let local_facts_leaf = db_writer::local_facts_leaf(&file, &encoded_facts);
                 let mut catalog = SymbolCatalog::default();
                 catalog.insert_typed(file.path.clone(), facts);
                 Ok((
@@ -384,10 +384,7 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             },
         );
         counters.extraction_nanos.fetch_add(
-            extraction_started
-                .elapsed()
-                .as_nanos()
-                .min(u64::MAX as u128) as u64,
+            u64::try_from(extraction_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
             Ordering::AcqRel,
         );
         let (
@@ -403,6 +400,10 @@ fn extraction_worker(context: ExtractionWorkerContext) {
             Err(error) => {
                 let message = error.to_string();
                 control.cancel(&message);
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the run is already cancelled with this message; a stopped consumer needs no copy"
+                )]
                 let _ = result_tx.send(Err(message));
                 drop(permit);
                 continue;

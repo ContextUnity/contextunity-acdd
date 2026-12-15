@@ -114,11 +114,7 @@ pub(in crate::languages) fn is_stdlib_header(module: &str, language_headers: &[&
         || header.starts_with("netinet/")
 }
 
-pub(in crate::languages) fn include_path(
-    _profile: &dyn LanguageProfile,
-    owner: &str,
-    module: &str,
-) -> Option<ImportPath> {
+pub(in crate::languages) fn include_path(owner: &str, module: &str) -> Option<ImportPath> {
     let trimmed = module.trim();
     if let Some(header) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
         let header = header.trim();

@@ -7,7 +7,6 @@ use acdd_core::path_policy::{
     expand_glob_braces, glob_matches, normalize_rel_path, scopes_overlap, WorkspacePathPolicy,
 };
 use acdd_index::scanner::{nested_files_ignoring, WalkOptions};
-use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +15,7 @@ pub(super) fn compute_docs_digest(
     root: &Path,
     scope: Option<&[String]>,
     policy: &WorkspacePathPolicy,
-) -> Result<String> {
+) -> String {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     let matched = collect_matching_worktree_files_where(root, |rel| {
         if !is_doc_path(rel) {
@@ -37,7 +36,7 @@ pub(super) fn compute_docs_digest(
             digests.insert(rel, sha256_hex(&bytes));
         }
     }
-    Ok(combine_file_hashes(&digests))
+    combine_file_hashes(&digests)
 }
 
 /// Calls `on_prefix` with each brace variant's literal leading segments and whether a wildcard

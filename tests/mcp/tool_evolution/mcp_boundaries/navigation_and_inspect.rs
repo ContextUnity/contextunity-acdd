@@ -445,7 +445,7 @@ fn removal_proof_normalizes_file_selector_aliases_before_scoping() {
             .to_owned();
         let mut selected_items = Vec::new();
         let mut dependency_items = Vec::new();
-        let last_offset = selected_total.max(dependency_total) as usize;
+        let last_offset = usize::try_from(selected_total.max(dependency_total)).unwrap();
         for offset in 0..=last_offset {
             let result = if offset == 0 {
                 first.clone()

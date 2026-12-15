@@ -7,10 +7,6 @@ pub(crate) struct PhpParser;
 pub(crate) static PHP_PARSER: PhpParser = PhpParser;
 
 impl ManifestParser for PhpParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Php
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["composer.json"]
     }

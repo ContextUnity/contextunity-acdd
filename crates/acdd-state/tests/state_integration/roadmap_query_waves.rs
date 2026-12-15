@@ -807,7 +807,7 @@ fn seam_roadmap_query_waves_confinement_and_escapes() {
     );
     let glob_ro = StateQueryEngine::open_read_only(glob_cfg, adv_provider.clone()).unwrap();
     let glob_res = glob_ro.query(StateQuery::Roadmap(RoadmapReq::default()));
-    let _ = fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755));
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).unwrap();
     if deny_effective {
         let err = glob_res.unwrap_err();
         assert_eq!(err.code, ErrorCode::SpecSchemaInvalid);

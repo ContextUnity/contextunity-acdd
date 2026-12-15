@@ -1,4 +1,4 @@
-use super::super::context::*;
+use super::super::context::{chained_member_receiver, emit_inferred};
 use super::super::input::ResolutionInput;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::LanguageProfile;

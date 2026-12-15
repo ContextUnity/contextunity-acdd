@@ -38,7 +38,7 @@ fn heading_level_depth(level: pulldown_cmark::HeadingLevel) -> usize {
 }
 
 /// Render only parsed Markdown headings, preserving their hierarchy.
-pub fn render_outline(_path: &str, source: &str, _spec_paths: &[String]) -> Result<String> {
+pub fn render_outline(source: &str) -> Result<String> {
     let split = split_frontmatter(source);
     let body = split.body;
     let mut lines = Vec::new();
@@ -117,7 +117,6 @@ fn is_rule_id_ref(token: &str) -> bool {
 struct DocSectionEntryInput<'a> {
     index: usize,
     start: usize,
-    end: usize,
     title: &'a str,
     content: &'a str,
     mtime: f64,
@@ -290,7 +289,6 @@ fn build_doc_section_entry(
     let DocSectionEntryInput {
         index,
         start,
-        end,
         title,
         content,
         mtime,
@@ -334,7 +332,6 @@ fn build_doc_section_entry(
             (!rule.is_empty()).then(|| json!({"id":id,"rule":rule,"line":line_num}))
         })
         .collect::<Vec<_>>();
-    let _ = end;
     let is_invariant = !invariants.is_empty() || !declared_invariants.is_empty();
     let is_spec_doc = state.meta.spec.is_some() || is_spec_path(state.path, state.spec_paths);
     let inferred_doc_type = default_doc_type(state.path, state.spec_paths);
@@ -450,7 +447,6 @@ pub fn extract_with_details_with_zones(
             DocSectionEntryInput {
                 index,
                 start: *start,
-                end,
                 title,
                 content,
                 mtime,
@@ -781,10 +777,7 @@ mod tests {
 
         // Lightweight outline strips frontmatter and handles both ATX and Setext headings.
         let md = "---\ntitle: Spec\n----\n---\nTop\n===\n\n## Child `fn_a`\n\nSub\n---\n";
-        assert_eq!(
-            render_outline("docs/milestones/AC-001.md", md, &specs).unwrap(),
-            "# Top\n## Child fn_a\n## Sub"
-        );
+        assert_eq!(render_outline(md).unwrap(), "# Top\n## Child fn_a\n## Sub");
 
         // Malformed frontmatter surfaces frontmatter_error and declared INV- aligns is_invariant.
         let bad_fm = "---\ntitle: [unterminated\n---\n# Rules\n- INV-ONLY-DECLARED: must align.\n";

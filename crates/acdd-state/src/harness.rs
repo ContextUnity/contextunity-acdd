@@ -1482,8 +1482,10 @@ mod tests {
             drop(backend);
 
             // Simulate state.sqlite loss (including WAL/SHM sidecars), reopen -> restore + archive reconciliation
-            let _ = fs::remove_file(&db_path);
+            fs::remove_file(&db_path).unwrap();
+            #[expect(clippy::let_underscore_must_use, reason = "WAL may be absent")]
             let _ = fs::remove_file(ws.join(".acdd/state.sqlite-wal"));
+            #[expect(clippy::let_underscore_must_use, reason = "SHM may be absent")]
             let _ = fs::remove_file(ws.join(".acdd/state.sqlite-shm"));
 
             let restored = RunHarness::open_sqlite_with_archive_reconciler(opts).unwrap();

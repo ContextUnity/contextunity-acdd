@@ -92,7 +92,7 @@ pub(super) fn file_domain_leaves(
     hash_doc_sections(&file_facts.docs, &mut docs)?;
     domains.insert(
         crate::commitments::CommitmentDomain::DocSections,
-        finish_hashers("doc_sections", docs)?,
+        finish_hashers("doc_sections", docs),
     );
     let mut projected_nodes = Vec::with_capacity(file_facts.nodes.len());
     for (idx, node) in file_facts.nodes.iter().enumerate() {
@@ -238,12 +238,12 @@ fn project_file_domains<'a>(
 
     domains.insert(
         "source_inventory",
-        finish_hashers("source_inventory", inventory)?,
+        finish_hashers("source_inventory", inventory),
     );
-    domains.insert("files", finish_hashers("files", files)?);
-    domains.insert("errors", finish_hashers("errors", errors)?);
+    domains.insert("files", finish_hashers("files", files));
+    domains.insert("errors", finish_hashers("errors", errors));
     if include_documents {
-        domains.insert("doc_sections", finish_hashers("doc_sections", docs)?);
+        domains.insert("doc_sections", finish_hashers("doc_sections", docs));
     }
     Ok(projected_nodes)
 }
@@ -326,7 +326,7 @@ fn project_graph_domains<'a>(
     let occurrences_finished = Instant::now();
     domains.insert(
         "edge_occurrences",
-        finish_hashers("edge_occurrences", occurrence_hashers)?,
+        finish_hashers("edge_occurrences", occurrence_hashers),
     );
     timings.graph_occurrences_ms = occurrences_finished.elapsed().as_secs_f64() * 1000.;
 
@@ -353,7 +353,7 @@ fn project_graph_domains<'a>(
                 encode_integer(hasher, row.count);
             }
             Ok((
-                finish_hashers("edges", edge_hashers)?,
+                finish_hashers("edges", edge_hashers),
                 started.elapsed().as_secs_f64() * 1000.,
             ))
         },
@@ -378,7 +378,7 @@ fn project_graph_domains<'a>(
                         || -> Result<_> {
                             let started = Instant::now();
                             let leaves =
-                                project_dependency_domain(file_by_hash, &prepared.dependencies)?;
+                                project_dependency_domain(file_by_hash, &prepared.dependencies);
                             Ok((leaves, started.elapsed().as_secs_f64() * 1000.))
                         },
                     )
@@ -611,7 +611,7 @@ fn project_coverage_domains<'a>(
     }
 
     Ok((
-        finish_hashers("resolution_coverage", coverage_hashers)?,
+        finish_hashers("resolution_coverage", coverage_hashers),
         owner_language,
         language_count_leaves,
     ))
@@ -620,7 +620,7 @@ fn project_coverage_domains<'a>(
 fn project_dependency_domain<'a>(
     file_by_hash: &'a HashMap<i64, &'a str>,
     dependencies: &[PreparedDependency<'a>],
-) -> Result<Leaves> {
+) -> Leaves {
     let mut leaves = Leaves::new();
     let mut scratch_rows: Vec<DependencyLeafRow<'_>> = Vec::new();
     let mut idx = 0;
@@ -671,5 +671,5 @@ fn project_dependency_domain<'a>(
             hex::encode(hasher.finalize()),
         );
     }
-    Ok(leaves)
+    leaves
 }

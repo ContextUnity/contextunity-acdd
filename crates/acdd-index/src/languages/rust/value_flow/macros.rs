@@ -458,7 +458,6 @@ fn extend_scope_shadows(
 
 pub(super) fn collect_ancestor_shadows(
     node: Node<'_>,
-    _source: &str,
     file_facts: &FileMacroFacts,
 ) -> HashSet<&'static str> {
     let start_byte = node.start_byte();

@@ -3,7 +3,7 @@
 use crate::db::commitments;
 use crate::db::schema::SCHEMA_DDL;
 use crate::models::compact_graph::CompactGraph;
-use crate::models::*;
+use crate::models::{FileEntry, NodeDetailKey};
 use crate::typed_facts::{encode_facts, CatalogStoragePayload, SymbolCatalog, TypedFacts};
 use acdd_core::config::{self, Adapter};
 use anyhow::{Context, Result};
@@ -29,9 +29,11 @@ mod seal;
 pub mod temp_table;
 
 use cache::PreparedCatalogStorage;
-use dictionary::*;
-use graph_persistence::*;
-use ingest::*;
+use dictionary::PathDictionaryCache;
+use graph_persistence::CachedNodePath;
+use ingest::{
+    append_node_search_text, persist_catalog_files, persist_files_with_ranks, LoadedCatalogFile,
+};
 
 mod payload_store;
 use payload_store::StagedPreparedStorage;
@@ -46,7 +48,7 @@ pub struct StagedFilePayload {
 }
 
 /// Computes the deterministic commitment leaf entry for a file's compressed local facts blob.
-pub fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> Result<(String, String)> {
+pub fn local_facts_leaf(file: &FileEntry, facts_blob: &[u8]) -> (String, String) {
     node_domain::local_facts_leaf(
         &file.path,
         &file.digest,
@@ -243,7 +245,7 @@ fn load_staged_catalog_chunk(
                         .context("missing composed local_facts blob")?;
                     let full = restore_catalog_file(file, lean, encoded_facts, composed_sources)?;
                     let encoded = encode_facts(&full)?;
-                    let leaf = local_facts_leaf(file, &encoded)?;
+                    let leaf = local_facts_leaf(file, &encoded);
                     let storage = prepare_catalog_storage_with_facts(file, &full)?;
                     (
                         storage,

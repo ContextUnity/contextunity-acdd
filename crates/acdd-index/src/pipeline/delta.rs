@@ -79,7 +79,6 @@ fn admit_delta_generation(
     db: &Path,
     modified: &[PathBuf],
     selected_adapter: Option<&Path>,
-    _cache_dir: Option<&Path>,
 ) -> Result<AdmissionResult> {
     if modified.is_empty() {
         bail!("delta requires at least one modified path");
@@ -256,7 +255,7 @@ pub(super) fn delta_inner(
     validate_code_map_target(root, db)?;
     let started = Instant::now();
 
-    let admission = match admit_delta_generation(root, db, modified, selected_adapter, cache_dir)? {
+    let admission = match admit_delta_generation(root, db, modified, selected_adapter)? {
         AdmissionResult::RebuildCold(adapter_path) => {
             if let Some(guard) = before_publish {
                 guard()?;

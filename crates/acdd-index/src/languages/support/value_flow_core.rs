@@ -311,7 +311,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         if classified.is_some_and(CompiledSyntaxKind::is_typed_binding) {
             self.record_typed_binding(node, conditional);
         } else if classified.is_some_and(CompiledSyntaxKind::is_assignment) {
-            if let Some((name_node, value_node)) = self.binding_pair(node) {
+            if let Some((name_node, value_node)) = Self::binding_pair(node) {
                 if let Some(value) = self.value_expr(value_node) {
                     if let Some(name) = identifier_name(name_node, self.source) {
                         self.core.push_binding(
@@ -375,7 +375,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
     }
 
     /// Processes an exiting AST node during the shared `TreeCursor` traversal.
-    pub fn exit(&mut self, _node: Syntax<'tree>) {
+    pub fn exit(&mut self) {
         self.core.scope_state_mut().pop();
     }
 
@@ -508,7 +508,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         }
     }
 
-    fn binding_pair(&self, node: Syntax<'tree>) -> Option<(Syntax<'tree>, Syntax<'tree>)> {
+    fn binding_pair(node: Syntax<'tree>) -> Option<(Syntax<'tree>, Syntax<'tree>)> {
         let target = node
             .child_by_field_name("left")
             .or_else(|| node.child_by_field_name("name"))
@@ -630,8 +630,8 @@ impl<'source, 'tree> ScopeVisitor<'source, 'tree> for GenericScopeAnalysis<'sour
         GenericScopeAnalysis::enter(self, node);
     }
 
-    fn exit(&mut self, node: Syntax<'tree>) {
-        GenericScopeAnalysis::exit(self, node);
+    fn exit(&mut self, _node: Syntax<'tree>) {
+        GenericScopeAnalysis::exit(self);
     }
 
     fn finish(
@@ -1060,7 +1060,7 @@ function build(svc: Service, other: Service, flag: boolean): Service {
                 continue;
             }
             loop {
-                analysis.exit(cursor.node());
+                analysis.exit();
                 if cursor.node().id() == func.id() || cursor.goto_next_sibling() {
                     break;
                 }

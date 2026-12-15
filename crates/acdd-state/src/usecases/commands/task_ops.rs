@@ -295,9 +295,8 @@ pub(crate) fn handle_snapshot_dyn(
                     .map_err(|e| bad(&e.to_string()))?
                     .as_secs();
                 now.checked_sub(parse_older_than(raw)?)
-                    .filter(|c| *c <= i64::MAX as u64)
+                    .and_then(|c| i64::try_from(c).ok())
                     .ok_or_else(|| bad("duration exceeds unix epoch"))
-                    .map(|c| c as i64)
             })
             .transpose()?;
         if task_run.is_some() && req.worktree.is_some() {

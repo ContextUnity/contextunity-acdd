@@ -267,7 +267,7 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
             .and_then(|line| {
                 source
                     .split_inclusive('\n')
-                    .nth(line.saturating_sub(1) as usize)
+                    .nth(crate::models::json_usize(line - 1))
             })
             .map(|line| line.trim_end_matches(['\r', '\n']))
             .map(|line| line[..acdd_core::format::utf8_floor_boundary(line, 512)].to_owned());

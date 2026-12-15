@@ -30,7 +30,8 @@ pub fn stable_hash64(value: &str) -> i64 {
         .iter()
         .fold(0xcbf29ce484222325_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
-        }) as i64
+        })
+        .cast_signed()
 }
 
 /// Computes the raw 32-byte SHA-256 digest of `data`.
@@ -94,13 +95,19 @@ fn write_canonical_json_io<W: Write>(value: &Value, out: &mut W) -> io::Result<(
 /// Serializes `value` as compact canonical JSON with recursively sorted object keys.
 pub fn canonical_json_string(value: &Value) -> String {
     let mut buf = Vec::new();
-    let _ = write_canonical_json_io(value, &mut buf);
-    String::from_utf8(buf).unwrap_or_default()
+    match write_canonical_json_io(value, &mut buf) {
+        Ok(()) => String::from_utf8(buf).unwrap_or_default(),
+        Err(_) => String::new(),
+    }
 }
 
 /// Computes the lowercase hexadecimal SHA-256 digest of `value`'s canonical JSON form without allocating a string.
 pub fn canonical_json_sha256(value: &Value) -> String {
     let mut hasher = Sha256::new();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "SHA-256 hashing implements io::Write infallibly"
+    )]
     let _ = write_canonical_json_io(value, &mut hasher);
     hex::encode(hasher.finalize())
 }
@@ -153,7 +160,7 @@ mod tests {
             ("a", 0xaf63dc4c8601ec8c),
             ("hello", 0xa430d84680aabd0b),
         ] {
-            assert_eq!(stable_hash64(input) as u64, expected, "{input:?}");
+            assert_eq!(stable_hash64(input).cast_unsigned(), expected, "{input:?}");
         }
 
         assert_eq!(

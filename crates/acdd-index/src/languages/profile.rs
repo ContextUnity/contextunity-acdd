@@ -1328,7 +1328,6 @@ pub(crate) trait LanguageLinker: Send + Sync {
         _all: &'a dyn FactsLookup,
         _modules_by_namespace: &ModulesByNamespace<'a>,
         _by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        _root: Option<&Path>,
     ) -> PackageExports<'a> {
         HashMap::new()
     }

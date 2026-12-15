@@ -41,7 +41,7 @@ struct PatternBindOptions {
 impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
     pub(crate) fn new(node: Node<'tree>, source: &'source str) -> Self {
         let file_facts = file_macro_facts(node, source);
-        let root_shadows = collect_ancestor_shadows(node, source, &file_facts);
+        let root_shadows = collect_ancestor_shadows(node, &file_facts);
         let block_shadows = vec![root_shadows];
         let mut core = ValueFlowCollectorCore::with_scope_capacity(16);
         collect_enclosing_thread_locals(node, &file_facts, &mut core);

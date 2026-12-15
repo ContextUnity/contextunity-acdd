@@ -270,7 +270,7 @@ linked_workspaces:
         "GridColumn should be removed"
     );
 
-    let _ = fs::remove_dir_all(&temp_base);
+    fs::remove_dir_all(&temp_base).unwrap();
 }
 
 #[test]
@@ -332,7 +332,7 @@ linked_workspaces:
     assert_eq!(adapter.linked_workspaces.len(), 1);
     assert_eq!(adapter.linked_workspaces[0].name, "sibling");
 
-    let _ = fs::remove_dir_all(&temp_base);
+    fs::remove_dir_all(&temp_base).unwrap();
 }
 
 #[test]
@@ -394,7 +394,7 @@ linked_workspaces:
         res.err()
     );
 
-    let _ = fs::remove_dir_all(&temp_base);
+    fs::remove_dir_all(&temp_base).unwrap();
 }
 
 #[test]

@@ -22,7 +22,7 @@ fn unlock_eligible_pending_tasks<'a>(
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     let mut active_by_container: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
     for n in &snapshot.nodes {
@@ -109,11 +109,11 @@ fn unlock_eligible_pending_tasks<'a>(
                 let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
                     .ok()
                     .and_then(|d| d.pass.as_deref());
-                let _ =
-                    activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan);
+                activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan)?;
             }
         }
     }
+    Ok(())
 }
 
 fn collect_task_statuses<'a>(
@@ -145,9 +145,9 @@ pub(crate) fn unblock_newly_ready_tasks<'a>(
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     let task_statuses = collect_task_statuses(snapshot, &plan.node_patches, just_completed);
-    unlock_eligible_pending_tasks(snapshot, profile, &task_statuses, obs, watch_ids, plan);
+    unlock_eligible_pending_tasks(snapshot, profile, &task_statuses, obs, watch_ids, plan)
 }
 
 pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
@@ -156,7 +156,7 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
     plan: &mut TransitionPlan,
-) {
+) -> Result<(), AcddError> {
     if let Some(block) = snapshot
         .nodes
         .iter()
@@ -173,7 +173,7 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
             NodeStatus::Ready,
         ));
     }
-    unblock_newly_ready_tasks(snapshot, profile, None, obs, watch_ids, plan);
+    unblock_newly_ready_tasks(snapshot, profile, None, obs, watch_ids, plan)
 }
 
 pub(in crate::machine::submit) fn make_gate_artifact<T: serde::Serialize>(
@@ -328,6 +328,5 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         obs,
         watch_ids,
         transition,
-    );
-    Ok(())
+    )
 }

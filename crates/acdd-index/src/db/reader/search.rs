@@ -58,7 +58,7 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
     let has_aspect = |aspect: OverviewAspect| selected.contains(&aspect);
 
     let topology = has_aspect(OverviewAspect::Topology)
-        .then(|| module_topology(conn, options, &generation))
+        .then(|| module_topology(conn, options))
         .transpose()?;
     let entrypoints =
         (has_aspect(OverviewAspect::Entrypoints) || has_aspect(OverviewAspect::EntrypointsWithTests))
@@ -112,7 +112,7 @@ pub fn overview_with_options(conn: &Connection, request: &OverviewOptions<'_>) -
             "SELECT l.language,coalesce(fc.files,0) files,coalesce(r.resolved,0) resolved,coalesce(r.ambiguous,0) ambiguous,coalesce(r.unresolved,0) unresolved,coalesce(r.external_imports,0) external_imports,coalesce(e.parse_errors,0) parse_errors FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language) l LEFT JOIN (SELECT language,count(*) files FROM files GROUP BY language) fc ON fc.language=l.language LEFT JOIN (SELECT language,sum(CASE WHEN status='{resolved}' THEN records ELSE 0 END) resolved,sum(CASE WHEN status='{ambiguous}' THEN records ELSE 0 END) ambiguous,sum(CASE WHEN status='{unresolved}' THEN records ELSE 0 END) unresolved,sum(CASE WHEN status='{external}' THEN records ELSE 0 END) external_imports FROM coverage_language_counts GROUP BY language) r ON r.language=l.language LEFT JOIN (SELECT f.language,count(*) parse_errors FROM errors er JOIN files f ON f.path=er.path GROUP BY f.language) e ON e.language=l.language ORDER BY l.language"
         );
         let language_total = paging::count(conn, &format!("SELECT count(*) FROM (SELECT language FROM files UNION SELECT language FROM nodes WHERE kind='{island}' UNION SELECT language FROM coverage_owner_language)"), &[])?;
-        let (limit, offset) = (options.limit as i64, options.offset as i64);
+        let (limit, offset) = (options.limit, options.offset);
         let languages = rows(
             conn,
             &format!("{lang_sql} LIMIT ?1 OFFSET ?2"),
@@ -277,7 +277,7 @@ stats AS (
     )
 }
 
-fn module_topology(conn: &Connection, options: &QueryOptions, _generation: &str) -> Result<Value> {
+fn module_topology(conn: &Connection, options: &QueryOptions) -> Result<Value> {
     let topology_ctes = topology_ctes();
     let modules_sql = format!(
         "{topology_ctes}

@@ -258,13 +258,13 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
             ws.path().join(".acdd/code-map.sqlite"),
         );
         s = s.with_extra_domain_providers(vec![Arc::new(MockHttpProvider)]);
-        let (_, _, ctx) = make_peer_ctx(100 + idx as i64).await;
+        let (_, _, ctx) = make_peer_ctx(100 + i64::try_from(idx).unwrap()).await;
         let listed = s.list_tools(None, ctx).await.unwrap();
         assert!(
             !listed.tools.iter().any(|t| t.name.as_ref() == "http_probe"),
             "http_probe should be hidden for {yaml}"
         );
-        let (_, _, c2) = make_peer_ctx(200 + idx as i64).await;
+        let (_, _, c2) = make_peer_ctx(200 + i64::try_from(idx).unwrap()).await;
         let res = call_raw(
             &s,
             "http_probe",
@@ -276,7 +276,7 @@ async fn mcp_disabled_http_domain_hides_plugin_tool_and_fails_closed() {
         let text = res.content[0].as_text().unwrap().text.as_str();
         assert!(text.contains("DOMAIN_CAPABILITY_UNAVAILABLE"), "{text}");
         // An unregistered tool whose rejection text mentions "disabled" never takes the plugin route.
-        let (_, _, c3) = make_peer_ctx(300 + idx as i64).await;
+        let (_, _, c3) = make_peer_ctx(300 + i64::try_from(idx).unwrap()).await;
         let unregistered = call_raw(&s, "http_disabled", serde_json::json!({}), c3).await;
         assert_eq!(unregistered.is_error, Some(true));
         let text = unregistered.content[0].as_text().unwrap().text.as_str();

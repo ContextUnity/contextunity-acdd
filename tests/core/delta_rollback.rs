@@ -37,6 +37,10 @@ fn delta_rollback_receipt_verification_matrix() {
         Absent,
         Directory,
     }
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "table-driven fixture row; each bool toggles an independent rollback precondition"
+    )]
     struct Case {
         name: &'static str,
         before: fn(&Path),

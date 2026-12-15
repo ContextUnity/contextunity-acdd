@@ -67,7 +67,7 @@ impl LanguageProfile for CProfile {
         "c"
     }
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
-        c_family::include_path(self, owner, module)
+        c_family::include_path(owner, module)
     }
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
         c_family::bindings(self, node, source)

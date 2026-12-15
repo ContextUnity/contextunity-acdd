@@ -2645,6 +2645,7 @@ gates:
         &["worktree", "remove", "--force", alt_wt.to_str().unwrap()],
     );
     git_ok(audit_root, &["branch", "-D", "feat/alt-t1"]);
+    #[expect(clippy::let_underscore_must_use, reason = "worktree already removed")]
     let _ = acdd_state::git_ops::worktree::remove_worktree_and_branch(
         audit_root,
         Some(&task_wt_path),

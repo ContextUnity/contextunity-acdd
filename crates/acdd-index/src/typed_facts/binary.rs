@@ -54,7 +54,7 @@ impl BinaryDecode for bool {
 }
 impl BinaryEncode for str {
     fn encode(&self, buf: &mut Vec<u8>) {
-        (self.len() as u32).encode(buf);
+        encode_len(self.len(), buf);
         buf.extend_from_slice(self.as_bytes());
     }
 }
@@ -162,12 +162,19 @@ impl<T: BinaryDecode + Ord> BinaryDecode for std::collections::BTreeSet<T> {
     }
 }
 
+/// Writes a collection length as the `u32` wire prefix every typed-facts sequence uses.
+pub(super) fn encode_len(len: usize, buf: &mut Vec<u8>) {
+    u32::try_from(len)
+        .expect("typed-facts sequence length exceeds the u32 wire prefix")
+        .encode(buf);
+}
+
 pub(super) fn encode_items<I>(items: I, buf: &mut Vec<u8>)
 where
     I: ExactSizeIterator,
     I::Item: BinaryEncode,
 {
-    (items.len() as u32).encode(buf);
+    encode_len(items.len(), buf);
     for item in items {
         item.encode(buf);
     }
@@ -244,7 +251,7 @@ impl BinaryEncode for serde_json::Value {
             }
             Self::Object(values) => {
                 8u8.encode(buf);
-                (values.len() as u32).encode(buf);
+                encode_len(values.len(), buf);
                 for (key, value) in values {
                     key.encode(buf);
                     value.encode(buf);

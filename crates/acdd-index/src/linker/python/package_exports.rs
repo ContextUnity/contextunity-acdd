@@ -8,7 +8,6 @@ use crate::linker::traits::{insert_package_export, package_export, PackageExport
 use crate::models::{Facts, Node};
 use hashbrown::{HashMap, HashSet};
 use std::collections::BTreeSet;
-use std::path::Path;
 
 pub(super) fn prefer_live_declaration(candidates: &mut Vec<&Node>) -> bool {
     let latest_assignment = candidates
@@ -170,9 +169,7 @@ fn export_provider<'a>(
     path: &str,
     module_path: &str,
     modules: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
-    root: Option<&Path>,
 ) -> Option<&'a Node> {
-    let _ = root;
     let import = normalize_python_import(path, module_path)?;
     let providers = modules
         .get(&LanguageFamily("python"))?
@@ -277,7 +274,6 @@ pub(super) fn package_exports<'a>(
     all: impl IntoIterator<Item = &'a Facts>,
     modules_by_namespace: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
     by_module: &HashMap<&str, Vec<&'a Node>>,
-    root: Option<&Path>,
 ) -> PackageExports<'a> {
     let mut exports: PackageExports<'a> = HashMap::new();
     let mut pending = Vec::new();
@@ -310,7 +306,7 @@ pub(super) fn package_exports<'a>(
             {
                 continue;
             }
-            let mut provider = export_provider(path, import_path, modules_by_namespace, root);
+            let mut provider = export_provider(path, import_path, modules_by_namespace);
             let mut member = (reference.module.as_deref() != Some(reference.expression.as_str()))
                 .then_some(reference.expression.as_str());
             if let (Some(parent), Some(name)) = (provider, member) {
@@ -328,9 +324,7 @@ pub(super) fn package_exports<'a>(
                         "{import_path}{}{name}",
                         if import_path.ends_with('.') { "" } else { "." }
                     );
-                    if let Some(child) =
-                        export_provider(path, &child_path, modules_by_namespace, root)
-                    {
+                    if let Some(child) = export_provider(path, &child_path, modules_by_namespace) {
                         provider = Some(child);
                         member = None;
                     }
@@ -362,9 +356,7 @@ pub(super) fn package_exports<'a>(
             insert_package_export(&mut exports, interner, path, name, None);
             let provider = export["module"]
                 .as_str()
-                .and_then(|module_path| {
-                    export_provider(path, module_path, modules_by_namespace, root)
-                })
+                .and_then(|module_path| export_provider(path, module_path, modules_by_namespace))
                 .or_else(|| {
                     (export["local"].as_str().is_some() && export["module"].is_null())
                         .then_some(module)
@@ -401,13 +393,12 @@ pub(super) fn package_exports<'a>(
             let Some(import_path) = lazy_import_path(module, export) else {
                 continue;
             };
-            let provider = export_provider(path, &import_path, modules_by_namespace, root).filter(
-                |provider| {
+            let provider =
+                export_provider(path, &import_path, modules_by_namespace).filter(|provider| {
                     export["relative_to_module"].as_bool() != Some(true)
                         || languages::workspace_path(&provider.path).0
                             == languages::workspace_path(path).0
-                },
-            );
+                });
             register_export(
                 &mut exports,
                 interner,

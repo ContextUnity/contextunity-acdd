@@ -22,9 +22,11 @@ mod types;
 #[cfg(test)]
 pub(super) use dom::receivers::first_callback_parameter;
 pub use dom::receivers::{typed_dom_property, typed_dom_receiver};
-use dom::scope_collection::*;
-use projections::{configuration::*, *};
-use prototypes::*;
+use dom::scope_collection::{collect_scope_facts, has_type_import_modifier};
+use projections::{
+    configuration::extract_configuration, extract_projections, static_member_callee,
+};
+use prototypes::{has_static_child, prototype_assignment};
 pub use types::kind;
 
 pub(crate) mod commonjs;
@@ -111,9 +113,8 @@ impl LanguageProfile for TypeScript {
         &self,
         node: Syntax<'tree>,
         source: &'source str,
-        file: &FileContext,
+        _file: &FileContext,
     ) -> Option<ScopeAnalysis<'source, 'tree>> {
-        let _ = file;
         Some(ScopeAnalysis::typescript(node, source))
     }
 
@@ -601,7 +602,7 @@ impl LanguageProfile for TypeScript {
         name: &str,
         file: &FileContext,
     ) -> (SymbolMetadata, crate::semantic::ValueFlowFacts) {
-        let (parameters, returned, _) = value_flow::type_annotations::jsdoc(node, source);
+        let (parameters, _, _) = value_flow::type_annotations::jsdoc(node, source);
         let metadata = metadata::metadata_with_documented(
             self.javascript,
             node,
@@ -610,7 +611,7 @@ impl LanguageProfile for TypeScript {
             file,
             parameters,
         );
-        let flow = value_flow::extract_with_return(node, source, || returned);
+        let flow = value_flow::extract(node, source);
         (metadata, flow)
     }
 

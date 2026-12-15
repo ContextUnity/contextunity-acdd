@@ -191,7 +191,7 @@ fn render_generic_paths_lens(out: &mut String, key: &str, val: &Value) {
     let total = val
         .get("total")
         .and_then(Value::as_u64)
-        .unwrap_or(items.len() as u64) as usize;
+        .map_or(items.len(), |t| usize::try_from(t).unwrap_or(usize::MAX));
     let overflow = total.saturating_sub(items.len());
     if overflow > 0 {
         out.push_str(&format!("- ... (+{overflow} more)\n"));
@@ -248,7 +248,7 @@ fn render_specs_lens(out: &mut String, key: &str, val: &Value) {
     let total = val
         .get("total")
         .and_then(Value::as_u64)
-        .unwrap_or(items.len() as u64) as usize;
+        .map_or(items.len(), |t| usize::try_from(t).unwrap_or(usize::MAX));
     let overflow = total.saturating_sub(items.len());
     if overflow > 0 {
         out.push_str(&format!("- ... (+{overflow} more)\n"));
@@ -324,10 +324,10 @@ pub(super) fn render_context_lenses_markdown(out: &mut String, lenses: &Map<Stri
                         .get("external_callers")
                         .and_then(Value::as_array)
                         .map_or(0, Vec::len);
-                    let total_callers =
-                        item.get("external_callers_total")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(shown_callers as u64) as usize;
+                    let total_callers = item
+                        .get("external_callers_total")
+                        .and_then(Value::as_u64)
+                        .map_or(shown_callers, |t| usize::try_from(t).unwrap_or(usize::MAX));
                     let caller_overflow = total_callers.saturating_sub(shown_callers);
                     let flag = if sig_chg { " [SIG CHANGED]" } else { "" };
                     if caller_overflow > 0 {
@@ -341,7 +341,7 @@ pub(super) fn render_context_lenses_markdown(out: &mut String, lenses: &Map<Stri
                 let total = val
                     .get("total")
                     .and_then(Value::as_u64)
-                    .unwrap_or(items.len() as u64) as usize;
+                    .map_or(items.len(), |t| usize::try_from(t).unwrap_or(usize::MAX));
                 let overflow = total.saturating_sub(items.len());
                 if overflow > 0 {
                     out.push_str(&format!("- ... (+{overflow} more)\n"));

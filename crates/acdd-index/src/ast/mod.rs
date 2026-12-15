@@ -16,7 +16,7 @@ pub mod visitor;
 use crate::languages;
 use crate::models::{
     tags::{LanguageId, NodeKind},
-    *,
+    Facts, Node, NodeDetailKey,
 };
 use crate::typed_facts::{FlowStore, TypedFacts};
 use anyhow::Result;

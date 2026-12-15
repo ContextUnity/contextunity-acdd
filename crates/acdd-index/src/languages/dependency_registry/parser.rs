@@ -116,10 +116,6 @@ impl ParsedManifest {
 
 /// Trait implemented by ecosystem-specific dependency manifest parsers.
 pub(crate) trait ManifestParser: Send + Sync {
-    /// Ecosystem handled by this parser.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn ecosystem(&self) -> Ecosystem;
-
     /// Exact filenames or wildcard patterns (`*.ext`, `prefix*.ext`) recognized by this parser.
     fn filenames(&self) -> &'static [&'static str];
 

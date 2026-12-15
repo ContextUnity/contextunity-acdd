@@ -109,7 +109,7 @@ pub(in crate::db::lint) fn collect_dead_tails_violations(
                 rule_id: rule_id.to_string(),
                 severity: LintSeverity::Warn,
                 path: node.path.clone(),
-                line: Some(node.line.max(1) as usize),
+                line: Some(crate::models::sql_usize(node.line, 1)),
                 column: None,
                 message: format!("{label} '{}' ({lines} lines)", node.qualname),
                 invariant: None,

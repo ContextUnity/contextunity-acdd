@@ -326,6 +326,5 @@ fn get_doc_large_doc_decouples_candidates_and_read_engine_defaults() {
         assert_eq!(preview.get(field), Some(&expected));
         assert!(!markdown.contains(field), "{markdown}");
     }
-    let _ = ws;
     client.finish().expect("server must finish successfully");
 }

@@ -65,7 +65,7 @@ impl DocsDomainProvider {
         }
     }
 
-    fn resolve_links_scope(&self, req: &DomainCheckReq) -> LinksScope {
+    fn resolve_links_scope(req: &DomainCheckReq) -> LinksScope {
         let mut scoped_docs: Vec<String> = Vec::new();
         for rel in req.admitted_scope.iter().chain(&req.changed_paths) {
             let expanded = expand_glob_braces(rel);
@@ -89,13 +89,9 @@ impl DocsDomainProvider {
         }
     }
 
-    fn compute_scoped_docs_digest(
-        &self,
-        req: &DomainCheckReq,
-        scope: &LinksScope,
-    ) -> Result<String> {
+    fn compute_scoped_docs_digest(req: &DomainCheckReq, scope: &LinksScope) -> String {
         match scope {
-            LinksScope::NoDocsInScope => Ok(combine_file_hashes(&BTreeMap::new())),
+            LinksScope::NoDocsInScope => combine_file_hashes(&BTreeMap::new()),
             LinksScope::FullRepo => compute_docs_digest(&req.worktree, None, &req.path_policy),
             LinksScope::Scoped(patterns) => {
                 compute_docs_digest(&req.worktree, Some(patterns.as_slice()), &req.path_policy)
@@ -103,9 +99,9 @@ impl DocsDomainProvider {
         }
     }
 
-    fn run_links_check(&self, req: &DomainCheckReq) -> Result<DomainCheckOutcome> {
-        let scope = self.resolve_links_scope(req);
-        let live_digest = self.compute_scoped_docs_digest(req, &scope)?;
+    fn run_links_check(req: &DomainCheckReq) -> Result<DomainCheckOutcome> {
+        let scope = Self::resolve_links_scope(req);
+        let live_digest = Self::compute_scoped_docs_digest(req, &scope);
         let (checked_count, errors) = match &scope {
             LinksScope::NoDocsInScope => {
                 return Ok(DomainCheckOutcome::Passed {
@@ -550,7 +546,7 @@ impl DomainProvider for DocsDomainProvider {
         req: &DomainCheckReq,
     ) -> Result<DomainCheckOutcome> {
         match check {
-            "links" => self.run_links_check(req),
+            "links" => Self::run_links_check(req),
             "specs" => self.run_specs_check(params, req),
             _ => Err(unknown_docs_check(check)),
         }
@@ -564,8 +560,8 @@ impl DomainProvider for DocsDomainProvider {
     ) -> Result<FreshnessObservation> {
         match check {
             "links" => {
-                let scope = self.resolve_links_scope(req);
-                let docs_digest = self.compute_scoped_docs_digest(req, &scope)?;
+                let scope = Self::resolve_links_scope(req);
+                let docs_digest = Self::compute_scoped_docs_digest(req, &scope);
                 Ok(FreshnessObservation::Passed {
                     index_generation: None,
                     execution_digest_salt: Some(format!("docs_live={docs_digest}")),

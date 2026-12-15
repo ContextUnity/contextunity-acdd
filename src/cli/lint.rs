@@ -14,6 +14,7 @@ use std::path::PathBuf;
 type LintOutput = (Value, Option<String>);
 
 /// Arguments of `acdd lint`.
+#[expect(clippy::struct_excessive_bools, reason = "independent CLI lint flags")]
 #[derive(Args, Debug)]
 pub struct LintArgs {
     /// Optional lint subcommand (`eval`).
@@ -244,7 +245,8 @@ pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
         next_offset = resp
             .get("next_offset")
             .and_then(Value::as_u64)
-            .map(|n| n as usize);
+            .map(usize::try_from)
+            .transpose()?;
     }
     let previous = db_lint::allow::load_allow_file(ctx.root, diff.custom_allow_path)?;
     let allow_obj =

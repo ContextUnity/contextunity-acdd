@@ -313,7 +313,7 @@ impl QueryOptions {
         anyhow::ensure!(
             offset
                 .checked_add(limit)
-                .is_some_and(|end| end <= i64::MAX as usize),
+                .is_some_and(|end| i64::try_from(end).is_ok()),
             "offset is too large"
         );
         anyhow::ensure!(

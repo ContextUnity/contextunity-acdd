@@ -374,10 +374,7 @@ impl<'a> NamedBindings<'a> {
                             path,
                             crate::semantic::SourcePosition {
                                 line: owner.line,
-                                column: owner
-                                    .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                                    .as_u64()
-                                    .unwrap_or(0) as usize,
+                                column: owner.column(),
                             },
                         ))
                         .or_default()

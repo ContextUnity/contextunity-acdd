@@ -111,7 +111,7 @@ fn invalid_cache_magic_and_collection_lengths_are_misses() {
     prefixes.push(doc_prefix.clone());
     0u32.encode(&mut doc_prefix);
     prefixes.push(doc_prefix);
-    for tag in [6, 7] {
+    for tag in [6u8, 7] {
         let mut node_prefix = Vec::new();
         1u32.encode(&mut node_prefix);
         for _ in 0..5 {
@@ -122,7 +122,7 @@ fn invalid_cache_magic_and_collection_lengths_are_misses() {
         0u8.encode(&mut node_prefix);
         "".encode(&mut node_prefix);
         0u8.encode(&mut node_prefix);
-        (tag as u8).encode(&mut node_prefix);
+        tag.encode(&mut node_prefix);
         prefixes.push(node_prefix);
     }
     for mut payload in prefixes {

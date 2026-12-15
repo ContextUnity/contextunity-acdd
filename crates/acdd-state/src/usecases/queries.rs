@@ -6,7 +6,7 @@ use crate::context::slices::read_spec_readonly;
 use crate::context::{GateContextAssembler, SnapshotContextInput};
 use crate::git_ops::snapshot::preview_scope_tree;
 use crate::machine::compute_schedule;
-use crate::observability::render_prometheus_text;
+use crate::observability::PrometheusText;
 use crate::store::traits::StateReader;
 use crate::types::{
     ArtifactKind, GateNodeRecord, IsolationMode, ListRunsReq, NodeKind, NodeStatus,
@@ -155,7 +155,7 @@ fn handle_status(
     };
 
     let ready_nodes = collect_ready_cursors(&graph, &obs)?;
-    let spec_status = read_spec_status_readonly(config, &graph);
+    let spec_status = Some(read_spec_status_readonly(config, &graph));
     let limit = parse_profile_from_run(&graph.run)?.limits.max_review_cycles;
     let review_cycles = graph
         .nodes
@@ -575,7 +575,7 @@ fn handle_observability(
 ) -> Result<ObservabilityResp, AcddError> {
     let snapshot = reader.observability_snapshot()?;
     let prometheus_text = if req.include_prometheus {
-        Some(render_prometheus_text(&snapshot))
+        Some(PrometheusText(&snapshot).to_string())
     } else {
         None
     };
@@ -788,17 +788,14 @@ fn collect_ready_cursors(
     collect_ready_cursors_with_fallback(graph, obs, true)
 }
 
-fn read_spec_status_readonly(
-    config: &StateEngineConfig,
-    graph: &RunGraphSnapshot,
-) -> Option<SpecStatus> {
+fn read_spec_status_readonly(config: &StateEngineConfig, graph: &RunGraphSnapshot) -> SpecStatus {
     if let Some(doc) = read_spec_readonly(config, &graph.run) {
-        return Some(doc.status);
+        return doc.status;
     }
     match graph.run.status {
-        RunStatus::Active => Some(SpecStatus::Active),
-        RunStatus::Completed => Some(SpecStatus::Completed),
-        RunStatus::Cancelled => Some(SpecStatus::Cancelled),
+        RunStatus::Active => SpecStatus::Active,
+        RunStatus::Completed => SpecStatus::Completed,
+        RunStatus::Cancelled => SpecStatus::Cancelled,
     }
 }
 

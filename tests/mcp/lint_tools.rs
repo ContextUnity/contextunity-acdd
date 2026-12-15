@@ -223,7 +223,7 @@ fn mcp_lint_is_opt_in_bounded_and_rejects_incompatible_requests() {
     }
     assert_eq!(
         seen.len(),
-        first["diagnostics"]["total"].as_u64().unwrap() as usize
+        crate::common::assertions::json_usize(&first["diagnostics"]["total"])
     );
     let all = client
         .payload(

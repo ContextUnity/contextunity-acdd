@@ -10,17 +10,13 @@ use std::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-// Used by selected language and framework-manifest test binaries only.
-#[allow(dead_code)]
-pub(crate) struct WorkspaceInputSnapshot {
+pub struct WorkspaceInputSnapshot {
     root: PathBuf,
     oracle_kind: String,
     entries: Vec<(PathBuf, WorkspaceInput)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-// Used by selected language and framework-manifest test binaries only.
-#[allow(dead_code)]
 enum WorkspaceInput {
     File(Vec<u8>),
     Symlink(PathBuf),
@@ -340,14 +336,12 @@ impl Workspace {
     pub fn open(&self) -> Connection {
         let conn = reader::open(&self.db(), self.root())
             .unwrap_or_else(|error| panic!("could not open test workspace index: {error:#}"));
-        let _ = conn.execute_batch("COMMIT");
+        super::sqlite::end_read_snapshot(&conn);
         conn
     }
 
     /// Captures every non-generated workspace input, scoped to this root and oracle.
-    // Only some integration-test binaries use the cold-reference cache.
-    #[allow(dead_code)]
-    pub(crate) fn input_snapshot(&self, oracle_kind: &str) -> WorkspaceInputSnapshot {
+    pub fn input_snapshot(&self, oracle_kind: &str) -> WorkspaceInputSnapshot {
         fn generated_input(relative: &Path, file_type: fs::FileType) -> bool {
             let mut components = relative.components();
             let Some(Component::Normal(first)) = components.next() else {
@@ -531,6 +525,10 @@ impl Drop for Workspace {
         let mut last_error = None;
         for attempt in 0..5 {
             #[cfg(unix)]
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "permission repair is best-effort; remove_dir_all below reports the decisive error"
+            )]
             let _ = make_writable(&self.root);
             match fs::remove_dir_all(&self.root) {
                 Ok(()) => return,

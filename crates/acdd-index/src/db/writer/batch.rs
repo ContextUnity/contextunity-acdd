@@ -599,7 +599,7 @@ mod tests {
     fn cold_file_node_and_search_inserts_respect_live_batch_boundaries() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA_DDL).unwrap();
-        let variable_limit = constrain_variable_limit(&conn) as usize;
+        let variable_limit = usize::try_from(constrain_variable_limit(&conn)).unwrap();
         let rows_by_columns =
             [8, 14, 2].map(|columns| (variable_limit / columns).min(MAX_MULTI_VALUE_BATCH_ROWS));
         assert!(rows_by_columns

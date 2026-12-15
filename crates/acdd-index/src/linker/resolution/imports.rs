@@ -1,4 +1,4 @@
-use super::context::*;
+use super::context::FileResolver;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{LanguageFamily, LanguageProfile};
 use crate::linker::{
@@ -11,6 +11,10 @@ use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use crate::models::{Node, ReceiverHint, Reference};
 use std::borrow::Cow;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one import reference"
+)]
 struct ImportItem<'a, 'file, 'norm> {
     r: &'a Reference,
     profile: Option<&'static dyn LanguageProfile>,

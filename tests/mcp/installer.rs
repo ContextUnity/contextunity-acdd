@@ -66,25 +66,25 @@ fn reusable_listener(address: std::net::SocketAddrV4) -> TcpListener {
                 libc::SOL_SOCKET,
                 libc::SO_REUSEADDR,
                 (&enabled as *const libc::c_int).cast(),
-                std::mem::size_of_val(&enabled) as libc::socklen_t
+                libc::socklen_t::try_from(std::mem::size_of_val(&enabled)).unwrap()
             ),
             0,
             "setsockopt: {}",
             std::io::Error::last_os_error()
         );
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
-        addr.sin_family = libc::AF_INET as libc::sa_family_t;
+        addr.sin_family = libc::sa_family_t::try_from(libc::AF_INET).unwrap();
         addr.sin_port = address.port().to_be();
         addr.sin_addr.s_addr = u32::from_ne_bytes(address.ip().octets());
         #[cfg(target_os = "macos")]
         {
-            addr.sin_len = std::mem::size_of_val(&addr) as u8;
+            addr.sin_len = u8::try_from(std::mem::size_of_val(&addr)).unwrap();
         }
         assert_eq!(
             libc::bind(
                 fd,
                 (&addr as *const libc::sockaddr_in).cast(),
-                std::mem::size_of_val(&addr) as libc::socklen_t
+                libc::socklen_t::try_from(std::mem::size_of_val(&addr)).unwrap()
             ),
             0,
             "bind {address}: {}",
@@ -253,7 +253,7 @@ impl InstallerHarness {
                             state ^= state << 13;
                             state ^= state >> 17;
                             state ^= state << 5;
-                            state as u8
+                            state.to_le_bytes()[0]
                         })
                         .collect();
                     fs::write(file, payload).unwrap();
@@ -535,6 +535,10 @@ impl Drop for InstallerHarness {
         if std::thread::panicking() {
             self.stop.store(true, Ordering::Relaxed);
             if let Some(server) = self.server.take() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "already unwinding from a test failure; the origin thread result adds no signal"
+                )]
                 let _ = server.join();
             }
         } else {
@@ -557,7 +561,7 @@ fn request_archive(installer: &InstallerHarness) -> TcpStream {
 
 fn kill_group(child: &Child) -> std::io::Result<()> {
     // SAFETY: spawn creates a process group whose ID is this child's PID.
-    let result = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+    let result = unsafe { libc::kill(-crate::common::child_pid(child), libc::SIGKILL) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::ESRCH) {
@@ -627,7 +631,7 @@ fn http_harness_preserves_bytes_and_reports_disconnect() {
                 libc::SOL_SOCKET,
                 libc::SO_LINGER,
                 (&linger as *const libc::linger).cast(),
-                std::mem::size_of_val(&linger) as libc::socklen_t
+                libc::socklen_t::try_from(std::mem::size_of_val(&linger)).unwrap()
             ),
             0
         );
@@ -677,8 +681,13 @@ struct ChildGuard(Option<Child>);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
-            let _ = kill_group(&child);
-            let _ = child.wait();
+            let killed = kill_group(&child);
+            crate::common::kill_and_reap(&mut child);
+            if let Err(error) = killed {
+                if !std::thread::panicking() {
+                    panic!("could not kill fixture process group: {error}");
+                }
+            }
         }
     }
 }
@@ -727,7 +736,7 @@ fn installer_early_exit_kills_process_group_descendant() {
         .process_group(0)
         .spawn()
         .unwrap();
-    let parent = child.id() as i32;
+    let parent = crate::common::child_pid(&child);
     let mut child = ChildGuard(Some(child));
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
@@ -814,7 +823,12 @@ fn termination_during_download_cleans_up_and_preserves_installation() {
     );
     // SAFETY: the PID belongs to our live child, which ChildGuard reaps on failure.
     assert_eq!(
-        unsafe { libc::kill(child.0.as_ref().unwrap().id() as i32, libc::SIGTERM) },
+        unsafe {
+            libc::kill(
+                crate::common::child_pid(child.0.as_ref().unwrap()),
+                libc::SIGTERM,
+            )
+        },
         0
     );
     installer.release_stall.store(true, Ordering::Release);
@@ -1291,8 +1305,7 @@ fn update_reexecutes_default_configured_server_without_signaling_other_commands(
     struct CommandCleanup(Child);
     impl Drop for CommandCleanup {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            crate::common::kill_and_reap(&mut self.0);
         }
     }
 
@@ -1387,7 +1400,7 @@ fn update_reexecutes_default_configured_server_without_signaling_other_commands(
                 libc::SOL_SOCKET,
                 libc::SO_SNDBUF,
                 (&capacity as *const libc::c_int).cast(),
-                std::mem::size_of_val(&capacity) as libc::socklen_t,
+                libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
             )
         };
         assert_eq!(configured, 0, "configure bounded CLI stdout socket");
@@ -1437,7 +1450,10 @@ fn update_reexecutes_default_configured_server_without_signaling_other_commands(
         // if an MCP server could otherwise reexec the same unchanged foreign image.
         for pid in excluded_pids {
             // SAFETY: pid belongs to a live child retained by this test's cleanup owner.
-            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+            assert_eq!(
+                unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGSTOP) },
+                0
+            );
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
                 let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
@@ -1498,7 +1514,10 @@ fn update_reexecutes_default_configured_server_without_signaling_other_commands(
                 "assertion failed: reload signaled excluded child {pid}"
             );
             // SAFETY: the owned child is still stopped and will be reaped by its cleanup owner.
-            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGCONT) }, 0);
+            assert_eq!(
+                unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGCONT) },
+                0
+            );
         }
         let mut remaining_output = Vec::new();
         command_output.read_to_end(&mut remaining_output).unwrap();
@@ -1597,7 +1616,10 @@ fn reload_excludes_foreign_executable_with_literal_deleted_suffix() {
         assert_eq!(fs::read_link(&executable).unwrap(), expected_path);
         // SAFETY: this PID is a live owned StdioClient child; only its own
         // pending signal mask is observed while stopped, then it is resumed.
-        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGSTOP) }, 0);
+        assert_eq!(
+            unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGSTOP) },
+            0
+        );
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
@@ -1642,7 +1664,10 @@ fn reload_excludes_foreign_executable_with_literal_deleted_suffix() {
         );
         assert_eq!(fs::read_link(&executable).unwrap(), expected_path);
         // SAFETY: the same owned child is still stopped and retained for cleanup.
-        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGCONT) }, 0);
+        assert_eq!(
+            unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGCONT) },
+            0
+        );
         let (_, after) = server.request("tools/list", json!({})).unwrap();
         assert!(after.get("result").is_some());
         assert_eq!(server.child().id(), pid);
@@ -1673,8 +1698,7 @@ fn macos_update_executes_default_and_explicit_servers_with_confined_discovery() 
     struct CommandCleanup(Child);
     impl Drop for CommandCleanup {
         fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            crate::common::kill_and_reap(&mut self.0);
         }
     }
 
@@ -1747,7 +1771,7 @@ fn macos_update_executes_default_and_explicit_servers_with_confined_discovery() 
                 libc::SOL_SOCKET,
                 libc::SO_SNDBUF,
                 (&capacity as *const libc::c_int).cast(),
-                std::mem::size_of_val(&capacity) as libc::socklen_t,
+                libc::socklen_t::try_from(std::mem::size_of_val(&capacity)).unwrap(),
             )
         },
         0

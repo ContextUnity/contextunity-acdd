@@ -27,6 +27,7 @@ struct ReadTxGuard<'a> {
 impl Drop for ReadTxGuard<'_> {
     fn drop(&mut self) {
         if self.active && !self.conn.is_autocommit() {
+            #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
             let _ = self.conn.execute_batch("ROLLBACK;");
         }
     }

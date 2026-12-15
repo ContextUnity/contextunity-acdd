@@ -65,7 +65,8 @@ fn build(profiles: impl Iterator<Item = &'static dyn LanguageProfile>) -> Vocabu
             }
         }
         for (grammar, kind) in grammars.iter().flat_map(|grammar| {
-            (0..grammar.node_kind_count() as u16).map(move |kind| (grammar, kind))
+            (0..u16::try_from(grammar.node_kind_count()).unwrap_or(u16::MAX))
+                .map(move |kind| (grammar, kind))
         }) {
             let Some(name) = grammar.node_kind_for_id(kind) else {
                 continue;

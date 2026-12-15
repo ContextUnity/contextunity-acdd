@@ -872,10 +872,7 @@ impl<'a> Context<'a> {
         }
         SourcePosition {
             line: candidate.line,
-            column: candidate
-                .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                .as_u64()
-                .unwrap_or(0) as usize,
+            column: candidate.column(),
         } < at
     }
 
@@ -952,7 +949,6 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::linker) fn classify(
-        &self,
         nodes: impl Iterator<Item = &'a Node>,
         role: SymbolRole,
     ) -> Symbol<'a> {
@@ -1039,11 +1035,11 @@ impl<'a> Context<'a> {
         {
             return match state.lookup_member(receiver, member, associated, caller) {
                 languages::profile::LanguageMemberResult::Ambiguous => Symbol::Ambiguous,
-                result => self.classify(result.into_nodes().into_iter(), SymbolRole::Callable),
+                result => Self::classify(result.into_nodes().into_iter(), SymbolRole::Callable),
             };
         }
         let mut lookup_key = String::with_capacity(128);
-        self.classify(
+        Self::classify(
             self.index
                 .by_qual
                 .get(crate::linker::model::types::qualified(

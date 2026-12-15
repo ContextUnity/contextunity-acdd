@@ -152,7 +152,7 @@ impl Fts5SegCursor<'_> {
                 return None;
             }
             if self.off < sz {
-                self.rowid = next_varint::<u64>(&p[..sz], &mut self.off)? as i64;
+                self.rowid = next_varint::<u64>(&p[..sz], &mut self.off)?.cast_signed();
                 break;
             }
             self.next_page()?;
@@ -286,7 +286,7 @@ fn advance_term_or_delta(
         let start = off;
         let value = next_varint::<u64>(&page[..sz], &mut off)?;
         cursor.rowid = if check_first_be && start == first {
-            value as i64
+            value.cast_signed()
         } else {
             if value == 0 {
                 return None;

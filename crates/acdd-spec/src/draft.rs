@@ -234,14 +234,11 @@ fn default_yaml_value(schema: Option<&SchemaDef>) -> String {
             }
         }
         "boolean" => "false".to_owned(),
-        "integer" => {
-            let v = s.minimum.map(|m| m.ceil() as i64).unwrap_or(0).max(0);
-            v.to_string()
-        }
+        "integer" => format!("{:.0}", s.minimum.map_or(0.0, f64::ceil).max(0.0)),
         "number" => {
             let v = s.minimum.unwrap_or(0.0);
             if v.fract() == 0.0 {
-                format!("{}", v as i64)
+                format!("{v:.0}")
             } else {
                 v.to_string()
             }

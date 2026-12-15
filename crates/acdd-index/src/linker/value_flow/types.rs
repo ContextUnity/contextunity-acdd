@@ -594,10 +594,7 @@ impl<'a, 'b> ReadTrace<'a, 'b> {
 pub(in crate::linker) fn node_position(node: &Node) -> SourcePosition {
     SourcePosition {
         line: node.line,
-        column: node
-            .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-            .as_u64()
-            .unwrap_or(0) as usize,
+        column: node.column(),
     }
 }
 

@@ -156,6 +156,7 @@ pub(crate) fn perform_backup_if_needed(
     })();
 
     if backup_res.is_err() {
+        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
         let _ = fs::remove_file(&confined_tmp);
     }
     backup_res?;
@@ -399,6 +400,7 @@ where
     })();
 
     if restore_res.is_err() {
+        #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
         let _ = fs::remove_file(&confined_tmp);
     }
     restore_res?;

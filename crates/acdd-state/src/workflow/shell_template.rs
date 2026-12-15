@@ -36,8 +36,9 @@ fn posix_single_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ShellQuoteState {
+    #[default]
     Unquoted,
     SingleQuoted,
     DoubleQuoted,
@@ -45,7 +46,7 @@ enum ShellQuoteState {
 
 #[derive(Debug, Default)]
 struct ShellScan<'a> {
-    unbalanced_quotes: bool,
+    end_quote_state: ShellQuoteState,
     trailing_escape: bool,
     has_chain_op: bool,
     ends_in_comment: bool,
@@ -146,7 +147,7 @@ fn scan_shell_template<'a>(template: &str, placeholders: &[&'a str]) -> ShellSca
         i += 1;
     }
 
-    out.unbalanced_quotes = state != ShellQuoteState::Unquoted;
+    out.end_quote_state = state;
     out.trailing_escape = escaped;
     out
 }
@@ -158,7 +159,7 @@ fn check_scan_safety(scan: &ShellScan<'_>, ctx: &str) -> Result<(), AcddError> {
             format!("{ctx}: shell placeholder '{ph}' {reason}"),
         ));
     }
-    if scan.unbalanced_quotes {
+    if scan.end_quote_state != ShellQuoteState::Unquoted {
         return Err(AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("{ctx}: shell template has unbalanced quotes"),

@@ -1,4 +1,4 @@
-use super::super::context::*;
+use super::super::context::{reference_scope, ExternalAliases, FileResolver, LinkerContext};
 use super::super::input::ResolutionInput;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{self, LanguageProfile};

@@ -704,7 +704,7 @@ pub(crate) fn parse_rust_type_text(raw: &str, depth: usize) -> TypeExpr {
 
 fn parse_generic_text_args(inner: &str, depth: usize) -> Vec<TypeExpr> {
     let mut args = Vec::new();
-    let _ = crate::languages::types::split_top_level_delimited(
+    crate::languages::types::split_top_level_delimited(
         inner,
         crate::languages::types::DelimitedSplitOptions {
             delimiter: ',',
@@ -719,6 +719,7 @@ fn parse_generic_text_args(inner: &str, depth: usize) -> Vec<TypeExpr> {
             }
             Ok(())
         },
-    );
+    )
+    .expect("a lenient split with an infallible callback cannot fail");
     args
 }

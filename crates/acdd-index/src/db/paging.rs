@@ -19,7 +19,7 @@ pub fn generation(conn: &Connection, options: &QueryOptions) -> Result<String> {
         options
             .offset
             .checked_add(options.limit)
-            .is_some_and(|end| end <= i64::MAX as usize),
+            .is_some_and(|end| i64::try_from(end).is_ok()),
         "offset is too large"
     );
     ensure!(
@@ -98,8 +98,8 @@ fn query_with_mode(
     mode: RowMode,
 ) -> Result<Value> {
     let generation = generation(conn, options)?;
-    let limit = options.limit as i64;
-    let offset = options.offset as i64;
+    let limit = options.limit;
+    let offset = options.offset;
     let mut bindings = params.to_vec();
     bindings.extend([&limit as &dyn ToSql, &offset as &dyn ToSql]);
     let bounded = format!(

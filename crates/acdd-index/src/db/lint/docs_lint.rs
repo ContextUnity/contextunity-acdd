@@ -239,10 +239,10 @@ pub(super) fn collect_claim_refs_from_details(
         {
             continue;
         }
-        let line = claim
-            .get("line")
-            .and_then(Value::as_u64)
-            .unwrap_or(section_line.max(1) as u64) as usize;
+        let line = claim.get("line").and_then(Value::as_u64).map_or(
+            crate::models::sql_usize(section_line, 1),
+            crate::models::json_usize,
+        );
         symbol_claims.push(SymbolClaimRef {
             doc_path: path.to_owned(),
             line,
@@ -251,11 +251,11 @@ pub(super) fn collect_claim_refs_from_details(
             start_line: claim
                 .get("start_line")
                 .and_then(Value::as_u64)
-                .map(|v| v as usize),
+                .map(crate::models::json_usize),
             end_line: claim
                 .get("end_line")
                 .and_then(Value::as_u64)
-                .map(|v| v as usize),
+                .map(crate::models::json_usize),
         });
     }
 }
@@ -274,10 +274,10 @@ fn collect_declared_invariants_from_details(
         let Some(id) = inv.get("id").and_then(Value::as_str) else {
             continue;
         };
-        let inv_line = inv
-            .get("line")
-            .and_then(Value::as_u64)
-            .unwrap_or(section_line.max(1) as u64) as usize;
+        let inv_line = inv.get("line").and_then(Value::as_u64).map_or(
+            crate::models::sql_usize(section_line, 1),
+            crate::models::json_usize,
+        );
         let item = DeclaredInvariantRef {
             id: id.to_owned(),
             doc_path: path.to_owned(),
@@ -384,7 +384,7 @@ fn collect_stored_doc_errors(
             BuiltinRuleId::DocsStoredError,
             LintSeverity::Error,
             path,
-            line.max(1) as usize,
+            crate::models::sql_usize(line, 1),
             message,
         ));
     }
@@ -436,8 +436,8 @@ pub(super) fn load_symbol_claim_targets_for_paths(
                 id: row.get(1)?,
                 name: row.get(2)?,
                 qualname: row.get(3)?,
-                line: row.get::<_, i64>(4)?.max(1) as usize,
-                end_line: row.get::<_, i64>(5)?.max(1) as usize,
+                line: crate::models::sql_usize(row.get::<_, i64>(4)?, 1),
+                end_line: crate::models::sql_usize(row.get::<_, i64>(5)?, 1),
             });
     }
     Ok(SymbolClaimTargets {

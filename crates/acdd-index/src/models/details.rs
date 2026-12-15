@@ -25,6 +25,10 @@ pub(crate) fn carries_macro_projection_state(facts: &super::Facts) -> bool {
 
 /// Boolean properties projected from node details.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag mirrors one independent node-details key; any combination is valid"
+)]
 pub struct NodeDetailFlags {
     pub has_entrypoint: bool,
     pub has_impl_trait: bool,

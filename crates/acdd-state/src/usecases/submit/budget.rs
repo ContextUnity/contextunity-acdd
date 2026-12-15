@@ -150,9 +150,12 @@ fn inline_test_net(patch: &[u8], facts: &BudgetTestFacts) -> BTreeMap<String, i6
             let inside = |spans: &acdd_core::file_roles::TestLineSpans,
                           (start, len): (usize, usize)| {
                 let file_spans = spans.get(&path).map_or(&[][..], Vec::as_slice);
-                (start..start + len)
-                    .filter(|&n| is_test_line(file_spans, false, n))
-                    .count() as i64
+                i64::try_from(
+                    (start..start + len)
+                        .filter(|&n| is_test_line(file_spans, false, n))
+                        .count(),
+                )
+                .unwrap_or(i64::MAX)
             };
             *per_path.entry(path.clone()).or_default() +=
                 inside(&facts.candidate_spans, range(new))

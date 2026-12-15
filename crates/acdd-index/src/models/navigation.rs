@@ -38,7 +38,6 @@ impl Node {
             doc,
             docstring,
             has_doc_object,
-            skip_inline_docs: true,
             return_type: None,
             entrypoint: None,
             persisted: false,
@@ -52,7 +51,6 @@ pub(crate) struct NavigationDetails<'a> {
     doc: Option<&'a Value>,
     docstring: Option<&'a Value>,
     has_doc_object: bool,
-    skip_inline_docs: bool,
     return_type: Option<&'a str>,
     entrypoint: Option<&'a str>,
     persisted: bool,
@@ -85,8 +83,7 @@ impl NavigationDetails<'_> {
         for (key, value) in details {
             if (self.persisted && key == NodeDetailKey::ENTRYPOINT_BASE)
                 || (self.clear_entrypoint && key == NodeDetailKey::ENTRYPOINT)
-                || (self.skip_inline_docs
-                    && matches!(key.as_str(), NodeDetailKey::DOC | NodeDetailKey::DOCSTRING))
+                || matches!(key.as_str(), NodeDetailKey::DOC | NodeDetailKey::DOCSTRING)
                 || (!matches!(
                     key.as_str(),
                     NodeDetailKey::BINDINGS
@@ -117,7 +114,6 @@ impl NavigationDetails<'_> {
 
     /// Writes the native semantic fields that no persisted detail already carries.
     fn serialize_semantic_entries<M: serde::ser::SerializeMap>(
-        &self,
         semantic: &NodeSemanticEntry,
         details: Option<&serde_json::Map<String, Value>>,
         map: &mut M,
@@ -166,7 +162,7 @@ impl Serialize for NavigationDetails<'_> {
             (false, false)
         };
         if let Some(semantic) = semantic {
-            self.serialize_semantic_entries(semantic, details, &mut map)?;
+            Self::serialize_semantic_entries(semantic, details, &mut map)?;
         }
         for (key, value) in [
             (NodeDetailKey::DOC, self.doc),

@@ -373,6 +373,10 @@ fn is_simple_assignment(node: Syntax<'_>, source: &str) -> bool {
     true
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the visited callable"
+)]
 pub(crate) struct TypeScriptValueFlowCollector<'source, 'tree> {
     root: Syntax<'tree>,
     source: &'source str,
@@ -836,7 +840,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         }
         self.record_field_or_assignment_flow(node, conditional);
     }
-    pub(crate) fn exit(&mut self, _node: Syntax<'tree>) {
+    pub(crate) fn exit(&mut self) {
         self.core.scope_state_mut().pop();
     }
 
@@ -981,15 +985,15 @@ impl<'tree> ReturnSummary<'tree> {
 }
 
 pub(super) fn extract(root: Syntax<'_>, source: &str) -> ValueFlowFacts {
-    extract_with_return(root, source, || jsdoc(root, source).1)
+    crate::ast::syntax::collect(root, TypeScriptValueFlowCollector::new(root, source))
 }
 impl<'tree> crate::ast::syntax::SyntaxCollector<'tree> for TypeScriptValueFlowCollector<'_, 'tree> {
     type Output = ValueFlowFacts;
     fn enter(&mut self, node: Syntax<'tree>) {
         TypeScriptValueFlowCollector::enter(self, node);
     }
-    fn exit(&mut self, node: Syntax<'tree>) {
-        TypeScriptValueFlowCollector::exit(self, node);
+    fn exit(&mut self, _node: Syntax<'tree>) {
+        TypeScriptValueFlowCollector::exit(self);
     }
     fn finish(self) -> ValueFlowFacts {
         TypeScriptValueFlowCollector::finish(self)
@@ -1003,8 +1007,8 @@ impl<'source, 'tree> crate::ast::syntax::ScopeVisitor<'source, 'tree>
         TypeScriptValueFlowCollector::enter(self, node);
     }
 
-    fn exit(&mut self, node: Syntax<'tree>) {
-        TypeScriptValueFlowCollector::exit(self, node);
+    fn exit(&mut self, _node: Syntax<'tree>) {
+        TypeScriptValueFlowCollector::exit(self);
     }
 
     fn enter_suspended(&mut self, node: Syntax<'tree>) {
@@ -1017,14 +1021,6 @@ impl<'source, 'tree> crate::ast::syntax::ScopeVisitor<'source, 'tree>
     ) -> (ValueFlowFacts, Option<HashSet<String>>) {
         ((*self).finish(), None)
     }
-}
-
-pub(super) fn extract_with_return(
-    root: Syntax<'_>,
-    source: &str,
-    _documented_return: impl FnOnce() -> Option<TypeExpr>,
-) -> ValueFlowFacts {
-    crate::ast::syntax::collect(root, TypeScriptValueFlowCollector::new(root, source))
 }
 
 fn record_ts_callback_params(root: Syntax<'_>, source: &str, core: &mut ValueFlowCollectorCore) {

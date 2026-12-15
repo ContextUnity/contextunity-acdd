@@ -25,7 +25,7 @@ fn stdio_client_cleans_up_noisy_pipe_descendant() {
     let mut command = Command::new("/bin/sh");
     command.arg("-c").arg("read -r request; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\\n'; (while :; do printf 01234567890123456789; done) & echo $! > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; wait").arg("fixture").arg(&pid_file);
     let client = StdioClient::with_pending_initialization(&mut command).unwrap();
-    let parent = client.child().id() as i32;
+    let parent = crate::common::child_pid(client.child());
     let descendant = wait_for_fixture_pid(&pid_file);
     let start = Instant::now();
     drop(client);
@@ -52,7 +52,7 @@ fn stdio_client_reaps_after_timeout_and_early_exit() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_acdd"));
     command.arg("--root").arg(workspace.root()).arg("serve");
     let client = StdioClient::with_command(&mut command).unwrap();
-    let pid = client.child().id() as i32;
+    let pid = crate::common::child_pid(client.child());
     assert_eq!(
         client
             .wait_for_transport_close(Duration::from_millis(50))

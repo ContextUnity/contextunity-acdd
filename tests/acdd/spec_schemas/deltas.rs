@@ -467,7 +467,7 @@ gates:
         match target_content {
             Some(content) => fs::write(&tgt_path, content).unwrap(),
             None => {
-                let _ = fs::remove_file(&tgt_path);
+                crate::common::remove_file_if_exists(&tgt_path);
             }
         }
         let outcome = providers
@@ -718,13 +718,13 @@ gates:
         "removing final rule on declared memory field 'rules' must pass: {mem_rules_out:?}"
     );
 
-    let _ = fs::remove_file(root.join("docs/milestones/AC-011.md"));
-    let _ = fs::remove_file(root.join("docs/milestones/AC-012.md"));
-    let _ = fs::remove_file(root.join("docs/milestones/AC-013.md"));
-    let _ = fs::remove_file(root.join("docs/milestones/AC-014.md"));
-    let _ = fs::remove_file(root.join("docs/milestones/AC-015.md"));
-    let _ = fs::remove_file(root.join("docs/api/API-EMPTY.md"));
-    let _ = fs::remove_file(root.join("docs/memories/MEM-001.md"));
+    crate::common::remove_file_if_exists(root.join("docs/milestones/AC-011.md"));
+    crate::common::remove_file_if_exists(root.join("docs/milestones/AC-012.md"));
+    crate::common::remove_file_if_exists(root.join("docs/milestones/AC-013.md"));
+    crate::common::remove_file_if_exists(root.join("docs/milestones/AC-014.md"));
+    crate::common::remove_file_if_exists(root.join("docs/milestones/AC-015.md"));
+    crate::common::remove_file_if_exists(root.join("docs/api/API-EMPTY.md"));
+    crate::common::remove_file_if_exists(root.join("docs/memories/MEM-001.md"));
 
     let disabled_check_err = index_providers
         .run_check("spec.deltas_applied", &json!({}), &req)

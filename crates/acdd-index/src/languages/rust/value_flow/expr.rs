@@ -20,7 +20,7 @@ fn kid(done: &Evaluated, node: Node<'_>) -> ValueExpr {
 
 pub(in super::super) fn value(node: Node<'_>, source: &str) -> ValueExpr {
     let file_facts = file_macro_facts(node, source);
-    let shadows = collect_ancestor_shadows(node, source, &file_facts);
+    let shadows = collect_ancestor_shadows(node, &file_facts);
     value_depth(node, source, 0, &shadows)
 }
 

@@ -37,7 +37,7 @@ pub(super) fn extract_request_attributes(
         rule: rule.id.clone(),
     };
     let mut values = std::collections::BTreeMap::new();
-    let _ = for_each_tag_attribute(tag, |attribute| {
+    let Ok(()) = for_each_tag_attribute(tag, |attribute| -> Result<_, std::convert::Infallible> {
         let Some(name) = attribute.named_child(0).map(|node| text(node, source)) else {
             return Ok(std::ops::ControlFlow::Continue(()));
         };

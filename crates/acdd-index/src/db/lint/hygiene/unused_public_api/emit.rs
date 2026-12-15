@@ -109,7 +109,7 @@ pub(super) fn emit_item_violations(
         push_violation(
             violations,
             node.path.clone(),
-            node.line.max(1) as usize,
+            crate::models::sql_usize(node.line, 1),
             format!(
                 "public {} '{}' lacks non-test cross-module production callers",
                 node.kind, node.qualname

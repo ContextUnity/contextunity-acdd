@@ -478,7 +478,7 @@ pub fn get_doc_paged(
         bail!("document or section not found");
     }
     const MAX_RELATION_SCOPE_SECTIONS: usize = 1000;
-    let relation_scope_limit = (MAX_RELATION_SCOPE_SECTIONS + 1) as i64;
+    let relation_scope_limit = MAX_RELATION_SCOPE_SECTIONS + 1;
     let relation_scope_sql = if include_candidates {
         "SELECT d.doc_id,d.path,n.details,n.line AS node_line,d.referenced_symbols FROM doc_sections d JOIN nodes n ON n.id=d.doc_id WHERE (d.doc_id=?1 OR d.path=?1) AND (?2='' OR d.section_title=?2) ORDER BY d.path,d.rowid LIMIT ?3"
     } else {

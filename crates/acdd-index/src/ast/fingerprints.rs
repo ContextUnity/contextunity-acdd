@@ -203,8 +203,8 @@ impl CallableMetricsTracker {
             if token_count > 0 {
                 let line = node.start_position().row + offset + 1;
                 let end_line = (node.end_position().row + offset + 1).max(line);
-                let hash = stable_hash64(self.scratch.as_str()) as u64;
-                let skeleton_hash = stable_hash64(self.skeleton_scratch.as_str()) as u64;
+                let hash = stable_hash64(self.scratch.as_str()).cast_unsigned();
+                let skeleton_hash = stable_hash64(self.skeleton_scratch.as_str()).cast_unsigned();
                 self.statements.push(StatementFingerprint {
                     hash,
                     skeleton_hash,
@@ -506,13 +506,13 @@ fn push_normalized_token<'a>(
     }
     if is_normalizable_local_ident(kind, node_id, part, parent_rule) {
         let slot = ident_slots.slot_for(part);
-        use std::fmt::Write;
-        let _ = write!(out, "$v{slot}");
+        let token = format!("$v{slot}");
+        out.push_str(&token);
         if let Some(skel) = skeleton_out {
             if !skel.is_empty() {
                 skel.push(' ');
             }
-            let _ = write!(skel, "$v{slot}");
+            skel.push_str(&token);
         }
     } else {
         out.push_str(part);

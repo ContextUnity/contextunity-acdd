@@ -1,6 +1,5 @@
 #[path = "common/mod.rs"]
-#[allow(dead_code)]
-mod common;
+pub mod common;
 
 #[path = "commitment_integrity/cold_sealing.rs"]
 mod cold_sealing;

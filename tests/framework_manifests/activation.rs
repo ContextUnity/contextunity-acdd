@@ -1,6 +1,5 @@
 use super::*;
 
-#[allow(dead_code)]
 #[path = "../../crates/acdd-index/build_manifests.rs"]
 mod build_manifests;
 

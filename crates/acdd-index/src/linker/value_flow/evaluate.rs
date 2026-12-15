@@ -130,7 +130,7 @@ impl<'a> ValueFlowIndex<'a> {
             ValueExpr::Object {
                 members,
                 builtin_guard,
-            } => self.evaluate_object(owner, members, *builtin_guard, at, resolver, definitions),
+            } => Self::evaluate_object(owner, members, *builtin_guard, at, resolver, definitions),
             ValueExpr::CallbackParam {
                 callee,
                 arg_index,
@@ -290,7 +290,7 @@ impl<'a> ValueFlowIndex<'a> {
                 }
             }
         }
-        let member_result = self.resolve_member_call(&receiver, callee, owner, at, resolver);
+        let member_result = Self::resolve_member_call(&receiver, callee, owner, at, resolver);
         if let Some(target) = member_result {
             return target;
         }
@@ -379,7 +379,7 @@ impl<'a> ValueFlowIndex<'a> {
             crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
         let source = self.evaluate_tracked(owner, value, at, resolver, definitions, trace);
         if let Some(index_str) = member.strip_prefix("__index:") {
-            return self.project_index(owner, &source, index_str);
+            return Self::project_index(owner, &source, index_str);
         }
         if let Some(field) = member.strip_prefix("__field:") {
             return self.project_field(owner, &source, field, at, resolver, trace);
@@ -403,12 +403,7 @@ impl<'a> ValueFlowIndex<'a> {
         self.project_field(owner, &source, member, at, resolver, trace)
     }
 
-    fn project_index(
-        &self,
-        owner: &Node,
-        source: &TypeTarget<'a>,
-        index_str: &str,
-    ) -> TypeTarget<'a> {
+    fn project_index(owner: &Node, source: &TypeTarget<'a>, index_str: &str) -> TypeTarget<'a> {
         let base = crate::languages::by_id(owner.language.as_str())
             .map_or(source, |profile| profile.linker().unwrap_reference(source));
         if let Some(target) = crate::languages::by_id(owner.language.as_str())
@@ -509,7 +504,6 @@ impl<'a> ValueFlowIndex<'a> {
     }
 
     fn resolve_member_call(
-        &self,
         receiver: &TypeTarget<'a>,
         member: &str,
         owner: &'a Node,
@@ -527,7 +521,6 @@ impl<'a> ValueFlowIndex<'a> {
     }
 
     fn evaluate_object(
-        &self,
         owner: &'a Node,
         members: &[crate::semantic::ObjectMember],
         builtin_guard: bool,
@@ -594,7 +587,7 @@ impl<'a> ValueFlowIndex<'a> {
                     return target;
                 }
             }
-            return self.callback_param_from_receiver(
+            return Self::callback_param_from_receiver(
                 owner,
                 &receiver,
                 callee,
@@ -632,7 +625,6 @@ impl<'a> ValueFlowIndex<'a> {
     }
 
     fn callback_param_from_receiver(
-        &self,
         owner: &Node,
         receiver: &TypeTarget<'a>,
         method: &str,
@@ -787,7 +779,7 @@ impl<'a> ValueFlowIndex<'a> {
                     .linker();
                 let projected = linker
                     .adapter_value(&receiver, member, resolver)
-                    .or_else(|| self.resolve_member_call(&receiver, member, owner, at, resolver))
+                    .or_else(|| Self::resolve_member_call(&receiver, member, owner, at, resolver))
                     .unwrap_or(TypeTarget::Unknown);
                 linker.value_payload(&projected).unwrap_or(projected)
             }

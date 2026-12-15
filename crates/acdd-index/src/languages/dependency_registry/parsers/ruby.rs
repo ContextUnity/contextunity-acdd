@@ -7,10 +7,6 @@ pub(crate) struct RubyParser;
 pub(crate) static RUBY_PARSER: RubyParser = RubyParser;
 
 impl ManifestParser for RubyParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Ruby
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["Gemfile", "*.gemspec"]
     }

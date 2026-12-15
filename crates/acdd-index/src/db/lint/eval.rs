@@ -462,7 +462,7 @@ fn populate_eval_db(
         for error in &catalog[path].facts.errors {
             tx.execute(
                 "INSERT INTO errors VALUES(?1, ?2, ?3)",
-                params![error.path, error.line as i64, error.message],
+                params![error.path, error.line, error.message],
             )?;
         }
     }
@@ -491,8 +491,8 @@ fn populate_eval_db(
                     node.name,
                     node.qualname,
                     pid,
-                    node.line as i64,
-                    node.end_line as i64,
+                    node.line,
+                    node.end_line,
                     node.is_test as i64,
                     node.language.as_str(),
                     node.generated as i64,
@@ -515,7 +515,7 @@ fn populate_eval_db(
                     serde_json::to_string(&sec.invariants)?,
                     serde_json::to_string(&sec.referenced_symbols)?,
                     sec.mtime,
-                    sec.size as i64,
+                    sec.size,
                     i64::from(sec.is_invariant),
                 ],
             )?;
@@ -552,7 +552,7 @@ fn populate_eval_db(
                 edge.kind.as_str(),
                 stable_hash64(edge.dst.as_ref()) as i64,
                 pid,
-                edge.line as i64,
+                edge.line,
                 ev_id,
                 conf_id,
             ],
@@ -584,7 +584,7 @@ fn populate_eval_db(
         tx.execute(
             "INSERT OR IGNORE INTO resolution_coverage(path_id, line, expression_id, status, evidence_id)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![pid, cov.line as i64, expr_id, cov.status.as_str(), ev_id],
+            params![pid, cov.line, expr_id, cov.status.as_str(), ev_id],
         )?;
     }
     let endpoint = |id: &str| Some(stable_hash64(id) as i64);
@@ -607,7 +607,7 @@ fn populate_eval_db(
                 "INSERT INTO dependencies VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     owner,
-                    ordinal as i64,
+                    ordinal,
                     row.target_hash,
                     row.kind,
                     row.symbol,

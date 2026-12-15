@@ -11,7 +11,6 @@ impl CodeDomainProvider {
     /// Test facts of the scoped files changed between `req.baseline` and `req.candidate_tree`, read from the exact
     /// Git blobs of both sides (never from a persisted code map) with `classifier` deciding test-role files.
     pub(super) fn budget_facts_with(
-        &self,
         classifier: &FileRoleClassifier,
         req: &BudgetFactsReq,
     ) -> Option<BudgetTestFacts> {
@@ -66,6 +65,6 @@ impl BudgetSpansProvider for CodeDomainProvider {
         let classifier =
             acdd_index::pipeline::workspace_file_role_classifier(&req.worktree, &self.config)
                 .ok()?;
-        self.budget_facts_with(&classifier, req)
+        Self::budget_facts_with(&classifier, req)
     }
 }

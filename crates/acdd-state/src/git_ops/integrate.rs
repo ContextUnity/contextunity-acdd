@@ -101,6 +101,7 @@ pub fn abort_in_progress_git_ops(worktree: &Path) -> Result<bool, AcddError> {
                 None,
                 ErrorCode::ExternalGitDrift,
             )?;
+            #[expect(clippy::let_underscore_must_use, reason = "merge aborted by reset")]
             let _ = fs::remove_file(git_dir.join("SQUASH_MSG"));
             aborted = true;
         }
@@ -180,6 +181,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
     if !rebase_out.status.success() {
         let conflicts = collect_conflicting_paths(rebase_wt);
         acdd_core::platform::failpoint::hit("git_integrate_before_abort");
+        #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
         let _ = run_git_raw(rebase_wt, &["rebase", "--abort"], None, &[], None);
         drop(temp_wt_guard);
         return Err(integration_conflict_error(
@@ -226,6 +228,7 @@ pub fn integrate_task_branch(req: &IntegrateTaskReq) -> Result<IntegrateTaskResp
         )?;
         if !ff_out.status.success() {
             let conflicts = collect_conflicting_paths(&req.target_worktree);
+            #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
             let _ = abort_in_progress_git_ops(&req.target_worktree);
             drop(temp_wt_guard);
             return Err(integration_conflict_error(
@@ -527,6 +530,7 @@ impl TempRebaseWorktree {
 }
 
 impl Drop for TempRebaseWorktree {
+    #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
     fn drop(&mut self) {
         let _ = abort_in_progress_git_ops(&self.worktree_dir);
         let wt_str = self.worktree_dir.to_string_lossy().into_owned();
@@ -708,6 +712,7 @@ pub fn repack_run_worktree(req: &RepackWorktreeReq) -> Result<RepackWorktreeResp
                 None,
             )?;
             if !out.status.success() {
+                #[expect(clippy::let_underscore_must_use, reason = "error-path abort")]
                 let _ = run_git_raw(&req.worktree, &["rebase", "--abort"], None, &[], None);
                 return Err(AcddError::new(
                     ErrorCode::ExternalGitDrift,

@@ -195,13 +195,11 @@ fn cli_rejects_fifo_database_without_blocking() {
             }
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::common::kill_and_reap(&mut child);
                 panic!("CLI blocked while opening a FIFO database");
             }
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                crate::common::kill_and_reap(&mut child);
                 panic!("failed waiting for CLI process: {error}");
             }
         }

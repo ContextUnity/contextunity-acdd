@@ -144,6 +144,10 @@ pub enum Visibility {
 
 /// A profile's string-literal forms, declared independently of its string tests.
 #[derive(Clone, Copy, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent escape-syntax switches per profile"
+)]
 pub struct StringLiteralSpec {
     /// String-literal syntax kinds.
     pub kinds: &'static [&'static str],
@@ -622,6 +626,10 @@ pub(crate) enum DelimitedSplitError {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent tokenizer toggles per call site"
+)]
 pub(crate) struct DelimitedSplitOptions {
     pub(crate) delimiter: char,
     pub(crate) track_angles: bool,
