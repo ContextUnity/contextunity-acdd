@@ -57,7 +57,7 @@ fn import_binding<'a>(
     Some((module, imported, alias))
 }
 
-pub(super) fn type_parameter_names(scope: Node<'_>, source: &str) -> Vec<String> {
+pub(crate) fn type_parameter_names(scope: Node<'_>, source: &str) -> Vec<String> {
     let Some(parameters) = scope.child_by_field_name("type_parameters") else {
         return Vec::new();
     };
@@ -729,8 +729,7 @@ fn extract_configured(
     }) else {
         return;
     };
-    facts.pending_flow_nodes.push(facts.nodes.len());
-    facts.nodes.push(IndexedNode {
+    facts.push_deferred_node(IndexedNode {
         native_semantic: None,
         id: format!("py:{}:{}:template_loader_root:{}", module.path, ctx.line(), path),
         kind: crate::models::tags::NodeKind::TemplateLoaderRoot,

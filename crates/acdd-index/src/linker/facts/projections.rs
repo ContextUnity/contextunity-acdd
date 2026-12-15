@@ -28,7 +28,7 @@ fn operand<'a>(
 ) -> Result<Option<&'a Node>, ()> {
     let target = match value {
         SymbolOperand::Node { id } => Ok(context
-            .symbol_id(id)
+            .lookup_symbol(id)
             .and_then(|id| nodes.get(&id).copied())
             .filter(|node| node.path == owner.path)),
         SymbolOperand::Name { expression } => {

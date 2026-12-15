@@ -23,6 +23,30 @@ pub(super) struct ScriptExtraction<'a> {
     pub(super) tree_extract: TreeExtractor,
 }
 
+impl ScriptExtraction<'_> {
+    pub(super) fn take_facts(&mut self) -> Facts {
+        std::mem::take(self.facts)
+    }
+
+    pub(super) fn put_facts(&mut self, facts: Facts) {
+        *self.facts = facts;
+    }
+
+    pub(super) fn flows_mut(&mut self) -> Option<&mut crate::typed_facts::FlowStore> {
+        self.flows.as_deref_mut()
+    }
+
+    pub(super) fn facts_and_flows_mut(
+        &mut self,
+    ) -> (&mut Facts, Option<&mut crate::typed_facts::FlowStore>) {
+        (self.facts, self.flows.as_deref_mut())
+    }
+
+    pub(super) fn set_global_scope(&mut self, index: usize) {
+        *self.global_scope = Some(index);
+    }
+}
+
 pub(super) struct Island<'a> {
     pub(super) start: usize,
     pub(super) end: usize,
@@ -78,17 +102,9 @@ fn merge_classic_island(
     facts: &mut Facts,
     island_flows: &mut crate::typed_facts::FlowStore,
 ) {
-    let mut fragment = facts.nodes.swap_remove(0);
-    let target = &mut destination.nodes[global_index];
-    if let Some(incoming) = fragment.native_semantic.take() {
-        target
-            .native_semantic
-            .get_or_insert_with(Default::default)
-            .merge_from(*incoming);
-    }
-    merge_global_details(&mut target.details, fragment.details);
-    crate::typed_facts::NodeSemanticEntry::ingest(target);
-    if let Some(flows) = context.flows.as_deref_mut() {
+    let target = &mut destination.nodes_mut()[global_index];
+    target.absorb_classic_fragment(facts.swap_remove_node(0));
+    if let Some(flows) = context.flows_mut() {
         flows.merge_classic(&target.id, island_flows);
     } else {
         let mut public_flows = crate::typed_facts::FlowStore::default();
@@ -148,7 +164,7 @@ pub(super) fn extract_island(
     let mut island = Facts::default();
     let mut island_flows = crate::typed_facts::FlowStore::default();
     let facts = &mut island;
-    facts.nodes.push(source_node(
+    facts.push_node(source_node(
         context.path,
         "javascript",
         NodeFields {
@@ -168,7 +184,7 @@ pub(super) fn extract_island(
         );
     }
     if kind != "classic" {
-        facts.edges.push(Edge {
+        facts.push_edge(Edge {
             src: global_owner,
             dst: owner.clone(),
             kind: "contains".into(),
@@ -216,7 +232,7 @@ pub(super) fn extract_island(
         }
     }
     let mut ids = std::collections::HashMap::new();
-    for node in &mut facts.nodes {
+    for node in facts.nodes_mut() {
         if node.id != owner {
             let previous = std::mem::take(&mut node.id);
             node.id = format!("{previous}:html:{start}:{kind}");
@@ -225,7 +241,7 @@ pub(super) fn extract_island(
         }
     }
     island_flows.remap_nodes(&ids);
-    for reference in &mut facts.references {
+    for reference in facts.references_mut() {
         if let Some(id) = ids.get(&reference.source) {
             reference.source.clone_from(id);
         }
@@ -260,7 +276,7 @@ pub(super) fn extract_island(
         })
         .collect();
     if kind == "classic" {
-        let mut destination = std::mem::take(context.facts);
+        let mut destination = context.take_facts();
         merge_classic_island(
             context,
             &mut destination,
@@ -268,30 +284,19 @@ pub(super) fn extract_island(
             facts,
             &mut island_flows,
         );
-        *context.facts = destination;
+        context.put_facts(destination);
     }
     let _ = node_count;
     if context.flows.is_none() {
-        for node in &mut facts.nodes {
+        for node in facts.nodes_mut() {
             if let Some(state) = island_flows.state(node) {
                 *node.detail_entry_mut(crate::models::details::NodeDetailKey::VALUE_FLOW) =
                     serde_json::to_value(state.view()).expect("parser-owned embedded flow");
             }
         }
     }
-    for index in std::mem::take(&mut facts.pending_flow_nodes) {
-        context.facts.pending_flow_nodes.push(node_mapping[&index]);
-    }
-    context
-        .facts
-        .semantic
-        .append_remapped(&mut facts.semantic, &node_mapping, &ids);
-    context.facts.nodes.append(&mut facts.nodes);
-    context.facts.edges.append(&mut facts.edges);
-    context.facts.references.append(&mut facts.references);
-    context.facts.docs.append(&mut facts.docs);
-    context.facts.errors.append(&mut facts.errors);
-    if let Some(flows) = context.flows.as_deref_mut() {
+    context.facts.append_remapped(facts, &node_mapping, &ids);
+    if let Some(flows) = context.flows_mut() {
         flows.append(&mut island_flows);
     }
     Ok(Some(scope_node_index))
@@ -451,14 +456,16 @@ fn enrich_handler_named_bindings(
     named_static: bool,
     origin: Option<&crate::semantic::ExtractionRuleOrigin>,
 ) {
-    let Some(node) = context.facts.nodes.get_mut(node_index) else {
+    let rules = context.rules;
+    let (facts, flows) = context.facts_and_flows_mut();
+    let Some(node) = facts.nodes_mut().get_mut(node_index) else {
         return;
     };
     let enrich = |flow: &mut crate::semantic::ValueFlowFacts| {
         if let Some(origin) = origin {
-            flow.push_rule_origin(origin.clone());
+            flow.push(origin.clone());
         }
-        for (_, rule, domain, _, key) in named_attribute_bindings(context.rules, name) {
+        for (_, rule, domain, _, key) in named_attribute_bindings(rules, name) {
             use crate::semantic::{
                 ExtractionRuleOrigin, NamedBindingFact, NamedBindingRole, NamedTargetKind,
                 SourcePosition, StaticString, SymbolOperand,
@@ -476,7 +483,7 @@ fn enrich_handler_named_bindings(
                 flow.fact_limit_exceeded = true;
                 break;
             }
-            flow.push_named_binding(NamedBindingFact {
+            flow.push(NamedBindingFact {
                 origin: ExtractionRuleOrigin {
                     pack: rule.pack.clone(),
                     rule: rule.id.clone(),
@@ -496,7 +503,7 @@ fn enrich_handler_named_bindings(
             });
         }
     };
-    if let Some(flows) = context.flows.as_deref_mut() {
+    if let Some(flows) = flows {
         if let Some(flow) = flows.get_mut(owner) {
             enrich(flow);
         } else {
@@ -555,7 +562,7 @@ pub(super) fn extract_handlers(context: &mut ScriptExtraction<'_>, tag: Syntax<'
             .match_indices('&')
             .any(|(offset, _)| is_html_entity(&context.source[start + offset..end]))
         {
-            context.facts.errors.push(Diagnostic {
+            context.facts.push_error(Diagnostic {
                 path: context.path.into(),
                 line: value.start_position().row + 1,
                 message: "HTML-encoded JavaScript handler requires decoding".into(),
@@ -608,7 +615,7 @@ fn ensure_global_scope(
     end_line: usize,
 ) -> usize {
     if let Some(index) = *context.global_scope {
-        let node = &mut context.facts.nodes[index];
+        let node = &mut context.facts.nodes_mut()[index];
         if (position.row + 1, position.column)
             < (
                 node.line,
@@ -627,7 +634,7 @@ fn ensure_global_scope(
         return index;
     }
     let next = context.facts.nodes.len();
-    context.facts.nodes.push(source_node(
+    context.facts.push_node(source_node(
         context.path,
         "javascript",
         NodeFields {
@@ -640,7 +647,7 @@ fn ensure_global_scope(
             details: json!({"column":position.column,"embedded_language":"javascript","classic_global":true,"lexical_boundary":true,"html_import_owner":format!("module:{}", context.path)}),
         },
     ));
-    context.facts.edges.push(Edge {
+    context.facts.push_edge(Edge {
         src: format!("module:{}", context.path),
         dst: owner.into(),
         kind: "contains".into(),
@@ -649,25 +656,8 @@ fn ensure_global_scope(
         evidence: "classic JavaScript environment".into(),
         confidence: "exact".into(),
     });
-    *context.global_scope = Some(next);
+    context.set_global_scope(next);
     next
-}
-
-fn merge_global_details(target: &mut Value, mut fragment: Value) {
-    for key in ["bindings", "rebindings", "require_imports"] {
-        if let Value::Array(mut values) = fragment[key].take() {
-            if values.is_empty() {
-                continue;
-            }
-            if !target[key].is_array() {
-                target[key] = json!([]);
-            }
-            target[key]
-                .as_array_mut()
-                .expect("array initialized")
-                .append(&mut values);
-        }
-    }
 }
 
 pub(super) fn finish(facts: &mut Facts) {
@@ -735,10 +725,8 @@ pub(super) fn finish(facts: &mut Facts) {
             }
         });
     }
-    for node in &mut facts.nodes {
-        if let Some(details) = node.details.as_object_mut() {
-            details.remove("require_imports");
-        }
+    for node in facts.nodes_mut() {
+        node.take_detail("require_imports");
     }
     for node in facts.nodes.iter_mut().filter(|node| {
         *node.detail_entry(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL) == true

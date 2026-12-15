@@ -6,6 +6,7 @@ pub(crate) mod node_view;
 mod presentation;
 pub(crate) mod semantic_store;
 pub mod skeletons;
+mod string_table;
 
 #[doc(hidden)]
 pub use crate::models::semantic::NodeSemanticEntry;
@@ -34,20 +35,15 @@ thread_local! {
 }
 
 pub fn encode_facts(facts: &TypedFacts) -> anyhow::Result<Vec<u8>> {
-    encode_facts_with_len(facts).map(|(encoded, _)| encoded)
-}
-
-/// Encodes facts and returns their uncompressed binary size.
-pub fn encode_facts_with_len(facts: &TypedFacts) -> anyhow::Result<(Vec<u8>, u64)> {
     anyhow::ensure!(
         !facts.flows.has_invalid_named_uncertainty_carriers(),
         "malformed named-definition uncertainty carrier"
     );
-    LOCAL_FACTS_BUFFER.with(|buffer| -> anyhow::Result<(Vec<u8>, u64)> {
+    LOCAL_FACTS_BUFFER.with(|buffer| -> anyhow::Result<Vec<u8>> {
         let mut raw = buffer.borrow_mut();
         raw.clear();
         facts.encode_with_string_table(&mut raw);
-        LOCAL_FACTS_COMPRESSOR.with(|slot| -> anyhow::Result<(Vec<u8>, u64)> {
+        LOCAL_FACTS_COMPRESSOR.with(|slot| -> anyhow::Result<Vec<u8>> {
             let mut slot = slot.borrow_mut();
             if slot.is_none() {
                 *slot = Some(zstd::bulk::Compressor::new(1)?);
@@ -56,9 +52,22 @@ pub fn encode_facts_with_len(facts: &TypedFacts) -> anyhow::Result<(Vec<u8>, u64
             let mut encoded = compressor.compress(&raw)?;
             encoded.reserve(LOCAL_FACTS_BINARY_MAGIC.len());
             encoded.splice(0..0, LOCAL_FACTS_BINARY_MAGIC.iter().copied());
-            Ok((encoded, u64::try_from(raw.len())?))
+            Ok(encoded)
         })
     })
+}
+
+/// Encodes facts and returns their uncompressed binary size, which the compressed frame records.
+pub fn encode_facts_with_len(facts: &TypedFacts) -> anyhow::Result<(Vec<u8>, u64)> {
+    let encoded = encode_facts(facts)?;
+    let raw_len = compressed_facts_payload(&encoded)
+        .and_then(|frame| {
+            zstd::zstd_safe::get_frame_content_size(frame)
+                .ok()
+                .flatten()
+        })
+        .ok_or_else(|| anyhow::anyhow!("encoded facts frame omits its content size"))?;
+    Ok((encoded, raw_len))
 }
 
 pub fn decode_facts(blob: &[u8]) -> anyhow::Result<TypedFacts> {

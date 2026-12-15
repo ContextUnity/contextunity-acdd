@@ -25,7 +25,7 @@ fn emit_template_rule_reference(
     line: usize,
     facts: &mut Facts,
 ) {
-    facts.references.push(template_reference(
+    facts.push_reference(template_reference(
         path,
         format!("template.{kind}.{name}"),
         "references",
@@ -64,7 +64,7 @@ fn emit_named_route_reference(
     rule: &manifests::syntax::SyntaxRule,
     expression_prefix: &str,
 ) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         receiver_hint: Some(crate::models::ReceiverHint::NamedRoute {
             origin: crate::semantic::ExtractionRuleOrigin {
                 pack: rule.pack.clone(),
@@ -123,7 +123,7 @@ fn emit_template_load(
     line: usize,
     facts: &mut Facts,
 ) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         alias: selected.map(str::to_owned),
         module: Some(library.to_owned()),
         ..template_reference(path, library.to_owned(), "template_loads", line)
@@ -183,7 +183,7 @@ fn emit_template_binding(
     facts: &mut Facts,
 ) {
     let id = crate::models::NodeId::new("template", path, line, name).to_string();
-    facts.nodes.push(source_node(
+    facts.push_node(source_node(
         path,
         "html",
         NodeFields {
@@ -196,7 +196,7 @@ fn emit_template_binding(
             details: json!({"template_binding": kind}),
         },
     ));
-    facts.edges.push(crate::models::Edge {
+    facts.push_edge(crate::models::Edge {
         src: format!("module:{path}"),
         dst: id,
         kind: "contains".into(),
@@ -215,7 +215,7 @@ fn emit_template_import_binding(
     line: usize,
     facts: &mut Facts,
 ) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         alias: Some(alias.into()),
         module: Some(target.into()),
         ..template_reference(path, name.into(), "template_bindings", line)
@@ -299,9 +299,7 @@ pub(super) fn emit_template_expression(path: &str, content: &str, line: usize, f
         None
     };
     if let Some(expression) = expression {
-        facts
-            .references
-            .push(template_reference(path, expression, "references", line));
+        facts.push_reference(template_reference(path, expression, "references", line));
     }
 }
 
@@ -459,7 +457,7 @@ fn extract_template_target(input: &str) -> Option<&str> {
 }
 
 fn emit_template_reference(path: &str, target: &str, kind: &str, line: usize, facts: &mut Facts) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         module: Some(target.to_owned()),
         ..template_reference(path, target.to_owned(), kind, line)
     });

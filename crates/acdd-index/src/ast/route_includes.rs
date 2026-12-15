@@ -149,8 +149,8 @@ fn apply_composed_route_addition(
     let Some(owner) = all.get_mut(&owner_path) else {
         return;
     };
-    owner.facts.nodes.push(route.clone());
-    owner.facts.edges.push(Edge {
+    owner.facts.push_node(route.clone());
+    owner.facts.push_edge(Edge {
         src: format!("module:{owner_path}"),
         dst: route.id.clone(),
         kind: "contains".into(),
@@ -163,13 +163,13 @@ fn apply_composed_route_addition(
         edge.src = route.id.clone();
         edge.path = owner_path.clone();
         edge.line = include.line;
-        owner.facts.edges.push(edge);
+        owner.facts.push_edge(edge);
     }
     changed_paths.insert(owner_path);
     if let Some(origin) = all.get_mut(&source_path) {
         for mut reference in source_references {
             reference.source = route.id.clone();
-            origin.facts.references.push(reference);
+            origin.facts.push_reference(reference);
         }
         changed_paths.insert(source_path);
     }
@@ -211,15 +211,13 @@ pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSe
             .any(|node| node.detail_str(NodeDetailKey::INCLUDED_FROM).is_some());
         typed
             .facts
-            .nodes
-            .retain(|node| !removed.contains(node.id.as_str()));
-        typed.facts.edges.retain(|edge| {
+            .retain_nodes(|node| !removed.contains(node.id.as_str()));
+        typed.facts.retain_edges(|edge| {
             !removed.contains(edge.src.as_str()) && !removed.contains(edge.dst.as_str())
         });
         typed
             .facts
-            .references
-            .retain(|reference| !removed.contains(reference.source.as_str()));
+            .retain_references(|reference| !removed.contains(reference.source.as_str()));
         if had_composed_routes || typed.facts.references.len() != reference_count {
             changed_paths.insert(path.clone());
         }

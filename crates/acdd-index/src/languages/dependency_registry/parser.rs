@@ -60,6 +60,51 @@ impl ParsedManifest {
         }
     }
 
+    pub(crate) fn push_own_package(&mut self, name: &str) {
+        self.own_packages.push(name.to_owned());
+    }
+
+    pub(crate) fn push_entrypoint(&mut self, name: String, target: &str, python: bool) {
+        self.entrypoints.push(ParsedEntrypoint {
+            name,
+            target: target.to_owned(),
+            python,
+        });
+    }
+
+    pub(crate) fn push_dependency(&mut self, name: impl Into<String>) {
+        self.dependencies.push(name.into());
+    }
+
+    pub(crate) fn extend_dependencies(&mut self, names: impl IntoIterator<Item = String>) {
+        self.dependencies.extend(names);
+    }
+
+    /// Declares a module namespace prefix of this manifest rooted at `source_root` (relative to it).
+    pub(crate) fn push_module_prefix(&mut self, prefix: String, source_root: String) {
+        self.module_prefixes.push(ModulePrefix {
+            ecosystem: self.ecosystem,
+            prefix,
+            source_root,
+            origin: String::new(),
+        });
+    }
+
+    /// Declares the manifest's own namespace: an own package and a module prefix at its root.
+    pub(crate) fn declare_root_namespace(&mut self, namespace: String) {
+        self.own_packages.push(namespace.clone());
+        self.push_module_prefix(namespace, String::new());
+    }
+
+    pub(crate) fn set_rust_info(&mut self, info: RustManifestInfo) {
+        self.rust_info = Some(info);
+    }
+
+    /// Marks a workspace/path-config manifest whose dependencies are not recorded.
+    pub(crate) fn skip_recording_dependencies(&mut self) {
+        self.skip_dependency_recording = true;
+    }
+
     pub(crate) fn finish(mut self) -> Self {
         self.dependencies.sort_unstable();
         self.dependencies.dedup();

@@ -227,7 +227,7 @@ pub(super) fn push_synthetic_method(
     if let Some(trait_name) = derive_trait {
         details.insert("rust_derive_trait".into(), json!(trait_name));
     }
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         native_semantic: None,
         id: id.clone(),
         kind: crate::models::tags::NodeKind::Method,
@@ -241,7 +241,7 @@ pub(super) fn push_synthetic_method(
         generated: true,
         details: serde_json::Value::Object(details),
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: owner.id.into(),
         dst: id,
         kind: "contains".into(),
@@ -268,7 +268,7 @@ pub(super) fn push_synthetic_constant(
     if is_enum_variant {
         details["rust_enum_variant"] = json!(true);
     }
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         native_semantic: None,
         id: const_id.clone(),
         kind: crate::models::tags::NodeKind::Constant,
@@ -282,7 +282,7 @@ pub(super) fn push_synthetic_constant(
         generated: true,
         details,
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: owner.id.to_owned(),
         dst: const_id,
         kind: "contains".into(),

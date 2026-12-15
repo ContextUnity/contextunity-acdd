@@ -14,10 +14,6 @@ use graph::load_dead_tails_graph;
 use reachability::{collect_dangling_calls, collect_test_reachability, compute_prod_live};
 pub(crate) use types::{DeadTailsNode, DeadTailsReport};
 
-pub(crate) fn collect_dead_tails(conn: &Connection, scope: &str) -> Result<DeadTailsReport> {
-    collect_dead_tails_with_root(conn, scope, None)
-}
-
 pub(crate) fn collect_dead_tails_with_root(
     conn: &Connection,
     scope: &str,

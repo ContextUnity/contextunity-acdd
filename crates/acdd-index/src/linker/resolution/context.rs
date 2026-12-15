@@ -1,7 +1,9 @@
 use super::input::ResolutionInput;
 use crate::languages::profile::ProfileLinker;
 use crate::languages::{self, LanguageProfile};
-use crate::linker::{semantic_context, value_flow};
+use crate::linker::{
+    model::types::qualified, semantic_context, traits::ImportScopeState, value_flow,
+};
 use crate::models::{compact_graph::CompactGraph as Graph, Facts, Node, Reference};
 use hashbrown::{HashMap, HashSet};
 use std::borrow::Cow;
@@ -138,7 +140,7 @@ pub(super) fn chained_member_receiver<'a, 'idx>(
         }
         receiver = match receiver.as_ref() {
             value_flow::TypeTarget::Local(class) => {
-                value_flow.field_type(class, field).map(Cow::Borrowed)
+                value_flow.field_type(class, field, None).map(Cow::Borrowed)
             }
             value_flow::TypeTarget::ConfiguredReceiver { .. }
             | value_flow::TypeTarget::Collection { .. } => {
@@ -164,7 +166,7 @@ pub(super) fn chained_member_receiver<'a, 'idx>(
                 .and_then(|profile| profile.linker().local_receiver_class(other))
                 .and_then(|class| {
                     value_flow
-                        .field_type(class, field)
+                        .field_type(class, field, None)
                         .map(Cow::Borrowed)
                         .or_else(|| {
                             match value_flow::SemanticResolver::resolve_member(
@@ -262,7 +264,7 @@ pub(super) struct FileResolver<'a, 'file> {
     pub(super) aliases: HashMap<&'file str, HashMap<&'a str, Vec<&'a Node>>>,
     pub(super) external_aliases: HashMap<&'file str, ExternalAliases<'a>>,
     pub(super) type_only_aliases: HashMap<&'file str, HashSet<&'a str>>,
-    pub(super) lookup_key: String,
+    lookup_key: String,
     pub(super) reference_extension:
         Option<Box<dyn crate::linker::traits::ReferenceExtension + 'file>>,
 }
@@ -310,5 +312,65 @@ where
             lookup_key: String::new(),
             reference_extension: None,
         }
+    }
+
+    /// Borrows the per-file import state that language hooks read and extend.
+    pub(super) fn import_scope_state(&mut self) -> ImportScopeState<'a, '_, 'file> {
+        ImportScopeState {
+            input: self.input,
+            path: self.path,
+            file_module: self.file_module,
+            facts: self.facts,
+            references: self.references,
+            aliases: &mut self.aliases,
+            external_aliases: &mut self.external_aliases,
+            lookup_key: &mut self.lookup_key,
+        }
+    }
+
+    /// Whether `scope.name` is declared in this file by anything but a module declaration.
+    pub(super) fn declares_locally(&mut self, scope: &str, name: &str) -> bool {
+        let path = self.path;
+        self.input
+            .by_qual
+            .get(qualified(&mut self.lookup_key, scope, name))
+            .is_some_and(|nodes| {
+                nodes.iter().any(|n| {
+                    n.path == *path && n.kind != crate::models::tags::NodeKind::ModuleDeclaration
+                })
+            })
+    }
+
+    pub(super) fn record_external_alias(
+        &mut self,
+        scope: &'file str,
+        alias: &'a str,
+        origin: Option<(String, usize)>,
+    ) {
+        self.external_aliases
+            .entry(scope)
+            .or_default()
+            .insert(alias, origin);
+    }
+
+    pub(super) fn record_type_only_alias(&mut self, scope: &'file str, alias: &'a str) {
+        self.type_only_aliases
+            .entry(scope)
+            .or_default()
+            .insert(alias);
+    }
+
+    pub(super) fn record_aliases(
+        &mut self,
+        scope: &'file str,
+        alias: &'a str,
+        targets: impl IntoIterator<Item = &'a Node>,
+    ) {
+        self.aliases
+            .entry(scope)
+            .or_default()
+            .entry(alias)
+            .or_default()
+            .extend(targets);
     }
 }

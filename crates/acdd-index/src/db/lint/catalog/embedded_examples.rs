@@ -216,9 +216,12 @@ fn pass_through() -> Fixtures {
                   single_fixture("ts_untyped_params", "app/wrap6.ts", "function inner(a, b) {\n    return a + b;\n}\nfunction wrap(a, b) {\n    return inner(a, b);\n}\n"),
                   single_fixture("ts_space_quoted_generic_arg", "app/wrap7.ts", "function inner(k: string) {\n    return k;\n}\nfunction wrapper<K>(k: Extract<K, 'x y'>) {\n    return inner(k);\n}\n"),
                   single_fixture("ts_quoted_record_key", "app/wrap5.ts", "function inner(r: string) {\n    return r;\n}\nfunction wrapper(r: Record<'a-b', number>) {\n    return inner(r);\n}\n"),
-                  single_fixture("js_destructured_param_wrapper", "app/wrapobj.js", "function inner(a, b) {\n    return a + b;\n}\nexport function wrapObj({ a }) {\n    return inner(a, 1);\n}\n"),
-                  single_fixture("js_bare_arrow_wrapper", "app/wraparrow.js", "function inner(v) {\n    return v + 1;\n}\nexport const wrap = x => inner(x);\n")],
+                  single_fixture("js_destructured_param_wrapper", "app/wrapobj.js", "function inner(a) {\n    return a + 1;\n}\nexport function wrapObj({ a }) {\n    return inner(a);\n}\n"),
+                  single_fixture("js_bare_arrow_wrapper", "app/wraparrow.js", "function inner(v) {\n    return v + 1;\n}\nexport const wrap = x => inner(x);\n"),
+                  single_fixture("python_forward_into_callee_default", "app/forward.py", "def helper(n, bias=1):\n    return n + bias\ndef pure_forward(n):\n    return helper(n)\n")],
             vec![single_fixture("cohesive_orchestrator", "app/work.py", "def a(x):\n    return x + 1\ndef b(x):\n    return x * 2\ndef combine(x):\n    return a(x) + b(x)\n"),
+            single_fixture("python_default_argument_facade", "app/facade.py", "def inner(x, mode):\n    return x\ndef facade(x):\n    return inner(x, 'r')\n"),
+            single_fixture("rust_trait_default_hook", "src/hook.rs", "fn helper(x: u32) -> u32 {\n    x + 1\n}\npub trait Hook {\n    fn run(&self, x: u32) -> u32 {\n        helper(x)\n    }\n}\n"),
             single_fixture("rust_typed_self_receiver_only", "src/typed_self.rs", "use std::sync::Arc;\npub struct Svc;\nimpl Svc {\n    fn inner(&self) -> usize {\n        1\n    }\n    pub fn run(self: Arc<Self>) -> usize {\n        self.inner()\n    }\n}\n")],
             vec![single_fixture("test_wrapper_ignored", "tests/test_wrap.py", "def inner(x):\n    return x\ndef test_wrapper(x):\n    return inner(x)\n")]]
 }

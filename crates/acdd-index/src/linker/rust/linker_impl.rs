@@ -6,7 +6,7 @@ use crate::interner::LinkerInterner;
 use crate::languages::{
     dependency_registry::DependencyRegistry,
     profile::LanguageProfile,
-    rust::visibility::{normalize_root_crate_import, rust_module_name},
+    rust::{visibility::normalize_root_crate_import, RUST},
     types::{self as languages, ImportPath, LanguageFamily},
 };
 use crate::linker::model::types::NodeBindingIndex;
@@ -48,7 +48,7 @@ fn normalize_declared_child_module(
             .iter()
             .any(|n| super::forwarding::is_inline_module_declaration(n) && n.qualname == expected)
         {
-            let mut namespace = rust_module_name(languages::workspace_path(path).1);
+            let mut namespace = RUST.module_name(languages::workspace_path(path).1);
             namespace.push('.');
             namespace.push_str(first);
             if !tail.is_empty() && tail != "*" {
@@ -96,7 +96,7 @@ fn normalize_declared_child_module(
             .get(indexed.as_str())
             .is_some_and(|profile| profile.id() == LanguageId::Rust.as_str())
         {
-            let mut namespace = rust_module_name(&local);
+            let mut namespace = RUST.module_name(&local);
             if !tail.is_empty() && tail != "*" {
                 namespace.push('.');
                 namespace.push_str(&tail.replace("::", "."));
@@ -1037,16 +1037,15 @@ impl LanguageLinker for RustLinker {
                 !state.module_path_visible(&normalized.namespace, requester)
             })
         }) {
-            context.modules.clear();
-            context.candidates.clear();
+            context.clear_selection();
             return ImportResolution::default();
         }
         let mut resolution = resolve_default_import(context);
-        context.candidates.retain(|node| {
+        let language_state = context.language_state;
+        context.retain_candidates(|node| {
             node.kind != crate::models::tags::NodeKind::Impl
                 && (node.kind == crate::models::tags::NodeKind::Module
-                    && context
-                        .language_state
+                    && language_state
                         .is_none_or(|state| state.module_path_visible(&node.qualname, requester))
                     || is_crate_visible(node, requester)
                     || node
@@ -1059,9 +1058,8 @@ impl LanguageLinker for RustLinker {
         }
         if let Some(normalized) = context.normalized {
             if let Some(nodes) = context.by_qual.get(normalized.namespace.as_str()) {
-                context
-                    .candidates
-                    .extend(nodes.iter().copied().filter(|n| n.path == context.path));
+                let path = context.path;
+                context.extend_candidates(nodes.iter().copied().filter(|n| n.path == path));
                 if !context.candidates.is_empty() {
                     return resolution;
                 }
@@ -1079,12 +1077,11 @@ impl LanguageLinker for RustLinker {
                     context.reference.expression.replace("::", ".")
                 );
                 if let Some(nodes) = context.by_qual.get(owner_qual.as_str()) {
-                    context
-                        .candidates
-                        .extend(nodes.iter().copied().filter(|n| n.path == context.path));
+                    let path = context.path;
+                    context.extend_candidates(nodes.iter().copied().filter(|n| n.path == path));
                     if !context.candidates.is_empty() {
                         if context.modules.is_empty() {
-                            context.modules.push(owner);
+                            context.push_module(owner);
                         }
                         return resolution;
                     }
@@ -1114,8 +1111,8 @@ impl LanguageLinker for RustLinker {
                     Some(context.by_qual),
                 );
                 if !resolved.is_empty() {
-                    context.modules.push(req_mod);
-                    context.candidates.extend(resolved);
+                    context.push_module(req_mod);
+                    context.extend_candidates(resolved);
                     resolution.reexport_symbol = true;
                 }
             }
@@ -1140,12 +1137,8 @@ impl LanguageLinker for RustLinker {
         } else {
             requester
         };
-        context.candidates.extend(forwarding.resolve_path(
-            module,
-            &name,
-            requester,
-            Some(context.by_qual),
-        ));
+        let by_qual = context.by_qual;
+        context.extend_candidates(forwarding.resolve_path(module, &name, requester, Some(by_qual)));
         if !context.candidates.is_empty()
             && context.candidates.iter().all(|node| {
                 node.kind != crate::models::tags::NodeKind::Module || node.path != module.path

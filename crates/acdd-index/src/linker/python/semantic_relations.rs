@@ -270,7 +270,7 @@ fn declared_import_alias(
     module: &str,
     export: &str,
 ) -> bool {
-    let req = crate::interner::package_mask(module);
+    let req = crate::interner::LinkerInterner::package_mask(module);
     if (file_mask & req) != req {
         return false;
     }
@@ -299,7 +299,7 @@ fn exact_import_for_call<'a>(
     semantic_context: &semantic_context::Context<'a>,
     interner: &LinkerInterner<'_>,
 ) -> PythonImportResolution {
-    let req = crate::interner::package_mask(call.module);
+    let req = crate::interner::LinkerInterner::package_mask(call.module);
     if (file_mask & req) != req {
         return PythonImportResolution::Missing;
     }
@@ -604,7 +604,7 @@ pub(crate) fn compose_symbol_relations<'a>(
         return;
     }
     let scope = project_scope(path, languages::LanguageFamily("python"), dependencies);
-    let file_mask = crate::interner::file_import_mask(facts);
+    let file_mask = crate::interner::LinkerInterner::file_import_mask(facts);
 
     if has_injects {
         emit_di_injection_relations(

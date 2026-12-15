@@ -287,17 +287,8 @@ impl FlowStore {
                 .any(|value| !value.valid_call_sites(0))
     }
 
-    pub fn insert(&mut self, id: String, facts: ValueFlowFacts) {
-        self.insert_boxed(id, Box::new(facts));
-    }
-    pub fn insert_boxed(&mut self, id: String, facts: Box<ValueFlowFacts>) {
-        self.insert_with_mode(id, facts);
-    }
-    pub fn insert_classic(&mut self, id: String, facts: ValueFlowFacts) {
-        self.insert_with_mode(id, Box::new(facts));
-    }
-
-    fn insert_with_mode(&mut self, id: String, facts: Box<ValueFlowFacts>) {
+    pub fn insert(&mut self, id: String, facts: impl Into<Box<ValueFlowFacts>>) {
+        let facts = facts.into();
         self.uncertainties.remove(&id);
         self.uncertainty_faults.remove(&id);
         self.invalid_uncertainty_carriers.remove(&id);
@@ -317,11 +308,9 @@ impl FlowStore {
                 let has_markers = !markers.is_empty();
                 self.merge_uncertainties(&node.id, markers);
                 if has_markers {
-                    if let Some(details) = node.details.as_object_mut() {
-                        details.remove(
-                            crate::models::details::NodeDetailKey::NAMED_DEFINITION_UNCERTAINTIES,
-                        );
-                    }
+                    node.take_detail(
+                        crate::models::details::NodeDetailKey::NAMED_DEFINITION_UNCERTAINTIES,
+                    );
                 }
             }
             Err(()) => {
@@ -342,10 +331,7 @@ impl FlowStore {
             && node.language == crate::models::tags::LanguageId::Javascript
             && node.detail_bool(crate::models::details::NodeDetailKey::CLASSIC_GLOBAL)
                 == Some(true);
-        let Some(details) = node.details.as_object_mut() else {
-            return;
-        };
-        let Some(original) = details.remove(crate::models::details::NodeDetailKey::VALUE_FLOW)
+        let Some(original) = node.take_detail(crate::models::details::NodeDetailKey::VALUE_FLOW)
         else {
             return;
         };
@@ -446,7 +432,7 @@ impl FlowStore {
             let previous_markers = self.uncertainties.remove(id).unwrap_or_default();
             let previous_fault = self.uncertainty_faults.remove(id);
             match incoming {
-                FlowState::Valid { facts, .. } => self.insert_classic(id.to_owned(), *facts),
+                FlowState::Valid { facts, .. } => self.insert(id.to_owned(), *facts),
                 FlowState::Invalid(raw) => {
                     self.entries.insert(id.to_owned(), FlowState::Invalid(raw));
                 }
@@ -507,7 +493,12 @@ impl FlowStore {
     }
 
     pub fn append(&mut self, other: &mut Self) {
-        append_fields!(self, other; entries, uncertainties, uncertainty_faults, invalid_uncertainty_carriers);
+        self.entries.append(&mut other.entries);
+        self.uncertainties.append(&mut other.uncertainties);
+        self.uncertainty_faults
+            .append(&mut other.uncertainty_faults);
+        self.invalid_uncertainty_carriers
+            .append(&mut other.invalid_uncertainty_carriers);
     }
 
     pub fn retain_nodes(&mut self, ids: &std::collections::HashSet<String>) {

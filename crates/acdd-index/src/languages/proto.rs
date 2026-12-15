@@ -22,10 +22,6 @@ fn kind(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_proto_package(source: &str) -> Option<&str> {
-    super::types::parse_package_declaration(source, false)
-}
-
 fn is_proto_primitive(name: &str) -> bool {
     matches!(
         name,
@@ -75,7 +71,7 @@ impl LanguageProfile for Proto {
         }
     }
     fn module_name_for_source(&self, path: &str, source: &str) -> String {
-        parse_proto_package(source)
+        super::types::parse_package_declaration(source, false)
             .map(str::to_owned)
             .unwrap_or_else(|| self.module_name(path))
     }
@@ -139,7 +135,7 @@ impl LanguageProfile for Proto {
         let push_type_ref = |node: Syntax<'_>, facts: &mut Facts| {
             let expression = text(node, ctx.source).trim();
             if !expression.is_empty() && !is_proto_primitive(expression) {
-                facts.references.push(Reference {
+                facts.push_reference(Reference {
                     source: ctx.owner.into(),
                     dynamic: false,
                     expression: expression.into(),

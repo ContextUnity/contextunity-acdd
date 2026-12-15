@@ -290,8 +290,33 @@ pub struct CompactGraph {
     pub node_id_pool: hashbrown::HashSet<Arc<str>>,
     pub evidence_pool: hashbrown::HashSet<Arc<str>>,
 }
+pub fn compare_edges(a: &CompactEdge, b: &CompactEdge) -> std::cmp::Ordering {
+    (&a.path, a.line, &a.src, &a.dst, a.kind.as_str()).cmp(&(
+        &b.path,
+        b.line,
+        &b.src,
+        &b.dst,
+        b.kind.as_str(),
+    ))
+}
+
+pub fn compare_coverage(a: &CompactCoverage, b: &CompactCoverage) -> std::cmp::Ordering {
+    (&a.path, a.line, &a.expression, &a.status, &a.evidence).cmp(&(
+        &b.path,
+        b.line,
+        &b.expression,
+        &b.status,
+        &b.evidence,
+    ))
+}
 
 impl CompactGraph {
+    /// Orders edges and coverage rows canonically.
+    pub fn sort(&mut self) {
+        self.edges.sort_by(compare_edges);
+        self.coverage.sort_by(compare_coverage);
+    }
+
     pub fn intern_arc(pool: &mut hashbrown::HashSet<Arc<str>>, value: Arc<str>) -> Arc<str> {
         if let Some(existing) = pool.get(value.as_ref()) {
             return Arc::clone(existing);

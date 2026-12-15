@@ -129,7 +129,7 @@ fn query_with_mode(
             let items =
                 rows_with_mode(conn, &paged, &bindings, options.limit, mode).map_err(|fb| {
                     if is_sqlite_too_big(&fb) {
-                        IndexError::row_budget(QUERY_RESULT_TOO_LARGE)
+                        IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into()
                     } else {
                         fb
                     }
@@ -499,7 +499,9 @@ fn collect_rows(
             };
             let overhead = usize::from(prop_count > 0).saturating_add(key_colon_bytes[i]);
             if row_bytes.saturating_add(overhead).saturating_add(min_val) > avail {
-                return Err(IndexError::row_budget(QUERY_RESULT_TOO_LARGE));
+                return Err(
+                    IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into(),
+                );
             }
             let (cell, val_bytes) = match raw {
                 ValueRef::Null => (Value::Null, 4),
@@ -531,7 +533,9 @@ fn collect_rows(
             row_bytes = row_bytes.saturating_add(overhead).saturating_add(val_bytes);
             prop_count += 1;
             if row_bytes > avail {
-                return Err(IndexError::row_budget(QUERY_RESULT_TOO_LARGE));
+                return Err(
+                    IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into(),
+                );
             }
             value.insert(name.clone(), cell);
         }

@@ -1,4 +1,4 @@
-use super::lookup::{resolve_type, stored_type_expr};
+use super::lookup::{finalize_binding_target, resolve_type, stored_type_expr};
 use super::types::{
     duplicate_position, flow_dependent, merge, node_position, same_fields, same_target,
     symbol_type, Binding, BindingEvent, BindingList, Definitions, Epochs, InitializedScope,
@@ -544,7 +544,7 @@ impl<'a> ValueFlowIndex<'a> {
         let conditional_rebind = binding.conditional && !loop_element && !lexical_scoped;
         let prev_target = conditional_rebind
             .then(|| {
-                self.lookup_tracked(owner, binding.name, binding.position, trace)
+                self.lookup(owner, binding.name, binding.position, trace)
                     .cloned()
             })
             .flatten()
@@ -805,7 +805,7 @@ impl<'a> ValueFlowIndex<'a> {
                 .expect("return indexed");
             if !same_target(previous, &target) {
                 *previous = target;
-                *epochs.returns.entry(owner.id.as_str()).or_default() += 1;
+                epochs.bump_return(owner.id.as_str());
                 changed = true;
             }
         }
@@ -856,7 +856,7 @@ impl<'a> ValueFlowIndex<'a> {
                 .target;
             if !same_target(previous, &target) {
                 *previous = target;
-                *epochs.scopes.entry(owner.id.as_str()).or_default() += 1;
+                epochs.bump_scope(owner.id.as_str());
             }
         }
     }
@@ -912,7 +912,7 @@ impl<'a> ValueFlowIndex<'a> {
         }
         project_fields(&mut fields, owners, resolver);
         if !same_fields(&self.fields, &fields) {
-            epochs.fields += 1;
+            epochs.bump_fields();
         }
         self.fields = fields;
     }
@@ -1174,41 +1174,4 @@ fn collect_replay_events<'a, 'raw>(
                 .map(move |(binding, event_index)| (*owner, *binding, *event_index))
         })
         .collect()
-}
-
-fn normalize_binding_target<'t, 'a>(
-    mut target: &'t TypeTarget<'a>,
-    linker: Option<&dyn crate::languages::profile::LanguageLinker>,
-) -> &'t TypeTarget<'a> {
-    if let Some(linker) = linker {
-        loop {
-            let next = linker.unwrap_reference(target);
-            if std::ptr::eq(target, next) {
-                break;
-            }
-            target = next;
-        }
-    }
-    target
-}
-
-fn finalize_binding_target<'a>(
-    owner: &Node,
-    prev_target: Option<TypeTarget<'a>>,
-    evaluated: TypeTarget<'a>,
-) -> TypeTarget<'a> {
-    let linker = crate::languages::by_id(owner.language.as_str()).map(|profile| profile.linker());
-    match prev_target {
-        Some(prev)
-            if matches!(evaluated, TypeTarget::Unknown)
-                || same_target(
-                    normalize_binding_target(&prev, linker),
-                    normalize_binding_target(&evaluated, linker),
-                ) =>
-        {
-            prev
-        }
-        Some(_) => TypeTarget::Unknown,
-        None => evaluated,
-    }
 }

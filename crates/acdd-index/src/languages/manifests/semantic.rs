@@ -1,4 +1,3 @@
-use super::activation::parse_language;
 pub use super::activation::{
     ActivationCondition, ActivationMatch, FileActivationSignals, SyntaxActivationKeys,
 };
@@ -220,7 +219,8 @@ fn validate_class_attribute(
         };
         validate_prefix(prefix)?;
         ensure!(
-            parse_language(language)? == LanguageId::Html,
+            LanguageId::parse(language).context("unsupported manifest language")?
+                == LanguageId::Html,
             "class_attribute_to_file requires html target language"
         );
     } else {
@@ -232,7 +232,8 @@ fn validate_class_attribute(
             anyhow::bail!("class_attribute_to_symbol requires python_symbol");
         };
         ensure!(
-            parse_language(language)? == LanguageId::Python,
+            LanguageId::parse(language).context("unsupported manifest language")?
+                == LanguageId::Python,
             "class_attribute_to_symbol requires python target language"
         );
     }
@@ -274,7 +275,7 @@ impl SemanticRule {
                 target,
                 relation,
             } => {
-                let lang = parse_language(language)?;
+                let lang = LanguageId::parse(language).context("unsupported manifest language")?;
                 ensure!(
                     lang == LanguageId::Python
                         && matches!(callee, Api::Imported { .. } | Api::ConstructedMember { .. }),
@@ -310,7 +311,7 @@ impl SemanticRule {
                 method_keyword,
                 default_method,
             } => {
-                let lang = parse_language(language)?;
+                let lang = LanguageId::parse(language).context("unsupported manifest language")?;
                 ensure!(
                     lang == LanguageId::Python
                         && matches!(callee, Api::Imported { .. })
@@ -342,7 +343,7 @@ impl SemanticRule {
                 relation,
                 ..
             } => {
-                let lang = parse_language(language)?;
+                let lang = LanguageId::parse(language).context("unsupported manifest language")?;
                 ensure!(
                     lang == LanguageId::Python,
                     "unsupported call operation language {language}"
@@ -358,7 +359,8 @@ impl SemanticRule {
                         );
                         validate_prefix(prefix)?;
                         ensure!(
-                            parse_language(language)? == LanguageId::Html,
+                            LanguageId::parse(language).context("unsupported manifest language")?
+                                == LanguageId::Html,
                             "unsupported call_to_file target language {language}"
                         );
                     }
@@ -368,7 +370,8 @@ impl SemanticRule {
                             "call_to_symbol only supports injects_dependency"
                         );
                         ensure!(
-                            parse_language(language)? == LanguageId::Python,
+                            LanguageId::parse(language).context("unsupported manifest language")?
+                                == LanguageId::Python,
                             "unsupported call_to_symbol target language {language}"
                         );
                     }
@@ -395,7 +398,7 @@ impl SemanticRule {
                 );
                 validate_class_attribute(
                     to_file,
-                    parse_language(language)?,
+                    LanguageId::parse(language).context("unsupported manifest language")?,
                     attribute,
                     target,
                     relation,
@@ -408,7 +411,9 @@ impl SemanticRule {
                 bases,
             } => {
                 ensure!(
-                    parse_language(language)? == LanguageId::Python && !attribute.is_empty(),
+                    LanguageId::parse(language).context("unsupported manifest language")?
+                        == LanguageId::Python
+                        && !attribute.is_empty(),
                     "invalid class attribute table rule"
                 );
                 ensure!(
@@ -422,7 +427,8 @@ impl SemanticRule {
             }
             SemanticOperation::ClassDefaultTable { language, bases } => {
                 ensure!(
-                    parse_language(language)? == LanguageId::Python
+                    LanguageId::parse(language).context("unsupported manifest language")?
+                        == LanguageId::Python
                         && !bases.is_empty()
                         && bases.iter().all(|base| !base.is_empty()),
                     "invalid class default table rule"
@@ -433,7 +439,8 @@ impl SemanticRule {
                 macro_path,
             } => {
                 ensure!(
-                    parse_language(language)? == LanguageId::Rust
+                    LanguageId::parse(language).context("unsupported manifest language")?
+                        == LanguageId::Rust
                         && !macro_path.is_empty()
                         && !macro_path.chars().any(char::is_whitespace),
                     "invalid macro type table rule"
@@ -796,7 +803,7 @@ pub(crate) fn execute_class_attribute_rule(
         } else {
             req.owner.to_owned()
         };
-        facts.references.push(crate::models::Reference {
+        facts.push_reference(crate::models::Reference {
             source: target_owner,
             expression: value,
             kind: "defines_table".into(),
@@ -840,18 +847,15 @@ pub(crate) fn execute_class_attribute_rule(
         ),
         _ => return,
     };
-    crate::languages::semantic::push(
-        facts,
-        req.effective.fact(
-            req.owner,
-            req.position.line,
-            req.position.column,
-            identity,
-            req.expression.to_owned(),
-            target,
-            role,
-        ),
-    );
+    facts.push_semantic_fact(req.effective.fact(
+        req.owner,
+        req.position.line,
+        req.position.column,
+        identity,
+        req.expression.to_owned(),
+        target,
+        role,
+    ));
 }
 
 pub(crate) fn semantic_rule_apis(rule: &SemanticRule) -> [Option<&Api>; 2] {

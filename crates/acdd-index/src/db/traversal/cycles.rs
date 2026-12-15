@@ -6,10 +6,6 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-fn is_cfg_test_node(details: &str) -> bool {
-    NodeDetailFlags::from_json(details).has_cfg_test
-}
-
 pub(crate) fn kosaraju_cycle_sccs<N>(graph: &DiGraphMap<N, ()>) -> Vec<Vec<N>>
 where
     N: Copy + Ord + std::hash::Hash,
@@ -85,7 +81,9 @@ fn collect_cycle_components_filtered(
         }
         let (src, dst, src_details, dst_details) = edge?;
         budget.check()?;
-        if is_cfg_test_node(&src_details) || is_cfg_test_node(&dst_details) {
+        if NodeDetailFlags::from_json(&src_details).has_cfg_test
+            || NodeDetailFlags::from_json(&dst_details).has_cfg_test
+        {
             continue;
         }
         graph.add_edge(src, dst, ());

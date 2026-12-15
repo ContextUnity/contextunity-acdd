@@ -54,7 +54,7 @@ impl ManifestParser for RubyParser {
             if let Some(name) =
                 extract_quoted_ruby_string(rest.trim_start_matches([' ', '\t', '(']))
             {
-                parsed.dependencies.push(name.to_owned());
+                parsed.push_dependency(name.to_owned());
             }
         }
         parsed.finish()

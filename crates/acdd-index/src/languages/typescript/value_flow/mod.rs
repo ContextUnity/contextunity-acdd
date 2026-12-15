@@ -2,7 +2,7 @@ use super::setup_summaries;
 use super::types::kind;
 use crate::ast::syntax::{text, Syntax};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
-use crate::semantic::{ObjectMember, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
+use crate::semantic::{ObjectMember, TypeExpr, ValueExpr, ValueFlowFacts};
 use std::collections::HashSet;
 
 pub(super) mod module_exports;
@@ -76,13 +76,6 @@ pub(super) fn computed_member_hint(
     }
 }
 
-fn position(node: Syntax<'_>) -> SourcePosition {
-    crate::languages::types::source_start(node)
-}
-
-fn completed(node: Syntax<'_>) -> SourcePosition {
-    crate::languages::types::source_end(node)
-}
 pub(super) fn object_value(
     node: Syntax<'_>,
     source: &str,
@@ -140,7 +133,7 @@ pub(super) fn object_value(
         }
         members.push(ObjectMember {
             name: name.to_owned(),
-            position: position(declaration),
+            position: crate::languages::types::source_start(declaration),
             target: Default::default(),
         });
     }
@@ -342,7 +335,7 @@ fn call_value_at(node: Syntax<'_>, source: &str, offset: usize, depth: usize) ->
         }
     }
     let site = (valid && useful && bytes <= 1024).then(|| {
-        let mut at = position(node);
+        let mut at = crate::languages::types::source_start(node);
         at.line += offset;
         CallSiteEvidence {
             position: at,
@@ -419,7 +412,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             let result = ValueFlowFacts {
                 framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
                     return_value: Some(object_value(root, source, None)),
-                    return_position: Some(position(root)),
+                    return_position: Some(crate::languages::types::source_start(root)),
                     ..Default::default()
                 })),
                 ..Default::default()
@@ -438,7 +431,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 let result = ValueFlowFacts {
                     framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
                         return_value: Some(value(field_value, source)),
-                        return_position: Some(completed(field_value)),
+                        return_position: Some(crate::languages::types::source_end(field_value)),
                         ..Default::default()
                     })),
                     ..Default::default()
@@ -586,7 +579,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 let mut parent = node.parent();
                 while let Some(ancestor) = parent {
                     if ancestor.kind() == "statement_block" {
-                        return Some(completed(ancestor));
+                        return Some(crate::languages::types::source_end(ancestor));
                     }
                     parent = ancestor.parent();
                 }
@@ -624,7 +617,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             }
             self.core.push_binding(
                 local.to_owned(),
-                position(node),
+                crate::languages::types::source_start(node),
                 scoped(ValueExpr::Unknown),
                 binding_conditional,
             );
@@ -633,11 +626,11 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                     self.core
                         .facts_mut()
                         .immutable_initializers
-                        .push(completed(node));
+                        .push(crate::languages::types::source_end(node));
                 }
                 self.core.push_binding(
                     local.to_owned(),
-                    completed(node),
+                    crate::languages::types::source_end(node),
                     scoped(expression),
                     binding_conditional,
                 );
@@ -659,8 +652,8 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 );
                 let projected = self.core.push_destructured_bindings(
                     bindings,
-                    completed(node),
-                    Some(position(node)),
+                    crate::languages::types::source_end(node),
+                    Some(crate::languages::types::source_start(node)),
                     binding_conditional,
                     scoped,
                 );
@@ -668,7 +661,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                     self.core
                         .facts_mut()
                         .immutable_initializers
-                        .push(completed(node));
+                        .push(crate::languages::types::source_end(node));
                 }
             }
         }
@@ -693,7 +686,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                     .unwrap_or(ValueExpr::Unknown);
                 self.core.push_field(
                     text(name, source).to_owned(),
-                    position(node),
+                    crate::languages::types::source_start(node),
                     value,
                     conditional,
                 );
@@ -719,7 +712,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             };
             self.core.push_binding(
                 text(name, source).to_owned(),
-                completed(node),
+                crate::languages::types::source_end(node),
                 assigned,
                 conditional,
             );
@@ -736,7 +729,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 for name in std::mem::take(&mut self.object_aliases) {
                     self.core.push_binding(
                         name.to_owned(),
-                        completed(node),
+                        crate::languages::types::source_end(node),
                         ValueExpr::Unknown,
                         conditional,
                     );
@@ -757,8 +750,12 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                         .child_by_field_name("right")
                         .map(|right| value(right, source))
                         .unwrap_or(ValueExpr::Unknown);
-                    self.core
-                        .push_field(name, position(node), assigned, conditional);
+                    self.core.push_field(
+                        name,
+                        crate::languages::types::source_start(node),
+                        assigned,
+                        conditional,
+                    );
                 }
             }
         }
@@ -792,10 +789,10 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
         let try_conditional = current.is_try_conditional() || node.kind() == "try_statement";
         self.core.scope_state_mut().push(
             ScopeFrameFlags::new()
-                .with_active(active)
-                .with_branch_conditional(branch_conditional)
-                .with_try_conditional(try_conditional)
-                .with_annotation_owner(annotation_owner),
+                .with(ScopeFrameFlags::ACTIVE, active)
+                .with(ScopeFrameFlags::BRANCH_CONDITIONAL, branch_conditional)
+                .with(ScopeFrameFlags::TRY_CONDITIONAL, try_conditional)
+                .with(ScopeFrameFlags::ANNOTATION_OWNER, annotation_owner),
         );
         self.returned.enter(node, active);
         if !active {
@@ -807,13 +804,13 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
             && node.named_child_count() == 1
         {
             if let Some(identifier) = node.named_child(0).filter(|n| n.kind() == "identifier") {
-                self.core.facts_mut().push_annotation_reference(
-                    crate::semantic::AnnotationReferenceFact {
+                self.core
+                    .facts_mut()
+                    .push(crate::semantic::AnnotationReferenceFact {
                         expression: text(identifier, source).to_owned(),
-                        position: position(identifier),
+                        position: crate::languages::types::source_start(identifier),
                         value_query: true,
-                    },
-                );
+                    });
             }
         }
         let conditional = branch_conditional || try_conditional;
@@ -827,7 +824,7 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 if matches!(&type_expr, TypeExpr::Applied { base, .. } if base == "Promise") {
                     self.core.push_binding(
                         text(name, source).to_owned(),
-                        position(node),
+                        crate::languages::types::source_start(node),
                         ValueExpr::Annotated { type_expr },
                         false,
                     );
@@ -878,7 +875,9 @@ impl<'source, 'tree> TypeScriptValueFlowCollector<'source, 'tree> {
                 };
                 if !matches!(returned, ValueExpr::Unknown) {
                     self.core.facts_mut().return_value = Some(returned);
-                    self.core.set_return_position(position(expression));
+                    self.core
+                        .facts_mut()
+                        .set_return_position(crate::languages::types::source_start(expression));
                 }
             }
         }
@@ -1052,7 +1051,7 @@ fn record_ts_callback_params(root: Syntax<'_>, source: &str, core: &mut ValueFlo
     let Some(callee_expr) = callback_call_expr(call, source) else {
         return;
     };
-    let at = position(root);
+    let at = crate::languages::types::source_start(root);
     if let Some(parameter) = root
         .child_by_field_name("parameter")
         .filter(|node| node.kind() == "identifier")
@@ -1098,7 +1097,7 @@ fn callback_call_expr(call: Syntax<'_>, source: &str) -> Option<ValueExpr> {
             return Some(ValueExpr::Call {
                 callee: text(member, source).to_owned(),
                 site: Some(crate::semantic::CallSiteEvidence {
-                    position: position(call),
+                    position: crate::languages::types::source_start(call),
                     receiver: Some(Box::new(receiver)),
                     arguments: Vec::new(),
                 }),
@@ -1113,7 +1112,7 @@ fn callback_call_expr(call: Syntax<'_>, source: &str) -> Option<ValueExpr> {
 pub(super) fn final_return(root: Syntax<'_>) -> Option<Syntax<'_>> {
     let mut summary = ReturnSummary::new(root);
     let mut active = Vec::new();
-    crate::ast::syntax::walk(root, &mut |node, entering| {
+    crate::ast::syntax::walk_in_order(root, false, &mut |node, entering| {
         if entering {
             let included =
                 node == root || (active.last().copied().unwrap_or(false) && !nested_scope(node));

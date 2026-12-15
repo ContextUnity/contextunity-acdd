@@ -1,7 +1,7 @@
-use crate::commitments::{aggregate_domain_digest, compute_merkle_root, table_hasher, FtsDomain};
+use crate::commitments::{compute_merkle_root, table_hasher, FtsDomain};
 use anyhow::{bail, Context, Result};
 use hashbrown::HashMap;
-use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
+use rusqlite::{params, types::ToSqlOutput, types::ValueRef, Connection, OptionalExtension, ToSql};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +49,12 @@ impl MetadataKey {
     }
 }
 
+impl ToSql for MetadataKey {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        self.as_str().to_sql()
+    }
+}
+
 /// Reads a required value from the SQLite `metadata` table by [`MetadataKey`].
 pub fn read_metadata(conn: &Connection, key: MetadataKey) -> Result<String> {
     read_metadata_optional(conn, key)?
@@ -59,14 +65,14 @@ pub fn read_metadata(conn: &Connection, key: MetadataKey) -> Result<String> {
 pub fn read_metadata_optional(conn: &Connection, key: MetadataKey) -> Result<Option<String>> {
     Ok(conn
         .prepare_cached("SELECT value FROM metadata WHERE key=?1")?
-        .query_row([key.as_str()], |row| row.get(0))
+        .query_row([key], |row| row.get(0))
         .optional()?)
 }
 
 /// Inserts or replaces a value in the SQLite `metadata` table by [`MetadataKey`].
 pub fn write_metadata(conn: &Connection, key: MetadataKey, value: &str) -> Result<()> {
     conn.prepare_cached("INSERT OR REPLACE INTO metadata VALUES(?1,?2)")?
-        .execute(params![key.as_str(), value])?;
+        .execute(params![key, value])?;
     Ok(())
 }
 
@@ -158,12 +164,8 @@ pub(super) fn shape(table: &str) -> (&'static str, &'static str, &'static str) {
 }
 
 #[inline]
-pub(crate) fn encode_text(h: &mut impl sha2::digest::Update, s: &str) {
-    encode_text_bytes(h, s.as_bytes());
-}
-
-#[inline]
-pub(crate) fn encode_text_bytes(h: &mut impl sha2::digest::Update, s: &[u8]) {
+pub(crate) fn encode_text<S: AsRef<[u8]> + ?Sized>(h: &mut impl sha2::digest::Update, s: &S) {
+    let s = s.as_ref();
     h.update(b"t");
     h.update(&(s.len() as u64).to_le_bytes());
     h.update(s);
@@ -645,10 +647,6 @@ pub(super) fn root(conn: &Connection) -> Result<String> {
         metadata.push(row?);
     }
     Ok(compute_merkle_root(&domains, &metadata))
-}
-
-pub(super) fn aggregate(table: &str, leaves: &BTreeMap<String, String>) -> String {
-    aggregate_domain_digest(table, leaves)
 }
 
 fn leaf_owner<'a>(key: &'a str, prefix: &str) -> Result<std::borrow::Cow<'a, str>> {

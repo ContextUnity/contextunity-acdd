@@ -4,7 +4,6 @@
 use super::super::paths::callee_name;
 use super::super::types::{type_expr, type_expr_has_unknown};
 use super::closures::{closure_projection_args, closure_projection_expr};
-use super::evaluated::{kid, Evaluated};
 use crate::ast::syntax::text;
 use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
 use tree_sitter::Node;
@@ -320,7 +319,7 @@ fn call_field_expression_expr(
     function: Node<'_>,
     generic_result: &Option<TypeExpr>,
     source: &str,
-    done: &Evaluated,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> Option<ValueExpr> {
     let receiver = function.child_by_field_name("value")?;
     let member = function.child_by_field_name("field")?;
@@ -330,7 +329,7 @@ fn call_field_expression_expr(
             arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)
         })
     {
-        let inner = kid(done, receiver);
+        let inner = kid(receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -341,7 +340,7 @@ fn call_field_expression_expr(
         });
     }
     if raw_member == "filter_map" && is_filter_map_ok_arg(node, source) {
-        let inner = kid(done, receiver);
+        let inner = kid(receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -361,7 +360,7 @@ fn call_field_expression_expr(
         _ => None,
     };
     if let Some(operation) = string_fallback {
-        let inner = kid(done, receiver);
+        let inner = kid(receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -418,7 +417,7 @@ fn call_field_expression_expr(
             _ => None,
         });
         if let Some(operation) = operation {
-            let inner = kid(done, receiver);
+            let inner = kid(receiver);
             return Some(if matches!(inner, ValueExpr::Unknown) {
                 ValueExpr::Unknown
             } else {
@@ -432,7 +431,7 @@ fn call_field_expression_expr(
     if raw_member == "get"
         && single_arg_node(node).is_some_and(|arg| arg.kind() == "range_expression")
     {
-        let inner = kid(done, receiver);
+        let inner = kid(receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
         } else {
@@ -443,13 +442,13 @@ fn call_field_expression_expr(
         });
     }
     let member_name = raw_member;
-    if let Some(projected) = closure_projection_expr(node, member_name, receiver, source, done) {
+    if let Some(projected) = closure_projection_expr(node, member_name, receiver, source, kid) {
         return Some(projected);
     }
     if member_name == "collect" {
         if let Some(TypeExpr::Applied { args, .. }) = generic_result {
             if let [target_ty] = args.as_slice() {
-                let inner = kid(done, receiver);
+                let inner = kid(receiver);
                 if matches!(inner, ValueExpr::Unknown) || !type_expr_has_unknown(target_ty) {
                     return Some(ValueExpr::Annotated {
                         type_expr: target_ty.clone(),
@@ -478,7 +477,7 @@ fn call_field_expression_expr(
     if !PROJECTION_MEMBERS.contains(&member_name) {
         return None;
     }
-    let inner = kid(done, receiver);
+    let inner = kid(receiver);
     Some(if matches!(inner, ValueExpr::Unknown) {
         ValueExpr::Unknown
     } else {
@@ -489,7 +488,11 @@ fn call_field_expression_expr(
     })
 }
 
-pub(super) fn call_expression_expr(node: Node<'_>, source: &str, done: &Evaluated) -> ValueExpr {
+pub(super) fn call_expression_expr(
+    node: Node<'_>,
+    source: &str,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
+) -> ValueExpr {
     let Some(mut function) = node.child_by_field_name("function") else {
         return ValueExpr::Unknown;
     };
@@ -513,8 +516,7 @@ pub(super) fn call_expression_expr(node: Node<'_>, source: &str, done: &Evaluate
         function = inner;
     }
     if function.kind() == "field_expression" {
-        if let Some(expr) =
-            call_field_expression_expr(node, function, &generic_result, source, done)
+        if let Some(expr) = call_field_expression_expr(node, function, &generic_result, source, kid)
         {
             return expr;
         }
@@ -530,7 +532,7 @@ pub(super) fn call_expression_expr(node: Node<'_>, source: &str, done: &Evaluate
                 | "core::result::Result::Ok"
         ) {
             if let Some(arg) = single_arg_node(node) {
-                let inner = kid(done, arg);
+                let inner = kid(arg);
                 if !matches!(inner, ValueExpr::Unknown) {
                     return ValueExpr::RustProject {
                         value: Box::new(inner),
@@ -569,7 +571,7 @@ pub(super) fn call_expression_expr(node: Node<'_>, source: &str, done: &Evaluate
             function.child_by_field_name("value"),
             function.child_by_field_name("field"),
         ) {
-            let inner = kid(done, receiver);
+            let inner = kid(receiver);
             if !matches!(inner, ValueExpr::Unknown) {
                 let pos = node.start_position();
                 return ValueExpr::Call {

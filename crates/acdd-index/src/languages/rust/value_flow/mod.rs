@@ -1,3 +1,4 @@
+mod closures;
 pub(crate) mod collector;
 mod expr;
 mod macros;

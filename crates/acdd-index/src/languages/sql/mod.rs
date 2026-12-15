@@ -193,10 +193,6 @@ pub fn identifier_keys(name: &str) -> (String, String, bool) {
     (full, short, qualified)
 }
 
-fn identifier_key(name: &str) -> String {
-    identifier_keys(name).0
-}
-
 fn short_name(name: &str) -> &str {
     let mut quoted = false;
     let mut start = 0;
@@ -273,7 +269,7 @@ fn cte_events(
             if close >= end {
                 return None;
             }
-            let key = identifier_key(&name);
+            let key = identifier_keys(&name).0;
             let visible = if recursive { next + 1 } else { close + 1 };
             events.entry(visible).or_default().push((key.clone(), true));
             events.entry(end).or_default().push((key, false));
@@ -635,7 +631,7 @@ pub(super) fn extract_literal(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                 let (path, is_test) = (owner.path.clone(), owner.is_test);
                 let id = format!("{path}:table:{name}");
                 if !facts.nodes.iter().any(|node| node.id == id) {
-                    facts.nodes.push(Node {
+                    facts.push_node(Node {
                         id: id.clone(),
                         kind: crate::models::tags::NodeKind::Table,
                         name: short_name(&name).to_owned(),
@@ -649,7 +645,7 @@ pub(super) fn extract_literal(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
                         details: serde_json::Value::Null,
                         native_semantic: None,
                     });
-                    facts.edges.push(Edge {
+                    facts.push_edge(Edge {
                         src: ctx.owner.into(),
                         dst: id,
                         kind: "contains".into(),
@@ -702,7 +698,7 @@ pub(super) fn extract_macro_type(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts)
     };
     for (name, kind) in extract_embedded_sql_tables(&raw[start + 1..end]) {
         if kind == "queries_table" {
-            facts.references.push(Reference {
+            facts.push_reference(Reference {
                 source: ctx.owner.into(),
                 expression: name,
                 kind: "sql_type_queries_table".into(),
@@ -718,7 +714,7 @@ pub(super) fn extract_macro_type(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts)
 }
 
 fn reference(facts: &mut Facts, owner: &str, name: String, kind: &str, line: usize) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         source: owner.into(),
         expression: name,
         kind: kind.into(),
@@ -821,7 +817,7 @@ fn extract_create_statement(
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         id: id.clone(),
         kind: crate::models::tags::NodeKind::parse(kind).expect("recognized SQL declaration kind"),
         name: short_name(&name).into(),
@@ -835,7 +831,7 @@ fn extract_create_statement(
         details: serde_json::json!({"columns": columns, "primary_key": primary}),
         native_semantic: None,
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: module_owner.to_owned(),
         dst: id.clone(),
         kind: "contains".into(),
@@ -846,7 +842,7 @@ fn extract_create_statement(
     });
     for (column, column_line) in columns.iter().zip(column_lines) {
         let column_id = format!("{path}:column:{name}.{column}");
-        facts.nodes.push(Node {
+        facts.push_node(Node {
             id: column_id.clone(),
             kind: crate::models::tags::NodeKind::Column,
             name: column.clone(),
@@ -860,7 +856,7 @@ fn extract_create_statement(
             details: serde_json::Value::Null,
             native_semantic: None,
         });
-        facts.edges.push(Edge {
+        facts.push_edge(Edge {
             src: id.clone(),
             dst: column_id,
             kind: "contains".into(),
@@ -909,7 +905,7 @@ fn extract_alter_statement(
     }
     let column_id = format!("{path}:column:{name}.{column}");
     let line = statement[column_index].line;
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         id: column_id.clone(),
         kind: crate::models::tags::NodeKind::Column,
         name: column.clone(),
@@ -923,7 +919,7 @@ fn extract_alter_statement(
         details: serde_json::Value::Null,
         native_semantic: None,
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: module_owner.to_owned(),
         dst: column_id,
         kind: "contains".into(),

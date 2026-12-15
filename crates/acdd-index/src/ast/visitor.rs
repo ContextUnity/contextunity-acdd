@@ -1,11 +1,9 @@
-use super::declarations::{
-    commonjs_default_callable, declaration_signature_if_informative, symbol_metadata_details,
-};
-use super::places::PlaceFrames;
-use super::scope_analysis::ScopeAnalysis;
+use super::declarations::{declaration_signature_if_informative, symbol_metadata_details};
+use super::places::{FrameSites, PlaceScopes};
+use super::scope_analysis::{ScopeAnalysis, ScopeEvent};
 use super::syntax::{
-    binding_scope, binding_scope_kind, qualified, text, walk_in_order_with_ancestors,
-    BindingCollector, ScopeBindings,
+    binding_scope_kind, qualified, text, walk_in_order_with_ancestors, BindingCollector,
+    ScopeBindings,
 };
 use crate::languages::{
     context::{FileContext, LanguageContext, RuleIRHandle},
@@ -69,8 +67,6 @@ struct VisitedNode<'a, 'anc> {
 struct ScopeTraversal<'scope, 'a> {
     frames: Vec<ScopeFrame<'a>>,
     scopes: &'scope mut Vec<String>,
-    /// Binding sites behind `mutates` places, one frame per open scope frame.
-    places: PlaceFrames,
     #[cfg(feature = "lang-python")]
     deferred: Vec<PythonAction<'a>>,
 }
@@ -111,8 +107,7 @@ impl SinglePassExtractor<'_> {
         };
         let prepared_root_bindings = self
             .file
-            .root_bindings
-            .take()
+            .take_root_bindings()
             .filter(|(root, _)| *root == node.id())
             .map(|(_, bindings)| bindings);
         let prepared_scope_bindings = if self.profile.id() == "python" {
@@ -151,7 +146,6 @@ impl SinglePassExtractor<'_> {
         let mut scope_traversal = ScopeTraversal {
             frames: Vec::new(),
             scopes,
-            places: PlaceFrames::default(),
             #[cfg(feature = "lang-python")]
             deferred: Vec::new(),
         };
@@ -202,7 +196,7 @@ impl SinglePassExtractor<'_> {
                 scope_traversal.deferred,
                 &lexical,
             );
-            crate::languages::python::finish_class_method_registrations(facts, &lexical);
+            crate::languages::python::extract_class_method_registrations(facts, &lexical);
         } else if let Some(builder) = class_bindings {
             let lexical = builder.finish();
             finish_python_actions(
@@ -212,9 +206,9 @@ impl SinglePassExtractor<'_> {
                 scope_traversal.deferred,
                 &lexical,
             );
-            crate::languages::python::finish_class_method_registrations(facts, &lexical);
+            crate::languages::python::extract_class_method_registrations(facts, &lexical);
         } else if context.language == "python" {
-            crate::languages::python::finish_class_method_registrations(
+            crate::languages::python::extract_class_method_registrations(
                 facts,
                 context.route_context,
             );
@@ -269,7 +263,6 @@ impl SinglePassExtractor<'_> {
             .frames
             .pop_if(|frame| frame.root.id() == node.id())
         {
-            traversal.places.exit();
             let named_scope = frame.name.is_some();
             #[cfg(feature = "lang-python")]
             if context.deferred_python {
@@ -397,7 +390,6 @@ impl SinglePassExtractor<'_> {
         );
         frame.enter(node, node_kind, is_boundary);
         traversal.frames.push(frame);
-        traversal.places.enter(node);
         let Some(module_index) = facts.nodes.iter().position(|n| n.id == owner) else {
             return;
         };
@@ -406,7 +398,7 @@ impl SinglePassExtractor<'_> {
             .last_mut()
             .expect("module frame entered")
             .node_index = Some(module_index);
-        let module = &mut facts.nodes[module_index];
+        let module = &mut facts.nodes_mut()[module_index];
         #[cfg(feature = "lang-python")]
         if context.language == "python" {
             let factories = crate::languages::python::collect_logging_factories(
@@ -443,21 +435,8 @@ impl SinglePassExtractor<'_> {
             module.set_detail(NodeDetailKey::LAZY_EXPORTS, serde_json::Value::Null);
         }
         module.set_detail(NodeDetailKey::EXPORTS, serde_json::Value::Null);
-        let details = module
-            .details
-            .as_object_mut()
-            .expect("module details object");
         let frame = traversal.frames.last_mut().expect("module frame entered");
-        frame.reserved_flow_slot = !details.contains_key(NodeDetailKey::VALUE_FLOW);
-        details
-            .entry(NodeDetailKey::VALUE_FLOW)
-            .or_insert(serde_json::Value::Null);
-        details
-            .entry(NodeDetailKey::BINDINGS)
-            .or_insert_with(|| json!([]));
-        details
-            .entry(NodeDetailKey::REBINDINGS)
-            .or_insert_with(|| json!([]));
+        frame.reserved_flow_slot = module.reserve_scope_slots();
     }
 
     fn record_syntax_diagnostic<'a>(
@@ -476,7 +455,7 @@ impl SinglePassExtractor<'_> {
                 || line_text.contains("readonly (")
         };
         if !is_ts_grammar_gap {
-            facts.errors.push(Diagnostic {
+            facts.push_error(Diagnostic {
                 path: context.path.into(),
                 line: node.start_position().row + context.offset + 1,
                 message: format!(
@@ -599,7 +578,10 @@ impl SinglePassExtractor<'_> {
         if prototype_owner.is_some() {
             details.insert("prototype".into(), json!(true));
         }
-        if language == "javascript" && commonjs_default_callable(node, source) {
+        #[cfg(feature = "lang-typescript")]
+        if language == "javascript"
+            && crate::languages::typescript::commonjs_default_callable(node, source)
+        {
             details.insert("commonjs_default_callable".into(), json!(true));
         }
         let native_semantic = if !metadata.param_types.is_empty() {
@@ -624,7 +606,7 @@ impl SinglePassExtractor<'_> {
             serde_json::Value::Object(details)
         };
         let node_index = facts.nodes.len();
-        facts.nodes.push(Node {
+        facts.push_node(Node {
             native_semantic,
             id: id.clone(),
             kind: crate::models::tags::NodeKind::parse(kind).expect("recognized declaration kind"),
@@ -644,7 +626,7 @@ impl SinglePassExtractor<'_> {
             .last()
             .map_or(owner, |frame| frame.owner.as_ref());
         frame.node_index = Some(node_index);
-        facts.edges.push(Edge {
+        facts.push_edge(Edge {
             src: parent_owner.into(),
             dst: id.clone(),
             kind: "contains".into(),
@@ -670,7 +652,6 @@ impl SinglePassExtractor<'_> {
         frame.metadata_ownership = metadata.object_ownership;
         frame.enter(node, node_kind, is_boundary);
         traversal.frames.push(frame);
-        traversal.places.enter(node);
         traversal.scopes.push(name);
     }
 
@@ -679,7 +660,7 @@ impl SinglePassExtractor<'_> {
         event: VisitedNode<'a, '_>,
         syntax_kind: Option<CompiledSyntaxKind>,
         node_owner: &str,
-        places: &mut PlaceFrames,
+        places: PlaceScopes<'_, ScopeFrame<'a>>,
         facts: &mut Facts,
     ) {
         let (node, node_kind) = (event.node, event.kind);
@@ -711,7 +692,7 @@ impl SinglePassExtractor<'_> {
             .as_ref()
             .is_some_and(|_| syntax_kind.is_some_and(|kind| kind.is_member_access()))
         {
-            facts.references.push(crate::models::Reference {
+            facts.push_reference(crate::models::Reference {
                 source: node_owner.to_owned(),
                 expression: text(node, context.source).into(),
                 kind: "reads".into(),
@@ -830,11 +811,9 @@ impl SinglePassExtractor<'_> {
                 last.enter_metrics(node, node_kind, context);
             }
         }
-        let node_owner = traversal
-            .frames
-            .last()
-            .map_or(owner, |frame| frame.owner.as_ref());
-        let places = &mut traversal.places;
+        let node_owner = traversal.frames.last().map(|frame| frame.owner.clone());
+        let node_owner = node_owner.as_deref().unwrap_or(owner);
+        let places = PlaceScopes(&mut traversal.frames);
         Self::emit_node_references(context, event, syntax_kind, node_owner, places, facts);
     }
 }
@@ -940,43 +919,7 @@ fn finish_python_actions(
         }
     }
     facts.remap_deferred_nodes(base.0, &node_batches);
-    restore_append_order(&mut facts.nodes, base.0, node_batches);
-    restore_append_order(&mut facts.edges, base.1, edge_batches);
-    restore_append_order(&mut facts.references, base.2, reference_batches);
-}
-
-#[cfg(feature = "lang-python")]
-fn restore_append_order<T>(values: &mut Vec<T>, base_len: usize, batches: Vec<(usize, usize)>) {
-    if values.len() == base_len {
-        return;
-    }
-    let append_only =
-        batches
-            .iter()
-            .try_fold((0usize, 0usize), |(total, previous), &(frontier, count)| {
-                if frontier < previous
-                    || frontier > base_len
-                    || (count != 0 && frontier != base_len)
-                {
-                    return None;
-                }
-                total.checked_add(count).map(|total| (total, frontier))
-            });
-    if append_only.is_some_and(|(total, _)| total == values.len() - base_len) {
-        return;
-    }
-    let mut original = std::mem::take(values);
-    let appended = original.split_off(base_len);
-    let mut original = original.into_iter();
-    let mut appended = appended.into_iter();
-    let mut cursor = 0;
-    for (frontier, count) in batches {
-        values.extend(original.by_ref().take(frontier - cursor));
-        cursor = frontier;
-        values.extend(appended.by_ref().take(count));
-    }
-    values.extend(original);
-    debug_assert!(appended.next().is_none());
+    facts.restore_append_order(base, node_batches, edge_batches, reference_batches);
 }
 
 struct ScopeFrame<'a> {
@@ -993,6 +936,18 @@ struct ScopeFrame<'a> {
     metrics: Option<super::fingerprints::CallableMetricsTracker>,
     reserved_flow_slot: bool,
     suspended_at: Option<usize>,
+    /// Binding sites behind `mutates` places that this frame introduces.
+    places: FrameSites,
+}
+impl AsRef<FrameSites> for ScopeFrame<'_> {
+    fn as_ref(&self) -> &FrameSites {
+        &self.places
+    }
+}
+impl AsMut<FrameSites> for ScopeFrame<'_> {
+    fn as_mut(&mut self) -> &mut FrameSites {
+        &mut self.places
+    }
 }
 impl<'a> ScopeFrame<'a> {
     fn new(
@@ -1015,7 +970,7 @@ impl<'a> ScopeFrame<'a> {
                 .filter(|_| {
                     prepared_bindings.is_none()
                         && !(context.deferred_python
-                            && (root.id() == context.root_id || binding_scope(root)))
+                            && (root.id() == context.root_id || binding_scope_kind(root.kind())))
                 })
                 .map(|kind| BindingCollector::new_with_kind(root, context.source, kind)),
             prepared_bindings,
@@ -1039,6 +994,7 @@ impl<'a> ScopeFrame<'a> {
             metrics: is_callable.then(super::fingerprints::CallableMetricsTracker::default),
             reserved_flow_slot: false,
             suspended_at: None,
+            places: FrameSites::new(root),
         }
     }
     fn enter_metrics(&mut self, node: Syntax<'a>, node_kind: &str, context: &VisitContext<'_>) {
@@ -1063,7 +1019,7 @@ impl<'a> ScopeFrame<'a> {
             bindings.enter_with_kind(node, node_kind);
         }
         if let Some(analysis) = &mut self.analysis {
-            analysis.enter_with_kind(node, node_kind);
+            analysis.visit(ScopeEvent::Enter(node, node_kind));
         }
         if is_boundary && node.id() != self.root.id() {
             self.suspended_at = Some(node.id());
@@ -1072,20 +1028,20 @@ impl<'a> ScopeFrame<'a> {
     fn observe_module_event(&mut self, node: Syntax<'a>, entering: bool) {
         if self.root.kind() == "module" {
             if let Some(analysis) = &mut self.analysis {
-                analysis.observe_module_event(node, entering);
+                analysis.visit(ScopeEvent::Module(node, entering));
             }
         }
     }
     fn enter_suspended(&mut self, node: Syntax<'a>) {
         if let Some(analysis) = &mut self.analysis {
-            analysis.enter_suspended(node);
+            analysis.visit(ScopeEvent::EnterSuspended(node));
         }
     }
     fn exit(&mut self, node: Syntax<'a>) {
         if let Some(suspended_at) = self.suspended_at {
             if suspended_at != node.id() {
                 if let Some(analysis) = &mut self.analysis {
-                    analysis.exit_suspended(node);
+                    analysis.visit(ScopeEvent::ExitSuspended(node));
                 }
                 return;
             }
@@ -1095,7 +1051,7 @@ impl<'a> ScopeFrame<'a> {
             bindings.exit();
         }
         if let Some(analysis) = &mut self.analysis {
-            analysis.exit(node);
+            analysis.visit(ScopeEvent::Exit(node));
         }
     }
     fn prepare_publication(
@@ -1216,13 +1172,14 @@ fn retain_scope_framework_facts(facts: &mut Vec<crate::semantic::FrameworkFact>)
     });
 }
 
-fn merge_legacy_framework_array<T: serde::de::DeserializeOwned>(
+fn merge_legacy_framework_array<
+    T: serde::de::DeserializeOwned + Into<crate::semantic::FrameworkFact>,
+>(
     flow: &mut crate::semantic::ValueFlowFacts,
     raw_flow: &serde_json::Value,
     key: &str,
     label: &str,
     is_kind: impl Fn(&crate::semantic::FrameworkFact) -> bool,
-    push: impl Fn(&mut crate::semantic::ValueFlowFacts, T),
 ) {
     let Some(value) = raw_flow.get(key) else {
         return;
@@ -1234,7 +1191,7 @@ fn merge_legacy_framework_array<T: serde::de::DeserializeOwned>(
     let entries: Vec<T> = serde_json::from_value(value.clone())
         .unwrap_or_else(|err| panic!("parser-owned {label}: {err}"));
     for entry in entries {
-        push(flow, entry);
+        flow.push(entry);
     }
 }
 
@@ -1263,37 +1220,33 @@ fn merge_scope_projections(
         return;
     }
     let raw_flow = node.detail_entry(NodeDetailKey::VALUE_FLOW);
-    merge_legacy_framework_array(
+    merge_legacy_framework_array::<crate::semantic::ComponentConfigurationFact>(
         flow,
         raw_flow,
         "component_configurations",
         "typed component configurations",
         |f| matches!(f, crate::semantic::FrameworkFact::ComponentConfiguration(_)),
-        |flow, fact| flow.push_component_configuration(fact),
     );
-    merge_legacy_framework_array(
+    merge_legacy_framework_array::<crate::semantic::SymbolAttachmentFact>(
         flow,
         raw_flow,
         "symbol_attachments",
         "symbol attachments",
         |f| matches!(f, crate::semantic::FrameworkFact::SymbolAttachment(_)),
-        |flow, fact| flow.push_symbol_attachment(fact),
     );
-    merge_legacy_framework_array(
+    merge_legacy_framework_array::<crate::semantic::NamedBindingFact>(
         flow,
         raw_flow,
         "named_bindings",
         "named bindings",
         |f| matches!(f, crate::semantic::FrameworkFact::NamedBinding(_)),
-        |flow, fact| flow.push_named_binding(fact),
     );
-    merge_legacy_framework_array(
+    merge_legacy_framework_array::<crate::semantic::EndpointRequestFact>(
         flow,
         raw_flow,
         "endpoint_requests",
         "endpoint requests",
         |f| matches!(f, crate::semantic::FrameworkFact::EndpointRequest(_)),
-        |flow, fact| flow.push_endpoint_request(fact),
     );
     if raw_flow["fact_limit_exceeded"] == true {
         flow.fact_limit_exceeded = true;
@@ -1411,11 +1364,11 @@ fn write_scope_flow(
     let mut fact_limit_exceeded = boxed.fact_limit_exceeded;
     if let Some(flows) = state.flows.as_mut() {
         set_optional_json_detail(node, NodeDetailKey::VALUE_FLOW, None);
-        flows.insert_boxed(node.id.clone(), boxed);
+        flows.insert(node.id.clone(), boxed);
         fact_limit_exceeded |= is_overflow(flows.state(node));
     } else if context.profile.typed_scope_projections() {
         let mut validated = FlowStore::default();
-        validated.insert_boxed(node.id.clone(), boxed);
+        validated.insert(node.id.clone(), boxed);
         fact_limit_exceeded |= is_overflow(validated.state(node));
         node.set_detail(
             NodeDetailKey::VALUE_FLOW,
@@ -1517,14 +1470,13 @@ impl ScopePublication<'_> {
             set_optional_json_detail(node, NodeDetailKey::VALUE_FLOW, None);
         }
 
-        if !node.details.is_object() {
-            node.details = json!({});
-        }
-        if let Some(metrics) = metrics {
-            metrics.publish(node, &mut facts.statement_fingerprints);
-        }
+        node.ensure_details_object();
+        let fingerprints = metrics.and_then(|metrics| metrics.publish(node));
         if fact_limit_exceeded {
             node.set_detail(NodeDetailKey::FACT_LIMIT_EXCEEDED, json!(true));
+        }
+        if let Some(entry) = fingerprints {
+            facts.push_fingerprints(entry);
         }
         if let Some(exports) = visibility_exports.as_deref() {
             context

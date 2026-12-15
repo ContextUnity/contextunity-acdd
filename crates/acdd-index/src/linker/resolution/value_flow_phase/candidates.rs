@@ -227,13 +227,16 @@ fn builtin_origin_and_evidence<'a, 'file, 'res>(
             )
         })
         .or_else(|| {
-            ctx.configured_autoimport(q.expression).then(|| {
-                ctx.input
-                    .semantic_context
-                    .autoimport_evidence(ctx.path, q.expression)
-                    .unwrap_or("configured runtime")
-                    .to_owned()
-            })
+            ctx.input
+                .semantic_context
+                .autoimport(ctx.path, q.expression)
+                .then(|| {
+                    ctx.input
+                        .semantic_context
+                        .autoimport_evidence(ctx.path, q.expression)
+                        .unwrap_or("configured runtime")
+                        .to_owned()
+                })
         })
     {
         let evidence = format!("{origin} built-in: {}", q.expression);

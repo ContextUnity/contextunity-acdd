@@ -71,12 +71,33 @@ pub struct SemanticIdentity {
     pub path: String,
 }
 
+impl SemanticIdentity {
+    /// Stable dependency key of this identity.
+    pub fn dependency_key(&self) -> String {
+        format!(
+            "semantic:{}",
+            acdd_core::format::sha256_serde_json_hex(self).expect("identity serializes")
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SemanticOccurrence {
     pub owner_id: String,
     pub line: usize,
     pub column: usize,
+}
+
+impl SemanticOccurrence {
+    /// Renames the owner through `ids`; reports whether it changed.
+    pub(crate) fn remap_owner(&mut self, ids: &std::collections::HashMap<String, String>) -> bool {
+        let Some(replacement) = ids.get(&self.owner_id) else {
+            return false;
+        };
+        self.owner_id.clone_from(replacement);
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,4 +132,26 @@ pub struct SemanticFact {
     pub occurrence: SemanticOccurrence,
     pub expression: String,
     pub role: SemanticFactRole,
+}
+
+impl SemanticFact {
+    /// Renames the owner ids this fact refers to through `ids`, dropping the original JSON when any changed.
+    pub(crate) fn remap_owners(
+        &mut self,
+        ids: &std::collections::HashMap<String, String>,
+        original: &mut Option<serde_json::Value>,
+    ) {
+        use crate::typed_facts::flow_store::remap_identifier;
+        let mut changed = self.occurrence.remap_owner(ids);
+        changed |= match &mut self.role {
+            SemanticFactRole::FileProvider { target } => remap_identifier(target, ids),
+            SemanticFactRole::CallToFile { import_owner, .. } => {
+                remap_identifier(import_owner, ids)
+            }
+            _ => false,
+        };
+        if changed {
+            *original = None;
+        }
+    }
 }

@@ -2,8 +2,8 @@
 //!
 //! Each language profile declares its syntax as data ([`PlaceVocab`]); this module holds no
 //! node-kind, field-name, operator or method-name literals. A written place is a root binding
-//! occurrence plus ordered projections. Binding sites live in the [`PlaceFrames`] of the extracted
-//! tree, one frame per extractor scope frame. A write resolves its root to the nearest live site by
+//! occurrence plus ordered projections. Every extractor scope frame carries the binding sites it
+//! introduces ([`FrameSites`]), read through the open frame stack ([`PlaceScopes`]). A write resolves its root to the nearest live site by
 //! position, splices aliases by binding identity, and drops writes it cannot attribute.
 
 use super::syntax::{binding_names, text, Syntax};
@@ -64,6 +64,7 @@ pub(crate) struct Place {
     borrowed: bool,
 }
 
+/// A recorded site: the stack depth of its frame, which outlives every alias naming the site.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct SiteId {
     frame: usize,
@@ -86,20 +87,27 @@ struct Site {
     origin: Origin,
 }
 
-#[derive(Debug, Default)]
-struct FrameSites {
-    serial: usize,
+/// The binding sites one extractor scope frame introduces; they close with the frame.
+#[derive(Debug)]
+pub(crate) struct FrameSites {
     /// Id of the syntax node that opened the frame.
     root: usize,
     sites: HashMap<String, Vec<Site>>,
 }
 
-/// Binding sites of the tree being extracted, one frame per open extractor scope frame.
-#[derive(Debug, Default)]
-pub(crate) struct PlaceFrames {
-    stack: Vec<FrameSites>,
-    opened: usize,
+impl FrameSites {
+    /// The sites of the frame `root` opens.
+    pub(crate) fn new(root: Syntax<'_>) -> Self {
+        let sites = HashMap::new();
+        Self {
+            root: root.id(),
+            sites,
+        }
+    }
 }
+
+/// The open extractor scope frames, innermost last, read through the sites each one carries.
+pub(crate) struct PlaceScopes<'s, F>(pub(crate) &'s mut [F]);
 
 /// How far a binding reaches.
 #[derive(Debug)]
@@ -295,7 +303,7 @@ impl PlaceVocab {
 
     /// The place a binder's value may alias for `pattern`, marked `borrowed` when it aliases
     /// whatever its root binds; an unmarked one (a reference moved on, possibly through iterator
-    /// adapters) aliases only when its root resolves through an alias ([`PlaceFrames::origin`]).
+    /// adapters) aliases only when its root resolves through an alias ([`PlaceScopes::origin`]).
     fn origin(
         &self,
         binder: &Binder,
@@ -511,38 +519,22 @@ fn project(mut resolved: Vec<Seg>, segs: Vec<Seg>, aliased: bool) -> Option<Vec<
     Some(resolved)
 }
 
-impl PlaceFrames {
-    /// Opens the binding frame of the extractor scope frame `root` opens.
-    pub(crate) fn enter(&mut self, root: Syntax<'_>) {
-        self.stack.push(FrameSites {
-            serial: self.opened,
-            root: root.id(),
-            sites: HashMap::new(),
-        });
-        self.opened += 1;
-    }
-
-    pub(crate) fn exit(&mut self) {
-        self.stack.pop();
+impl<F: AsRef<FrameSites> + AsMut<FrameSites>> PlaceScopes<'_, F> {
+    fn frames(&self) -> impl DoubleEndedIterator<Item = &FrameSites> + ExactSizeIterator {
+        self.0.iter().map(AsRef::as_ref)
     }
 
     /// The nearest live site of `name` at byte `at`, searching enclosing frames outward.
     fn lookup(&self, name: &str, at: usize) -> Option<(SiteId, &Site)> {
-        self.stack.iter().rev().find_map(|frame| {
-            let sites = frame.sites.get(name)?;
+        self.frames().enumerate().rev().find_map(|(frame, sites)| {
+            let sites = sites.sites.get(name)?;
             let index = sites.iter().rposition(|s| s.from <= at && at < s.until)?;
-            Some((
-                SiteId {
-                    frame: frame.serial,
-                    index,
-                },
-                &sites[index],
-            ))
+            Some((SiteId { frame, index }, &sites[index]))
         })
     }
 
     fn site(&self, name: &str, id: SiteId) -> Option<&Site> {
-        let frame = self.stack.iter().find(|frame| frame.serial == id.frame)?;
+        let frame = self.0.get(id.frame)?.as_ref();
         frame.sites.get(name)?.get(id.index)
     }
 
@@ -578,11 +570,8 @@ impl PlaceFrames {
         (node, ancestors): (Syntax<'_>, &[Syntax<'_>]),
         (value, source): (Option<Syntax<'_>>, &str),
     ) {
-        let opened = self
-            .stack
-            .last()
-            .is_some_and(|frame| frame.root == node.id());
-        let depth = self.stack.len() - usize::from(opened && binder.role == Role::Declared);
+        let opened = self.frames().last().is_some_and(|f| f.root == node.id());
+        let depth = self.0.len() - usize::from(opened && binder.role == Role::Declared);
         let patterns = binder
             .patterns
             .iter()
@@ -607,8 +596,7 @@ impl PlaceFrames {
                 let origin = self.origin(&binder.role, alias.filter(|_| single));
                 for name in names {
                     let until = self.until(binder, name, (node, ancestors));
-                    let Some(frame) = depth.checked_sub(1).and_then(|i| self.stack.get_mut(i))
-                    else {
+                    let Some(frame) = depth.checked_sub(1).and_then(|i| self.0.get_mut(i)) else {
                         return;
                     };
                     let origin = origin.clone();
@@ -617,7 +605,12 @@ impl PlaceFrames {
                         until,
                         origin,
                     };
-                    frame.sites.entry(name.to_owned()).or_default().push(site);
+                    frame
+                        .as_mut()
+                        .sites
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(site);
                 }
             }
         }
@@ -684,7 +677,7 @@ impl PlaceFrames {
             return None;
         }
         if found.is_some_and(|(_, site)| matches!(site.origin, Origin::Value)) {
-            let shadows_param = self.stack.iter().any(|frame| {
+            let shadows_param = self.frames().any(|frame| {
                 frame
                     .sites
                     .get(&root)

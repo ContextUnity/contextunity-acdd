@@ -18,25 +18,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Compiled canonical matcher for adapter `sensitive` glob patterns (`INV-SINGLE-OWNER`).
-pub struct SensitivePathMatcher {
-    matcher: PathPatterns,
-}
-
-impl SensitivePathMatcher {
-    /// Compiles `patterns` using the requested volume case-sensitivity semantics.
-    pub fn new(patterns: &[String], case_insensitive: bool) -> Result<Self> {
-        Ok(Self {
-            matcher: PathPatterns::gitignore(patterns, case_insensitive)?,
-        })
-    }
-
-    /// Returns `true` when `path` or any parent directory matches the sensitive policy.
-    pub fn is_sensitive(&self, path: &str) -> bool {
-        self.matcher.matches_path_or_parents(path)
-    }
-}
-
 /// Built-in reader denials (VCS internals, dotenv secrets, engine SQLite state, debug command logs).
 /// Compiled as a separate matcher that is consulted before user `sensitive` patterns, so configured
 /// `!` negations can add exceptions among user rules but never re-allow a built-in denial.
@@ -71,7 +52,7 @@ pub fn check_sensitive_path_with_case(
     let builtin = BUILTIN_SENSITIVE_PATTERNS.map(String::from);
     for patterns in [&builtin[..], &adapter.sensitive[..]] {
         ensure!(
-            !SensitivePathMatcher::new(patterns, case_insensitive)?.is_sensitive(&rel),
+            !PathPatterns::gitignore(patterns, case_insensitive)?.matches_path_or_parents(&rel),
             "SENSITIVE_FILE: blocked by sensitive policy"
         );
     }
@@ -80,7 +61,7 @@ pub fn check_sensitive_path_with_case(
 
 /// Combined canonical sensitive-path and [`WorkspacePathPolicy`] exposure filter for Git diagnostics.
 pub struct PathExposureFilter {
-    sensitive: SensitivePathMatcher,
+    sensitive: PathPatterns,
     policy: WorkspacePathPolicy,
     fingerprint: String,
 }
@@ -93,7 +74,7 @@ impl PathExposureFilter {
         policy: Option<&WorkspacePathPolicy>,
     ) -> Result<Self> {
         let case_insensitive = is_case_insensitive_volume(root);
-        let sensitive = SensitivePathMatcher::new(&adapter.sensitive, case_insensitive)?;
+        let sensitive = PathPatterns::gitignore(&adapter.sensitive, case_insensitive)?;
         let policy = policy.cloned().unwrap_or_default();
         let bytes = serde_json::to_vec(&json!({
             "case_insensitive": case_insensitive,
@@ -124,7 +105,8 @@ impl PathExposureFilter {
         if lower == ".acdd" || lower.starts_with(".acdd/") {
             return false;
         }
-        self.policy.is_candidate_included(&normalized) && !self.sensitive.is_sensitive(&normalized)
+        self.policy.is_candidate_included(&normalized)
+            && !self.sensitive.matches_path_or_parents(&normalized)
     }
 
     /// Returns all indexed `path_dictionary.path_id` entries excluded by this filter.

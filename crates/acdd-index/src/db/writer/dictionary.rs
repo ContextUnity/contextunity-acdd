@@ -127,15 +127,7 @@ impl<'conn> SharedKeyCache<'conn> {
         Ok(())
     }
 
-    pub fn get_or_insert(&mut self, key: &str) -> Result<i64> {
-        self.get_or_insert_value(key, None)
-    }
-
-    pub(super) fn get_or_insert_node(&mut self, key: &str, node_id: i64) -> Result<i64> {
-        self.get_or_insert_value(key, Some(node_id))
-    }
-
-    fn get_or_insert_value(&mut self, key: &str, node_id: Option<i64>) -> Result<i64> {
+    pub(super) fn get_or_insert_value(&mut self, key: &str, node_id: Option<i64>) -> Result<i64> {
         if let Some(&hash) = self.cache.get(key) {
             return Ok(hash);
         }

@@ -76,7 +76,7 @@ pub(super) fn with_rules<R>(f: impl FnOnce(&LanguageContext) -> R) -> Option<R> 
 pub(super) fn clear(facts: &mut Facts) {
     STATE.with(|c| {
         if let Some(s) = c.borrow_mut().take() {
-            facts.activation_signals.syntax_attributes.extend(s.signals);
+            facts.activation_signals.record(s.signals);
         }
     });
 }
@@ -97,54 +97,54 @@ pub(super) fn scope_active(frames: &[RegistrationScopeFrame]) -> &[RegistrationS
     &frames[start..]
 }
 
-pub(super) fn populate_scope_items(
-    frame: &mut RegistrationScopeFrame,
-    node: Syntax<'_>,
-    src: &str,
-) {
-    let mut c = node.walk();
-    for item in node.named_children(&mut c) {
-        if item.kind() == "use_declaration" {
-            let Some(arg) = item.child_by_field_name("argument") else {
+impl RegistrationScopeFrame {
+    pub(super) fn populate(&mut self, node: Syntax<'_>, src: &str) {
+        let mut c = node.walk();
+        for item in node.named_children(&mut c) {
+            if item.kind() == "use_declaration" {
+                let Some(arg) = item.child_by_field_name("argument") else {
+                    continue;
+                };
+                let mut pairs = Vec::new();
+                super::patterns::collect_use(arg, src, "", &mut pairs);
+                for (full, alias) in pairs {
+                    if alias == "*" {
+                        if let Some(p) = full.strip_suffix("::*") {
+                            self.wildcards.push(p.to_owned());
+                        }
+                    } else {
+                        self.imports.entry(alias).or_default().push(full);
+                    }
+                }
+                continue;
+            }
+            let Some(name) = field(item, src, "name") else {
                 continue;
             };
-            let mut pairs = Vec::new();
-            super::patterns::collect_use(arg, src, "", &mut pairs);
-            for (full, alias) in pairs {
-                if alias == "*" {
-                    if let Some(p) = full.strip_suffix("::*") {
-                        frame.wildcards.push(p.to_owned());
-                    }
-                } else {
-                    frame.imports.entry(alias).or_default().push(full);
-                }
-            }
-            continue;
+            let bit = match item.kind() {
+                "mod_item" => NS_MOD,
+                "macro_definition" => NS_MACRO,
+                "struct_item" | "enum_item" | "type_item" | "trait_item" => NS_TYPE,
+                "function_item" | "const_item" | "static_item" => NS_VALUE,
+                _ => continue,
+            };
+            *self.locals.entry(name.to_owned()).or_default() |= bit;
         }
-        let Some(name) = field(item, src, "name") else {
-            continue;
-        };
-        let bit = match item.kind() {
-            "mod_item" => NS_MOD,
-            "macro_definition" => NS_MACRO,
-            "struct_item" | "enum_item" | "type_item" | "trait_item" => NS_TYPE,
-            "function_item" | "const_item" | "static_item" => NS_VALUE,
-            _ => continue,
-        };
-        *frame.locals.entry(name.to_owned()).or_default() |= bit;
+    }
+
+    pub(super) fn has_local(&self, name: &str, bit: u8) -> bool {
+        self.locals.get(name).is_some_and(|m| m & bit != 0)
+    }
+
+    pub(super) fn bind(&mut self, name: String, rules: Vec<usize>) {
+        self.bindings.insert(name, rules);
     }
 }
 
-pub(super) fn frame_has_local(frame: &RegistrationScopeFrame, name: &str, bit: u8) -> bool {
-    frame.locals.get(name).is_some_and(|m| m & bit != 0)
-}
-
 pub(super) fn scope_crate_shadowed(frames: &[RegistrationScopeFrame], path: &str) -> bool {
-    path.split("::").next().is_some_and(|r| {
-        scope_active(frames)
-            .iter()
-            .any(|f| frame_has_local(f, r, NS_MOD))
-    })
+    path.split("::")
+        .next()
+        .is_some_and(|r| scope_active(frames).iter().any(|f| f.has_local(r, NS_MOD)))
 }
 
 pub(super) fn frame_unique_import<'f>(
@@ -178,7 +178,7 @@ pub(super) fn resolve_scope_member<'b>(
     if let Some((head, rest)) = s.split_once("::") {
         let mut base = None;
         for f in active.iter().rev() {
-            if frame_has_local(f, head, NS_MOD) {
+            if f.has_local(head, NS_MOD) {
                 return None;
             }
             if f.imports.contains_key(head) {
@@ -194,7 +194,7 @@ pub(super) fn resolve_scope_member<'b>(
         return match_path(&exp);
     }
     for f in active.iter().rev() {
-        let shadowed = frame_has_local(f, s, ns) || (ns == NS_VALUE && f.bindings.contains_key(s));
+        let shadowed = f.has_local(s, ns) || (ns == NS_VALUE && f.bindings.contains_key(s));
         if shadowed {
             return None;
         }
@@ -227,14 +227,6 @@ impl<'a> FileAnalyzer<'a> {
         scope_active(&self.frames)
     }
 
-    fn populate_items(frame: &mut RegistrationScopeFrame, node: Syntax<'_>, src: &str) {
-        populate_scope_items(frame, node, src);
-    }
-
-    fn has_local(frame: &RegistrationScopeFrame, name: &str, bit: u8) -> bool {
-        frame_has_local(frame, name, bit)
-    }
-
     fn resolve_member<'b>(
         &self,
         raw: &str,
@@ -246,9 +238,11 @@ impl<'a> FileAnalyzer<'a> {
     }
 
     fn is_local_handler(&self, id: &str) -> bool {
-        self.active().iter().enumerate().rev().any(|(i, f)| {
-            f.bindings.contains_key(id) || (i > 0 && Self::has_local(f, id, NS_VALUE))
-        })
+        self.active()
+            .iter()
+            .enumerate()
+            .rev()
+            .any(|(i, f)| f.bindings.contains_key(id) || (i > 0 && f.has_local(id, NS_VALUE)))
     }
 
     fn lookup_binding(&self, id: &str) -> Vec<usize> {
@@ -256,7 +250,7 @@ impl<'a> FileAnalyzer<'a> {
             if let Some(r) = f.bindings.get(id) {
                 return r.clone();
             }
-            if Self::has_local(f, id, NS_VALUE) {
+            if f.has_local(id, NS_VALUE) {
                 return Vec::new();
             }
         }
@@ -375,13 +369,11 @@ impl<'a> FileAnalyzer<'a> {
         if pat.kind() == "identifier"
             || (!s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_'))
         {
-            frame.bindings.insert(s.to_owned(), rules);
+            frame.bind(s.to_owned(), rules);
             return;
         }
-        super::patterns::bindings(pat, |id| {
-            frame
-                .bindings
-                .insert(text(id, self.src).to_owned(), Vec::new());
+        crate::ast::syntax::rust_pattern_bindings(pat, |id| {
+            frame.bind(text(id, self.src).to_owned(), Vec::new());
         });
     }
 
@@ -614,7 +606,7 @@ impl<'a> FileAnalyzer<'a> {
             is_mod,
             ..Default::default()
         };
-        Self::populate_items(&mut frame, node, self.src);
+        frame.populate(node, self.src);
         self.frames.push(frame);
         self.visit_children(node);
         self.frames.pop();

@@ -58,6 +58,17 @@ pub(super) struct PreparedEdge<'a> {
     pub(super) count: i64,
 }
 
+impl PreparedEdge<'_> {
+    /// Counts one more occurrence of the same edge.
+    pub(super) fn record_occurrence(&mut self) -> Result<()> {
+        self.count = self
+            .count
+            .checked_add(1)
+            .context("edge occurrence count overflow")?;
+        Ok(())
+    }
+}
+
 impl<'a> PreparedGraph<'a> {
     pub(super) fn new(
         graph: &'a CompactGraph,
@@ -103,10 +114,7 @@ impl<'a> PreparedGraph<'a> {
             let key = (src_hash, edge.kind.as_str(), dst_hash);
             if let Some(&index) = indexes.get(&key) {
                 let row: &mut PreparedEdge<'a> = &mut unique_edges[index];
-                row.count = row
-                    .count
-                    .checked_add(1)
-                    .context("edge occurrence count overflow")?;
+                row.record_occurrence()?;
             } else {
                 indexes.insert(key, unique_edges.len());
                 unique_edges.push(PreparedEdge {
@@ -278,10 +286,6 @@ pub(super) struct CachedNodePath {
 }
 
 impl CachedNodePath {
-    pub(super) fn new(id: &str, path: String) -> Self {
-        Self::from_shared(id, Arc::<str>::from(path))
-    }
-
     pub(super) fn from_shared(id: &str, path: Arc<str>) -> Self {
         Self {
             node_hash: stable_hash64(id),
@@ -312,7 +316,7 @@ pub(super) fn graph_endpoint_hashes(
         .optional()?;
     let node = node_paths
         .entry(Cow::Owned(endpoint.to_owned()))
-        .or_insert_with(|| path.map(|path| CachedNodePath::new(endpoint, path)));
+        .or_insert_with(|| path.map(|path| CachedNodePath::from_shared(endpoint, Arc::from(path))));
     let node = node
         .as_ref()
         .with_context(|| format!("edge {kind} has missing endpoint {endpoint}"))?;

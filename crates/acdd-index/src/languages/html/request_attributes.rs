@@ -137,8 +137,7 @@ pub(super) fn extract_request_attributes(
             "url_status".into(),
             json!(request_url_status(attribute.value, namespace)),
         );
-        facts.pending_flow_nodes.push(facts.nodes.len());
-        facts.nodes.push(source_node(
+        facts.push_deferred_node(source_node(
             path,
             "html",
             NodeFields {
@@ -151,7 +150,7 @@ pub(super) fn extract_request_attributes(
                 details: Value::Object(details),
             },
         ));
-        facts.edges.push(crate::models::Edge {
+        facts.push_edge(crate::models::Edge {
             src: format!("module:{path}"),
             dst: id,
             kind: "contains".into(),
@@ -169,8 +168,7 @@ pub(super) fn extract_request_attributes(
             crate::models::details::NodeDetailKey::REQUEST_NODE_ROLE.into(),
             json!(context_node),
         );
-        facts.pending_flow_nodes.push(facts.nodes.len());
-        facts.nodes.push(source_node(
+        facts.push_deferred_node(source_node(
             path,
             "html",
             NodeFields {
@@ -183,7 +181,7 @@ pub(super) fn extract_request_attributes(
                 details: Value::Object(context),
             },
         ));
-        facts.edges.push(crate::models::Edge {
+        facts.push_edge(crate::models::Edge {
             src: format!("module:{path}"),
             dst: id,
             kind: "contains".into(),

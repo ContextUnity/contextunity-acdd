@@ -99,7 +99,7 @@ pub(crate) fn client_call(
                 && existing.kind == reference.kind
                 && existing.expression == reference.expression
         }) {
-            facts.references.push(reference);
+            facts.push_reference(reference);
         }
     }
 }

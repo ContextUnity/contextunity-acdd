@@ -162,7 +162,8 @@ impl LanguageProfile for Bash {
     }
 
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        if !command_name(ctx).is_some_and(|cmd| matches!(cmd, "source" | ".")) {
+        let command = field(ctx.node, ctx.source, "name").map(str::trim);
+        if !(ctx.node.kind() == "command" && matches!(command, Some("source" | "."))) {
             return;
         }
         let Some(arg) = ctx.node.child_by_field_name("argument") else {
@@ -181,8 +182,11 @@ impl LanguageProfile for Bash {
     }
 
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        let Some(cmd) =
-            command_name(ctx).filter(|cmd| !cmd.is_empty() && !matches!(*cmd, "source" | "."))
+        let Some(cmd) = field(ctx.node, ctx.source, "name")
+            .map(str::trim)
+            .filter(|cmd| {
+                ctx.node.kind() == "command" && !cmd.is_empty() && !matches!(*cmd, "source" | ".")
+            })
         else {
             return;
         };
@@ -194,12 +198,6 @@ impl LanguageProfile for Bash {
                 .all(|c| c.is_alphanumeric() || "_-.:/".contains(c)),
         );
     }
-}
-
-fn command_name<'a>(ctx: &SyntaxContext<'a, '_>) -> Option<&'a str> {
-    (ctx.node.kind() == "command")
-        .then(|| field(ctx.node, ctx.source, "name").map(str::trim))
-        .flatten()
 }
 
 /// Language profiles provided by this module.

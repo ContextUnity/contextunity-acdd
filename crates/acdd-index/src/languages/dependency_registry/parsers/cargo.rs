@@ -30,7 +30,7 @@ impl ManifestParser for CargoParser {
                         .chars()
                         .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'));
                 if valid_package_name {
-                    parsed.own_packages.push(name.to_owned());
+                    parsed.push_own_package(name);
                     package_name = Some(name.to_owned());
                 }
             }
@@ -93,7 +93,7 @@ impl ManifestParser for CargoParser {
             })
             .flatten();
 
-        parsed.rust_info = Some(RustManifestInfo {
+        parsed.set_rust_info(RustManifestInfo {
             package_library,
             root_crate: resolved_crate,
         });
@@ -116,7 +116,7 @@ impl ManifestParser for CargoParser {
         deps.retain(|name| !name.is_empty());
         deps.sort_unstable();
         deps.dedup();
-        parsed.dependencies = deps;
+        parsed.extend_dependencies(deps);
         parsed
     }
 }

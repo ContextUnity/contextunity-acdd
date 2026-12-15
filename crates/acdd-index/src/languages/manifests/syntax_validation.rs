@@ -1,7 +1,8 @@
-use super::activation::{parse_language, ActivationCondition};
+use super::activation::ActivationCondition;
 use super::projections::Api;
 use super::syntax::*;
 use crate::models::tags::LanguageId;
+use anyhow::Context;
 use anyhow::{ensure, Result};
 
 impl SyntaxRule {
@@ -17,7 +18,7 @@ impl SyntaxRule {
             !self.id.trim().is_empty(),
             "syntax rule id must be nonempty"
         );
-        let lang = parse_language(&self.language)?;
+        let lang = LanguageId::parse(&self.language).context("unsupported manifest language")?;
         ensure!(
             crate::languages::types::profile_available(lang.as_str()),
             "unsupported syntax language"

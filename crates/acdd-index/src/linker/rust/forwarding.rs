@@ -983,7 +983,7 @@ pub(crate) struct RustForwarding<'a> {
 
 impl crate::languages::profile::LanguageImportState for RustForwarding<'_> {
     fn module_path_visible(&self, namespace: &str, requester: &str) -> bool {
-        RustForwarding::module_path_visible(self, namespace, requester)
+        self.module_visibility.visible(namespace, requester)
     }
 
     fn resolve_path<'r>(
@@ -1235,17 +1235,13 @@ impl<'a> RustForwarding<'a> {
         &self.exports
     }
 
-    pub(crate) fn module_path_visible(&self, namespace: &str, requester: &str) -> bool {
-        self.module_visibility.visible(namespace, requester)
-    }
-
     pub(crate) fn targets<'forwarding>(
         &'forwarding self,
         module: &Node,
         name: &str,
         requester: &str,
     ) -> &'forwarding [&'a Node] {
-        if !self.module_path_visible(&module.qualname, requester) {
+        if !self.module_visibility.visible(&module.qualname, requester) {
             return &[];
         }
         self.targets_in_accessible_module(module, name, requester)
@@ -1300,7 +1296,7 @@ impl<'a> RustForwarding<'a> {
     where
         'a: 'n,
     {
-        if !self.module_path_visible(&module.qualname, requester) {
+        if !self.module_visibility.visible(&module.qualname, requester) {
             return Vec::new();
         }
         let segments: Vec<&str> = tail.split('.').collect();
@@ -1391,7 +1387,7 @@ impl<'a> RustForwarding<'a> {
         module: &Node,
         requester: &str,
     ) -> impl Iterator<Item = (&'a str, &'s [&'a Node])> + 's {
-        let visible = self.module_path_visible(&module.qualname, requester);
+        let visible = self.module_visibility.visible(&module.qualname, requester);
         let bindings = if requester == module.qualname || is_descendant_module(requester, module) {
             &self.private
         } else {

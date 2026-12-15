@@ -135,7 +135,7 @@ pub(crate) fn hydrate_statement_skeletons(facts: &mut Facts, blob: &[u8]) -> boo
     for (node_id, skeletons) in &decoded {
         by_node.insert(node_id.as_str(), skeletons.as_slice());
     }
-    for entry in &mut facts.statement_fingerprints {
+    for entry in facts.fingerprints_mut() {
         if let Some(skeletons) = by_node.get(entry.node_id.as_str()) {
             if skeletons.len() == entry.statements.len() {
                 for (stmt, &skeleton_hash) in entry.statements.iter_mut().zip(skeletons.iter()) {

@@ -23,6 +23,13 @@ pub struct FileContext {
     pub file_role: acdd_core::contracts::facts::FileRole,
 }
 
+impl FileContext {
+    /// Takes the bindings prepared for the syntax root, if any.
+    pub(crate) fn take_root_bindings(&mut self) -> Option<(usize, ScopeBindings)> {
+        self.root_bindings.take()
+    }
+}
+
 #[derive(Debug, Default)]
 struct CompiledRuleIR {
     call_kinds: [Option<u16>; 2],
@@ -102,10 +109,6 @@ pub struct RuleIRHandle {
 }
 
 impl RuleIRHandle {
-    pub(crate) fn prepare(_context: &LanguageContext) -> Self {
-        Self::default()
-    }
-
     pub(crate) fn bind(&self, grammar: &tree_sitter::Language, context: &LanguageContext) -> Self {
         if let Some(cached) = self
             .prepared
@@ -457,10 +460,6 @@ impl LanguageContext {
         let first = matches.next()?;
         matches.next().is_none().then_some(first)
     }
-
-    pub(crate) fn bind_rule_ir(&self, grammar: &tree_sitter::Language) -> RuleIRHandle {
-        self.rule_ir.bind(grammar, self)
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -744,24 +743,21 @@ pub(crate) fn execute_call_rules<'source>(
         if !(resolvers.imported)(module, export) {
             continue;
         }
-        semantic::push(
-            facts,
-            effective.fact(
-                ctx.owner,
-                position.row + ctx.offset + 1,
-                position.column,
-                literal.to_owned(),
-                text(ctx.node, ctx.source).to_owned(),
-                target,
-                semantic::SemanticFactRole::CallToFile {
-                    import_owner,
-                    alias: input.alias.to_owned(),
-                    module: module.clone(),
-                    export: export.clone(),
-                    relation: *relation,
-                },
-            ),
-        );
+        facts.push_semantic_fact(effective.fact(
+            ctx.owner,
+            position.row + ctx.offset + 1,
+            position.column,
+            literal.to_owned(),
+            text(ctx.node, ctx.source).to_owned(),
+            target,
+            semantic::SemanticFactRole::CallToFile {
+                import_owner,
+                alias: input.alias.to_owned(),
+                module: module.clone(),
+                export: export.clone(),
+                relation: *relation,
+            },
+        ));
     }
 }
 
@@ -800,18 +796,15 @@ pub(crate) fn file_providers(facts: &mut Facts, context: &LanguageContext) {
             | manifests::SemanticOperation::EndpointProjection { .. } => continue,
         };
         for literal in target.paths(&path, language.as_str()) {
-            semantic::push(
-                facts,
-                effective.fact(
-                    &id,
-                    1,
-                    0,
-                    literal,
-                    path.clone(),
-                    target,
-                    semantic::SemanticFactRole::FileProvider { target: id.clone() },
-                ),
-            );
+            facts.push_semantic_fact(effective.fact(
+                &id,
+                1,
+                0,
+                literal,
+                path.clone(),
+                target,
+                semantic::SemanticFactRole::FileProvider { target: id.clone() },
+            ));
         }
     }
 }
@@ -823,7 +816,7 @@ pub(crate) fn publish_scope_projections(
     if projections.is_empty() {
         return;
     }
-    for node in &mut facts.nodes {
+    for node in facts.nodes_mut() {
         let Some(flow) = projections.remove(&node.id) else {
             continue;
         };

@@ -1,4 +1,4 @@
-use super::super::parser::{Ecosystem, ManifestParser, ModulePrefix, ParsedManifest};
+use super::super::parser::{Ecosystem, ManifestParser, ParsedManifest};
 
 /// Parser for PHP `composer.json` manifests (dependencies and PSR-4 autoload prefixes).
 pub(crate) struct PhpParser;
@@ -25,13 +25,13 @@ impl ManifestParser for PhpParser {
             .and_then(serde_json::Value::as_str)
             .filter(|name| !name.trim().is_empty())
         {
-            parsed.own_packages.push(name.to_owned());
+            parsed.push_own_package(name);
         }
         for section in ["require", "require-dev"] {
             if let Some(entries) = root.get(section).and_then(serde_json::Value::as_object) {
                 for package in entries.keys() {
                     if !is_composer_platform_package(package) {
-                        parsed.dependencies.push(package.clone());
+                        parsed.push_dependency(package.clone());
                     }
                 }
             }
@@ -58,12 +58,7 @@ impl ManifestParser for PhpParser {
                 );
                 for raw_dir in dirs {
                     if let Some(source_root) = normalize_psr4_dir(raw_dir) {
-                        parsed.module_prefixes.push(ModulePrefix {
-                            ecosystem: Ecosystem::Php,
-                            prefix: prefix.to_owned(),
-                            source_root,
-                            origin: String::new(),
-                        });
+                        parsed.push_module_prefix(prefix.to_owned(), source_root);
                     }
                 }
             }

@@ -135,7 +135,7 @@ pub(crate) fn api_proven(
             }
         }
         Api::Imported { module, export } => {
-            let required_mask = crate::interner::package_mask(module);
+            let required_mask = crate::interner::LinkerInterner::package_mask(module);
             if file_import_mask & required_mask != required_mask {
                 return false;
             }

@@ -134,10 +134,6 @@ pub fn indexed_path_suggestions(conn: &Connection, selector: &str) -> Result<Vec
     Ok(suggestions)
 }
 
-fn is_code_path(s: &str) -> bool {
-    crate::languages::for_path(std::path::Path::new(s)).is_some()
-}
-
 fn is_known_kind_name(kind: &str) -> bool {
     kind == "fn"
         || matches!(
@@ -289,7 +285,10 @@ fn parse_line_target(unpeeled: &str) -> (&str, Option<i64>) {
         return (clean_selector, Some(l));
     }
     if let Some((base, num_part)) = clean_selector.rsplit_once(':') {
-        if base.contains('/') || base.contains('\\') || is_code_path(base) {
+        if base.contains('/')
+            || base.contains('\\')
+            || crate::languages::for_path(std::path::Path::new(base)).is_some()
+        {
             if let Ok(l) = num_part.parse::<i64>() {
                 return (base, Some(l));
             }
@@ -400,8 +399,10 @@ fn query_selector_candidates(
             |row| row.get::<_, bool>(0),
         )
         .unwrap_or(false);
-    let is_path =
-        prefix.contains('/') || prefix.contains('\\') || is_code_path(prefix) || indexed_path;
+    let is_path = prefix.contains('/')
+        || prefix.contains('\\')
+        || crate::languages::for_path(std::path::Path::new(prefix)).is_some()
+        || indexed_path;
     if is_path {
         let matches = query_path_qualified_candidates(conn, prefix, symbol_part, scope)?;
         return Ok((matches, true));
@@ -498,7 +499,7 @@ fn disambiguate_selector_candidates(
 ) -> Result<Vec<Value>> {
     let is_path_like = normalized.contains('/')
         || normalized.contains('\\')
-        || is_code_path(normalized)
+        || crate::languages::for_path(std::path::Path::new(normalized)).is_some()
         || normalized.starts_with("module:")
         || conn
             .query_row(
@@ -707,13 +708,17 @@ fn load_selected_node(conn: &Connection, id: &str, detail: Detail) -> Result<Val
 
 #[cfg(test)]
 mod tests {
-    use super::is_code_path;
+    use crate::languages::for_path;
+    use std::path::Path;
 
     #[test]
     fn code_paths_follow_every_registered_profile_extension() {
         for extension in crate::languages::profiles().flat_map(|profile| profile.extensions()) {
-            assert!(is_code_path(&format!("a.{extension}")), "{extension}");
+            assert!(
+                for_path(Path::new(&format!("a.{extension}"))).is_some(),
+                "{extension}"
+            );
         }
-        assert!(!is_code_path("Foo.unregistered"));
+        assert!(for_path(Path::new("Foo.unregistered")).is_none());
     }
 }

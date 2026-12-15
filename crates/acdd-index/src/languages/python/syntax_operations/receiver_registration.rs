@@ -382,10 +382,7 @@ pub(in super::super) fn has_class_registration_import() -> bool {
     })
 }
 
-pub(in super::super) fn extract_class_method_registrations(
-    facts: &mut Facts,
-    lexical: &RouteContext,
-) {
+pub(crate) fn extract_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
     PREPARED_SYNTAX_CONTEXT.with(|context| {
         let context = context.borrow();
         let Some(context) = context.as_ref() else { return };
@@ -427,9 +424,8 @@ pub(in super::super) fn extract_class_method_registrations(
             (node, edges)
         }).collect();
         for (node, edges) in additions {
-            facts.pending_flow_nodes.push(facts.nodes.len());
-            facts.nodes.push(node);
-            facts.edges.extend(edges);
+            facts.push_deferred_node(node);
+            facts.extend_edges(edges);
         }
     });
 }

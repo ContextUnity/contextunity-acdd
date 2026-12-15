@@ -97,7 +97,7 @@ pub(super) fn observe_import(ctx: &SyntaxContext<'_, '_>) {
                 } else {
                     field(ctx.node, ctx.source, "module_name").unwrap_or("")
                 };
-                imports.import_mask |= crate::interner::package_mask(module);
+                imports.import_mask |= crate::interner::LinkerInterner::package_mask(module);
                 // Every accepted import proof must come from one of these events.
                 // Membership only rejects unrelated head/module/export tuples; scope,
                 // order, uniqueness and provider identity remain the full proof.
@@ -313,7 +313,7 @@ struct Proof<'a, 'rules> {
 
 impl<'rules> Proof<'_, 'rules> {
     fn imported(&self, call: Syntax<'_>, module: &'rules str, export: &'rules str) -> bool {
-        let required_mask = crate::interner::package_mask(module);
+        let required_mask = crate::interner::LinkerInterner::package_mask(module);
         if required_mask != 0
             && !DIRECT_IMPORTS
                 .with(|imports| imports.borrow().import_mask & required_mask == required_mask)
@@ -435,7 +435,7 @@ impl<'rules> Proof<'_, 'rules> {
                     return false;
                 };
                 let name = text(receiver, self.source);
-                let Some(owner) = self.lexical.lexical_owner(call, name) else {
+                let Some(owner) = self.lexical.lexical.owner(call, name) else {
                     return false;
                 };
                 self.lexical.lexical_write_count(owner, name) == 1
@@ -524,7 +524,7 @@ fn record_constructor<'rules>(
                 let owner = if let Some(owner) = assignment_owner {
                     owner
                 } else {
-                    let Some(owner) = proof.lexical.lexical_owner(ctx.node, name) else {
+                    let Some(owner) = proof.lexical.lexical.owner(ctx.node, name) else {
                         return;
                     };
                     if proof.lexical.lexical_write_count(owner, name) != 1
@@ -643,7 +643,8 @@ fn registry_assignment(
         .find(|node| node.id == ctx.owner)
         .is_some_and(|node| node.has_parameter(name));
     let unique_receiver = lexical
-        .lexical_owner(ctx.node, name)
+        .lexical
+        .owner(ctx.node, name)
         .is_some_and(|owner| lexical.lexical_write_count(owner, name) == usize::from(!parameter));
     let mut named = Vec::new();
     for &index in &prepared.registry_definitions {
@@ -883,19 +884,19 @@ pub(super) fn extract_with_frontier(
     let framework = flow.framework.get_or_insert_with(Default::default);
     for fact in attachments {
         let overflow = push(framework.symbol_attachments().count(), fact, |fact| {
-            framework.push_symbol_attachment(fact)
+            framework.push(fact)
         });
         framework.fact_limit_exceeded |= overflow;
     }
     for fact in endpoints {
         let overflow = push(framework.endpoint_requests().count(), fact, |fact| {
-            framework.push_endpoint_request(fact)
+            framework.push(fact)
         });
         framework.fact_limit_exceeded |= overflow;
     }
     for fact in named {
         let overflow = push(framework.named_bindings().count(), fact, |fact| {
-            framework.push_named_binding(fact)
+            framework.push(fact)
         });
         framework.fact_limit_exceeded |= overflow;
     }

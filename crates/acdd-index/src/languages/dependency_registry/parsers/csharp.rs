@@ -1,4 +1,4 @@
-use super::super::parser::{Ecosystem, ManifestParser, ModulePrefix, ParsedManifest};
+use super::super::parser::{Ecosystem, ManifestParser, ParsedManifest};
 
 /// Parser for C# MSBuild `*.csproj` manifests (`PackageReference` and `RootNamespace`).
 pub(crate) struct CSharpParser;
@@ -23,13 +23,7 @@ impl ManifestParser for CSharpParser {
             .or_else(|| extract_xml_tag(&stripped, "AssemblyName"))
         {
             if !ns.is_empty() && !ns.chars().any(char::is_whitespace) {
-                parsed.own_packages.push(ns.clone());
-                parsed.module_prefixes.push(ModulePrefix {
-                    ecosystem: Ecosystem::CSharp,
-                    prefix: ns,
-                    source_root: String::new(),
-                    origin: String::new(),
-                });
+                parsed.declare_root_namespace(ns);
             }
         }
 
@@ -50,7 +44,7 @@ impl ManifestParser for CSharpParser {
             let attrs = &stripped[start..start + tag_end_rel];
             if let Some(pkg) = xml_attr(attrs, "Include").or_else(|| xml_attr(attrs, "Update")) {
                 if !pkg.is_empty() && !pkg.starts_with("$(") {
-                    parsed.dependencies.push(pkg.to_owned());
+                    parsed.push_dependency(pkg.to_owned());
                 }
             }
             search_from = start + tag_end_rel + 1;

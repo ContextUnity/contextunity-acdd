@@ -89,7 +89,7 @@ pub(in super::super) fn extract_default_table(
             None => None,
         };
         if let Some(name) = name {
-            facts.references.push(crate::models::Reference {
+            facts.push_reference(crate::models::Reference {
                 source: ctx.owner.into(),
                 expression: name,
                 kind: "defines_table".into(),
@@ -119,7 +119,7 @@ pub(in super::super) fn extract_default_table(
             .and_then(|path| path.file_name())
             .and_then(|name| name.to_str())
         {
-            facts.references.push(crate::models::Reference {
+            facts.push_reference(crate::models::Reference {
                 source: ctx.owner.into(),
                 expression: format!("{}_{}", app.to_lowercase(), node_name.to_lowercase()),
                 kind: "defines_table".into(),
@@ -214,7 +214,7 @@ fn resolve_model_base(
         })
         .collect();
     visiting.remove(&class.id);
-    index.cache.insert(class.id.clone(), resolved.clone());
+    index.remember(class.id.clone(), resolved.clone());
     resolved
 }
 

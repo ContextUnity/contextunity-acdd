@@ -154,12 +154,12 @@ pub(crate) fn collect_logging_factories(
 ) -> serde_json::Value {
     logging_factories::collect(root, source, offset)
 }
-pub(crate) mod dependencies;
 pub(crate) mod value_flow;
 
 use common::{collect_python_ancestor_info, direct_module_assignment, type_alias};
 pub(crate) use common::{kind, language};
 pub(crate) use lexical::lexical_binding_owner;
+pub(crate) use syntax_operations::receiver_registration::extract_class_method_registrations;
 
 struct Python;
 static PYTHON: Python = Python;
@@ -201,7 +201,7 @@ impl LanguageProfile for Python {
     }
 
     fn bindings(&self, node: Syntax<'_>, source: &str) -> ScopeBindings {
-        crate::ast::syntax::bindings(node, source)
+        crate::ast::syntax::scope_bindings(node, source)
     }
     fn builtin_member(&self, receiver: &str, member: &str) -> bool {
         builtins::builtin_member(receiver, member)
@@ -352,7 +352,7 @@ impl LanguageProfile for Python {
             ctx.import(facts, expression, alias, module);
             if is_type_only {
                 if let Some(reference) = facts.references.last_mut() {
-                    reference.receiver_hint = Some(crate::models::ReceiverHint::TypeOnlyImport);
+                    reference.set_receiver_hint(crate::models::ReceiverHint::TypeOnlyImport);
                 }
             }
         };
@@ -407,7 +407,7 @@ impl LanguageProfile for Python {
             );
             if let Some(hint) = computed_receivers::receiver_hint(ctx.node, ctx.source) {
                 if let Some(reference) = facts.references.last_mut() {
-                    reference.receiver_hint = Some(hint);
+                    reference.set_receiver_hint(hint);
                 }
             }
         }
@@ -429,7 +429,10 @@ impl LanguageProfile for Python {
         ]
     }
     fn extract_manifest_dependencies(&self, filename: &str, content: &str) -> Vec<String> {
-        dependencies::dependencies(filename, content)
+        use crate::languages::dependency_registry::{
+            parser::ManifestParser, parsers::python::PYTHON_PARSER,
+        };
+        PYTHON_PARSER.parse(filename, content).dependencies
     }
     fn is_stdlib(&self, module: &str) -> bool {
         builtins::is_python_stdlib(module.split('.').next().unwrap_or(module))
@@ -673,10 +676,6 @@ impl LanguageProfile for Python {
             ..AstSearchCapabilities::default()
         }
     }
-}
-
-pub(crate) fn finish_class_method_registrations(facts: &mut Facts, lexical: &RouteContext) {
-    syntax_operations::receiver_registration::extract_class_method_registrations(facts, lexical);
 }
 
 pub(crate) fn has_class_registration_import() -> bool {

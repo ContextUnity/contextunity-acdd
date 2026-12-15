@@ -73,7 +73,7 @@ pub(super) fn for_each_tag_attribute<'tree>(
 }
 
 /// Projects the first attribute of `tag` named `name` (ASCII case-insensitive).
-fn find_attribute<T>(
+pub(super) fn find_attribute<T>(
     tag: Syntax<'_>,
     source: &str,
     name: &str,
@@ -101,8 +101,4 @@ pub(super) fn attribute_value<'a>(tag: Syntax<'_>, source: &'a str, name: &str) 
             .map(|node| text(node, source).trim_matches(['\'', '"']).trim())
     })
     .flatten()
-}
-
-pub(super) fn has_attribute(tag: Syntax<'_>, source: &str, name: &str) -> bool {
-    find_attribute(tag, source, name, |_| ()).is_some()
 }

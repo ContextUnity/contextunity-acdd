@@ -4,16 +4,6 @@ use crate::models::details::NodeDetailKey;
 use serde_json::json;
 use tree_sitter::Node as Syntax;
 
-#[cfg(feature = "lang-typescript")]
-pub(super) fn commonjs_default_callable(node: Syntax<'_>, source: &str) -> bool {
-    crate::languages::typescript::commonjs_default_callable(node, source)
-}
-
-#[cfg(not(feature = "lang-typescript"))]
-pub(super) fn commonjs_default_callable(_node: Syntax<'_>, _source: &str) -> bool {
-    false
-}
-
 fn declaration_signature(node: Syntax<'_>, source: &str) -> String {
     let mut c = node.walk();
     let body_node = node.child_by_field_name("body").or_else(|| {

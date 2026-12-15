@@ -1,4 +1,4 @@
-use super::super::parser::{Ecosystem, ManifestParser, ModulePrefix, ParsedManifest};
+use super::super::parser::{Ecosystem, ManifestParser, ParsedManifest};
 
 /// Parser for `go.mod` manifests.
 pub(crate) struct GoParser;
@@ -30,7 +30,7 @@ impl ManifestParser for GoParser {
                 if line.starts_with(')') {
                     in_require_block = false;
                 } else if let Some(module) = first_module_token(line) {
-                    parsed.dependencies.push(module);
+                    parsed.push_dependency(module);
                 }
                 continue;
             }
@@ -42,13 +42,7 @@ impl ManifestParser for GoParser {
                             .iter()
                             .any(|existing| existing.prefix == module_path)
                         {
-                            parsed.own_packages.push(module_path.clone());
-                            parsed.module_prefixes.push(ModulePrefix {
-                                ecosystem: Ecosystem::Go,
-                                prefix: module_path,
-                                source_root: String::new(),
-                                origin: String::new(),
-                            });
+                            parsed.declare_root_namespace(module_path);
                         }
                     }
                 }
@@ -66,16 +60,16 @@ impl ManifestParser for GoParser {
                 if let Some(after_paren) = rest.strip_prefix('(') {
                     if let Some((inline, _)) = after_paren.split_once(')') {
                         if let Some(module) = first_module_token(inline) {
-                            parsed.dependencies.push(module);
+                            parsed.push_dependency(module);
                         }
                     } else {
                         if let Some(module) = first_module_token(after_paren) {
-                            parsed.dependencies.push(module);
+                            parsed.push_dependency(module);
                         }
                         in_require_block = true;
                     }
                 } else if let Some(module) = first_module_token(rest) {
-                    parsed.dependencies.push(module);
+                    parsed.push_dependency(module);
                 }
             }
         }

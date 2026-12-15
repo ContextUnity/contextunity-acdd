@@ -1,9 +1,4 @@
 use crate::ast::syntax::{text, Syntax};
-use tree_sitter::Node;
-
-pub(crate) fn bindings<'tree>(pattern: Node<'tree>, emit: impl FnMut(Node<'tree>)) {
-    crate::ast::syntax::rust_pattern_bindings(pattern, emit);
-}
 
 pub(crate) fn collect_use(
     node: Syntax<'_>,

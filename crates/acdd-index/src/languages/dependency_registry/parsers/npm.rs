@@ -1,4 +1,4 @@
-use super::super::parser::{Ecosystem, ManifestParser, ParsedEntrypoint, ParsedManifest};
+use super::super::parser::{Ecosystem, ManifestParser, ParsedManifest};
 
 /// Parser for JavaScript/TypeScript manifests and lockfiles.
 pub(crate) struct NpmParser;
@@ -25,16 +25,14 @@ impl ManifestParser for NpmParser {
     fn parse(&self, filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::JavaScript);
         match filename {
-            "pnpm-workspace.yaml" => {
-                parsed.skip_dependency_recording = true;
-            }
+            "pnpm-workspace.yaml" => parsed.skip_recording_dependencies(),
             name if name.starts_with("tsconfig") && name.ends_with(".json") => {
-                parsed.skip_dependency_recording = true;
+                parsed.skip_recording_dependencies()
             }
             "package.json" => parse_package_json(content, &mut parsed),
-            "package-lock.json" => parsed.dependencies = parse_package_lock(content),
-            "pnpm-lock.yaml" => parsed.dependencies = parse_pnpm_lock(content),
-            "yarn.lock" => parsed.dependencies = parse_yarn_lock(content),
+            "package-lock.json" => parsed.extend_dependencies(parse_package_lock(content)),
+            "pnpm-lock.yaml" => parsed.extend_dependencies(parse_pnpm_lock(content)),
+            "yarn.lock" => parsed.extend_dependencies(parse_yarn_lock(content)),
             _ => {}
         }
         parsed
@@ -47,7 +45,7 @@ pub(crate) fn extract_dependencies(filename: &str, content: &str) -> Vec<String>
         "package.json" => serde_json::from_str::<serde_json::Value>(content)
             .map(|root| {
                 let mut deps = Vec::new();
-                collect_package_json_dependencies(&root, &mut deps);
+                collect_json_sections(&root, &PACKAGE_JSON_DEPENDENCY_SECTIONS, &mut deps);
                 deps
             })
             .unwrap_or_default(),
@@ -105,30 +103,24 @@ fn collect_json_sections(value: &serde_json::Value, sections: &[&str], out: &mut
     }
 }
 
-fn collect_package_json_dependencies(root: &serde_json::Value, out: &mut Vec<String>) {
-    collect_json_sections(root, &PACKAGE_JSON_DEPENDENCY_SECTIONS, out);
-}
-
 fn collect_package_exports_entrypoints(
     value: &serde_json::Value,
     prefix: &str,
-    out: &mut Vec<ParsedEntrypoint>,
+    parsed: &mut ParsedManifest,
 ) {
     match value {
-        serde_json::Value::String(target) => out.push(ParsedEntrypoint {
-            name: prefix.to_owned(),
-            target: target.clone(),
-            python: false,
-        }),
+        serde_json::Value::String(target) => {
+            parsed.push_entrypoint(prefix.to_owned(), target, false)
+        }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect_package_exports_entrypoints(item, prefix, out);
+                collect_package_exports_entrypoints(item, prefix, parsed);
             }
         }
         serde_json::Value::Object(map) => {
             for (key, val) in map {
                 let next = format!("{prefix}:{key}");
-                collect_package_exports_entrypoints(val, &next, out);
+                collect_package_exports_entrypoints(val, &next, parsed);
             }
         }
         _ => {}
@@ -140,45 +132,32 @@ fn parse_package_json(content: &str, parsed: &mut ParsedManifest) {
         return;
     };
     if let Some(name) = root.get("name").and_then(serde_json::Value::as_str) {
-        parsed.own_packages.push(name.to_owned());
+        parsed.push_own_package(name);
     }
-    if let Some(target) = root.get("main").and_then(serde_json::Value::as_str) {
-        parsed.entrypoints.push(ParsedEntrypoint {
-            name: "main".to_owned(),
-            target: target.to_owned(),
-            python: false,
-        });
-    }
-    if let Some(target) = root.get("module").and_then(serde_json::Value::as_str) {
-        parsed.entrypoints.push(ParsedEntrypoint {
-            name: "module".to_owned(),
-            target: target.to_owned(),
-            python: false,
-        });
+    for field in ["main", "module"] {
+        if let Some(target) = root.get(field).and_then(serde_json::Value::as_str) {
+            parsed.push_entrypoint(field.to_owned(), target, false);
+        }
     }
     if let Some(exports) = root.get("exports") {
-        collect_package_exports_entrypoints(exports, "exports", &mut parsed.entrypoints);
+        collect_package_exports_entrypoints(exports, "exports", parsed);
     }
     match root.get("bin") {
-        Some(serde_json::Value::String(target)) => parsed.entrypoints.push(ParsedEntrypoint {
-            name: "bin:".to_owned(),
-            target: target.clone(),
-            python: false,
-        }),
+        Some(serde_json::Value::String(target)) => {
+            parsed.push_entrypoint("bin:".to_owned(), target, false)
+        }
         Some(serde_json::Value::Object(bins)) => {
             for (name, value) in bins {
                 if let Some(target) = value.as_str() {
-                    parsed.entrypoints.push(ParsedEntrypoint {
-                        name: format!("bin:{name}"),
-                        target: target.to_owned(),
-                        python: false,
-                    });
+                    parsed.push_entrypoint(format!("bin:{name}"), target, false);
                 }
             }
         }
         _ => {}
     }
-    collect_package_json_dependencies(&root, &mut parsed.dependencies);
+    let mut dependencies = Vec::new();
+    collect_json_sections(&root, &PACKAGE_JSON_DEPENDENCY_SECTIONS, &mut dependencies);
+    parsed.extend_dependencies(dependencies);
 }
 
 fn parse_package_lock(content: &str) -> Vec<String> {

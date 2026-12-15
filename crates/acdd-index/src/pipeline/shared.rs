@@ -2,13 +2,13 @@
 
 use crate::models::SourceSnapshotMismatch;
 use crate::{
-    ast, commitments, docs,
+    ast, docs,
     languages::dependency_registry::DependencyRegistry,
-    models::{Edge, Facts, FileEntry, Node},
+    models::{details::NodeDetailKey, Edge, Facts, FileEntry, Node},
     typed_facts::TypedFacts,
 };
 use acdd_core::config::{resolve_file_path, Adapter};
-use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig};
+use acdd_core::file_roles::{FileRoleClassifier, FileRoleConfig, FileRolePatterns};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -26,12 +26,16 @@ pub(super) fn file_role_classifier(
     adapter: &Adapter,
     dependencies: &DependencyRegistry,
 ) -> FileRoleClassifier {
-    let mut config = FileRoleConfig::from_adapter(adapter);
-    config
-        .patterns
-        .test
-        .extend(dependencies.test_context_paths());
-    FileRoleClassifier::new(config)
+    let config = FileRoleConfig::from_adapter(adapter);
+    let mut test = config.patterns.test;
+    test.extend(dependencies.test_context_paths());
+    FileRoleClassifier::new(FileRoleConfig {
+        patterns: FileRolePatterns {
+            test,
+            ..config.patterns
+        },
+        ..config
+    })
 }
 
 pub(super) static NONCE: AtomicU64 = AtomicU64::new(0);
@@ -64,11 +68,9 @@ impl std::fmt::Display for BuildMode {
 
 /// Removes classic value flow on globals before catalog storage or linking.
 pub(super) fn sanitize_extracted_facts(facts: &mut TypedFacts) {
-    for node in &mut facts.facts.nodes {
-        if node.details.get("classic_global") == Some(&Value::Bool(true)) {
-            if let Some(details) = node.details.as_object_mut() {
-                details.remove("value_flow");
-            }
+    for node in facts.facts.nodes_mut() {
+        if node.detail_bool(NodeDetailKey::CLASSIC_GLOBAL) == Some(true) {
+            node.take_detail(NodeDetailKey::VALUE_FLOW);
         }
     }
 }
@@ -376,8 +378,4 @@ pub(super) fn manage_publication_sidecars(
         }
     }
     Ok(())
-}
-
-pub(super) fn hash_source_bytes(source: &str) -> String {
-    commitments::hash(source.as_bytes())
 }

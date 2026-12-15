@@ -31,12 +31,12 @@ impl<'a> Context<'a> {
     ) -> Symbol<'a> {
         use crate::semantic::{NamedBindingRole, NamedTargetKind, SymbolOperand};
         let scope = crate::linker::facts::named_bindings::project(&owner.path, self.dependencies);
-        let Some(scope_id) = self.interner.lookup_path(scope) else {
+        let Some(scope_id) = self.lookup_path(scope) else {
             return Symbol::Unknown;
         };
         let origin_scopes = origin.and_then(|origin| {
-            self.symbol_id(&origin.pack)
-                .zip(self.symbol_id(&origin.rule))
+            self.lookup_symbol(&origin.pack)
+                .zip(self.lookup_symbol(&origin.rule))
                 .and_then(|(pack, rule)| self.named.scopes(scope_id, pack, rule))
         });
         let mut scoped_ids = Vec::new();
@@ -45,7 +45,8 @@ impl<'a> Context<'a> {
         } else {
             scoped_ids.push(scope_id);
         }
-        let (Some(domain), Some(key)) = (self.symbol_id(domain), self.symbol_id(key)) else {
+        let (Some(domain), Some(key)) = (self.lookup_symbol(domain), self.lookup_symbol(key))
+        else {
             return Symbol::Unknown;
         };
         let mut selected = None;
@@ -171,7 +172,6 @@ impl<'a> Context<'a> {
                 return Some(Symbol::Unknown);
             };
             let nodes = self
-                .interner
                 .lookup_path(&object.path)
                 .and_then(|path| self.named.positions.get(&(path, item.position)))
                 .map_or(&[][..], Vec::as_slice);

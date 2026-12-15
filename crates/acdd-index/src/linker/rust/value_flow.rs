@@ -155,7 +155,7 @@ fn constructor_local_result<'a>(
             _ => return None,
         },
     };
-    if let Some(result) = index.return_type_tracked(callable, trace) {
+    if let Some(result) = index.return_type(callable, trace) {
         if !matches!(result, TypeTarget::Unknown) {
             return Some(result.clone());
         }
@@ -233,7 +233,7 @@ pub(in crate::linker) fn constructor_result<'a>(
         return Some(returned);
     }
     let (receiver, member) = callee_clean.rsplit_once('.')?;
-    let target = if let Some(t) = index.lookup_tracked(owner, receiver, at, trace) {
+    let target = if let Some(t) = index.lookup(owner, receiver, at, trace) {
         referent(t).0.clone()
     } else {
         let Symbol::Type(target) = resolver.resolve_symbol(owner, receiver, at, SymbolRole::Type)
@@ -1779,7 +1779,7 @@ pub(in crate::linker) fn project_structural<'a>(
                     Some(if operation == RustProjection::MapPathBuf {
                         iter_of(TypeTarget::Builtin("PathBuf".to_owned()))
                     } else if !borrowed || mutable {
-                        iterator_item_by_value(item).map_or(TypeTarget::Unknown, iter_of)
+                        clone_shared_reference(item).map_or(TypeTarget::Unknown, iter_of)
                     } else {
                         TypeTarget::Unknown
                     })
@@ -2408,7 +2408,7 @@ fn project_iterator_member<'a>(
             opt_wrap(TypeTarget::Builtin("usize".to_owned()))
         }
         "cloned" | "copied" if !borrowed || mutable => {
-            iterator_item_by_value(item).map_or(TypeTarget::Unknown, iter_of)
+            clone_shared_reference(item).map_or(TypeTarget::Unknown, iter_of)
         }
         "into_iter" | "filter" | "take" | "skip" | "take_while" | "skip_while" | "step_by"
         | "inspect" | "fuse" | "rev" | "peekable" => receiver.clone(),
@@ -2965,7 +2965,7 @@ pub(in crate::linker) fn evaluate_language_value<'a>(
         return Some(
             linker
                 .local_receiver_class(&source)
-                .and_then(|class| eval.index.field_type_tracked(class, &field, eval.trace))
+                .and_then(|class| eval.index.field_type(class, &field, eval.trace))
                 .cloned()
                 .or_else(|| {
                     if matches!(
@@ -3009,7 +3009,7 @@ pub(in crate::linker) fn evaluate_language_value<'a>(
             }
             if let Some(result) = eval
                 .index
-                .return_type_tracked(callable, None)
+                .return_type(callable, None)
                 .filter(|target| !matches!(target, TypeTarget::Unknown))
             {
                 return Some(result.clone());
@@ -3183,10 +3183,6 @@ fn clone_shared_reference<'a>(target: &TypeTarget<'a>) -> Option<TypeTarget<'a>>
         } => Some((**target).clone()),
         _ => None,
     }
-}
-
-fn iterator_item_by_value<'a>(target: &TypeTarget<'a>) -> Option<TypeTarget<'a>> {
-    clone_shared_reference(target)
 }
 
 fn deref_target<'a>(

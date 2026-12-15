@@ -112,10 +112,9 @@ fn admit_delta_generation(
             .map(Path::to_path_buf);
         return Ok(AdmissionResult::RebuildCold(adapter_path));
     }
-    let admitted = PipelineDbSession::open_admitted(db, &root)?;
+    let (admitted, adapter) = PipelineDbSession::open_admitted(db, &root)?;
     let admitted_identity = cache::identity(db)?;
     let expected = admitted.query_metadata("output_root")?;
-    let adapter = admitted.read_policy(&root)?;
     let current_adapter = match selected_adapter {
         Some(adapter) => adapter,
         None => load_adapter(&root, adapter.adapter_path.as_deref())?,
@@ -167,7 +166,7 @@ fn admit_delta_generation(
     )?;
     let classifier = super::shared::file_role_classifier(&adapter, &dependencies);
     for entry in &mut scan.entries {
-        entry.role = classifier.classify(&entry.path);
+        entry.set_role(classifier.classify(&entry.path));
     }
     let previous_manifest_digest = admitted.query_metadata_opt("manifest_digest")?;
     if previous_manifest_digest.as_deref() != Some(dependencies.digest()) {

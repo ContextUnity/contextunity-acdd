@@ -73,7 +73,7 @@ impl<'a> ValueFlowIndex<'a> {
                 symbol_type(resolver.resolve_symbol(owner, callee, at, SymbolRole::Constructor))
             }
             ValueExpr::Alias { name } => self
-                .lookup_tracked(owner, name, at, trace)
+                .lookup(owner, name, at, trace)
                 .cloned()
                 .unwrap_or_else(|| {
                     match resolver.resolve_symbol(owner, name, at, SymbolRole::Callable) {
@@ -185,7 +185,7 @@ impl<'a> ValueFlowIndex<'a> {
         trace: Option<&ReadTrace<'a, '_>>,
     ) -> TypeTarget<'a> {
         if self
-            .lookup_tracked(owner, callee, at, trace)
+            .lookup(owner, callee, at, trace)
             .is_some_and(|receiver| {
                 crate::languages::by_id(owner.language.as_str()).is_some_and(|profile| {
                     profile
@@ -293,7 +293,7 @@ impl<'a> ValueFlowIndex<'a> {
         let receiver =
             self.evaluate_tracked(owner, receiver_expr, at, resolver, definitions, trace);
         if let Symbol::Callable(callable) = resolver.resolve_member(&receiver, callee, owner, at) {
-            if let Some(result) = self.return_type_tracked(callable, trace) {
+            if let Some(result) = self.return_type(callable, trace) {
                 if linker.is_none_or(|linker| linker.accept_member_return(callee, result)) {
                     return result.clone();
                 }
@@ -326,11 +326,11 @@ impl<'a> ValueFlowIndex<'a> {
             let target = symbol_type(resolver.resolve_symbol(owner, "Self", at, SymbolRole::Type));
             return linker
                 .and_then(|l| l.local_receiver_class(&target))
-                .and_then(|class| self.field_type_tracked(class, member, trace))
+                .and_then(|class| self.field_type(class, member, trace))
                 .cloned()
                 .unwrap_or(TypeTarget::Unknown);
         }
-        let binding = self.lookup_tracked(owner, receiver, at, trace);
+        let binding = self.lookup(owner, receiver, at, trace);
         let receiver_type = binding.cloned().unwrap_or_else(|| {
             symbol_type(resolver.resolve_symbol(owner, receiver, at, SymbolRole::Type))
         });
@@ -348,12 +348,12 @@ impl<'a> ValueFlowIndex<'a> {
             };
         }
         if let Some(class) = linker.and_then(|l| l.local_receiver_class(&receiver_type)) {
-            if let Some(target) = self.field_type_tracked(class, member, trace) {
+            if let Some(target) = self.field_type(class, member, trace) {
                 return target.clone();
             }
         }
         if let TypeTarget::Local(class) = &receiver_type {
-            if let Some(target) = self.field_type_tracked(class, member, trace) {
+            if let Some(target) = self.field_type(class, member, trace) {
                 return target.clone();
             }
         }
@@ -398,7 +398,7 @@ impl<'a> ValueFlowIndex<'a> {
         }
         if let Some(target) = language_linker
             .and_then(|l| l.local_receiver_class(&source))
-            .and_then(|class| self.field_type_tracked(class, member, trace))
+            .and_then(|class| self.field_type(class, member, trace))
         {
             return target.clone();
         }
@@ -501,7 +501,7 @@ impl<'a> ValueFlowIndex<'a> {
                 })
             }
             TypeTarget::Local(class) => self
-                .field_type_tracked(class, member, trace)
+                .field_type(class, member, trace)
                 .cloned()
                 .unwrap_or_else(
                     || match resolver.resolve_member(source, member, owner, at) {
@@ -739,14 +739,12 @@ impl<'a> ValueFlowIndex<'a> {
             }
             ValueExpr::Alias { name } => {
                 // Reaching-value uncertainty still fences projection; a write cannot revive an old annotation.
-                let reaching_wrapper =
-                    self.lookup_tracked(owner, name, at, trace)
-                        .is_some_and(|target| {
-                            crate::languages::by_id(owner.language.as_str())
-                                .map_or(matches!(target, TypeTarget::Promise(_)), |profile| {
-                                    profile.linker().reaching_payload_wrapper(target)
-                                })
-                        });
+                let reaching_wrapper = self.lookup(owner, name, at, trace).is_some_and(|target| {
+                    crate::languages::by_id(owner.language.as_str())
+                        .map_or(matches!(target, TypeTarget::Promise(_)), |profile| {
+                            profile.linker().reaching_payload_wrapper(target)
+                        })
+                });
                 if !reaching_wrapper {
                     return TypeTarget::Unknown;
                 }

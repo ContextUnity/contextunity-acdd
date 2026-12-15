@@ -2,7 +2,6 @@
 //! `map_or_else`, `LocalKey::with`): closure parameter binding and body substitution.
 
 use super::super::paths::{pattern_identifier, strip_pattern_wrappers};
-use super::evaluated::{kid, value_expr_within_depth, Evaluated};
 use crate::ast::syntax::text;
 use crate::semantic::ValueExpr;
 use tree_sitter::Node;
@@ -157,7 +156,7 @@ pub(super) fn closure_projection_expr(
     member_name: &str,
     receiver: Node<'_>,
     source: &str,
-    done: &Evaluated,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> Option<ValueExpr> {
     use crate::semantic::types::RustProjection;
     let tag = match member_name {
@@ -170,7 +169,7 @@ pub(super) fn closure_projection_expr(
         _ => return None,
     };
     let (default_node, closure_node) = closure_projection_args(node, member_name)?;
-    let recv_val = kid(done, receiver);
+    let recv_val = kid(receiver);
     if matches!(recv_val, ValueExpr::Unknown) {
         return None;
     }
@@ -189,7 +188,7 @@ pub(super) fn closure_projection_expr(
             member_name,
             &item_expr,
             source,
-            done,
+            kid,
         )?
     } else if matches!(member_name, "map" | "and_then" | "filter_map")
         && matches!(closure_node.kind(), "scoped_identifier" | "identifier")
@@ -206,7 +205,7 @@ pub(super) fn closure_projection_expr(
         return Some(body_sub);
     }
     if matches!(member_name, "filter_map" | "flat_map" | "and_then") {
-        if matches!(body_sub, ValueExpr::Unknown) || !value_expr_within_depth(&body_sub, 0) {
+        if matches!(body_sub, ValueExpr::Unknown) || !body_sub.within_nesting_bound(0) {
             return None;
         }
         return Some(ValueExpr::RustProject {
@@ -237,7 +236,7 @@ fn eval_closure_projection_body(
     member_name: &str,
     item_expr: &ValueExpr,
     source: &str,
-    done: &Evaluated,
+    kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> Option<(ValueExpr, Option<ValueExpr>, bool)> {
     let params = closure_node.child_by_field_name("parameters")?;
     if params.named_child_count() != 1 {
@@ -253,15 +252,15 @@ fn eval_closure_projection_body(
     {
         return None;
     }
-    let body_val = kid(done, body_node);
+    let body_val = kid(body_node);
     let body_sub = substitute_closure_param(body_val, item_expr, &bindings);
-    let default_val = default_node.map(|d| kid(done, d));
+    let default_val = default_node.map(kid);
     let start_depth = if member_name == "with" { 0 } else { 2 };
     let body_ok =
-        !matches!(body_sub, ValueExpr::Unknown) && value_expr_within_depth(&body_sub, start_depth);
+        !matches!(body_sub, ValueExpr::Unknown) && body_sub.within_nesting_bound(start_depth);
     let default_ok = default_val
         .as_ref()
-        .is_some_and(|v| !matches!(v, ValueExpr::Unknown) && value_expr_within_depth(v, 2));
+        .is_some_and(|v| !matches!(v, ValueExpr::Unknown) && v.within_nesting_bound(2));
     if matches!(member_name, "map_or" | "map_or_else") {
         if !body_ok && !default_ok {
             return None;

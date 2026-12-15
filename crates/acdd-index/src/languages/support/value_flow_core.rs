@@ -15,55 +15,26 @@ pub struct ScopeFrameFlags {
 }
 
 impl ScopeFrameFlags {
-    const ACTIVE: u8 = 1 << 0;
-    const BRANCH_CONDITIONAL: u8 = 1 << 1;
-    const TRY_CONDITIONAL: u8 = 1 << 2;
-    const COLLECT_FACTS: u8 = 1 << 3;
-    const LEXICAL_SCOPE: u8 = 1 << 4;
-    const ANNOTATION_OWNER: u8 = 1 << 5;
+    pub const ACTIVE: u8 = 1 << 0;
+    pub const BRANCH_CONDITIONAL: u8 = 1 << 1;
+    pub const TRY_CONDITIONAL: u8 = 1 << 2;
+    pub const COLLECT_FACTS: u8 = 1 << 3;
+    pub const LEXICAL_SCOPE: u8 = 1 << 4;
+    pub const ANNOTATION_OWNER: u8 = 1 << 5;
 
     /// Returns a cleared frame flag set.
     pub const fn new() -> Self {
         Self { bits: 0 }
     }
 
-    const fn set_bit(mut self, bit: u8, enabled: bool) -> Self {
+    /// Sets or clears `bit` (one of the flag constants).
+    pub const fn with(mut self, bit: u8, enabled: bool) -> Self {
         if enabled {
             self.bits |= bit;
         } else {
             self.bits &= !bit;
         }
         self
-    }
-
-    /// Sets or clears the active-scope flag.
-    pub const fn with_active(self, enabled: bool) -> Self {
-        self.set_bit(Self::ACTIVE, enabled)
-    }
-
-    /// Sets or clears the branch-conditional flag.
-    pub const fn with_branch_conditional(self, enabled: bool) -> Self {
-        self.set_bit(Self::BRANCH_CONDITIONAL, enabled)
-    }
-
-    /// Sets or clears the try/catch-conditional flag.
-    pub const fn with_try_conditional(self, enabled: bool) -> Self {
-        self.set_bit(Self::TRY_CONDITIONAL, enabled)
-    }
-
-    /// Sets or clears the fact-collection flag.
-    pub const fn with_collect_facts(self, enabled: bool) -> Self {
-        self.set_bit(Self::COLLECT_FACTS, enabled)
-    }
-
-    /// Sets or clears the lexical-scope flag.
-    pub const fn with_lexical_scope(self, enabled: bool) -> Self {
-        self.set_bit(Self::LEXICAL_SCOPE, enabled)
-    }
-
-    /// Sets or clears the annotation-owner flag.
-    pub const fn with_annotation_owner(self, enabled: bool) -> Self {
-        self.set_bit(Self::ANNOTATION_OWNER, enabled)
     }
 
     /// Reports whether this frame belongs to the active analyzed body.
@@ -200,7 +171,7 @@ impl ValueFlowCollectorCore {
         value: ValueExpr,
         conditional: bool,
     ) {
-        self.facts.bindings.push(BindingFact {
+        self.facts.push_binding(BindingFact {
             name,
             position,
             value,
@@ -240,7 +211,7 @@ impl ValueFlowCollectorCore {
         value: ValueExpr,
         conditional: bool,
     ) {
-        self.facts.fields.push(FieldFact {
+        self.facts.push_field(FieldFact {
             name,
             position,
             value,
@@ -287,37 +258,9 @@ impl ValueFlowCollectorCore {
         projected
     }
 
-    /// Sets the declared return type if not already recorded.
-    pub fn set_return_type_if_none(&mut self, return_type: Option<TypeExpr>) {
-        if self.facts.return_type.is_none() {
-            self.facts.return_type = return_type;
-        }
-    }
-
-    /// Sets the declared type alias if not already recorded.
-    pub fn set_alias_type_if_none(&mut self, alias_type: Option<TypeExpr>) {
-        if self.facts.alias_type.is_none() {
-            self.facts.alias_type = alias_type;
-        }
-    }
-
-    /// Records the latest return source position.
-    pub fn set_return_position(&mut self, position: SourcePosition) {
-        self.facts.return_position = Some(position);
-    }
-
     /// Deterministically sorts accumulated facts and returns them.
     pub fn finish(mut self) -> ValueFlowFacts {
-        self.facts.bindings.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| left.name.cmp(&right.name))
-        });
-        self.facts.fields.sort_by(|left, right| {
-            left.position
-                .cmp(&right.position)
-                .then_with(|| left.name.cmp(&right.name))
-        });
+        self.facts.sort_facts();
         self.facts
     }
 }
@@ -356,9 +299,9 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         let branch_conditional = parent.is_branch_conditional()
             || (!is_root && classified.is_some_and(CompiledSyntaxKind::is_conditional));
         let flags = ScopeFrameFlags::new()
-            .with_active(active)
-            .with_branch_conditional(branch_conditional)
-            .with_collect_facts(active);
+            .with(ScopeFrameFlags::ACTIVE, active)
+            .with(ScopeFrameFlags::BRANCH_CONDITIONAL, branch_conditional)
+            .with(ScopeFrameFlags::COLLECT_FACTS, active);
         self.core.scope_state_mut().push(flags);
         if !flags.collects_facts() {
             return;
@@ -373,14 +316,14 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                     if let Some(name) = identifier_name(name_node, self.source) {
                         self.core.push_binding(
                             name.to_owned(),
-                            position(name_node),
+                            source_start(name_node),
                             value,
                             conditional,
                         );
                     } else if let Some(field_node) = self.receiver_field_target(name_node) {
                         self.core.push_field(
                             text(field_node, self.source).trim().to_owned(),
-                            position(field_node),
+                            source_start(field_node),
                             value,
                             conditional,
                         );
@@ -395,7 +338,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                         if !bindings.is_empty() {
                             self.core.push_destructured_bindings(
                                 bindings,
-                                position(name_node),
+                                source_start(name_node),
                                 None,
                                 conditional,
                                 |expr| expr,
@@ -411,7 +354,9 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                 .or_else(|| node.child_by_field_name("result"))
                 .and_then(|ty| parse_type_expr(ty, self.source, 0))
             {
-                self.core.set_return_type_if_none(Some(return_type));
+                self.core
+                    .facts_mut()
+                    .set_return_type_if_none(Some(return_type));
             }
             if classified.is_some_and(|kind| kind.declaration_role() == Some(DeclarationRole::Type))
             {
@@ -419,11 +364,13 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
                     .child_by_field_name("type")
                     .or_else(|| node.child_by_field_name("value"))
                     .and_then(|ty| parse_type_expr(ty, self.source, 0));
-                self.core.set_alias_type_if_none(alias_type);
+                self.core.facts_mut().set_alias_type_if_none(alias_type);
             }
         }
         if node.kind().starts_with("return") {
-            self.core.set_return_position(position(node));
+            self.core
+                .facts_mut()
+                .set_return_position(source_start(node));
         }
     }
 
@@ -557,7 +504,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
             .or(inferred_value)
         {
             self.core
-                .push_binding(name.to_owned(), position(name_node), value, conditional);
+                .push_binding(name.to_owned(), source_start(name_node), value, conditional);
         }
     }
 
@@ -670,7 +617,7 @@ impl<'source, 'tree> GenericScopeAnalysis<'source, 'tree> {
         Some(ValueExpr::Call {
             callee: member_name.to_owned(),
             site: Some(CallSiteEvidence {
-                position: position(call_node),
+                position: source_start(call_node),
                 receiver: Some(Box::new(inner)),
                 arguments: Vec::new(),
             }),
@@ -705,10 +652,6 @@ fn find_variable_declarator_child<'tree>(
     let mut cursor = node.walk();
     let found = node.named_children(&mut cursor).find(|child| pred(*child));
     found
-}
-
-fn position(node: Syntax<'_>) -> SourcePosition {
-    source_start(node)
 }
 
 fn binding_target(node: Syntax<'_>) -> Option<Syntax<'_>> {
@@ -989,10 +932,10 @@ mod tests {
         assert!(!core.scope_state().is_conditional());
 
         let root_flags = ScopeFrameFlags::new()
-            .with_active(true)
-            .with_collect_facts(true)
-            .with_lexical_scope(true)
-            .with_annotation_owner(true);
+            .with(ScopeFrameFlags::ACTIVE, true)
+            .with(ScopeFrameFlags::COLLECT_FACTS, true)
+            .with(ScopeFrameFlags::LEXICAL_SCOPE, true)
+            .with(ScopeFrameFlags::ANNOTATION_OWNER, true);
         assert!(root_flags.is_active());
         assert!(root_flags.collects_facts());
         assert!(root_flags.is_lexical_scope());
@@ -1002,15 +945,15 @@ mod tests {
         assert!(core.scope_state().current().is_some());
 
         let branch_flags = ScopeFrameFlags::new()
-            .with_active(true)
-            .with_branch_conditional(true)
-            .with_collect_facts(true);
+            .with(ScopeFrameFlags::ACTIVE, true)
+            .with(ScopeFrameFlags::BRANCH_CONDITIONAL, true)
+            .with(ScopeFrameFlags::COLLECT_FACTS, true);
         core.scope_state_mut().push(branch_flags);
         assert!(core.scope_state().is_conditional());
 
         let try_flags = ScopeFrameFlags::new()
-            .with_active(true)
-            .with_try_conditional(true);
+            .with(ScopeFrameFlags::ACTIVE, true)
+            .with(ScopeFrameFlags::TRY_CONDITIONAL, true);
         assert!(try_flags.is_try_conditional());
         assert!(try_flags.is_conditional());
 
@@ -1038,11 +981,14 @@ mod tests {
         );
         assert_eq!(core.facts().bindings.len(), 2);
         core.facts_mut().bindings.reserve(1);
-        core.set_return_type_if_none(Some(TypeExpr::Named { name: "Svc".into() }));
-        core.set_alias_type_if_none(Some(TypeExpr::Named {
-            name: "Alias".into(),
-        }));
-        core.set_return_position(SourcePosition { line: 5, column: 2 });
+        core.facts_mut()
+            .set_return_type_if_none(Some(TypeExpr::Named { name: "Svc".into() }));
+        core.facts_mut()
+            .set_alias_type_if_none(Some(TypeExpr::Named {
+                name: "Alias".into(),
+            }));
+        core.facts_mut()
+            .set_return_position(SourcePosition { line: 5, column: 2 });
         core.scope_state_mut().pop();
         assert!(!core.scope_state().is_conditional());
 

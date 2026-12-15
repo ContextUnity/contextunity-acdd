@@ -370,7 +370,13 @@ fn emit_file_endpoint_and_route_relations(
             reference.line,
             NAMED_ROUTE_PRIMITIVE,
             &reference.expression,
-            route_index.match_route_name(name),
+            routes::single_candidate(
+                route_index
+                    .names
+                    .get(name.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            ),
             Some(name.as_str()),
             name.as_str(),
         );

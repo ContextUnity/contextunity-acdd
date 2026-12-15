@@ -50,7 +50,7 @@ impl<'a> Context<'a> {
                 .nodes_in_path(scope, &caller.path)
                 .any(|owner| matches!(owner.kind.as_str(), "module" | "module_declaration"));
             imported |= self.nodes_in_path(scope, &caller.path).any(|owner| {
-                self.symbol_id(&owner.id).and_then(|id| self.imports.get(&id)).is_some_and(|aliases| {
+                self.lookup_symbol(&owner.id).and_then(|id| self.imports.get(&id)).is_some_and(|aliases| {
                     aliases.values().any(|import| matches!(import, Imported::External(origin, _, reference, _)
                         if reference.alias.as_deref() == Some("*") && origin.trim_end_matches("::*") == "rayon::prelude"))
                 })

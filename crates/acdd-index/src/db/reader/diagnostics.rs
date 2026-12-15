@@ -55,7 +55,10 @@ pub enum SqlStatementClass {
 }
 
 /// Classify `text` by preparing it with SQLite; `Err` when its first statement does not prepare.
-fn classify_sql_statement(conn: &Connection, text: &str) -> rusqlite::Result<SqlStatementClass> {
+pub(crate) fn classify_sql_statement(
+    conn: &Connection,
+    text: &str,
+) -> rusqlite::Result<SqlStatementClass> {
     let mut batch = rusqlite::Batch::new(conn, text);
     let Some(first) = batch.next()? else {
         return Ok(SqlStatementClass::NotSql);
@@ -72,11 +75,6 @@ fn classify_sql_statement(conn: &Connection, text: &str) -> rusqlite::Result<Sql
         (Ok(None), Some(sql)) => SqlStatementClass::ReadOnly(sql),
         (Ok(None), None) => SqlStatementClass::Mutating,
     })
-}
-
-/// Classify free `text`; text SQLite cannot prepare is [`SqlStatementClass::NotSql`].
-pub(crate) fn classify_sql(conn: &Connection, text: &str) -> SqlStatementClass {
-    classify_sql_statement(conn, text).unwrap_or(SqlStatementClass::NotSql)
 }
 
 /// Execute one explicit read-only SQL statement with generation-aware pagination.
@@ -272,16 +270,11 @@ fn annotate_diagnostic_page(page: &mut Value, source: &str) {
                     .nth(line.saturating_sub(1) as usize)
             })
             .map(|line| line.trim_end_matches(['\r', '\n']))
-            .map(bounded_diagnostic_snippet);
+            .map(|line| line[..acdd_core::format::utf8_floor_boundary(line, 512)].to_owned());
         if let Ok(encoded) = serde_json::to_value(row) {
             *item = encoded;
         }
     }
-}
-
-fn bounded_diagnostic_snippet(line: &str) -> String {
-    let end = acdd_core::format::utf8_floor_boundary(line, 512);
-    line[..end].to_owned()
 }
 
 pub(super) fn diagnostic_reason(

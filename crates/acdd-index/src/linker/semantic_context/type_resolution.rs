@@ -75,7 +75,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         result: &super::super::value_flow::ConfiguredCallResult,
         member: &str,
     ) -> bool {
-        self.symbol_id(member)
+        self.lookup_symbol(member)
             .is_some_and(|member| result.members.contains(&member))
     }
 
@@ -254,7 +254,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
     ) -> Option<TypeTarget<'a>> {
         if owner.kind == crate::models::tags::NodeKind::Module
             && self
-                .symbol_id(&owner.id)
+                .lookup_symbol(&owner.id)
                 .and_then(|owner| self.flows.and_then(|flows| flows.get(&owner)))
                 .is_some_and(|state| {
                     matches!(
@@ -291,14 +291,14 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         {
             return None;
         }
-        let callee_id = self.symbol_id(callee)?;
+        let callee_id = self.lookup_symbol(callee)?;
         if !self.factory_callees.contains(&callee_id) {
             return None;
         }
         let mut scope = owner.qualname.as_str();
         loop {
             for lexical in self.nodes_in_path(scope, &owner.path) {
-                let Some(lexical_id) = self.interner.lookup_symbol(&lexical.id) else {
+                let Some(lexical_id) = self.lookup_symbol(&lexical.id) else {
                     return Some(TypeTarget::Unknown);
                 };
                 let imported = self.factory_imports.get(&(lexical_id, callee_id));
@@ -337,9 +337,8 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         if let Some(result) = self.implicit_factory_result(owner, callee) {
             return Some(result);
         }
-        let (Some(path), Some(callee)) = (self.path_id(&owner.path), self.symbol_id(callee)) else {
-            return None;
-        };
+        let path = self.lookup_path(&owner.path)?;
+        let callee = self.lookup_symbol(callee)?;
         let mut results = self
             .result_scopes
             .get(&path)
@@ -360,7 +359,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
     }
 
     fn value_flow(&self, node: &'a Node) -> Option<&'a crate::semantic::ValueFlowFacts> {
-        let node_id = self.symbol_id(&node.id)?;
+        let node_id = self.lookup_symbol(&node.id)?;
         match self.flows?.get(&node_id).copied()? {
             crate::typed_facts::FlowState::Valid { facts, .. } => Some(facts),
             crate::typed_facts::FlowState::Invalid(_) => None,
@@ -368,7 +367,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
     }
 
     fn invalid_value_flow(&self, node: &'a Node) -> bool {
-        self.symbol_id(&node.id).is_some_and(|node_id| {
+        self.lookup_symbol(&node.id).is_some_and(|node_id| {
             self.flows.is_some_and(|flows| {
                 matches!(
                     flows.get(&node_id),
@@ -383,7 +382,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
     }
 
     fn raw_value_flow(&self, node: &'a Node) -> Option<&'a serde_json::Value> {
-        let node_id = self.symbol_id(&node.id)?;
+        let node_id = self.lookup_symbol(&node.id)?;
         match self.flows?.get(&node_id).copied()? {
             crate::typed_facts::FlowState::Invalid(value) => Some(value),
             crate::typed_facts::FlowState::Valid { .. } => None,
@@ -524,9 +523,9 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
         loop {
             for node in self.nodes_in_path(scope, &owner.path) {
                 if let Some(Imported::Nodes(targets, position, _)) = self
-                    .symbol_id(&node.id)
+                    .lookup_symbol(&node.id)
                     .and_then(|node_id| self.imports.get(&node_id))
-                    .and_then(|aliases| self.symbol_id(head).and_then(|head| aliases.get(&head)))
+                    .and_then(|aliases| aliases.get(&self.lookup_symbol(head)?))
                 {
                     if *position <= at
                         || languages::by_id(owner.language.as_str()).is_some_and(|profile| {
@@ -663,9 +662,9 @@ impl<'a> Context<'a> {
     ) -> Option<Option<TypeTarget<'a>>> {
         use crate::semantic::StaticArgument;
         let (global, _member) = callee.split_once('.')?;
-        let path = self.interner.lookup_path(&owner.path)?;
+        let path = self.lookup_path(&owner.path)?;
         let mappings = self.argument_factories.get(&path)?;
-        let callee_id = self.symbol_id(callee)?;
+        let callee_id = self.lookup_symbol(callee)?;
         let mut selected: Option<
             std::sync::Arc<super::super::value_flow::ConfiguredReceiverAuthority>,
         > = None;
@@ -673,7 +672,7 @@ impl<'a> Context<'a> {
             let StaticArgument::String { value } = literal else {
                 continue;
             };
-            let Some(value_id) = self.symbol_id(value) else {
+            let Some(value_id) = self.lookup_symbol(value) else {
                 continue;
             };
             for candidate in mappings
@@ -800,7 +799,7 @@ impl<'a> Context<'a> {
             ReturnPolicy::SelfReceiver => Some(receiver.clone()),
             ReturnPolicy::Receiver { base } => {
                 let compiled = self
-                    .path_id(&owner.path)
+                    .lookup_path(&owner.path)
                     .and_then(|path_id| self.hierarchy_return_specs.get(&path_id))
                     .and_then(|specs| specs.get(base));
                 let parsed;
@@ -973,9 +972,9 @@ impl<'a> Context<'a> {
                 .linker()
                 .special_named_return(name, ctx.import_line, &|| {
                     ctx.pack.is_some_and(|pack| {
-                        self.path_id(&ctx.owner.path)
-                            .zip(self.symbol_id(pack))
-                            .zip(self.symbol_id(name))
+                        self.lookup_path(&ctx.owner.path)
+                            .zip(self.lookup_symbol(pack))
+                            .zip(self.lookup_symbol(name))
                             .and_then(|((path_id, pack_id), base_id)| {
                                 self.hierarchy_results
                                     .get(&path_id)?
@@ -997,9 +996,9 @@ impl<'a> Context<'a> {
         }
         if let Some(pack) = ctx.pack {
             let authority = self
-                .path_id(&ctx.owner.path)
-                .zip(self.symbol_id(pack))
-                .zip(self.symbol_id(name))
+                .lookup_path(&ctx.owner.path)
+                .zip(self.lookup_symbol(pack))
+                .zip(self.lookup_symbol(name))
                 .and_then(|((path_id, pack_id), base_id)| {
                     self.hierarchy_results
                         .get(&path_id)?
@@ -1052,7 +1051,7 @@ impl<'a> Context<'a> {
         let receiver_access = languages::by_id(owner.language.as_str())
             .and_then(|profile| profile.linker().receiver_access(owner, head));
         let (associated, include_interface) =
-            receiver_access.filter(|_| !name_rebound(owner, head))?;
+            receiver_access.filter(|_| !owner.rebinding_names().any(|name| name == head))?;
         let mut scope = owner.qualname.as_str();
         while let Some((parent, _)) = scope.rsplit_once('.') {
             if let Some(class) = self.nodes_in_path(parent, &owner.path).find(|n| {
@@ -1109,13 +1108,11 @@ impl<'a> Context<'a> {
                     .exports
                     .get(target.language.as_str())
                     .and_then(|exports| {
-                        self.interner
-                            .lookup_path(target.path.as_str())
+                        self.lookup_path(target.path.as_str())
                             .and_then(|path| exports.get(&path))
                     })
                     .and_then(|exports| {
-                        self.interner
-                            .lookup_symbol(export)
+                        self.lookup_symbol(export)
                             .and_then(|name| exports.get(&name))
                     })
                 else {
@@ -1227,7 +1224,7 @@ impl<'a> Context<'a> {
                     return symbol;
                 }
                 let matched = self
-                    .path_id(&owner.path)
+                    .lookup_path(&owner.path)
                     .and_then(|path| self.receiver_types.get(&path))
                     .into_iter()
                     .flat_map(|receivers| receivers.iter())
@@ -1272,9 +1269,9 @@ impl<'a> Context<'a> {
             return Some(Symbol::Unknown);
         }
         let import = self
-            .symbol_id(&node.id)
+            .lookup_symbol(&node.id)
             .and_then(|node_id| self.imports.get(&node_id))
-            .and_then(|aliases| self.symbol_id(head).and_then(|head| aliases.get(&head)))?;
+            .and_then(|aliases| self.lookup_symbol(head).and_then(|head| aliases.get(&head)))?;
         Some(self.resolve_imported_symbol_in_scope(
             owner, scope, name, head, member, at, role, import, lookup_key,
         ))

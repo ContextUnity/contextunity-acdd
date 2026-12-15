@@ -1,5 +1,4 @@
-use crate::models::tags::LanguageId;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -46,6 +45,16 @@ impl SyntaxActivationKeys {
     pub fn is_empty(&self) -> bool {
         self.exact_attributes.is_empty() && self.attribute_prefixes.is_empty()
     }
+
+    /// Registers an exact syntax attribute name.
+    pub fn insert_exact(&mut self, name: &str) {
+        self.exact_attributes.insert(name.to_owned());
+    }
+
+    /// Registers a syntax attribute prefix.
+    pub fn insert_prefix(&mut self, prefix: &str) {
+        self.attribute_prefixes.insert(prefix.to_owned());
+    }
 }
 
 /// Per-file syntax activation signals observed during single-pass extraction.
@@ -61,6 +70,11 @@ impl FileActivationSignals {
     /// Reports whether no syntax activation signals were observed for the file.
     pub fn is_empty(&self) -> bool {
         self.syntax_attributes.is_empty()
+    }
+
+    /// Records observed syntax attributes.
+    pub fn record(&mut self, attributes: impl IntoIterator<Item = String>) {
+        self.syntax_attributes.extend(attributes);
     }
 }
 
@@ -150,10 +164,10 @@ impl ActivationCondition {
     pub fn collect_syntax_keys(&self, keys: &mut SyntaxActivationKeys) {
         match self {
             Self::SyntaxAttribute { name } => {
-                keys.exact_attributes.insert(name.clone());
+                keys.insert_exact(name);
             }
             Self::SyntaxAttributePrefix { prefix } => {
-                keys.attribute_prefixes.insert(prefix.clone());
+                keys.insert_prefix(prefix);
             }
             Self::Any { conditions } => {
                 for condition in conditions {
@@ -239,8 +253,4 @@ impl ActivationCondition {
                 .iter()
                 .any(|condition| condition.matches_file(path, signals))
     }
-}
-
-pub(crate) fn parse_language(value: &str) -> Result<LanguageId> {
-    LanguageId::parse(value).with_context(|| format!("unsupported manifest language {value}"))
 }

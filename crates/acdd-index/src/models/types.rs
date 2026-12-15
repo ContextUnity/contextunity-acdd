@@ -1,7 +1,6 @@
 use super::details::NodeDetailKey;
-use super::semantic::{
-    take_string_pairs, take_strings, NodeSemanticDto, NodeSemanticEntry, ParameterTypesView,
-};
+use super::semantic::{NodeSemanticDto, NodeSemanticEntry, ParameterTypesView};
+use super::string_test_facts::StringTests;
 use super::tags::{LanguageId, NodeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -103,6 +102,13 @@ pub struct FileEntry {
     pub role: acdd_core::contracts::facts::FileRole,
 }
 
+impl FileEntry {
+    /// Replaces the classified file role.
+    pub fn set_role(&mut self, role: acdd_core::contracts::facts::FileRole) {
+        self.role = role;
+    }
+}
+
 static EMPTY_NODE_DETAILS: std::sync::LazyLock<serde_json::Map<String, Value>> =
     std::sync::LazyLock::new(serde_json::Map::new);
 static JSON_NULL: Value = Value::Null;
@@ -170,79 +176,10 @@ impl Serialize for Node {
     }
 }
 
-impl NodeSemanticEntry {
-    pub fn ingest(node: &mut Node) {
-        let Some(details) = node.details.as_object_mut() else {
-            return;
-        };
-        for &(key, bit) in Self::SEMANTIC_FIELDS {
-            let Some(value) = details.remove(key) else {
-                continue;
-            };
-            if value.is_null()
-                && node
-                    .native_semantic
-                    .as_deref()
-                    .is_some_and(|entry| entry.has(key))
-            {
-                continue;
-            }
-            let valid = match (key, &value) {
-                (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
-                    fields.values().all(Value::is_string)
-                }
-                (NodeDetailKey::BINDINGS | NodeDetailKey::REBINDINGS, Value::Array(values)) => {
-                    values.iter().all(Value::is_string)
-                }
-                _ => false,
-            };
-            if !valid {
-                details.insert(key.to_owned(), value);
-                if let Some(entry) = node.native_semantic.as_mut() {
-                    entry.admitted &= !bit;
-                    match key {
-                        NodeDetailKey::BINDINGS => entry.bindings.clear(),
-                        NodeDetailKey::REBINDINGS => entry.rebindings.clear(),
-                        _ => entry.param_types.clear(),
-                    }
-                }
-                continue;
-            }
-            let empty = value.as_array().is_some_and(Vec::is_empty)
-                || value.as_object().is_some_and(serde_json::Map::is_empty);
-            if empty && node.native_semantic.is_none() {
-                details.insert(key.to_owned(), value);
-                continue;
-            }
-            let entry = node.native_semantic.get_or_insert_with(Default::default);
-            entry.admitted |= bit;
-            match (key, value) {
-                (NodeDetailKey::PARAM_TYPES, Value::Object(fields)) => {
-                    entry.param_types = take_string_pairs(fields)
-                }
-                (NodeDetailKey::BINDINGS, Value::Array(values)) => {
-                    entry.bindings = take_strings(values)
-                }
-                (NodeDetailKey::REBINDINGS, Value::Array(values)) => {
-                    entry.rebindings = take_strings(values)
-                }
-                _ => unreachable!(),
-            }
-        }
-        if node
-            .native_semantic
-            .as_deref()
-            .is_some_and(NodeSemanticEntry::is_empty)
-        {
-            node.native_semantic = None;
-        }
-    }
-}
-
 impl Node {
     /// Assign semantic binding and rebinding sets onto `self`.
     pub fn set_bindings(&mut self, bindings: Vec<String>, rebindings: Vec<String>) {
-        NodeSemanticEntry::ingest(self);
+        self.ingest_semantics();
         if bindings.is_empty() && rebindings.is_empty() && self.native_semantic.is_none() {
             if let Some(details) = self.details.as_object_mut() {
                 details.remove(NodeDetailKey::BINDINGS);
@@ -457,43 +394,172 @@ impl Node {
 }
 
 impl Node {
-    pub(crate) fn navigation_details_with_documentation<'a>(
-        &'a self,
-        documentation: &'a Value,
-    ) -> NavigationDetails<'a> {
-        let map = documentation.as_object();
-        self.navigation_details(
-            map.and_then(|map| map.get(NodeDetailKey::DOC)),
-            map.and_then(|map| map.get(NodeDetailKey::DOCSTRING)),
-            map.is_some(),
-        )
-    }
-
-    pub(crate) fn navigation_details_with_doc_fields<'a>(
-        &'a self,
-        doc: Option<&'a Value>,
-        docstring: Option<&'a Value>,
-    ) -> NavigationDetails<'a> {
-        self.navigation_details(doc, docstring, doc.is_some() || docstring.is_some())
-    }
-
-    fn navigation_details<'a>(
-        &'a self,
-        doc: Option<&'a Value>,
-        docstring: Option<&'a Value>,
-        has_doc_object: bool,
-    ) -> NavigationDetails<'a> {
-        NavigationDetails {
-            node: self,
-            doc,
-            docstring,
-            has_doc_object,
-            skip_inline_docs: true,
-            return_type: None,
-            entrypoint: None,
-            persisted: false,
-            clear_entrypoint: false,
+    /// Drops the native semantic entry once it carries nothing.
+    pub(crate) fn drop_empty_native_semantic(&mut self) {
+        if self
+            .native_semantic
+            .as_deref()
+            .is_some_and(NodeSemanticEntry::is_empty)
+        {
+            self.native_semantic = None;
         }
+    }
+
+    /// Drops an empty details object so it serializes like absent details.
+    pub(crate) fn drop_empty_details(&mut self) {
+        if self
+            .details
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+        {
+            self.details = Value::Null;
+        }
+    }
+
+    /// Moves well-typed semantic details into the native semantic entry, dropping it once empty.
+    pub(crate) fn ingest_semantics(&mut self) {
+        NodeSemanticEntry::ingest(&mut self.details, &mut self.native_semantic);
+        self.drop_empty_native_semantic();
+    }
+
+    /// Marks the node as test code, as every node of a test-role file is.
+    pub(crate) fn mark_test(&mut self) {
+        self.is_test = true;
+    }
+
+    /// Replaces the details, returning the previous value.
+    pub(crate) fn replace_details(&mut self, details: Value) -> Value {
+        std::mem::replace(&mut self.details, details)
+    }
+
+    /// Restores stored details beneath the current ones, so updates made since the split win.
+    pub(crate) fn restore_details_under(&mut self, mut stored: Value) {
+        if let (Some(stored), Some(current)) =
+            (stored.as_object_mut(), self.details.as_object_mut())
+        {
+            stored.extend(std::mem::take(current));
+        }
+        self.details = stored;
+    }
+
+    /// Removes and returns a detail; the last entry takes its slot (`serde_json::Map::remove`).
+    pub(crate) fn take_detail(&mut self, key: &str) -> Option<Value> {
+        self.details.as_object_mut()?.remove(key)
+    }
+
+    /// Keeps only the detail entries whose key `keep` accepts.
+    pub(crate) fn retain_details(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        if let Some(details) = self.details.as_object_mut() {
+            details.retain(|key, _| keep(key));
+        }
+    }
+
+    /// Makes details an object, so extraction can publish entries into it.
+    pub(crate) fn ensure_details_object(&mut self) {
+        if !self.details.is_object() {
+            self.details = Value::Object(serde_json::Map::new());
+        }
+    }
+
+    /// Reserves a scope's flow and binding slots; returns whether the flow slot was newly reserved.
+    pub(crate) fn reserve_scope_slots(&mut self) -> bool {
+        self.ensure_details_object();
+        let details = self.details.as_object_mut().expect("details object");
+        let reserved = !details.contains_key(NodeDetailKey::VALUE_FLOW);
+        details
+            .entry(NodeDetailKey::VALUE_FLOW)
+            .or_insert(Value::Null);
+        for key in [NodeDetailKey::BINDINGS, NodeDetailKey::REBINDINGS] {
+            details
+                .entry(key)
+                .or_insert_with(|| Value::Array(Vec::new()));
+        }
+        reserved
+    }
+
+    /// Records the callable's string-test facts in its native semantics.
+    pub(crate) fn set_string_tests(&mut self, tests: StringTests) {
+        self.native_semantic
+            .get_or_insert_with(Default::default)
+            .string_tests = Some(tests);
+    }
+
+    /// Absorbs a classic-script fragment of this global scope: its native semantics, bindings,
+    /// rebindings, and require imports join this node's.
+    pub(crate) fn absorb_classic_fragment(&mut self, fragment: Node) {
+        if let Some(incoming) = fragment.native_semantic {
+            self.native_semantic
+                .get_or_insert_with(Default::default)
+                .merge_from(*incoming);
+        }
+        let mut incoming = fragment.details;
+        for key in ["bindings", "rebindings", "require_imports"] {
+            let Some(Value::Array(mut values)) = incoming.get_mut(key).map(Value::take) else {
+                continue;
+            };
+            if values.is_empty() {
+                continue;
+            }
+            let slot = self.detail_entry_mut(key);
+            if !slot.is_array() {
+                *slot = Value::Array(Vec::new());
+            }
+            slot.as_array_mut()
+                .expect("array initialized")
+                .append(&mut values);
+        }
+        self.ingest_semantics();
+    }
+
+    /// Drops details that only restate defaults (empty flows and bindings, `false` flags, a
+    /// redundant `column`), so every reader sees one compact persisted shape. `shares_line` keeps
+    /// the column of a callable declared on a line with other declarations.
+    pub(crate) fn compact_details(&mut self, shares_line: bool) {
+        let is_field = self.kind == NodeKind::Field;
+        let is_callable = matches!(self.kind, NodeKind::Function | NodeKind::Method);
+        let Some(details) = self.details.as_object_mut() else {
+            return;
+        };
+        // A default export is public: persist one visibility answer for every reader.
+        if details.get(NodeDetailKey::DEFAULT_EXPORT) == Some(&Value::Bool(true)) {
+            details.insert(NodeDetailKey::IS_PUBLIC.into(), Value::Bool(true));
+        }
+        details.retain(|key, value| match key.as_str() {
+            "value_flow" => !value.is_null(),
+            "bindings" | "rebindings" => !value.as_array().is_some_and(|values| values.is_empty()),
+            // A persisted field `is_public: false` is the positive module-private fact;
+            // producers omit it for restricted or unknown field visibility.
+            "is_public" => value != &Value::Bool(false) || is_field,
+            k if k == NodeDetailKey::ASYNC
+                || k == NodeDetailKey::DEFAULT_EXPORT
+                || k == "is_method"
+                || k == "is_static" =>
+            {
+                value != &Value::Bool(false)
+            }
+            _ => true,
+        });
+        let keep_column = !is_callable
+            || shares_line
+            || details.keys().any(|key| key != "column")
+            || details
+                .get("column")
+                .and_then(Value::as_u64)
+                .is_some_and(|column| column > 0);
+        if !keep_column {
+            details.remove("column");
+        }
+        if details.is_empty() && self.native_semantic.is_none() {
+            self.details = Value::Null;
+        }
+    }
+
+    /// Drops the navigation projection, native semantics, and names kept only for stage storage.
+    pub(crate) fn strip_navigation_data(&mut self) {
+        self.details = Value::Null;
+        self.native_semantic = None;
+        self.name = String::new();
+        self.qualname = String::new();
     }
 
     #[cfg(test)]
@@ -582,152 +648,6 @@ impl Node {
 /// Test-only semantic-meta key; no production emitter, so it is not part of the closed detail vocabulary.
 #[cfg(test)]
 const RECEIVER_HINT: &str = "receiver_hint";
-
-pub(crate) struct NavigationDetails<'a> {
-    node: &'a Node,
-    doc: Option<&'a Value>,
-    docstring: Option<&'a Value>,
-    has_doc_object: bool,
-    skip_inline_docs: bool,
-    return_type: Option<&'a str>,
-    entrypoint: Option<&'a str>,
-    persisted: bool,
-    clear_entrypoint: bool,
-}
-
-impl<'a> NavigationDetails<'a> {
-    pub fn persisted(
-        mut self,
-        return_type: Option<&'a str>,
-        entrypoint: Option<&'a str>,
-        clear_entrypoint: bool,
-    ) -> Self {
-        self.return_type = return_type;
-        self.entrypoint = entrypoint;
-        self.persisted = true;
-        self.clear_entrypoint = clear_entrypoint;
-        self
-    }
-}
-
-impl NavigationDetails<'_> {
-    fn serialize_details_entries<M: serde::ser::SerializeMap>(
-        &self,
-        details: &serde_json::Map<String, Value>,
-        map: &mut M,
-    ) -> Result<(bool, bool), M::Error> {
-        let mut return_written = false;
-        let mut entrypoint_written = false;
-        for (key, value) in details {
-            if (self.persisted && key == NodeDetailKey::ENTRYPOINT_BASE)
-                || (self.clear_entrypoint && key == NodeDetailKey::ENTRYPOINT)
-                || (self.skip_inline_docs
-                    && matches!(key.as_str(), NodeDetailKey::DOC | NodeDetailKey::DOCSTRING))
-                || (!matches!(
-                    key.as_str(),
-                    NodeDetailKey::BINDINGS
-                        | NodeDetailKey::REBINDINGS
-                        | NodeDetailKey::PARAM_TYPES
-                ) && !include_navigation_detail(key, value))
-            {
-                continue;
-            }
-            if key == NodeDetailKey::RETURN_TYPE {
-                if let Some(return_type) = self.return_type {
-                    map.serialize_entry(key, return_type)?;
-                    return_written = true;
-                    continue;
-                }
-            }
-            if key == NodeDetailKey::ENTRYPOINT {
-                if let Some(entrypoint) = self.entrypoint {
-                    map.serialize_entry(key, entrypoint)?;
-                    entrypoint_written = true;
-                    continue;
-                }
-            }
-            map.serialize_entry(key, value)?;
-        }
-        Ok((return_written, entrypoint_written))
-    }
-}
-
-impl Serialize for NavigationDetails<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let details = self.node.details.as_object();
-        let semantic = self.node.native_semantic.as_deref();
-        if details.is_none() && !self.has_doc_object && semantic.is_none() {
-            if let Some(entrypoint) = self.entrypoint {
-                if !self.node.details.is_null() || self.return_type.is_none() {
-                    let original = serde_json::to_string(&self.node.details)
-                        .map_err(serde::ser::Error::custom)?;
-                    let mut map = serializer.serialize_map(Some(2))?;
-                    map.serialize_entry(NodeDetailKey::ENTRYPOINT_ORIGINAL_JSON, &original)?;
-                    map.serialize_entry(NodeDetailKey::ENTRYPOINT, entrypoint)?;
-                    return map.end();
-                }
-            } else if self.return_type.is_none() || !self.node.details.is_null() {
-                return self.node.details.serialize(serializer);
-            }
-        }
-        let mut map = serializer.serialize_map(None)?;
-        let (return_written, entrypoint_written) = if let Some(details) = details {
-            self.serialize_details_entries(details, &mut map)?
-        } else {
-            (false, false)
-        };
-        if let Some(semantic) = semantic {
-            let has_detail = |key: &str| details.is_some_and(|details| details.contains_key(key));
-            if semantic.has(NodeDetailKey::BINDINGS) && !has_detail(NodeDetailKey::BINDINGS) {
-                map.serialize_entry(NodeDetailKey::BINDINGS, &semantic.bindings)?;
-            }
-            if semantic.has(NodeDetailKey::REBINDINGS) && !has_detail(NodeDetailKey::REBINDINGS) {
-                map.serialize_entry(NodeDetailKey::REBINDINGS, &semantic.rebindings)?;
-            }
-            if semantic.has(NodeDetailKey::PARAM_TYPES) && !has_detail(NodeDetailKey::PARAM_TYPES) {
-                map.serialize_entry(NodeDetailKey::PARAM_TYPES, &ParameterTypesView(semantic))?;
-            }
-            let tests = semantic.string_tests.as_ref();
-            if let Some(tests) = tests.filter(|_| !has_detail(NodeDetailKey::STRING_TESTS)) {
-                map.serialize_entry(NodeDetailKey::STRING_TESTS, tests)?;
-            }
-        }
-        for (key, value) in [
-            (NodeDetailKey::DOC, self.doc),
-            (NodeDetailKey::DOCSTRING, self.docstring),
-        ] {
-            if let Some(value) = value.filter(|value| include_navigation_detail(key, value)) {
-                map.serialize_entry(key, value)?;
-            }
-        }
-        if let Some(return_type) = self.return_type.filter(|_| !return_written) {
-            map.serialize_entry(NodeDetailKey::RETURN_TYPE, return_type)?;
-        }
-        if let Some(entrypoint) = self.entrypoint.filter(|_| !entrypoint_written) {
-            map.serialize_entry(NodeDetailKey::ENTRYPOINT, entrypoint)?;
-        }
-        map.end()
-    }
-}
-
-fn include_navigation_detail(key: &str, value: &Value) -> bool {
-    !matches!(
-        key,
-        NodeDetailKey::VALUE_FLOW
-            | NodeDetailKey::BINDINGS
-            | NodeDetailKey::REBINDINGS
-            | NodeDetailKey::PARAM_TYPES
-            | NodeDetailKey::COLUMN
-            | NodeDetailKey::SEMANTIC_FACTS
-            | NodeDetailKey::NAMED_DEFINITION_UNCERTAINTIES
-            | NodeDetailKey::NAMED_DEFINITION_UNCERTAINTY_FAULT
-    ) && !value.is_null()
-        && !value.as_str().is_some_and(str::is_empty)
-        && !value.as_array().is_some_and(Vec::is_empty)
-        && !(matches!(key, NodeDetailKey::ASYNC | NodeDetailKey::DEFAULT_EXPORT)
-            && value == &Value::Bool(false))
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 /// Directed relationship between two indexed declarations.
@@ -858,11 +778,47 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// Builds a plain (non-import, non-dynamic) reference fact.
+    pub(crate) fn plain(
+        source: impl Into<String>,
+        expression: impl Into<String>,
+        kind: &str,
+        line: usize,
+        column: usize,
+        receiver_hint: Option<ReceiverHint>,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            expression: expression.into(),
+            kind: kind.into(),
+            line,
+            column,
+            alias: None,
+            module: None,
+            dynamic: false,
+            receiver_hint,
+        }
+    }
+
     pub fn position(&self) -> crate::semantic::SourcePosition {
         crate::semantic::SourcePosition {
             line: self.line,
             column: self.column,
         }
+    }
+
+    pub fn set_column(&mut self, column: usize) {
+        self.column = column;
+    }
+
+    /// Marks the reference as resolvable without runtime behavior.
+    pub fn mark_static(&mut self) {
+        self.dynamic = false;
+    }
+
+    /// Records `hint` as the syntax-derived receiver evidence.
+    pub fn set_receiver_hint(&mut self, hint: impl Into<Option<ReceiverHint>>) {
+        self.receiver_hint = hint.into();
     }
 }
 
@@ -900,6 +856,27 @@ pub struct DocSection {
     pub size: u64,
     /// Whether the section expresses an invariant.
     pub is_invariant: bool,
+}
+
+impl DocSection {
+    /// Moves the stored body (content and invariants) out, leaving a lean section.
+    pub fn take_body(&mut self) -> (String, Vec<String>) {
+        (
+            std::mem::take(&mut self.content),
+            std::mem::take(&mut self.invariants),
+        )
+    }
+
+    /// Puts back a body taken by [`DocSection::take_body`].
+    pub fn restore_body(&mut self, content: String, invariants: Vec<String>) {
+        self.content = content;
+        self.invariants = invariants;
+    }
+
+    /// Stamps the modification time in seconds.
+    pub fn touch(&mut self, mtime: f64) {
+        self.mtime = mtime;
+    }
 }
 
 /// Normalized AST statement unit extracted inside a callable body.

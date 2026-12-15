@@ -1,7 +1,7 @@
 use super::ast_pattern::eval_ast_patterns_batched;
 use super::catalog::rules::{
-    edge_matches_rule, push_arch_violation, selector_has_internal_criteria, selector_matches_file,
-    selector_matches_node, LoadedRule,
+    edge_kind_and_confidence_match_rule, push_arch_violation, selector_has_internal_criteria,
+    selector_matches_file, selector_matches_node, LoadedRule,
 };
 use super::docs_lint::{evaluate_doc_integrity_rule, DocIntegrityFinding};
 use super::types::{
@@ -341,7 +341,7 @@ fn iter_rule_edges<'a>(
     let nodes = index.nodes.as_ref().expect("nodes loaded");
     let edges = index.edges.as_deref().expect("edges loaded");
     edges.iter().filter_map(move |edge| {
-        if !edge_matches_rule(edge, spec) {
+        if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec) {
             return None;
         }
         let (src, dst) = (nodes.get(&edge.src_hash)?, nodes.get(&edge.dst_hash)?);
@@ -809,7 +809,7 @@ fn eval_must_implement(
     let mut direct_edges_by_src: HashMap<i64, Vec<&IndexedEdge>> = HashMap::new();
     let mut path_refs_to_target: HashSet<(&str, i64)> = HashSet::new();
     for edge in edges {
-        if edge_matches_rule(edge, spec) {
+        if edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec) {
             direct_edges_by_src
                 .entry(edge.src_hash)
                 .or_default()

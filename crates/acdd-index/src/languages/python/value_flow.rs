@@ -3,6 +3,7 @@ use crate::ast::syntax::{
     SyntaxCollector,
 };
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
+use crate::languages::types::source_end;
 use crate::semantic::{
     AnnotationReferenceFact, CollectionElementFact, GuardImportFact, SourcePosition, TypeExpr,
     TypeOnlyImportFact, ValueExpr, ValueFlowFacts,
@@ -105,10 +106,6 @@ impl AliasWrites {
     }
 }
 
-fn position(node: Node<'_>) -> SourcePosition {
-    crate::languages::types::source_end(node)
-}
-
 fn annotation_reference_positions(node: Node<'_>, source: &str, facts: &mut ValueFlowFacts) {
     let mut stack = vec![node];
     while let Some(current) = stack.pop() {
@@ -124,7 +121,7 @@ fn annotation_reference_positions(node: Node<'_>, source: &str, facts: &mut Valu
         };
         if is_reference {
             let start = current.start_position();
-            facts.push_annotation_reference(AnnotationReferenceFact {
+            facts.push(AnnotationReferenceFact {
                 expression: text(current, source).to_owned(),
                 value_query: false,
                 position: SourcePosition {
@@ -384,7 +381,7 @@ fn direct_branch_end(node: Node<'_>) -> Option<SourcePosition> {
     } else {
         parent
     };
-    matches!(enclosing.kind(), "function_definition" | "module").then(|| position(body))
+    matches!(enclosing.kind(), "function_definition" | "module").then(|| source_end(body))
 }
 
 fn static_name(node: Node<'_>) -> bool {
@@ -625,15 +622,6 @@ fn attribute_chain<'tree>(mut node: Node<'tree>, source: &str) -> Option<(Node<'
     })
 }
 
-pub(super) fn call_value(node: Node<'_>, source: &str) -> ValueExpr {
-    call_value_depth(node, source, 0)
-}
-
-pub(super) fn computed_receiver_value(node: Node<'_>, source: &str) -> Option<ValueExpr> {
-    let expr = value_depth(node, source, 0);
-    (!matches!(expr, ValueExpr::Unknown)).then_some(expr)
-}
-
 fn receiver_call(receiver: ValueExpr, callee: impl Into<String>, node: Node<'_>) -> ValueExpr {
     if matches!(receiver, ValueExpr::Unknown) {
         return ValueExpr::Unknown;
@@ -648,7 +636,7 @@ fn receiver_call(receiver: ValueExpr, callee: impl Into<String>, node: Node<'_>)
     }
 }
 
-fn call_value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
+pub(super) fn call_value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
     if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
         return ValueExpr::Unknown;
     }
@@ -685,11 +673,7 @@ fn call_value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
     receiver_call(value_depth(base, source, depth + 1), member_chain, node)
 }
 
-fn value(node: Node<'_>, source: &str) -> ValueExpr {
-    value_depth(node, source, 0)
-}
-
-fn value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
+pub(super) fn value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
     if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
         return ValueExpr::Unknown;
     }
@@ -985,7 +969,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     if let Some(literal) = literal {
                         literal
                     } else {
-                        right.map_or(ValueExpr::Unknown, |right| value(right, self.source))
+                        right.map_or(ValueExpr::Unknown, |right| {
+                            value_depth(right, self.source, 0)
+                        })
                     }
                 }
                 None => incoming.clone(),
@@ -1005,7 +991,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 body_end,
             };
         }
-        let mut at = position(node);
+        let mut at = source_end(node);
         at.column = at.column.saturating_add(1);
         self.core
             .facts_mut()
@@ -1061,13 +1047,11 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
                     && args.len() == 1
                 {
-                    self.core
-                        .facts_mut()
-                        .push_collection_element(CollectionElementFact {
-                            name: text(left, self.source).to_owned(),
-                            position: position(node),
-                            element_type: args[0].clone(),
-                        });
+                    self.core.facts_mut().push(CollectionElementFact {
+                        name: text(left, self.source).to_owned(),
+                        position: source_end(node),
+                        element_type: args[0].clone(),
+                    });
                 }
             }
         }
@@ -1080,7 +1064,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             (true, Some(ty), ..) => annotated(ty),
             (_, _, Some(literal), _) => literal,
             (_, Some(ty), None, Some(_)) => annotated(ty),
-            (_, None, None, Some(right)) => value(right, self.source),
+            (_, None, None, Some(right)) => value_depth(right, self.source, 0),
             (.., None) => ValueExpr::Unknown,
         };
         let branch_end = conditional.then(|| direct_branch_end(node)).flatten();
@@ -1092,7 +1076,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         } else {
             assigned
         };
-        self.bind(left, assigned, position(node), conditional);
+        self.bind(left, assigned, source_end(node), conditional);
     }
 
     fn collect_as_pattern_fact(&mut self, node: Node<'tree>, conditional: bool) {
@@ -1130,7 +1114,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 .filter(|child| child.id() != alias.id())
                 .map_or(ValueExpr::Unknown, |expr| {
                     receiver_call(
-                        value(expr, self.source),
+                        value_depth(expr, self.source, 0),
                         if async_with {
                             "__aenter__"
                         } else {
@@ -1142,20 +1126,20 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         } else {
             ValueExpr::Unknown
         };
-        self.bind(name, bound, position(name), !in_with || conditional);
+        self.bind(name, bound, source_end(name), !in_with || conditional);
     }
 
     fn collect_node_facts(&mut self, node: Node<'tree>, kind: &str, conditional: bool) {
         match kind {
             "call" => {
                 if let Some(context) = super::syntax_operations::extract(node, self.source) {
-                    self.core.facts_mut().push_template_context(context);
+                    self.core.facts_mut().push(context);
                 }
             }
             "assignment" => self.collect_assignment_fact(node, conditional),
             "augmented_assignment" => {
                 if let Some(left) = node.child_by_field_name("left") {
-                    self.bind(left, ValueExpr::Unknown, position(node), conditional);
+                    self.bind(left, ValueExpr::Unknown, source_end(node), conditional);
                 }
             }
             "named_expression" => {
@@ -1163,8 +1147,10 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     self.bind(
                         name,
                         node.child_by_field_name("value")
-                            .map_or(ValueExpr::Unknown, |right| value(right, self.source)),
-                        position(node),
+                            .map_or(ValueExpr::Unknown, |right| {
+                                value_depth(right, self.source, 0)
+                            }),
+                        source_end(node),
                         conditional,
                     );
                 }
@@ -1180,20 +1166,20 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                         {
                             ValueExpr::LoopElement {
                                 iterable: text(iterable, self.source).to_owned(),
-                                body_end: position(body),
+                                body_end: source_end(body),
                             }
                         }
                         _ => ValueExpr::Unknown,
                     };
                     let bounded = matches!(value, ValueExpr::LoopElement { .. });
-                    self.bind(left, value, position(left), !bounded);
+                    self.bind(left, value, source_end(left), !bounded);
                 }
             }
             "as_pattern" => self.collect_as_pattern_fact(node, conditional),
             "delete_statement" => {
                 let mut cursor = node.walk();
                 for child in node.named_children(&mut cursor) {
-                    self.bind(child, ValueExpr::Unknown, position(node), conditional);
+                    self.bind(child, ValueExpr::Unknown, source_end(node), conditional);
                 }
             }
             _ => {}
@@ -1244,9 +1230,9 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             && matches!(kind, "assignment" | "type_alias_statement")
             && super::common::type_alias(node, self.source)
         {
-            self.core
-                .scope_state_mut()
-                .push(ScopeFrameFlags::new().with_branch_conditional(conditional));
+            self.core.scope_state_mut().push(
+                ScopeFrameFlags::new().with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
+            );
             return;
         }
         if collect_facts
@@ -1254,16 +1240,17 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             && matches!(kind, "function_definition" | "class_definition")
         {
             if let Some(name) = node.child_by_field_name("name") {
-                self.bind(name, ValueExpr::Unknown, position(node), conditional);
+                self.bind(name, ValueExpr::Unknown, source_end(node), conditional);
             }
         }
         if (collect_facts && nested_scope) || (!collect_facts && !self.collect_summary) {
             self.core.scope_state_mut().push(
                 ScopeFrameFlags::new()
-                    .with_active(
+                    .with(
+                        ScopeFrameFlags::ACTIVE,
                         collect_facts && self.collect_summary && self.collect_return_summary,
                     )
-                    .with_branch_conditional(conditional),
+                    .with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
             );
             return;
         }
@@ -1287,10 +1274,16 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         }
         self.core.scope_state_mut().push(
             ScopeFrameFlags::new()
-                .with_active(true)
-                .with_branch_conditional(conditional)
-                .with_collect_facts(collect_facts && !nested_scope)
-                .with_lexical_scope(lexical_scope && !nested_scope),
+                .with(ScopeFrameFlags::ACTIVE, true)
+                .with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional)
+                .with(
+                    ScopeFrameFlags::COLLECT_FACTS,
+                    collect_facts && !nested_scope,
+                )
+                .with(
+                    ScopeFrameFlags::LEXICAL_SCOPE,
+                    lexical_scope && !nested_scope,
+                ),
         );
     }
 
@@ -1339,8 +1332,8 @@ fn returned_value(statement: Node<'_>, source: &str) -> Option<(ValueExpr, Sourc
         return None;
     }
     let expression = statement.named_child(0)?;
-    let returned = value(expression, source);
-    (!matches!(returned, ValueExpr::Unknown)).then(|| (returned, position(expression)))
+    let returned = value_depth(expression, source, 0);
+    (!matches!(returned, ValueExpr::Unknown)).then(|| (returned, source_end(expression)))
 }
 
 impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
@@ -1511,12 +1504,11 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                             if matches!(base.as_str(), "list" | "List" | "Sequence" | "Iterable")
                                 && args.len() == 1
                             {
-                                core.facts_mut()
-                                    .push_collection_element(CollectionElementFact {
-                                        name: name.to_owned(),
-                                        position: crate::languages::types::source_start(node),
-                                        element_type: args[0].clone(),
-                                    });
+                                core.facts_mut().push(CollectionElementFact {
+                                    name: name.to_owned(),
+                                    position: crate::languages::types::source_start(node),
+                                    element_type: args[0].clone(),
+                                });
                             }
                         }
                     }
@@ -1618,7 +1610,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 let return_type = node
                     .child_by_field_name("return_type")
                     .map(|ty| annotation(ty, source));
-                self.core.set_return_type_if_none(return_type);
+                self.core.facts_mut().set_return_type_if_none(return_type);
             }
         }
         if callable
@@ -1631,13 +1623,13 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 return_statement.and_then(|statement| returned_value(statement, source))
             {
                 self.core.facts_mut().return_value = Some(returned);
-                self.core.set_return_position(at);
+                self.core.facts_mut().set_return_position(at);
             }
         }
         if node.kind() == "module" {
             let imports = type_only_imports(node, source);
             for import in imports {
-                self.core.facts_mut().push_type_only_import(import);
+                self.core.facts_mut().push(import);
             }
         }
         self.core.finish()
@@ -1765,7 +1757,7 @@ fn record_python_lambda_callback_params(
     else {
         return;
     };
-    let callee_expr = call_value(call, source);
+    let callee_expr = call_value_depth(call, source, 0);
     if matches!(callee_expr, ValueExpr::Unknown) {
         return;
     }

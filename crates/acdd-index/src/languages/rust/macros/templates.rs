@@ -220,7 +220,7 @@ fn collect_rule_metavars(
 fn token_at_child_is<'a>(children: &[TsNode<'a>], idx: usize, source: &'a str) -> &'a str {
     children
         .get(idx)
-        .map_or("", |node| text(*node, source).trim())
+        .map_or("", |node| source[node.byte_range()].trim())
 }
 
 fn visibility_before(

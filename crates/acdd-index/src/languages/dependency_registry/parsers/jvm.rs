@@ -17,7 +17,9 @@ impl ManifestParser for JvmParser {
 
     fn parse(&self, filename: &str, content: &str) -> ParsedManifest {
         let mut parsed = ParsedManifest::new(Ecosystem::Jvm);
-        parsed.dependencies = crate::languages::build_manifest::dependencies(filename, content);
+        parsed.extend_dependencies(crate::languages::build_manifest::dependencies(
+            filename, content,
+        ));
         parsed
     }
 }

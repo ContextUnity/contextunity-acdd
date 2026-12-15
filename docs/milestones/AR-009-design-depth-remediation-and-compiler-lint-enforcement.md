@@ -36,6 +36,7 @@ owners:
   - docs/milestones/AR-009-design-depth-remediation-and-compiler-lint-enforcement.md
   - ROADMAP.md
   - CHANGELOG.md
+  - scripts/check-full-repo.sh
 invariants:
   - 'INV-NO-PASS-THROUGH-LAYERS: A callable that only forwards to another callable is either inlined into its callers or deepened so it hides a decision; legitimate seams (trait-implementation members, cross-package boundary facades, and other classes the `pass_through` rule excludes) stay, and `arch.design_depth.pass_through` reports 0 warnings without an `allow.yaml` entry.'
   - 'INV-FIELDS-CHANGED-BY-OWNER: A field of a type is changed only by that type''s own methods or inside the file that owns a non-exported field; records built by sibling builders get an owning constructor or builder method instead of public-field writes, and `arch.design_depth.field_leak` reports 0 warnings without an `allow.yaml` entry.'

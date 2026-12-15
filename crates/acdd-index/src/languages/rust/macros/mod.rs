@@ -1,5 +1,6 @@
 //! `macro_rules!` item projection: per-file extraction persists templates and unresolved
 //! module-level invocations; `project_cross_module_macros` resolves them across the crate pre-link.
+//! Known library macros are classified from `declarative_macros.toml`.
 
 pub(in crate::languages::rust) mod derives;
 pub(in crate::languages::rust) mod templates;
@@ -65,7 +66,7 @@ pub(in crate::languages::rust) fn persist_definition(
     }
     if !impl_traits.is_empty() {
         macro_node.set_detail(NodeDetailKey::RUST_MACRO_IMPL_TRAITS, json!(impl_traits));
-        mark_macro_projected(macro_node);
+        macro_node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
     }
 }
 
@@ -109,7 +110,7 @@ fn apply_macro_template_projection(
     if facts.nodes.iter().any(|node| node.id == item_id) {
         return false;
     }
-    facts.nodes.push(Node {
+    facts.push_node(Node {
         native_semantic: None,
         id: item_id.clone(),
         kind: item_kind,
@@ -126,7 +127,7 @@ fn apply_macro_template_projection(
             "rust_macro_generated": true,
         }),
     });
-    facts.edges.push(Edge {
+    facts.push_edge(Edge {
         src: owner.id.clone(),
         dst: item_id.clone(),
         kind: "contains".into(),
@@ -190,10 +191,6 @@ fn apply_macro_template_projection(
     true
 }
 
-fn mark_macro_projected(macro_node: &mut Node) {
-    macro_node.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
-}
-
 pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     let Some(owner) = facts
         .nodes
@@ -255,7 +252,7 @@ pub(super) fn project_macro_invocation(ctx: &SyntaxContext<'_, '_>, facts: &mut 
             .iter_mut()
             .find(|node| node.kind == NodeKind::Macro && node.name == template.name)
         {
-            mark_macro_projected(macro_def);
+            macro_def.set_detail(NodeDetailKey::RUST_MACRO_PROJECTED, json!(true));
         }
     }
 }
@@ -503,4 +500,48 @@ pub(crate) fn project_cross_module_macros(
         }
     }
     changed
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct DeclarativeMacroEntry {
+    name: String,
+    provider: String,
+    pack: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct DeclarativeMacrosFile {
+    macros: Vec<DeclarativeMacroEntry>,
+}
+
+static DECLARATIVE_MACRO_TABLE: std::sync::OnceLock<
+    std::collections::HashMap<String, (&'static str, &'static str)>,
+> = std::sync::OnceLock::new();
+
+/// Classifies a known library macro (`declarative_macros.toml`) by provider and framework pack.
+pub(crate) fn declarative_macro_classification(
+    expression: &str,
+) -> Option<(&'static str, &'static str)> {
+    let table = DECLARATIVE_MACRO_TABLE.get_or_init(|| {
+        let parsed: DeclarativeMacrosFile =
+            ::toml::from_str(include_str!("../declarative_macros.toml"))
+                .expect("declarative_macros.toml must be valid TOML");
+        let mut map = std::collections::HashMap::new();
+        for entry in parsed.macros {
+            let provider: &'static str = Box::leak(entry.provider.into_boxed_str());
+            let pack: &'static str = Box::leak(entry.pack.into_boxed_str());
+            map.insert(entry.name.clone(), (provider, pack));
+            if provider != "Rust standard library" {
+                map.insert(format!("{provider}::{}", entry.name), (provider, pack));
+            }
+            for alias in entry.aliases {
+                map.insert(alias, (provider, pack));
+            }
+        }
+        map
+    });
+    let name = expression.strip_prefix("::").unwrap_or(expression);
+    table.get(name).copied()
 }

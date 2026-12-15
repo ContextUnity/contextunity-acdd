@@ -36,7 +36,7 @@ pub(super) struct Cx<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Evaluator {
+pub(super) enum Evaluator {
     Parse,
     FactBudget,
     TypeHomonym,
@@ -61,7 +61,7 @@ enum Evaluator {
 }
 
 /// The evaluator of `id`; a rule family sharing one pass maps all its rules to one evaluator.
-fn evaluator(id: BuiltinRuleId) -> Evaluator {
+pub(super) fn evaluator(id: BuiltinRuleId) -> Evaluator {
     use BuiltinRuleId as R;
     use Evaluator as E;
     match id {
@@ -96,16 +96,6 @@ fn evaluator(id: BuiltinRuleId) -> Evaluator {
         | R::DocsOrphanInvariant => E::DocFindings,
         R::DocsInvalidArchRule | R::DocsDuplicateRuleId | R::DocsUnusedArchZone => E::RuleLoading,
     }
-}
-
-/// Whether `id` reports the shared document findings pass.
-pub(super) fn shares_document_findings(id: BuiltinRuleId) -> bool {
-    evaluator(id) == Evaluator::DocFindings
-}
-
-/// Whether `id` reports the rule-loading findings.
-pub(super) fn reports_rule_loading(id: BuiltinRuleId) -> bool {
-    evaluator(id) == Evaluator::RuleLoading
 }
 
 impl Cx<'_> {
@@ -187,7 +177,7 @@ impl Evaluator {
                 Ok(())
             }
             Self::FieldLeak => design_depth::field_leak(conn, cx.index, arch, out),
-            Self::PassThrough => design_depth::pass_through(conn, cx.index, arch, out),
+            Self::PassThrough => design_depth::pass_through(conn, cx.index, arch, cx.sources, out),
             Self::TestOnlyParam => {
                 design_depth::test_only_param(conn, cx.index, arch, cx.sources, out)
             }

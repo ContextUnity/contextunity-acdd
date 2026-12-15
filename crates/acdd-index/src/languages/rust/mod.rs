@@ -502,47 +502,6 @@ static RUST_STD_MEMBERS: std::sync::OnceLock<
 static RUST_CARGO_TYPES: std::sync::OnceLock<std::collections::HashSet<String>> =
     std::sync::OnceLock::new();
 
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeclarativeMacroEntry {
-    name: String,
-    provider: String,
-    pack: String,
-    #[serde(default)]
-    aliases: Vec<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize)]
-struct DeclarativeMacrosFile {
-    macros: Vec<DeclarativeMacroEntry>,
-}
-
-static DECLARATIVE_MACRO_TABLE: std::sync::OnceLock<
-    std::collections::HashMap<String, (&'static str, &'static str)>,
-> = std::sync::OnceLock::new();
-
-pub fn declarative_macro_classification(expression: &str) -> Option<(&'static str, &'static str)> {
-    let table = DECLARATIVE_MACRO_TABLE.get_or_init(|| {
-        let parsed: DeclarativeMacrosFile =
-            ::toml::from_str(include_str!("declarative_macros.toml"))
-                .expect("declarative_macros.toml must be valid TOML");
-        let mut map = std::collections::HashMap::new();
-        for entry in parsed.macros {
-            let provider: &'static str = Box::leak(entry.provider.into_boxed_str());
-            let pack: &'static str = Box::leak(entry.pack.into_boxed_str());
-            map.insert(entry.name.clone(), (provider, pack));
-            if provider != "Rust standard library" {
-                map.insert(format!("{provider}::{}", entry.name), (provider, pack));
-            }
-            for alias in entry.aliases {
-                map.insert(alias, (provider, pack));
-            }
-        }
-        map
-    });
-    let name = expression.strip_prefix("::").unwrap_or(expression);
-    table.get(name).copied()
-}
-
 pub fn is_registered_rust_type(name: &str) -> bool {
     let colon_name = name.replace('.', "::");
     let dot_name = name.replace("::", ".");
@@ -972,7 +931,7 @@ impl LanguageProfile for Rust {
                 } else {
                     None
                 };
-                facts.references.push(Reference {
+                facts.push_reference(Reference {
                     source: ctx.owner.into(),
                     expression: callee,
                     kind: "calls".into(),
@@ -1013,7 +972,7 @@ impl LanguageProfile for Rust {
             let previous = facts.references.len();
             call(ctx, facts, false);
             if let Some(reference) = facts.references.get_mut(previous) {
-                reference.receiver_hint = Some(ReceiverHint::CallResult {
+                reference.set_receiver_hint(ReceiverHint::CallResult {
                     callee: "macro_invocation".to_string(),
                     member: String::new(),
                 });
@@ -1262,10 +1221,10 @@ impl LanguageProfile for Rust {
                         field.kind == crate::models::tags::NodeKind::Field
                             && field.qualname == qualified
                     }) {
-                        field.details = serde_json::json!({
+                        field.replace_details(serde_json::json!({
                             "signature": text(ctx.node, ctx.source),
                             "rust_declared_field": true,
-                        });
+                        }));
                         record_field_visibility(field, ctx.node, ctx.source);
                     }
                 }
@@ -1531,7 +1490,7 @@ fn relate_mod_item(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         if root { "crate" } else { "self" },
         declaration.name
     );
-    facts.references.push(crate::models::Reference {
+    facts.push_reference(crate::models::Reference {
         source: parent_id,
         expression: module.clone(),
         kind: "imports".into(),

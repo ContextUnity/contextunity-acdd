@@ -26,6 +26,15 @@ enum LanguageAnalysis<'source, 'tree> {
     Marker(PhantomData<(&'source str, Syntax<'tree>)>),
 }
 
+/// One shared-traversal event delivered to the language analysis.
+pub enum ScopeEvent<'tree, 'kind> {
+    Enter(Syntax<'tree>, &'kind str),
+    Exit(Syntax<'tree>),
+    Module(Syntax<'tree>, bool),
+    EnterSuspended(Syntax<'tree>),
+    ExitSuspended(Syntax<'tree>),
+}
+
 /// Incremental language body analysis driven exclusively by shared traversal events.
 pub struct ScopeAnalysis<'source, 'tree> {
     state: Option<LanguageAnalysis<'source, 'tree>>,
@@ -39,25 +48,6 @@ impl Default for ScopeAnalysis<'_, '_> {
             marker: PhantomData,
         }
     }
-}
-
-macro_rules! dispatch_visitor_mut {
-    ($self:expr, $visitor:ident => $body:expr) => {
-        match $self.state.as_mut() {
-            #[cfg(feature = "lang-python")]
-            Some(LanguageAnalysis::Python($visitor)) => $body,
-            #[cfg(feature = "lang-rust")]
-            Some(LanguageAnalysis::Rust($visitor)) => $body,
-            #[cfg(feature = "lang-typescript")]
-            Some(LanguageAnalysis::TypeScript($visitor)) => $body,
-            Some(LanguageAnalysis::Generic($visitor)) => $body,
-            #[cfg(test)]
-            Some(LanguageAnalysis::Traced {
-                inner: $visitor, ..
-            }) => $body,
-            Some(LanguageAnalysis::Marker(_)) | None => {}
-        }
-    };
 }
 
 impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
@@ -123,12 +113,26 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
         }
     }
 
-    pub fn enter_with_kind(&mut self, node: Syntax<'tree>, kind: &str) {
-        dispatch_visitor_mut!(self, visitor => visitor.enter_with_kind(node, kind));
-    }
-
-    pub fn observe_module_event(&mut self, node: Syntax<'tree>, entering: bool) {
-        dispatch_visitor_mut!(self, visitor => visitor.observe_module_event(node, entering));
+    pub fn visit(&mut self, event: ScopeEvent<'tree, '_>) {
+        let visitor: &mut dyn ScopeVisitor<'source, 'tree> = match self.state.as_mut() {
+            #[cfg(feature = "lang-python")]
+            Some(LanguageAnalysis::Python(visitor)) => &mut **visitor,
+            #[cfg(feature = "lang-rust")]
+            Some(LanguageAnalysis::Rust(visitor)) => &mut **visitor,
+            #[cfg(feature = "lang-typescript")]
+            Some(LanguageAnalysis::TypeScript(visitor)) => &mut **visitor,
+            Some(LanguageAnalysis::Generic(visitor)) => &mut **visitor,
+            #[cfg(test)]
+            Some(LanguageAnalysis::Traced { inner, .. }) => return inner.visit(event),
+            Some(LanguageAnalysis::Marker(_)) | None => return,
+        };
+        match event {
+            ScopeEvent::Enter(node, kind) => visitor.enter_with_kind(node, kind),
+            ScopeEvent::Exit(node) => visitor.exit(node),
+            ScopeEvent::Module(node, entering) => visitor.observe_module_event(node, entering),
+            ScopeEvent::EnterSuspended(node) => visitor.enter_suspended(node),
+            ScopeEvent::ExitSuspended(node) => visitor.exit_suspended(node),
+        }
     }
 
     pub fn module_exports(
@@ -149,18 +153,6 @@ impl<'source, 'tree> ScopeAnalysis<'source, 'tree> {
             Some(LanguageAnalysis::Traced { inner, .. }) => inner.module_exports(bindings),
             Some(LanguageAnalysis::Marker(_)) | None => None,
         }
-    }
-
-    pub fn exit(&mut self, node: Syntax<'tree>) {
-        dispatch_visitor_mut!(self, visitor => visitor.exit(node));
-    }
-
-    pub fn enter_suspended(&mut self, node: Syntax<'tree>) {
-        dispatch_visitor_mut!(self, visitor => visitor.enter_suspended(node));
-    }
-
-    pub fn exit_suspended(&mut self, node: Syntax<'tree>) {
-        dispatch_visitor_mut!(self, visitor => visitor.exit_suspended(node));
     }
 
     pub fn finish(

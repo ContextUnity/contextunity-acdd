@@ -25,7 +25,7 @@ fn invalid_cache_magic_and_collection_lengths_are_misses() {
         .unwrap()
         .unwrap();
     let mut with_fp = TypedFacts::default();
-    with_fp.facts.nodes.push(Node {
+    with_fp.facts.push_node(Node {
         id: "fn:cached".into(),
         kind: crate::models::tags::NodeKind::Function,
         name: "cached".into(),
@@ -245,7 +245,7 @@ fn cache_round_trip_preserves_flow_without_details_placeholder() {
             "public metadata cache round trip: {details}"
         );
     }
-    facts.facts.nodes.push(node);
+    facts.facts.push_node(node);
     let flow = ValueFlowFacts {
         framework: Some(Box::new(crate::semantic::FrameworkScopeFacts {
             fact_limit_exceeded: true,
@@ -624,8 +624,8 @@ fn test_classic_global_cache_roundtrip() {
             "value_flow": serde_json::Value::Null,
         }),
     };
-    facts.facts.nodes.push(node);
-    facts.flows.insert_classic(
+    facts.facts.push_node(node);
+    facts.flows.insert(
         "html-js:change_form.html:classic".into(),
         ValueFlowFacts {
             bindings: vec![BindingFact {
@@ -661,7 +661,7 @@ fn test_classic_global_cache_roundtrip() {
 #[test]
 fn test_catalog_reference_and_prepared_storage_decoding() {
     let mut facts = TypedFacts::default();
-    facts.facts.references.push(Reference {
+    facts.facts.push_reference(Reference {
         source: "owner".into(),
         expression: "callee".into(),
         kind: "calls".into(),
@@ -686,7 +686,7 @@ fn test_catalog_reference_and_prepared_storage_decoding() {
         generated: false,
         details: json!({"async": true}),
     };
-    facts.facts.nodes.push(node);
+    facts.facts.push_node(node);
 
     let mut raw = Vec::new();
     encode_references(&facts.references, &mut raw);

@@ -1,70 +1,5 @@
 //! Core traits implemented by compiled language profiles and their linkers.
 
-use crate::ast::{
-    scope_analysis::ScopeAnalysis,
-    syntax::{doc_comment, field, scope_bindings, symbol_name, text, ScopeBindings},
-};
-use crate::interner::{LinkerInterner, SymbolId};
-use crate::languages::{
-    context::{publish_scope_projections, FileContext, LanguageContext, RuleIRHandle},
-    dependency_registry::{parser::ModulePrefix, DependencyRegistry},
-    routes::RouteContext,
-    types::{
-        self as languages, module_stem, AstSearchCapabilities, ImportPath, LanguageFamily,
-        SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
-    },
-};
-use crate::linker::{
-    model::types::{BuiltinPropertyLookup, ModulesByNamespace, NodeBindingIndex, PackageExports},
-    value_flow::types::{ReadTrace, SemanticResolver, TypeTarget, ValueFlowLookup},
-};
-use crate::models::{
-    tags::{EdgeKind, NodeKind},
-    Facts, FactsLookup, Node, Reference,
-};
-use anyhow::Result;
-use hashbrown::HashMap;
-use std::{
-    collections::{BTreeSet, HashMap as StdHashMap},
-    path::Path,
-    sync::Arc,
-};
-use tree_sitter::{Node as Syntax, Parser};
-
-/// Input for a language linker resolving one import.
-pub struct ImportContext<'ctx, 'a, 'input> {
-    /// Workspace-relative importing file.
-    pub path: &'input str,
-    /// Canonical symbol and path identities shared by linker indexes.
-    pub interner: &'ctx LinkerInterner<'a>,
-    /// Dependency data and framework manifests admitted for the indexed workspace.
-    pub dependencies: &'ctx DependencyRegistry,
-    /// Opaque language-owned state used for visibility and path resolution.
-    pub language_state: Option<&'a (dyn LanguageImportState + 'a)>,
-    /// Parsed import reference.
-    pub reference: &'input Reference,
-    /// Normalized import path from the language profile.
-    pub normalized: Option<&'input ImportPath>,
-    /// Namespace prefix that selected the indexed module.
-    pub selected_namespace: &'input str,
-    /// Language family of the importing file.
-    pub family: LanguageFamily,
-    /// Candidate modules for the import.
-    pub modules: &'ctx mut Vec<&'a Node>,
-    /// Candidate symbols selected by the linker.
-    pub candidates: &'ctx mut Vec<&'a Node>,
-    /// Modules grouped under language-specific import namespaces.
-    pub modules_by_namespace: &'ctx ModulesByNamespace<'a>,
-    /// Nodes grouped by source file.
-    pub by_module: &'ctx HashMap<&'a str, Vec<&'a Node>>,
-    /// Nodes grouped by fully qualified name.
-    pub by_qual: &'ctx HashMap<&'a str, Vec<&'a Node>>,
-    /// Explicit package re-exports discovered for the workspace.
-    pub package_exports: &'ctx PackageExports<'a>,
-    /// Reusable buffer for qualified-name lookup.
-    pub lookup_key: &'ctx mut String,
-}
-
 /// Opaque per-language import resolver state shared by import and semantic resolution hooks.
 pub trait LanguageImportState: Send + Sync {
     fn module_path_visible(&self, _namespace: &str, _requester: &str) -> bool {
@@ -123,6 +58,40 @@ pub trait LanguageImportState: Send + Sync {
     }
 }
 
+/// Input for a language linker resolving one import.
+pub struct ImportContext<'ctx, 'a, 'input> {
+    /// Workspace-relative importing file.
+    pub path: &'input str,
+    /// Canonical symbol and path identities shared by linker indexes.
+    pub interner: &'ctx LinkerInterner<'a>,
+    /// Dependency data and framework manifests admitted for the indexed workspace.
+    pub dependencies: &'ctx DependencyRegistry,
+    /// Opaque language-owned state used for visibility and path resolution.
+    pub language_state: Option<&'a (dyn LanguageImportState + 'a)>,
+    /// Parsed import reference.
+    pub reference: &'input Reference,
+    /// Normalized import path from the language profile.
+    pub normalized: Option<&'input ImportPath>,
+    /// Namespace prefix that selected the indexed module.
+    pub selected_namespace: &'input str,
+    /// Language family of the importing file.
+    pub family: LanguageFamily,
+    /// Candidate modules for the import.
+    pub modules: &'ctx mut Vec<&'a Node>,
+    /// Candidate symbols selected by the linker.
+    pub candidates: &'ctx mut Vec<&'a Node>,
+    /// Modules grouped under language-specific import namespaces.
+    pub modules_by_namespace: &'ctx ModulesByNamespace<'a>,
+    /// Nodes grouped by source file.
+    pub by_module: &'ctx HashMap<&'a str, Vec<&'a Node>>,
+    /// Nodes grouped by fully qualified name.
+    pub by_qual: &'ctx HashMap<&'a str, Vec<&'a Node>>,
+    /// Explicit package re-exports discovered for the workspace.
+    pub package_exports: &'ctx PackageExports<'a>,
+    /// Reusable buffer for qualified-name lookup.
+    pub lookup_key: &'ctx mut String,
+}
+
 impl ImportContext<'_, '_, '_> {
     /// Returns the imported symbol suffix, or an empty suffix for a module import.
     pub fn tail(&self) -> Option<&str> {
@@ -143,7 +112,37 @@ impl ImportContext<'_, '_, '_> {
     }
 }
 
-/// Language-specific import-resolution details returned to the common graph builder.
+use crate::ast::{
+    scope_analysis::ScopeAnalysis,
+    syntax::{doc_comment, field, scope_bindings, symbol_name, text, ScopeBindings},
+};
+use crate::interner::{LinkerInterner, SymbolId};
+use crate::languages::{
+    context::{publish_scope_projections, FileContext, LanguageContext, RuleIRHandle},
+    dependency_registry::{parser::ModulePrefix, DependencyRegistry},
+    routes::RouteContext,
+    types::{
+        self as languages, module_stem, AstSearchCapabilities, ImportPath, LanguageFamily,
+        SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+    },
+};
+use crate::linker::{
+    model::types::{BuiltinPropertyLookup, ModulesByNamespace, NodeBindingIndex, PackageExports},
+    value_flow::types::{ReadTrace, SemanticResolver, TypeTarget, ValueFlowLookup},
+};
+use crate::models::{
+    tags::{EdgeKind, NodeKind},
+    Facts, FactsLookup, Node, Reference,
+};
+use anyhow::Result;
+use hashbrown::HashMap;
+use std::{
+    collections::{BTreeSet, HashMap as StdHashMap},
+    path::Path,
+    sync::Arc,
+};
+use tree_sitter::{Node as Syntax, Parser};
+
 #[derive(Default)]
 pub struct ImportResolution<'a> {
     /// Paired declaration-only module used when the runtime module lacks a symbol.
@@ -1853,38 +1852,25 @@ fn collect_module_candidates<'ctx, 'a, 'input>(
     target_tail: &str,
     default_export_only: bool,
 ) {
-    for module in context.modules.iter().copied() {
-        context.lookup_key.clear();
-        context.lookup_key.push_str(&module.qualname);
-        if let Some(prefix_tail) = owner_prefix {
-            if !prefix_tail.is_empty() {
-                context.lookup_key.push('.');
-                context.lookup_key.push_str(prefix_tail);
-            }
-            context.lookup_key.push('.');
+    let keep = |target: &str, node: &Node| {
+        if owner_prefix.is_some() {
+            node.kind != NodeKind::Component && node.qualname.starts_with(target)
+        } else if default_export_only {
+            *node.detail_entry(crate::models::details::NodeDetailKey::DEFAULT_EXPORT) == true
         } else {
-            context.lookup_key.push('.');
-            context.lookup_key.push_str(target_tail);
+            node.kind != NodeKind::Component && node.qualname == target
         }
-        let target = context.lookup_key.as_str();
-        context.candidates.extend(
-            context
-                .by_module
-                .get(module.path.as_str())
-                .into_iter()
-                .flatten()
-                .copied()
-                .filter(|node| {
-                    if owner_prefix.is_some() {
-                        node.kind != NodeKind::Component && node.qualname.starts_with(target)
-                    } else if default_export_only {
-                        *node.detail_entry(crate::models::details::NodeDetailKey::DEFAULT_EXPORT)
-                            == true
-                    } else {
-                        node.kind != NodeKind::Component && node.qualname == target
-                    }
-                }),
-        );
+    };
+    for index in 0..context.modules.len() {
+        let module = context.modules[index];
+        let (path, qualname) = (module.path.as_str(), module.qualname.as_str());
+        match owner_prefix {
+            Some(tail) if !tail.is_empty() => {
+                context.extend_candidates_keyed(path, &[qualname, ".", tail, "."], keep)
+            }
+            Some(_) => context.extend_candidates_keyed(path, &[qualname, "."], keep),
+            None => context.extend_candidates_keyed(path, &[qualname, ".", target_tail], keep),
+        }
     }
 }
 
@@ -1899,7 +1885,7 @@ pub(crate) fn resolve_default_import_with_options<'ctx, 'a, 'input>(
         return ImportResolution::default();
     }
     if tail.is_empty() || tail == "*" {
-        context.candidates.extend(context.modules.iter().copied());
+        context.promote_modules();
         return ImportResolution::default();
     }
     if let Some(owner_tail) = tail.strip_suffix(".*") {
@@ -2188,7 +2174,7 @@ pub trait LanguageProfile: Send + Sync {
         if self.syntax_grammar_spec().is_some() {
             let expression = field(ctx.node, ctx.source, "function")
                 .unwrap_or_else(|| text(ctx.node, ctx.source));
-            facts.references.push(Reference {
+            facts.push_reference(Reference {
                 source: ctx.owner.into(),
                 expression: expression.into(),
                 kind: "calls".into(),

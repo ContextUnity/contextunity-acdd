@@ -76,9 +76,9 @@ pub fn extract_typed_with_role(
     if role.is_test() {
         typed
             .facts
-            .nodes
+            .nodes_mut()
             .iter_mut()
-            .for_each(|node| node.is_test = true);
+            .for_each(crate::models::Node::mark_test);
     }
     Ok(typed)
 }
@@ -161,7 +161,7 @@ fn manifest_entrypoint_candidates(
             generated: false,
             details: serde_json::json!({"manifest_origin": entry.origin, "manifest_name": entry.name, "callable": callable, "direct_module": direct_module}),
         };
-        facts.nodes.push(registration);
+        facts.push_node(registration);
     }
     if language == LanguageId::Python.as_str() {
         clear_direct_module_markers(facts);
@@ -194,7 +194,7 @@ pub fn extract_typed_with_registry(
         generated: false,
         details: serde_json::Value::Null,
     };
-    facts.nodes.push(module_node);
+    facts.push_node(module_node);
 
     let bytes = source.len();
     if bytes > 1024 {
@@ -260,7 +260,7 @@ pub fn extract_typed_with_registry(
     languages::file_providers(&mut typed.facts, &language_context);
     // Only generated declarations retain a parser-owned JSON flow projection.
     // Body scopes publish directly into their canonical native store.
-    for index in std::mem::take(&mut typed.facts.pending_flow_nodes) {
+    for index in typed.facts.take_pending_flows() {
         let node = typed
             .facts
             .nodes
@@ -270,8 +270,8 @@ pub fn extract_typed_with_registry(
             typed.flows.ingest(node);
         }
     }
-    for node in &mut typed.facts.nodes {
-        crate::typed_facts::NodeSemanticEntry::ingest(node);
+    for node in typed.facts.nodes_mut() {
+        node.ingest_semantics();
     }
     typed.facts.semantic.mark_complete();
     compact_node_details(&mut typed.facts, path);
@@ -541,7 +541,9 @@ mod legacy_hook_tests {
                 let tree = parser.parse(source, None).unwrap();
                 let root = tree.root_node();
                 let language_context = languages::LanguageContext::default();
-                let rule_ir = language_context.bind_rule_ir(&root.language());
+                let rule_ir = language_context
+                    .rule_ir
+                    .bind(&root.language(), &language_context);
                 let summary = SinglePassExtractor {
                     source,
                     path,

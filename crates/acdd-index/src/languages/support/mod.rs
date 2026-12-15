@@ -43,7 +43,7 @@ fn push_reference(
     expression: String,
     dynamic: bool,
 ) {
-    facts.references.push(Reference {
+    facts.push_reference(Reference {
         source: ctx.owner.into(),
         expression,
         kind: kind.into(),

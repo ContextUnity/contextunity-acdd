@@ -1,6 +1,6 @@
-use super::base::{aggregate, batch_insert_commitments, root, write_metadata, MetadataKey, FTS};
+use super::base::{batch_insert_commitments, root, write_metadata, MetadataKey, FTS};
 use super::fts5_fastpath::fts_digest;
-use crate::commitments::{ALGORITHM, DOMAINS};
+use crate::commitments::{aggregate_domain_digest, ALGORITHM, DOMAINS};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use std::collections::BTreeMap;
@@ -40,7 +40,7 @@ pub(crate) fn fts_commitment_digests(conn: &Connection) -> Result<BTreeMap<&'sta
                         FTS[worker * FTS.len() / workers..(worker + 1) * FTS.len() / workers]
                             .iter()
                             .map(|&(table, order_by)| {
-                                Ok((table, fts_domain_digest(&reader, table, order_by)?))
+                                Ok((table, fts_digest(&reader, table, order_by)?))
                             })
                             .collect()
                     })
@@ -64,13 +64,9 @@ pub(crate) fn fts_commitment_digests(conn: &Connection) -> Result<BTreeMap<&'sta
     }
     let mut digests = BTreeMap::new();
     for &(table, order_by) in FTS {
-        digests.insert(table, fts_domain_digest(conn, table, order_by)?);
+        digests.insert(table, fts_digest(conn, table, order_by)?);
     }
     Ok(digests)
-}
-
-fn fts_domain_digest(conn: &Connection, table: &str, order_by: &str) -> Result<String> {
-    fts_digest(conn, table, order_by)
 }
 
 /// Seal logical owner leaves produced from the post-linking in-memory projection.
@@ -92,7 +88,7 @@ pub(crate) fn seal_snapshot_from_projection(
             .with_context(|| format!("in-memory projection is missing domain {table}"))?;
         domains.push(DomainCommitment {
             table,
-            digest: aggregate(table, &entries),
+            digest: aggregate_domain_digest(table, &entries),
             entries: Some(entries),
         });
     }

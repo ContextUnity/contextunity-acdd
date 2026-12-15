@@ -1,6 +1,6 @@
-use super::flow_store::{remap_identifier, FlowStore};
+use super::flow_store::FlowStore;
 use crate::models::types::Node;
-use crate::semantic::relations::{SemanticFact, SemanticFactRole};
+use crate::semantic::relations::SemanticFact;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -62,22 +62,6 @@ pub struct SemanticStore {
     pub flows: FlowStore,
 }
 
-fn remap_semantic_fact(
-    fact: &mut SemanticFact,
-    ids: &HashMap<String, String>,
-    original: &mut Option<Value>,
-) {
-    let mut changed = remap_identifier(&mut fact.occurrence.owner_id, ids);
-    changed |= match &mut fact.role {
-        SemanticFactRole::FileProvider { target } => remap_identifier(target, ids),
-        SemanticFactRole::CallToFile { import_owner, .. } => remap_identifier(import_owner, ids),
-        _ => false,
-    };
-    if changed {
-        *original = None;
-    }
-}
-
 impl SemanticStore {
     fn decode(value: Value) -> SemanticState {
         match serde_json::from_value(value.clone()) {
@@ -92,11 +76,7 @@ impl SemanticStore {
         }
     }
     pub fn ingest(&mut self, index: usize, node: &mut Node) {
-        let Some(value) = node
-            .details
-            .as_object_mut()
-            .and_then(|details| details.remove("semantic_facts"))
-        else {
+        let Some(value) = node.take_detail("semantic_facts") else {
             return;
         };
         // Native entries already own this reserved slot.
@@ -126,12 +106,12 @@ impl SemanticStore {
         let Some(index) = index else {
             return false;
         };
-        if !self.entries.contains_key(&index) {
-            if let Some(details) = nodes[index].details.as_object_mut() {
-                if details.get("semantic_facts").is_none_or(Value::is_null) {
-                    details.remove("semantic_facts");
-                }
-            }
+        if !self.entries.contains_key(&index)
+            && nodes[index]
+                .detail_get("semantic_facts")
+                .is_some_and(Value::is_null)
+        {
+            nodes[index].take_detail("semantic_facts");
         }
         self.ingest(index, &mut nodes[index]);
         if let Some(entry) = self.entries.get_mut(&index) {
@@ -194,7 +174,19 @@ impl SemanticStore {
         self.owners.entry(entry.owner.clone()).or_insert(index);
         self.entries.insert(index, entry);
     }
-    pub fn remap_order(&mut self, map: &HashMap<usize, usize>) {
+    pub fn take_flows(&mut self) -> FlowStore {
+        std::mem::take(&mut self.flows)
+    }
+
+    pub fn set_flows(&mut self, flows: FlowStore) {
+        self.flows = flows;
+    }
+
+    pub fn remap_order(&mut self, map: &HashMap<usize, usize>, drop_unmapped: bool) {
+        if drop_unmapped {
+            self.entries.retain(|index, _| map.contains_key(index));
+            self.owners.retain(|_, index| map.contains_key(index));
+        }
         self.entries = std::mem::take(&mut self.entries)
             .into_iter()
             .map(|(i, e)| (map.get(&i).copied().unwrap_or(i), e))
@@ -204,11 +196,6 @@ impl SemanticStore {
                 *index = *new;
             }
         }
-    }
-    pub fn retain_remapped(&mut self, map: &HashMap<usize, usize>) {
-        self.entries.retain(|index, _| map.contains_key(index));
-        self.owners.retain(|_, index| map.contains_key(index));
-        self.remap_order(map);
     }
     pub fn append_remapped(
         &mut self,
@@ -225,7 +212,7 @@ impl SemanticStore {
             }
             if let SemanticState::Valid { facts, original } = &mut entry.state {
                 for fact in facts.iter_mut() {
-                    remap_semantic_fact(fact, ids, original);
+                    fact.remap_owners(ids, original);
                 }
             }
             if let Some(previous) = self.entries.get_mut(&index) {

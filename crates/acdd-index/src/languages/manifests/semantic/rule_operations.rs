@@ -62,7 +62,7 @@ pub(crate) fn execute_named_route_rule(
     }) else {
         return;
     };
-    facts.references.push(crate::models::Reference {
+    facts.push_reference(crate::models::Reference {
         source: owner.to_owned(),
         dynamic: false,
         expression: format!("{expression_prefix}{name}"),

@@ -366,13 +366,14 @@ fn builtin_doc_inputs(
     arch: &ArchitectureConfig,
     id: BuiltinRuleId,
 ) -> Result<(Vec<DocIntegrityFinding>, Vec<LintViolation>)> {
-    let findings = if registry::shares_document_findings(id) {
+    let findings = if registry::evaluator(id) == registry::Evaluator::DocFindings {
         let enforced = rules::enforced_set_from_rules(arch, &[]);
         docs_lint::collect_scoped_doc_findings(conn, index, &enforced, None)?
     } else {
         Vec::new()
     };
-    let loading = registry::reports_rule_loading(id).then(|| rules::load_all_rules(conn, arch));
+    let loading = (registry::evaluator(id) == registry::Evaluator::RuleLoading)
+        .then(|| rules::load_all_rules(conn, arch));
     Ok((
         findings,
         loading

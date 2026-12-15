@@ -1,33 +1,9 @@
+pub(in crate::linker) use crate::models::compact_graph::{compare_coverage, compare_edges};
 use crate::models::compact_graph::{
     shared_from_pool, CompactCoverage as Coverage, CompactEdge as Edge, CompactGraph as Graph,
 };
 use hashbrown::HashSet;
 use std::sync::Arc;
-
-pub(in crate::linker) fn compare_edges(a: &Edge, b: &Edge) -> std::cmp::Ordering {
-    (&a.path, a.line, &a.src, &a.dst, a.kind.as_str()).cmp(&(
-        &b.path,
-        b.line,
-        &b.src,
-        &b.dst,
-        b.kind.as_str(),
-    ))
-}
-
-pub(in crate::linker) fn compare_coverage(a: &Coverage, b: &Coverage) -> std::cmp::Ordering {
-    (&a.path, a.line, &a.expression, &a.status, &a.evidence).cmp(&(
-        &b.path,
-        b.line,
-        &b.expression,
-        &b.status,
-        &b.evidence,
-    ))
-}
-
-pub(in crate::linker) fn sort_graph(graph: &mut Graph) {
-    graph.edges.sort_by(compare_edges);
-    graph.coverage.sort_by(compare_coverage);
-}
 
 thread_local! {
     static LOCAL_GRAPH_BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -199,7 +175,7 @@ impl GraphPart {
                 let coverage = (0..coverage)
                     .map(|_| {
                         let path = shared_from_pool(&mut path_pool, read_str(&mut cursor));
-                        let expression = read_string(&mut cursor);
+                        let expression = read_str(&mut cursor).to_owned();
                         let status = read_str(&mut cursor).into();
                         let evidence = shared_from_pool(&mut evidence_pool, read_str(&mut cursor));
                         let line = read_number(&mut cursor);
@@ -235,10 +211,6 @@ fn read_number(bytes: &mut &[u8]) -> usize {
     let (number, rest) = bytes.split_at(8);
     *bytes = rest;
     u64::from_le_bytes(number.try_into().expect("eight-byte graph field")) as usize
-}
-
-fn read_string(bytes: &mut &[u8]) -> String {
-    read_str(bytes).to_owned()
 }
 
 fn read_str<'a>(bytes: &mut &'a [u8]) -> &'a str {

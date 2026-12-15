@@ -1,6 +1,6 @@
 use crate::ast::relations;
 use crate::ast::syntax::{
-    binding_scope, binding_scope_kind, text, walk, BindingCollector, ScopeBindings,
+    binding_scope_kind, text, walk_in_order, BindingCollector, ScopeBindings,
 };
 use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
@@ -15,14 +15,14 @@ pub struct RouteContext {
     pub(super) main_walk: bool,
     pub(super) root: usize,
     pub(super) providers: Vec<(RoutePrefixRule, PrefixBindings)>,
-    pub(super) lexical: LexicalBindings,
+    pub(crate) lexical: LexicalBindings,
     pub(super) prepared_bindings: HashMap<usize, ScopeBindings>,
     #[cfg(feature = "lang-python")]
     pub(super) defer_python_orm: bool,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct LexicalBindings {
+pub(crate) struct LexicalBindings {
     pub(super) root: usize,
     #[cfg(feature = "lang-python")]
     pub(super) python_module: bool,
@@ -34,6 +34,23 @@ pub(super) struct LexicalBindings {
 }
 
 impl LexicalBindings {
+    fn record_scope(&mut self, scope_id: usize, names: HashSet<String>) {
+        self.scopes.insert(scope_id, names);
+    }
+
+    /// Records what a closed Python scope wrote, and the line a class scope starts on.
+    #[cfg(feature = "lang-python")]
+    fn record_python_scope(
+        &mut self,
+        scope: Syntax<'_>,
+        writes: crate::languages::python::lexical::BindingWrites,
+    ) {
+        if scope.kind() == "class_definition" {
+            self.python_class_lines
+                .insert(scope.start_position().row + 1, scope.id());
+        }
+        self.python_writes.insert(scope.id(), writes);
+    }
     #[cfg(feature = "lang-python")]
     fn python_scope<'tree>(&self, node: Syntax<'tree>, name: &str) -> Option<Syntax<'tree>> {
         if self.scopes.is_empty() {
@@ -50,7 +67,7 @@ impl LexicalBindings {
         })
     }
 
-    fn owner(&self, node: Syntax<'_>, name: &str) -> Option<usize> {
+    pub(crate) fn owner(&self, node: Syntax<'_>, name: &str) -> Option<usize> {
         if self.scopes.is_empty() {
             return None;
         }
@@ -60,7 +77,7 @@ impl LexicalBindings {
         }
         let mut parent = node.parent();
         while let Some(scope) = parent {
-            if binding_scope(scope)
+            if binding_scope_kind(scope.kind())
                 && self
                     .scopes
                     .get(&scope.id())
@@ -170,6 +187,35 @@ fn python_summary_candidates(source: &str, rules: &LanguageContext) -> bool {
 }
 
 impl RouteContext {
+    fn set_prepared_bindings(&mut self, prepared_bindings: HashMap<usize, ScopeBindings>) {
+        self.prepared_bindings = prepared_bindings;
+    }
+
+    /// Clears the router prefixes of names that are not written exactly once.
+    fn drop_rewritten_prefixes(&mut self, python_root: bool) {
+        for (_, bindings) in &mut self.providers {
+            for (name, prefix) in &mut bindings.routers {
+                #[cfg(feature = "lang-python")]
+                let writes = if python_root && !name.name.contains('.') {
+                    self.lexical
+                        .python_writes
+                        .get(&name.owner)
+                        .map_or(0, |writes| writes.count(&name.name))
+                } else {
+                    bindings.writes.get(name).copied().unwrap_or_default()
+                };
+                #[cfg(not(feature = "lang-python"))]
+                let writes = {
+                    let _ = python_root;
+                    bindings.writes.get(name).copied().unwrap_or_default()
+                };
+                if writes != 1 {
+                    *prefix = None;
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "lang-python")]
     pub(crate) fn defer_python_orm(&self) -> bool {
         self.defer_python_orm
@@ -315,17 +361,12 @@ impl RouteContext {
             }
         };
         if builder.active {
-            walk(root, &mut |node, entering| {
+            walk_in_order(root, false, &mut |node, entering| {
                 let kind = if entering { node.kind() } else { "" };
                 let _ = builder.observe_with_kind(node, kind, entering);
             });
         }
         builder.finish()
-    }
-
-    /// Resolves an identifier using completed summaries and language lexical boundaries.
-    pub(crate) fn lexical_owner(&self, node: Syntax<'_>, name: &str) -> Option<usize> {
-        self.lexical.owner(node, name)
     }
 
     #[cfg(feature = "lang-python")]
@@ -483,6 +524,7 @@ pub(crate) struct RouteContextBuilder<'source, 'tree> {
     #[cfg(feature = "lang-python")]
     python_root: bool,
     candidates: Vec<Syntax<'tree>>,
+    prepared_bindings: HashMap<usize, ScopeBindings>,
     collectors: Vec<(Syntax<'tree>, BindingCollector<'source, 'tree>)>,
     #[cfg(feature = "lang-python")]
     python_collectors: Vec<(
@@ -501,6 +543,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
             #[cfg(feature = "lang-python")]
             python_root: root.kind() == "module",
             candidates: Vec::new(),
+            prepared_bindings: HashMap::new(),
             collectors: Vec::new(),
             #[cfg(feature = "lang-python")]
             python_collectors: Vec::new(),
@@ -692,16 +735,9 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                         .python_collectors
                         .pop()
                         .expect("Python scope entry precedes exit");
-                    if scope_node.kind() == "class_definition" {
-                        self.context
-                            .lexical
-                            .python_class_lines
-                            .insert(scope_node.start_position().row + 1, scope_node.id());
-                    }
                     self.context
                         .lexical
-                        .python_writes
-                        .insert(scope_node.id(), collector.finish());
+                        .record_python_scope(scope_node, collector.finish());
                 } else if let Some((_, collector)) = self.python_collectors.last_mut() {
                     collector.exit();
                 }
@@ -724,9 +760,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                             .filter(|name| writes.is_none_or(|writes| writes.count(name) == 0))
                             .cloned()
                             .collect();
-                        self.context
-                            .prepared_bindings
-                            .insert(scope_node.id(), bindings);
+                        self.prepared_bindings.insert(scope_node.id(), bindings);
                         (names, true)
                     } else {
                         (bindings.all.into_iter().collect(), false)
@@ -740,7 +774,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                     if self.python_root {
                         let writes = self.context.lexical.python_writes.get(&scope_node.id());
                         names.extend(
-                            crate::languages::python::lexical::lexical_type_parameters(
+                            crate::languages::python::lexical::type_parameter_names(
                                 scope_node,
                                 self.source,
                             )
@@ -753,7 +787,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
                     }
                     names
                 };
-                self.context.lexical.scopes.insert(scope_node.id(), names);
+                self.context.lexical.record_scope(scope_node.id(), names);
                 return prepared_bindings;
             } else if let Some((_, collector)) = self.collectors.last_mut() {
                 collector.exit();
@@ -763,7 +797,7 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
     }
 
     pub(crate) fn take_bindings(&mut self, node: Syntax<'_>) -> Option<ScopeBindings> {
-        self.context.prepared_bindings.remove(&node.id())
+        self.prepared_bindings.remove(&node.id())
     }
 
     pub(crate) fn finish(mut self) -> RouteContext {
@@ -775,25 +809,12 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
             self.context
                 .observe(candidate, self.source, track_bare_writes);
         }
-        for (_, bindings) in &mut self.context.providers {
-            for (name, prefix) in &mut bindings.routers {
-                #[cfg(feature = "lang-python")]
-                let writes = if self.python_root && !name.name.contains('.') {
-                    self.context
-                        .lexical
-                        .python_writes
-                        .get(&name.owner)
-                        .map_or(0, |writes| writes.count(&name.name))
-                } else {
-                    bindings.writes.get(name).copied().unwrap_or_default()
-                };
-                #[cfg(not(feature = "lang-python"))]
-                let writes = bindings.writes.get(name).copied().unwrap_or_default();
-                if writes != 1 {
-                    *prefix = None;
-                }
-            }
-        }
+        #[cfg(feature = "lang-python")]
+        let python_root = self.python_root;
+        #[cfg(not(feature = "lang-python"))]
+        let python_root = false;
+        self.context.drop_rewritten_prefixes(python_root);
+        self.context.set_prepared_bindings(self.prepared_bindings);
 
         self.context
     }
@@ -814,7 +835,7 @@ pub(super) fn literal<'a>(node: Syntax<'_>, source: &'a str) -> Option<&'a str> 
 
 pub(super) fn callee<'source>(node: Syntax<'_>, source: &'source str) -> Option<&'source str> {
     node.child_by_field_name("function")
-        .map(|function| text(function, source))
+        .map(|function| &source[function.byte_range()])
 }
 
 pub(super) fn callee_matches(actual: &str, configured: &str) -> bool {

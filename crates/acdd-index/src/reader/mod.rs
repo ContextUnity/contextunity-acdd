@@ -30,12 +30,6 @@ use std::{
 #[derive(Debug)]
 struct LineTooLong(String);
 
-impl LineTooLong {
-    fn error(detail: String) -> anyhow::Error {
-        Self(detail).into()
-    }
-}
-
 impl std::fmt::Display for LineTooLong {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -279,9 +273,10 @@ fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) ->
             })
             .unwrap_or(0);
         if kept == 0 {
-            return Err(LineTooLong::error(format!(
+            return Err(LineTooLong(format!(
                 "line {start_line} exceeds inline serialized byte limit ({cap} bytes)"
-            )));
+            ))
+            .into());
         }
         value["content"] = json!(content);
         value["truncated"] = json!(true);
@@ -955,10 +950,11 @@ fn extract_file_slice(
                 && (escaped_bytes + line_escaped > max_slice_bytes
                     || raw_bytes + line_raw > max_slice_bytes)
             {
-                return Err(LineTooLong::error(format!(
+                return Err(LineTooLong(format!(
                     "line {number} exceeds inline byte limit ({} > {max_slice_bytes})",
                     line_escaped.max(line_raw)
-                )));
+                ))
+                .into());
             }
             truncated = true;
             next_start_line = Some(number);

@@ -264,9 +264,6 @@ pub(in super::super) fn extract_configuration(
         ) else {
             continue;
         };
-        projections
-            .entry(module.id.clone())
-            .or_default()
-            .push_component_configuration(fact);
+        projections.entry(module.id.clone()).or_default().push(fact);
     }
 }

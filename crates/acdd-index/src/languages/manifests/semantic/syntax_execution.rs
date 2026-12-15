@@ -49,7 +49,7 @@ pub(crate) fn bind_receiver_type(
                 configured_module, ..
             },
             ProjectionPayload::Factory { binding, members },
-        ) => flow.push_factory_result(FactoryResultFact {
+        ) => flow.push(FactoryResultFact {
             origin: ExtractionRuleOrigin::new(&rule.pack, &rule.id),
             position,
             binding,
@@ -59,7 +59,7 @@ pub(crate) fn bind_receiver_type(
         (
             SyntaxOperation::NamedBinding { domain, binding },
             ProjectionPayload::Named { key, target },
-        ) => flow.push_named_binding(emit_named_binding(
+        ) => flow.push(emit_named_binding(
             NamedBindingRequest {
                 rule,
                 position,

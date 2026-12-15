@@ -62,7 +62,7 @@ pub(in crate::linker) fn dotted_member_result<'a>(
     let mut split = callee.rsplit_once('.');
     while let Some((prefix, _member)) = split {
         let receiver = index
-            .lookup_tracked(owner, prefix, at, trace)
+            .lookup(owner, prefix, at, trace)
             .cloned()
             .unwrap_or_else(|| {
                 symbol_type(resolver.resolve_symbol(owner, prefix, at, SymbolRole::Type))
@@ -113,7 +113,7 @@ pub(in crate::linker) fn callable_target_return<'s, 'a>(
     trace: Option<&ReadTrace<'a, '_>>,
 ) -> Option<&'s TypeTarget<'a>> {
     match target {
-        TypeTarget::Callable(callable) => index.return_type_tracked(callable, trace),
+        TypeTarget::Callable(callable) => index.return_type(callable, trace),
         TypeTarget::CallableReturn(ret) => Some(ret.as_ref()),
         TypeTarget::ClassType(inner) => Some(inner.as_ref()),
         TypeTarget::Local(class)
@@ -121,7 +121,7 @@ pub(in crate::linker) fn callable_target_return<'s, 'a>(
                 && class.kind == crate::models::tags::NodeKind::Class =>
         {
             match resolver.resolve_member(target, "__call__", owner, at) {
-                Symbol::Callable(call_fn) => index.return_type_tracked(call_fn, trace),
+                Symbol::Callable(call_fn) => index.return_type(call_fn, trace),
                 _ => None,
             }
         }
@@ -219,7 +219,7 @@ pub(in crate::linker) fn synthetic_member_result<'a>(
                 if callee == "__aenter__" {
                     index.async_return_type(enter_fn)
                 } else {
-                    index.return_type_tracked(enter_fn, trace)
+                    index.return_type(enter_fn, trace)
                 }
                 .cloned()
                 .unwrap_or(TypeTarget::Unknown),

@@ -730,7 +730,11 @@ where
             (state.known_receiver && receiver.is_none())
                 || receiver
                     .as_ref()
-                    .or_else(|| ctx.input.value_flow.lookup(owner, q.first, q.r.position()))
+                    .or_else(|| {
+                        ctx.input
+                            .value_flow
+                            .lookup(owner, q.first, q.r.position(), None)
+                    })
                     .is_some_and(|receiver| {
                         matches!(
                             receiver,

@@ -176,7 +176,11 @@ pub(crate) fn restricted_exports(module: &Node) -> Vec<RestrictedExport> {
 }
 
 pub(crate) fn rust_module_name(path: &str) -> String {
-    module_stem(path).trim_end_matches("/mod").replace('/', ".")
+    let mut stem = module_stem(path);
+    while let Some(parent) = stem.strip_suffix("/mod") {
+        stem = parent;
+    }
+    stem.replace('/', ".")
 }
 
 pub(crate) fn normalize_root_crate_import(crate_name: &str, module: &str) -> Option<ImportPath> {

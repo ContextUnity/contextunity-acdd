@@ -252,7 +252,7 @@ pub(super) fn semantic_fact_owners(
                 unreachable!();
             };
             for fact in values {
-                keys.insert(languages::semantic::dependency_key(&fact.identity));
+                keys.insert(fact.identity.dependency_key());
             }
         }
         if !typed.facts.semantic.is_complete() {
@@ -261,7 +261,7 @@ pub(super) fn semantic_fact_owners(
                     continue;
                 }
                 for fact in languages::semantic::decode(node)? {
-                    keys.insert(languages::semantic::dependency_key(&fact.identity));
+                    keys.insert(fact.identity.dependency_key());
                 }
             }
         }
@@ -293,10 +293,10 @@ pub(super) fn named_projection_candidates(
     let mut unavailable_owners = BTreeSet::new();
     let mut collect = |path: &str, file: &TypedFacts| {
         if file.flows.named_uncertainty_faults().next().is_some() {
-            unavailable_scopes.insert(languages::dependency_registry::named_binding_scope(
-                path,
-                dependencies,
-            ));
+            unavailable_scopes.insert(
+                languages::dependency_registry::named_binding_project(path, dependencies)
+                    .to_owned(),
+            );
             unavailable_owners.insert(path.to_owned());
         }
         for reference in file.references.iter().filter(|reference| {
@@ -340,7 +340,7 @@ pub(super) fn named_projection_candidates(
     if !unavailable_scopes.is_empty() {
         for path in inventory.keys() {
             let admitted = unavailable_scopes
-                .contains(&languages::dependency_registry::named_binding_scope(
+                .contains(languages::dependency_registry::named_binding_project(
                     path,
                     dependencies,
                 ))

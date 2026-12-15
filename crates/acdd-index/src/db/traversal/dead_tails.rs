@@ -1,6 +1,6 @@
 use super::types::{normalize_scope, page_bounds};
 use crate::db::{
-    lint::{collect_dead_tails, DeadTailsNode},
+    lint::{collect_dead_tails_with_root, DeadTailsNode},
     paging,
 };
 use acdd_core::response::QueryOptions;
@@ -95,7 +95,7 @@ pub fn dead_tails_paged(
 ) -> Result<Value> {
     let generation = paging::generation(conn, options)?;
     let scope = normalize_scope(target, path, "target")?;
-    let report = collect_dead_tails(conn, &scope)?;
+    let report = collect_dead_tails_with_root(conn, &scope, None)?;
 
     let (phantom_count, phantom_slice) = page_bounds(&report.phantom_nodes, options);
     let phantom_items = phantom_slice

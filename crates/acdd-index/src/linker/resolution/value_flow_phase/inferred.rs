@@ -42,6 +42,12 @@ pub(super) struct ReferenceState<'res> {
     pub(super) scope: &'res str,
 }
 
+impl ReferenceState<'_> {
+    pub(super) fn set_explicit_address(&mut self, explicit_address: bool) {
+        self.explicit_address = explicit_address;
+    }
+}
+
 pub(super) fn emit_resolved_with_polymorphism(
     graph: &mut Graph,
     path: &str,
@@ -281,7 +287,11 @@ where
             .is_some_and(|profile| profile.linker().supports_constant_receiver())
         && !q.tail.is_empty()
         && ctx.profile.is_none_or(|p| p.value_binding_applies(q.r))
-        && ctx.input.value_flow.lookup(owner, q.first, at).is_none())
+        && ctx
+            .input
+            .value_flow
+            .lookup(owner, q.first, at, None)
+            .is_none())
     .then(|| {
         use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole};
         if let Symbol::Callable(node) =
@@ -311,7 +321,7 @@ where
             if !ctx.profile.is_none_or(|p| p.value_binding_applies(q.r)) {
                 return None;
             }
-            let receiver = ctx.input.value_flow.lookup(owner, q.first, at)?;
+            let receiver = ctx.input.value_flow.lookup(owner, q.first, at, None)?;
             let incomplete_reference = ctx.language_linker.incomplete_receiver(receiver);
             if incomplete_reference
                 && matches!(state.typed_receiver, Some(ReceiverType::External(..)))
@@ -479,7 +489,7 @@ where
             resolve_lexical_fallback(ctx, q, state, candidates, lookup_key);
         }
     }
-    state.explicit_address = resolve_explicit_paths(
+    let explicit_address = resolve_explicit_paths(
         ctx,
         q.owner,
         q.keyword_explicit,
@@ -488,6 +498,7 @@ where
         candidates,
         lookup_key,
     );
+    state.set_explicit_address(explicit_address);
     false
 }
 

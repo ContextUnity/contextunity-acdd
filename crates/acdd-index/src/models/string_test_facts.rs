@@ -22,6 +22,13 @@ pub struct StringTest {
     pub error_text: bool,
 }
 
+impl StringTest {
+    /// Records whether the tested string is an error rendered as text.
+    pub(crate) fn set_error_text(&mut self, error_text: bool) {
+        self.error_text = error_text;
+    }
+}
+
 /// String tests of one callable: the true test counts plus a bounded sample of the tests.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StringTests {
@@ -46,7 +53,7 @@ impl StringTests {
     pub(crate) fn mark_error_texts(&mut self, ordinals: &[usize]) {
         self.error_texts = ordinals.len();
         for (ordinal, test) in self.tests.iter_mut().enumerate() {
-            test.error_text = ordinals.binary_search(&ordinal).is_ok();
+            test.set_error_text(ordinals.binary_search(&ordinal).is_ok());
         }
     }
 }

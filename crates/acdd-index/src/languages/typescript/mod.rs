@@ -26,7 +26,6 @@ use dom::scope_collection::*;
 use projections::{configuration::*, *};
 use prototypes::*;
 pub use types::kind;
-use types::simple_reference;
 
 pub(crate) mod commonjs;
 use commonjs::{
@@ -38,7 +37,6 @@ mod deferred;
 mod grammar;
 mod metadata;
 pub(super) mod mutations;
-mod package_metadata;
 mod params;
 mod runner_detection;
 mod scope_facts;
@@ -173,7 +171,7 @@ impl LanguageProfile for TypeScript {
         ]
     }
     fn extract_manifest_dependencies(&self, filename: &str, content: &str) -> Vec<String> {
-        package_metadata::extract_dependencies(filename, content)
+        crate::languages::dependency_registry::parsers::npm::extract_dependencies(filename, content)
     }
     fn is_stdlib(&self, module: &str) -> bool {
         builtins::is_stdlib_module(module)
@@ -258,7 +256,9 @@ impl LanguageProfile for TypeScript {
         "ts"
     }
     fn module_name(&self, path: &str) -> String {
-        commonjs::ts_module_name(path)
+        crate::languages::types::module_stem(path)
+            .trim_end_matches("/index")
+            .replace('/', ".")
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let (node, source) = (ctx.node, ctx.source);
@@ -320,7 +320,7 @@ impl LanguageProfile for TypeScript {
             let statement_type_only = has_type_import_modifier(node);
             for (index, reference) in facts.references.iter_mut().enumerate().skip(before) {
                 if statement_type_only || type_only_aliases.contains(&index) {
-                    reference.receiver_hint = Some(ReceiverHint::TypeOnlyImport);
+                    reference.set_receiver_hint(ReceiverHint::TypeOnlyImport);
                 }
             }
             return;
@@ -384,7 +384,7 @@ impl LanguageProfile for TypeScript {
             && field(ctx.node, ctx.source, "object") == Some("process")
             && field(ctx.node, ctx.source, "property") == Some("env")
         {
-            facts.references.push(simple_reference(
+            facts.push_reference(crate::models::Reference::plain(
                 ctx.owner,
                 "process.env",
                 "references",
@@ -397,7 +397,7 @@ impl LanguageProfile for TypeScript {
             if let Some(constructor) = field(ctx.node, ctx.source, "constructor")
                 .filter(|name| matches!(*name, "URL" | "Response" | "Request" | "Headers"))
             {
-                facts.references.push(simple_reference(
+                facts.push_reference(crate::models::Reference::plain(
                     ctx.owner,
                     constructor,
                     "calls",
@@ -737,7 +737,7 @@ impl LanguageProfile for TypeScript {
         let before = facts.references.len();
         relations::member_access(span, facts, &["member_expression"]);
         if let Some(reference) = facts.references.get_mut(before) {
-            reference.column = ctx.node.start_position().column;
+            reference.set_column(ctx.node.start_position().column);
         }
     }
     fn typed_scope_projections(&self) -> bool {
@@ -821,8 +821,9 @@ fn normalize_dynamic_call_reference(
         .filter(|function| function.kind() == "member_expression")
     {
         if let Some(reference) = facts.references.last_mut() {
-            reference.receiver_hint =
-                value_flow::computed_member_hint(function, ctx.source, ctx.offset, false);
+            reference.set_receiver_hint(value_flow::computed_member_hint(
+                function, ctx.source, ctx.offset, false,
+            ));
         }
     }
 }

@@ -134,7 +134,12 @@ fn emit_language_profile_digest(enabled: &[&(String, std::path::PathBuf)]) {
         std::path::PathBuf::from("build.rs"),
         std::path::PathBuf::from("build_manifests.rs"),
     ];
-    fingerprint_files.extend(generate_framework_manifests());
+    let output =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    fingerprint_files.extend(build_manifests::generate_framework_manifests_to(
+        std::path::Path::new("src/languages/manifests"),
+        &output,
+    ));
 
     let mut pending = vec![
         std::path::PathBuf::from("../acdd-core/src"),
@@ -184,10 +189,6 @@ fn emit_language_profile_digest(enabled: &[&(String, std::path::PathBuf)]) {
         "cargo:rustc-env=ACDD_LANGUAGE_PROFILE_DIGEST={:x}",
         digest.finalize()
     );
-}
-
-fn generate_framework_manifests() -> Vec<std::path::PathBuf> {
-    build_manifests::generate_framework_manifests("src/languages/manifests")
 }
 
 fn manifest_declares_feature(manifest: &str, feature: &str) -> bool {

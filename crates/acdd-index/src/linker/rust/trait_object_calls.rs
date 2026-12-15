@@ -146,7 +146,7 @@ pub(super) fn resolve_rust_constant<'a>(
     }
     if reference.kind != "references"
         || value_flow
-            .lookup(owner, expr, reference.position())
+            .lookup(owner, expr, reference.position(), None)
             .is_some()
     {
         return false;
@@ -252,7 +252,7 @@ pub(in crate::linker) fn trait_object_call<'a>(
         return false;
     }
     let flow_trait_object = value_flow
-        .lookup(owner, receiver, reference.position())
+        .lookup(owner, receiver, reference.position(), None)
         .and_then(extract_flow_trait_object);
     let param_dyn_trait = owner
         .parameter_type(receiver)

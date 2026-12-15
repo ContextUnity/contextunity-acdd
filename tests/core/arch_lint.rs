@@ -3119,7 +3119,11 @@ fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
     }
 }
 
-#[cfg(all(feature = "lang-rust", feature = "lang-typescript"))]
+#[cfg(all(
+    feature = "lang-rust",
+    feature = "lang-typescript",
+    feature = "lang-python"
+))]
 #[test]
 fn design_depth_pass_through_and_field_leak_seam_matrix() {
     let ws = Workspace::new();
@@ -3135,10 +3139,18 @@ pub struct Meter { pub total: i32 }
 pub struct Hidden { count: i32 }
 fn inner(a: i32) -> i32 { a + 1 }
 pub fn plain_wrapper(a: i32) -> i32 { inner(a) }
+fn scaled(a: i32, k: i32) -> i32 { a * k }
+pub fn rust_fixed(a: i32) -> i32 { scaled(a, 2) }
 pub fn boundary_facade(a: i32) -> i32 { inner(a) }
 pub fn xpkg_test_only_wrapper(a: i32) -> i32 { inner(a) }
 pub fn same_pkg_tests_wrapper(a: i32) -> i32 { inner(a) }
 pub fn same_pkg_example_wrapper(a: i32) -> i32 { inner(a) }
+#[actix_web::get("/routed")]
+pub async fn routed_wrapper(a: i32) -> i32 { inner(a) }
+#[inline]
+pub fn inline_wrapper(a: i32) -> i32 { inner(a) }
+#[cfg(not(test))]
+pub fn cfg_wrapper(a: i32) -> i32 { inner(a) }
 impl fmt::Display for Meter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write_total(self, f) }
 }
@@ -3170,11 +3182,16 @@ mod nest {
     );
     ws.write(
         "crates/app/src/main.rs",
-        "use lib::Meter;\nfn main() { let _ = lib::boundary_facade(1); }\nfn bump(m: &mut Meter) { m.total += 1; }\n#[test]\nfn only_a_test() { let _ = lib::xpkg_test_only_wrapper(1); }\n",
+        "use lib::Meter;\nfn main() { let _ = lib::boundary_facade(1); }\nfn bump(m: &mut Meter) { m.total += 1; }\nfn lib_adapter(a: i32) -> i32 { lib::boundary_facade(a) }\n#[test]\nfn only_a_test() { let _ = lib::xpkg_test_only_wrapper(1); }\n",
     );
     ws.write(
         "crates/lib/Cargo.toml",
-        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n[dependencies]\nactix-web = \"4\"\n",
+    );
+    ws.write("requirements.txt", "fastapi\n");
+    ws.write(
+        "service.py",
+        "from functools import lru_cache\nfrom fastapi import FastAPI\napp = FastAPI()\ndef py_inner(n):\n    return n + 1\n@app.get('/items')\ndef py_routed(n):\n    return py_inner(n)\ndef py_plain(n):\n    return py_inner(n)\n@lru_cache\ndef py_decorated(n):\n    return py_inner(n)\ndef py_helper(n, bias=1):\n    return n + bias\ndef py_forward_default(n):\n    return py_helper(n)\ndef py_fixed(n):\n    return py_helper(n, 2)\n",
     );
     ws.write(
         "crates/app/Cargo.toml",
@@ -3186,7 +3203,7 @@ mod nest {
     );
     ws.write(
         "web_src/impl.ts",
-        "function inner(n: number): number { return n + 1; }\nexport function thinWrapper(n: number): number { return inner(n); }\nexport class Cell { public explicit: number = 0; implicit: number = 0; }\nexport function writeExternal(c: Cell): void { c.implicit += 1; c.explicit += 1; }\n",
+        "function inner(n: number): number { return n + 1; }\nexport function thinWrapper(n: number): number { return inner(n); }\nfunction logged(_target: object, _key: string): void {}\nexport class Svc { @logged decoratedWrapper(n: number): number { return inner(n); } }\nexport class Cell { public explicit: number = 0; implicit: number = 0; }\nexport function writeExternal(c: Cell): void { c.implicit += 1; c.explicit += 1; }\n",
     );
     ws.write(
         "web_lib/caller.ts",
@@ -3206,7 +3223,7 @@ mod nest {
     );
     ws.write(
         "packages/client/main.ts",
-        "import { realBoundary } from '../leaf/index';\nexport function dispatch(): number { return realBoundary(1); }\n",
+        "import { realBoundary } from '../leaf/index';\nexport function dispatch(): number { return realBoundary(1); }\nexport function leafAdapter(n: number): number { return realBoundary(n); }\n",
     );
     ws.build();
     let conn = ws.open();
@@ -3240,7 +3257,24 @@ mod nest {
         (pt, "thinWrapper", true),
         (pt, "boundary_facade", false),
         (pt, "realBoundary", false),
+        // A declared entrypoint (any category) is exempt in Rust and Python; the same shape
+        // without one, and compiler or plain decorators, are not.
+        (pt, "routed_wrapper", false),
+        (pt, "py_routed", false),
+        (pt, "py_plain", true),
+        (pt, "inline_wrapper", true),
+        (pt, "cfg_wrapper", true),
+        (pt, "py_decorated", true),
+        (pt, "decoratedWrapper", true),
+        // A wrapper adapting a callee of another manifest package is exempt in Rust and
+        // TypeScript; same-package wrappers (`plain_wrapper`, `thinWrapper`) are not.
+        (pt, "lib_adapter", false),
+        (pt, "leafAdapter", false),
         (pt, ".fmt'", false),
+        // Forwarding into a delegate's omitted default fixes nothing; passing an explicit value does.
+        (pt, "py_forward_default", true),
+        (pt, "py_fixed", false),
+        (pt, "rust_fixed", false),
         (fl, "Cell.explicit", true),
         (fl, "Cell.implicit", true),
         (fl, "Meter.total", true),
@@ -3257,6 +3291,23 @@ mod nest {
         (fl, "Inner.wide", true),
     ] {
         assert_eq!(hit(rule, needle), reported, "{rule} {needle}: {lint}");
+    }
+    for (name, entrypoint) in [
+        ("routed_wrapper", Some("http_route")),
+        ("py_routed", Some("http_route")),
+        ("py_plain", None),
+        ("inline_wrapper", None),
+        ("cfg_wrapper", None),
+        ("py_decorated", None),
+    ] {
+        let persisted: Option<String> = conn
+            .query_row(
+                "SELECT json_extract(details,'$.entrypoint') FROM nodes WHERE name=?1",
+                [name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(persisted.as_deref(), entrypoint, "entrypoint of {name}");
     }
     for (field, persisted, restriction, writes) in [
         ("Signals.publisher", Some(false), None, 1),

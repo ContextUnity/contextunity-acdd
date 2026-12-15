@@ -53,7 +53,7 @@ pub(super) fn receiver_hint(call: Node<'_>, source: &str) -> Option<ReceiverHint
             let callee = receiver.child_by_field_name("function")?;
             if !(callee.kind() == "identifier" && text(callee, source) == "super") {
                 if let Some(hint) = typed_call_hint(
-                    super::value_flow::call_value(receiver, source),
+                    super::value_flow::call_value_depth(receiver, source, 0),
                     text(member, source).to_owned(),
                 ) {
                     return Some(hint);
@@ -102,9 +102,9 @@ pub(super) fn receiver_hint(call: Node<'_>, source: &str) -> Option<ReceiverHint
                 cur = cur.child_by_field_name("object")?;
             }
             let value = match cur.kind() {
-                "call" => super::value_flow::call_value(cur, source),
+                "call" => super::value_flow::call_value_depth(cur, source, 0),
                 "binary_operator" | "subscript" | "parenthesized_expression" => {
-                    super::value_flow::computed_receiver_value(cur, source)?
+                    super::value_flow::value_depth(cur, source, 0)
                 }
                 _ => return None,
             };
@@ -112,7 +112,7 @@ pub(super) fn receiver_hint(call: Node<'_>, source: &str) -> Option<ReceiverHint
             typed_call_hint(value, parts.join("."))
         }
         "binary_operator" | "subscript" | "parenthesized_expression" => {
-            let value = super::value_flow::computed_receiver_value(receiver, source)?;
+            let value = super::value_flow::value_depth(receiver, source, 0);
             typed_call_hint(value, text(member, source).to_owned())
         }
         _ => None,
