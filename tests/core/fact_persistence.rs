@@ -273,7 +273,7 @@ fn cross_module_macro_projection_keeps_delta_builds_identical_to_cold_builds() {
     );
     let cold_snapshot = |ws: &Workspace| {
         let database = ws.path(".acdd/cold.sqlite");
-        let _ = std::fs::remove_file(&database);
+        crate::common::remove_file_if_exists(&database);
         ws.build_to(&database);
         snapshot(&reader::open(&database, ws.root()).unwrap())
     };

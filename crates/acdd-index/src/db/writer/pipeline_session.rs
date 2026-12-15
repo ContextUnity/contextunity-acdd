@@ -113,6 +113,10 @@ impl PipelineDbSession {
             .connection
             .query_row("PRAGMA temp_store", [], |r| r.get(0))?;
         if temp_store != 2 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "in-memory temp storage is a speed preference; file-backed temp tables stay correct"
+            )]
             let _ = self.connection.execute_batch("PRAGMA temp_store = MEMORY;");
         }
         let mut tables = Vec::new();
@@ -220,6 +224,10 @@ impl<'a> TempFrontierWriteGuard<'a> {
 impl Drop for TempFrontierWriteGuard<'_> {
     fn drop(&mut self) {
         if self.restore_query_only {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "Drop cannot propagate; a failed restore only leaves this session connection writable"
+            )]
             let _ = self.conn.execute_batch("PRAGMA query_only = ON;");
         }
     }
@@ -281,6 +289,10 @@ pub fn checkpoint_existing_delete_mode(output: &Path) -> Result<()> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     checkpoint(&connection, true)?;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "rollback-journal mode is a best-effort courtesy after the checkpoint already persisted all data"
+    )]
     let _ = connection.query_row("PRAGMA journal_mode=DELETE;", [], |_| Ok(()));
     connection.close().map_err(|(_, err)| err)?;
     Ok(())

@@ -402,7 +402,7 @@ fn design_depth_lints_matrix() {
         empty_inv.unwrap_err().code,
         ErrorCode::WorkflowSchemaInvalid
     );
-    let _ = enforced_invariant_ids(&conn, &[]);
+    enforced_invariant_ids(&conn, &[]).unwrap();
     drop(conn);
 
     // 5. Unconditional field_leak seam check: inject cross-type mutates edge into a writable handle

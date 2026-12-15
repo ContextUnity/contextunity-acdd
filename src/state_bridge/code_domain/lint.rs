@@ -72,7 +72,7 @@ fn compute_lint_live_digest(
     req: &DomainCheckReq,
     worktree_adapter: &Adapter,
     scoped_paths: Option<&[String]>,
-) -> Result<String> {
+) -> String {
     let mut file_hashes: BTreeMap<String, String> = BTreeMap::new();
 
     if let Ok(cfg_path) = checked_child(&req.worktree, Path::new(ACDD_CONFIG_FILE)) {
@@ -146,7 +146,7 @@ fn compute_lint_live_digest(
         }
     }
 
-    Ok(combine_file_hashes(&file_hashes))
+    combine_file_hashes(&file_hashes)
 }
 
 fn rebuild_index(
@@ -270,7 +270,7 @@ impl CodeDomainProvider {
             "no-index".to_owned()
         };
         let live_digest =
-            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref())?;
+            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref());
         Ok(FreshnessObservation::Passed {
             index_generation: Some(index_gen.clone()),
             execution_digest_salt: Some(format!(
@@ -290,7 +290,7 @@ impl CodeDomainProvider {
             local_adapter_path_for_worktree(&self.root, &req.worktree, &self.config);
         let scoped_paths = resolve_lint_scope_paths(req);
         let live_digest =
-            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref())?;
+            compute_lint_live_digest(&self.root, req, &worktree_adapter, scoped_paths.as_deref());
 
         let (wt_db, _) =
             worktree_code_db_candidate(&self.root, &req.worktree, self.code_db.as_deref());

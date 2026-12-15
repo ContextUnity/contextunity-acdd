@@ -23,6 +23,10 @@ use serde_json::Value;
 use std::path::Path;
 use std::str::FromStr;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent invocation facts, not a state machine"
+)]
 pub(super) struct CliStateOpts<'a> {
     pub services: &'a WorkspaceServices,
     pub root_from_cli: bool,

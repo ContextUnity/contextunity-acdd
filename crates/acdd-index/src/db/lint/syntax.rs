@@ -122,7 +122,7 @@ pub(super) fn collect_parse_violations(
             rule_id: BuiltinRuleId::SyntaxParse.to_string(),
             severity: LintSeverity::Error,
             path,
-            line: Some(line.max(1) as usize),
+            line: Some(crate::models::sql_usize(line, 1)),
             column: None,
             message,
             invariant: None,
@@ -200,7 +200,7 @@ where
         let (qualname, path, line): (String, String, usize) = (
             row.get(0)?,
             row.get(1)?,
-            row.get::<_, i64>(2)?.max(1) as usize,
+            crate::models::sql_usize(row.get::<_, i64>(2)?, 1),
         );
         if !is_production_node_in_scope(index, &path, line) {
             continue;
@@ -319,7 +319,7 @@ pub(super) fn collect_type_homonym_violations(
             row.get(0)?,
             row.get(1)?,
             row.get(2)?,
-            row.get::<_, i64>(3)?.max(1) as usize,
+            crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
             row.get(4)?,
         );
         if index.file_role(&path).is_archive() || index.is_test_location(&path, line) {
@@ -388,8 +388,8 @@ pub(super) fn collect_file_prod_lines_violations(
     let mut max_end_by_path: BTreeMap<String, usize> = BTreeMap::new();
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;
-        let line = row.get::<_, i64>(1)?.max(1) as usize;
-        let end_line = row.get::<_, i64>(2)?.max(1) as usize;
+        let line = crate::models::sql_usize(row.get::<_, i64>(1)?, 1);
+        let end_line = crate::models::sql_usize(row.get::<_, i64>(2)?, 1);
         if !is_production_node_in_scope(index, &path, line) {
             continue;
         }
@@ -489,7 +489,10 @@ fn insert_cognitive_scores(scores: &mut CognitiveScores, path: &str, source: &st
             .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
             .and_then(Value::as_u64)
         {
-            scores.insert((path.to_owned(), node.qualname.clone()), score as usize);
+            scores.insert(
+                (path.to_owned(), node.qualname.clone()),
+                crate::models::json_usize(score),
+            );
         }
     }
 }
@@ -530,7 +533,7 @@ fn over_limit_callables(
             let score = details
                 .get(NodeDetailKey::COGNITIVE_COMPLEXITY)
                 .and_then(Value::as_u64)
-                .map(|v| v as usize)
+                .map(crate::models::json_usize)
                 .unwrap_or(0);
             if score > limit {
                 over_limit.push((qualname.to_owned(), path.to_owned(), line, score));

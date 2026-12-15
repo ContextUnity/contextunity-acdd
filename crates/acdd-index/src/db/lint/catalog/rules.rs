@@ -95,7 +95,10 @@ pub(in crate::db::lint) fn load_indexed_doc_rules(
             continue;
         };
         for item in rules_arr {
-            let line = item.get("line").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let line = item
+                .get("line")
+                .and_then(Value::as_u64)
+                .map_or(1, crate::models::json_usize);
             let rule_val = item.get("rule").unwrap_or(item).clone();
             entries.push((
                 RuleSource {

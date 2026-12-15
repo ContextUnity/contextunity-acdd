@@ -305,12 +305,7 @@ impl MachineProfileInput {
 
     /// Return `true` when a `save: none` gate skips Git `TreeOid` snapshots (`claim`/`verify`/`submit`),
     /// staying uniformly on the zero-`TreeOid` / state-only path regardless of closing position or `need:` edges.
-    pub fn save_none_skips_git_tree(
-        &self,
-        _snapshot: &RunGraphSnapshot,
-        _node: &GateNodeRecord,
-        gate: &MachineGateDef,
-    ) -> bool {
+    pub fn save_none_skips_git_tree(&self, gate: &MachineGateDef) -> bool {
         gate.save == SavePolicy::None && !gate.save.immutable()
     }
 }

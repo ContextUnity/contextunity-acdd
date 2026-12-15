@@ -679,10 +679,11 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         wt_retro_str.contains("RETRO-001"),
         "linked worktree specs.retrospectives must surface gitignored .retro from workspace_root: {wt_retro_str}"
     );
-    let _ = acdd_core::git::git_command(
+    acdd_core::git::git_command(
         root,
         &["worktree", "remove", "--force", linked_wt.to_str().unwrap()],
-    );
+    )
+    .unwrap();
 
     let mut wt_cfg = base_engine_config(root);
     wt_cfg.spec_collections = adapter.specs.clone();
@@ -899,7 +900,7 @@ fn retrospective_ignore_and_diff_aware_memory_ranking_matrix() {
         assert!(items.contains(kept), "{name}: {items}");
         assert!(!items.contains("pruned-"), "{name}: {items}");
     }
-    let _ = acdd_core::git::git_command(root, &["worktree", "remove", "--force", linked_str]);
+    acdd_core::git::git_command(root, &["worktree", "remove", "--force", linked_str]).unwrap();
 
     // (g) Live repo `.acdd/workflows/default.yaml` resolves cleanly (memory_optimize.yaml migrated in Wave 5).
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

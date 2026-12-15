@@ -1,8 +1,8 @@
 use super::batch::{multi_value_batch_rows, BorrowedSqlValue, MultiValueBatch};
-use super::dictionary::*;
+use super::dictionary::{PathDictionaryCache, SharedKeyCache};
 use super::node_domain::{local_facts_leaf, NodeDomain};
 use crate::db::commitments;
-use crate::models::*;
+use crate::models::{stable_hash64, FileEntry, Node, NodeDetailKey};
 use crate::typed_facts::{encode_facts, TypedFacts};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
@@ -226,7 +226,7 @@ fn encode_chunk_local_facts(
             &file.language,
             file.role.is_test(),
             &blob,
-        )?;
+        );
         Ok(EncodedLocalFactsEntry {
             blob: Some(blob),
             skeleton_blob,
@@ -747,7 +747,7 @@ fn persist_files_impl<'data>(
         writer.flush()?;
     }
     doc_sections_batch.flush()?;
-    let node_leaves = node_domain.finish()?;
+    let node_leaves = node_domain.finish();
     file_batch.flush()?;
     fts_insert_ms +=
         flush_owned_search_batch(tx, &mut owned_search_batch, &mut reusable_search_buffers)?;

@@ -1558,6 +1558,7 @@ fn git_command_bytes(repo: &Path, rev: &str, rel_path: &str) -> Vec<u8> {
 
 /// Child-process body for `failpoint_crash_recovery_matrix` (re-executed with `ACDD_FAILPOINT`).
 #[cfg(feature = "failpoints")]
+#[expect(clippy::let_underscore_must_use, reason = "failpoints abort the child")]
 fn run_failpoint_child(case: &str, repo: &Path) {
     let run_id = RunId::new("run-fp-01").expect("run_id");
     let policy = WorkspacePathPolicy::new(

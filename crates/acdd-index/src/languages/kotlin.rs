@@ -127,7 +127,7 @@ impl LanguageProfile for Kotlin {
             .unwrap_or_else(|| self.module_name(path))
     }
     fn normalize_import(&self, _owner: &str, module: &str) -> Option<ImportPath> {
-        syntax::symbol_import_path(module)
+        Some(syntax::symbol_import_path(module))
     }
     fn class_scope(&self) -> bool {
         true

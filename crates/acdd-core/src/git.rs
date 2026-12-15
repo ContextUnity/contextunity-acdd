@@ -512,8 +512,8 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
     let stderr_bytes = std::thread::scope(|scope| -> Result<Vec<u8>> {
         let stderr_reader = scope.spawn(move || {
             let mut err = Vec::new();
-            let _ = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut err);
-            err
+            let read = stderr.take(MAX_STDERR_BYTES).read_to_end(&mut err);
+            read.map_or_else(|_| Vec::new(), |_| err)
         });
         loop {
             let n = stdout.read(&mut chunk)?;
@@ -522,7 +522,7 @@ fn run_git_stdout_bounded(worktree: &Path, args: &[&str], max_bytes: usize) -> R
             }
             if buf.len().saturating_add(n) > max_bytes {
                 overflowed = true;
-                let _ = child.kill();
+                child.kill()?;
                 break;
             }
             buf.extend_from_slice(&chunk[..n]);

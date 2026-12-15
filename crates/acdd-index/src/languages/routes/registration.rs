@@ -60,7 +60,6 @@ fn rule_methods(
 
 fn route_receiver_matches(
     node: Syntax<'_>,
-    source: &str,
     actual_callee: &str,
     configured_receivers: &[String],
     route_context: &RouteContext,
@@ -74,7 +73,7 @@ fn route_receiver_matches(
     };
     configured_receivers.iter().any(|name| {
         receiver == name || receiver.rsplit('.').next().is_some_and(|last| last == name)
-    }) || route_context.is_router_receiver(node, source, actual_callee, prefixes)
+    }) || route_context.is_router_receiver(node, actual_callee, prefixes)
 }
 
 fn route_path_is_allowed(path: &str, allow_relative_path: bool) -> bool {
@@ -222,13 +221,11 @@ pub(crate) fn declaration_with_context(
             .iter()
             .filter(|rule| callee_matches(actual_callee, &rule.callee))
         {
-            let Ok(prefix) = route_context.prefix_for(node, source, actual_callee, &rule.prefixes)
-            else {
+            let Ok(prefix) = route_context.prefix_for(node, actual_callee, &rule.prefixes) else {
                 continue;
             };
             if !route_receiver_matches(
                 node,
-                source,
                 actual_callee,
                 &rule.receiver_names,
                 route_context,
@@ -311,13 +308,11 @@ pub(crate) fn registration_with_context_filtered(
             if !route_path_is_allowed(path, rule.allow_relative_path) || !admit(rule, facts) {
                 continue;
             }
-            let Ok(prefix) = route_context.prefix_for(node, source, actual_callee, &rule.prefixes)
-            else {
+            let Ok(prefix) = route_context.prefix_for(node, actual_callee, &rule.prefixes) else {
                 continue;
             };
             if !route_receiver_matches(
                 node,
-                source,
                 actual_callee,
                 &rule.receiver_names,
                 route_context,

@@ -625,7 +625,7 @@ impl CompositeDomainProvider {
                 let _ = self.active_collection_provider(ctx_ref)?;
                 Ok(None)
             }
-            ContextRef::Domain { domain, name } => {
+            ContextRef::Domain { .. } => {
                 let qualified = ctx_ref.as_qualified_string();
                 let (_, _, cap) = self.resolve_provider_capability(
                     &qualified,
@@ -633,7 +633,6 @@ impl CompositeDomainProvider {
                     |c| &c.context,
                     |c| &c.name,
                 )?;
-                let _ = (domain, name);
                 Ok(Some(cap))
             }
         }

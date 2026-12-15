@@ -7,10 +7,6 @@ pub(crate) struct JvmParser;
 pub(crate) static JVM_PARSER: JvmParser = JvmParser;
 
 impl ManifestParser for JvmParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Jvm
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["pom.xml", "build.gradle", "build.gradle.kts"]
     }

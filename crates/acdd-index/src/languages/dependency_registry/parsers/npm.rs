@@ -7,10 +7,6 @@ pub(crate) struct NpmParser;
 pub(crate) static NPM_PARSER: NpmParser = NpmParser;
 
 impl ManifestParser for NpmParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::JavaScript
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &[
             "package.json",

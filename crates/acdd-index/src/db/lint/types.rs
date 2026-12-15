@@ -322,8 +322,8 @@ pub(crate) fn load_test_line_spans(conn: &Connection) -> Result<TestLineSpans> {
         if let Some(span) = test_span(
             row.get::<_, i64>(3)? != 0,
             &flags,
-            line.max(0) as usize,
-            end_line.max(0) as usize,
+            crate::models::sql_usize(line, 0),
+            crate::models::sql_usize(end_line, 0),
         ) {
             spans.entry(path).or_default().push(span);
         }
@@ -683,8 +683,8 @@ impl LintIndexData {
                         name,
                         qualname,
                         path,
-                        line: line.max(1) as usize,
-                        end_line: end_line.max(line).max(1) as usize,
+                        line: crate::models::sql_usize(line, 1),
+                        end_line: crate::models::sql_usize(end_line.max(line), 1),
                         is_test: is_test != 0,
                         explicit_is_public: details.explicit_is_public,
                         language,
@@ -716,7 +716,7 @@ impl LintIndexData {
             while let Some(row) = rows.next()? {
                 let (qualname, path, line): (String, String, i64) =
                     (row.get(0)?, row.get(1)?, row.get(2)?);
-                let line = line.max(1) as usize;
+                let line = crate::models::sql_usize(line, 1);
                 let role = self.file_role(&path);
                 if role.is_archive() || role.is_generated() || self.is_test_location(&path, line) {
                     continue;
@@ -761,7 +761,7 @@ impl LintIndexData {
                     dst_hash: row.get(1)?,
                     kind: row.get::<_, String>(2)?.parse()?,
                     path: row.get(3)?,
-                    line: row.get::<_, i64>(4)?.max(1) as usize,
+                    line: crate::models::sql_usize(row.get::<_, i64>(4)?, 1),
                     confidence: row.get::<_, String>(5)?.parse()?,
                 });
             }
@@ -793,7 +793,7 @@ impl LintIndexData {
                     let line: i64 = row.get(1)?;
                     let symbol: String = row.get(2)?;
                     let evidence: String = row.get(3)?;
-                    let line_usize = line.max(1) as usize;
+                    let line_usize = crate::models::sql_usize(line, 1);
                     let module_symbol =
                         extract_external_module_from_evidence(&evidence).filter(|m| m != &symbol);
                     seen_in_coverage.insert((path.clone(), symbol.clone()));

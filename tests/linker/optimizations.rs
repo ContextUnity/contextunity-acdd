@@ -19,6 +19,10 @@ static LOOKUP_ALLOCATOR: LookupAllocationProbe = LookupAllocationProbe;
 
 fn record_lookup_allocation(size: usize, align: usize, pointer: *mut u8) {
     if align == 1 && !pointer.is_null() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "thread-local storage is gone during thread teardown; those allocations are not counted"
+        )]
         let _ = LOOKUP_ALLOCATION.try_with(|probe| {
             let (selected_size, count) = probe.get();
             if selected_size != 0 && size == selected_size {

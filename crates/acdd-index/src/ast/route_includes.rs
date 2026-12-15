@@ -12,7 +12,6 @@ fn materialize_composed_route(
     child: &Node,
     route_path: &str,
     id: &str,
-    ancestors: Option<&HashSet<String>>,
 ) -> Node {
     let method = child.detail_str(NodeDetailKey::METHOD).unwrap_or("ANY");
     let name = format!("{method} {route_path}");
@@ -94,7 +93,6 @@ fn materialize_composed_route(
             json!(namespaces.join(":"))
         },
     );
-    let _ = ancestors;
     route
 }
 
@@ -312,7 +310,6 @@ pub fn compose_route_includes(all: &mut BTreeMap<String, TypedFacts>) -> BTreeSe
                     &child,
                     &route_path,
                     &id,
-                    ancestors,
                 );
                 let mut ancestry = ancestors.cloned().unwrap_or_default();
                 ancestry.insert(include.id.clone());

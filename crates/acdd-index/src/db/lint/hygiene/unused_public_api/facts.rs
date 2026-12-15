@@ -93,7 +93,7 @@ pub(super) fn should_track_public_item(
 ) -> bool {
     if node.is_test_ctx
         || node.generated
-        || !node.is_public
+        || !node.flags.is_public
         || node.language != "rust"
         || is_bin_or_build_path(&node.path, build_script_files)
     {
@@ -102,12 +102,12 @@ pub(super) fn should_track_public_item(
     if !matches!(
         node.kind.as_str(),
         "function" | "type" | "trait" | "constant" | "struct" | "enum"
-    ) || node.has_entrypoint
+    ) || node.flags.has_entrypoint
         || node.name == "main"
-        || node.has_tool_decorator
-        || node.has_impl_trait
-        || node.has_trait_default
-        || node.has_schema_derive
+        || node.flags.has_tool
+        || node.flags.has_impl_trait
+        || node.flags.has_trait_default
+        || node.flags.has_schema_derive
     {
         return false;
     }

@@ -449,7 +449,7 @@ pub fn start_run(eng: &StateEngine, req: StartReq) -> Result<StartResp, AcddErro
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "mirrors ClaimReq fields")]
 pub fn claim_node(
     eng: &StateEngine,
     rid: &str,
@@ -594,8 +594,8 @@ pub fn build_rich_graph(
         true,
     )
     .expect("render spec");
-    let _ = fs::create_dir_all(root.join("docs/milestones"));
-    let _ = fs::write(root.join(spec_rel), &spec_content);
+    fs::create_dir_all(root.join("docs/milestones")).unwrap();
+    fs::write(root.join(spec_rel), &spec_content).unwrap();
 
     let dummy_tree = TreeOid::new("fedcba9876543210fedcba9876543210fedcba98").unwrap();
     let run = RunRecord {

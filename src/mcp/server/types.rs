@@ -353,7 +353,12 @@ impl ReadDedupCache {
             let end = result
                 .get("next_start_line")
                 .and_then(|v| v.as_u64())
-                .map(|n| (n as usize).saturating_sub(1).max(start))
+                .map(|n| {
+                    usize::try_from(n)
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(1)
+                        .max(start)
+                })
                 .or_else(|| {
                     line_count
                         .filter(|&c| c > 0)

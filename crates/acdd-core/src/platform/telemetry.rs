@@ -19,10 +19,10 @@ pub fn unix_epoch_ms() -> u128 {
 }
 
 fn format_unix_ms_utc_iso(unix_ms: u128) -> String {
-    let total_secs = (unix_ms / 1000) as i64;
+    let total_secs = unix_ms / 1000;
     let millis = (unix_ms % 1000) as u32;
-    let days = total_secs.div_euclid(86_400);
-    let secs_of_day = total_secs.rem_euclid(86_400) as u32;
+    let days = i64::try_from(total_secs / 86_400).unwrap_or(i64::MAX - 719_468);
+    let secs_of_day = (total_secs % 86_400) as u32;
 
     let hour = secs_of_day / 3_600;
     let minute = (secs_of_day % 3_600) / 60;
@@ -33,7 +33,7 @@ fn format_unix_ms_utc_iso(unix_ms: u128) -> String {
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
+    let y = yoe.cast_signed() + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;

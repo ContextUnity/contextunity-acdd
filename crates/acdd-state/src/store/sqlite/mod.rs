@@ -83,7 +83,7 @@ fn encode_sqlite_uri_path(path: &Path) -> String {
     encoded
 }
 
-fn configure_read_only_conn(conn: &Connection, db_path: &Path) -> Result<(), rusqlite::Error> {
+fn configure_read_only_conn(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;
@@ -99,7 +99,6 @@ fn configure_read_only_conn(conn: &Connection, db_path: &Path) -> Result<(), rus
                 Err(err)
             }
         })?;
-    let _ = db_path;
     Ok(())
 }
 
@@ -134,7 +133,7 @@ fn open_immutable_read_only(confined: &Path) -> Result<Connection, AcddError> {
             ),
         )
     })?;
-    configure_read_only_conn(&uri_conn, confined).map_err(|pragma_err| {
+    configure_read_only_conn(&uri_conn).map_err(|pragma_err| {
         AcddError::new(
             ErrorCode::WorkflowSchemaInvalid,
             format!("failed to configure read-only SQLite pragmas: {pragma_err}"),
@@ -194,7 +193,7 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .and_then(|conn| {
-        configure_read_only_conn(&conn, &confined)?;
+        configure_read_only_conn(&conn)?;
         Ok(conn)
     });
 
@@ -255,7 +254,7 @@ fn open_read_only_if_exists(db_path: &Path) -> Result<Option<(Connection, u32)>,
                             format!("failed to disable SQLite checkpoint-on-close: {cfg_err}"),
                         )
                     })?;
-                configure_read_only_conn(&rw_conn, &confined).map_err(|pragma_err| {
+                configure_read_only_conn(&rw_conn).map_err(|pragma_err| {
                     AcddError::new(
                         ErrorCode::WorkflowSchemaInvalid,
                         format!("failed to configure read-only SQLite pragmas: {pragma_err}"),
@@ -760,6 +759,7 @@ struct QueryOnlyGuard<'a>(&'a Connection);
 #[cfg(any(test, feature = "test-support"))]
 impl Drop for QueryOnlyGuard<'_> {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
         let _ = self.0.execute_batch("PRAGMA query_only = OFF;");
     }
 }

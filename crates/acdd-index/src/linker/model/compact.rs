@@ -210,7 +210,10 @@ fn write_string(bytes: &mut Vec<u8>, value: &str) {
 fn read_number(bytes: &mut &[u8]) -> usize {
     let (number, rest) = bytes.split_at(8);
     *bytes = rest;
-    u64::from_le_bytes(number.try_into().expect("eight-byte graph field")) as usize
+    usize::try_from(u64::from_le_bytes(
+        number.try_into().expect("eight-byte graph field"),
+    ))
+    .expect("graph field exceeds usize")
 }
 
 fn read_str<'a>(bytes: &mut &'a [u8]) -> &'a str {

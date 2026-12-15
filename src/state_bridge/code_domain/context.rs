@@ -158,7 +158,7 @@ fn build_orientation_query(req: &DomainContextReq) -> String {
 }
 
 impl CodeDomainProvider {
-    fn effective_context_files(&self, req: &DomainContextReq) -> Vec<String> {
+    fn effective_context_files(req: &DomainContextReq) -> Vec<String> {
         let files =
             collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, &req.path_policy);
         if !files.is_empty() || !req.admitted_scope.is_empty() || req.baseline_ref.is_none() {
@@ -169,7 +169,7 @@ impl CodeDomainProvider {
     }
 
     fn scoped_code_snapshot(&self, req: &DomainContextReq) -> Result<Arc<ScopedCodeSnapshot>> {
-        let files = self.effective_context_files(req);
+        let files = Self::effective_context_files(req);
         let adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let mut overlay = LiveSourceOverlay::new(&req.worktree, &adapter);
         let live_digests: BTreeMap<String, String> = files

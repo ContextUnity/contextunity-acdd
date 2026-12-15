@@ -2,7 +2,10 @@
 //!
 //! Kept in one module so the resolution recursion is intra-module rather than a cross-module cycle.
 
-use super::context::*;
+use super::context::{
+    languages, Context, LanguageMemberLookup, Node, SemanticResolver, SourcePosition, Symbol,
+    SymbolRole, TypeTarget,
+};
 use super::shadowing::scope_nodes_shadow_value;
 use crate::languages::profile::ProfileLinker;
 
@@ -240,7 +243,7 @@ impl<'a> Context<'a> {
                 }
             }
             if !member.is_empty() && matches!(role, SymbolRole::Callable) {
-                if let Symbol::Type(TypeTarget::Local(receiver)) = self.classify(
+                if let Symbol::Type(TypeTarget::Local(receiver)) = Self::classify(
                     self.index
                         .by_qual
                         .get(super::super::qualified(&mut lookup_key, scope, head))
@@ -264,7 +267,7 @@ impl<'a> Context<'a> {
                 .copied()
                 .filter(|node| node.path == owner.path && Self::visible(owner, node, at, role));
             if local.clone().next().is_some() {
-                return self.classify(local, role);
+                return Self::classify(local, role);
             }
             if !member.is_empty() {
                 let owner_ws = languages::workspace_path(&owner.path).0;
@@ -296,7 +299,7 @@ impl<'a> Context<'a> {
                                     Some(self.index.by_qual),
                                 );
                                 if !hits.is_empty() {
-                                    let symbol = self.classify(hits.into_iter(), role);
+                                    let symbol = Self::classify(hits.into_iter(), role);
                                     if !matches!(symbol, Symbol::Unknown) {
                                         return symbol;
                                     }

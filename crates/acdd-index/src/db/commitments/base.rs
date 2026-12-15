@@ -459,8 +459,8 @@ pub(super) fn finalize_fts_postings_digest<T: AsRef<[u8]> + Ord>(
         let mut sorted_indexed: Vec<(u32, T)> = terms
             .into_iter()
             .enumerate()
-            .map(|(i, t)| (i as u32, t))
-            .collect();
+            .map(|(i, t)| Ok((u32::try_from(i)?, t)))
+            .collect::<Result<_>>()?;
         sorted_indexed.sort_unstable_by(|a, b| a.1.cmp(&b.1));
         let mut remap = vec![0u32; sorted_indexed.len()];
         let mut sorted_terms = Vec::with_capacity(sorted_indexed.len());

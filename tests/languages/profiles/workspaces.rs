@@ -1,4 +1,4 @@
-const ROOT_IMPORT_CASES: &[(&str, &str, bool, i64)] = &[
+const ROOT_IMPORT_CASES: &[(&str, &str, bool, usize)] = &[
     ("[package]\nname='root_fixture'\n", "root_fixture", true, 5),
     ("[package]\nname='root-fixture'\n", "root_fixture", true, 5),
     (
@@ -124,7 +124,7 @@ fn root_cargo_import_contract() {
                     && ["src/api.rs", "src/lib.rs", "src/main.rs"]
                         .contains(&call.target_path.as_str())
             })
-            .count() as i64;
+            .count();
         assert_eq!(
             calls, expected,
             "Cargo import {crate_name}, library={library}, manifest={manifest}"

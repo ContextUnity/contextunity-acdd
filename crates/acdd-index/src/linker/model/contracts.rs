@@ -1,5 +1,5 @@
 use crate::languages;
-use crate::linker::value_flow::{valid_scope, SemanticLimits};
+use crate::linker::value_flow::{node_position, valid_scope, SemanticLimits};
 use crate::models::{Facts, Node};
 use crate::semantic::{SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts};
 use crate::typed_facts::{FlowState, FlowStore, TypedFacts};
@@ -95,7 +95,7 @@ impl<'a> Contracts<'a> {
                 .or_default()
                 .push(node);
             positions
-                .entry((node.path.as_str(), position(node)))
+                .entry((node.path.as_str(), node_position(node)))
                 .or_default()
                 .push(node);
             if let Some(store) = typed_flows {
@@ -323,7 +323,7 @@ impl<'a> Contracts<'a> {
             TypeExpr::Applied { base, args } => json!({"applied": base, "args": args.iter()
                 .map(|arg| self.type_contract(owner, arg, stack, depth + 1)).collect::<Vec<_>>()}),
             TypeExpr::Named { name } => {
-                if let Some(node) = self.local(owner, name, position(owner)) {
+                if let Some(node) = self.local(owner, name, node_position(owner)) {
                     if matches!(
                         node.kind.as_str(),
                         "class" | "struct" | "enum" | "interface"
@@ -553,7 +553,7 @@ impl<'a> Contracts<'a> {
                     });
                 let mut visible = nodes.iter().copied().filter(|node| {
                     node.language == owner.language
-                        && (!enforces_position || !scope.contains('.') || position(node) <= at)
+                        && (!enforces_position || !scope.contains('.') || node_position(node) <= at)
                 });
                 let node = visible.next()?;
                 return visible.next().is_none().then_some(node);
@@ -613,16 +613,6 @@ impl<'a> Contracts<'a> {
             }
         }
         !self.symbols.contains_key(&(owner.path.as_str(), head))
-    }
-}
-
-fn position(node: &Node) -> SourcePosition {
-    SourcePosition {
-        line: node.line,
-        column: node
-            .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-            .as_u64()
-            .unwrap_or(0) as usize,
     }
 }
 

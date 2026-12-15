@@ -52,7 +52,7 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
         else {
             continue;
         };
-        if pid == std::process::id() as i32 {
+        if i32::try_from(std::process::id()) == Ok(pid) {
             continue;
         }
         let proc = entry.path();
@@ -136,7 +136,7 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
     if count <= 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    let mut pids = vec![0i32; count as usize];
+    let mut pids = vec![0i32; usize::try_from(count)?];
     loop {
         let bytes = i32::try_from(
             pids.len()
@@ -148,8 +148,9 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
         if count <= 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        if (count as usize) < pids.len() {
-            pids.truncate(count as usize);
+        let count = usize::try_from(count)?;
+        if count < pids.len() {
+            pids.truncate(count);
             break;
         }
         let capacity = pids
@@ -185,11 +186,14 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
     let executable_device = std::fs::metadata(&canonical_executable)
         .ok()
         .map(|meta| meta.dev());
-    let mut arguments = vec![0u8; argmax as usize];
-    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let mut arguments = vec![0u8; usize::try_from(argmax)?];
+    let mut path = vec![0u8; usize::try_from(libc::PROC_PIDPATHINFO_MAXSIZE)?];
+    let path_capacity = u32::try_from(path.len())?;
+    let bsdinfo_size = i32::try_from(size_of::<libc::proc_bsdinfo>())?;
+    let own_pid = i32::try_from(std::process::id())?;
     let mut matches = Vec::new();
     for pid in pids {
-        if pid <= 0 || pid == std::process::id() as i32 {
+        if pid <= 0 || pid == own_pid {
             continue;
         }
         let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
@@ -200,10 +204,10 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
                 libc::PROC_PIDTBSDINFO,
                 0,
                 info.as_mut_ptr().cast(),
-                size_of::<libc::proc_bsdinfo>() as i32,
+                bsdinfo_size,
             )
         };
-        if copied != size_of::<libc::proc_bsdinfo>() as i32 {
+        if copied != bsdinfo_size {
             continue;
         }
         // SAFETY: proc_pidinfo reported a complete initialized proc_bsdinfo value.
@@ -213,8 +217,7 @@ fn matching_servers(executable: &std::path::Path, uid: libc::uid_t) -> Result<Ve
         }
         path.fill(0);
         // SAFETY: path is writable for its advertised length.
-        let copied =
-            unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+        let copied = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path_capacity) };
         let proc_path = if copied > 0 {
             let Some(end) = path.iter().position(|byte| *byte == 0) else {
                 continue;

@@ -1,4 +1,7 @@
-use super::context::*;
+use super::context::{
+    languages, Context, Imported, LanguageMemberLookup, Node, ReceiverHint, SemanticResolver,
+    SourcePosition, Symbol, SymbolRole, TypeTarget,
+};
 use super::symbol_resolution::NameQuery;
 use crate::languages::profile::ProfileLinker;
 
@@ -565,14 +568,14 @@ impl<'a> Context<'a> {
         receiver: &TypeTarget<'a>,
         member: &str,
         owner: &'a Node,
-        _at: SourcePosition,
+        at: SourcePosition,
         associated: bool,
     ) -> Symbol<'a> {
         if let Some(next) = languages::by_id(owner.language.as_str())
             .and_then(|profile| profile.linker().member_receiver(receiver, member))
         {
             return next.map_or(Symbol::Unknown, |target| {
-                self.resolve_member_with_mode(target, member, owner, _at, associated)
+                self.resolve_member_with_mode(target, member, owner, at, associated)
             });
         }
         match receiver {
@@ -602,7 +605,7 @@ impl<'a> Context<'a> {
                     return Symbol::Type(target);
                 }
                 fallback.as_deref().map_or(Symbol::Unknown, |fallback| {
-                    self.resolve_member_with_mode(fallback, member, owner, _at, associated)
+                    self.resolve_member_with_mode(fallback, member, owner, at, associated)
                 })
             }
             TypeTarget::Builtin(receiver) => self
@@ -620,13 +623,13 @@ impl<'a> Context<'a> {
                     profile.linker().class_type_uses_associated_lookup()
                 }) =>
             {
-                self.resolve_member_with_mode(inner, member, owner, _at, associated)
+                self.resolve_member_with_mode(inner, member, owner, at, associated)
             }
             TypeTarget::External { .. }
                 if languages::by_id(owner.language.as_str())
                     .is_some_and(|profile| profile.linker().external_field_projection()) =>
             {
-                self.resolve_member_result(receiver, member, owner, _at)
+                self.resolve_member_result(receiver, member, owner, at)
                     .map_or(Symbol::Unknown, Symbol::Type)
             }
             _ => Symbol::Unknown,
@@ -1079,7 +1082,7 @@ impl<'a> Context<'a> {
         lookup_key: &mut String,
     ) -> Symbol<'a> {
         if member.is_empty() {
-            return self.classify(targets.iter().copied(), role);
+            return Self::classify(targets.iter().copied(), role);
         }
         if let Some(result) = languages::by_id(owner.language.as_str()).and_then(|profile| {
             profile
@@ -1147,7 +1150,7 @@ impl<'a> Context<'a> {
                     .filter(|node| node.path == target.path),
             );
         }
-        self.classify(nodes.into_iter(), role)
+        Self::classify(nodes.into_iter(), role)
     }
 
     fn resolve_imported_symbol_in_scope(
@@ -1183,15 +1186,12 @@ impl<'a> Context<'a> {
                     candidate.path == owner.path
                         && SourcePosition {
                             line: candidate.line,
-                            column: candidate
-                                .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                                .as_u64()
-                                .unwrap_or(0) as usize,
+                            column: candidate.column(),
                         } > imported_at
                         && Self::visible(owner, candidate, at, role)
                 });
             if local.clone().next().is_some() {
-                return self.classify(local, role);
+                return Self::classify(local, role);
             }
         }
         let type_only = match import {

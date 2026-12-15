@@ -170,6 +170,7 @@ pub(crate) fn handle_sync_dyn(
                     snapshot.run.run_id
                 );
                 if let Ok(dest) = checked_child(primary, Path::new(&rel)) {
+                    #[expect(clippy::let_underscore_must_use, reason = "write-only audit mirror")]
                     let _ = atomic_write(&dest, resolved_yaml.as_bytes(), false);
                 }
             }
@@ -201,7 +202,7 @@ pub(crate) fn handle_clear_dyn(
 
         // Never delete the user's non-ephemeral spec file on `clear`; only clean worktrees, branches (including `run.branch`), refs, and ephemeral spec.
         let mut cleanup_manifest =
-            build_tombstone_cleanup_manifest_from_snapshot(config, &snapshot, primary);
+            build_tombstone_cleanup_manifest_from_snapshot(&snapshot, primary);
         cleanup_manifest.retain(|entry| entry.kind != "spec_file");
         if let Some(ref run_br) = snapshot.run.branch {
             if is_managed_run_branch(&snapshot.run, run_br)

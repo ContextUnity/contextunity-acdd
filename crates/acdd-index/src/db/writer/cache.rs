@@ -369,6 +369,10 @@ impl ExtractionCache {
                 .is_ok()
         });
         if !result {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort removal of an unpublished temp file; the cache write already reported failure"
+            )]
             let _ = fs::remove_file(&temporary);
             return false;
         }

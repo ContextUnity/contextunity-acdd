@@ -1,4 +1,4 @@
-use super::super::context::*;
+use super::super::context::{emit_inferred, reference_scope};
 use super::candidates;
 use super::context::PhaseContext;
 use super::inferred::{self, RefQuery, ReferenceState};
@@ -340,14 +340,14 @@ fn resolve_dynamic_reference<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     graph: &mut Graph,
     r: &Reference,
-    _owner: Option<&'a Node>,
+    owner: Option<&'a Node>,
     candidates: &mut Vec<&'res Node>,
     lookup_key: &mut String,
 ) where
     'a: 'file,
     'file: 'res,
 {
-    if resolve_language_reference(ctx, graph, r, _owner, true) {
+    if resolve_language_reference(ctx, graph, r, owner, true) {
         return;
     }
     let (computed, literal_builtin) =

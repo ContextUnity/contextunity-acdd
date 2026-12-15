@@ -326,7 +326,7 @@ fn named_glob_lexical_and_module_forwarding_have_exact_persisted_targets() {
     }
     let cold = fresh_cold(&w);
     commitments::verify(&cold).unwrap();
-    let _ = cold.execute_batch("COMMIT");
+    crate::common::sqlite::end_read_snapshot(&cold);
     assert_eq!(snapshot(&conn), snapshot(&cold));
 }
 

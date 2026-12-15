@@ -46,7 +46,7 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
                 let cc = details
                     .get("cognitive_complexity")
                     .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
+                    .map_or(0, crate::models::json_usize);
                 let params = details
                     .get(NodeDetailKey::PARAMS)
                     .and_then(Value::as_array)

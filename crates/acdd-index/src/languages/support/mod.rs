@@ -7,12 +7,12 @@ use crate::models::{Facts, Reference};
 pub mod value_flow_core;
 
 #[cfg(any(feature = "lang-java", feature = "lang-kotlin"))]
-pub(super) fn symbol_import_path(module: &str) -> Option<ImportPath> {
-    Some(ImportPath {
+pub(super) fn symbol_import_path(module: &str) -> ImportPath {
+    ImportPath {
         namespace: module.to_owned(),
         relative: false,
         symbol_path: true,
-    })
+    }
 }
 
 #[cfg(any(feature = "lang-bash", feature = "lang-css", feature = "lang-json"))]

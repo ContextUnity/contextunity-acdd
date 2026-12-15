@@ -67,7 +67,7 @@ fn gradle_groups(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut offset = 0;
     while offset < content.len() {
-        let Some((name, start)) = next_configuration(content, offset) else {
+        let Some(start) = next_configuration(content, offset) else {
             break;
         };
         offset = start;
@@ -87,12 +87,11 @@ fn gradle_groups(content: &str) -> Vec<String> {
                 push_unique(&mut out, group);
             }
         }
-        let _ = name;
     }
     out
 }
 
-fn next_configuration(content: &str, offset: usize) -> Option<(&'static str, usize)> {
+fn next_configuration(content: &str, offset: usize) -> Option<usize> {
     CONFIGURATIONS
         .iter()
         .filter_map(|name| {
@@ -107,10 +106,10 @@ fn next_configuration(content: &str, offset: usize) -> Option<(&'static str, usi
                         before.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
                     let valid_after = matches!(after, Some('(' | '\'' | '"'))
                         || content[end..].trim_start().starts_with("group:");
-                    (valid_before && valid_after).then_some((*name, end))
+                    (valid_before && valid_after).then_some(end)
                 })
         })
-        .min_by_key(|(_, end)| *end)
+        .min()
 }
 
 fn balanced_call_end(arguments: &str) -> Option<usize> {

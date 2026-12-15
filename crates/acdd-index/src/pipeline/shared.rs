@@ -1,6 +1,6 @@
 //! Shared leaf pipeline types, snapshot verification, and DB target guards.
 
-use crate::models::SourceSnapshotMismatch;
+use crate::models::{json_usize, SourceSnapshotMismatch};
 use crate::{
     ast, docs,
     languages::dependency_registry::DependencyRegistry,
@@ -155,11 +155,11 @@ pub(super) fn extract_typed_source_with_digest(
             });
         }
         for (doc, metadata) in &parsed {
-            let line = metadata["line"].as_u64().unwrap_or(1) as usize;
-            let end_line = metadata["end_line"].as_u64().unwrap_or(line as u64) as usize;
+            let line = metadata["line"].as_u64().map_or(1, json_usize);
+            let end_line = metadata["end_line"].as_u64().map_or(line, json_usize);
             if let Some(rule_errors) = metadata.get("arch_rule_errors").and_then(Value::as_array) {
                 for err in rule_errors {
-                    let err_line = err["line"].as_u64().unwrap_or(line as u64) as usize;
+                    let err_line = err["line"].as_u64().map_or(line, json_usize);
                     if let Some(msg) = err["message"].as_str() {
                         errors.push(crate::models::Diagnostic {
                             path: file.path.clone(),
@@ -219,7 +219,7 @@ pub(super) fn extract_typed_source_with_digest(
                     let Some(name) = invariant["id"].as_str() else {
                         continue;
                     };
-                    let invariant_line = invariant["line"].as_u64().unwrap_or(line as u64) as usize;
+                    let invariant_line = invariant["line"].as_u64().map_or(line, json_usize);
                     nodes.push(Node {
                         native_semantic: None,
                         id: format!("invariant:{}:{invariant_line}:{name}", doc.path),

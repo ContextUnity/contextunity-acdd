@@ -49,6 +49,11 @@ impl From<PathId> for u32 {
     }
 }
 
+/// Next dense id for an interner table holding `len` entries; ids are `u32` by design.
+fn next_dense_id(len: usize) -> u32 {
+    u32::try_from(len).expect("interner exceeds the u32 id space")
+}
+
 #[derive(Clone, Debug)]
 enum InternedSymbol<'a> {
     Borrowed(&'a str),
@@ -131,7 +136,7 @@ impl<'a> LinkerInterner<'a> {
         make_symbol: impl FnOnce() -> InternedSymbol<'a>,
     ) -> SymbolId {
         let hash = self.prehash_symbol(s);
-        let next_id = SymbolId(self.id_to_symbol.len() as u32);
+        let next_id = SymbolId(next_dense_id(self.id_to_symbol.len()));
         let entry = self
             .symbol_to_id
             .raw_entry_mut()
@@ -159,7 +164,7 @@ impl<'a> LinkerInterner<'a> {
         let symbol: Arc<str> = symbol.into();
         let slice: &str = &symbol;
         let hash = self.prehash_symbol(slice);
-        let next_id = SymbolId(self.id_to_symbol.len() as u32);
+        let next_id = SymbolId(next_dense_id(self.id_to_symbol.len()));
         let entry = self
             .symbol_to_id
             .raw_entry_mut()
@@ -227,7 +232,7 @@ impl<'a> LinkerInterner<'a> {
     #[inline]
     pub fn intern_path(&mut self, p: &'a str) -> PathId {
         let hash = self.path_to_id.hasher().hash_one(p);
-        let next_id = PathId(self.id_to_path.len() as u32);
+        let next_id = PathId(next_dense_id(self.id_to_path.len()));
         let entry = self
             .path_to_id
             .raw_entry_mut()
@@ -432,7 +437,7 @@ impl<'a> LinkerInterner<'a> {
         if root.is_empty() {
             return 0;
         }
-        let hash = stable_hash64(root) as u64;
+        let hash = stable_hash64(root).cast_unsigned();
         let bit1 = (hash & 0x3f) as u32;
         let mut bit2 = ((hash >> 32) & 0x3f) as u32;
         if bit1 == bit2 {

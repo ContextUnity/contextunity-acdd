@@ -3,6 +3,7 @@ use crate::db::lint::types::is_test_line;
 use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::{
     details::NodeDetailFlags,
+    sql_usize,
     tags::{CoverageStatus, EdgeKind, NodeKind},
 };
 use crate::semantic::types::ValueExpr;
@@ -90,19 +91,10 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         let language: String = row.get(10)?;
         let details_raw: String = row.get(11)?;
 
-        let NodeDetailFlags {
-            has_entrypoint,
-            has_impl_trait,
-            has_trait_default,
-            has_cfg_test,
-            has_tool,
-            has_schema_derive,
-            is_public,
-            ..
-        } = NodeDetailFlags::from_json(&details_raw);
+        let flags = NodeDetailFlags::from_json(&details_raw);
 
         if kind == "module_declaration" {
-            if has_cfg_test {
+            if flags.has_cfg_test {
                 raw_cfg_test_decls.push((qualname.clone(), path.clone()));
             } else {
                 non_test_mod_decls.insert(qualname.clone());
@@ -138,7 +130,7 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
         }
 
         let is_test_ctx = base_test
-            || has_cfg_test
+            || flags.has_cfg_test
             || qualname.contains(".tests.")
             || qualname.ends_with(".tests");
         let (bases_raw, exports_raw) =
@@ -158,12 +150,7 @@ fn load_dead_tails_nodes(conn: &Connection) -> Result<LoadedNodes> {
                 is_test_ctx,
                 generated,
                 language,
-                is_public,
-                has_schema_derive,
-                has_entrypoint,
-                has_impl_trait,
-                has_trait_default,
-                has_tool_decorator: has_tool,
+                flags,
                 bases_raw,
                 exports_raw,
             },
@@ -317,9 +304,9 @@ fn seed_manifest_entrypoints(
         }
         for n in pnodes {
             if candidates.contains(&n.hash)
-                && ((!has_exports && n.is_public)
+                && ((!has_exports && n.flags.is_public)
                     || (has_exports
-                        && ((has_star && n.is_public) || names.contains(n.name.as_str()))))
+                        && ((has_star && n.flags.is_public) || names.contains(n.name.as_str()))))
             {
                 roots.insert(n.hash);
             }
@@ -426,7 +413,8 @@ pub(super) fn load_dead_tails_graph(
                 Some(EdgeKind::Contains) => {
                     if let Some(parent) = nodes.get(&src) {
                         if parent.kind == NodeKind::Trait.as_str()
-                            || (parent.kind == NodeKind::Impl.as_str() && parent.has_impl_trait)
+                            || (parent.kind == NodeKind::Impl.as_str()
+                                && parent.flags.has_impl_trait)
                         {
                             trait_members.insert(dst);
                         }
@@ -506,12 +494,12 @@ pub(super) fn load_dead_tails_graph(
         candidates.insert(node.hash);
         let is_main =
             node.name == "main" && (node.path == "main.rs" || node.path.ends_with("/main.rs"));
-        if node.has_entrypoint
+        if node.flags.has_entrypoint
             || is_main
-            || node.has_tool_decorator
+            || node.flags.has_tool
             || implements_connected.contains(&node.hash)
             || trait_members.contains(&node.hash)
-            || node.has_trait_default
+            || node.flags.has_trait_default
             || non_test_ref_targets.contains(&node.hash)
             || non_callable_prod_targets.contains(&node.hash)
         {
@@ -591,10 +579,10 @@ fn propagate_nested_contains(
     }
 }
 
-fn wire_value_expr_callbacks<F: FnMut(&str, &str, i64)>(
+fn wire_value_expr_callbacks<F: FnMut(&str, &str, usize)>(
     owner_id: &str,
     expr: &ValueExpr,
-    line: i64,
+    line: usize,
     wire: &mut F,
 ) {
     match expr {
@@ -645,7 +633,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             path_test_spans
                 .entry(node.path.as_str())
                 .or_default()
-                .push((node.line.max(0) as usize, node.end_line.max(0) as usize));
+                .push((sql_usize(node.line, 0), sql_usize(node.end_line, 0)));
             continue;
         }
         if candidates.contains(&node.hash) {
@@ -700,8 +688,8 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             let test_spans = path_test_spans
                 .get(path.as_str())
                 .map_or(&[][..], Vec::as_slice);
-            let mut wire_expr = |source_id: &str, expr: &str, line: i64| {
-                if is_test_line(test_spans, false, line.max(0) as usize) {
+            let mut wire_expr = |source_id: &str, expr: &str, line: usize| {
+                if is_test_line(test_spans, false, line) {
                     return;
                 }
                 let caller = nodes_by_id.get(source_id).copied();
@@ -723,7 +711,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                     if !has_scope && target.kind != NodeKind::Function.as_str() {
                         continue;
                     }
-                    if line >= target.line && line <= target.end_line {
+                    if (sql_usize(target.line, 0)..=sql_usize(target.end_line, 0)).contains(&line) {
                         continue;
                     }
                     match caller {
@@ -738,7 +726,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             };
             for r in &typed.facts.references {
                 if r.kind == EdgeKind::References.as_str() {
-                    wire_expr(r.source.as_str(), r.expression.as_str(), r.line as i64);
+                    wire_expr(r.source.as_str(), r.expression.as_str(), r.line);
                 }
             }
             for (owner_id, state) in typed.flows.cache_entries() {
@@ -749,7 +737,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                     wire_value_expr_callbacks(
                         owner_id,
                         &binding.value,
-                        binding.position.line as i64,
+                        binding.position.line,
                         &mut wire_expr,
                     );
                 }
@@ -757,7 +745,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                     wire_value_expr_callbacks(
                         owner_id,
                         &join.value,
-                        join.position.line as i64,
+                        join.position.line,
                         &mut wire_expr,
                     );
                 }
@@ -765,7 +753,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
                     wire_value_expr_callbacks(
                         owner_id,
                         &field.value,
-                        field.position.line as i64,
+                        field.position.line,
                         &mut wire_expr,
                     );
                 }
@@ -798,7 +786,7 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
             let spans = path_test_spans
                 .get(path.as_str())
                 .map_or(&[][..], Vec::as_slice);
-            if is_test_line(spans, false, line.max(0) as usize) {
+            if is_test_line(spans, false, sql_usize(line, 0)) {
                 continue;
             }
             let tail = expr.rsplit('.').next().unwrap_or("");

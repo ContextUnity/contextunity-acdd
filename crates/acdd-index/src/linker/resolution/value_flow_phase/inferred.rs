@@ -1,4 +1,4 @@
-use super::super::context::*;
+use super::super::context::{chained_member_receiver, emit_inferred};
 use super::context::PhaseContext;
 use super::members;
 use crate::languages::profile::{LanguageMemberResult, ProfileLinker};
@@ -28,6 +28,10 @@ pub(super) struct RefQuery<'a, 'q> {
     pub(super) module_target: Option<&'q crate::linker::traits::ExplicitModuleTarget>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts gathered per reference"
+)]
 pub(super) struct ReferenceState<'res> {
     pub(super) shadowed: bool,
     pub(super) typed_receiver: Option<ReceiverType<'res>>,
@@ -496,7 +500,6 @@ where
         q.module_target,
         state,
         candidates,
-        lookup_key,
     );
     state.set_explicit_address(explicit_address);
     false
@@ -812,7 +815,6 @@ fn extend_explicit_reexports<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     target: &crate::linker::traits::ExplicitModuleTarget,
     candidates: &mut Vec<&'res Node>,
-    lookup_key: &mut String,
 ) where
     'a: 'file,
     'file: 'res,
@@ -823,7 +825,6 @@ fn extend_explicit_reexports<'a, 'file, 'res>(
                 input: ctx.input,
                 file_module: ctx.file_module,
                 target,
-                lookup_key,
             });
     if !reexported.is_empty() {
         candidates.retain(|n| !matches!(n.kind, NodeKind::Module | NodeKind::ModuleDeclaration));
@@ -838,7 +839,6 @@ fn resolve_explicit_paths<'a, 'file, 'res>(
     module_target: Option<&crate::linker::traits::ExplicitModuleTarget>,
     state: &ReferenceState<'res>,
     candidates: &mut Vec<&'res Node>,
-    lookup_key: &mut String,
 ) -> bool
 where
     'a: 'file,
@@ -850,7 +850,7 @@ where
         if let Some(target) = module_target {
             candidates.extend_from_slice(ctx.lookup(target.namespace.as_str()));
             if needs_explicit_reexport(candidates) {
-                extend_explicit_reexports(ctx, target, candidates, lookup_key);
+                extend_explicit_reexports(ctx, target, candidates);
             }
             if candidates.is_empty() {
                 push_explicit_constant_member(ctx, owner, &target.namespace, candidates);
@@ -879,7 +879,7 @@ where
                     }),
             );
             if needs_explicit_reexport(candidates) {
-                extend_explicit_reexports(ctx, target, candidates, lookup_key);
+                extend_explicit_reexports(ctx, target, candidates);
             }
             explicit_address = !candidates.is_empty();
         }

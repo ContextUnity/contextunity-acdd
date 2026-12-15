@@ -1110,10 +1110,8 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         String::from_utf8_lossy(&cli_default.stderr)
     );
     let cli_default_val: Value = serde_json::from_slice(&cli_default.stdout).unwrap();
-    let cli_default_bytes = cli_default_val["Claim"]["total_bytes"]
-        .as_u64()
-        .expect("CLI claim payload must contain Claim.total_bytes")
-        as usize;
+    let cli_default_bytes =
+        crate::common::assertions::json_usize(&cli_default_val["Claim"]["total_bytes"]);
     assert!(cli_default_bytes <= COMPACT_CLAIM_MAX_BYTES);
 
     let cli_compact = crate::common::cli::run_cli_json(
@@ -1143,10 +1141,8 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         String::from_utf8_lossy(&cli_full.stderr)
     );
     let cli_full_val: Value = serde_json::from_slice(&cli_full.stdout).unwrap();
-    let cli_full_bytes = cli_full_val["Claim"]["total_bytes"]
-        .as_u64()
-        .expect("CLI full claim payload must contain Claim.total_bytes")
-        as usize;
+    let cli_full_bytes =
+        crate::common::assertions::json_usize(&cli_full_val["Claim"]["total_bytes"]);
     assert!(cli_full_bytes <= 32_768);
     assert!(cli_full_bytes >= cli_default_bytes);
 

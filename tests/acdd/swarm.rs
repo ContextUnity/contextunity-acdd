@@ -2504,7 +2504,7 @@ gates:
             panic!("expected StartResp");
         };
         let run_id = start.run.run_id;
-        let StateCommandOutput::Run(run_resp) = engine
+        let StateCommandOutput::Run(_) = engine
             .execute(StateCommand::Run(RunReq {
                 run: Some(run_id.to_string()),
                 ..RunReq::default()
@@ -2513,7 +2513,6 @@ gates:
         else {
             panic!("expected RunResp");
         };
-        let _ = run_resp;
 
         let sessions: Vec<String> = fs::read_to_string(ws.root().join(".acdd/sessions.log"))
             .unwrap()
@@ -2625,6 +2624,10 @@ gates:
         let run_id_str = start.run.run_id.to_string();
         // `Run` executes `build` (persisting token telemetry) then `review` rejects `build` back to
         // `Ready` and exits non-zero to pause before `build` attempt 2.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run pauses after the review rejection; the reclaim below asserts the persisted state"
+        )]
         let _ = engine.execute(StateCommand::Run(RunReq {
             run: Some(run_id_str.clone()),
             ..RunReq::default()
@@ -6156,7 +6159,6 @@ gates:
             .any(|a| a.node_id == "root:par" && a.kind == acdd_state::types::ArtifactKind::Findings),
         "consolidated Findings artifact must be emitted on root:par"
     );
-    let _ = run9;
 
     // #889 #1: SQLite max_concurrency-constrained deferred trailing-sibling escalation in transitions.rs
     {

@@ -40,7 +40,9 @@ fn with_line_fts<T>(f: impl FnOnce(&mut Connection) -> Option<T>) -> Option<T> {
         }
         let conn = guard.as_mut()?;
         let result = f(conn);
-        let _ = conn.execute("DELETE FROM _line", []);
+        if conn.execute("DELETE FROM _line", []).is_err() {
+            *guard = None;
+        }
         result
     })
 }
@@ -89,7 +91,7 @@ pub(super) fn resolve_indexed_text_match(
                 .prepare_cached("INSERT INTO _line(rowid, body) VALUES (?1, ?2)")
                 .ok()?;
             for ln in lo..=hi {
-                let _ = insert.execute(rusqlite::params![ln as i64, lines[ln - 1]]);
+                insert.execute(rusqlite::params![ln, lines[ln - 1]]).ok()?;
             }
         }
         tx.commit().ok()?;
@@ -278,8 +280,8 @@ pub(super) fn source_preview(
     source_bytes: usize,
 ) -> Result<(String, Value)> {
     let path = node["path"].as_str().context("invalid node path")?;
-    let start = node["line"].as_u64().context("invalid start line")? as usize;
-    let end = node["end_line"].as_u64().context("invalid end line")? as usize;
+    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
+    let end = usize::try_from(node["end_line"].as_u64().context("invalid end line")?)?;
     let lines: Vec<_> = text.split_inclusive('\n').collect();
     anyhow::ensure!(
         start > 0 && end >= start && end <= lines.len(),
@@ -427,7 +429,7 @@ fn symbol_range(node: &Value, text: &str) -> Result<Option<std::ops::Range<usize
     let path = node["path"].as_str().context("invalid node path")?;
     let language = node["language"].as_str().context("invalid language")?;
     let profile = crate::languages::require(language)?;
-    let start = node["line"].as_u64().context("invalid start line")? as usize;
+    let start = usize::try_from(node["line"].as_u64().context("invalid start line")?)?;
     let name = node["name"].as_str().context("invalid node name")?;
     let matches =
         crate::ast::parse::find_symbol_byte_ranges(profile, path, text, kind, start, name)?;

@@ -51,7 +51,7 @@ impl PersistedWorkspaceHarness {
     pub(super) fn open_at(&self, database: impl AsRef<std::path::Path>) -> Connection {
         let conn = acdd_index::db::reader::open(database.as_ref(), self.workspace.root())
             .unwrap_or_else(|error| panic!("could not open test workspace index: {error:#}"));
-        let _ = conn.execute_batch("COMMIT");
+        crate::common::sqlite::end_read_snapshot(&conn);
         conn
     }
 
@@ -177,10 +177,6 @@ pub(super) struct ExtractorHarness<'a> {
     language: &'a str,
     path: &'a str,
 }
-
-/// Copies a real persisted baseline into independent query connections.
-#[allow(dead_code)]
-fn _persisted_snapshot_imported() {}
 
 #[derive(Debug)]
 pub(super) struct LinkedFacts {

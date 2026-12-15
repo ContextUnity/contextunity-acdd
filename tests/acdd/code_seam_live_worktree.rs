@@ -696,7 +696,7 @@ fn code_seam_checks_live_worktree_hops_and_signature_scope() {
     .unwrap();
     run_git(&["add", "src/deleted_mod.rs", "src/caller_of_deleted.rs"]);
     run_git(&["commit", "-m", "add deleted_mod and caller"]);
-    let _ = fs::remove_file(root.join(".acdd/code-map.sqlite"));
+    crate::common::remove_file_if_exists(root.join(".acdd/code-map.sqlite"));
     let del_req = DomainCheckReq {
         run_id: RunId::new("r1").unwrap(),
         node_cursor: "t1.build".parse().unwrap(),

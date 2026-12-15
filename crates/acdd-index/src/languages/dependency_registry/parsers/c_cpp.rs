@@ -7,10 +7,6 @@ pub(crate) struct CCppParser;
 pub(crate) static C_CPP_PARSER: CCppParser = CCppParser;
 
 impl ManifestParser for CCppParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::CCpp
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["CMakeLists.txt", "meson.build"]
     }

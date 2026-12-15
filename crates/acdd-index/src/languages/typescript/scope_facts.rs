@@ -403,6 +403,10 @@ pub(super) fn collect_pattern_binding_names(
 }
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent per-file extraction needs"
+)]
 pub(super) struct ScopeFactNeeds {
     pub dom_scope_facts: bool,
     pub array_callback_scope_facts: bool,
@@ -420,6 +424,10 @@ const DOM_ARRAY_RECEIVER_METHODS: &[&str] = &[
 ];
 
 #[derive(Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent member-shape detections"
+)]
 struct MemberCandidates {
     dom_event_property: bool,
     add_event_listener: bool,

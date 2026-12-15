@@ -1,4 +1,5 @@
 use crate::languages::dependency_registry::StoredExportName;
+use crate::models::NodeDetailFlags;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct DeadTailsNode {
@@ -13,12 +14,8 @@ pub(crate) struct DeadTailsNode {
     pub(crate) is_test_ctx: bool,
     pub(crate) generated: bool,
     pub(crate) language: String,
-    pub(crate) is_public: bool,
-    pub(crate) has_schema_derive: bool,
-    pub(crate) has_entrypoint: bool,
-    pub(crate) has_impl_trait: bool,
-    pub(crate) has_trait_default: bool,
-    pub(crate) has_tool_decorator: bool,
+    /// Detail flags (visibility, entrypoint, trait, tool, and schema roots) projected once at load.
+    pub(crate) flags: NodeDetailFlags,
     pub(super) bases_raw: Option<String>,
     pub(super) exports_raw: Vec<StoredExportName>,
 }

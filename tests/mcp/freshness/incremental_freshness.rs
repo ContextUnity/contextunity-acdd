@@ -71,6 +71,10 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
             .map(|name| parent.join(name).to_string_lossy().into_owned())
             .unwrap()
     }
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "table-driven fixture row; each bool toggles an independent rename-path dimension"
+    )]
     struct Rename {
         linked: bool,
         old: &'static str,
@@ -477,9 +481,17 @@ fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
         let builder = std::thread::spawn(move || {
             use acdd_index::pipeline::{build_with_selection_and_guard, hooks::PipelineTestHooks};
             let hooks = PipelineTestHooks::before_generation_lock(move |_| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the test thread may already have stopped waiting for the boundary"
+                )]
                 let _ = boundary_tx.send(());
             });
             let result = build_with_selection_and_guard(&root, &db, None, None, Some(hooks), None);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test thread may already have stopped waiting after observing the boundary"
+            )]
             let _ = done_tx.send(result);
         });
         let reached = boundary_rx.recv_timeout(Duration::from_secs(10));

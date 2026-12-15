@@ -7,10 +7,6 @@ pub(crate) struct CargoParser;
 pub(crate) static CARGO_PARSER: CargoParser = CargoParser;
 
 impl ManifestParser for CargoParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Rust
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["Cargo.toml"]
     }

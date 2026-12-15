@@ -433,7 +433,7 @@ fn prefiltered_ast_search_matches_full_scan_with_100_percent_recall() {
                 assert!(payload["next_offset"].is_null());
                 break;
             }
-            let next_offset = payload["next_offset"].as_u64().unwrap() as usize;
+            let next_offset = crate::common::assertions::json_usize(&payload["next_offset"]);
             assert_eq!(next_offset, offset + batch.len());
             offset = next_offset;
             generation = payload["generation"].as_str().map(str::to_owned);

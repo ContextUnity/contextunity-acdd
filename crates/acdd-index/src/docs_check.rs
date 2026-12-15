@@ -428,7 +428,7 @@ fn decode(value: &str) -> String {
                 (bytes[i + 1] as char).to_digit(16),
                 (bytes[i + 2] as char).to_digit(16),
             ) {
-                decoded.push((a * 16 + b) as u8);
+                decoded.push(u8::try_from(a * 16 + b).expect("two hex digits fit in one byte"));
                 i += 3;
                 continue;
             }

@@ -1,7 +1,7 @@
 use super::batch::{BorrowedSqlValue, MultiValueBatch};
-use super::dictionary::*;
+use super::dictionary::{CoverageDictionaryCache, PathDictionaryCache};
 use crate::models::compact_graph::CompactGraph;
-use crate::models::*;
+use crate::models::{stable_hash64, FileEntry};
 use crate::typed_facts::TypedFacts;
 use anyhow::{Context, Result};
 use rayon::prelude::*;

@@ -15,7 +15,6 @@ use crate::linker::value_flow::types::TypeTarget;
 use crate::models::{tags::EdgeKind, Facts, Node};
 use hashbrown::{HashMap, HashSet};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 pub(crate) struct TypeScriptLinker;
 pub(crate) static TYPESCRIPT_LINKER: TypeScriptLinker = TypeScriptLinker;
@@ -26,13 +25,7 @@ fn javascript(file: &Facts) -> bool {
         .any(|node| matches!(node.language.as_str(), "typescript" | "javascript" | "vue"))
 }
 
-fn provider<'a>(
-    path: &str,
-    module: &str,
-    modules: &ModulesByNamespace<'a>,
-    root: Option<&Path>,
-) -> Option<&'a Node> {
-    let _ = root;
+fn provider<'a>(path: &str, module: &str, modules: &ModulesByNamespace<'a>) -> Option<&'a Node> {
     let namespace = normalize_ts_import(path, module)?;
     let candidates = modules
         .get(&LanguageFamily("javascript"))?
@@ -773,9 +766,8 @@ impl LanguageLinker for TypeScriptLinker {
         all: &'a dyn crate::models::FactsLookup,
         modules: &ModulesByNamespace<'a>,
         by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        root: Option<&Path>,
     ) -> PackageExports<'a> {
-        package_exports(interner, all.values_facts(), modules, by_module, root)
+        package_exports(interner, all.values_facts(), modules, by_module)
     }
     fn needs_reference_identity(&self, _path: &str, facts: &Facts) -> bool {
         javascript(facts)
@@ -800,10 +792,10 @@ impl LanguageLinker for TypeScriptLinker {
     fn required_full_facts(
         &self,
         facts: &dyn crate::models::FactsLookup,
-        affected: &BTreeSet<String>,
+        _affected: &BTreeSet<String>,
         catalog: &[(&str, &str)],
     ) -> BTreeSet<String> {
-        required_full_facts(facts, affected, catalog)
+        required_full_facts(facts, catalog)
     }
     fn admits_imported_declaration_edge(&self, declaration: &Node, target_module: &Node) -> bool {
         use crate::models::tags::{LanguageId, NodeKind};
@@ -1055,7 +1047,6 @@ fn package_exports<'a>(
     all: impl IntoIterator<Item = &'a Facts>,
     modules: &ModulesByNamespace<'a>,
     by_module: &HashMap<&'a str, Vec<&'a Node>>,
-    root: Option<&Path>,
 ) -> PackageExports<'a> {
     let mut state = PackageExportBuildState {
         interner: std::mem::take(interner),
@@ -1068,7 +1059,7 @@ fn package_exports<'a>(
     let mut resolve_provider = |path: &'a str, source: &'a str| {
         *providers
             .entry((path, source))
-            .or_insert_with(|| provider(path, source, modules, root))
+            .or_insert_with(|| provider(path, source, modules))
     };
     for file in all.into_iter().filter(|file| javascript(file)) {
         let Some(module) = file
@@ -1264,7 +1255,6 @@ pub(crate) fn required_configuration_facts(
 
 fn required_full_facts(
     facts: &dyn crate::models::FactsLookup,
-    _affected: &BTreeSet<String>,
     catalog: &[(&str, &str)],
 ) -> BTreeSet<String> {
     let mut requested = HashSet::new();

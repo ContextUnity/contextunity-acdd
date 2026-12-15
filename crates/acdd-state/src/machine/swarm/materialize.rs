@@ -364,12 +364,12 @@ pub(crate) fn materialize_swarm_container(
 
         if let Some(task) = spec_task {
             let updated_at = env.ctx.created_at.unwrap_or("").to_owned();
-            for (sub_idx, sub) in task.subtasks.iter().enumerate() {
+            for (sub_idx, sub) in (0u32..).zip(&task.subtasks) {
                 out.added_subtasks.push(SubtaskRecord {
                     run_id: run_id.clone(),
                     node_id: task_node_id.clone(),
                     subtask_ref: sub.subtask_ref.clone(),
-                    seq_order: sub_idx as u32,
+                    seq_order: sub_idx,
                     title: sub.title.clone(),
                     status: sub.status,
                     evidence: sub.evidence.clone(),

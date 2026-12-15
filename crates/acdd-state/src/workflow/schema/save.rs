@@ -49,6 +49,7 @@ pub struct SaveOptions {
 /// Configuration for terminal `save: handoff`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "independent workflow flags")]
 pub struct HandoffSaveConfig {
     /// Trigger archive finalization (`root_gate` only).
     pub archive: bool,

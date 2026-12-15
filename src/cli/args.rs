@@ -4,6 +4,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 /// Arguments of `acdd search`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent CLI search flags"
+)]
 #[derive(Args, Debug)]
 pub struct SearchArgs {
     /// Search query or symbol pattern (`*` lists all in scope).

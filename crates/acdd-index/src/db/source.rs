@@ -151,7 +151,9 @@ pub(crate) fn read_confined_source_bytes(
     if metadata.len() > max_bytes {
         bail!("{limit_message}");
     }
-    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
+    );
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_bytes {

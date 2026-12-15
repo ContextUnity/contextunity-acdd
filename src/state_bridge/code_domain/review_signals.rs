@@ -68,7 +68,7 @@ impl CodeDomainProvider {
             };
             classifier
                 .as_ref()
-                .and_then(|classifier| self.budget_facts_with(classifier, &facts_req))
+                .and_then(|classifier| Self::budget_facts_with(classifier, &facts_req))
         };
         let candidate_facts = facts_for(base, cand);
         let (mut deltas, mut prev) = (Vec::with_capacity(trees.len()), base);
@@ -82,7 +82,7 @@ impl CodeDomainProvider {
             else {
                 return Ok(empty_env());
             };
-            deltas.push(json!({ "round": idx as u32 + 1, "net_loc": loc }));
+            deltas.push(json!({ "round": idx + 1, "net_loc": loc }));
             prev = to.as_str();
         }
         let mut deltas_om = deltas.len().saturating_sub(MAX_SIGNAL_ITEMS);
@@ -128,7 +128,7 @@ impl CodeDomainProvider {
         } else {
             return Ok(empty_env());
         };
-        let clamp = |n: i64| n.clamp(0, u32::MAX as i64) as u32;
+        let clamp = |n: i64| u32::try_from(n.max(0)).unwrap_or(u32::MAX);
         let map: BTreeMap<_, _> = parse_numstat(&numstat)
             .map(|(a, d, p)| (p, (clamp(a), clamp(d))))
             .collect();

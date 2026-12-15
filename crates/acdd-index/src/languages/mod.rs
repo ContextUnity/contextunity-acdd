@@ -202,7 +202,7 @@ fn collect_rust_import_candidates(
     out: &mut BTreeSet<String>,
 ) {
     if let Some(root_crate) = registry.root_rust_crate_for_path(owner_path) {
-        if let Some(norm) = rust::RUST.normalize_root_crate_import(root_crate, module) {
+        if let Some(norm) = rust::visibility::normalize_root_crate_import(root_crate, module) {
             push_namespace_candidates(profile, &norm.namespace, out);
         }
     }

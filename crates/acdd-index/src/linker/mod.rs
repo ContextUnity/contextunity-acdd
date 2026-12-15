@@ -4,8 +4,8 @@ use crate::interner;
 use crate::languages::profile::ProfileLinker;
 
 use crate::languages::{self};
-use crate::models::*;
 use crate::models::{compact_graph::CompactGraph as Graph, Graph as PublicGraph};
+use crate::models::{tags, Facts, Node};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -979,7 +979,6 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             &by_module,
             &node_rebindings,
             all,
-            root,
             interner,
         );
         #[cfg(feature = "lang-rust")]

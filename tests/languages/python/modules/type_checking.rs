@@ -9,7 +9,7 @@ fn oversized_python_flow_keeps_type_only_imports_fail_closed_after_persistence()
     );
     small.push_str("x = 0\n");
     small.push_str("Client()\n");
-    let small_line = small.lines().count() as i64;
+    let small_line = i64::try_from(small.lines().count()).unwrap();
     let workspace = fixture_workspace(&[]);
     workspace.write("src/pkg/model.py", model);
     workspace.write("src/consumer.py", &small);
@@ -56,7 +56,7 @@ fn oversized_python_flow_keeps_type_only_imports_fail_closed_after_persistence()
     for _ in 0..65_536 {
         oversized.push_str("x = 0\n");
     }
-    let call_line = oversized.lines().count() as i64 + 1;
+    let call_line = oversized.lines().count() + 1;
     oversized.push_str("Client()\n");
     let sources = [
         ("src/pkg/model.py", model),
@@ -90,9 +90,7 @@ fn oversized_python_flow_keeps_type_only_imports_fail_closed_after_persistence()
         .coverage
         .iter()
         .find(|row| {
-            row.path == "src/consumer.py"
-                && row.expression == "Client"
-                && row.line == call_line as usize
+            row.path == "src/consumer.py" && row.expression == "Client" && row.line == call_line
         })
         .unwrap_or_else(|| panic!("missing Client coverage at {call_line}"));
     assert_eq!(client.status, "unresolved", "{client:#?}");

@@ -215,9 +215,8 @@ pub(crate) fn bounded_batch_size(
     let estimated_item_bytes = max_item_bytes
         .max(1)
         .saturating_mul(expansion_factor.max(1));
-    ((memory_budget.max(1) / estimated_item_bytes)
-        .max(1)
-        .min(max_items.max(1) as u64)) as usize
+    usize::try_from((memory_budget.max(1) / estimated_item_bytes).max(1))
+        .map_or(max_items.max(1), |items| items.min(max_items.max(1)))
 }
 
 /// Reads a confined file entry and skips files that cannot be indexed.
@@ -251,7 +250,9 @@ pub(crate) fn entry_with_rel(
             max_file_bytes
         )));
     }
-    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
+    );
     file.take(max_file_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
     let actual_bytes = bytes.len() as u64;
@@ -284,9 +285,11 @@ fn metadata_identity(metadata: &fs::Metadata) -> [u64; 3] {
         [
             metadata.dev(),
             metadata.ino(),
-            (metadata.ctime() as u64)
+            metadata
+                .ctime()
+                .cast_unsigned()
                 .wrapping_mul(1_000_000_000)
-                .wrapping_add(metadata.ctime_nsec() as u64),
+                .wrapping_add(metadata.ctime_nsec().cast_unsigned()),
         ]
     }
     #[cfg(not(unix))]

@@ -221,7 +221,6 @@ pub(crate) fn is_managed_run_branch(run: &RunRecord, branch: &str) -> bool {
 
 /// Adapter building the canonical cleanup manifest from a [`RunGraphSnapshot`].
 pub(crate) fn build_tombstone_cleanup_manifest_from_snapshot(
-    _config: &StateEngineConfig,
     snapshot: &RunGraphSnapshot,
     primary: &Path,
 ) -> Vec<ArchiveCleanupEntry> {
@@ -315,6 +314,7 @@ pub(in crate::usecases) fn cleanup_tombstone(
         Ok(refs) => cleaned.extend(refs),
         Err(_) => all_ok = false,
     }
+    #[expect(clippy::let_underscore_must_use, reason = "pruning reruns later")]
     let _ = prune_old_run_trace_dirs(&primary, backend, config.retain_traces, None, None);
     if all_ok {
         exec_tx_with(backend, |tx| tx.mark_tombstone_cleaned(&tomb.run_id))?;

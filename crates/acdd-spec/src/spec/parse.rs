@@ -1,6 +1,9 @@
 //! Spec Markdown/YAML parsing: frontmatter, item-block location, projected fields, and schema validation.
 
-use super::types::*;
+use super::types::{
+    default_contract_revision, default_task_tags, RepoEntry, SpecCoreFrontmatter, SpecDocument,
+    SpecItem, SpecStatus, Subtask, TaskCoreYaml, TaskSpec, CORE_ITEM_FIELDS, CORE_SPEC_FIELDS,
+};
 use crate::deltas::{is_safe_path_segment_id, validate_spec_deltas};
 use crate::frontmatter::split_frontmatter_required;
 use crate::schema::{

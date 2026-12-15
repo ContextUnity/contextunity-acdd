@@ -406,7 +406,6 @@ impl RouteContext {
     pub(super) fn prefix_for(
         &self,
         node: Syntax<'_>,
-        _source: &str,
         route_callee: &str,
         allowed: &[RoutePrefixRule],
     ) -> Result<Option<String>, ()> {
@@ -499,7 +498,6 @@ impl RouteContext {
     pub(super) fn is_router_receiver(
         &self,
         node: Syntax<'_>,
-        _source: &str,
         route_callee: &str,
         allowed: &[RoutePrefixRule],
     ) -> bool {

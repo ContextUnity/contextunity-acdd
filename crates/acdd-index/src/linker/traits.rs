@@ -70,7 +70,6 @@ pub(crate) struct ExplicitReexport<'a, 'b> {
     pub(in crate::linker) input: &'b crate::linker::resolution::input::ResolutionInput<'a>,
     pub(in crate::linker) file_module: &'b str,
     pub(in crate::linker) target: &'b ExplicitModuleTarget,
-    pub(in crate::linker) lookup_key: &'b mut String,
 }
 
 pub(crate) struct ExplicitModuleVisibility<'a, 'b> {

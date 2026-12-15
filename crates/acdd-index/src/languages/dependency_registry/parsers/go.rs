@@ -7,10 +7,6 @@ pub(crate) struct GoParser;
 pub(crate) static GO_PARSER: GoParser = GoParser;
 
 impl ManifestParser for GoParser {
-    fn ecosystem(&self) -> Ecosystem {
-        Ecosystem::Go
-    }
-
     fn filenames(&self) -> &'static [&'static str] {
         &["go.mod"]
     }

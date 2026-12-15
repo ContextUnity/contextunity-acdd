@@ -47,12 +47,23 @@ zstd = "0.13"
 cc = "1.0"
 tempfile = "3.10"
 
-# Lints with zero violations are denied so they cannot regress.
-# AR-009 enables the remaining agent-mistake lints as each one is remediated.
+# Agent-mistake lints are denied for every crate and target; fix findings or use a narrow
+# `#[expect(<lint>, reason = "...")]` (never `#[allow]`). Policy: CONTRIBUTING.md.
 [workspace.lints.clippy]
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+fn_params_excessive_bools = "deny"
+let_underscore_must_use = "deny"
+struct_excessive_bools = "deny"
+unnecessary_wraps = "deny"
+unused_self = "deny"
+wildcard_imports = "deny"
 
 [package]
 name = "contextunity-acdd"

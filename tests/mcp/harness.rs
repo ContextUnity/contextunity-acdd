@@ -4,9 +4,6 @@ pub use crate::common::mcp_harness::{HarnessError, HarnessResult, McpTestHarness
 use crate::common::Workspace;
 use std::sync::Arc;
 
-#[allow(unused_imports)]
-pub(crate) use crate::sqlite_fixture as sqlite;
-
 impl McpTestHarness {
     /// Builds an indexed workspace directly for this harness instance.
     pub fn indexed(files: &[(&str, &str)]) -> HarnessResult<Self> {

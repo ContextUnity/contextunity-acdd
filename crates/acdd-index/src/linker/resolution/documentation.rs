@@ -1,6 +1,7 @@
-use super::context::*;
+use super::context::document_symbol_candidates;
 use super::input::ResolutionInput;
 use crate::docs::{markdown_slug, resolve_document_target};
+use crate::models::json_usize;
 use crate::models::tags::EdgeKind;
 use crate::models::{Facts, Node};
 use hashbrown::HashMap;
@@ -25,8 +26,7 @@ fn emit_doc_citations(
         };
         let line = citation["line"]
             .as_u64()
-            .unwrap_or(document_node.map_or(1, |node| node.line as u64))
-            as usize;
+            .map_or(document_node.map_or(1, |node| node.line), json_usize);
         let Some((target_path, anchor)) = resolve_document_target(path, target) else {
             continue;
         };
@@ -92,7 +92,7 @@ fn emit_doc_invariant_claims(
         let [target_node] = candidates.as_slice() else {
             continue;
         };
-        let claim_line = claim["line"].as_u64().unwrap_or(1) as usize;
+        let claim_line = claim["line"].as_u64().map_or(1, json_usize);
         for invariant in facts.nodes.iter().filter(|node| {
             node.kind == crate::models::tags::NodeKind::Invariant
                 && claim_line >= node.line
@@ -150,8 +150,7 @@ pub(super) fn phase_documentation(
                     claim["name"].as_str()?.to_owned(),
                     claim["line"]
                         .as_u64()
-                        .unwrap_or(document_node.map_or(1, |node| node.line as u64))
-                        as usize,
+                        .map_or(document_node.map_or(1, |node| node.line), json_usize),
                     claim["explicit_path"].as_bool().unwrap_or(false),
                     claim["target_path"].as_str().map(str::to_owned),
                 ))

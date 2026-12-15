@@ -13,11 +13,7 @@ struct ForwardingColdCache {
 impl Drop for ForwardingColdCache {
     fn drop(&mut self) {
         for (_, path) in self.references.get_mut() {
-            let _ = std::fs::remove_file(&*path);
-            let _ = std::fs::remove_file(format!("{}-wal", path.display()));
-            let _ = std::fs::remove_file(format!("{}-shm", path.display()));
-            let _ = std::fs::remove_file(format!("{}.lock", path.display()));
-            let _ = std::fs::remove_file(format!("{}.verified.json", path.display()));
+            crate::languages::support::remove_database_files(path);
         }
     }
 }

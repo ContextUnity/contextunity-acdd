@@ -310,14 +310,15 @@ fn inferred_factory_returns_relink_bindings_and_leave_cycles_unknown() {
         }
     }
     let position = |line| SourcePosition { line, column: 0 };
-    #[allow(clippy::field_reassign_with_default)]
     let returning = |name: &str, line| {
-        let mut framework = acdd_index::semantic::FrameworkScopeFacts::default();
-        framework.return_value = Some(ValueExpr::Call {
-            callee: name.into(),
-            site: None,
-        });
-        framework.return_position = Some(position(line));
+        let framework = acdd_index::semantic::FrameworkScopeFacts {
+            return_value: Some(ValueExpr::Call {
+                callee: name.into(),
+                site: None,
+            }),
+            return_position: Some(position(line)),
+            ..Default::default()
+        };
         ValueFlowFacts {
             framework: Some(Box::new(framework)),
             ..Default::default()

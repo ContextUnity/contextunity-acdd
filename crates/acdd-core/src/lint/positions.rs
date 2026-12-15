@@ -93,7 +93,8 @@ impl<'a> Parser<'a> {
             let value = match event.0.type_ {
                 unsafe_yaml::YAML_SCALAR_EVENT => {
                     let data = event.0.data.scalar;
-                    let bytes = std::slice::from_raw_parts(data.value, data.length as usize);
+                    let bytes =
+                        std::slice::from_raw_parts(data.value, usize::try_from(data.length).ok()?);
                     let value = String::from_utf8_lossy(bytes).into_owned();
                     if let Some(anchor) = text(data.anchor) {
                         self.anchors.insert(anchor, value.clone());
@@ -104,7 +105,11 @@ impl<'a> Parser<'a> {
                     .and_then(|anchor| self.anchors.get(&anchor).cloned()),
                 _ => None,
             };
-            Some((event.0.type_, event.0.start_mark.line as usize, value))
+            Some((
+                event.0.type_,
+                usize::try_from(event.0.start_mark.line).ok()?,
+                value,
+            ))
         }
     }
 }

@@ -3,10 +3,8 @@ use std::sync::Mutex;
 
 /// Copies a persisted SQLite baseline into independent in-memory query connections
 /// so shared fixtures drop temporary workspaces immediately without leaking directories.
-#[allow(dead_code)]
 pub struct PersistedSnapshot(Mutex<Connection>);
 
-#[allow(dead_code)]
 impl PersistedSnapshot {
     pub fn from_connection(source: &Connection) -> Self {
         Self(Mutex::new(Self::copy(source)))
@@ -23,6 +21,13 @@ impl PersistedSnapshot {
             .run_to_completion(256, std::time::Duration::ZERO, None)
             .unwrap();
         connection
+    }
+}
+
+/// Ends the read transaction the production reader leaves open so later reads observe new commits.
+pub fn end_read_snapshot(conn: &Connection) {
+    if !conn.is_autocommit() {
+        conn.execute_batch("COMMIT").unwrap();
     }
 }
 

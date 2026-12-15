@@ -454,6 +454,10 @@ pub struct LazyExport {
 
 #[derive(Default)]
 /// Compact semantic metadata projected into an indexed symbol.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent syntax facts per symbol"
+)]
 pub struct SymbolMetadata {
     /// Extracted return type expression, when annotated or inferred by syntax rules.
     pub return_type: Option<crate::semantic::TypeExpr>,

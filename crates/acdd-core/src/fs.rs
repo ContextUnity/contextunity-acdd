@@ -409,16 +409,22 @@ fn commit_atomic_temp(
             if let Some(pf) = parent_file {
                 if let Err(err) = pf.sync_all() {
                     if same_file_identity(path, temporary) {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "rollback; error returned"
+                        )]
                         let _ = fs::remove_file(path);
                     }
                     return Err(err.into());
                 }
             }
+            #[expect(clippy::let_underscore_must_use, reason = "linked; temp is redundant")]
             let _ = fs::remove_file(temporary);
         }
         Ok(())
     })();
     if result.is_err() {
+        #[expect(clippy::let_underscore_must_use, reason = "best-effort temp cleanup")]
         let _ = fs::remove_file(temporary);
     }
     result
@@ -836,6 +842,7 @@ impl ScopedTempDir {
 
 impl Drop for ScopedTempDir {
     fn drop(&mut self) {
+        #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
         let _ = fs::remove_dir_all(&self.path);
     }
 }
@@ -967,7 +974,8 @@ fn macos_running_vnode_stat() -> std::io::Result<libc::vinfo_stat> {
     }
 
     let mut info = std::mem::MaybeUninit::<ProcRegionWithPathInfo>::zeroed();
-    let expected = std::mem::size_of::<ProcRegionWithPathInfo>() as libc::c_int;
+    let expected = libc::c_int::try_from(std::mem::size_of::<ProcRegionWithPathInfo>())
+        .map_err(|_| path_error("proc region info exceeds c_int"))?;
     // SAFETY: `_dyld_get_image_header(0)` returns the main executable Mach-O header pointer mapped in-process,
     // and `proc_pidinfo` writes at most `expected` bytes into `info`.
     let written = unsafe {
@@ -1118,7 +1126,7 @@ impl ExecutableIdentity {
                 let disk_before = fs::metadata(&installed)?;
                 if disk_before.dev() != u64::from(running_stat.vst_dev)
                     || disk_before.ino() != running_stat.vst_ino
-                    || disk_before.len() != running_stat.vst_size as u64
+                    || u64::try_from(running_stat.vst_size).ok() != Some(disk_before.len())
                 {
                     return Err(path_error(format!(
                         "running image vnode does not match installed path '{}'",
@@ -1129,7 +1137,7 @@ impl ExecutableIdentity {
                 let disk_after = fs::metadata(&installed)?;
                 if disk_after.dev() != u64::from(running_stat.vst_dev)
                     || disk_after.ino() != running_stat.vst_ino
-                    || disk_after.len() != running_stat.vst_size as u64
+                    || u64::try_from(running_stat.vst_size).ok() != Some(disk_after.len())
                 {
                     return Err(path_error(format!(
                         "installed path '{}' changed during startup identity capture",
@@ -1173,7 +1181,7 @@ impl ExecutableIdentity {
 /// Probes over private executable-identity helpers for the canonical `tests/core` binary.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support {
-    use super::*;
+    use super::{resolve_bound_installed_path, ExecutableIdentity, Path, PathBuf};
 
     /// Captures an [`ExecutableIdentity`] from `running` while binding `installed`.
     pub fn capture_executable_identity(

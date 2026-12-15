@@ -108,7 +108,9 @@ pub fn manifest_components(
             return Ok(unavailable(page, generation, "manifest_total_bytes_limit"));
         }
         let read_limit = adapter.limits.max_file_bytes.min(remaining_budget);
-        let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024));
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(metadata.len()).map_or(64 * 1024, |len| len.min(64 * 1024)),
+        );
         if file
             .take(read_limit.saturating_add(1))
             .read_to_end(&mut bytes)

@@ -239,6 +239,7 @@ impl VerifyEnv<'_> {
             Ok(())
         })?;
 
+        #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
         let _ = append_trace_event(
             self.layout.as_ref(),
             &self.primary,
@@ -287,10 +288,9 @@ impl VerifyEnv<'_> {
         let node = verify_active_node_cas(&loaded.snapshot, node_id, req, None)?;
         let machine_gate = find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node)?;
         let mut admitted_scope = container_scope(&loaded.snapshot, node);
-        let skip_git_tree =
-            loaded
-                .machine_profile
-                .save_none_skips_git_tree(&loaded.snapshot, node, machine_gate);
+        let skip_git_tree = loaded
+            .machine_profile
+            .save_none_skips_git_tree(machine_gate);
         let target_worktree = resolve_bound_node_worktree(
             self.config,
             &loaded.snapshot,

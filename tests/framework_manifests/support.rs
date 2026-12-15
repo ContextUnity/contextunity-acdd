@@ -95,7 +95,6 @@ impl FrameworkHarness {
     }
 }
 
-#[allow(dead_code)]
 pub(super) fn query_rows(conn: &Connection, sql: &str) -> Vec<String> {
     crate::common::sqlite::query_strings(conn, sql, [])
 }
@@ -168,7 +167,6 @@ pub(super) fn coverage_for_expression(
         .unwrap().query_map(params![path,expression,line], |row| Ok((row.get(0)?,row.get(1)?))).unwrap().map(Result::unwrap).collect()
 }
 
-#[allow(dead_code)]
 pub(super) fn persisted_graph_rows(conn: &Connection) -> Vec<Vec<String>> {
     vec![
         query_rows(
@@ -182,7 +180,6 @@ pub(super) fn persisted_graph_rows(conn: &Connection) -> Vec<Vec<String>> {
     ]
 }
 
-#[allow(dead_code)]
 pub(super) fn query_rows_params<P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
@@ -191,12 +188,10 @@ pub(super) fn query_rows_params<P: rusqlite::Params>(
     crate::common::sqlite::query_strings(conn, sql, params)
 }
 
-#[allow(dead_code)]
 pub(super) fn query_count<P: rusqlite::Params>(conn: &Connection, sql: &str, params: P) -> i64 {
     crate::common::sqlite::query_value(conn, sql, params)
 }
 
-#[allow(dead_code)]
 pub(super) fn query_count_usize<P: rusqlite::Params>(
     conn: &Connection,
     sql: &str,
@@ -205,12 +200,10 @@ pub(super) fn query_count_usize<P: rusqlite::Params>(
     conn.query_row(sql, params, |row| row.get(0)).unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn find_node_id(conn: &Connection, path: &str, name: &str) -> String {
     named_node_ids(conn, path, name).into_iter().next().unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn node_id_by_kind(conn: &Connection, path: &str, kind: &str, name: &str) -> String {
     conn.query_row(
         "SELECT n.id FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id WHERE p.path=?1 AND n.kind=?2 AND n.name=?3 ORDER BY n.id",
@@ -220,7 +213,6 @@ pub(super) fn node_id_by_kind(conn: &Connection, path: &str, kind: &str, name: &
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn edge_dst_ids(
     conn: &Connection,
     src_path: &str,
@@ -241,7 +233,6 @@ pub(super) fn edge_dst_ids(
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn coverage_status(conn: &Connection, path: &str, expression: &str) -> String {
     conn.query_row(
         "SELECT c.status FROM resolution_coverage c \
@@ -254,7 +245,6 @@ pub(super) fn coverage_status(conn: &Connection, path: &str, expression: &str) -
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn coverage_status_and_evidence(
     conn: &Connection,
     path: &str,
@@ -272,7 +262,6 @@ pub(super) fn coverage_status_and_evidence(
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn coverage_statuses(
     conn: &Connection,
     path: &str,
@@ -292,7 +281,6 @@ pub(super) fn coverage_statuses(
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(super) fn coverage_statuses_for_path(
     conn: &Connection,
     path: &str,
@@ -311,7 +299,6 @@ pub(super) fn coverage_statuses_for_path(
     .collect()
 }
 
-#[allow(dead_code)]
 pub(super) fn named_bindings_for_domain<'a>(facts: &'a Value, domain: &str) -> Vec<&'a Value> {
     facts["nodes"]
         .as_array()
@@ -327,7 +314,6 @@ pub(super) fn named_bindings_for_domain<'a>(facts: &'a Value, domain: &str) -> V
         .collect()
 }
 
-#[allow(dead_code)]
 pub(super) fn all_local_facts(conn: &Connection) -> Vec<(String, Value)> {
     conn.prepare_cached("SELECT path, facts_blob FROM local_facts ORDER BY path")
         .unwrap()

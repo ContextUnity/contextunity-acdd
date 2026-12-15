@@ -269,7 +269,7 @@ fn analyze_file(
             .iter()
             .map(|n| n.end_line)
             .max()
-            .map_or(0, |l| l.max(0) as usize),
+            .map_or(0, |l| crate::models::sql_usize(l, 0)),
         split_plan: split_plan(classification, &clusters, &hubs, &top_callables),
         clusters,
         hubs,

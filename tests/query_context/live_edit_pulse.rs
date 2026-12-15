@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 fn encode_v1_skeletons_from_v2(v2_blob: &[u8]) -> Vec<u8> {
     let tuples = decode_statement_skeleton_tuples(v2_blob).expect("v2 skeleton blob");
     let mut out = Vec::from(b"ACDD-STMT-SKELETONS\0\x01".as_slice());
-    out.extend_from_slice(&(tuples.len() as u32).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(tuples.len()).unwrap().to_le_bytes());
     for (node_id, stmts) in tuples {
-        out.extend_from_slice(&(node_id.len() as u32).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(node_id.len()).unwrap().to_le_bytes());
         out.extend_from_slice(node_id.as_bytes());
-        out.extend_from_slice(&(stmts.len() as u32).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(stmts.len()).unwrap().to_le_bytes());
         for s in stmts {
             out.extend_from_slice(&s.skeleton_hash.to_le_bytes());
         }
@@ -66,7 +66,13 @@ impl PermissionGuard {
 #[cfg(unix)]
 impl Drop for PermissionGuard {
     fn drop(&mut self) {
-        let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.prev_mode));
+        if let Err(error) =
+            fs::set_permissions(&self.path, fs::Permissions::from_mode(self.prev_mode))
+        {
+            if !std::thread::panicking() {
+                panic!("could not restore {}: {error}", self.path.display());
+            }
+        }
     }
 }
 
@@ -75,7 +81,7 @@ fn create_fifo(path: &Path) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
     }
-    let _ = fs::remove_file(path);
+    crate::common::remove_file_if_exists(path);
     let c_path = CString::new(path.to_str().expect("utf8 fifo path")).unwrap();
     let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
     assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
@@ -525,8 +531,8 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
         rw.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .unwrap();
     }
-    let _ = fs::remove_file(wal_ws.path(".acdd/code-map.sqlite-wal"));
-    let _ = fs::remove_file(wal_ws.path(".acdd/code-map.sqlite-shm"));
+    crate::common::remove_file_if_exists(wal_ws.path(".acdd/code-map.sqlite-wal"));
+    crate::common::remove_file_if_exists(wal_ws.path(".acdd/code-map.sqlite-shm"));
     assert!(reader::open_strict_readonly_snapshot(&wal_db, wal_ws.root(), None).is_err());
     assert!(!wal_ws.path(".acdd/code-map.sqlite-wal").exists());
     assert!(!wal_ws.path(".acdd/code-map.sqlite-shm").exists());
@@ -613,6 +619,10 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
     impl Drop for NotifyOnDrop {
         fn drop(&mut self) {
             if let Some(tx) = self.0.take() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "drop-time completion signal; the receiver may already be gone"
+                )]
                 let _ = tx.send(());
             }
         }
@@ -635,6 +645,10 @@ fn strict_snapshot_admission_sidecars_fifos_locks_and_concurrency() {
         fs::write(&p, "pub fn c_0() -> i32 { 0 }\n").unwrap();
         let before_publish = || -> anyhow::Result<()> {
             if let Some(tx) = tx_locked.lock().unwrap().take() {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the test thread may already have stopped waiting for the lock signal"
+                )]
                 let _ = tx.send(());
             }
             rx_release

@@ -245,7 +245,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
             });
             if !other_pre_incomplete {
                 let (watch_ids, plan) = sink.split();
-                activate_tasks_after_pre_barrier(snapshot, profile, obs, watch_ids, plan);
+                activate_tasks_after_pre_barrier(snapshot, profile, obs, watch_ids, plan)?;
             }
             return Ok(PropagationOutcome::Completed);
         }

@@ -261,7 +261,7 @@ impl LanguageProfile for Cpp {
         "cpp"
     }
     fn normalize_import(&self, owner: &str, module: &str) -> Option<ImportPath> {
-        c_family::include_path(self, owner, module)
+        c_family::include_path(owner, module)
     }
     fn class_scope(&self) -> bool {
         true

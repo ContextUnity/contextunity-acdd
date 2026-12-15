@@ -21,12 +21,12 @@ use crate::models::{
 };
 use hashbrown::{HashMap, HashSet};
 
-fn relative_import(namespace: String) -> Option<ImportPath> {
-    Some(ImportPath {
+fn relative_import(namespace: String) -> ImportPath {
+    ImportPath {
         namespace,
         relative: true,
         symbol_path: true,
-    })
+    }
 }
 
 fn normalize_declared_child_module(
@@ -55,7 +55,7 @@ fn normalize_declared_child_module(
                 namespace.push('.');
                 namespace.push_str(&tail.replace("::", "."));
             }
-            return relative_import(namespace);
+            return Some(relative_import(namespace));
         }
     }
     let declared = facts.references.iter().any(|reference| {
@@ -101,7 +101,7 @@ fn normalize_declared_child_module(
                 namespace.push('.');
                 namespace.push_str(&tail.replace("::", "."));
             }
-            return relative_import(namespace);
+            return Some(relative_import(namespace));
         }
     }
     None
@@ -127,7 +127,7 @@ fn normalize_single_rust_import(
         first,
         tail,
     ) {
-        WorkspaceCrateMatch::Resolved(namespace, _) => return relative_import(namespace),
+        WorkspaceCrateMatch::Resolved(namespace, _) => return Some(relative_import(namespace)),
         WorkspaceCrateMatch::Isolated => return None,
         WorkspaceCrateMatch::Missing => {}
     }
@@ -707,12 +707,7 @@ impl LanguageLinker for RustLinker {
         &self,
         query: crate::linker::traits::ExplicitReexport<'a, '_>,
     ) -> Vec<&'a Node> {
-        super::resolution::explicit_reexport_targets(
-            query.input,
-            query.file_module,
-            query.target,
-            query.lookup_key,
-        )
+        super::resolution::explicit_reexport_targets(query.input, query.file_module, query.target)
     }
     fn implementation_source(
         &self,
@@ -972,7 +967,7 @@ impl LanguageLinker for RustLinker {
             }
             return;
         }
-        let (workspace, local_path) = languages::workspace_path(&node.path);
+        let (_, local_path) = languages::workspace_path(&node.path);
         if local_path == "src/lib.rs" {
             let is_workspace_lib = dependency_registry
                 .rust_library_for_path(&node.path)
@@ -980,7 +975,6 @@ impl LanguageLinker for RustLinker {
             if is_workspace_lib || !out.iter().any(|existing| existing == "src") {
                 out.push("src".to_owned());
             }
-            let _ = workspace;
         }
         if let Some(prefix) = node.path.strip_suffix("/src/lib.rs") {
             out.push(format!("{}.src", prefix.replace('/', ".")));
@@ -1246,7 +1240,6 @@ impl LanguageLinker for RustLinker {
         all: &'a dyn crate::models::FactsLookup,
         _modules_by_namespace: &ModulesByNamespace<'a>,
         _by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        _root: Option<&std::path::Path>,
     ) -> PackageExports<'a> {
         declared_exports(all.values_facts(), interner)
     }
@@ -1871,7 +1864,7 @@ fn parse_cfg_expr(input: &str) -> Option<CfgExpr> {
 
 fn split_cfg_args(input: &str) -> Vec<&str> {
     let mut parts = Vec::new();
-    let _ = crate::languages::types::split_top_level_delimited(
+    crate::languages::types::split_top_level_delimited(
         input,
         crate::languages::types::DelimitedSplitOptions {
             delimiter: ',',
@@ -1886,7 +1879,8 @@ fn split_cfg_args(input: &str) -> Vec<&str> {
             }
             Ok(())
         },
-    );
+    )
+    .expect("a lenient split with an infallible callback cannot fail");
     parts
 }
 

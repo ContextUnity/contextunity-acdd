@@ -32,7 +32,7 @@ fn prometheus_004_golden_format_and_label_escaping() {
         open_blackboard_items: 4,
     };
 
-    let rendered = render_prometheus_text(&snapshot);
+    let rendered = PrometheusText(&snapshot).to_string();
     let expected = concat!(
         "# HELP acdd_runs_active Number of active ACDD runs\n",
         "# TYPE acdd_runs_active gauge\n",

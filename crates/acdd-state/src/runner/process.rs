@@ -293,6 +293,7 @@ impl Drop for PipeReaders {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
         for handle in self.handles.drain(..) {
+            #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
             let _ = handle.join();
         }
     }
@@ -382,7 +383,7 @@ impl ManagedChild {
                 None => self.child.wait(),
             };
         }
-        let pid = self.child.id() as i32;
+        let pid = i32::try_from(self.child.id()).map_err(io::Error::other)?;
         let should_force = force_kill || !self.poll_exited().unwrap_or(false);
         if should_force {
             Self::signal_process_group(pid)?;
@@ -395,6 +396,7 @@ impl ManagedChild {
             }
         } else {
             // Even after leader exit, ensure any lingering group descendants are terminated.
+            #[expect(clippy::let_underscore_must_use, reason = "leader exited; best-effort")]
             let _ = Self::signal_process_group(pid);
         }
 
@@ -418,6 +420,7 @@ impl ManagedChild {
 impl Drop for ManagedChild {
     fn drop(&mut self) {
         if !self.cleaned_up {
+            #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
             let _ = self.terminate_group_and_reap(true);
         }
     }
@@ -441,8 +444,8 @@ fn spawn_stdin_writer(
     let handle = thread::Builder::new()
         .name("acdd-stdin-writer".to_owned())
         .spawn(move || {
-            let _ = stdin.write_all(&owned);
-            let _ = stdin.flush();
+            #[expect(clippy::let_underscore_must_use, reason = "child may close stdin")]
+            let _ = stdin.write_all(&owned).and_then(|()| stdin.flush());
         })
         .map_err(|err| {
             AcddError::new(
@@ -624,6 +627,7 @@ fn run_isolated_process_unix(
         })?;
     drop(readers);
     if let Some(handle) = stdin_handle {
+        #[expect(clippy::let_underscore_must_use, reason = "stdin writer best-effort")]
         let _ = handle.join();
     }
     if let Some(err) = callback_err {

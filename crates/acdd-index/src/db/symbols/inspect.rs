@@ -411,7 +411,7 @@ fn resolve_method_receiver_container(
 }
 
 fn compact_summary(conn: &Connection, node: &Value) -> Result<Value> {
-    const PREVIEW_LIMIT: i64 = 5;
+    const PREVIEW_LIMIT: usize = 5;
     let id = node["id"].as_str().context("selected node has no id")?;
     let (
         signature,
@@ -504,7 +504,7 @@ pub(super) fn direct_call_summary(
     conn: &Connection,
     id: &str,
     inbound: bool,
-    preview_limit: i64,
+    preview_limit: usize,
 ) -> Result<Value> {
     let calls = EdgeKind::Calls.as_str();
     let (filter_col, join_col) = if inbound {
@@ -530,7 +530,7 @@ pub(super) fn direct_call_summary(
         conn,
         &preview_sql,
         &[&stable_hash64(id), &preview_limit],
-        preview_limit as usize,
+        preview_limit,
     )?;
     Ok(json!({"count":count,"occurrences":occurrences,"preview":preview}))
 }

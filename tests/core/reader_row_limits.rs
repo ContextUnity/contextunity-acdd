@@ -7,7 +7,10 @@ fn rows_enforces_the_exact_serialized_json_limit() {
     const SQL: &str = r#"SELECT ?1 AS "a\b",0 AS integer_value,1.25 AS real_value,NULL AS null_value,X'00ff' AS blob_value,'[0]' AS details UNION ALL SELECT '',0,1.25,NULL,X'00ff','[0]'"#;
 
     let conn = Connection::open_in_memory().unwrap();
-    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_SERIALIZED_BYTES as i32);
+    conn.set_limit(
+        Limit::SQLITE_LIMIT_LENGTH,
+        i32::try_from(MAX_SERIALIZED_BYTES).unwrap(),
+    );
 
     let empty_rows = reader::rows(&conn, SQL, &[&""], 2).unwrap();
     let empty_size = serde_json::to_vec(&empty_rows).unwrap().len();

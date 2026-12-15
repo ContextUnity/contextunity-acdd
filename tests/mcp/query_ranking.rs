@@ -477,7 +477,7 @@ fn hybrid_search_ranks_connected_exact_symbols_before_path_order() {
         if page["has_more"] == false {
             break;
         }
-        page_options.offset = page["next_offset"].as_u64().unwrap() as usize;
+        page_options.offset = crate::common::assertions::json_usize(&page["next_offset"]);
         page_options.generation = Some(page["generation"].as_str().unwrap().to_owned());
     }
     assert_eq!(all.len(), 503);

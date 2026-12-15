@@ -188,7 +188,6 @@ fn named_items_effective_base_and_three_step_validation_matrix() {
     assert_eq!(res_doc.items["probes"][0].item_ref.as_str(), "probe-a");
 
     // Step 1 -> Step 2 strict ordering & diagnostic codes matrix.
-    let res_base = "---\nid: RES-002\ntitle: Step Check\nspec: research\n";
     struct ValidationCase<'a>(&'a str, &'a str, Option<&'a str>, &'a str, Option<&'a str>);
     let cases = [
         ValidationCase(
@@ -241,7 +240,6 @@ fn named_items_effective_base_and_three_step_validation_matrix() {
             None,
         ),
     ];
-    let _ = res_base;
     for ValidationCase(label, raw, col_name, expected_diag, expected_hint) in cases {
         let owning = col_name.and_then(|c| cols.get_key_value(c).map(|(k, v)| (k.as_str(), v)));
         let err = parse_spec_with_collections(raw, owning, &cols)

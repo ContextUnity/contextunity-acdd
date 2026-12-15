@@ -1,4 +1,7 @@
-use super::context::*;
+use super::context::{
+    languages, CallableCandidates, CallableModule, CallableScope, Facts, HashMap,
+    ImplicitBuiltinMap, Node, PathId, ResultScope, SymbolId,
+};
 
 type ComponentRuleKey = (
     crate::interner::SymbolId,

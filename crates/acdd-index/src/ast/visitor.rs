@@ -11,7 +11,7 @@ use crate::languages::{
     routes,
     types::{CompiledSyntaxGrammar, CompiledSyntaxKind, SyntaxContext},
 };
-use crate::models::{details::NodeDetailKey, *};
+use crate::models::{details::NodeDetailKey, Diagnostic, Edge, Facts, Node};
 use crate::typed_facts::FlowStore;
 use acdd_core::contracts::facts::{EntrypointCategory, TestRole};
 use serde::Deserialize;

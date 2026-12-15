@@ -4,7 +4,7 @@ use crate::languages::context::LanguageContext;
 use crate::languages::manifests;
 use crate::languages::profile::{LanguageProfile, TreeExtractArgs, TreeExtractor};
 use crate::languages::template::TemplateMasker;
-use crate::models::{Diagnostic, Edge, Facts};
+use crate::models::{json_usize, Diagnostic, Edge, Facts};
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -254,7 +254,6 @@ pub(super) fn extract_island(
             edge.dst.clone_from(id);
         }
     }
-    let node_count = facts.nodes.len();
     let offset = context.facts.nodes.len();
     let scope_node_index = if kind == "classic" {
         global_index
@@ -286,7 +285,6 @@ pub(super) fn extract_island(
         );
         context.put_facts(destination);
     }
-    let _ = node_count;
     if context.flows.is_none() {
         for node in facts.nodes_mut() {
             if let Some(state) = island_flows.state(node) {
@@ -616,14 +614,7 @@ fn ensure_global_scope(
 ) -> usize {
     if let Some(index) = *context.global_scope {
         let node = &mut context.facts.nodes_mut()[index];
-        if (position.row + 1, position.column)
-            < (
-                node.line,
-                node.detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                    .as_u64()
-                    .unwrap_or(0) as usize,
-            )
-        {
+        if (position.row + 1, position.column) < (node.line, node.column()) {
             node.line = position.row + 1;
             node.set_detail(
                 crate::models::details::NodeDetailKey::COLUMN,
@@ -696,12 +687,12 @@ pub(super) fn finish(facts: &mut Facts) {
             .filter_map(|position| {
                 Some((
                     (
-                        position[0].as_u64()? as usize,
-                        position[1].as_u64()? as usize,
+                        json_usize(position[0].as_u64()?),
+                        json_usize(position[1].as_u64()?),
                     ),
                     (
-                        position[2].as_u64()? as usize,
-                        position[3].as_u64()? as usize,
+                        json_usize(position[2].as_u64()?),
+                        json_usize(position[3].as_u64()?),
                     ),
                 ))
             })

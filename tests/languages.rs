@@ -1,6 +1,5 @@
 #[path = "common/mod.rs"]
-#[allow(dead_code)]
-mod common;
+pub mod common;
 
 #[path = "languages/mod.rs"]
 mod languages;

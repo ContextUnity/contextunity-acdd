@@ -476,6 +476,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
                         existing_oid.as_str(),
                     )
                     .unwrap_or_default();
+                    #[expect(clippy::let_underscore_must_use, reason = "best-effort index refresh")]
                     let _ =
                         sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed);
                 }
@@ -539,10 +540,12 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
     if will_commit {
         let rollback_writes = || {
             if !archive_existed_before && !archive_tracked_before {
+                #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
                 let _ = remove_confined_file(&req.worktree, &norm_archive);
             }
             for doc in &rewritten.updated_docs {
                 if let Ok(abs) = checked_child(&req.worktree, Path::new(&doc.relpath)) {
+                    #[expect(clippy::let_underscore_must_use, reason = "error-path rollback")]
                     let _ = atomic_write(&abs, doc.original.as_bytes(), false);
                 }
             }

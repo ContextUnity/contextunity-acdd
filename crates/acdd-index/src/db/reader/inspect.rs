@@ -299,7 +299,7 @@ fn governing_invariants_for_cte(
              ORDER BY n.name,p.path,n.line LIMIT ?2",
             rule = NodeDetailKey::RULE,
         ),
-        &[param, &(TRANSITIVE_LIMIT as i64)],
+        &[param, &TRANSITIVE_LIMIT],
         TRANSITIVE_LIMIT,
     )?;
     let transitive_ids = transitive_rows

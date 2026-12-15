@@ -213,6 +213,13 @@ impl Node {
         self.details.get(key).unwrap_or(&JSON_NULL)
     }
 
+    /// Returns the persisted 0-based start column (`0` when absent).
+    pub fn column(&self) -> usize {
+        self.detail_entry(NodeDetailKey::COLUMN)
+            .as_u64()
+            .map_or(0, super::json_usize)
+    }
+
     /// Returns a detail if present, preserving the distinction between missing and null.
     pub fn detail_get(&self, key: &str) -> Option<&Value> {
         self.details.get(key)

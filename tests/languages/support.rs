@@ -13,13 +13,20 @@ use std::{
 pub(crate) fn fresh_cold(workspace: &Workspace) -> Connection {
     let database = fresh_cold_database(workspace);
     let conn = reader::open(&database, workspace.root()).unwrap();
-    let _ = conn.execute_batch("COMMIT");
-    let _ = std::fs::remove_file(&database);
-    let _ = std::fs::remove_file(format!("{}-wal", database.display()));
-    let _ = std::fs::remove_file(format!("{}-shm", database.display()));
-    let _ = std::fs::remove_file(format!("{}.lock", database.display()));
-    let _ = std::fs::remove_file(format!("{}.verified.json", database.display()));
+    crate::common::sqlite::end_read_snapshot(&conn);
+    remove_database_files(&database);
     conn
+}
+
+/// Removes a cold SQLite database and its optional sidecar files.
+pub(crate) fn remove_database_files(database: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm", ".lock", ".verified.json"] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort test cleanup; sidecar files exist only for some journal modes"
+        )]
+        let _ = std::fs::remove_file(format!("{}{suffix}", database.display()));
+    }
 }
 
 pub(crate) fn fresh_cold_database(workspace: &Workspace) -> PathBuf {
@@ -80,8 +87,8 @@ impl<T> ColdObservations<T> {
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
-        let _ = incremental.execute_batch("COMMIT");
-        let _ = cold.execute_batch("COMMIT");
+        crate::common::sqlite::end_read_snapshot(&incremental);
+        crate::common::sqlite::end_read_snapshot(&cold);
         Self {
             incremental: incremental_observation,
             cold: cold_observation,
@@ -105,11 +112,7 @@ impl Drop for ColdFilesystemReferenceCache {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for reference in references {
-            let _ = std::fs::remove_file(&reference.database);
-            let _ = std::fs::remove_file(format!("{}-wal", reference.database.display()));
-            let _ = std::fs::remove_file(format!("{}-shm", reference.database.display()));
-            let _ = std::fs::remove_file(format!("{}.lock", reference.database.display()));
-            let _ = std::fs::remove_file(format!("{}.verified.json", reference.database.display()));
+            remove_database_files(&reference.database);
         }
     }
 }

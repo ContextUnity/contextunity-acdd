@@ -16,6 +16,17 @@ pub use types::{
     ReceiverHint, Reference, SourceSnapshotMismatch, StatementFingerprint, INDEX_SEMANTICS_VERSION,
 };
 
+/// Converts a persisted SQLite `INTEGER` line, column, or count to `usize`, raising negative
+/// sentinels and smaller values to `min` and saturating on targets narrower than 64 bits.
+pub(crate) fn sql_usize(value: i64, min: usize) -> usize {
+    usize::try_from(value).map_or(if value < 0 { min } else { usize::MAX }, |v| v.max(min))
+}
+
+/// Converts a serialized JSON `u64` line or column to `usize`, saturating on 32-bit targets.
+pub(crate) fn json_usize(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::tags::{EdgeKind, LanguageId};

@@ -35,7 +35,7 @@ pub(in crate::db::lint) fn collect_cycle_violations(
             (
                 row.get(1)?,
                 row.get(2)?,
-                row.get::<_, i64>(3)?.max(1) as usize,
+                crate::models::sql_usize(row.get::<_, i64>(3)?, 1),
             ),
         );
     }

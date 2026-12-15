@@ -1,4 +1,7 @@
-use super::context::*;
+use super::context::{
+    Context, FactoryBinding, FactoryDeclarations, Node, SemanticResolver, SourcePosition,
+    TypeTarget,
+};
 use crate::languages::profile::ProfileLinker;
 
 impl<'a> Context<'a> {

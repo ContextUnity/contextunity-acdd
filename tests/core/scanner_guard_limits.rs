@@ -70,7 +70,8 @@ limits:
     }
 
     let large = "x = 1\n".repeat(50);
-    let boundary = "x".repeat(acdd_core::config::constants::DEFAULT_MAX_FILE_BYTES as usize);
+    let boundary =
+        "x".repeat(usize::try_from(acdd_core::config::constants::DEFAULT_MAX_FILE_BYTES).unwrap());
     let oversized = format!("{boundary}x");
     let byte_files = [
         ("src/large.py", large.as_str()),
@@ -111,8 +112,8 @@ limits:
     ];
 
     for (name, config, files, expected) in cases {
-        let _ = std::fs::remove_dir_all(workspace.path("src"));
-        let _ = std::fs::remove_file(workspace.path("notes.txt"));
+        crate::common::remove_dir_all_if_exists(workspace.path("src"));
+        crate::common::remove_file_if_exists(workspace.path("notes.txt"));
         workspace.write("acdd.yaml", config);
         for &(file_path, content) in files {
             workspace.write(file_path, content);

@@ -676,10 +676,10 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                 let better = best_hint.is_none_or(|(prev_idx, prev_sim)| {
                     (
                         raw_candidates[cand_idx].inbound_callers,
-                        (sim * 1000.0) as usize,
+                        (sim * 1000.0).floor(),
                     ) > (
                         raw_candidates[prev_idx].inbound_callers,
-                        (prev_sim * 1000.0) as usize,
+                        (prev_sim * 1000.0).floor(),
                     )
                 });
                 if better {

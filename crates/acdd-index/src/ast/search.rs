@@ -118,11 +118,9 @@ impl SearchBudget {
             return false;
         }
         if let Some(deadline) = self.deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             parser.set_timeout_micros(
-                deadline
-                    .saturating_duration_since(std::time::Instant::now())
-                    .as_micros()
-                    .max(1) as u64,
+                u64::try_from(remaining.as_micros()).map_or(u64::MAX, |m| m.max(1)),
             );
         }
         true
@@ -458,11 +456,11 @@ fn parse_pattern_candidate(
     parser: &mut Parser,
     source: &str,
     budget: &mut SearchBudget,
-) -> Result<Option<Tree>> {
+) -> Option<Tree> {
     if !budget.prepare_parser(parser) {
-        return Ok(None);
+        return None;
     }
-    Ok(parser.parse(source, None))
+    parser.parse(source, None)
 }
 
 fn unwrap_pattern_node<'tree>(
@@ -514,14 +512,11 @@ fn complete_declaration_candidate(
     suffixes: &[&str],
     track_prefix_end: bool,
     budget: &mut SearchBudget,
-) -> Result<Option<PreparedPattern>> {
+) -> Option<PreparedPattern> {
     let capabilities = profile.ast_search_capabilities();
     for suffix in suffixes {
         let candidate_source = format!("{normalized_source}{suffix}");
-        let Some(candidate_tree) = parse_pattern_candidate(parser, &candidate_source, budget)?
-        else {
-            return Ok(None);
-        };
+        let candidate_tree = parse_pattern_candidate(parser, &candidate_source, budget)?;
         if candidate_tree.root_node().has_error() {
             continue;
         }
@@ -537,16 +532,16 @@ fn complete_declaration_candidate(
                         .map(|_| normalized_source.len())
                 })
                 .flatten();
-            return Ok(Some(PreparedPattern {
+            return Some(PreparedPattern {
                 source: candidate_source,
                 tree: candidate_tree,
                 mode: PatternMode::Declaration,
                 fragment_range: None,
                 declaration_prefix_end,
-            }));
+            });
         }
     }
-    Ok(None)
+    None
 }
 
 fn parse_declaration_completion(
@@ -554,10 +549,10 @@ fn parse_declaration_completion(
     profile: &dyn LanguageProfile,
     normalized: &NormalizedPattern,
     budget: &mut SearchBudget,
-) -> Result<Option<PreparedPattern>> {
+) -> Option<PreparedPattern> {
     let capabilities = profile.ast_search_capabilities();
     if capabilities.declaration_kinds.is_empty() {
-        return Ok(None);
+        return None;
     }
     let mut suffixes = capabilities.declaration_completions.to_vec();
     suffixes.push(";");
@@ -571,7 +566,7 @@ fn prepare_search_pattern(
     budget: &mut SearchBudget,
 ) -> Result<Option<PreparedPattern>> {
     let normalized = normalize_search_pattern(pattern);
-    let Some(tree) = parse_pattern_candidate(parser, &normalized.source, budget)? else {
+    let Some(tree) = parse_pattern_candidate(parser, &normalized.source, budget) else {
         return Ok(None);
     };
     let capabilities = profile.ast_search_capabilities();
@@ -593,7 +588,7 @@ fn prepare_search_pattern(
                 capabilities.declaration_completions,
                 false,
                 budget,
-            )? {
+            ) {
                 return Ok(Some(completed));
             }
         }
@@ -615,14 +610,13 @@ fn prepare_search_pattern(
         }));
     }
 
-    if let Some(prepared) = parse_declaration_completion(parser, profile, &normalized, budget)? {
+    if let Some(prepared) = parse_declaration_completion(parser, profile, &normalized, budget) {
         return Ok(Some(prepared));
     }
     if !capabilities.declaration_kinds.is_empty() {
         if let Some(prefix) = strip_trailing_wildcard_body(pattern) {
             let prefix = normalize_search_pattern(prefix);
-            if let Some(prepared) = parse_declaration_completion(parser, profile, &prefix, budget)?
-            {
+            if let Some(prepared) = parse_declaration_completion(parser, profile, &prefix, budget) {
                 return Ok(Some(prepared));
             }
         }
@@ -647,7 +641,7 @@ fn prepare_search_pattern(
             let fragment_end =
                 candidate_source.len() - (fragment.len() - fragment.trim_end().len());
             candidate_source.push_str(probe.suffix);
-            let Some(candidate_tree) = parse_pattern_candidate(parser, &candidate_source, budget)?
+            let Some(candidate_tree) = parse_pattern_candidate(parser, &candidate_source, budget)
             else {
                 return Ok(None);
             };

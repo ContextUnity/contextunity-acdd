@@ -95,11 +95,19 @@ enum ReadEvent {
     Oversized(usize),
 }
 
+/// Delivers the reader's final event; a disconnected receiver means the client already dropped.
+fn send_terminal(sender: &mpsc::Sender<ReadEvent>, event: ReadEvent) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the reader stops after this event whether or not the client is still listening"
+    )]
+    let _ = sender.send(event);
+}
+
 fn kill_group(child: &mut Child) {
     // SAFETY: each child is started as leader of its own process group.
-    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-    let _ = child.kill();
-    let _ = child.wait();
+    unsafe { libc::kill(-super::child_pid(child), libc::SIGKILL) };
+    super::kill_and_reap(child);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -192,14 +200,14 @@ impl StdioClient {
                         continue;
                     }
                     Err(error) => {
-                        let _ = sender.send(ReadEvent::Io(error));
+                        send_terminal(&sender, ReadEvent::Io(error));
                         break;
                     }
                 };
                 for &byte in &chunk[..count] {
                     pending.push(byte);
                     if pending.len() > acdd_core::response::MAX_OUTPUT_BYTES {
-                        let _ = sender.send(ReadEvent::Oversized(pending.len()));
+                        send_terminal(&sender, ReadEvent::Oversized(pending.len()));
                         return;
                     }
                     if byte == b'\n' {
@@ -225,7 +233,7 @@ impl StdioClient {
                             "unterminated stdout frame",
                         ))
                     };
-                    let _ = sender.send(event);
+                    send_terminal(&sender, event);
                     break;
                 }
             }
@@ -380,7 +388,9 @@ impl Drop for StdioClient {
         self.reader_stop.store(true, Ordering::Release);
         kill_group(&mut self.child);
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            if reader.join().is_err() && !std::thread::panicking() {
+                panic!("MCP stdout reader thread panicked");
+            }
         }
     }
 }

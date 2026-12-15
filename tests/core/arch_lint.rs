@@ -1741,7 +1741,6 @@ fn main() {
     )
     .unwrap();
     let items = res["items"].as_array().unwrap();
-    let symbols: Vec<&str> = items.iter().filter_map(|v| v["symbol"].as_str()).collect();
 
     let expect_flagged = [
         ("unused_reexport", Some("src/lib.rs")),
@@ -1862,7 +1861,6 @@ fn main() {
             .any(|v| v["path"] == "src/helper.rs"),
         "#[cfg(test)] pub mod helper in src/lib.rs must mark src/helper.rs test-only: {warn_items:?}"
     );
-    let _ = symbols;
 }
 
 #[test]
@@ -4804,7 +4802,7 @@ fn repository_lint_files_declare_passing_examples_for_homonym_and_shallow_module
         );
         assert_eq!(eval["summary"]["errors"], 0, "{rule}: {eval}");
         assert!(
-            eval["summary"]["fixtures_total"].as_u64().unwrap() as usize
+            crate::common::assertions::json_usize(&eval["summary"]["fixtures_total"])
                 >= declared.fail.len() + declared.pass.len() + declared.skip.len(),
             "{rule}: {eval}"
         );

@@ -17,6 +17,10 @@ pub struct FileLockGuard {
 
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Drop cannot report errors; closing the descriptor releases the lock anyway"
+        )]
         let _ = self.file.unlock();
     }
 }

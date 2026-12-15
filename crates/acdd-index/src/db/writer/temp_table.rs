@@ -31,6 +31,10 @@ impl<'a> TempTableGuard<'a> {
 
 impl Drop for TempTableGuard<'_> {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Drop cannot propagate; a leftover temp table dies with its connection"
+        )]
         let _ = self
             .conn
             .execute_batch(&format!("DROP TABLE IF EXISTS temp.{}", self.name));

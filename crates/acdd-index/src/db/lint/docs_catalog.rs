@@ -27,7 +27,8 @@ fn detail_items<'a>(details: &'a Value, key: &str) -> impl Iterator<Item = &'a V
 }
 
 fn item_line(item: &Value) -> usize {
-    item.get("line").and_then(Value::as_u64).unwrap_or(1) as usize
+    let line = item.get("line").and_then(Value::as_u64).unwrap_or(1);
+    usize::try_from(line).unwrap_or(usize::MAX)
 }
 
 impl DocRuleFacts {

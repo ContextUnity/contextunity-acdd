@@ -13,6 +13,10 @@ use ignore::{DirEntry, Walk, WalkBuilder};
 /// Per-walk choices layered over the shared policy: symlinks are never followed and
 /// `.gitignore`, `.ignore`, global and exclude files are always honored.
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent ignore::WalkBuilder switches"
+)]
 pub struct WalkOptions {
     /// Skip dot-prefixed entries.
     pub skip_hidden: bool,

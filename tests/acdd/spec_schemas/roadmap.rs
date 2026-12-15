@@ -735,12 +735,13 @@ scope: [src/sibling.rs]
         "unrelated unknown key `roadmp: false` in sibling checkout must fail closed"
     );
 
-    let _ = Command::new("git")
+    Command::new("git")
         .args(["-C"])
         .arg(root)
         .args(["worktree", "remove", "--force"])
         .arg(&wt_path)
-        .output();
+        .output()
+        .unwrap();
 }
 
 #[test]

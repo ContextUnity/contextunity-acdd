@@ -51,6 +51,7 @@ pub(super) fn mark_trace_failed_if_contract_error(
         return Ok(());
     }
     let fail_lock = acquire_repo_lock(layout)?;
+    #[expect(clippy::let_underscore_must_use, reason = "error-path trace finish")]
     let _ = exec_tx_with(backend, |tx| {
         tx.finish_trace(&TraceFinishInput {
             trace_row_id,
@@ -64,6 +65,7 @@ pub(super) fn mark_trace_failed_if_contract_error(
         })
     });
     drop(fail_lock);
+    #[expect(clippy::let_underscore_must_use, reason = "error-path maintenance")]
     let _ = backend.after_commit_maintenance();
     Err(se.clone())
 }

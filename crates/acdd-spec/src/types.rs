@@ -180,6 +180,10 @@ pub struct ValidateResp {
 }
 
 /// Read-only request payload for roadmap DAG synthesis.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent roadmap filter flags mirror the CLI/MCP request wire schema"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoadmapReq {

@@ -97,10 +97,10 @@ fn check_markdown_citations_and_claims(
                 let Some(target) = citation.get("target").and_then(Value::as_str) else {
                     continue;
                 };
-                let line = citation
-                    .get("line")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(section_line.max(1) as u64) as usize;
+                let line = citation.get("line").and_then(Value::as_u64).map_or(
+                    crate::models::sql_usize(section_line, 1),
+                    crate::models::json_usize,
+                );
                 if target.contains("://") || target.starts_with("mailto:") {
                     continue;
                 }
@@ -422,7 +422,7 @@ fn check_broken_incoming_doc_edges(
                 PRIORITY_DOC_LINK,
                 "doc_link",
                 target_path,
-                target_line.max(1) as usize,
+                crate::models::sql_usize(target_line, 1),
                 format!(
                     "symbol `{target_qualname}` renamed or deleted; breaks `{edge_kind}` link from {doc_path}:{doc_line}"
                 ),

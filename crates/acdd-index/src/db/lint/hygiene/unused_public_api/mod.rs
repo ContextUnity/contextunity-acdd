@@ -9,7 +9,11 @@ use crate::languages::dependency_registry::DependencyRegistry;
 use crate::models::tags::{CoverageStatus, NodeKind};
 use anyhow::Result;
 use emit::{emit_export_violations, emit_item_violations, ModuleExport};
-use facts::*;
+use facts::{
+    collect_build_script_files, collect_edge_evidence, expand_reexport_targets, export_metas,
+    load_module_exports, load_rust_local_facts, should_track_public_item, EdgeEvidence, ExportMeta,
+    ReexportEdge,
+};
 use naming::{evidence_tail, pkg_scope_for_path};
 use rusqlite::Connection;
 use serde_json::Value;

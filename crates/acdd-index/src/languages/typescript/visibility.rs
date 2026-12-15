@@ -157,18 +157,14 @@ pub(super) fn finalize_file_visibility(
         let position = node
             .detail_get(crate::models::details::NodeDetailKey::COLUMN)
             .and_then(serde_json::Value::as_u64)
-            .map(|column| (node.line, column as usize));
+            .map(|column| (node.line, crate::models::json_usize(column)));
         let is_public = match node.kind.as_str() {
             "class" => position.is_some_and(|position| exported_declarations.contains(&position)),
-            "method" => node
-                .detail_get(crate::models::details::NodeDetailKey::COLUMN)
-                .and_then(serde_json::Value::as_u64)
-                .map(|column| (node.line, column as usize))
-                .is_some_and(|position| {
-                    exported_class_members.contains(&position)
-                        && *node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC)
-                            != serde_json::Value::Bool(false)
-                }),
+            "method" => position.is_some_and(|position| {
+                exported_class_members.contains(&position)
+                    && *node.detail_entry(crate::models::details::NodeDetailKey::IS_PUBLIC)
+                        != serde_json::Value::Bool(false)
+            }),
             _ => position.is_some_and(|position| exported_declarations.contains(&position)),
         };
         node.set_detail(

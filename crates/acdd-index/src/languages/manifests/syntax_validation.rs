@@ -1,6 +1,9 @@
 use super::activation::ActivationCondition;
 use super::projections::Api;
-use super::syntax::*;
+use super::syntax::{
+    is_ident_like, key_identifier, normal_relative_dir, uppercase_methods, valid_rust_mod,
+    valid_rust_mods, AttributeRegistrationKind, FactoryShape, SyntaxOperation, SyntaxRule,
+};
 use crate::models::tags::LanguageId;
 use anyhow::Context;
 use anyhow::{ensure, Result};

@@ -33,7 +33,7 @@ impl DefaultHooks {
             calls: Mutex::new(Vec::new()),
         }
     }
-    fn metadata_value(&self) -> SymbolMetadata {
+    fn metadata_value() -> SymbolMetadata {
         SymbolMetadata {
             return_type: Some(named("MetadataReturn")),
             param_types: [("input".into(), "InputType".into())].into(),
@@ -137,7 +137,7 @@ impl LanguageProfile for DefaultHooks {
         _: &FileContext,
     ) -> SymbolMetadata {
         self.calls.lock().unwrap().push("metadata");
-        self.metadata_value()
+        Self::metadata_value()
     }
     fn value_flow(&self, _: tree_sitter::Node<'_>, _: &str) -> ValueFlowFacts {
         panic!("default declaration must call the contextual flow hook")
@@ -205,7 +205,7 @@ impl LanguageProfile for CombinedHooks {
         _: &FileContext,
     ) -> (SymbolMetadata, ValueFlowFacts) {
         self.0.calls.lock().unwrap().push("combined_declaration");
-        (self.0.metadata_value(), self.0.contextual_flow(node))
+        (DefaultHooks::metadata_value(), self.0.contextual_flow(node))
     }
     fn value_flow_with_context(
         &self,

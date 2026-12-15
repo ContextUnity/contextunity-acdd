@@ -917,11 +917,10 @@ fn manifest_parsers_and_module_prefixes_matrix() {
         let parser = MANIFEST_PARSERS
             .iter()
             .copied()
-            .find(|parser| {
-                parser.ecosystem() == case.ecosystem && parser.matches_filename(case.filename)
-            })
+            .find(|parser| parser.matches_filename(case.filename))
             .unwrap_or_else(|| panic!("missing ManifestParser for {}", case.filename));
         let parsed = parser.parse(case.filename, case.content);
+        assert_eq!(parsed.ecosystem, case.ecosystem, "{}", case.filename);
         let actual_deps: std::collections::BTreeSet<_> =
             parsed.dependencies.iter().map(String::as_str).collect();
         let expected_deps: std::collections::BTreeSet<_> =

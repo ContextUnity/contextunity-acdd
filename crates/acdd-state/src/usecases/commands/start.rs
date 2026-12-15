@@ -666,6 +666,7 @@ fn start_holding_repo_lock(
         Ok(())
     }) {
         if let Some((wt, br)) = created_managed {
+            #[expect(clippy::let_underscore_must_use, reason = "error-path cleanup")]
             let _ = remove_worktree_and_branch(primary, Some(&wt), Some(&br), true);
         }
         return Err(err);
@@ -692,6 +693,7 @@ fn start_holding_repo_lock(
         )
     })?;
 
+    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     let _ = append_trace_event(
         layout,
         primary,

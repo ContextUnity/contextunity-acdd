@@ -150,16 +150,11 @@ fn is_valid_prototype_method<'a>(
     let assignment_line = method
         .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE)
         .as_u64()
-        .unwrap_or(method.line as u64) as usize;
+        .map_or(method.line, crate::models::json_usize);
     let assignment_column = method
         .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_COLUMN)
         .as_u64()
-        .or_else(|| {
-            method
-                .detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                .as_u64()
-        })
-        .unwrap_or(0) as usize;
+        .map_or_else(|| method.column(), crate::models::json_usize);
     let lexical_class = resolver.resolve_symbol(
         method,
         &class.name,

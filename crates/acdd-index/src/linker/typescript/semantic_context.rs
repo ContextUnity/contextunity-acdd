@@ -46,15 +46,11 @@ pub(in crate::linker) fn prototype_visible_at(
     let assigned_line = node
         .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_LINE)
         .as_u64()
-        .unwrap_or(node.line as u64) as usize;
+        .map_or(node.line, crate::models::json_usize);
     let assigned_column = node
         .detail_entry(crate::models::details::NodeDetailKey::PROTOTYPE_ASSIGNMENT_COLUMN)
         .as_u64()
-        .or_else(|| {
-            node.detail_entry(crate::models::details::NodeDetailKey::COLUMN)
-                .as_u64()
-        })
-        .unwrap_or(0) as usize;
+        .map_or_else(|| node.column(), crate::models::json_usize);
     (assigned_line, assigned_column) <= (line, column)
 }
 

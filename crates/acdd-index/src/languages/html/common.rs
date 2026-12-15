@@ -56,10 +56,10 @@ pub(super) fn is_html_entity(slice: &str) -> bool {
     }
 }
 
-pub(super) fn for_each_tag_attribute<'tree>(
+pub(super) fn for_each_tag_attribute<'tree, E>(
     tag: Syntax<'tree>,
-    mut visit: impl FnMut(Syntax<'tree>) -> Result<std::ops::ControlFlow<()>>,
-) -> Result<()> {
+    mut visit: impl FnMut(Syntax<'tree>) -> Result<std::ops::ControlFlow<()>, E>,
+) -> Result<(), E> {
     let mut cursor = tag.walk();
     for attribute in tag
         .named_children(&mut cursor)
@@ -81,7 +81,7 @@ pub(super) fn find_attribute<T>(
 ) -> Option<T> {
     let mut project = Some(project);
     let mut found = None;
-    let _ = for_each_tag_attribute(tag, |attribute| {
+    let Ok(()) = for_each_tag_attribute(tag, |attribute| -> Result<_, std::convert::Infallible> {
         if attribute
             .named_child(0)
             .is_some_and(|node| text(node, source).eq_ignore_ascii_case(name))

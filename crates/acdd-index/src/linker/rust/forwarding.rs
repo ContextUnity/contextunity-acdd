@@ -591,7 +591,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         module: &'a Node,
         name: &str,
         public_only: bool,
-    ) -> Option<(Option<AliasTargets<'a>>, bool)> {
+    ) -> (Option<AliasTargets<'a>>, bool) {
         let mut direct = direct_members(self.all, module, name);
         let module_declaration = direct.iter().any(|node| {
             node.kind == crate::models::tags::NodeKind::ModuleDeclaration
@@ -602,7 +602,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                 || is_inline_module_declaration(node)
         });
         if direct.is_empty() {
-            return Some((None, module_declaration));
+            return (None, module_declaration);
         }
         if public_only {
             direct.retain(|node| is_crate_visible(node, &module.qualname));
@@ -618,7 +618,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
                 result.restrict(Some(&scope));
             }
         }
-        Some((Some(result), module_declaration))
+        (Some(result), module_declaration)
     }
 
     fn resolve_target_module_alias(
@@ -821,8 +821,7 @@ impl<'a, 'lookup> AliasResolver<'a, 'lookup> {
         if depth >= RUST_ALIAS_DEPTH {
             return None;
         }
-        let (direct_res, module_declaration) =
-            self.resolve_direct_alias(module, name, public_only)?;
+        let (direct_res, module_declaration) = self.resolve_direct_alias(module, name, public_only);
         if let Some(result) = direct_res {
             return Some(result);
         }
@@ -1004,7 +1003,6 @@ impl crate::languages::profile::LanguageImportState for RustForwarding<'_> {
         direct_in_provider: bool,
     ) -> bool {
         RustForwarding::external_binding_visible(
-            self,
             provider,
             binding_name,
             requester,
@@ -1354,7 +1352,6 @@ impl<'a> RustForwarding<'a> {
     }
 
     pub(crate) fn external_binding_visible(
-        &self,
         provider: &Node,
         binding_name: &str,
         requester: &str,

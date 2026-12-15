@@ -405,8 +405,7 @@ pub(super) fn finalize_with_prune(
         snapshot,
         ..
     } = *pf;
-    let mut cleanup_manifest =
-        build_tombstone_cleanup_manifest_from_snapshot(config, snapshot, primary);
+    let mut cleanup_manifest = build_tombstone_cleanup_manifest_from_snapshot(snapshot, primary);
     if archive_path.is_none() {
         cleanup_manifest.retain(|e| e.kind != "spec_file");
     } else if let Some(ref spec_rel) = snapshot.run.spec_path {

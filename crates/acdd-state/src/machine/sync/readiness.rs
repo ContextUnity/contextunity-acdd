@@ -477,8 +477,7 @@ pub(super) fn compute_reconciled_seq_order(
         .map(|(i, n)| (n.node_id.clone(), i))
         .collect();
     let mut updates = Vec::new();
-    for (new_seq, nid) in ordered_ids.into_iter().enumerate() {
-        let new_seq = new_seq as u32;
+    for (new_seq, nid) in (0u32..).zip(ordered_ids) {
         if let Some(&idx) = added_idx.get(nid.as_str()) {
             added_nodes[idx].seq_order = new_seq;
         } else if existing_seq.get(nid.as_str()).copied() != Some(new_seq) {

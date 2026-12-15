@@ -5,7 +5,7 @@ use crate::ast::syntax::{scope_bindings, text, Syntax};
 use crate::languages::manifests::syntax::{RegistrationCategory, SyntaxOperation, SyntaxRule};
 use crate::languages::types::SyntaxContext;
 use crate::models::tags::EntrypointBase;
-use crate::models::{Edge, Facts, Node};
+use crate::models::{json_usize, Edge, Facts, Node};
 use serde_json::json;
 
 fn decorator_binds_at_module(
@@ -343,7 +343,7 @@ fn confirmed_instance(
         facts,
         &module.id,
         callee,
-        line as usize,
+        json_usize(line),
         modules,
         constructor,
     )
@@ -409,7 +409,7 @@ fn registrations_with_rules(facts: &mut Facts, rules: &[SyntaxRule]) {
             else {
                 continue;
             };
-            let line = line as usize;
+            let line = json_usize(line);
             let confirmed = if *imported_decorator {
                 candidate["callee"].as_str().is_some_and(|callee| {
                     imported_constructor(facts, &module.id, callee, line, modules, constructor)

@@ -485,16 +485,6 @@ pub(crate) fn cargo_manifest_metadata(content: &str) -> (Option<String>, Vec<Str
     (crate_name, dependencies)
 }
 
-impl Rust {
-    pub(crate) fn normalize_root_crate_import(
-        &self,
-        crate_name: &str,
-        module: &str,
-    ) -> Option<ImportPath> {
-        visibility::normalize_root_crate_import(crate_name, module)
-    }
-}
-
 static RUST_STD_MEMBERS: std::sync::OnceLock<
     std::collections::HashMap<String, std::collections::HashSet<String>>,
 > = std::sync::OnceLock::new();

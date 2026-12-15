@@ -123,7 +123,7 @@ impl<'a> Context<'a> {
                 state.workspace_crate_root(self.dependencies, &owner.path, crate_name)
             }) {
                 if tail.is_empty() {
-                    return Some(self.classify(std::iter::once(root_module), role));
+                    return Some(Self::classify(std::iter::once(root_module), role));
                 }
                 let resolved = self.resolve_rust_member_path(owner, &[root_module], tail, role);
                 if !matches!(resolved, Symbol::Unknown) {
@@ -254,7 +254,7 @@ impl<'a> Context<'a> {
             next.dedup_by_key(|node| node.id.as_str());
             current = next;
         }
-        self.classify(current.into_iter(), role)
+        Self::classify(current.into_iter(), role)
     }
 }
 

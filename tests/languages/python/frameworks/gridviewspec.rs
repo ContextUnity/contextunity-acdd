@@ -42,7 +42,7 @@ fn gridviewspec_pack_bindings_follow_unique_targets() {
             let (status, evidence) = persisted_coverage(
                 &conn,
                 "families.py",
-                (index * 4 + 3) as i64,
+                i64::try_from(index * 4 + 3).unwrap(),
                 &format!("self.{member}"),
             );
             assert_eq!(
@@ -64,7 +64,7 @@ fn gridviewspec_pack_bindings_follow_unique_targets() {
                 persisted_coverage(
                     &conn,
                     "families.py",
-                    (index * 4 + 4) as i64,
+                    i64::try_from(index * 4 + 4).unwrap(),
                     "self.unconfigured"
                 )
                 .0,
@@ -431,7 +431,7 @@ fn gridviewspec_runtime_provider_scope() {
     let scoped = fixture_workspace(&[]);
     let runtime = fixture_workspace(&[]);
 
-    for (case_id, renamed) in [("canonical", false), ("renamed", true)] {
+    for renamed in [false, true] {
         let rewrite = |text: &str| {
             if renamed {
                 text.replace("grid_view_spec.types.table_v2", "atelier.tables")
@@ -558,7 +558,5 @@ fn gridviewspec_runtime_provider_scope() {
         scoped.write("consumer.py", &format!("{consumer}\n# cached provider\n"));
         scoped.delta(&["consumer.py"]);
         check(Some("moneyRenderer"), "resolved");
-
-        let _ = case_id;
     }
 }

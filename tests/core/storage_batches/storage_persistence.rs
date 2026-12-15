@@ -78,8 +78,8 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
         })?
         .collect::<rusqlite::Result<_>>()?;
 
-    #[allow(clippy::type_complexity)]
-    let local_facts: Vec<(String, String, String, bool, bool, Vec<u8>, String)> = conn
+    type LocalFactRow = (String, String, String, bool, bool, Vec<u8>, String);
+    let local_facts: Vec<LocalFactRow> = conn
         .prepare("SELECT path,source_digest,language,is_test,generated,facts_blob,typeof(facts_blob) FROM local_facts ORDER BY path")?
         .query_map([], |row| {
             let blob: Vec<u8> = row.get(5)?;
@@ -256,7 +256,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
             .expect("each decoded fact node has a persisted row");
         assert_eq!(
             persisted.0,
-            index as i64 + 1,
+            i64::try_from(index + 1).unwrap(),
             "persisted insertion order for {}",
             node.id
         );
@@ -292,7 +292,7 @@ fn cold_build_preserves_extracted_storage_across_full_and_remainder_batches() ->
 
     assert_eq!(docs.len(), extracted_docs.len());
     for (index, (actual, expected)) in docs.iter().zip(&extracted_docs).enumerate() {
-        assert_eq!(actual.0, index as i64 + 1);
+        assert_eq!(actual.0, i64::try_from(index + 1).unwrap());
         assert_eq!(actual.2, "real");
         assert_eq!(
             serde_json::to_value(&actual.1).unwrap(),

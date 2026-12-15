@@ -82,10 +82,7 @@ pub(crate) fn handle_submit_dyn(
                 let gate =
                     find_machine_gate(&loaded.snapshot, &loaded.machine_profile, node).ok()?;
                 let is_none = gate.save == crate::workflow::SavePolicy::None;
-                let skip_tree =
-                    loaded
-                        .machine_profile
-                        .save_none_skips_git_tree(&loaded.snapshot, node, gate);
+                let skip_tree = loaded.machine_profile.save_none_skips_git_tree(gate);
                 let closes =
                     loaded
                         .machine_profile
@@ -400,7 +397,7 @@ fn submit_inner(
         }
     }
 
-    let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id)?;
+    let mut unblocked_nodes = collect_unblocked_cursors(&plan, &node_id);
     for added in &swarm_eval.added_nodes {
         if added.kind == NodeKind::Gate
             && added.task_ref.is_some()
@@ -415,6 +412,7 @@ fn submit_inner(
         }
     }
 
+    #[expect(clippy::let_underscore_must_use, reason = "trace log is best-effort")]
     let _ = append_trace_event(
         trace_layout,
         &pf.primary,

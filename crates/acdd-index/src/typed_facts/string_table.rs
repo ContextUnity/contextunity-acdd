@@ -1,7 +1,7 @@
 //! String-table codec: the durable `TypedFacts` wire form, interning repeated paths, kinds,
 //! languages, and symbol identifiers into one table ahead of the body.
 
-use super::binary::{collection_count, encode_items, BinaryDecode, BinaryEncode};
+use super::binary::{collection_count, encode_items, encode_len, BinaryDecode, BinaryEncode};
 use super::bundle::TypedFacts;
 use super::flow_store::{FlowState, FlowStore};
 use super::semantic_store::{SemanticEntry, SemanticState};
@@ -80,7 +80,7 @@ impl TypedFacts {
         let mut table = StringTableEncoder::new();
         let mut body = Vec::with_capacity(self.facts.nodes.len() * 64 + 128);
 
-        (self.facts.nodes.len() as u32).encode(&mut body);
+        encode_len(self.facts.nodes.len(), &mut body);
         for node in &self.facts.nodes {
             table.intern(&node.id, &mut body);
             table.intern(node.kind.as_str(), &mut body);
@@ -96,7 +96,7 @@ impl TypedFacts {
             node.native_semantic.encode(&mut body);
         }
 
-        (self.facts.edges.len() as u32).encode(&mut body);
+        encode_len(self.facts.edges.len(), &mut body);
         for edge in &self.facts.edges {
             table.intern(&edge.src, &mut body);
             table.intern(&edge.dst, &mut body);
@@ -107,7 +107,7 @@ impl TypedFacts {
             table.intern(&edge.confidence, &mut body);
         }
 
-        (self.facts.references.len() as u32).encode(&mut body);
+        encode_len(self.facts.references.len(), &mut body);
         for reference in &self.facts.references {
             table.intern(&reference.source, &mut body);
             table.intern(&reference.expression, &mut body);
@@ -120,7 +120,7 @@ impl TypedFacts {
             reference.receiver_hint.encode(&mut body);
         }
 
-        (self.facts.docs.len() as u32).encode(&mut body);
+        encode_len(self.facts.docs.len(), &mut body);
         for doc in &self.facts.docs {
             table.intern(&doc.doc_id, &mut body);
             table.intern(&doc.path, &mut body);
@@ -134,7 +134,7 @@ impl TypedFacts {
             doc.is_invariant.encode(&mut body);
         }
 
-        (self.facts.errors.len() as u32).encode(&mut body);
+        encode_len(self.facts.errors.len(), &mut body);
         for error in &self.facts.errors {
             table.intern(&error.path, &mut body);
             error.line.encode(&mut body);
@@ -142,39 +142,42 @@ impl TypedFacts {
         }
 
         encode_items(self.facts.pending_flow_nodes.iter(), &mut body);
-        (self.facts.activation_signals.syntax_attributes.len() as u32).encode(&mut body);
+        encode_len(
+            self.facts.activation_signals.syntax_attributes.len(),
+            &mut body,
+        );
         for attribute in &self.facts.activation_signals.syntax_attributes {
             table.intern(attribute, &mut body);
         }
 
-        (self.facts.statement_fingerprints.len() as u32).encode(&mut body);
+        encode_len(self.facts.statement_fingerprints.len(), &mut body);
         for entry in &self.facts.statement_fingerprints {
             table.intern(&entry.node_id, &mut body);
             entry.statements.encode(&mut body);
         }
 
         let flow_entries = self.flows.cache_entries();
-        (flow_entries.len() as u32).encode(&mut body);
+        encode_len(flow_entries.len(), &mut body);
         for (owner, state) in flow_entries {
             table.intern(owner, &mut body);
             state.encode(&mut body);
         }
 
         let uncertainty_entries = self.flows.named_uncertainty_entries();
-        (uncertainty_entries.len() as u32).encode(&mut body);
+        encode_len(uncertainty_entries.len(), &mut body);
         for (owner, markers) in uncertainty_entries {
             table.intern(owner, &mut body);
             markers.encode(&mut body);
         }
 
         let fault_entries = self.flows.named_uncertainty_faults();
-        (fault_entries.len() as u32).encode(&mut body);
+        encode_len(fault_entries.len(), &mut body);
         for owner in fault_entries {
             table.intern(owner, &mut body);
         }
 
         let semantic_entries = self.facts.semantic.entries();
-        (semantic_entries.len() as u32).encode(&mut body);
+        encode_len(semantic_entries.len(), &mut body);
         for (index, entry) in semantic_entries {
             index.encode(&mut body);
             table.intern(&entry.owner, &mut body);
@@ -184,7 +187,7 @@ impl TypedFacts {
         }
 
         buf.extend_from_slice(STRING_TABLE_MAGIC);
-        (table.strings.len() as u32).encode(buf);
+        encode_len(table.strings.len(), buf);
         for s in &table.strings {
             s.encode(buf);
         }

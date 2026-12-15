@@ -797,6 +797,10 @@ fn branch_blocks<'tree>(node: Node<'tree>) -> Option<(Vec<Node<'tree>>, bool)> {
     Some((branches, has_else))
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts of the visited callable"
+)]
 pub(crate) struct PythonValueFlowCollector<'a, 'tree> {
     root: Node<'tree>,
     module_export_facts: Option<super::module_exports::ModuleExportCollector<'tree>>,

@@ -9,8 +9,53 @@ pub mod workspace;
 
 pub use workspace::Workspace;
 
+/// Removes a file that a test step may or may not have created; any other failure fails the test.
+pub fn remove_file_if_exists(path: impl AsRef<std::path::Path>) {
+    let path = path.as_ref();
+    if let Err(error) = std::fs::remove_file(path) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::NotFound,
+            "could not remove {}: {error}",
+            path.display()
+        );
+    }
+}
+
+/// Kills and reaps a test child during teardown; a child that already exited is not an error.
+pub fn kill_and_reap(child: &mut std::process::Child) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "kill fails harmlessly when the child already exited; wait below reaps it either way"
+    )]
+    let _ = child.kill();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "teardown reap only; the exit status of a killed child carries no test signal"
+    )]
+    let _ = child.wait();
+}
+
+/// Converts a child PID to the signed `pid_t` that process-group signals take.
+#[cfg(unix)]
+pub fn child_pid(child: &std::process::Child) -> libc::pid_t {
+    libc::pid_t::try_from(child.id()).expect("child PID fits in pid_t")
+}
+
+/// Removes a directory tree that a test step may or may not have created.
+pub fn remove_dir_all_if_exists(path: impl AsRef<std::path::Path>) {
+    let path = path.as_ref();
+    if let Err(error) = std::fs::remove_dir_all(path) {
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::NotFound,
+            "could not remove {}: {error}",
+            path.display()
+        );
+    }
+}
+
 /// Removes ambient `ACDD_*` and `GIT_*` environment variables not explicitly configured on `command`.
-#[allow(dead_code)]
 pub fn isolate_acdd_env(command: &mut std::process::Command) -> &mut std::process::Command {
     let explicit: std::collections::HashSet<_> = command
         .get_envs()
@@ -27,7 +72,6 @@ pub fn isolate_acdd_env(command: &mut std::process::Command) -> &mut std::proces
 
 /// Test helper wrapping [`acdd_index::linker::link_with_registry`] without shipping a test-only
 /// convenience wrapper in `acdd_index`.
-#[allow(dead_code)]
 pub fn link_facts(
     all: &std::collections::BTreeMap<String, acdd_index::models::Facts>,
 ) -> acdd_index::models::Graph {
@@ -35,7 +79,6 @@ pub fn link_facts(
 }
 
 /// Test helper wrapping [`acdd_index::linker::link_with_registry`] with optional owners/root.
-#[allow(dead_code)]
 pub fn link_facts_with_root(
     all: &std::collections::BTreeMap<String, acdd_index::models::Facts>,
     owners: Option<&std::collections::BTreeSet<String>>,
@@ -47,7 +90,6 @@ pub fn link_facts_with_root(
 }
 
 /// Test helper wrapping [`acdd_index::linker::link_compact_catalog_with_registry`].
-#[allow(dead_code)]
 pub fn link_catalog(catalog: &acdd_index::typed_facts::SymbolCatalog) -> acdd_index::models::Graph {
     let dependencies =
         acdd_index::languages::dependency_registry::DependencyRegistry::collect(None);
@@ -55,13 +97,11 @@ pub fn link_catalog(catalog: &acdd_index::typed_facts::SymbolCatalog) -> acdd_in
 }
 
 /// Test helper decoding persisted `local_facts` payloads via [`acdd_index::typed_facts::decode_facts`].
-#[allow(dead_code)]
 pub fn decode_local_facts(blob: &[u8]) -> anyhow::Result<acdd_index::models::Facts> {
     Ok(acdd_index::typed_facts::decode_facts(blob)?.into_public())
 }
 
 /// Test helper resolving one selector via [`acdd_index::db::reader::inspect_paged_with_path`].
-#[allow(dead_code)]
 pub fn select_node(
     conn: &rusqlite::Connection,
     selector: &str,
@@ -82,7 +122,6 @@ pub fn select_node(
 
 /// Test helper running the default `summary` analysis (path diagnostics, never SQL) through the
 /// canonical `acdd_index::db::analyze::analyze_with_mode` owner.
-#[allow(dead_code)]
 pub fn analyze_summary(
     conn: &rusqlite::Connection,
     target: &str,

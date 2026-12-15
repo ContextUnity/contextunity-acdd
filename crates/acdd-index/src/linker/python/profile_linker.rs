@@ -575,7 +575,6 @@ impl LanguageLinker for PythonLinker {
         all: &'a dyn crate::models::FactsLookup,
         modules_by_namespace: &crate::linker::traits::ModulesByNamespace<'a>,
         by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        root: Option<&Path>,
     ) -> crate::linker::traits::PackageExports<'a> {
         package_exports(
             interner,
@@ -583,7 +582,6 @@ impl LanguageLinker for PythonLinker {
             all.values_facts(),
             modules_by_namespace,
             by_module,
-            root,
         )
     }
 
@@ -596,12 +594,12 @@ impl LanguageLinker for PythonLinker {
         required_full_facts(facts, affected, catalog)
     }
 
-    fn needs_reference_identity(&self, path: &str, facts: &Facts) -> bool {
-        needs_reference_identity(path, facts)
+    fn needs_reference_identity(&self, _path: &str, facts: &Facts) -> bool {
+        needs_reference_identity(facts)
     }
 
-    fn reference_identity_changed(&self, path: &str, old: &Facts, new: &Facts) -> bool {
-        reference_identity_changed(path, old, new)
+    fn reference_identity_changed(&self, _path: &str, old: &Facts, new: &Facts) -> bool {
+        reference_identity_changed(old, new)
     }
 
     fn is_declaration_only(&self, path: &str) -> bool {
@@ -858,15 +856,15 @@ fn stored_python_type_expr(annotation: &str) -> Option<crate::semantic::TypeExpr
     })
 }
 
-pub(super) fn needs_reference_identity(_path: &str, facts: &Facts) -> bool {
+pub(super) fn needs_reference_identity(facts: &Facts) -> bool {
     facts.nodes.iter().any(|node| {
         node.kind == crate::models::tags::NodeKind::Module
             && node.language == crate::models::tags::LanguageId::Python
     })
 }
 
-pub(super) fn reference_identity_changed(path: &str, old: &Facts, new: &Facts) -> bool {
-    if !needs_reference_identity(path, new) {
+pub(super) fn reference_identity_changed(old: &Facts, new: &Facts) -> bool {
+    if !needs_reference_identity(new) {
         return false;
     }
     let imports = |facts: &Facts| {

@@ -62,6 +62,12 @@ Before submitting a Pull Request, ensure all checks pass:
    ```bash
    cargo clippy --workspace --all-targets --all-features -- -D warnings
    ```
+   The `[workspace.lints.clippy]` table in `Cargo.toml` applies to every crate and target (each member declares `[lints] workspace = true`). Besides `dbg_macro`, `todo`, and `unimplemented`, it denies `allow_attributes`, `allow_attributes_without_reason`, `cast_possible_truncation`, `cast_possible_wrap`, `cast_sign_loss`, `fn_params_excessive_bools`, `let_underscore_must_use`, `struct_excessive_bools`, `unnecessary_wraps`, `unused_self`, and `wildcard_imports`. Fix what these lints report:
+   - Convert numbers with `TryFrom` (propagate the error, or saturate when the bound is a documented invariant); use `cast_signed()` / `cast_unsigned()` only for intentional bit reinterpretation such as hashes.
+   - Propagate or handle `#[must_use]` results instead of discarding them with `let _ =`.
+   - Replace related or mutually exclusive `bool` fields and parameters with an enum or an options struct, import items by name, and drop an unused `self` or an always-`Ok`/`Some` wrapper from the signature.
+
+   Never write `#[allow(...)]`. When a finding is genuinely intended, put `#[expect(<lint>, reason = "<why>")]` on the narrowest item or statement, for example a best-effort cleanup whose outcome is already decided, a `Drop` impl, or independent CLI/MCP flags whose wire shape a struct would change. Remove unused parameters and values from signatures rather than silencing them with `let _ = x;` or a `_` prefix; only trait implementations, callbacks whose signature an external API fixes, and `cfg`-gated platform or feature stubs keep them. Pure style lints (`too_many_lines`, `map_unwrap_or`, `redundant_closure_for_method_calls`) stay off.
 
 3. **Workspace Test Suite & Validation**:
    ```bash

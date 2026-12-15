@@ -1952,6 +1952,7 @@ fn seam_claim_context_hydrates_blueprint_slice_and_live_subtasks() {
 
 struct RestoreCwd(Option<std::path::PathBuf>);
 impl Drop for RestoreCwd {
+    #[expect(clippy::let_underscore_must_use, reason = "Drop cannot propagate")]
     fn drop(&mut self) {
         if let Some(dir) = self.0.take() {
             let _ = std::env::set_current_dir(dir);

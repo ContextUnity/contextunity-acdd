@@ -320,7 +320,7 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
 
     // Linked worktree `validate` follows primary `state_db` when primary `acdd.yaml` is valid,
     // and still validates the worktree when primary holds a pre-cutover `WorkflowSchemaInvalid` `acdd.yaml`.
-    let (run_v, wt_v) = start_worktree_run(&primary, "run-val");
+    let (_, wt_v) = start_worktree_run(&primary, "run-val");
     let wt_v_str = wt_v.to_str().unwrap();
     fs::create_dir_all(primary.join("docs/milestones")).unwrap();
     fs::write(
@@ -375,7 +375,6 @@ fn cli_dash_c_worktree_parity_and_env_inheritance() {
     .unwrap();
     fs::write(primary.join("acdd.yaml"), "unknown_pre_cutover_key: 1\n").unwrap();
     let _ = acdd_ok(&primary, &[], &["-C", wt_v_str, "validate"]);
-    let _ = run_v;
 }
 
 #[test]

@@ -73,7 +73,7 @@ pub(super) fn consume_pipeline_results(
                     },
                 );
                 counters.ingestion_nanos.fetch_add(
-                    ingestion_started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                    u64::try_from(ingestion_started.elapsed().as_nanos()).unwrap_or(u64::MAX),
                     Ordering::AcqRel,
                 );
                 counters.ingested_files.fetch_add(1, Ordering::AcqRel);

@@ -211,10 +211,11 @@ fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
         if let Some(fifo) = fifo {
             if claim.is_err() {
                 // Release a blocked reader on request timeout before dropping the harness.
-                let _ = std::fs::OpenOptions::new()
+                std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
-                    .open(&fifo);
+                    .open(&fifo)
+                    .unwrap();
             }
             std::fs::remove_file(fifo).unwrap();
         }
@@ -686,7 +687,7 @@ fn mcp_relative_worktrees_custom_dbs_and_extra_providers_contract() {
     .iter()
     .enumerate()
     {
-        let base = (idx as i64) * 10 + 1;
+        let base = i64::try_from(idx * 10 + 1).unwrap();
         let run_id = call_json(base, "acdd_state", json!({"action":"start","goal":label,"run_name":format!("run-{label}"),"scope":["src/lib.rs"],"in_place":true,"worktree":wt_sel,"format":"json"}))["run"]["run_id"].as_str().unwrap().to_owned();
         assert_eq!(
             call_json(
@@ -1289,6 +1290,10 @@ fn disabled_modules_hide_tools_and_readonly_state_queries_never_create_state_db(
         ("acdd_state", json!({"action": "context"})),
         ("acdd_blackboard", json!({"action": "read"})),
     ] {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the query outcome is irrelevant; only the absence of state.sqlite is asserted"
+        )]
         let _ = client.call(tool, arguments);
         assert!(
             !workspace.path(".acdd/state.sqlite").exists(),

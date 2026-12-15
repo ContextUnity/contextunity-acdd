@@ -48,3 +48,11 @@ pub fn mcp_payload(response: &Value) -> Value {
         .expect("MCP tool response should include a text payload");
     serde_json::from_str(text).expect("MCP tool response text should contain JSON")
 }
+
+/// Reads a JSON unsigned integer as `usize`, failing the test when it is absent or out of range.
+pub fn json_usize(value: &Value) -> usize {
+    value
+        .as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .unwrap_or_else(|| panic!("expected a usize, got {value}"))
+}

@@ -216,7 +216,7 @@ fn acdd_read_validates_ranges_and_argument_names_at_the_mcp_seam() {
             "bounds",
         ),
         (
-            json!({"path":"src/lib.rs", "start_line":i64::MAX as usize, "line_count":2}),
+            json!({"path":"src/lib.rs", "start_line":usize::try_from(i64::MAX).unwrap(), "line_count":2}),
             "bounds",
         ),
         (
@@ -1362,10 +1362,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         pages += 1;
 
         if payload["truncated"] == true {
-            let next = payload["next_start_line"]
-                .as_u64()
-                .expect("truncated line read must emit next_start_line")
-                as usize;
+            let next = crate::common::assertions::json_usize(&payload["next_start_line"]);
             assert_eq!(
                 next,
                 start_line + payload["content"].as_str().unwrap().lines().count()
@@ -1566,9 +1563,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     );
     let batch_payload = crate::common::assertions::mcp_payload(&batch_json);
     assert_eq!(batch_payload["truncated"], true, "{batch_payload}");
-    let next_idx = batch_payload["next_path_index"]
-        .as_u64()
-        .expect("batch must emit next_path_index") as usize;
+    let next_idx = crate::common::assertions::json_usize(&batch_payload["next_path_index"]);
     let remaining: Vec<String> = batch_payload["remaining_paths"]
         .as_array()
         .expect("batch must emit remaining_paths")

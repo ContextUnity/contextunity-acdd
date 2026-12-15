@@ -143,6 +143,10 @@ fn mcp_server_keeps_its_linked_worktree_and_resolves_registered_sibling_names() 
     fs::create_dir_all(&sentinel).unwrap();
     fs::write(sentinel.join("traces.jsonl"), "sentinel\n").unwrap();
     primary.write("acdd.yaml", "state_db: [invalid\n");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the status outcome under a broken config is irrelevant; only the absence of trace writes is asserted"
+    )]
     let _ = client.payload(
         "acdd_state",
         json!({"action":"status", "run":&run_id, "worktree":"51"}),

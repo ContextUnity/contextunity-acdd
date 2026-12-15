@@ -222,6 +222,13 @@ impl LanguageLinker for HtmlLinker {
 /// Language profiles provided by this module.
 pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&HTML];
 
+#[cfg_attr(
+    feature = "lang-typescript",
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the Option is the cfg stub contract when lang-typescript is disabled"
+    )
+)]
 fn javascript_profile() -> Option<&'static dyn LanguageProfile> {
     #[cfg(feature = "lang-typescript")]
     {
@@ -518,7 +525,7 @@ fn record_tag_activation_signals(
     if keys.is_empty() {
         return;
     }
-    let _ = for_each_tag_attribute(tag, |attribute| {
+    let Ok(()) = for_each_tag_attribute(tag, |attribute| -> Result<_, std::convert::Infallible> {
         let Some(name_node) = attribute.named_child(0) else {
             return Ok(std::ops::ControlFlow::Continue(()));
         };
