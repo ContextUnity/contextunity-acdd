@@ -1,8 +1,10 @@
 //! Blueprint `max_net_loc` enforcement and container budget override checks.
 
+use crate::machine::{MachineGateDef, MachineProfileInput};
 use crate::store::traits::StateBackend;
 use crate::types::{
-    BlackboardStatus, BlackboardTopic, GateNodeRecord, RunGraphSnapshot, ValidatedObservations,
+    BlackboardStatus, BlackboardTopic, GateNodeRecord, NodeKind, RunGraphSnapshot,
+    ValidatedObservations,
 };
 use crate::usecases::config::StateEngineConfig;
 use acdd_core::contracts::ids::TreeOid;
@@ -11,7 +13,7 @@ use acdd_core::file_roles::{classify_path, is_test_line};
 use acdd_core::git::{read_git_blobs_at_paths_batch, run_git_raw};
 use acdd_core::path_policy::{normalize_rel_path, WorkspacePathPolicy};
 use acdd_core::ports::{BudgetFactsReq, BudgetTestFacts, CompositeDomainProvider};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::freshness::SubmitPreflight;
@@ -177,7 +179,7 @@ pub(super) fn collect_budget_test_facts(
     provider: &CompositeDomainProvider,
     pf: &SubmitPreflight,
 ) -> Option<BudgetTestFacts> {
-    blueprint_max_net_loc(&pf.snapshot, &pf.node)?;
+    blueprint_max_net_loc(pf.snapshot, pf.node)?;
     if pf.current_tree.as_str().bytes().all(|b| b == b'0') {
         return None;
     }
@@ -196,16 +198,16 @@ pub(super) fn collect_budget_test_facts(
     })
 }
 
+/// Fail a budget-enforced gate's submit whose production net LOC exceeds the blueprint budget without a covering approval.
 pub(super) fn enforce_blueprint_max_net_loc(
-    config: &StateEngineConfig,
-    backend: &dyn StateBackend,
-    snapshot: &RunGraphSnapshot,
-    node: &GateNodeRecord,
-    machine_gate: &crate::machine::MachineGateDef,
-    target_worktree: &Path,
+    pf: &SubmitPreflight,
+    profile: &MachineProfileInput,
     observations: &ValidatedObservations,
 ) -> Result<(), AcddError> {
-    if machine_gate.save == crate::workflow::SavePolicy::None {
+    let (config, backend, snapshot, node, machine_gate) =
+        (pf.config, pf.backend, pf.snapshot, pf.node, pf.machine_gate);
+    let target_worktree = pf.target_worktree.as_path();
+    if !is_budget_enforced_gate(profile, snapshot, node, machine_gate) {
         return Ok(());
     }
     let (Some(task_ref), Some(max_net_loc)) =
@@ -236,12 +238,11 @@ pub(super) fn enforce_blueprint_max_net_loc(
     if current_tree.as_str().bytes().all(|b| b == b'0') {
         return Ok(());
     }
-    let admitted_scope = crate::machine::container_scope(snapshot, node);
     let net_loc = compute_scoped_prod_net_loc(
         target_worktree,
         baseline_commit.as_str(),
         current_tree,
-        &admitted_scope,
+        &pf.admitted_scope,
         policy,
         observations.budget_test_facts.as_ref(),
         None,
@@ -289,20 +290,13 @@ fn is_self_author(
             .any(|c| c.node_id == node.node_id && c.worker_id.as_str() == author)
 }
 
-/// Latest open numeric budget decision `(author, approved_max_net_loc)` posted on the task container.
+/// Latest open numeric budget decision `(author, approved_max_net_loc)` posted on (or addressed to) the gate or its container.
 fn latest_container_budget_approval(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
     snapshot: &RunGraphSnapshot,
     node: &GateNodeRecord,
 ) -> Result<Option<(String, i64)>, AcddError> {
-    let container_id = node.parent_id.as_deref().unwrap_or(&node.node_id);
-    let container_node_ids: BTreeSet<&str> = snapshot
-        .nodes
-        .iter()
-        .filter(|n| n.node_id == container_id || n.parent_id.as_deref() == Some(container_id))
-        .map(|n| n.node_id.as_str())
-        .collect();
     let latest = list_all_blackboard_items(config, backend, &snapshot.run.run_id)?
         .into_iter()
         .filter(|item| {
@@ -311,7 +305,8 @@ fn latest_container_budget_approval(
                 && item
                     .node_id
                     .as_deref()
-                    .is_some_and(|nid| container_node_ids.contains(nid))
+                    .or(item.recipient_node_id.as_deref())
+                    .is_some_and(|nid| is_budget_target_of(node, nid))
         })
         .filter_map(|item| {
             let approved = parse_numeric_budget_approval(&item.payload)?;
@@ -320,6 +315,55 @@ fn latest_container_budget_approval(
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, author, approved)| (author, approved));
     Ok(latest)
+}
+
+/// Whether a decision targeting `target` binds the budget of `gate_node`: the gate itself or its own container.
+fn is_budget_target_of(gate_node: &GateNodeRecord, target: &str) -> bool {
+    gate_node.node_id == target || gate_node.parent_id.as_deref() == Some(target)
+}
+
+/// Whether submitting `node` through `gate` enforces the blueprint budget (a mutable task implementation gate).
+fn is_budget_enforced_gate(
+    profile: &MachineProfileInput,
+    snapshot: &RunGraphSnapshot,
+    node: &GateNodeRecord,
+    gate: &MachineGateDef,
+) -> bool {
+    let is_reset_context_target = profile.gates.iter().any(|g| {
+        g.swarm.as_ref().is_some_and(|sw| {
+            sw.gates.iter().any(|child| {
+                child
+                    .fail
+                    .as_ref()
+                    .is_some_and(|f| f.resets_target(gate.id.as_str()))
+            })
+        })
+    });
+    node.kind == NodeKind::Gate
+        && node.task_ref.is_some()
+        && gate.save != crate::workflow::SavePolicy::None
+        && !gate.save.immutable()
+        && !profile.gate_closes_container(snapshot, node, gate)
+        && gate.independent_from.is_empty()
+        && gate.need.is_empty()
+        && !is_reset_context_target
+}
+
+/// Whether `payload` is a numeric budget approval whose `target` is neither a budget-enforced gate nor its container.
+pub(crate) fn is_unbound_budget_approval(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    payload: &str,
+    target: Option<&str>,
+) -> bool {
+    parse_numeric_budget_approval(payload).is_some()
+        && !target.is_some_and(|target| {
+            snapshot.nodes.iter().any(|node| {
+                is_budget_target_of(node, target)
+                    && crate::usecases::verify::find_machine_gate(snapshot, profile, node)
+                        .is_ok_and(|gate| is_budget_enforced_gate(profile, snapshot, node, gate))
+            })
+        })
 }
 
 /// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line; anything else is not an approval.

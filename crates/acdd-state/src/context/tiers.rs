@@ -527,7 +527,6 @@ fn omit_context_lens(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_tier6_context_lenses(
     resp: &mut ClaimResp,
     running_bytes: &mut usize,
@@ -535,9 +534,9 @@ pub(super) fn apply_tier6_context_lenses(
     provider: &CompositeDomainProvider,
     node_cursor: &NodeCursor,
     target_cap: usize,
-    hard_cap: usize,
     bb_relevant_total: usize,
 ) -> Result<(), AcddError> {
+    let hard_cap = req.effective_hard_max_bytes();
     if req.gate.context.is_empty() {
         return Ok(());
     }

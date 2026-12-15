@@ -156,7 +156,8 @@ fn stdio_transport_smoke() {
             .ino();
         let deadline = Instant::now() + Duration::from_secs(1);
         let reload = loop {
-            match Command::new(&binary)
+            let mut reload_cmd = Command::new(&binary);
+            match crate::common::isolate_acdd_env(&mut reload_cmd)
                 .args(["--format", "json", "reload"])
                 .output()
             {

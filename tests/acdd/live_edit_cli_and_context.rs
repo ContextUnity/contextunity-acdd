@@ -7,7 +7,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run_acdd(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_acdd"))
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
+    crate::common::isolate_acdd_env(&mut cmd)
         .current_dir(root)
         .args(args)
         .output()
@@ -252,6 +253,32 @@ fn cli_federated_search_renders_bucket_only_markdown_and_json() {
         .or_else(|| docs_val["docs"].as_array())
         .expect("docs items array");
     assert!(!docs_items.is_empty(), "expected docs bucket hit");
+}
+
+/// Fixture CLI runs ignore a conflicting parent `ACDD_WORKSPACE_ROOT` / `ACDD_WORKTREE` / `ACDD_RUN`
+/// (tests launched inside a run worktree) and still target their own fixture workspace.
+#[test]
+fn cli_fixture_runs_target_their_fixture_under_conflicting_parent_acdd_env() {
+    let outer = Workspace::new();
+    outer.write("acdd.yaml", "roots: [.]\nmodules:\n  code: true\n");
+    let mut child = Command::new(std::env::current_exe().expect("test binary path"));
+    child
+        .args([
+            "acdd::live_edit_cli_and_context::cli_federated_search_renders_bucket_only_markdown_and_json",
+            "--exact",
+        ])
+        .env("ACDD_WORKSPACE_ROOT", outer.root())
+        .env("ACDD_WORKTREE", outer.root())
+        .env("ACDD_RUN", "outer-run");
+    let out = child
+        .output()
+        .expect("run fixture test under conflicting env");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "fixture CLI followed the parent ACDD_* env: {stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

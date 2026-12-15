@@ -178,6 +178,16 @@ pub(crate) struct ReadDedupCache {
     last_lines: std::collections::HashMap<(PathBuf, String), LastLineEntry>,
 }
 
+/// Identity of one read request for deduplication against earlier reads.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadKey<'a> {
+    pub(crate) workspace_root: &'a std::path::Path,
+    pub(crate) req_key: &'a str,
+    pub(crate) mode: acdd_core::contracts::model::ReadMode,
+    pub(crate) start_line: Option<usize>,
+    pub(crate) line_count: Option<usize>,
+}
+
 impl ReadDedupCache {
     fn prune(&mut self, now: Instant) {
         self.exact
@@ -191,34 +201,13 @@ impl ReadDedupCache {
         }
     }
 
-    pub(crate) fn apply(
-        &mut self,
-        workspace_root: &std::path::Path,
-        req_key: &str,
-        mode: acdd_core::contracts::model::ReadMode,
-        start_line: Option<usize>,
-        line_count: Option<usize>,
-        result: &mut serde_json::Value,
-    ) {
-        self.apply_at(
-            workspace_root,
-            req_key,
-            mode,
-            start_line,
-            line_count,
-            result,
-            Instant::now(),
-        );
+    pub(crate) fn apply(&mut self, key: ReadKey<'_>, result: &mut serde_json::Value) {
+        self.apply_at(key, result, Instant::now());
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply_at(
         &mut self,
-        workspace_root: &std::path::Path,
-        req_key: &str,
-        mode: acdd_core::contracts::model::ReadMode,
-        start_line: Option<usize>,
-        line_count: Option<usize>,
+        key: ReadKey<'_>,
         result: &mut serde_json::Value,
         now: Instant,
     ) {
@@ -240,15 +229,7 @@ impl ReadDedupCache {
             if let Some(items) = result.get_mut("batch").and_then(|v| v.as_array_mut()) {
                 all_unchanged = !items.is_empty();
                 for (idx, item) in items.iter_mut().enumerate() {
-                    self.apply_item_at(
-                        workspace_root,
-                        req_key,
-                        mode,
-                        start_line,
-                        line_count,
-                        item,
-                        now,
-                    );
+                    self.apply_item_at(key, item, now);
                     let unchanged =
                         item.get("dedup_unchanged").and_then(|v| v.as_bool()) == Some(true);
                     if let Some(obj) = item.as_object_mut() {
@@ -292,28 +273,17 @@ impl ReadDedupCache {
         if let Some(obj) = result.as_object_mut() {
             obj.remove("_sections");
         }
-        self.apply_item_at(
+        self.apply_item_at(key, result, now);
+    }
+
+    fn apply_item_at(&mut self, key: ReadKey<'_>, result: &mut serde_json::Value, now: Instant) {
+        let ReadKey {
             workspace_root,
             req_key,
             mode,
             start_line,
             line_count,
-            result,
-            now,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn apply_item_at(
-        &mut self,
-        workspace_root: &std::path::Path,
-        req_key: &str,
-        mode: acdd_core::contracts::model::ReadMode,
-        start_line: Option<usize>,
-        line_count: Option<usize>,
-        result: &mut serde_json::Value,
-        now: Instant,
-    ) {
+        } = key;
         let Some(digest) = result
             .as_object_mut()
             .and_then(|obj| obj.remove("_file_digest"))

@@ -1,7 +1,7 @@
 //! Consolidated parallel barrier failure and declarative `fail:` routing.
 
 use super::findings::{
-    build_findings_artifact, node_has_barrier_pending, parse_findings_artifact,
+    build_findings_artifact, node_has_barrier_pending, parse_findings_artifact, FindingsMeta,
     StoredFindingsArtifact,
 };
 use super::helpers::subtree_activation_limit;
@@ -11,6 +11,7 @@ use crate::machine::graph::{
 use crate::machine::inputs::{
     MachineFailRouting, MachineGateDef, MachineProfileInput, SubmitEvaluation,
 };
+use crate::machine::submit::eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use crate::machine::swarm::SwarmEvalContext;
 use crate::machine::tree::{
     is_precompleted_skip, is_recovery_gate_sibling, reset_subtree, resolve_relative_gate_target,
@@ -18,7 +19,6 @@ use crate::machine::tree::{
 use crate::types::{
     ArtifactKind, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
     NodeStatusPatch, RejectionFindings, RejectionKind, RunGraphSnapshot, TransitionPlan,
-    ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use std::collections::BTreeSet;
@@ -131,24 +131,34 @@ fn settle_escalated_subtree<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// How a failed parallel barrier re-admits its children and parent.
+enum ResetMode<'a> {
+    /// Re-enter exactly `target` inside the barrier; the parent stays ready.
+    Target(&'a str),
+    /// The `fail:` route exits the barrier; the parent returns to pending with its claim cleared.
+    Exit,
+    /// Re-admit up to `limit` children; the parent stays ready.
+    Window(usize),
+}
+
 fn reset_parallel_children_and_parent<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: &MachineProfileInput,
+    ctx: EvalCtx<'a>,
     parent_node: &'a GateNodeRecord,
     children: &[&'a GateNodeRecord],
     current_attempt: (&str, u32),
     new_parent_cycle: u32,
-    parent_status: NodeStatus,
-    clear_parent_claim: bool,
-    ready_target_id: Option<&str>,
-    max_ready: Option<usize>,
-    watch_ids: &mut Vec<&'a str>,
-    plan: &mut TransitionPlan,
+    mode: ResetMode<'_>,
+    sink: &mut TransitionSink<'_, 'a>,
 ) {
+    let (watch_ids, plan) = sink.split();
+    let (parent_status, clear_parent_claim, ready_target_id, max_ready) = match mode {
+        ResetMode::Target(id) => (NodeStatus::Ready, false, Some(id), None),
+        ResetMode::Exit => (NodeStatus::Pending, true, None, None),
+        ResetMode::Window(limit) => (NodeStatus::Ready, false, None, Some(limit)),
+    };
     let mut active = 0usize;
     for child in children {
-        if is_precompleted_skip(snapshot, &plan.node_patches, child) {
+        if is_precompleted_skip(ctx.snapshot, &plan.node_patches, child) {
             continue;
         }
         let status = if let Some(tid) = ready_target_id {
@@ -164,8 +174,8 @@ fn reset_parallel_children_and_parent<'a>(
             NodeStatus::Pending
         };
         reset_barrier_subtree(
-            snapshot,
-            profile,
+            ctx.snapshot,
+            ctx.profile,
             child,
             status,
             current_attempt,
@@ -182,22 +192,26 @@ fn reset_parallel_children_and_parent<'a>(
     plan.push_node_patch(parent_patch);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_parallel_barrier_failure(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    parent_node: &GateNodeRecord,
-    parent_gate: &MachineGateDef,
-    current_node: &GateNodeRecord,
-    current_gate: &MachineGateDef,
-    current_claim_revision: u32,
+    ctx: EvalCtx<'_>,
+    (parent_node, parent_gate): (&GateNodeRecord, &MachineGateDef),
+    current: Attempt<'_>,
     current_outcome: ClaimOutcome,
     current_rejection: Option<&RejectionFindings>,
-    obs: &ValidatedObservations,
-    max_review_cycles: u32,
     completed_trailing: &[&str],
-    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx,
+    } = ctx;
+    let Attempt {
+        node: current_node,
+        gate: current_gate,
+        claim_revision: current_claim_revision,
+    } = current;
+    let max_review_cycles = profile.max_review_cycles;
     let mut branches: Vec<(
         &GateNodeRecord,
         Option<&MachineGateDef>,
@@ -325,10 +339,12 @@ pub(crate) fn finalize_parallel_barrier_failure(
         &parent_node.node_id,
         parent_node.claim_revision,
         &consolidated_findings,
-        reset_worker_context,
-        reset_gate_id,
-        Some(false),
-        None,
+        FindingsMeta {
+            reset_worker_context,
+            reset_gate_id,
+            barrier_pending: Some(false),
+            trace_row_id: None,
+        },
         &obs.now_utc,
     )?;
 
@@ -354,8 +370,11 @@ pub(crate) fn finalize_parallel_barrier_failure(
         || new_parent_cycle >= parent_gate.max_attempts
         || review_loop_exhausted;
 
-    let mut watch_ids = vec![current_node.node_id.as_str(), parent_node.node_id.as_str()];
     let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(current_node)));
+    let mut sink = TransitionSink {
+        watch_ids: vec![current_node.node_id.as_str(), parent_node.node_id.as_str()],
+        plan: &mut plan,
+    };
     let mut children: Vec<&GateNodeRecord> = snapshot
         .nodes
         .iter()
@@ -363,29 +382,29 @@ pub(crate) fn finalize_parallel_barrier_failure(
         .collect();
     children.sort_by_key(|n| n.seq_order);
 
-    plan.push_claim_patch(ClaimOutcomePatch {
+    sink.plan.push_claim_patch(ClaimOutcomePatch {
         node_id: current_node.node_id.clone(),
         claim_revision: current_claim_revision,
         outcome: current_outcome,
         ended_at: obs.now_utc.clone(),
     });
-    plan.push_artifact(consolidated_artifact);
+    sink.plan.push_artifact(consolidated_artifact);
 
     if escalated {
         let mut parent_patch =
             crate::machine::clear_claim_patch(&parent_node.node_id, NodeStatus::Escalated, false);
         parent_patch.cycle_count = Some(new_parent_cycle);
-        plan.push_node_patch(parent_patch);
+        sink.plan.push_node_patch(parent_patch);
         let accepted_tree = obs
             .current_tree
             .clone()
             .or_else(|| current_node.claim_tree.clone());
         for &cid in completed_trailing {
             if cid != current_node.node_id {
-                watch_ids.push(cid);
+                sink.watch(cid);
                 let mut cpatch = NodeStatusPatch::status_only(cid, NodeStatus::Completed);
                 cpatch.accepted_tree = Some(accepted_tree.clone());
-                plan.push_node_patch(cpatch);
+                sink.plan.push_node_patch(cpatch);
             }
         }
         for child in &children {
@@ -397,12 +416,12 @@ pub(crate) fn finalize_parallel_barrier_failure(
                         false,
                     );
                     cur_patch.attempt = Some(new_attempt);
-                    plan.push_node_patch(cur_patch);
+                    sink.plan.push_node_patch(cur_patch);
                 } else {
                     let mut cur_patch =
                         NodeStatusPatch::status_only(&current_node.node_id, NodeStatus::Completed);
                     cur_patch.accepted_tree = Some(accepted_tree.clone());
-                    plan.push_node_patch(cur_patch);
+                    sink.plan.push_node_patch(cur_patch);
                 }
             } else if !completed_trailing.contains(&child.node_id.as_str())
                 && !matches!(
@@ -415,84 +434,73 @@ pub(crate) fn finalize_parallel_barrier_failure(
                 } else {
                     NodeStatus::Cancelled
                 };
+                let (watch_ids, plan) = sink.split();
                 settle_escalated_subtree(
                     snapshot,
                     child,
                     settled_status,
                     completed_trailing,
                     &obs.now_utc,
-                    &mut watch_ids,
-                    &mut plan,
+                    watch_ids,
+                    plan,
                 );
             }
         }
     } else if let Some(ref resolved) = resolved_fail {
         if resolved.target.parent_id.as_deref() == Some(parent_node.node_id.as_str()) {
             reset_parallel_children_and_parent(
-                snapshot,
-                profile,
+                ctx,
                 parent_node,
                 &children,
                 (&current_node.node_id, new_attempt),
                 new_parent_cycle,
-                NodeStatus::Ready,
-                false,
-                Some(&resolved.target.node_id),
-                None,
-                &mut watch_ids,
-                &mut plan,
+                ResetMode::Target(&resolved.target.node_id),
+                &mut sink,
             );
         } else {
+            let (watch_ids, plan) = sink.split();
             let _ = crate::machine::verify::reset_fail_target_and_intermediates(
                 snapshot,
                 reset_anchor,
                 resolved.fail_id,
                 true,
-                &mut watch_ids,
-                &mut plan,
+                watch_ids,
+                plan,
             )?;
+            let (watch_ids, plan) = sink.split();
             reset_reentry_before_anchor(
                 snapshot,
                 profile,
                 reset_anchor,
                 resolved,
                 swarm_ctx,
-                &mut watch_ids,
-                &mut plan,
+                watch_ids,
+                plan,
             );
             reset_parallel_children_and_parent(
-                snapshot,
-                profile,
+                ctx,
                 parent_node,
                 &children,
                 (&current_node.node_id, new_attempt),
                 new_parent_cycle,
-                NodeStatus::Pending,
-                true,
-                None,
-                None,
-                &mut watch_ids,
-                &mut plan,
+                ResetMode::Exit,
+                &mut sink,
             );
         }
     } else {
         let limit = parent_gate.max_concurrency.unwrap_or(children.len()).max(1);
         reset_parallel_children_and_parent(
-            snapshot,
-            profile,
+            ctx,
             parent_node,
             &children,
             (&current_node.node_id, new_attempt),
             new_parent_cycle,
-            NodeStatus::Ready,
-            false,
-            None,
-            Some(limit),
-            &mut watch_ids,
-            &mut plan,
+            ResetMode::Window(limit),
+            &mut sink,
         );
     }
 
+    let watch_ids = sink.watch_ids;
     plan.preconditions
         .expect_snapshot_versions(snapshot, &watch_ids);
     Ok(SubmitEvaluation::Apply(plan))

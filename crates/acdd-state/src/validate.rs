@@ -16,8 +16,7 @@ use crate::workflow::{
     ResolvedWorkflow, WorkflowValidationOptions,
 };
 use acdd_core::config::{
-    validate_external_spec_yaml, validate_lint_file_yaml, Adapter, SpecConfig, ACDD_CONFIG_FILE,
-    ACDD_DIR,
+    validate_external_spec_yaml, validate_lint_file_yaml, Adapter, ACDD_CONFIG_FILE, ACDD_DIR,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::fs::checked_child;
@@ -28,7 +27,7 @@ use acdd_spec::discovery::{match_spec_collection, read_confined_utf8};
 use acdd_spec::overlay::{NoopRuntimeOverlay, SpecRuntimeOverlay};
 use acdd_spec::validate::{
     build_resp, fail, fail_state_err, load_strict_adapter, pass, scan_collection_specs,
-    validate_spec_static_checks,
+    validate_spec_static_checks, ScannedSpec, SpecCheckCtx,
 };
 use acdd_spec::{parse_spec_with_collections, SpecDocument, SpecStatus};
 use serde_json::Value;
@@ -171,17 +170,18 @@ pub fn validate_workspace(
     let active_docs: Vec<SpecDocument> = scanned_specs.iter().map(|s| s.doc.clone()).collect();
     let docs_count = scanned_specs.len() + scan_failed_count;
 
+    let ctx = SpecCheckCtx {
+        root,
+        adapter: &adapter,
+        overlay,
+        active_docs: &active_docs,
+    };
     for entry in &scanned_specs {
         validate_parsed_spec(
-            root,
-            &adapter,
-            overlay,
+            &ctx,
             providers,
             active_profile.as_ref(),
-            entry.col.as_ref(),
-            &entry.rel_path,
-            &entry.doc,
-            &active_docs,
+            entry,
             &mut diagnostics,
             &mut warnings,
         );
@@ -304,8 +304,7 @@ pub fn validate_document(
                 && (rel_display == workflow_rel || explicit_profile.is_some());
             validate_profile_doc(
                 root,
-                &rel_display,
-                &content,
+                (&rel_display, &content),
                 &adapter,
                 providers,
                 require_bound,
@@ -386,16 +385,22 @@ pub fn validate_document(
                 } else {
                     &noop
                 };
-            validate_parsed_spec(
+            let ctx = SpecCheckCtx {
                 root,
-                &adapter,
+                adapter: &adapter,
                 overlay,
+                active_docs: &active_docs,
+            };
+            let entry = ScannedSpec {
+                rel_path: rel_display.clone(),
+                col: col.cloned(),
+                doc,
+            };
+            validate_parsed_spec(
+                &ctx,
                 providers,
                 active_profile.as_ref(),
-                col,
-                &rel_display,
-                &doc,
-                &active_docs,
+                &entry,
                 &mut diagnostics,
                 &mut warnings,
             );
@@ -500,11 +505,9 @@ fn path_kind(path: &Path) -> Option<DocumentKind> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_profile_doc(
     root: &Path,
-    path: &str,
-    content: &str,
+    (path, content): (&str, &str),
     adapter: &Adapter,
     providers: &CompositeDomainProvider,
     require_bound_commands: bool,
@@ -553,37 +556,33 @@ fn validate_profile_doc(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_parsed_spec(
-    root: &Path,
-    adapter: &Adapter,
-    overlay: &dyn SpecRuntimeOverlay,
+    ctx: &SpecCheckCtx<'_>,
     providers: &CompositeDomainProvider,
     workspace_profile: Option<&ResolvedWorkflow>,
-    col: Option<&SpecConfig>,
-    rel_path: &str,
-    spec: &SpecDocument,
-    active_docs: &[SpecDocument],
+    entry: &ScannedSpec,
     diagnostics: &mut Vec<ValidateDiagnostic>,
     warnings: &mut Vec<Value>,
 ) {
+    let (spec, rel_path) = (&entry.doc, entry.rel_path.as_str());
     let effective_profile_ref = spec
         .workflow
         .as_deref()
-        .or_else(|| col.and_then(|c| c.workflow.as_deref()));
+        .or_else(|| entry.col.as_ref().and_then(|c| c.workflow.as_deref()));
 
     let mut doc_failed = false;
     let resolved_owned;
     let effective_profile = if let Some(pref) = effective_profile_ref {
         match resolve_workflow_ref_with_dirs(
             pref,
-            Some(root),
-            Some(&adapter.modules),
-            Some(&adapter.workflows_dirs),
+            Some(ctx.root),
+            Some(&ctx.adapter.modules),
+            Some(&ctx.adapter.workflows_dirs),
         ) {
             Ok(p) => {
-                let effective_mods = effective_modules_for_profile(&adapter.modules, &p.modules);
-                let effective_specs = acdd_spec::effective_spec_collections(&adapter.specs);
+                let effective_mods =
+                    effective_modules_for_profile(&ctx.adapter.modules, &p.modules);
+                let effective_specs = acdd_spec::effective_spec_collections(&ctx.adapter.specs);
                 let opts = WorkflowValidationOptions {
                     domain_providers: Some(providers),
                     acdd_modules: Some(&effective_mods),
@@ -608,13 +607,10 @@ fn validate_parsed_spec(
     };
 
     doc_failed |= validate_spec_static_checks(
-        root,
-        adapter,
-        overlay,
-        col,
+        ctx,
+        entry.col.as_ref(),
         rel_path,
         spec,
-        active_docs,
         effective_profile.is_none(),
         diagnostics,
         warnings,

@@ -328,7 +328,7 @@ fn handle_show(
 
     let gate_artifacts = collect_show_artifacts(&graph, Some(&node.node_id), req.artifact);
     let context_preview = if node.kind == NodeKind::Gate {
-        build_show_context_preview(config, reader, provider, &graph, &node, &cursor)?
+        build_show_context_preview(config, reader, provider, &graph, &node)?
     } else {
         None
     };
@@ -353,13 +353,11 @@ fn handle_show(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_node_context_request(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
     graph: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    _cursor: &NodeCursor,
     claim_revision: u32,
     worker_id: WorkerId,
     detail: acdd_core::response::Detail,
@@ -470,7 +468,6 @@ fn build_show_context_preview(
     provider: &CompositeDomainProvider,
     graph: &RunGraphSnapshot,
     node: &GateNodeRecord,
-    cursor: &NodeCursor,
 ) -> Result<Option<serde_json::Value>, AcddError> {
     let worker_id = node
         .worker_id
@@ -481,7 +478,6 @@ fn build_show_context_preview(
         reader,
         graph,
         node,
-        cursor,
         node.claim_revision.max(1),
         worker_id,
         acdd_core::response::Detail::Compact,
@@ -673,7 +669,6 @@ fn handle_context(
         reader,
         &graph,
         node,
-        &cursor,
         claim_revision,
         worker_id,
         req.detail.unwrap_or(acdd_core::response::Detail::Compact),

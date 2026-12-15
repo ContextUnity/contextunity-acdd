@@ -8,19 +8,30 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use serde::Deserialize;
 use serde_json::json;
 
+/// Reset and barrier metadata recorded alongside a findings artifact.
+#[derive(Default)]
+pub(in crate::machine::submit) struct FindingsMeta<'a> {
+    pub reset_worker_context: bool,
+    pub reset_gate_id: Option<&'a str>,
+    pub barrier_pending: Option<bool>,
+    pub trace_row_id: Option<i64>,
+}
+
 /// Build an [`ArtifactKind::Findings`] record with optional reset and barrier metadata.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::machine::submit) fn build_findings_artifact(
     run_id: &acdd_core::contracts::ids::RunId,
     node_id: &str,
     claim_revision: u32,
     findings: &RejectionFindings,
-    reset_worker_context: bool,
-    reset_gate_id: Option<&str>,
-    barrier_pending: Option<bool>,
-    trace_row_id: Option<i64>,
+    meta: FindingsMeta<'_>,
     now_utc: &str,
 ) -> Result<GateArtifactRecord, AcddError> {
+    let FindingsMeta {
+        reset_worker_context,
+        reset_gate_id,
+        barrier_pending,
+        trace_row_id,
+    } = meta;
     let mut payload = json!({
         "kind": findings.kind,
         "reset_worker_context": reset_worker_context,

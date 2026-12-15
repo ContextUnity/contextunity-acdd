@@ -6,6 +6,7 @@ mod archive;
 mod budget;
 mod evaluation;
 mod freshness;
+pub(crate) use budget::is_unbound_budget_approval;
 pub use budget::{compute_scoped_prod_net_loc, git_blobs_at_paths, git_diff_z, parse_numstat};
 pub(crate) use freshness::save_none_verify_paths;
 mod observations;
@@ -13,15 +14,15 @@ mod post_save;
 
 use crate::git_ops::snapshot::{current_scope_tree, remove_confined_file};
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::{container_scope, SubmitInput};
+use crate::machine::SubmitInput;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{ArtifactKind, NodeKind, NodeStatus, RunStatus, SubmitAction, TransitionPlan};
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::{SubmitReq, SubmitResp};
 use crate::usecases::lifecycle::{
     acquire_repo_lock, append_trace_event, ensure_state_enabled, load_active_run_graph,
-    parse_cursor_for_snapshot, primary_workspace_root, resolve_bound_node_worktree,
-    resolve_repo_layout_optional, with_repo_lock_and_maintenance, LoadedRunGraph,
+    parse_cursor_for_snapshot, primary_workspace_root, resolve_repo_layout_optional,
+    with_repo_lock_and_maintenance, LoadedRunGraph,
 };
 use crate::usecases::queries::find_profile_gate_def_for_node;
 use crate::usecases::verify::find_machine_gate;
@@ -39,7 +40,7 @@ use evaluation::{
     apply_swarm_plan_tx, collect_unblocked_cursors, eval_submit_with_swarm_or_mark_stale,
     handle_reject,
 };
-use freshness::{inspect_submit_preflight, observe_existing_trace_freshness};
+use freshness::{inspect_submit_preflight, observe_existing_trace_freshness, SubmitPreflight};
 use observations::prepare_submit_observations;
 use post_save::{attach_container_blackboard_cleanup, execute_post_save_git};
 
@@ -114,38 +115,34 @@ pub(crate) fn handle_submit_dyn(
                 }
                 None => resolve_save_none(),
             };
-            let verified_hint = if req.action == SubmitAction::Pass {
-                let preflight = inspect_submit_preflight(
-                    config,
-                    backend,
-                    &primary,
-                    &req,
-                    loaded_opt.as_ref(),
-                    skip_git_tree,
-                )?;
-                if let Some(pf) = preflight {
+            let preflight = match loaded_opt.as_ref() {
+                Some(loaded) if req.action == SubmitAction::Pass => {
+                    inspect_submit_preflight(config, backend, &req, loaded, skip_git_tree)?
+                }
+                _ => None,
+            };
+            let verified_hint = match preflight {
+                Some(pf) => {
                     let fresh_digest = match pf.existing_fresh {
                         Some(ref tr) => observe_existing_trace_freshness(provider, &pf, &req, tr)?,
                         None => None,
                     };
                     fresh_digest.map(|digest| (pf.current_tree, digest))
-                } else {
-                    None
                 }
-            } else {
-                None
+                None => None,
             };
             submit_inner(
                 config,
                 backend,
-                None,
-                trace_layout.as_ref(),
                 req.clone(),
-                verified_hint.as_ref(),
-                skip_git_tree,
-                skip_git_tree,
                 loaded_opt,
-                None,
+                SubmitOpts {
+                    locked_layout: None,
+                    trace_layout: trace_layout.as_ref(),
+                    verified_hint: verified_hint.as_ref(),
+                    skip_git: skip_git_tree,
+                    budget_facts: None,
+                },
             )
         })?;
         backend.after_commit_maintenance()?;
@@ -163,7 +160,9 @@ pub(crate) fn handle_submit_dyn(
 
     // Phase 1 (short `repo.lock`): preflight claim, immutable/scope state, and existing trace candidate.
     let pre_lock = acquire_repo_lock(layout.as_ref())?;
-    let preflight = inspect_submit_preflight(config, backend, &primary, &req, None, false)?;
+    let loaded =
+        load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?;
+    let preflight = inspect_submit_preflight(config, backend, &req, &loaded, false)?;
     drop(pre_lock);
 
     // Phase 2 (no `repo.lock`): check domain freshness without running verification and read the content-bound
@@ -207,40 +206,51 @@ fn submit_holding_repo_lock(
     submit_inner(
         config,
         backend,
-        layout,
-        layout,
         req,
-        verified_hint,
-        false,
-        false,
         None,
-        budget_facts,
+        SubmitOpts {
+            locked_layout: layout,
+            trace_layout: layout,
+            verified_hint,
+            skip_git: false,
+            budget_facts,
+        },
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Lock, trace, and git-skip context of one submit attempt.
+struct SubmitOpts<'a> {
+    locked_layout: Option<&'a RepoWorktreeLayout>,
+    trace_layout: Option<&'a RepoWorktreeLayout>,
+    verified_hint: Option<&'a (TreeOid, String)>,
+    /// Skip Git tree observation and post-save Git mutation (lock-free `save: none`).
+    skip_git: bool,
+    budget_facts: Option<BudgetTestFacts>,
+}
+
 fn submit_inner(
     config: &StateEngineConfig,
     backend: &dyn StateBackend,
-    locked_layout: Option<&RepoWorktreeLayout>,
-    trace_layout: Option<&RepoWorktreeLayout>,
     req: SubmitReq,
-    verified_hint: Option<&(TreeOid, String)>,
-    skip_git_tree: bool,
-    skip_post_save_git: bool,
     preloaded: Option<LoadedRunGraph>,
-    budget_facts: Option<BudgetTestFacts>,
+    opts: SubmitOpts<'_>,
 ) -> Result<SubmitResp, AcddError> {
+    let SubmitOpts {
+        locked_layout,
+        trace_layout,
+        verified_hint,
+        skip_git: skip_git_tree,
+        budget_facts,
+    } = opts;
+    let skip_post_save_git = skip_git_tree;
     let loaded = match preloaded {
         Some(l) => l,
         None => {
             load_active_run_graph(config, backend, req.run.as_deref(), req.worktree.as_deref())?
         }
     };
-    let snapshot = loaded.snapshot;
-    let resolved_profile = loaded.profile;
-    let machine_profile = loaded.machine_profile;
-    let cursor = parse_cursor_for_snapshot(&snapshot, &req.node)?;
+    let snapshot = &loaded.snapshot;
+    let cursor = parse_cursor_for_snapshot(snapshot, &req.node)?;
     let node_id = cursor.to_node_id()?;
 
     if req.action == SubmitAction::Reject {
@@ -248,8 +258,8 @@ fn submit_inner(
             backend,
             trace_layout,
             config,
-            &snapshot,
-            &machine_profile,
+            snapshot,
+            &loaded.machine_profile,
             &cursor,
             req,
         );
@@ -269,74 +279,42 @@ fn submit_inner(
             )
         })?;
     let _gate_def =
-        find_profile_gate_def_for_node(&snapshot, &resolved_profile, node).ok_or_else(|| {
+        find_profile_gate_def_for_node(snapshot, &loaded.profile, node).ok_or_else(|| {
             AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
                 format!("no gate definition found for '{cursor}'"),
             )
         })?;
-    let machine_gate = find_machine_gate(&snapshot, &machine_profile, node)?;
-
-    let primary = primary_workspace_root(config);
-    let target_worktree =
-        resolve_bound_node_worktree(config, &snapshot, node, req.worktree.as_deref())?;
-    let policy = crate::usecases::lifecycle::build_path_policy(
+    let mut pf = SubmitPreflight::resolve(
         config,
         backend,
-        &[],
-        Some(&snapshot.run),
-        Some(&target_worktree),
+        &loaded,
+        (cursor, node),
+        req.worktree.as_deref(),
     )?;
+    let machine_gate = pf.machine_gate;
 
     // Check stateless archive retry probe before trace/need checks when archive already landed before crash.
     let recovered = if skip_post_save_git {
         None
     } else {
-        probe_interrupted_archive(
-            config,
-            backend,
-            &snapshot,
-            node,
-            machine_gate,
-            &target_worktree,
-            &req,
-            &policy,
-        )?
+        probe_interrupted_archive(&pf, &req)?
     };
 
-    let admitted_scope = container_scope(&snapshot, node);
-    let current_tree = if skip_git_tree {
-        TreeOid::new("0".repeat(40))?
-    } else {
-        match recovered.as_ref() {
+    if !skip_git_tree {
+        pf.current_tree = match recovered.as_ref() {
             Some(rec) => rec.current_tree.clone(),
-            None => current_scope_tree(&target_worktree, None, &policy)?,
-        }
-    };
+            None => current_scope_tree(&pf.target_worktree, None, &pf.policy)?,
+        };
+    }
 
-    let (mut obs, expected_digest, effective_machine_profile) = prepare_submit_observations(
-        config,
-        backend,
-        &snapshot,
-        &resolved_profile,
-        &machine_profile,
-        node,
-        machine_gate,
-        &cursor,
-        &target_worktree,
-        &admitted_scope,
-        &current_tree,
-        &policy,
-        recovered.as_ref(),
-        &req,
-        verified_hint,
-        skip_git_tree,
-    )?;
+    let (mut obs, expected_digest, effective_machine_profile) =
+        prepare_submit_observations(&pf, &req, recovered.as_ref(), verified_hint, skip_git_tree)?;
     obs.budget_test_facts = budget_facts;
 
-    let expected_scoped_tree = obs.container_tree.as_ref().unwrap_or(&current_tree);
+    let expected_scoped_tree = obs.container_tree.as_ref().unwrap_or(&pf.current_tree);
     let was_recovered = recovered.is_some();
-    let mut submit_input = make_submit_pass_input(&cursor, &req, expected_digest, None);
+    let mut submit_input = make_submit_pass_input(&pf.cursor, &req, expected_digest, None);
     let (committed_oid, archive_path_written, report_path_written) = if let Some(rec) = recovered {
         (rec.committed_oid, Some(rec.archive_rel), None)
     } else {
@@ -344,63 +322,26 @@ fn submit_inner(
         let _ = eval_submit_with_swarm_or_mark_stale(
             config,
             backend,
-            &snapshot,
+            snapshot,
             effective_machine_profile.as_ref(),
             &obs,
             &submit_input,
         )?;
 
-        let is_reset_context_target = effective_machine_profile.gates.iter().any(|gate| {
-            gate.swarm.as_ref().is_some_and(|sw| {
-                sw.gates.iter().any(|g| {
-                    g.fail
-                        .as_ref()
-                        .is_some_and(|f| f.resets_target(machine_gate.id.as_str()))
-                })
-            })
-        });
         let closes_container =
-            effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
-        let is_task_impl_gate = node.kind == NodeKind::Gate
-            && node.task_ref.is_some()
-            && !machine_gate.save.immutable()
-            && !closes_container
-            && machine_gate.independent_from.is_empty()
-            && machine_gate.need.is_empty()
-            && !is_reset_context_target;
-        if is_task_impl_gate {
-            enforce_blueprint_max_net_loc(
-                config,
-                backend,
-                &snapshot,
-                node,
-                machine_gate,
-                &target_worktree,
-                &obs,
-            )?;
-        }
+            effective_machine_profile.gate_closes_container(snapshot, node, machine_gate);
+        enforce_blueprint_max_net_loc(&pf, effective_machine_profile.as_ref(), &obs)?;
 
         if skip_post_save_git {
             (None, None, None)
         } else {
             execute_post_save_git(
-                config,
-                backend,
+                &pf,
+                &req,
                 locked_layout,
-                &primary,
-                &target_worktree,
-                &snapshot,
-                node,
-                machine_gate,
                 closes_container,
-                &cursor,
-                &admitted_scope,
-                &machine_profile.protected_paths,
-                &current_tree,
                 expected_scoped_tree,
                 &obs.now_utc,
-                &req,
-                &policy,
             )?
         }
     };
@@ -410,18 +351,18 @@ fn submit_inner(
     let (mut plan, swarm_eval) = eval_submit_with_swarm_or_mark_stale(
         config,
         backend,
-        &snapshot,
+        snapshot,
         effective_machine_profile.as_ref(),
         &obs,
         &submit_input,
     )?;
 
     let closes_container =
-        effective_machine_profile.gate_closes_container(&snapshot, node, machine_gate);
+        effective_machine_profile.gate_closes_container(snapshot, node, machine_gate);
     attach_container_blackboard_cleanup(
         config,
         backend,
-        &snapshot,
+        snapshot,
         node,
         closes_container,
         &mut plan,
@@ -430,12 +371,8 @@ fn submit_inner(
 
     let final_run_status = if machine_gate.save.prune() {
         finalize_with_prune(
-            config,
-            backend,
+            &pf,
             locked_layout,
-            &primary,
-            &target_worktree,
-            &snapshot,
             &plan,
             archive_path_written.clone(),
             committed_oid.clone(),
@@ -457,8 +394,8 @@ fn submit_inner(
 
     if archive_path_written.is_some() && (was_recovered || committed_oid.is_none()) {
         if let Some(ref spec_rel) = snapshot.run.spec_path {
-            if checked_child(&target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.exists()) {
-                remove_confined_file(&target_worktree, spec_rel)?;
+            if checked_child(&pf.target_worktree, Path::new(spec_rel)).is_ok_and(|p| p.exists()) {
+                remove_confined_file(&pf.target_worktree, spec_rel)?;
             }
         }
     }
@@ -480,13 +417,13 @@ fn submit_inner(
 
     let _ = append_trace_event(
         trace_layout,
-        &primary,
+        &pf.primary,
         &snapshot.run.run_id,
         &json!({
             "kind": "gate_submit",
             "action": "pass",
             "run_id": snapshot.run.run_id.as_str(),
-            "node_cursor": cursor.to_string(),
+            "node_cursor": pf.cursor.to_string(),
             "claim_revision": node.claim_revision,
             "committed_oid": committed_oid.as_ref().map(|c| c.as_str()),
             "archive_path": archive_path_written,
@@ -503,8 +440,8 @@ fn submit_inner(
         .unwrap_or(NodeStatus::Completed);
 
     Ok(SubmitResp {
-        run_id: snapshot.run.run_id,
-        node_cursor: cursor,
+        run_id: snapshot.run.run_id.clone(),
+        node_cursor: pf.cursor,
         action: SubmitAction::Pass,
         new_node_status,
         run_status: final_run_status,

@@ -10,6 +10,7 @@ use acdd_spec::roadmap::{build_roadmap, RoadmapConfig};
 use acdd_spec::types::{DraftReq, RoadmapReq};
 use acdd_spec::validate::{
     build_resp, load_strict_adapter, pass, scan_collection_specs, validate_spec_static_checks,
+    SpecCheckCtx,
 };
 use acdd_spec::{draft_spec, SpecDocument};
 use std::cell::Cell;
@@ -309,14 +310,17 @@ fn noop_runtime_overlay_and_static_spec_seams_never_touch_sqlite() {
     assert_eq!(failed, 0);
     assert_eq!(scanned.len(), 1);
     let active_docs: Vec<SpecDocument> = scanned.iter().map(|s| s.doc.clone()).collect();
-    let doc_failed = validate_spec_static_checks(
+    let ctx = SpecCheckCtx {
         root,
-        &adapter,
-        &overlay,
+        adapter: &adapter,
+        overlay: &overlay,
+        active_docs: &active_docs,
+    };
+    let doc_failed = validate_spec_static_checks(
+        &ctx,
         scanned[0].col.as_ref(),
         &scanned[0].rel_path,
         &scanned[0].doc,
-        &active_docs,
         true,
         &mut diagnostics,
         &mut warnings,

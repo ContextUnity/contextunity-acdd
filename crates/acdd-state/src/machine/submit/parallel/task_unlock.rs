@@ -3,6 +3,7 @@
 use super::helpers::{activate_node_and_parallel_children, activate_pass_chain};
 use crate::machine::graph::{is_swarm_container_node, resolve_gate_def_in_snapshot};
 use crate::machine::inputs::{MachineProfileInput, SubmitInput};
+use crate::machine::submit::eval_ctx::{EvalCtx, TransitionSink};
 use crate::machine::tree::{
     effective_node_status, is_precompleted_skip, is_terminal_eff, validate_shard_subtasks_complete,
 };
@@ -200,18 +201,21 @@ pub(in crate::machine::submit) fn make_gate_artifact<T: serde::Serialize>(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::machine::submit) fn close_shard_root<'a>(
-    snapshot: &'a RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
+    ctx: EvalCtx<'a>,
     trigger_node: &'a GateNodeRecord,
     shard_root: &'a GateNodeRecord,
     current_tree: &TreeOid,
     receipt_input: Option<&SubmitInput>,
-    watch_ids: &mut Vec<&'a str>,
-    transition: &mut TransitionPlan,
+    sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<(), AcddError> {
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        ..
+    } = ctx;
+    let (watch_ids, transition) = sink.split();
     if is_terminal_eff(snapshot, &transition.node_patches, &shard_root.node_id) {
         return Ok(());
     }

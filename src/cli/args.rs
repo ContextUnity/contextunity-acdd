@@ -1,7 +1,44 @@
 use super::lint::LintArgs;
 use crate::format::OutputFormat;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
+
+/// Arguments of `acdd search`.
+#[derive(Args, Debug)]
+pub struct SearchArgs {
+    /// Search query or symbol pattern (`*` lists all in scope).
+    pub pattern: String,
+    /// Search scope (`all`, `code`, `docs`, `rules`, or `config`).
+    #[arg(long, default_value = "all")]
+    pub scope: String,
+    /// Optional node kind filter (for example `function`, `struct`, `class`).
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Optional symbol classification filter (`production`, `test`, or `documentation`).
+    #[arg(long)]
+    pub classification: Option<String>,
+    /// Optional workspace-relative file, directory prefix, or docs component filter.
+    #[arg(long, alias = "file-path")]
+    pub path: Option<String>,
+    /// Maximum number of matches per bucket to return.
+    #[arg(long, default_value_t = 100)]
+    pub limit: usize,
+    /// Require exact symbol name match.
+    #[arg(long)]
+    pub exact: bool,
+    /// Include documentation nodes in code search results.
+    #[arg(long)]
+    pub include_docs: bool,
+    /// Include matched symbol source previews.
+    #[arg(long)]
+    pub include_preview: bool,
+    /// Optional documentation type filter for docs scope.
+    #[arg(long)]
+    pub doc_type: Option<String>,
+    /// Include matching section excerpts in docs scope.
+    #[arg(long)]
+    pub include_excerpt: bool,
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -615,40 +652,7 @@ pub enum Command {
         command: AstCommand,
     },
     /// Unified federated search across code symbols, indexed docs, rules (`ARCH-*`/`INV-*`), and config.
-    Search {
-        /// Search query or symbol pattern (`*` lists all in scope).
-        pattern: String,
-        /// Search scope (`all`, `code`, `docs`, `rules`, or `config`).
-        #[arg(long, default_value = "all")]
-        scope: String,
-        /// Optional node kind filter (for example `function`, `struct`, `class`).
-        #[arg(long)]
-        kind: Option<String>,
-        /// Optional symbol classification filter (`production`, `test`, or `documentation`).
-        #[arg(long)]
-        classification: Option<String>,
-        /// Optional workspace-relative file, directory prefix, or docs component filter.
-        #[arg(long, alias = "file-path")]
-        path: Option<String>,
-        /// Maximum number of matches per bucket to return.
-        #[arg(long, default_value_t = 100)]
-        limit: usize,
-        /// Require exact symbol name match.
-        #[arg(long)]
-        exact: bool,
-        /// Include documentation nodes in code search results.
-        #[arg(long)]
-        include_docs: bool,
-        /// Include matched symbol source previews.
-        #[arg(long)]
-        include_preview: bool,
-        /// Optional documentation type filter for docs scope.
-        #[arg(long)]
-        doc_type: Option<String>,
-        /// Include matching section excerpts in docs scope.
-        #[arg(long)]
-        include_excerpt: bool,
-    },
+    Search(SearchArgs),
     /// Run unified architectural, graph hygiene, syntax, and documentation lint rules.
     #[command(args_conflicts_with_subcommands = true)]
     Lint(LintArgs),

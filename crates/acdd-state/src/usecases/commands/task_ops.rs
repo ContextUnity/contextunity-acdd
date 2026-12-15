@@ -583,10 +583,11 @@ pub(crate) fn handle_blackboard_post_dyn(
     }
 
     with_repo_lock_and_maintenance_unchecked(config, backend, |_primary, _layout| {
-        let run = resolve_active_run(config, backend, req.run.as_deref(), None)?;
-        let snapshot = backend
-            .load_run_graph(&run.run_id)?
-            .ok_or_else(|| AcddError::new(ErrorCode::RunSelectorAmbiguous, "run missing"))?;
+        let crate::usecases::lifecycle::LoadedRunGraph {
+            snapshot,
+            profile,
+            machine_profile,
+        } = load_active_run_graph(config, backend, req.run.as_deref(), None)?;
 
         let node_id = req
             .node
@@ -607,11 +608,28 @@ pub(crate) fn handle_blackboard_post_dyn(
             })
             .transpose()?;
 
-        let profile = crate::usecases::lifecycle::parse_profile_from_run(&snapshot.run)?;
+        let target = node_id.as_deref().or(recipient_node_id.as_deref());
+        if req.topic == BlackboardTopic::Decisions
+            && crate::usecases::submit::is_unbound_budget_approval(
+                &snapshot,
+                &machine_profile,
+                &req.payload,
+                target,
+            )
+        {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!(
+                    "blackboard post invalid: a numeric budget approval needs a target 'node' or 'recipient_node' that is a budget-enforced task gate (e.g. a build gate) or its own container (task:<ref>) in run '{}' (got {target:?}); any other target never lifts a budget",
+                    snapshot.run.run_id
+                ),
+            ));
+        }
+
         let (mentions, thread_id) = crate::usecases::swarm_ops::extract_blackboard_mentions(
             &snapshot,
             &profile,
-            node_id.as_deref().or(recipient_node_id.as_deref()),
+            target,
             recipient_node_id.as_deref(),
             &req.payload,
         );

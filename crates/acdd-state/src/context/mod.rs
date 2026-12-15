@@ -271,7 +271,6 @@ impl GateContextAssembler {
             provider,
             &node_cursor,
             target_cap,
-            response_hard_cap,
             bb_relevant_total,
         )?;
         running_bytes += budget::add_live_subtask_evidence(

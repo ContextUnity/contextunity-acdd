@@ -25,9 +25,11 @@ use acdd_core::errors::{AcddError, ErrorCode};
 use serde_json::json;
 use std::collections::BTreeSet;
 
+mod eval_ctx;
 mod parallel;
 mod reject;
 mod swarm_transitions;
+use eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use parallel::{
     activate_pass_chain, close_shard_root, finalize_parallel_barrier_failure, make_gate_artifact,
     promote_parallel_window, propagate_container_completion, PassChainOutcome, PropagationOutcome,
@@ -46,16 +48,22 @@ pub fn evaluate_submit(
     obs: &ValidatedObservations,
     input: &SubmitInput,
 ) -> Result<SubmitEvaluation, AcddError> {
-    evaluate_submit_with_ctx(snapshot, profile, obs, input, None)
+    let ctx = EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx: None,
+    };
+    evaluate_submit_with_ctx(ctx, input)
 }
 
 fn evaluate_submit_with_ctx(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
+    ctx: EvalCtx<'_>,
     input: &SubmitInput,
-    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
+    let EvalCtx {
+        snapshot, profile, ..
+    } = ctx;
     let node = crate::machine::require_claimed_in_progress(
         snapshot,
         &input.node_cursor,
@@ -77,27 +85,14 @@ fn evaluate_submit_with_ctx(
     // Enforce `independent_from` worker inequality on both pass and reject.
     enforce_independent_from(snapshot, node, gate, &input.worker_id)?;
 
+    let attempt = Attempt {
+        node,
+        gate,
+        claim_revision: active_claim.claim_revision,
+    };
     match input.action {
-        SubmitAction::Reject => evaluate_reject(
-            snapshot,
-            profile,
-            node,
-            gate,
-            active_claim.claim_revision,
-            obs,
-            input,
-            swarm_ctx,
-        ),
-        SubmitAction::Pass => evaluate_pass(
-            snapshot,
-            profile,
-            obs,
-            node,
-            gate,
-            active_claim.claim_revision,
-            input,
-            swarm_ctx,
-        ),
+        SubmitAction::Reject => evaluate_reject(ctx, attempt, input),
+        SubmitAction::Pass => evaluate_pass(ctx, attempt, input),
     }
 }
 
@@ -110,7 +105,13 @@ pub(crate) fn evaluate_submit_with_swarm(
     input: &SubmitInput,
     swarm_ctx: &SwarmEvalContext<'_>,
 ) -> Result<SwarmSubmitEvaluation, AcddError> {
-    let evaluation = evaluate_submit_with_ctx(snapshot, profile, obs, input, Some(swarm_ctx))?;
+    let ctx = EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx: Some(swarm_ctx),
+    };
+    let evaluation = evaluate_submit_with_ctx(ctx, input)?;
     match evaluation {
         SubmitEvaluation::MarkStaleAndReject { .. } => Ok(SwarmSubmitEvaluation {
             evaluation,
@@ -122,16 +123,8 @@ pub(crate) fn evaluate_submit_with_swarm(
         }),
         SubmitEvaluation::Apply(mut plan) => {
             let node = find_node(snapshot, &input.node_cursor.to_node_id()?)?;
-            let additions = apply_post_submit_swarm_transitions(
-                snapshot,
-                profile,
-                obs,
-                node,
-                input.action,
-                &mut plan,
-                swarm_ctx,
-                is_post_task_root_node,
-            )?;
+            let additions =
+                apply_post_submit_swarm_transitions(ctx, node, input.action, &mut plan)?;
             Ok(SwarmSubmitEvaluation {
                 evaluation: SubmitEvaluation::Apply(plan),
                 added_nodes: additions.added_nodes,
@@ -275,17 +268,22 @@ fn resolve_local_selector<'a>(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_pass(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
-    node: &GateNodeRecord,
-    gate: &MachineGateDef,
-    claim_revision: u32,
+    ctx: EvalCtx<'_>,
+    attempt: Attempt<'_>,
     input: &SubmitInput,
-    swarm_ctx: Option<&SwarmEvalContext<'_>>,
 ) -> Result<SubmitEvaluation, AcddError> {
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        ..
+    } = ctx;
+    let Attempt {
+        node,
+        gate,
+        claim_revision,
+    } = attempt;
     let current_tree = obs.current_tree.as_ref().ok_or_else(|| {
         AcddError::new(
             ErrorCode::TaskCandidateMismatch,
@@ -408,7 +406,7 @@ fn evaluate_pass(
         collect_pass_proof_artifacts(snapshot, profile, node, gate, current_tree, input, obs)?;
 
     // 6. Compute node, dependency, blackboard, and run transitions.
-    let mut watch_ids = vec![node.node_id.as_str()];
+    let watch_ids = vec![node.node_id.as_str()];
     let mut transition = TransitionPlan {
         new_artifacts,
         ..TransitionPlan::new(build_preconditions(snapshot, &watch_ids, Some(node)))
@@ -420,6 +418,10 @@ fn evaluate_pass(
     complete_patch.worker_id = Some(Some(input.worker_id.clone()));
     complete_patch.active_span_id = Some(None);
     transition.push_node_patch(complete_patch);
+    let mut sink = TransitionSink {
+        watch_ids,
+        plan: &mut transition,
+    };
 
     let closes_container = profile.gate_closes_container(snapshot, node, gate);
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
@@ -432,13 +434,14 @@ fn evaluate_pass(
                 .is_ok_and(|p| crate::machine::tree::is_linear_container(snapshot, profile, p))
         });
         if gate.pass.is_some() || in_linear_container {
+            let (watch_ids, plan) = sink.split();
             match activate_pass_chain(
                 snapshot,
                 profile,
                 node,
                 gate.pass.as_deref(),
-                &mut watch_ids,
-                &mut transition,
+                watch_ids,
+                plan,
             )? {
                 PassChainOutcome::Activated => activated_pass_target = true,
                 PassChainOutcome::Exhausted(terminal) => pass_terminal = terminal,
@@ -451,7 +454,7 @@ fn evaluate_pass(
         parallel::resolve_parallel_parent(snapshot, profile, node)
     {
         let parent_id = parent_node.node_id.as_str();
-        let newly_activated_sibling = transition.node_patches.iter().any(|p| {
+        let newly_activated_sibling = sink.plan.node_patches.iter().any(|p| {
             p.new_status == NodeStatus::Ready
                 && p.node_id != node.node_id
                 && snapshot
@@ -465,36 +468,30 @@ fn evaluate_pass(
                 snapshot,
                 parent_id,
                 &node.node_id,
-                &mut watch_ids,
+                sink.split().0,
             );
         let has_pending_barrier =
             has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
         if !any_in_progress && has_pending_barrier {
             return finalize_parallel_barrier_failure(
-                snapshot,
-                profile,
-                parent_node,
-                parent_gate,
-                node,
-                gate,
-                claim_revision,
+                ctx,
+                (parent_node, parent_gate),
+                attempt,
                 ClaimOutcome::Passed,
                 None,
-                obs,
-                profile.max_review_cycles,
                 &[],
-                swarm_ctx,
             );
         }
         if !has_pending_barrier {
+            let (watch_ids, plan) = sink.split();
             promote_parallel_window(
                 snapshot,
                 profile,
                 parent_id,
                 parent_gate,
                 &node.node_id,
-                &mut watch_ids,
-                &mut transition,
+                watch_ids,
+                plan,
             );
         }
     }
@@ -503,17 +500,7 @@ fn evaluate_pass(
     let shard_root = find_shard_root(snapshot, node);
     if closes_container {
         if let Some(sr) = shard_root {
-            close_shard_root(
-                snapshot,
-                profile,
-                obs,
-                node,
-                sr,
-                current_tree,
-                Some(input),
-                &mut watch_ids,
-                &mut transition,
-            )?;
+            close_shard_root(ctx, node, sr, current_tree, Some(input), &mut sink)?;
         } else {
             handle_root_receipt_completion(
                 snapshot,
@@ -522,7 +509,7 @@ fn evaluate_pass(
                 gate,
                 current_tree,
                 input,
-                &mut transition,
+                sink.plan,
             )?;
         }
     }
@@ -537,24 +524,18 @@ fn evaluate_pass(
             pass_terminal.unwrap_or(node)
         };
         if let PropagationOutcome::Early(eval) = propagate_container_completion(
-            snapshot,
-            profile,
-            obs,
+            ctx,
             start_node,
-            node,
-            gate,
-            claim_revision,
+            attempt,
             current_tree,
             input,
-            &[],
-            swarm_ctx,
-            &mut watch_ids,
-            &mut transition,
+            &mut sink,
         )? {
             return Ok(*eval);
         }
     }
 
+    let watch_ids = sink.watch_ids;
     transition
         .preconditions
         .expect_snapshot_versions(snapshot, &watch_ids);

@@ -223,9 +223,11 @@ define_string_enum!(
 
 define_string_enum!(
     /// Persistence action configured in `save` / `save.post`.
+    #[derive(Default)]
     SaveAction,
     {
         /// No Git commit is created.
+        #[default]
         None => "none",
         /// Create a scoped Git commit on the node's branch.
         Commit => "commit",
@@ -233,13 +235,6 @@ define_string_enum!(
         Snapshot => "snapshot",
     }
 );
-
-#[allow(clippy::derivable_impls)]
-impl Default for SaveAction {
-    fn default() -> Self {
-        Self::None
-    }
-}
 
 define_string_enum!(
     /// Gate submission decision passed to `acdd submit --action`.

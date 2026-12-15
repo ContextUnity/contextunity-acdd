@@ -5,7 +5,8 @@ use crate::machine::inputs::{
     MachineTaskSpec,
 };
 use crate::machine::swarm::{
-    append_gate_subtree, collect_known_gate_ids, materialize_swarm_container, SwarmEvalContext,
+    append_gate_subtree, collect_known_gate_ids, materialize_swarm_container, EntryMode, SwarmEnv,
+    SwarmEvalContext,
 };
 use crate::types::{GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot, RunRecord, RunStatus};
 use crate::workflow::when::WhenExpr;
@@ -18,7 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) use crate::machine::tree::{
     active_claim_for_node, collect_descendant_nodes, is_swarm_container_node, make_node_record,
-    resolve_relative_gate_target, shares_parallel_ancestor, SubtreeEmitState, SubtreeOwner,
+    resolve_relative_gate_target, shares_parallel_ancestor, NodeSpec, SubtreeEmitState,
+    SubtreeOwner,
 };
 pub use crate::machine::tree::{
     build_preconditions, container_scope, find_node, find_shard_root, is_post_task_root_node,
@@ -99,6 +101,12 @@ pub(crate) fn build_initial_run_graph_with_context(
 
     let known_gates = collect_known_gate_ids(profile);
     let empty_gate_outputs: BTreeMap<String, Value> = BTreeMap::new();
+    let env = SwarmEnv {
+        profile,
+        ctx: swarm_ctx,
+        gate_outputs: &empty_gate_outputs,
+        known_gates: &known_gates,
+    };
     let default_tags = vec!["default".to_owned()];
 
     let first_tasks_idx = profile.gates.iter().position(|g| g.swarm.is_some());
@@ -173,31 +181,30 @@ pub(crate) fn build_initial_run_graph_with_context(
                 && sw_over_spec_tasks(&sw.over, false);
             let mut container_node = make_node_record(
                 &root_owner,
-                block_node_id.clone(),
-                None,
-                NodeKind::Container,
-                gate.id.as_str().to_owned(),
-                block_seq,
-                if container_ready {
-                    NodeStatus::Ready
-                } else {
-                    NodeStatus::Pending
+                NodeSpec {
+                    node_id: block_node_id.clone(),
+                    parent_id: None,
+                    kind: NodeKind::Container,
+                    gate_id: gate.id.as_str().to_owned(),
+                    seq_order: block_seq,
+                    status: if container_ready {
+                        NodeStatus::Ready
+                    } else {
+                        NodeStatus::Pending
+                    },
+                    max_attempts: gate.max_attempts.max(1),
+                    scope: Vec::new(),
                 },
-                gate.max_attempts.max(1),
-                Vec::new(),
             );
 
             if container_ready || prematerialize_static {
                 let mat = materialize_swarm_container(
+                    &env,
                     &input.run_id,
                     &mut existing_task_refs,
-                    profile,
                     &container_node,
                     container_ready,
                     gate,
-                    sw,
-                    swarm_ctx,
-                    &empty_gate_outputs,
                     &mut seq_counter,
                 )?;
                 if mat.from_spec_tasks {
@@ -241,17 +248,13 @@ pub(crate) fn build_initial_run_graph_with_context(
                 existing_task_refs: &mut existing_task_refs,
             };
             let activated = append_gate_subtree(
-                profile,
+                &env,
                 &root_owner,
                 &mut state,
                 gate,
                 None,
                 Vec::new(),
-                activate_this,
-                false,
-                swarm_ctx,
-                &known_gates,
-                &empty_gate_outputs,
+                EntryMode::Pending.child(activate_this),
             )?;
             if activated {
                 activated_entry = true;

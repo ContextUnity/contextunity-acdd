@@ -1,14 +1,16 @@
 //! Post-submit `swarm:` transitions: container materialization, `seq_order` slot
 //! insertion, `when:` activation/skipping, and lazy `swarm.supervisor` evaluation.
 
+use super::eval_ctx::{Attempt, EvalCtx, TransitionSink};
 use super::parallel::{
     activate_node_and_parallel_children, activate_pass_chain, close_shard_root,
     finalize_parallel_barrier_failure, has_barrier_pending_siblings, promote_parallel_window,
     resolve_parallel_parent, unblock_newly_ready_tasks, PassChainOutcome,
 };
-use crate::machine::inputs::{MachineGateDef, MachineProfileInput, SubmitEvaluation};
+use crate::machine::graph::is_post_task_root_node;
+use crate::machine::inputs::{MachineGateDef, SubmitEvaluation};
 use crate::machine::swarm::{
-    collect_known_gate_ids, coordinator_mentions, materialize_swarm_container, SwarmEvalContext,
+    collect_known_gate_ids, coordinator_mentions, materialize_swarm_container, SwarmEnv,
 };
 use crate::machine::tree::{
     active_claim_for_node, cancel_pending_recovery_siblings_if_terminal, collect_descendant_nodes,
@@ -18,7 +20,7 @@ use crate::machine::tree::{
 use crate::types::{
     BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord, IsolationMode, NodeKind,
     NodeStatus, NodeStatusPatch, RunGraphSnapshot, SubmitAction, TaskDependencyRecord,
-    TransitionPlan, ValidatedObservations,
+    TransitionPlan,
 };
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::contracts::swarm::SwarmSupervisorDef;
@@ -127,18 +129,13 @@ pub(crate) fn evaluate_swarm_supervisor(
 }
 
 struct CascadeCtx<'a, 'b> {
-    snapshot: &'a RunGraphSnapshot,
-    profile: &'a MachineProfileInput,
+    eval: EvalCtx<'a>,
+    env: &'b SwarmEnv<'b>,
     live_seqs: &'b mut BTreeMap<String, u32>,
-    obs: &'a ValidatedObservations,
     submitted_node: &'a GateNodeRecord,
     action: SubmitAction,
-    swarm_ctx: &'b SwarmEvalContext<'b>,
-    known_gates: &'b BTreeSet<String>,
-    gate_outputs: &'b BTreeMap<String, Value>,
     plan: &'b mut TransitionPlan,
     queue: &'b mut VecDeque<String>,
-    is_post_task_root: fn(&RunGraphSnapshot, &GateNodeRecord) -> bool,
 }
 
 fn enqueue_ready_from(ctx: &mut CascadeCtx<'_, '_>, start: usize) {
@@ -153,10 +150,10 @@ fn unblock_and_enqueue(ctx: &mut CascadeCtx<'_, '_>) {
     let before = ctx.plan.node_patches.len();
     let mut watch_ids = Vec::new();
     unblock_newly_ready_tasks(
-        ctx.snapshot,
-        ctx.profile,
+        ctx.eval.snapshot,
+        ctx.eval.profile,
         None,
-        ctx.obs,
+        ctx.eval.obs,
         &mut watch_ids,
         ctx.plan,
     );
@@ -165,7 +162,7 @@ fn unblock_and_enqueue(ctx: &mut CascadeCtx<'_, '_>) {
 
 fn enqueue_ready_watches(ctx: &mut CascadeCtx<'_, '_>, watch_ids: &[&str]) {
     for &wid in watch_ids {
-        if effective_node_status(ctx.snapshot, &ctx.plan.node_patches, wid)
+        if effective_node_status(ctx.eval.snapshot, &ctx.plan.node_patches, wid)
             == Some(NodeStatus::Ready)
             && !ctx.queue.iter().any(|q| q == wid)
         {
@@ -181,7 +178,7 @@ fn find_next_root_activation_target<'a>(
     if current_node.parent_id.is_some() {
         return None;
     }
-    let (snapshot, patches) = (ctx.snapshot, &ctx.plan.node_patches);
+    let (snapshot, patches) = (ctx.eval.snapshot, &ctx.plan.node_patches);
 
     let seq_of = |n: &GateNodeRecord| {
         ctx.live_seqs
@@ -225,13 +222,13 @@ fn find_next_root_activation_target<'a>(
     });
     if others_tasks_done
         && (snapshot.run.isolation != IsolationMode::Worktree
-            || ctx.obs.unintegrated_tasks.is_empty())
+            || ctx.eval.obs.unintegrated_tasks.is_empty())
     {
         return snapshot
             .nodes
             .iter()
             .filter(|n| {
-                (ctx.is_post_task_root)(snapshot, n)
+                is_post_task_root_node(snapshot, n)
                     && effective_node_status(snapshot, patches, &n.node_id)
                         == Some(NodeStatus::Pending)
             })
@@ -249,19 +246,19 @@ fn try_skip_node_via_when(
     complete_descendants: bool,
 ) -> Result<bool, AcddError> {
     if crate::machine::swarm::eval_node_when(
-        ctx.snapshot,
-        ctx.profile,
+        ctx.eval.snapshot,
+        ctx.eval.profile,
         node,
         gate_def,
-        ctx.swarm_ctx,
-        Some(ctx.known_gates),
-        Some(ctx.gate_outputs),
+        ctx.env.ctx,
+        Some(ctx.env.known_gates),
+        Some(ctx.env.gate_outputs),
     )? {
         return Ok(false);
     }
     if complete_descendants {
-        for child in collect_descendant_nodes(ctx.snapshot, &node.node_id) {
-            if !is_terminal_eff(ctx.snapshot, &ctx.plan.node_patches, &child.node_id) {
+        for child in collect_descendant_nodes(ctx.eval.snapshot, &node.node_id) {
+            if !is_terminal_eff(ctx.eval.snapshot, &ctx.plan.node_patches, &child.node_id) {
                 ctx.plan
                     .set_node_status(&child.node_id, NodeStatus::Completed);
             }
@@ -277,14 +274,14 @@ fn cascade_next_activation(
     gate_def: &MachineGateDef,
     terminal_status: NodeStatus,
 ) -> Result<(), AcddError> {
-    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
     ctx.plan.set_node_status(&node.node_id, terminal_status);
     let mut end_node = node;
     let mut skip_root_fallback = false;
     if gate_def.pass.is_some()
         || node.parent_id.is_some()
         || is_pre_task_root_node(snapshot, node)
-        || (ctx.is_post_task_root)(snapshot, node)
+        || is_post_task_root_node(snapshot, node)
     {
         let mut watch_ids = Vec::new();
         match activate_pass_chain(
@@ -373,19 +370,16 @@ fn cascade_next_activation(
                         }
                         if let SubmitEvaluation::Apply(barrier_plan) =
                             finalize_parallel_barrier_failure(
-                                snapshot,
-                                profile,
-                                parent_node,
-                                parent_gate,
-                                ctx.submitted_node,
-                                submitted_gate,
-                                claim_rev,
+                                ctx.eval,
+                                (parent_node, parent_gate),
+                                Attempt {
+                                    node: ctx.submitted_node,
+                                    gate: submitted_gate,
+                                    claim_revision: claim_rev,
+                                },
                                 outcome,
                                 None,
-                                ctx.obs,
-                                profile.max_review_cycles,
                                 &completed_trailing,
-                                Some(ctx.swarm_ctx),
                             )?
                         {
                             ctx.plan.absorb_barrier(barrier_plan, |id| {
@@ -409,20 +403,14 @@ fn cascade_next_activation(
             );
             if all_children_terminal(snapshot, &ctx.plan.node_patches, parent_id) {
                 if parent_node.is_shard_root() {
-                    let mut watch_ids = Vec::new();
                     let zero_tree = TreeOid::new("0".repeat(40))?;
-                    let current_tree = ctx.obs.current_tree.as_ref().unwrap_or(&zero_tree);
-                    close_shard_root(
-                        snapshot,
-                        profile,
-                        ctx.obs,
-                        node,
-                        parent_node,
-                        current_tree,
-                        None,
-                        &mut watch_ids,
-                        ctx.plan,
-                    )?;
+                    let current_tree = ctx.eval.obs.current_tree.as_ref().unwrap_or(&zero_tree);
+                    let mut sink = TransitionSink {
+                        watch_ids: Vec::new(),
+                        plan: &mut *ctx.plan,
+                    };
+                    close_shard_root(ctx.eval, node, parent_node, current_tree, None, &mut sink)?;
+                    let watch_ids = sink.watch_ids;
                     enqueue_ready_watches(ctx, &watch_ids);
                     if let Some(swarm_node) = parent_node
                         .parent_id
@@ -462,31 +450,41 @@ fn cascade_next_activation(
         n.parent_id.is_some() || is_terminal_eff(snapshot, &ctx.plan.node_patches, &n.node_id)
     });
     if all_top_done && ctx.plan.new_run_status.is_none() {
-        ctx.plan.complete_run(&ctx.obs.now_utc);
+        ctx.plan.complete_run(&ctx.eval.obs.now_utc);
     }
     Ok(())
 }
 
 /// Atomically materialize newly activated `swarm:` containers, evaluate `when:` on
 /// newly activated root gates, and evaluate `swarm.supervisor` on Pass or Reject.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_post_submit_swarm_transitions(
-    snapshot: &RunGraphSnapshot,
-    profile: &MachineProfileInput,
-    obs: &ValidatedObservations,
+    eval: EvalCtx<'_>,
     submitted_node: &GateNodeRecord,
     action: SubmitAction,
     plan: &mut TransitionPlan,
-    swarm_ctx: &SwarmEvalContext<'_>,
-    is_post_task_root: fn(&RunGraphSnapshot, &GateNodeRecord) -> bool,
 ) -> Result<PostSubmitSwarmAdditions, AcddError> {
     let mut additions = PostSubmitSwarmAdditions::default();
+    let EvalCtx {
+        snapshot,
+        profile,
+        obs,
+        swarm_ctx: Some(swarm_ctx),
+    } = eval
+    else {
+        return Ok(additions);
+    };
     let gate_outputs = crate::machine::swarm::collect_gate_outputs_with_plan(
         snapshot,
         &plan.new_artifacts,
         profile,
     );
     let known_gates = collect_known_gate_ids(profile);
+    let env = SwarmEnv {
+        profile,
+        ctx: swarm_ctx,
+        gate_outputs: &gate_outputs,
+        known_gates: &known_gates,
+    };
 
     let mut existing_task_refs: BTreeSet<String> = snapshot
         .nodes
@@ -509,18 +507,13 @@ pub(crate) fn apply_post_submit_swarm_transitions(
     let mut live_seqs_owned = live_seqs;
     let mut queue_owned = queue;
     let mut ctx = CascadeCtx {
-        snapshot,
-        profile,
+        eval,
+        env: &env,
         live_seqs: &mut live_seqs_owned,
-        obs,
         submitted_node,
         action,
-        swarm_ctx,
-        known_gates: &known_gates,
-        gate_outputs: &gate_outputs,
         plan,
         queue: &mut queue_owned,
-        is_post_task_root,
     };
 
     while let Some(ready_id) = ctx.queue.pop_front() {
@@ -537,11 +530,7 @@ pub(crate) fn apply_post_submit_swarm_transitions(
             continue;
         };
 
-        if let Some(sw) = gate_def
-            .swarm
-            .as_ref()
-            .filter(|_| node.kind == NodeKind::Container)
-        {
+        if let (Some(_), NodeKind::Container) = (&gate_def.swarm, node.kind) {
             if snapshot
                 .nodes
                 .iter()
@@ -562,15 +551,12 @@ pub(crate) fn apply_post_submit_swarm_transitions(
                 .unwrap_or(node.seq_order);
             let mut local_seq = container_seq + 1;
             let mat = materialize_swarm_container(
+                &env,
                 &snapshot.run.run_id,
                 &mut existing_task_refs,
-                profile,
                 node,
                 true,
                 gate_def,
-                sw,
-                swarm_ctx,
-                &gate_outputs,
                 &mut local_seq,
             )?;
             let added_count = mat.added_nodes.len() as u32;

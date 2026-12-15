@@ -5,7 +5,9 @@ use super::types::{
     source_label, ActiveRunMap, CheckoutSpecs, DependencyGraphData, DiscoveredWorkspace,
     LinkedWsCache, RoadmapConfig, SpecInfo,
 };
-use crate::deps::{parse_dep_syntax, resolve_dep_target, DepTargetResolution, ParsedDepSyntax};
+use crate::deps::{
+    parse_dep_syntax, resolve_dep_target, DepScope, DepTargetResolution, ParsedDepSyntax,
+};
 use crate::discovery::{
     collect_archived_specs, effective_spec_collections, load_ws_adapter,
     resolve_linked_workspace_root, resolve_spec_repositories,
@@ -134,18 +136,16 @@ impl DependencyGraphBuilder<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Build the dependency graph and its warnings; `current_scope` limits active-run blocks to that checkout.
 pub(super) fn build_dependency_graph(
     discovered: &DiscoveredWorkspace,
     root: &Path,
-    current_root: &Path,
-    current_only: bool,
+    current_scope: Option<&Path>,
     config: &RoadmapConfig<'_>,
     overlay: &dyn SpecRuntimeOverlay,
     active_runs_by_spec: &ActiveRunMap,
     include_archived: bool,
-    warnings: &mut Vec<String>,
-) -> Result<DependencyGraphData, AcddError> {
+) -> Result<(DependencyGraphData, Vec<String>), AcddError> {
     let mut builder = DependencyGraphBuilder {
         discovered,
         root,
@@ -240,25 +240,22 @@ pub(super) fn build_dependency_graph(
         }
     }
 
-    warnings.extend(builder.warnings);
     let mut graph = builder.graph;
     record_active_blocks(
         discovered,
         root,
-        current_root,
-        current_only,
+        current_scope,
         overlay,
         active_runs_by_spec,
         &mut graph,
     )?;
-    Ok(graph)
+    Ok((graph, builder.warnings))
 }
 
 fn record_active_blocks(
     discovered: &DiscoveredWorkspace,
     root: &Path,
-    current_root: &Path,
-    current_only: bool,
+    current_scope: Option<&Path>,
     overlay: &dyn SpecRuntimeOverlay,
     runs: &ActiveRunMap,
     graph: &mut DependencyGraphData,
@@ -272,10 +269,11 @@ fn record_active_blocks(
             graph.block_active_task(source_run, target_task, source_task.as_ref());
         }
         let run_wt = discovered.owning_checkout_for_run(source);
-        let in_scope = !current_only
-            || discovered.specs_by_run.contains_key(source_run)
-            || (source.worktree.is_none() && root == current_root)
-            || run_wt.as_deref() == Some(current_root);
+        let in_scope = current_scope.is_none_or(|current_root| {
+            discovered.specs_by_run.contains_key(source_run)
+                || (source.worktree.is_none() && root == current_root)
+                || run_wt.as_deref() == Some(current_root)
+        });
         if !in_scope || !source.has_external_deps {
             continue;
         }
@@ -507,15 +505,12 @@ impl DependencyGraphBuilder<'_> {
                     return Ok((to_entry(("missing", false)), None));
                 };
                 if checkout != self.root && !self.discovered.owned_worktrees.contains(&checkout) {
-                    let outcome = resolve_linked_dep(
+                    let outcome = self.resolve_linked_dep(
                         raw,
                         ws_alias,
                         spec_id,
                         target_ref.as_deref(),
                         checkout,
-                        self.overlay,
-                        &mut self.linked_cache,
-                        &mut self.warnings,
                     )?;
                     return Ok((to_entry(outcome), None));
                 }
@@ -560,11 +555,13 @@ impl DependencyGraphBuilder<'_> {
             .get(checkout)
             .unwrap_or(&empty_archives);
         let mut resolved = resolve_dep_target(
-            checkout,
-            target_collections,
+            DepScope {
+                ws_path: checkout,
+                collections: target_collections,
+                active_specs: Some(active_docs),
+                archived_specs: Some(archived_specs),
+            },
             self.overlay,
-            Some(active_docs),
-            Some(archived_specs),
             spec_id,
             task_ref.as_deref(),
             raw,
@@ -584,11 +581,13 @@ impl DependencyGraphBuilder<'_> {
                     .get(sibling)
                     .unwrap_or(&empty_archives);
                 resolved = resolve_dep_target(
-                    sibling,
-                    &scoped.collections,
+                    DepScope {
+                        ws_path: sibling,
+                        collections: &scoped.collections,
+                        active_specs: Some(&scoped.active_docs),
+                        archived_specs: Some(sibling_archives),
+                    },
                     self.overlay,
-                    Some(&scoped.active_docs),
-                    Some(sibling_archives),
                     spec_id,
                     task_ref.as_deref(),
                     raw,
@@ -633,59 +632,77 @@ impl DependencyGraphBuilder<'_> {
         }
         Ok((to_entry(map_dep_resolution(resolved)), active_target))
     }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn resolve_linked_dep(
-    raw: &str,
-    ws_alias: &str,
-    spec_id: &str,
-    task_ref: Option<&str>,
-    ws_path: PathBuf,
-    overlay: &dyn SpecRuntimeOverlay,
-    linked_cache: &mut LinkedWsCache,
-    warnings: &mut Vec<String>,
-) -> Result<(&'static str, bool), AcddError> {
-    let cache_key = (
-        ws_path.clone(),
-        spec_id.to_owned(),
-        task_ref.map(str::to_owned),
-    );
-    if let Some(&cached) = linked_cache.outcomes.get(&cache_key) {
-        return Ok(cached);
-    }
+    fn resolve_linked_dep(
+        &mut self,
+        raw: &str,
+        ws_alias: &str,
+        spec_id: &str,
+        task_ref: Option<&str>,
+        ws_path: PathBuf,
+    ) -> Result<(&'static str, bool), AcddError> {
+        let cache_key = (
+            ws_path.clone(),
+            spec_id.to_owned(),
+            task_ref.map(str::to_owned),
+        );
+        if let Some(&cached) = self.linked_cache.outcomes.get(&cache_key) {
+            return Ok(cached);
+        }
 
-    if !linked_cache.linked_archives.contains_key(&ws_path) {
-        let scoped = linked_cache.workspace(&ws_path, ws_alias, None, warnings)?;
-        let (archives, archive_warnings) =
-            collect_archived_specs(&ws_path, &scoped.collections, false, None)?;
-        warnings.extend(archive_warnings);
-        let archived_map = archives
-            .into_iter()
-            .map(|(_, path, doc)| (doc.id.clone(), (path, doc)))
-            .collect();
-        linked_cache
-            .linked_archives
-            .insert(ws_path.clone(), archived_map);
+        self.linked_cache
+            .load_linked_archives(&ws_path, ws_alias, &mut self.warnings)?;
+        let scoped = &self.linked_cache.workspaces[&ws_path];
+        let archived_specs = &self.linked_cache.linked_archives[&ws_path];
+        let outcome = map_dep_resolution(resolve_dep_target(
+            DepScope {
+                ws_path: &ws_path,
+                collections: &scoped.collections,
+                active_specs: Some(&scoped.active_docs),
+                archived_specs: Some(archived_specs),
+            },
+            self.overlay,
+            spec_id,
+            task_ref,
+            raw,
+            None,
+        )?);
+        self.linked_cache.remember_outcome(cache_key, outcome);
+        Ok(outcome)
     }
-    let scoped = &linked_cache.workspaces[&ws_path];
-    let archived_specs = &linked_cache.linked_archives[&ws_path];
-    let outcome = map_dep_resolution(resolve_dep_target(
-        &ws_path,
-        &scoped.collections,
-        overlay,
-        Some(&scoped.active_docs),
-        Some(archived_specs),
-        spec_id,
-        task_ref,
-        raw,
-        None,
-    )?);
-    linked_cache.outcomes.insert(cache_key, outcome);
-    Ok(outcome)
 }
 
 impl LinkedWsCache {
+    fn remember_outcome(
+        &mut self,
+        key: (PathBuf, String, Option<String>),
+        outcome: (&'static str, bool),
+    ) {
+        self.outcomes.insert(key, outcome);
+    }
+
+    /// Load the archives of a linked checkout on first use.
+    fn load_linked_archives(
+        &mut self,
+        ws_path: &Path,
+        ws_alias: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<(), AcddError> {
+        if !self.linked_archives.contains_key(ws_path) {
+            let scoped = self.workspace(ws_path, ws_alias, None, warnings)?;
+            let (archives, archive_warnings) =
+                collect_archived_specs(ws_path, &scoped.collections, false, None)?;
+            warnings.extend(archive_warnings);
+            let archived_map = archives
+                .into_iter()
+                .map(|(_, path, doc)| (doc.id.clone(), (path, doc)))
+                .collect();
+            self.linked_archives
+                .insert(ws_path.to_path_buf(), archived_map);
+        }
+        Ok(())
+    }
+
     /// Cached checkout of a linked-workspace alias, resolving and remembering it on first use.
     fn alias_checkout(
         &mut self,

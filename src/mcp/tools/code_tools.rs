@@ -1,4 +1,7 @@
-use super::super::{response, server::Server};
+use super::super::{
+    response,
+    server::{ReadKey, Server},
+};
 use super::inputs::{
     Analyze, Ast, Explain, GetDoc, Guide, Impact, Inspect, Lint, OverviewInput, PageUriOptions,
     Query, SearchSymbols, Snippet,
@@ -47,15 +50,19 @@ fn resolve_symbol_view_options(
     Ok((page, source, coverage))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn responding_blocking(
-    server: &Server,
+/// Per-request presentation inputs shared by every MCP response.
+struct Presentation {
     output_format: OutputFormat,
     uri_options: PageUriOptions,
     operation: OperationKind,
     title: &'static str,
     explain: Option<bool>,
     discovery: Option<DiscoveryKind>,
+}
+
+async fn responding_blocking(
+    server: &Server,
+    presentation: Presentation,
     run: impl FnOnce(&Server, &scanner::Adapter, &ResponsePolicy) -> anyhow::Result<Value>
         + Send
         + 'static,
@@ -63,29 +70,13 @@ async fn responding_blocking(
     let run = move |server: &Server, adapter: &_, policy: &_, _: &mut OperationKind| {
         run(server, adapter, policy)
     };
-    responding_blocking_resolved(
-        server,
-        output_format,
-        uri_options,
-        operation,
-        title,
-        explain,
-        discovery,
-        run,
-    )
-    .await
+    responding_blocking_resolved(server, presentation, run).await
 }
 
 /// Like [`responding_blocking`], but `run` may replace `operation` once its mode is resolved.
-#[allow(clippy::too_many_arguments)]
 async fn responding_blocking_resolved(
     server: &Server,
-    output_format: OutputFormat,
-    uri_options: PageUriOptions,
-    operation: OperationKind,
-    title: &'static str,
-    explain: Option<bool>,
-    discovery: Option<DiscoveryKind>,
+    presentation: Presentation,
     run: impl FnOnce(
             &Server,
             &scanner::Adapter,
@@ -96,17 +87,15 @@ async fn responding_blocking_resolved(
         + 'static,
 ) -> CallToolResult {
     let server = server.clone();
+    let (output_format, operation, title) = (
+        presentation.output_format,
+        presentation.operation,
+        presentation.title,
+    );
     match tokio::task::spawn_blocking(move || {
-        responding_with_presentation(
-            &server,
-            output_format,
-            uri_options,
-            operation,
-            title,
-            |adapter, policy, operation| run(&server, adapter, policy, operation),
-            explain,
-            discovery,
-        )
+        responding_with_presentation(&server, presentation, |adapter, policy, operation| {
+            run(&server, adapter, policy, operation)
+        })
     })
     .await
     {
@@ -122,17 +111,19 @@ async fn responding_blocking_resolved(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn responding_with_presentation(
     server: &Server,
-    output_format: OutputFormat,
-    uri_options: PageUriOptions,
-    mut operation: OperationKind,
-    title: &'static str,
+    presentation: Presentation,
     run: impl FnOnce(&scanner::Adapter, &ResponsePolicy, &mut OperationKind) -> anyhow::Result<Value>,
-    explain: Option<bool>,
-    discovery: Option<DiscoveryKind>,
 ) -> CallToolResult {
+    let Presentation {
+        output_format,
+        uri_options,
+        mut operation,
+        title,
+        explain,
+        discovery,
+    } = presentation;
     match server.adapter_snapshot() {
         Ok(adapter) => {
             let mut value = run(&adapter, &adapter.response, &mut operation);
@@ -198,7 +189,7 @@ fn responding_with_presentation(
 
 pub(super) async fn code_map_overview(server: &Server, p: OverviewInput) -> CallToolResult {
     let format = p.page.output_format();
-    responding_blocking(server, format, p.page.uri_options(None), OperationKind::Navigation, "code_map_overview", None, Some(DiscoveryKind::Overview), move |server, adapter, policy| {
+    responding_blocking(server, Presentation { output_format: format, uri_options: p.page.uri_options(None), operation: OperationKind::Navigation, title: "code_map_overview", explain: None, discovery: Some(DiscoveryKind::Overview) }, move |server, adapter, policy| {
         let path = p.path()?;
         let page = p.page.resolve(policy, None)?;
         let mut result = server.read_with_adapter(adapter, |c| {
@@ -215,12 +206,14 @@ pub(super) async fn code_map_inspect(server: &Server, p: Inspect) -> CallToolRes
     let format = p.page.output_format();
     responding_blocking(
         server,
-        format,
-        p.page.uri_options(None),
-        OperationKind::Navigation,
-        "code_map_inspect",
-        Some(false),
-        Some(DiscoveryKind::Inspect),
+        Presentation {
+            output_format: format,
+            uri_options: p.page.uri_options(None),
+            operation: OperationKind::Navigation,
+            title: "code_map_inspect",
+            explain: Some(false),
+            discovery: Some(DiscoveryKind::Inspect),
+        },
         move |server, adapter, policy| {
             let selector = p.selector()?;
             let path = p.path()?;
@@ -261,12 +254,14 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "acdd_read",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "acdd_read",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, policy| {
             p.normalize(&server.root)?;
             let page = p.page.resolve(policy, None)?;
@@ -331,11 +326,13 @@ pub(super) async fn acdd_read(server: &Server, mut p: Snippet) -> CallToolResult
                     p.read.include_hints,
                 );
                 dedup.apply(
-                    &server.root,
-                    &req_key,
-                    mode,
-                    p.read.start_line,
-                    p.read.line_count,
+                    ReadKey {
+                        workspace_root: &server.root,
+                        req_key: &req_key,
+                        mode,
+                        start_line: p.read.start_line,
+                        line_count: p.read.line_count,
+                    },
                     &mut result,
                 );
             }
@@ -350,12 +347,14 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "acdd_search",
-        None,
-        Some(DiscoveryKind::Search),
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "acdd_search",
+            explain: None,
+            discovery: Some(DiscoveryKind::Search),
+        },
         move |server, adapter, policy| {
             let pattern = p.pattern()?;
             let path = p.path()?;
@@ -507,12 +506,14 @@ pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResul
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "code_map_impact",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "code_map_impact",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, policy| {
             let selector = p.selector()?;
             let path = p.path()?;
@@ -544,12 +545,14 @@ pub(super) async fn code_map_explain(server: &Server, p: Explain) -> CallToolRes
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "code_map_explain",
-        Some(true),
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "code_map_explain",
+            explain: Some(true),
+            discovery: None,
+        },
         move |server, adapter, policy| {
             let selector = p.selector()?;
             let path = p.path()?;
@@ -584,12 +587,14 @@ pub(super) async fn code_map_query(server: &Server, p: Query) -> CallToolResult 
     let uri_options = p.page.uri_options(None);
     responding_blocking_resolved(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "code_map_query",
-        None,
-        discovery,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "code_map_query",
+            explain: None,
+            discovery,
+        },
         move |server, adapter, policy, operation| {
             let selector = p.selector()?;
             let path = p.path()?;
@@ -667,12 +672,14 @@ pub(super) async fn code_map_analyze(server: &Server, p: Analyze) -> CallToolRes
     let uri_options = p.page.uri_options(None);
     responding_blocking_resolved(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "code_map_analyze",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "code_map_analyze",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, policy, operation| {
             let target = p.target()?;
             server.read_with_adapter(adapter, |c| {
@@ -708,12 +715,14 @@ pub(super) async fn code_map_lint(server: &Server, p: Lint) -> CallToolResult {
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "code_map_lint",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "code_map_lint",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, policy| {
             let target = p.target()?.map(str::trim).filter(|s| !s.is_empty());
             let page = p.page.resolve(policy, None)?;
@@ -766,12 +775,14 @@ pub(super) async fn ast_grep_search(server: &Server, p: Ast) -> CallToolResult {
     let uri_options = p.page.uri_options(None);
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "ast_grep_search",
-        None,
-        Some(DiscoveryKind::Ast),
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "ast_grep_search",
+            explain: None,
+            discovery: Some(DiscoveryKind::Ast),
+        },
         move |server, adapter, policy| {
             let pattern = p.pattern()?;
             let path = p.path()?;
@@ -819,12 +830,14 @@ pub(super) async fn get_doc(server: &Server, p: GetDoc) -> CallToolResult {
     let uri_options = p.page.uri_options(Some(Detail::Full));
     responding_blocking(
         server,
-        format,
-        uri_options,
-        OperationKind::Navigation,
-        "get_doc",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options,
+            operation: OperationKind::Navigation,
+            title: "get_doc",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, policy| {
             let mut page = p.page.resolve(policy, None)?;
             if p.page.detail.is_none() {
@@ -876,12 +889,14 @@ pub(super) async fn acdd_guide(server: &Server, p: Guide) -> CallToolResult {
     }
     responding_blocking(
         server,
-        format,
-        PageUriOptions::default(),
-        OperationKind::Guide,
-        "acdd_guide",
-        None,
-        None,
+        Presentation {
+            output_format: format,
+            uri_options: PageUriOptions::default(),
+            operation: OperationKind::Guide,
+            title: "acdd_guide",
+            explain: None,
+            discovery: None,
+        },
         move |server, adapter, _| {
             let snapshot = (topic == "lint")
                 .then(|| readonly_snapshot(server))

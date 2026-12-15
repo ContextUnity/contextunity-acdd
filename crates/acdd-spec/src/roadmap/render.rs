@@ -85,6 +85,27 @@ pub(super) fn assemble_roadmap_output(
         &graph.unsatisfied_blockers,
         &graph.has_unsatisfied_external_blocker,
     );
+    let entry = |info: &SpecInfo,
+                 status: &str,
+                 active_run: Option<&RuntimeActiveRun>,
+                 counts: &BTreeMap<String, (usize, usize)>,
+                 include_tasks: bool|
+     -> Result<RoadmapSpecEntry, AcddError> {
+        let tasks = include_tasks
+            .then(|| {
+                build_task_entries(
+                    info,
+                    active_run,
+                    graph,
+                    overlay,
+                    &discovered.owned_worktrees,
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let entry = build_spec_entry(info, status, active_run, graph, counts, &req.badges, tasks);
+        Ok(entry)
+    };
     let want_tasks = |spec_id: &str| req.include_tasks || req.spec_id.as_deref() == Some(spec_id);
 
     let mut in_progress_entries: Vec<RoadmapSpecEntry> = Vec::new();
@@ -96,15 +117,11 @@ pub(super) fn assemble_roadmap_output(
             if !passes_schema_visibility(info, req) {
                 continue;
             }
-            in_progress_entries.push(build_spec_entry(
+            in_progress_entries.push(entry(
                 info,
                 "in_progress",
                 Some(active_run),
-                graph,
-                overlay,
-                &discovered.owned_worktrees,
                 &unblocks_counts,
-                &req.badges,
                 want_tasks(spec_id) && passes_display_filter(info, Some("in_progress"), req),
             )?);
         }
@@ -127,15 +144,11 @@ pub(super) fn assemble_roadmap_output(
             .filter_map(|spec_id| {
                 let info = &discovered.specs_by_id[spec_id];
                 passes_schema_visibility(info, req).then(|| {
-                    build_spec_entry(
+                    entry(
                         info,
                         status,
                         None,
-                        graph,
-                        overlay,
-                        &discovered.owned_worktrees,
                         &unblocks_counts,
-                        &req.badges,
                         want_tasks(spec_id) && passes_display_filter(info, Some(status), req),
                     )
                 })
@@ -175,15 +188,11 @@ pub(super) fn assemble_roadmap_output(
         if !passes_display_filter(&info, Some("planned"), req) {
             continue;
         }
-        scoped_entries.push(build_spec_entry(
+        scoped_entries.push(entry(
             &info,
             "planned",
             None,
-            graph,
-            overlay,
-            &discovered.owned_worktrees,
             &unblocks_counts,
-            &req.badges,
             want_tasks(spec_id),
         )?);
     }
@@ -211,15 +220,11 @@ pub(super) fn assemble_roadmap_output(
             if !passes_display_filter(info, Some("archived"), req) {
                 continue;
             }
-            archived_entries.push(build_spec_entry(
+            archived_entries.push(entry(
                 info,
                 "archived",
                 None,
-                graph,
-                overlay,
-                &discovered.owned_worktrees,
                 &empty_counts,
-                &req.badges,
                 want_tasks(spec_id),
             )?);
         }
@@ -554,18 +559,15 @@ fn sort_spec_entries(entries: &mut [RoadmapSpecEntry]) {
     });
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_spec_entry(
     info: &SpecInfo,
     status: &str,
     active_run: Option<&RuntimeActiveRun>,
     deps: &DependencyGraphData,
-    overlay: &dyn SpecRuntimeOverlay,
-    owned_worktrees: &[PathBuf],
     unblocks_counts: &BTreeMap<String, (usize, usize)>,
     badge_names: &[String],
-    include_tasks: bool,
-) -> Result<RoadmapSpecEntry, AcddError> {
+    tasks: Vec<RoadmapTaskEntry>,
+) -> RoadmapSpecEntry {
     let effective_spec = &info.effective_spec;
     let (total_tasks, run_id, worktree, completed_tasks, active_gates) = match active_run {
         Some(run) => (
@@ -595,13 +597,7 @@ fn build_spec_entry(
         .copied()
         .unwrap_or((0, 0));
 
-    let tasks = if include_tasks {
-        build_task_entries(info, active_run, deps, overlay, owned_worktrees)?
-    } else {
-        Vec::new()
-    };
-
-    Ok(RoadmapSpecEntry {
+    RoadmapSpecEntry {
         spec_id: info.spec_id.clone(),
         title: info.doc.title.clone(),
         spec: effective_spec.clone(),
@@ -640,7 +636,7 @@ fn build_spec_entry(
         },
         badges: project_badges(info, effective_spec, status, badge_names),
         tasks,
-    })
+    }
 }
 
 fn build_active_task_entries(

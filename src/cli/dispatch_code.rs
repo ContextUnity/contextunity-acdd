@@ -1,4 +1,4 @@
-use super::args::{AstCommand, Command, DocsCommand, QueryCommand};
+use super::args::{AstCommand, Command, DocsCommand, QueryCommand, SearchArgs};
 use super::ctx::{parse_cli_detail, require_subsystem, CliCodeCtx};
 use super::paths;
 use crate::format::OutputFormat;
@@ -275,32 +275,7 @@ pub(super) fn dispatch(ctx: &CliCodeCtx<'_>, command: Command) -> Result<(Value,
             }
             result
         }
-        Command::Search {
-            pattern,
-            scope,
-            kind,
-            classification,
-            path,
-            limit,
-            exact,
-            include_docs,
-            include_preview,
-            doc_type,
-            include_excerpt,
-        } => dispatch_federated_search(
-            ctx,
-            pattern,
-            scope,
-            kind,
-            classification,
-            path,
-            limit,
-            exact,
-            include_docs,
-            include_preview,
-            doc_type,
-            include_excerpt,
-        )?,
+        Command::Search(args) => dispatch_federated_search(ctx, args)?,
         Command::Query { command } => {
             require_subsystem(ctx.adapter, SubsystemId::Code)?;
             let session = ctx
@@ -609,21 +584,20 @@ fn dispatch_query(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch_federated_search(
-    ctx: &CliCodeCtx<'_>,
-    pattern: String,
-    scope: String,
-    kind: Option<String>,
-    classification: Option<String>,
-    path: Option<String>,
-    limit: usize,
-    exact: bool,
-    include_docs: bool,
-    include_preview: bool,
-    doc_type: Option<String>,
-    include_excerpt: bool,
-) -> Result<Value> {
+fn dispatch_federated_search(ctx: &CliCodeCtx<'_>, args: SearchArgs) -> Result<Value> {
+    let SearchArgs {
+        pattern,
+        scope,
+        kind,
+        classification,
+        path,
+        limit,
+        exact,
+        include_docs,
+        include_preview,
+        doc_type,
+        include_excerpt,
+    } = args;
     let scope: symbols::SearchScope = scope.parse()?;
     let code_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Code);
     let docs_ok = ctx.adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
