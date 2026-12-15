@@ -133,9 +133,7 @@ pub trait StateReader: Send + Sync {
 
     /// Load persisted `runs.inputs_json`, `runs.event_json`, `gate_nodes.inputs_json`, and
     /// `gate_nodes.supervisor_interventions` for `run_id`.
-    fn load_swarm_runtime_state(&self, _run_id: &RunId) -> Result<SwarmRuntimeState, AcddError> {
-        Ok(SwarmRuntimeState::default())
-    }
+    fn load_swarm_runtime_state(&self, run_id: &RunId) -> Result<SwarmRuntimeState, AcddError>;
 
     /// Subscribe to recipient-aware commit/change notifications before reading state.
     fn subscribe_wait(&self, _target: WaitTarget) -> Box<dyn WaitHandle + Send> {

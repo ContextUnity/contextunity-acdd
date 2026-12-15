@@ -150,10 +150,6 @@ pub(super) fn format_message_with_trailer(message: &str, trailer: &str) -> Strin
     }
 }
 
-pub(super) fn failpoint_hit(step: &str) {
-    acdd_core::platform::failpoint::hit(step);
-}
-
 pub(super) fn ensure_non_empty_git_identity<'a>(worktree: &Path) -> Vec<(&'a str, &'a str)> {
     let has_name = run_git_raw(worktree, &["config", "user.name"], None, &[], None)
         .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());

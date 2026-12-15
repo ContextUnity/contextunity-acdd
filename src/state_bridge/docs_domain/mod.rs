@@ -19,8 +19,8 @@ use self::specs_check::{
 };
 use self::walk::{collect_scoped_agents_md, compute_docs_digest};
 use super::common::{
-    budget_scored_items, collect_profile_dir_files, collect_spec_collection_entries,
-    combine_file_hashes, compute_specs_digest, open_code_db_readonly, parse_frontmatter_metadata,
+    collect_profile_dir_files, collect_spec_collection_entries, combine_file_hashes,
+    compute_specs_digest, open_code_db_readonly, parse_frontmatter_metadata,
     resolve_worktree_adapter, unsupported_domain_action, DOCS_INSTRUCTIONS_DIRECTIVE,
 };
 use acdd_core::config::Adapter;
@@ -36,6 +36,7 @@ use acdd_core::ports::{
 };
 use acdd_core::subsystems::SubsystemId;
 use acdd_index::pipeline::effective_file_role_classifier;
+use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,11 +56,6 @@ pub struct DocsDomainProvider {
 }
 
 impl DocsDomainProvider {
-    /// Construct a `DocsDomainProvider` bound to `root` and workspace `config`.
-    pub fn new(root: PathBuf, config: Adapter) -> Self {
-        Self::with_code_db(root, config, None)
-    }
-
     /// Construct a `DocsDomainProvider` bound to `root`, workspace `config`, and an optional explicit `code_db` path.
     pub fn with_code_db(root: PathBuf, config: Adapter, code_db: Option<PathBuf>) -> Self {
         Self {
@@ -383,7 +379,7 @@ impl DocsDomainProvider {
         }
 
         let total = items.len();
-        let scored = items
+        let scored: Vec<(u64, Value)> = items
             .into_iter()
             .enumerate()
             .map(|(idx, item)| {
@@ -398,7 +394,12 @@ impl DocsDomainProvider {
                 )
             })
             .collect();
-        Ok(budget_scored_items("invariants", scored, req.max_bytes))
+        Ok(pack_json_lens(
+            [("kind", json!("invariants"))],
+            scored.into_iter(),
+            req.max_bytes,
+        )
+        .0)
     }
 
     fn provide_workspace_config(&self, req: &DomainContextReq) -> Result<Value> {

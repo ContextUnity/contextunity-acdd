@@ -1,7 +1,7 @@
 //! Shared patch wrappers, Git policy, and subsystem patch types for `WorkflowDef`.
 
 use crate::types::{IsolationMode, WorktreeLifecycle};
-use acdd_core::subsystems::SubsystemPreset;
+use acdd_core::subsystems::{SubsystemPreset, SubsystemRegistry};
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,6 +63,18 @@ pub struct GitPolicy {
     pub worktrees: WorktreeLifecycle,
 }
 
+impl GitPolicy {
+    /// Applies the effective isolation; `in_place` runs never own managed worktrees.
+    pub fn apply_isolation(&mut self, isolation: IsolationMode, worktrees: WorktreeLifecycle) {
+        self.isolation = isolation;
+        self.worktrees = if isolation == IsolationMode::InPlace {
+            WorktreeLifecycle::Manual
+        } else {
+            worktrees
+        };
+    }
+}
+
 impl Default for GitPolicy {
     fn default() -> Self {
         Self {
@@ -96,4 +108,45 @@ pub struct SubsystemRegistryPatch {
     pub required: PatchField<BTreeSet<String>>,
     /// Key-wise merge on `domains` (`null` deletes domain toggle).
     pub domains: BTreeMap<String, Option<bool>>,
+}
+
+impl GitPolicy {
+    /// Applies the field-wise `git:` overrides.
+    pub fn merge(&mut self, patch: GitPolicyPatch) {
+        if let Some(v) = patch.isolation {
+            self.isolation = v;
+        }
+        if let Some(v) = patch.worktrees {
+            self.worktrees = v;
+        }
+    }
+}
+
+impl SubsystemRegistryPatch {
+    /// Returns `base` with this patch applied (`null` clears a set, `domains` merges key-wise).
+    pub fn apply(self, base: SubsystemRegistry) -> SubsystemRegistry {
+        let SubsystemRegistry {
+            preset,
+            mut enabled,
+            mut disabled,
+            mut required,
+            mut domains,
+        } = base;
+        self.enabled.apply(&mut enabled, BTreeSet::new);
+        self.disabled.apply(&mut disabled, BTreeSet::new);
+        self.required.apply(&mut required, BTreeSet::new);
+        for (domain, val) in self.domains {
+            match val {
+                None => domains.remove(&domain),
+                Some(b) => domains.insert(domain, b),
+            };
+        }
+        SubsystemRegistry {
+            preset: self.preset.unwrap_or(preset),
+            enabled,
+            disabled,
+            required,
+            domains,
+        }
+    }
 }

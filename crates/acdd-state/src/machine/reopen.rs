@@ -9,8 +9,8 @@ use crate::machine::inputs::ReopenInput;
 use crate::machine::submit::{resolve_parallel_parent, subtree_activation_limit};
 use crate::machine::tree::{collect_shard_root_ancestors, is_precompleted_skip};
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, DependencySatisfiedPatch, GateNodeRecord, NodeKind,
-    NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::contracts::ids::TaskRef;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -20,10 +20,10 @@ fn close_active_claim_at(
     snapshot: &RunGraphSnapshot,
     now_utc: &str,
     node_id: &str,
-    claims: &mut Vec<ClaimOutcomePatch>,
+    transition: &mut TransitionPlan,
 ) {
     if let Some(active) = active_claim_for_node(snapshot, node_id) {
-        claims.push(ClaimOutcomePatch {
+        transition.push_claim_patch(ClaimOutcomePatch {
             node_id: node_id.to_owned(),
             claim_revision: active.claim_revision,
             outcome: ClaimOutcome::Reopened,
@@ -72,12 +72,7 @@ fn reset_container_children<'a>(
             continue;
         }
         watch_ids.insert(child.node_id.as_str());
-        close_active_claim_at(
-            snapshot,
-            now_utc,
-            &child.node_id,
-            &mut transition.claim_patches,
-        );
+        close_active_claim_at(snapshot, now_utc, &child.node_id, transition);
         let ready = !force_pending && admitted_ready < limit;
         if ready {
             admitted_ready += 1;
@@ -87,9 +82,7 @@ fn reset_container_children<'a>(
         } else {
             NodeStatus::Pending
         };
-        transition
-            .node_patches
-            .push(make_reset_patch(child, child_status, ready));
+        transition.push_node_patch(make_reset_patch(child, child_status, ready));
         if child.kind == NodeKind::Container {
             reset_container_children(
                 snapshot,
@@ -101,19 +94,6 @@ fn reset_container_children<'a>(
                 transition,
             );
         }
-    }
-}
-
-fn push_unsatisfied_dep(patches: &mut Vec<DependencySatisfiedPatch>, task_ref: &TaskRef) {
-    if !patches
-        .iter()
-        .any(|d| d.depends_on_ref == *task_ref && !d.satisfied)
-    {
-        patches.push(DependencySatisfiedPatch {
-            depends_on_ref: task_ref.clone(),
-            dependent_task_ref: None,
-            satisfied: false,
-        });
     }
 }
 
@@ -131,7 +111,7 @@ fn reopen_completed_task_dependents<'a>(
     let Some(ref task_ref) = task_node.task_ref else {
         return Ok(());
     };
-    push_unsatisfied_dep(&mut transition.dependency_patches, task_ref);
+    transition.set_dependency_satisfied(task_ref, false);
 
     let mark_patch = |transition: &mut TransitionPlan,
                       node: &GateNodeRecord,
@@ -143,18 +123,13 @@ fn reopen_completed_task_dependents<'a>(
             .any(|p| p.node_id == node.node_id)
         {
             if close {
-                close_active_claim_at(
-                    snapshot,
-                    now_utc,
-                    &node.node_id,
-                    &mut transition.claim_patches,
-                );
+                close_active_claim_at(snapshot, now_utc, &node.node_id, transition);
             }
             let mut p = NodeStatusPatch::status_only(&node.node_id, status);
             if close {
                 p.accepted_tree = Some(None);
             }
-            transition.node_patches.push(p);
+            transition.push_node_patch(p);
         }
     };
 
@@ -188,7 +163,7 @@ fn reopen_completed_task_dependents<'a>(
         watch_ids.insert(dep_task.node_id.as_str());
         if has_active_or_done {
             if dep_task.status == NodeStatus::Completed {
-                push_unsatisfied_dep(&mut transition.dependency_patches, &dep_ref);
+                transition.set_dependency_satisfied(&dep_ref, false);
             }
             mark_patch(transition, dep_task, NodeStatus::Stale, true);
             for child in descendants {
@@ -242,15 +217,8 @@ fn reopen_ancestors<'a>(
                             == is_pre_task_root_node(snapshot, sib))
                 {
                     watch_ids.insert(sib.node_id.as_str());
-                    close_active_claim_at(
-                        snapshot,
-                        now_utc,
-                        &sib.node_id,
-                        &mut transition.claim_patches,
-                    );
-                    transition
-                        .node_patches
-                        .push(make_reset_patch(sib, NodeStatus::Pending, false));
+                    close_active_claim_at(snapshot, now_utc, &sib.node_id, transition);
+                    transition.push_node_patch(make_reset_patch(sib, NodeStatus::Pending, false));
                     if sib.kind == NodeKind::Container {
                         reset_container_children(
                             snapshot,
@@ -280,13 +248,13 @@ fn reopen_ancestors<'a>(
                 };
                 let mut p = NodeStatusPatch::status_only(&parent.node_id, parent_status);
                 p.accepted_tree = Some(None);
-                transition.node_patches.push(p);
+                transition.push_node_patch(p);
             }
         } else if parent.status != NodeStatus::Ready {
             watch_ids.insert(parent.node_id.as_str());
             let mut p = NodeStatusPatch::status_only(&parent.node_id, NodeStatus::Ready);
             p.accepted_tree = Some(None);
-            transition.node_patches.push(p);
+            transition.push_node_patch(p);
         }
         cur = parent;
     }
@@ -311,35 +279,14 @@ pub(crate) fn plan_reopen(
     }
 
     let mut transition = TransitionPlan {
-        preconditions: build_preconditions(snapshot, &[], None),
-        bump_run_generation: true,
-        new_run_status: None,
-        new_root_cycle_count: None,
-        completed_at: None,
-        node_patches: Vec::new(),
-        dependency_patches: Vec::new(),
-        claim_patches: Vec::new(),
-        new_artifacts: Vec::new(),
-        new_blackboard: Vec::new(),
-        blackboard_patches: Vec::new(),
-        new_subtasks: Vec::new(),
-        significant_transition: true,
+        new_root_cycle_count: target.task_ref.is_none().then_some(0),
+        ..TransitionPlan::new(build_preconditions(snapshot, &[], None))
     };
     let mut watch_ids: BTreeSet<&str> = BTreeSet::new();
 
     watch_ids.insert(target.node_id.as_str());
-    if target.task_ref.is_none() {
-        transition.new_root_cycle_count = Some(0);
-    }
-    close_active_claim_at(
-        snapshot,
-        &obs.now_utc,
-        &target.node_id,
-        &mut transition.claim_patches,
-    );
-    transition
-        .node_patches
-        .push(make_reset_patch(target, NodeStatus::Ready, true));
+    close_active_claim_at(snapshot, &obs.now_utc, &target.node_id, &mut transition);
+    transition.push_node_patch(make_reset_patch(target, NodeStatus::Ready, true));
     if target.kind == NodeKind::Container {
         reset_container_children(
             snapshot,
@@ -382,7 +329,7 @@ pub(crate) fn plan_reopen(
             match post.status {
                 NodeStatus::Ready => {
                     watch_ids.insert(post.node_id.as_str());
-                    transition.node_patches.push(NodeStatusPatch::status_only(
+                    transition.push_node_patch(NodeStatusPatch::status_only(
                         &post.node_id,
                         NodeStatus::Pending,
                     ));
@@ -398,15 +345,10 @@ pub(crate) fn plan_reopen(
                         ));
                     }
                     watch_ids.insert(post.node_id.as_str());
-                    close_active_claim_at(
-                        snapshot,
-                        &obs.now_utc,
-                        &post.node_id,
-                        &mut transition.claim_patches,
-                    );
+                    close_active_claim_at(snapshot, &obs.now_utc, &post.node_id, &mut transition);
                     let mut p = NodeStatusPatch::status_only(&post.node_id, NodeStatus::Stale);
                     p.accepted_tree = Some(None);
-                    transition.node_patches.push(p);
+                    transition.push_node_patch(p);
                 }
                 _ => {}
             }
@@ -414,7 +356,9 @@ pub(crate) fn plan_reopen(
     }
 
     let watch_vec: Vec<&str> = watch_ids.into_iter().collect();
-    transition.preconditions = build_preconditions(snapshot, &watch_vec, None);
+    transition
+        .preconditions
+        .expect_snapshot_versions(snapshot, &watch_vec);
     Ok(transition)
 }
 

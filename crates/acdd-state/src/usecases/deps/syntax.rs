@@ -5,7 +5,7 @@ use crate::machine::MachineTaskDep;
 use crate::store::sqlite::SqliteStateReader;
 use crate::types::{RunRecord, RunTombstoneRecord};
 use crate::usecases::config::StateEngineConfig;
-use crate::usecases::lifecycle::{effective_spec_collections, list_all_runs, list_all_tombstones};
+use crate::usecases::lifecycle::{list_all_runs, list_all_tombstones};
 use acdd_core::config::{resolve_effective_state_db_path, resolve_state_db_path, SpecConfig};
 use acdd_core::contracts::ids::{RunId, TaskRef};
 use acdd_core::errors::AcddError;
@@ -167,7 +167,11 @@ pub(super) fn resolve_observation_context(
         canonical_root(config.worktree.as_path()).unwrap_or_else(|_| config.worktree.clone());
     let db_path = config.resolved_state_db_path().0;
     if ws_path == checkout {
-        return Ok((checkout, db_path, effective_spec_collections(config)));
+        return Ok((
+            checkout,
+            db_path,
+            acdd_spec::effective_spec_collections(&config.spec_collections),
+        ));
     }
     let known_primary = owned
         .filter(|list| list.iter().any(|p| p == ws_path))

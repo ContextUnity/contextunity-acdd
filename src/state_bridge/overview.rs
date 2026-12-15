@@ -105,13 +105,15 @@ fn active_runs(root: &Path, adapter: Option<&Adapter>, page: &QueryOptions) -> V
     let Ok(providers) = super::common::build_composite_providers(
         cfg,
         vec![
-            std::sync::Arc::new(super::code_domain::CodeDomainProvider::new(
+            std::sync::Arc::new(super::code_domain::CodeDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
+                None,
             )),
-            std::sync::Arc::new(super::docs_domain::DocsDomainProvider::new(
+            std::sync::Arc::new(super::docs_domain::DocsDomainProvider::with_code_db(
                 root.to_path_buf(),
                 cfg.clone(),
+                None,
             )),
         ],
         None,

@@ -13,4 +13,6 @@ pub(crate) use ctx::{
     coordinator_mentions, eval_node_when, scoped_coordinator_mention, spec_to_json,
     SwarmEvalContext,
 };
-pub(crate) use materialize::{append_gate_subtree, materialize_swarm_container};
+pub(crate) use materialize::{
+    append_gate_subtree, materialize_swarm_container, SwarmMaterialization,
+};

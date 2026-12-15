@@ -116,10 +116,6 @@ pub(crate) fn collect_dependency_receipts(
     receipts
 }
 
-fn latest_pre_task_proof_value(graph: &RunGraphSnapshot) -> Option<serde_json::Value> {
-    latest_pre_task_proof_entry(graph).map(|(_, val)| val)
-}
-
 fn latest_pre_task_proof_entry(graph: &RunGraphSnapshot) -> Option<(String, serde_json::Value)> {
     let completed_pre_nodes: std::collections::BTreeMap<&str, (u32, u32)> = graph
         .nodes
@@ -216,7 +212,7 @@ pub(crate) fn extract_pre_task_slice(
     graph: &RunGraphSnapshot,
     task_ref: &str,
 ) -> Option<serde_json::Value> {
-    let val = latest_pre_task_proof_value(graph)?;
+    let (_, val) = latest_pre_task_proof_entry(graph)?;
     slice_for_task_from_proof(&val, task_ref)
 }
 

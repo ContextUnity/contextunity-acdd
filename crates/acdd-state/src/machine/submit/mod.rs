@@ -17,8 +17,8 @@ use crate::machine::verify::detect_scope_violations;
 use crate::types::{
     ArtifactKind, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic, ClaimOutcome,
     ClaimOutcomePatch, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
-    PredecessorTreeExpectation, RunGraphSnapshot, RunStatus, SubmitAction, TraceStatus,
-    TransitionPlan, ValidatedObservations,
+    PredecessorTreeExpectation, RunGraphSnapshot, SubmitAction, TraceStatus, TransitionPlan,
+    ValidatedObservations,
 };
 use acdd_core::contracts::ids::{GateSelector, NodeCursor, TreeOid, WorkerId};
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -410,19 +410,8 @@ fn evaluate_pass(
     // 6. Compute node, dependency, blackboard, and run transitions.
     let mut watch_ids = vec![node.node_id.as_str()];
     let mut transition = TransitionPlan {
-        preconditions: build_preconditions(snapshot, &watch_ids, Some(node)),
-        bump_run_generation: true,
-        new_run_status: None,
-        new_root_cycle_count: None,
-        completed_at: None,
-        node_patches: Vec::new(),
-        dependency_patches: Vec::new(),
-        claim_patches: Vec::new(),
         new_artifacts,
-        new_blackboard: Vec::new(),
-        blackboard_patches: Vec::new(),
-        new_subtasks: Vec::new(),
-        significant_transition: true,
+        ..TransitionPlan::new(build_preconditions(snapshot, &watch_ids, Some(node)))
     };
 
     let mut complete_patch = NodeStatusPatch::status_only(&node.node_id, NodeStatus::Completed);
@@ -430,7 +419,7 @@ fn evaluate_pass(
     complete_patch.accepted_definition_digest = Some(Some(gate.definition_digest.clone()));
     complete_patch.worker_id = Some(Some(input.worker_id.clone()));
     complete_patch.active_span_id = Some(None);
-    transition.node_patches.push(complete_patch);
+    transition.push_node_patch(complete_patch);
 
     let closes_container = profile.gate_closes_container(snapshot, node, gate);
     let is_leaf_swarm_gate = node.task_ref.is_some() && gate.is_leaf_swarm();
@@ -449,7 +438,7 @@ fn evaluate_pass(
                 node,
                 gate.pass.as_deref(),
                 &mut watch_ids,
-                &mut transition.node_patches,
+                &mut transition,
             )? {
                 PassChainOutcome::Activated => activated_pass_target = true,
                 PassChainOutcome::Exhausted(terminal) => pass_terminal = terminal,
@@ -505,7 +494,7 @@ fn evaluate_pass(
                 parent_gate,
                 &node.node_id,
                 &mut watch_ids,
-                &mut transition.node_patches,
+                &mut transition,
             );
         }
     }
@@ -566,14 +555,18 @@ fn evaluate_pass(
         }
     }
 
-    transition.preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
-    transition.preconditions.required_predecessor_trees = required_predecessor_trees;
-    transition.claim_patches = vec![ClaimOutcomePatch {
+    transition
+        .preconditions
+        .expect_snapshot_versions(snapshot, &watch_ids);
+    transition
+        .preconditions
+        .require_predecessor_trees(required_predecessor_trees);
+    transition.push_claim_patch(ClaimOutcomePatch {
         node_id: node.node_id.clone(),
         claim_revision,
         outcome: ClaimOutcome::Passed,
         ended_at: obs.now_utc.clone(),
-    }];
+    });
     Ok(SubmitEvaluation::Apply(transition))
 }
 
@@ -895,7 +888,7 @@ fn handle_root_receipt_completion(
             "review_summary": input.summary,
         }
     });
-    transition.new_artifacts.push(make_gate_artifact(
+    transition.push_artifact(make_gate_artifact(
         snapshot,
         node,
         ArtifactKind::Receipt,
@@ -906,8 +899,7 @@ fn handle_root_receipt_completion(
     )?);
 
     if gate.pass.is_none() && node.parent_id.is_none() {
-        transition.new_run_status = Some(RunStatus::Completed);
-        transition.completed_at = Some(obs.now_utc.clone());
+        transition.complete_run(&obs.now_utc);
     }
     Ok(())
 }

@@ -9,11 +9,6 @@ use std::{
     path::PathBuf,
 };
 
-fn canonicalize_existing_dir(path: &std::path::Path) -> Result<PathBuf> {
-    let canon = path.canonicalize()?;
-    Ok(canonicalize_macos_var(&canon))
-}
-
 impl Server {
     /// Resolves an explicit worktree using a caller-supplied root [`scanner::Adapter`] when available.
     pub(crate) fn resolve_target_root_and_db_with_adapter(
@@ -21,7 +16,7 @@ impl Server {
         requested_worktree: Option<&str>,
         root_adapter: Option<&scanner::Adapter>,
     ) -> Result<(PathBuf, PathBuf)> {
-        let root = canonicalize_existing_dir(&self.root)?;
+        let root = canonicalize_macos_var(&self.root.canonicalize()?);
         let target = match requested_worktree {
             None => root.clone(),
             Some(requested) => {
@@ -46,9 +41,10 @@ impl Server {
                                 .linked_workspaces
                                 .iter()
                                 .filter_map(|lw| {
-                                    canonicalize_existing_dir(&lw.path)
+                                    lw.path
+                                        .canonicalize()
                                         .ok()
-                                        .map(|p| (lw.name.clone(), p))
+                                        .map(|p| (lw.name.clone(), canonicalize_macos_var(&p)))
                                 })
                                 .collect()
                         })
@@ -177,8 +173,8 @@ fn resolve_explicit_worktree_with_linked(
     linked_workspaces: &[(String, PathBuf)],
     requested: &str,
 ) -> Result<PathBuf> {
-    let root = canonicalize_existing_dir(root)?;
-    let repository = canonicalize_existing_dir(repository)?;
+    let root = canonicalize_macos_var(&root.canonicalize()?);
+    let repository = canonicalize_macos_var(&repository.canonicalize()?);
     if requested == "." {
         return Ok(root);
     }
@@ -196,7 +192,7 @@ fn resolve_explicit_worktree_with_linked(
         };
         match std::fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
-                let canon = canonicalize_existing_dir(&path)?;
+                let canon = canonicalize_macos_var(&path.canonicalize()?);
                 if !is_owned_worktree_path(
                     &canon,
                     &root,
@@ -279,7 +275,7 @@ fn insert_worktree_candidate(
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {}
         Ok(metadata) if metadata.is_dir() => {
-            candidates.insert(canonicalize_existing_dir(path)?);
+            candidates.insert(canonicalize_macos_var(&path.canonicalize()?));
         }
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}

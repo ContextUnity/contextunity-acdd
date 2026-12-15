@@ -9,9 +9,8 @@ use crate::machine::inputs::{
     VerifyEvaluation, VerifyInput,
 };
 use crate::types::{
-    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
-    RunGraphSnapshot, TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan,
-    ValidatedObservations,
+    ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus, RunGraphSnapshot,
+    TraceFinishInput, TraceStartInput, TraceStatus, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::canonical_json_sha256;
@@ -375,11 +374,11 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
     fail_id: &str,
     clear_mid_claims: bool,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) -> Result<&'a GateNodeRecord, AcddError> {
     let target = crate::machine::graph::resolve_relative_gate_target(snapshot, node, fail_id)
         .filter(|t| {
-            !super::tree::is_precompleted_skip(snapshot, node_patches, t)
+            !super::tree::is_precompleted_skip(snapshot, &plan.node_patches, t)
                 && t.status != NodeStatus::Cancelled
         })
         .ok_or_else(|| {
@@ -398,7 +397,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
         true,
         Some(&node.node_id),
         watch_ids,
-        node_patches,
+        plan,
     );
 
     if target.seq_order <= node.seq_order {
@@ -415,7 +414,7 @@ pub(super) fn reset_fail_target_and_intermediates<'a>(
                     clear_mid_claims,
                     Some(&node.node_id),
                     watch_ids,
-                    node_patches,
+                    plan,
                 );
             }
         }
@@ -439,9 +438,9 @@ fn build_mechanical_failure_transition(
         (None, Some(next_cycle), next_cycle >= gate.max_attempts)
     };
 
-    let mut claim_patches = Vec::new();
+    let mut plan = TransitionPlan::new(build_preconditions(snapshot, &[], Some(node)));
     if let Some(active) = active_claim_for_node(snapshot, &node.node_id) {
-        claim_patches.push(ClaimOutcomePatch {
+        plan.push_claim_patch(ClaimOutcomePatch {
             node_id: node.node_id.clone(),
             claim_revision: active.claim_revision,
             outcome: ClaimOutcome::Rejected,
@@ -450,7 +449,6 @@ fn build_mechanical_failure_transition(
     }
 
     let mut watch_ids = vec![node.node_id.as_str()];
-    let mut node_patches = Vec::new();
 
     let cleared_patch = |status: NodeStatus| {
         let mut patch = super::clear_claim_patch(&node.node_id, status, false);
@@ -459,7 +457,7 @@ fn build_mechanical_failure_transition(
     };
 
     if exceeded {
-        node_patches.push(cleared_patch(NodeStatus::Escalated));
+        plan.push_node_patch(cleared_patch(NodeStatus::Escalated));
     } else {
         let target = reset_fail_target_and_intermediates(
             snapshot,
@@ -467,35 +465,23 @@ fn build_mechanical_failure_transition(
             fail_id,
             false,
             &mut watch_ids,
-            &mut node_patches,
+            &mut plan,
         )?;
 
         if target.node_id != node.node_id {
-            node_patches.push(cleared_patch(NodeStatus::Pending));
-        } else {
+            plan.push_node_patch(cleared_patch(NodeStatus::Pending));
+        } else if let Some(mut first) = plan.node_patches.first().cloned() {
             // Self-loop fallback (rare, update cycle_count on target_patch).
-            if let Some(first) = node_patches.first_mut() {
-                first.cycle_count = new_node_cycle_count;
-            }
+            first.cycle_count = new_node_cycle_count;
+            plan.merge_node_patch(first);
         }
     }
 
-    let preconditions = build_preconditions(snapshot, &watch_ids, Some(node));
-
+    plan.preconditions
+        .expect_snapshot_versions(snapshot, &watch_ids);
     Ok(TransitionPlan {
-        preconditions,
-        bump_run_generation: true,
-        new_run_status: None,
         new_root_cycle_count,
-        completed_at: None,
-        node_patches,
-        dependency_patches: Vec::new(),
-        claim_patches,
-        new_artifacts: Vec::new(),
-        new_blackboard: Vec::new(),
-        blackboard_patches: Vec::new(),
-        new_subtasks: Vec::new(),
-        significant_transition: true,
+        ..plan
     })
 }
 

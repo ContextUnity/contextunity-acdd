@@ -18,7 +18,9 @@ use acdd_state::git_ops::integrate::{
     IntegrateTaskReq, RepackWorktreeReq, TaskIntegrationCheckInput,
 };
 use acdd_state::git_ops::snapshot::current_scope_tree;
-use acdd_state::git_ops::worktree::{create_run_worktree, create_task_worktree, CreateWorktreeReq};
+use acdd_state::git_ops::worktree::{
+    create_managed_worktree, create_task_worktree, CreateWorktreeReq,
+};
 use acdd_state::store::sqlite::{schema, SqliteStateBackend};
 use acdd_state::workflow::schema::{HandoffRepackMode, HandoffScopeMode, SavePolicy};
 use acdd_state::workflow::{
@@ -417,13 +419,16 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
     .unwrap_err();
     assert_eq!(main_repack_err.code, ErrorCode::MainBranchProtected);
 
-    let run_wt = create_run_worktree(&CreateWorktreeReq {
-        primary_worktree: primary.clone(),
-        worktree_path: tmp.path().join("run-wt"),
-        branch_name: "milestone/ac005-repack".to_owned(),
-        base_ref: "main".to_owned(),
-        copy_uncommitted_paths: vec![],
-    })
+    let run_wt = create_managed_worktree(
+        &CreateWorktreeReq {
+            primary_worktree: primary.clone(),
+            worktree_path: tmp.path().join("run-wt"),
+            branch_name: "milestone/ac005-repack".to_owned(),
+            base_ref: "main".to_owned(),
+            copy_uncommitted_paths: vec![],
+        },
+        None,
+    )
     .expect("create run worktree");
 
     let run_id = RunId::new("run-repack-01").unwrap();
@@ -578,7 +583,7 @@ fn handoff_scope_mode_and_worktree_repack_matrix() {
         base_ref: "main".into(),
         copy_uncommitted_paths: vec![],
     };
-    let wt = create_run_worktree(&cr).unwrap();
+    let wt = create_managed_worktree(&cr, None).unwrap();
     use acdd_state::usecases::dto::{StartReq, StateCommand as Cmd, StateCommandOutput as Out};
     let start_ep = |g: &str| {
         let Out::Start(st) = eng
@@ -683,13 +688,16 @@ fn archive_spec_rewrites_relative_links_atomically_and_fails_closed_on_broken_li
     super::support::git_cmd(&primary, &["add", "."]);
     super::support::git_cmd(&primary, &["commit", "-m", "seed docs"]);
 
-    let run_wt = create_run_worktree(&CreateWorktreeReq {
-        primary_worktree: primary.clone(),
-        worktree_path: tmp.path().join("run-wt"),
-        branch_name: "milestone/ac005-arch".to_owned(),
-        base_ref: "main".to_owned(),
-        copy_uncommitted_paths: vec![],
-    })
+    let run_wt = create_managed_worktree(
+        &CreateWorktreeReq {
+            primary_worktree: primary.clone(),
+            worktree_path: tmp.path().join("run-wt"),
+            branch_name: "milestone/ac005-arch".to_owned(),
+            base_ref: "main".to_owned(),
+            copy_uncommitted_paths: vec![],
+        },
+        None,
+    )
     .unwrap();
     let run_id = RunId::new("run-arch-01").unwrap();
 

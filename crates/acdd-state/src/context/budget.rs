@@ -30,18 +30,18 @@ pub(crate) const CLAIM_DEFAULT_MAX_BYTES: usize = 10_000;
 /// Opt-in `detail="full"` byte ceiling for `ClaimResp` envelopes (`32 KiB`).
 pub(crate) const CLAIM_FULL_MAX_BYTES: usize = 32_768;
 
-/// Converge `resp.total_bytes` to its exact minimal serialized JSON byte length fixpoint.
-pub(super) fn settle_total_bytes(resp: &mut ClaimResp) -> usize {
-    resp.total_bytes = 0;
-    for _ in 0..4 {
-        let len = estimate_json_bytes(resp);
-        if resp.total_bytes == len {
-            return len;
-        }
-        resp.total_bytes = len;
+fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &str) -> Option<u64> {
+    let obj = contract.as_object_mut()?;
+    let Value::Array(rows) = obj.get_mut(array_key)? else {
+        return None;
+    };
+    rows.pop()?;
+    if rows.is_empty() {
+        obj.remove(array_key);
     }
-    resp.total_bytes = estimate_json_bytes(resp);
-    resp.total_bytes
+    let next = obj.get(omitted_key).and_then(Value::as_u64).unwrap_or(0) + 1;
+    obj.insert(omitted_key.into(), json!(next));
+    Some(next)
 }
 
 /// Validate Tier 1 mandatory budget (`contract` + `guidance` + mandatory envelope) and build initial `ClaimResp`.
@@ -104,7 +104,7 @@ pub(super) fn preflight_mandatory(
         total_bytes: 0,
     };
 
-    let tier1_bytes = settle_total_bytes(&mut resp);
+    let tier1_bytes = resp.settle_total_bytes();
     if tier1_bytes > tier1_cap {
         return Err(AcddError::new(
             ErrorCode::GuidanceBudgetExceeded,
@@ -177,169 +177,169 @@ pub(super) fn add_live_subtask_evidence(
     used
 }
 
-pub(super) fn add_swarm_inputs_evidence(
-    resp: &mut ClaimResp,
-    inputs: Option<&Value>,
-    available: usize,
-    running_bytes: &mut usize,
-) {
-    let Some(inputs_val) = inputs.filter(|v| !v.is_null()) else {
-        return;
-    };
-    let field_bytes = ",\"inputs\":".len() + estimate_json_bytes(inputs_val);
-    if field_bytes <= available {
-        resp.inputs = Some(inputs_val.clone());
-        *running_bytes = estimate_json_bytes(resp);
-        return;
+impl ClaimResp {
+    /// Converge `total_bytes` to its exact minimal serialized JSON byte length fixpoint.
+    pub(super) fn settle_total_bytes(&mut self) -> usize {
+        self.total_bytes = 0;
+        for _ in 0..4 {
+            let len = estimate_json_bytes(self);
+            if self.total_bytes == len {
+                return len;
+            }
+            self.total_bytes = len;
+        }
+        self.total_bytes = estimate_json_bytes(self);
+        self.total_bytes
     }
-    push_unique_omitted(resp, "inputs");
-    *running_bytes = estimate_json_bytes(resp);
-}
+    pub(super) fn add_swarm_inputs_evidence(
+        &mut self,
+        inputs: Option<&Value>,
+        available: usize,
+        running_bytes: &mut usize,
+    ) {
+        let Some(inputs_val) = inputs.filter(|v| !v.is_null()) else {
+            return;
+        };
+        let field_bytes = ",\"inputs\":".len() + estimate_json_bytes(inputs_val);
+        if field_bytes <= available {
+            self.inputs = Some(inputs_val.clone());
+            *running_bytes = estimate_json_bytes(self);
+            return;
+        }
+        self.push_unique_omitted("inputs");
+        *running_bytes = estimate_json_bytes(self);
+    }
 
-fn push_unique_omitted(resp: &mut ClaimResp, section: &str) {
-    if !resp.omitted_sections.iter().any(|s| s == section) {
-        resp.omitted_sections.push(section.to_owned());
-    }
-}
-
-fn upsert_count_omission(resp: &mut ClaimResp, prefix: &str, omitted: u64, total: Option<usize>) {
-    if omitted == 0 {
-        return;
-    }
-    let entry = match total {
-        Some(t) => format!("{prefix} ({omitted} of {t} omitted)"),
-        None => format!("{prefix} ({omitted} omitted)"),
-    };
-    let spaced = format!("{prefix} ");
-    if let Some(slot) = resp
-        .omitted_sections
-        .iter_mut()
-        .find(|s| *s == prefix || s.starts_with(&spaced))
-    {
-        *slot = entry;
-    } else {
-        resp.omitted_sections.push(entry);
-    }
-}
-
-fn pop_contract_array_row(contract: &mut Value, array_key: &str, omitted_key: &str) -> Option<u64> {
-    let obj = contract.as_object_mut()?;
-    let Value::Array(rows) = obj.get_mut(array_key)? else {
-        return None;
-    };
-    rows.pop()?;
-    if rows.is_empty() {
-        obj.remove(array_key);
-    }
-    let next = obj.get(omitted_key).and_then(Value::as_u64).unwrap_or(0) + 1;
-    obj.insert(omitted_key.into(), json!(next));
-    Some(next)
-}
-
-fn pop_projected_attached_spec(resp: &mut ClaimResp, total: Option<usize>) -> bool {
-    let Some(next) = pop_contract_array_row(
-        &mut resp.contract,
-        "attached_specs",
-        "attached_specs_omitted",
-    ) else {
-        return false;
-    };
-    upsert_count_omission(resp, "attached_specs", next, total);
-    true
-}
-
-pub(super) fn add_attached_specs_evidence(
-    resp: &mut ClaimResp,
-    attached: &[crate::types::AttachedSpecRecord],
-    available: usize,
-    full_detail: bool,
-    running_bytes: &mut usize,
-) {
-    if attached.is_empty() {
-        return;
-    }
-    let total = attached.len();
-    let omission_envelope = if resp.omitted_sections.is_empty() {
-        ",\"omitted_sections\":[]".len()
-    } else {
-        1
-    };
-    let max_omitted_label = format!("attached_specs ({total} of {total} omitted)");
-    let min_omission_bytes = ",\"attached_specs_omitted\":".len()
-        + estimate_json_bytes(&total)
-        + omission_envelope
-        + estimate_json_bytes(&max_omitted_label);
-    if available < min_omission_bytes {
-        return;
-    }
-    let cap = available.min(if full_detail { 4_096 } else { 1_536 });
-    let projected = project_attached_specs(attached, cap);
-    let omitted = total.saturating_sub(projected.len()) as u64;
-    if !projected.is_empty() {
-        resp.contract["attached_specs"] = Value::Array(projected);
-    }
-    if omitted > 0 {
-        resp.contract["attached_specs_omitted"] = json!(omitted);
-        upsert_count_omission(resp, "attached_specs", omitted, Some(total));
-    }
-    let max_bytes = running_bytes.saturating_add(available);
-    while resp.contract.get("attached_specs").is_some() && estimate_json_bytes(resp) > max_bytes {
-        if !pop_projected_attached_spec(resp, Some(total)) {
-            break;
+    fn push_unique_omitted(&mut self, section: &str) {
+        if !self.omitted_sections.iter().any(|s| s == section) {
+            self.omitted_sections.push(section.to_owned());
         }
     }
-    *running_bytes = estimate_json_bytes(resp);
-}
 
-fn reclaim_one_optional_item(resp: &mut ClaimResp, relevant_blackboard_total: usize) -> bool {
-    if let Some(lens_key) = resp.context_lenses.keys().next_back().cloned() {
-        resp.context_lenses.shift_remove(&lens_key);
-        push_unique_omitted(resp, &format!("context:{lens_key}"));
-        return true;
+    fn upsert_count_omission(&mut self, prefix: &str, omitted: u64, total: Option<usize>) {
+        if omitted == 0 {
+            return;
+        }
+        let entry = match total {
+            Some(t) => format!("{prefix} ({omitted} of {t} omitted)"),
+            None => format!("{prefix} ({omitted} omitted)"),
+        };
+        let spaced = format!("{prefix} ");
+        if let Some(slot) = self
+            .omitted_sections
+            .iter_mut()
+            .find(|s| *s == prefix || s.starts_with(&spaced))
+        {
+            *slot = entry;
+        } else {
+            self.omitted_sections.push(entry);
+        }
     }
-    if resp.blackboard.pop().is_some() {
-        let total = relevant_blackboard_total.max(resp.blackboard.len() + 1);
-        upsert_count_omission(
-            resp,
-            "blackboard",
-            total.saturating_sub(resp.blackboard.len()) as u64,
-            Some(total),
-        );
-        return true;
+
+    fn pop_projected_attached_spec(&mut self, total: Option<usize>) -> bool {
+        let Some(next) = pop_contract_array_row(
+            &mut self.contract,
+            "attached_specs",
+            "attached_specs_omitted",
+        ) else {
+            return false;
+        };
+        self.upsert_count_omission("attached_specs", next, total);
+        true
     }
-    if resp.dependency_receipts.pop().is_some() {
-        push_unique_omitted(resp, "dependency_receipts");
-        return true;
-    }
-    if resp.pre_task_slice.take().is_some() {
-        push_unique_omitted(resp, "pre_task_slice");
-        return true;
-    }
-    if resp.inputs.take().is_some() {
-        push_unique_omitted(resp, "inputs");
-        return true;
-    }
-    if resp.omitted_proof_pointers.pop().is_some() {
-        return true;
-    }
-    if pop_projected_attached_spec(resp, None) {
-        return true;
-    }
-    if let Some(ref mut findings) = resp.unresolved_findings {
-        if let Some(obj) = findings.as_object_mut() {
-            if obj.remove("failed_trace_log_tail").is_some()
-                && obj.get("findings").is_some_and(|v| !v.is_null())
-            {
-                return true;
+
+    pub(super) fn add_attached_specs_evidence(
+        &mut self,
+        attached: &[crate::types::AttachedSpecRecord],
+        available: usize,
+        full_detail: bool,
+        running_bytes: &mut usize,
+    ) {
+        if attached.is_empty() {
+            return;
+        }
+        let total = attached.len();
+        let omission_envelope = if self.omitted_sections.is_empty() {
+            ",\"omitted_sections\":[]".len()
+        } else {
+            1
+        };
+        let max_omitted_label = format!("attached_specs ({total} of {total} omitted)");
+        let min_omission_bytes = ",\"attached_specs_omitted\":".len()
+            + estimate_json_bytes(&total)
+            + omission_envelope
+            + estimate_json_bytes(&max_omitted_label);
+        if available < min_omission_bytes {
+            return;
+        }
+        let cap = available.min(if full_detail { 4_096 } else { 1_536 });
+        let projected = project_attached_specs(attached, cap);
+        let omitted = total.saturating_sub(projected.len()) as u64;
+        if !projected.is_empty() {
+            self.contract["attached_specs"] = Value::Array(projected);
+        }
+        if omitted > 0 {
+            self.contract["attached_specs_omitted"] = json!(omitted);
+            self.upsert_count_omission("attached_specs", omitted, Some(total));
+        }
+        let max_bytes = running_bytes.saturating_add(available);
+        while self.contract.get("attached_specs").is_some() && estimate_json_bytes(self) > max_bytes
+        {
+            if !self.pop_projected_attached_spec(Some(total)) {
+                break;
             }
         }
-        resp.unresolved_findings = None;
-        push_unique_omitted(resp, "unresolved_findings");
-        return true;
+        *running_bytes = estimate_json_bytes(self);
     }
-    pop_contract_array_row(&mut resp.contract, "subtasks", "subtasks_omitted").is_some()
-}
 
+    fn reclaim_one_optional_item(&mut self, relevant_blackboard_total: usize) -> bool {
+        if let Some(lens_key) = self.context_lenses.keys().next_back().cloned() {
+            self.context_lenses.shift_remove(&lens_key);
+            self.push_unique_omitted(&format!("context:{lens_key}"));
+            return true;
+        }
+        if self.blackboard.pop().is_some() {
+            let total = relevant_blackboard_total.max(self.blackboard.len() + 1);
+            self.upsert_count_omission(
+                "blackboard",
+                total.saturating_sub(self.blackboard.len()) as u64,
+                Some(total),
+            );
+            return true;
+        }
+        if self.dependency_receipts.pop().is_some() {
+            self.push_unique_omitted("dependency_receipts");
+            return true;
+        }
+        if self.pre_task_slice.take().is_some() {
+            self.push_unique_omitted("pre_task_slice");
+            return true;
+        }
+        if self.inputs.take().is_some() {
+            self.push_unique_omitted("inputs");
+            return true;
+        }
+        if self.omitted_proof_pointers.pop().is_some() {
+            return true;
+        }
+        if self.pop_projected_attached_spec(None) {
+            return true;
+        }
+        if let Some(ref mut findings) = self.unresolved_findings {
+            if let Some(obj) = findings.as_object_mut() {
+                if obj.remove("failed_trace_log_tail").is_some()
+                    && obj.get("findings").is_some_and(|v| !v.is_null())
+                {
+                    return true;
+                }
+            }
+            self.unresolved_findings = None;
+            self.push_unique_omitted("unresolved_findings");
+            return true;
+        }
+        pop_contract_array_row(&mut self.contract, "subtasks", "subtasks_omitted").is_some()
+    }
+}
 /// Settle `resp.total_bytes` and unconditionally enforce `response_hard_cap` (plus any serialized
 /// caller envelope budget) by reclaiming optional items first.
 pub(super) fn enforce_hard_cap_with_reclaim(
@@ -349,7 +349,7 @@ pub(super) fn enforce_hard_cap_with_reclaim(
     envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
 ) -> Result<(usize, bool), AcddError> {
     let mut reclaimed = false;
-    let mut settled = settle_total_bytes(resp);
+    let mut settled = resp.settle_total_bytes();
     let exceeds_envelope = |r: &ClaimResp| -> Option<(usize, usize)> {
         envelope_budget.and_then(|eb| {
             let measured = (eb.measure)(r);
@@ -358,11 +358,11 @@ pub(super) fn enforce_hard_cap_with_reclaim(
     };
     while settled > response_hard_cap || exceeds_envelope(resp).is_some() {
         let bb_total = relevant_blackboard_total.max(resp.blackboard.len());
-        if !reclaim_one_optional_item(resp, bb_total) {
+        if !resp.reclaim_one_optional_item(bb_total) {
             break;
         }
         reclaimed = true;
-        settled = settle_total_bytes(resp);
+        settled = resp.settle_total_bytes();
     }
     if let Some((measured, max_bytes)) = exceeds_envelope(resp) {
         return Err(AcddError::new(
@@ -397,16 +397,16 @@ pub(super) fn record_omitted_section(
     if section == "blackboard" {
         if let Some(total) = relevant_blackboard_total {
             let omitted = total.saturating_sub(resp.blackboard.len()) as u64;
-            upsert_count_omission(resp, "blackboard", omitted, Some(total));
+            resp.upsert_count_omission("blackboard", omitted, Some(total));
         }
     } else {
-        push_unique_omitted(resp, section);
+        resp.push_unique_omitted(section);
     }
     let mut reclaimed = false;
     let mut current_bytes = estimate_json_bytes(resp);
     while current_bytes > effective_target_cap {
         let bb_total = relevant_blackboard_total.unwrap_or(resp.blackboard.len());
-        if !reclaim_one_optional_item(resp, bb_total) {
+        if !resp.reclaim_one_optional_item(bb_total) {
             break;
         }
         reclaimed = true;
@@ -425,11 +425,13 @@ pub(super) fn record_omitted_section(
 
 /// Packs scored items into a JSON lens, preserving any prior truncation and
 /// counting the compact envelope and array separators against the byte limit.
-pub fn pack_json_lens(
-    mut envelope: Map<String, Value>,
+pub fn pack_json_lens<K: Into<String>>(
+    envelope: impl IntoIterator<Item = (K, Value)>,
     items: impl ExactSizeIterator<Item = (u64, Value)>,
     max_bytes: usize,
 ) -> (Value, usize) {
+    let mut envelope: Map<String, Value> =
+        envelope.into_iter().map(|(k, v)| (k.into(), v)).collect();
     let total = items.len();
     let already_truncated = envelope.get("truncated").and_then(Value::as_bool) == Some(true);
     envelope.entry("total").or_insert_with(|| json!(total));

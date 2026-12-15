@@ -120,11 +120,6 @@ pub fn resolve_repo_layout(worktree: &Path) -> Result<RepoWorktreeLayout, AcddEr
     })
 }
 
-/// Create a managed run-level worktree under `.worktrees/<run_name>`.
-pub fn create_run_worktree(req: &CreateWorktreeReq) -> Result<CreatedWorktree, AcddError> {
-    create_managed_worktree(req, None)
-}
-
 /// Create a managed task-level worktree under `.worktrees/<run_name>-<task_ref>`, copying
 /// `copy_uncommitted_paths` from `copy_source` (the run worktree) or the primary checkout.
 pub fn create_task_worktree(
@@ -153,7 +148,9 @@ pub(crate) fn ensure_managed_worktree_target_available(
     Ok(target_wt)
 }
 
-pub(crate) fn create_managed_worktree(
+/// Create a managed worktree: a run-level one under `.worktrees/<run_name>` (`copy_source = None`)
+/// or a task-level one copying uncommitted paths from `copy_source`.
+pub fn create_managed_worktree(
     req: &CreateWorktreeReq,
     copy_source: Option<&Path>,
 ) -> Result<CreatedWorktree, AcddError> {

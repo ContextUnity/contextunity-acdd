@@ -3,7 +3,7 @@
 use crate::git_ops::commit::find_claim_commit_in_range;
 use crate::git_ops::snapshot::current_scope_tree;
 use crate::git_ops::worktree::RepoWorktreeLayout;
-use crate::machine::{MachineGateDef, MachineProfileInput};
+use crate::machine::MachineGateDef;
 use crate::observability::build_completed_run_digest;
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
@@ -14,9 +14,8 @@ use crate::usecases::archive_notes::{build_archive_render_input, build_provision
 use crate::usecases::config::StateEngineConfig;
 use crate::usecases::dto::SubmitReq;
 use crate::usecases::lifecycle::{
-    build_tombstone_cleanup_manifest_from_snapshot, compute_archive_relpath,
-    effective_spec_collections, owning_collection_for, parse_spec_in_collections,
-    read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
+    build_tombstone_cleanup_manifest_from_snapshot, compute_archive_relpath, owning_collection_for,
+    parse_spec_in_collections, read_confined_utf8, resume_pending_tombstone_cleanups_dyn,
 };
 use acdd_core::config::{SpecConfig, CLAIM_TRAILER_KEY};
 use acdd_core::contracts::ids::{CommitOid, TreeOid};
@@ -87,7 +86,7 @@ pub(super) fn probe_interrupted_archive(
             ),
         )
     })?;
-    let collections = effective_spec_collections(config);
+    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
     let existing_doc = parse_spec_in_collections(
         existing_str,
         &collections,
@@ -345,15 +344,6 @@ fn archive_tasks_match_expected(
     true
 }
 
-pub(super) fn relax_need_for_node(profile: &mut MachineProfileInput, gate_id: &str) {
-    for gate in &mut profile.gates {
-        if gate.id.as_str() == gate_id {
-            gate.need.clear();
-            gate.save.clear_immutable();
-        }
-    }
-}
-
 fn load_spec_for_tombstone(
     primary: &Path,
     target_worktree: &Path,
@@ -470,7 +460,7 @@ pub(super) fn finalize_with_prune(
             cleanup_manifest = extra_spec_entries;
         }
     }
-    let collections = effective_spec_collections(config);
+    let collections = acdd_spec::effective_spec_collections(&config.spec_collections);
     let spec_doc = load_spec_for_tombstone(
         primary,
         target_worktree,

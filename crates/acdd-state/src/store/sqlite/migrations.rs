@@ -104,12 +104,8 @@ fn table_has_column(
     Ok(false)
 }
 
-fn runs_has_column(conn: &Connection, col_name: &str, step_label: &str) -> Result<bool, AcddError> {
-    table_has_column(conn, "runs", col_name, step_label)
-}
-
 fn apply_v2(conn: &Connection) -> Result<(), AcddError> {
-    if !runs_has_column(conn, "spec_id", "v2")? {
+    if !table_has_column(conn, "runs", "spec_id", "v2")? {
         conn.execute("ALTER TABLE runs ADD COLUMN spec_id TEXT", [])
             .map_err(|err| {
                 AcddError::new(
@@ -122,7 +118,7 @@ fn apply_v2(conn: &Connection) -> Result<(), AcddError> {
 }
 
 fn apply_v3(conn: &Connection) -> Result<(), AcddError> {
-    if !runs_has_column(conn, "attached_specs_json", "v3")? {
+    if !table_has_column(conn, "runs", "attached_specs_json", "v3")? {
         conn.execute(
             "ALTER TABLE runs ADD COLUMN attached_specs_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(attached_specs_json))",
             [],

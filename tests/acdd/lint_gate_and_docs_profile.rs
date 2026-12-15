@@ -3,10 +3,10 @@ use crate::common::Workspace;
 use acdd_core::contracts::ids::WorkerId;
 use acdd_core::errors::ErrorCode;
 use acdd_core::ports::{DomainCheckReq, FreshnessObservation};
+use acdd_state::context::render_claim_prompt_markdown;
 use acdd_state::types::{NodeStatus, RunStatus, SubmitAction};
 use acdd_state::usecases::dto::{ClaimReq, StartReq, SubmitReq, VerifyReq};
 use acdd_state::usecases::{StateCommand, StateCommandOutput, StateEngine};
-use contextunity_acdd::format::render_claim_markdown;
 use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
@@ -285,7 +285,7 @@ scope: [src/core/scoped.rs]
         .find(|i| i["id"] == "INV-TEST-CORE")
         .expect("INV-TEST-CORE in docs.invariants");
     assert_eq!(core_inv["enforced"], true);
-    let rendered_claim = render_claim_markdown(&c_build);
+    let rendered_claim = render_claim_prompt_markdown(&c_build, None);
     assert!(
         rendered_claim.contains("INV-TEST-CORE` [ENFORCED]"),
         "expected [ENFORCED] badge in ClaimResp markdown:\n{rendered_claim}"

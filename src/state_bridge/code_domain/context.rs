@@ -1,10 +1,9 @@
 use super::super::common::{
-    budget_scored_items, collect_active_diff_paths, collect_memory_owner_overlaps,
-    open_code_db_readonly, open_strict_readonly_code_snapshot, resolve_worktree_adapter,
-    truncate_single_line, CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS,
-    CODE_SYMBOLS_MAX_SIG_CHARS, CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD,
-    CODE_TESTS_LENS_PAGE_SIZE, CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS,
-    CODE_TESTS_PER_FILE_GRAPH_LIMIT,
+    collect_active_diff_paths, collect_memory_owner_overlaps, open_code_db_readonly,
+    open_strict_readonly_code_snapshot, resolve_worktree_adapter, truncate_single_line,
+    CODE_EXTERNAL_CALLERS_MAX_ITEMS, CODE_SYMBOLS_MAX_ITEMS, CODE_SYMBOLS_MAX_SIG_CHARS,
+    CODE_SYMBOLS_SMALL_FILE_PRIVATE_THRESHOLD, CODE_TESTS_LENS_PAGE_SIZE,
+    CODE_TESTS_LENS_SCOPED_FILE_LIMIT, CODE_TESTS_MAX_ITEMS, CODE_TESTS_PER_FILE_GRAPH_LIMIT,
 };
 use super::common::{
     collect_deleted_scoped_files, collect_git_diff_paths, collect_scoped_worktree_files,
@@ -23,6 +22,7 @@ use acdd_index::db::{CodeMapReader, LiveSourceOverlay};
 use acdd_index::languages;
 use acdd_index::models::tags::NodeKind;
 use acdd_index::models::{Facts, Node};
+use acdd_state::context::budget::pack_json_lens;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -318,7 +318,12 @@ impl CodeDomainProvider {
         items.extend(rrf_items);
         items.sort_by_key(|a| std::cmp::Reverse(a.0));
         items.truncate(CODE_SYMBOLS_MAX_ITEMS);
-        Ok(budget_scored_items("symbols", items, req.max_bytes))
+        Ok(pack_json_lens(
+            [("kind", json!("symbols"))],
+            items.into_iter(),
+            req.max_bytes,
+        )
+        .0)
     }
 
     pub(super) fn provide_tests(&self, req: &DomainContextReq) -> Result<Value> {
@@ -344,7 +349,7 @@ impl CodeDomainProvider {
                 (score, val)
             })
             .collect();
-        Ok(budget_scored_items("tests", items, req.max_bytes))
+        Ok(pack_json_lens([("kind", json!("tests"))], items.into_iter(), req.max_bytes).0)
     }
 
     pub(super) fn provide_external_callers(&self, req: &DomainContextReq) -> Result<Value> {
@@ -474,10 +479,7 @@ impl CodeDomainProvider {
             envelope.insert("total".to_owned(), json!(total_items));
             envelope.insert("truncated".to_owned(), json!(true));
         }
-        Ok(
-            acdd_state::context::budget::pack_json_lens(envelope, items.into_iter(), req.max_bytes)
-                .0,
-        )
+        Ok(pack_json_lens(envelope, items.into_iter(), req.max_bytes).0)
     }
 
     pub(super) fn provide_edit_pulse(&self, req: &DomainContextReq) -> Result<Value> {
@@ -488,7 +490,12 @@ impl CodeDomainProvider {
                 collect_scoped_worktree_files(&req.worktree, &req.admitted_scope, &req.path_policy);
         }
         if target_paths.is_empty() {
-            return Ok(budget_scored_items("edit_pulse", Vec::new(), req.max_bytes));
+            return Ok(pack_json_lens(
+                [("kind", json!("edit_pulse"))],
+                Vec::new().into_iter(),
+                req.max_bytes,
+            )
+            .0);
         }
 
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
@@ -544,7 +551,12 @@ impl CodeDomainProvider {
             ));
         }
         items.sort_by_key(|a| std::cmp::Reverse(a.0));
-        Ok(budget_scored_items("edit_pulse", items, req.max_bytes))
+        Ok(pack_json_lens(
+            [("kind", json!("edit_pulse"))],
+            items.into_iter(),
+            req.max_bytes,
+        )
+        .0)
     }
 }
 

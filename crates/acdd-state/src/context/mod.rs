@@ -21,7 +21,7 @@ use crate::machine::schedule::{contended_task_nodes, ScopeContention::Reserved};
 use crate::machine::{container_scope, graph::find_shard_root};
 use crate::types::{BlackboardListReq, BlackboardStatus, ClaimOutcome, NodeKind};
 use crate::workflow::{ProofDef, ProofKind};
-use acdd_core::contracts::ids::{NodeCursor, TreeOid};
+use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::AcddError;
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::fs::canonicalize_macos_var;
@@ -185,13 +185,6 @@ impl GateContextAssembler {
         })
     }
 
-    /// Validate Tier 1 mandatory budget (`contract` + `guidance` + mandatory envelope) and build initial `ClaimResp`.
-    pub(crate) fn preflight_mandatory(
-        req: &ClaimContextRequest,
-    ) -> Result<(ClaimResp, NodeCursor, usize), AcddError> {
-        budget::preflight_mandatory(req)
-    }
-
     /// Assemble `ClaimResp` under the strict 6-tier budget reservation order (`GuidanceBudgetExceeded` on Tier 1 or response hard-cap overflow).
     pub fn assemble(
         req: &ClaimContextRequest,
@@ -217,20 +210,18 @@ impl GateContextAssembler {
         inputs: Option<&serde_json::Value>,
         envelope_budget: Option<&crate::usecases::config::ClaimEnvelopeBudget>,
     ) -> Result<ClaimResp, AcddError> {
-        let (mut resp, node_cursor, mut running_bytes) = Self::preflight_mandatory(req)?;
+        let (mut resp, node_cursor, mut running_bytes) = budget::preflight_mandatory(req)?;
         let response_hard_cap = req.effective_hard_max_bytes();
         let optional_target_cap = req.optional_target_cap();
         let target_cap = req.omitted_budget_cap(running_bytes);
 
-        budget::add_attached_specs_evidence(
-            &mut resp,
+        resp.add_attached_specs_evidence(
             &req.run.attached_specs,
             optional_target_cap.saturating_sub(running_bytes),
             req.full_detail,
             &mut running_bytes,
         );
-        budget::add_swarm_inputs_evidence(
-            &mut resp,
+        resp.add_swarm_inputs_evidence(
             inputs,
             optional_target_cap.saturating_sub(running_bytes),
             &mut running_bytes,

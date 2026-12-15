@@ -5,21 +5,16 @@ use acdd_state::context::{render_claim_prompt_markdown, ClaimResp};
 use acdd_state::types::{GateNodeRecord, RunRecord};
 use acdd_state::usecases::{
     ListResp, NextResp, ShowResp, StartResp, StateCommandOutput, StateQueryOutput, StatusResp,
-    SubmitResp, VerifyResp,
+    VerifyResp,
 };
 use acdd_state::workflow::{GateDispatchInfo, RoleExecutionMode};
 use serde::Serialize;
 use serde_json::Value;
 
-/// Render a [`ClaimResp`] via canonical `acdd_state::context::render_claim_prompt_markdown`.
-pub fn render_claim_markdown(claim: &ClaimResp) -> String {
-    render_claim_prompt_markdown(claim, None)
-}
-
 /// Render a [`VerifyResp`] as readable Markdown (`ADR-0006`).
 pub fn render_verify_markdown(verify: &VerifyResp) -> String {
-    let mut out = super::core::render_serializable(
-        verify,
+    let mut out = super::core::render_markdown(
+        &serde_json::to_value(verify).unwrap_or(Value::Null),
         &format!("Gate Verification: {}", verify.node_cursor),
     );
     let passed_diags: Vec<&str> = verify
@@ -37,23 +32,18 @@ pub fn render_verify_markdown(verify: &VerifyResp) -> String {
     out
 }
 
-/// Render a [`SubmitResp`] as readable Markdown (`ADR-0006`).
-pub fn render_submit_markdown(submit: &SubmitResp) -> String {
-    super::core::render_serializable(submit, &format!("Gate Submission: {}", submit.node_cursor))
-}
-
 /// Render a [`StateCommandOutput`] as readable Markdown (`ADR-0006`).
 pub fn render_state_command_markdown(output: &StateCommandOutput, title: &str) -> String {
     match output {
-        StateCommandOutput::Claim(claim) => render_claim_markdown(claim),
+        StateCommandOutput::Claim(claim) => render_claim_prompt_markdown(claim, None),
         StateCommandOutput::Start(start) => render_start_markdown(start),
         StateCommandOutput::Verify(verify) => render_verify_markdown(verify),
-        StateCommandOutput::Submit(submit) => render_submit_markdown(submit),
+        StateCommandOutput::Submit(submit) => super::core::render_markdown(
+            &serde_json::to_value(submit).unwrap_or(Value::Null),
+            &format!("Gate Submission: {}", submit.node_cursor),
+        ),
         StateCommandOutput::BlackboardPost(resp) => {
-            super::coordination::render_blackboard_markdown(
-                &serde_json::json!({ "message": resp.entry }),
-                title,
-            )
+            super::core::render_markdown(&serde_json::json!({ "message": resp.entry }), title)
         }
         StateCommandOutput::CallPluginTool(resp) => {
             super::coordination::render_plugin_tool_markdown(&resp.tool_name, &resp.output)
@@ -85,7 +75,7 @@ pub fn render_state_query_markdown(
                     "limit": resp.limit, "offset": resp.offset,
                 }
             });
-            super::coordination::render_blackboard_markdown(&val, title)
+            super::core::render_markdown(&val, title)
         }
         StateQueryOutput::BlackboardWait(resp) => {
             let val = serde_json::json!({
@@ -94,13 +84,16 @@ pub fn render_state_query_markdown(
                 "last_seq": resp.last_seq,
                 "timed_out": resp.timed_out,
             });
-            super::coordination::render_blackboard_markdown(&val, title)
+            super::core::render_markdown(&val, title)
         }
         StateQueryOutput::Observability(resp) => match resp.prometheus_text {
             Some(ref prom) => format!("# Observability\n\n```text\n{prom}\n```\n"),
-            None => super::core::render_serializable(&resp.snapshot, "Observability"),
+            None => super::core::render_markdown(
+                &serde_json::to_value(&resp.snapshot).unwrap_or(Value::Null),
+                "Observability",
+            ),
         },
-        StateQueryOutput::Context(claim) => render_claim_markdown(claim),
+        StateQueryOutput::Context(claim) => render_claim_prompt_markdown(claim, None),
         StateQueryOutput::Roadmap(resp) => {
             super::roadmap::render_roadmap_markdown(resp, roadmap_detail)
         }
@@ -446,7 +439,7 @@ fn render_show_markdown(resp: &ShowResp) -> String {
     if let Some(ref preview_val) = resp.context_preview {
         if let Ok(claim) = serde_json::from_value::<ClaimResp>(preview_val.clone()) {
             out.push('\n');
-            out.push_str(&render_claim_markdown(&claim));
+            out.push_str(&render_claim_prompt_markdown(&claim, None));
         } else {
             out.push('\n');
             out.push_str(&super::core::render_markdown(

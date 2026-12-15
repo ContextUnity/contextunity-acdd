@@ -3,7 +3,7 @@
 use super::enums::{
     BlackboardStatus, CheckResultRecord, ClaimOutcome, NodeStatus, RunStatus, TraceStatus,
 };
-use super::records::{BlackboardRecord, GateArtifactRecord, SubtaskRecord};
+use super::records::{BlackboardRecord, GateArtifactRecord, RunGraphSnapshot, SubtaskRecord};
 use acdd_core::contracts::ids::{CommitOid, RunId, TaskRef, TreeOid, WorkerId};
 use acdd_spec::{ExtendedScopeEntry, InvariantsState};
 use schemars::JsonSchema;
@@ -187,6 +187,147 @@ pub struct TransitionPlan {
     pub significant_transition: bool,
 }
 
+impl StoragePreconditions {
+    /// Expects `exp.node_id` at its version unless that node is already covered.
+    pub fn expect_node_version(&mut self, exp: NodeVersionExpectation) {
+        if !self
+            .expected_node_versions
+            .iter()
+            .any(|e| e.node_id == exp.node_id)
+        {
+            self.expected_node_versions.push(exp);
+        }
+    }
+
+    /// Expects the snapshot version of each existing node in `node_ids`, in first-seen order.
+    pub fn expect_snapshot_versions(&mut self, snapshot: &RunGraphSnapshot, node_ids: &[&str]) {
+        for &id in node_ids {
+            if let Some(n) = snapshot.nodes.iter().find(|n| n.node_id == id) {
+                self.expect_node_version(NodeVersionExpectation {
+                    node_id: n.node_id.clone(),
+                    expected_version: n.node_version,
+                });
+            }
+        }
+    }
+
+    /// Replaces the `need:` predecessor accepted-tree expectations.
+    pub fn require_predecessor_trees(&mut self, trees: Vec<PredecessorTreeExpectation>) {
+        self.required_predecessor_trees = trees;
+    }
+}
+
+impl TransitionPlan {
+    /// Generation-bumping, significant plan guarded by `preconditions`, with no mutations yet.
+    pub fn new(preconditions: StoragePreconditions) -> Self {
+        Self {
+            preconditions,
+            bump_run_generation: true,
+            new_run_status: None,
+            new_root_cycle_count: None,
+            completed_at: None,
+            node_patches: Vec::new(),
+            dependency_patches: Vec::new(),
+            claim_patches: Vec::new(),
+            new_artifacts: Vec::new(),
+            new_blackboard: Vec::new(),
+            blackboard_patches: Vec::new(),
+            new_subtasks: Vec::new(),
+            significant_transition: true,
+        }
+    }
+
+    /// Appends a node patch.
+    pub fn push_node_patch(&mut self, patch: NodeStatusPatch) {
+        self.node_patches.push(patch);
+    }
+
+    /// Replaces the pending patch for the same node, or appends it when none exists.
+    pub fn merge_node_patch(&mut self, patch: NodeStatusPatch) {
+        match self
+            .node_patches
+            .iter_mut()
+            .find(|p| p.node_id == patch.node_id)
+        {
+            Some(existing) => *existing = patch,
+            None => self.node_patches.push(patch),
+        }
+    }
+
+    /// Sets the pending status of `node_id`, adding a status-only patch when none exists.
+    pub fn set_node_status(&mut self, node_id: &str, status: NodeStatus) {
+        match self.node_patches.iter_mut().find(|p| p.node_id == node_id) {
+            Some(existing) => existing.new_status = status,
+            None => self
+                .node_patches
+                .push(NodeStatusPatch::status_only(node_id, status)),
+        }
+    }
+
+    /// Appends a claim outcome patch.
+    pub fn push_claim_patch(&mut self, patch: ClaimOutcomePatch) {
+        self.claim_patches.push(patch);
+    }
+
+    /// Records `satisfied` for dependents of `task_ref` once, regardless of how often it is requested.
+    pub fn set_dependency_satisfied(&mut self, task_ref: &TaskRef, satisfied: bool) {
+        if !self
+            .dependency_patches
+            .iter()
+            .any(|d| d.depends_on_ref == *task_ref && d.satisfied == satisfied)
+        {
+            self.dependency_patches.push(DependencySatisfiedPatch {
+                depends_on_ref: task_ref.clone(),
+                dependent_task_ref: None,
+                satisfied,
+            });
+        }
+    }
+
+    /// Appends a gate artifact record.
+    pub fn push_artifact(&mut self, artifact: GateArtifactRecord) {
+        self.new_artifacts.push(artifact);
+    }
+
+    /// Appends a blackboard record.
+    pub fn push_blackboard(&mut self, record: BlackboardRecord) {
+        self.new_blackboard.push(record);
+    }
+
+    /// Appends subtask records inserted or updated by this transition.
+    pub fn extend_subtasks(&mut self, subtasks: impl IntoIterator<Item = SubtaskRecord>) {
+        self.new_subtasks.extend(subtasks);
+    }
+
+    /// Appends an existing-blackboard status patch.
+    pub fn push_blackboard_patch(&mut self, patch: BlackboardStatusPatch) {
+        self.blackboard_patches.push(patch);
+    }
+
+    /// Completes the run at `now_utc`.
+    pub fn complete_run(&mut self, now_utc: &str) {
+        self.new_run_status = Some(RunStatus::Completed);
+        self.completed_at = Some(now_utc.to_owned());
+    }
+
+    /// Folds a parallel-barrier failure plan into this plan, reporting each newly `Ready` node.
+    pub fn absorb_barrier(&mut self, barrier: Self, mut on_ready: impl FnMut(&str)) {
+        for exp in barrier.preconditions.expected_node_versions {
+            self.preconditions.expect_node_version(exp);
+        }
+        for patch in barrier.node_patches {
+            if patch.new_status == NodeStatus::Ready {
+                on_ready(&patch.node_id);
+            }
+            self.merge_node_patch(patch);
+        }
+        self.claim_patches = barrier.claim_patches;
+        self.new_artifacts.extend(barrier.new_artifacts);
+        self.new_run_status = barrier.new_run_status;
+        self.completed_at = barrier.completed_at;
+    }
+}
+
 /// Validated imperative-shell observations fed into the pure state machine.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ValidatedObservations {
@@ -294,4 +435,79 @@ pub struct TraceFinishInput {
     pub candidate_tree_after: Option<TreeOid>,
     /// UTC ISO-8601 finish timestamp.
     pub finished_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_plan() -> TransitionPlan {
+        TransitionPlan {
+            preconditions: StoragePreconditions {
+                expected_run_generation: 1,
+                expected_node_versions: Vec::new(),
+                expected_claim_revision: None,
+                expected_contract_revision: None,
+                expected_worker_id: None,
+                required_predecessor_trees: Vec::new(),
+            },
+            bump_run_generation: false,
+            new_run_status: None,
+            new_root_cycle_count: None,
+            completed_at: None,
+            node_patches: Vec::new(),
+            dependency_patches: Vec::new(),
+            claim_patches: Vec::new(),
+            new_artifacts: Vec::new(),
+            new_blackboard: Vec::new(),
+            blackboard_patches: Vec::new(),
+            new_subtasks: Vec::new(),
+            significant_transition: false,
+        }
+    }
+
+    #[test]
+    fn owner_mutators_dedupe_and_merge() {
+        let task = TaskRef::new("t1").unwrap();
+        let mut plan = empty_plan();
+        plan.set_node_status("n", NodeStatus::Ready);
+        plan.set_node_status("n", NodeStatus::Completed);
+        plan.merge_node_patch(NodeStatusPatch::status_only("n", NodeStatus::Stale));
+        plan.merge_node_patch(NodeStatusPatch::status_only("m", NodeStatus::Pending));
+        assert_eq!(plan.node_patches.len(), 2);
+        assert_eq!(plan.node_patches[0].new_status, NodeStatus::Stale);
+
+        plan.set_dependency_satisfied(&task, false);
+        plan.set_dependency_satisfied(&task, false);
+        plan.set_dependency_satisfied(&task, true);
+        assert_eq!(plan.dependency_patches.len(), 2);
+
+        let exp = |v| NodeVersionExpectation {
+            node_id: "n".to_owned(),
+            expected_version: v,
+        };
+        plan.preconditions.expect_node_version(exp(1));
+        plan.preconditions.expect_node_version(exp(2));
+        assert_eq!(plan.preconditions.expected_node_versions, vec![exp(1)]);
+
+        plan.complete_run("now");
+        assert_eq!(plan.new_run_status, Some(RunStatus::Completed));
+        assert_eq!(plan.completed_at.as_deref(), Some("now"));
+    }
+
+    #[test]
+    fn absorb_barrier_reports_ready_nodes_and_adopts_outcome() {
+        let mut plan = empty_plan();
+        plan.set_node_status("a", NodeStatus::Pending);
+        let mut barrier = empty_plan();
+        barrier.set_node_status("a", NodeStatus::Ready);
+        barrier.set_node_status("b", NodeStatus::Pending);
+        barrier.complete_run("t");
+        let mut ready = Vec::new();
+        plan.absorb_barrier(barrier, |id| ready.push(id.to_owned()));
+        assert_eq!(ready, ["a"]);
+        assert_eq!(plan.node_patches.len(), 2);
+        assert_eq!(plan.node_patches[0].new_status, NodeStatus::Ready);
+        assert_eq!(plan.new_run_status, Some(RunStatus::Completed));
+    }
 }

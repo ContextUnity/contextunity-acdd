@@ -26,8 +26,8 @@ pub use runs::{
 };
 pub(crate) use specs::auto_select_ready_cursor_in;
 pub use specs::{
-    auto_select_context_cursor, auto_select_ready_cursor, effective_spec_collections,
-    parse_cursor_for_snapshot, parse_profile_from_run, to_machine_profile,
+    auto_select_context_cursor, auto_select_ready_cursor, parse_cursor_for_snapshot,
+    parse_profile_from_run, to_machine_profile,
 };
 pub(crate) use specs::{
     compute_archive_relpath, owning_collection_for, parse_spec_in_collections,

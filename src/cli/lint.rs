@@ -103,10 +103,10 @@ fn trimmed_rule_ids(rule: Option<Vec<String>>) -> Option<Vec<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-pub(super) fn run(ctx: &CliCodeCtx<'_>, mut args: LintArgs) -> Result<LintOutput> {
-    if let Some(LintCommand::Eval { rule }) = args.subcommand.take() {
+pub(super) fn run(ctx: &CliCodeCtx<'_>, args: LintArgs) -> Result<LintOutput> {
+    if let Some(LintCommand::Eval { rule }) = &args.subcommand {
         require_subsystem(ctx.adapter, SubsystemId::Code)?;
-        let rule_ids = trimmed_rule_ids(rule);
+        let rule_ids = trimmed_rule_ids(rule.clone());
         let snapshot = ctx.services.open_strict_readonly_codemap();
         let val = db_lint::eval_rules(&db_lint::RuleEvalRequest {
             reader: snapshot.as_ref().map(|s| s.reader()),

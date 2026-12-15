@@ -1,4 +1,5 @@
 use crate::format::{self, BoundedPresentation, DiscoveryKind, OperationKind, OutputFormat};
+use acdd_core::format::estimate_json_bytes;
 use acdd_core::response::{ResponsePolicy, MAX_OUTPUT_BYTES};
 use rmcp::model::{CallToolResult, ContentBlock};
 use serde_json::{json, Value};
@@ -79,7 +80,9 @@ pub(crate) fn result_for_presented(
                 explain,
                 discovery,
             },
-            &success_text_bytes,
+            &|text: &str| {
+                estimate_json_bytes(&CallToolResult::success(vec![ContentBlock::text(text)]))
+            },
         ) {
             BoundedPresentation::Ok(rendered) => {
                 CallToolResult::success(vec![ContentBlock::text(rendered)])
@@ -220,7 +223,7 @@ pub(crate) fn invalid_format(value: &Value, policy: &ResponsePolicy) -> CallTool
             })
             .to_string(),
         )]);
-        if serialized_bytes(&result) <= budget {
+        if estimate_json_bytes(&result) <= budget {
             return result;
         }
         if !matches!(value, Value::String(_)) || preview_chars == 0 {
@@ -273,21 +276,10 @@ pub(crate) fn effective_budget(policy: &ResponsePolicy) -> usize {
     policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE
 }
 
-pub(crate) fn success_text_bytes(text: &str) -> usize {
-    let result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    serialized_bytes(&result)
-}
-
-/// Computes the exact serialized JSON byte length of an MCP tool result.
-pub(crate) fn serialized_bytes(result: &CallToolResult) -> usize {
-    let mut counter = acdd_core::format::JsonByteCounter::default();
-    serde_json::to_writer(&mut counter, result).map_or(usize::MAX, |()| counter.0)
-}
-
 /// Clamps an arbitrary MCP `CallToolResult` to the configured `policy.max_output_bytes` ceiling.
 pub fn enforce(result: CallToolResult, policy: &ResponsePolicy) -> CallToolResult {
     let budget = policy.max_output_bytes.clamp(1024, MAX_OUTPUT_BYTES) - ENVELOPE_RESERVE;
-    if serialized_bytes(&result) <= budget {
+    if estimate_json_bytes(&result) <= budget {
         return result;
     }
     let text = result
@@ -319,7 +311,7 @@ fn bounded_error(message: &str, budget: usize) -> CallToolResult {
             message.to_owned()
         };
         let result = CallToolResult::error(vec![ContentBlock::text(text)]);
-        if serialized_bytes(&result) <= budget || end == 0 {
+        if estimate_json_bytes(&result) <= budget || end == 0 {
             return result;
         }
         end /= 2;
@@ -459,7 +451,10 @@ mod tests {
         let value = json!({"message":"quotes: \"; slash: \\; newline: \n; unicode: λ", "items":[1, true, null]});
         let text = value.to_string();
         let actual = CallToolResult::success(vec![ContentBlock::text(text.clone())]);
-        assert_eq!(success_text_bytes(&text), serialized_bytes(&actual));
+        assert_eq!(
+            estimate_json_bytes(&actual),
+            serde_json::to_string(&actual).unwrap().len()
+        );
     }
 
     #[test]
@@ -574,7 +569,7 @@ mod tests {
             &policy,
             OutputFormat::Json,
         );
-        assert!(serialized_bytes(&res) <= MAX_OUTPUT_BYTES - 256);
+        assert!(estimate_json_bytes(&res) <= MAX_OUTPUT_BYTES - 256);
         assert_ne!(res.is_error, Some(true), "{res:?}");
         let wire = serde_json::to_value(res).unwrap();
         let payload: Value =
@@ -598,7 +593,7 @@ mod tests {
                 format,
             );
             assert_ne!(r.is_error, Some(true), "{format:?}: {r:?}");
-            assert!(serialized_bytes(&r) <= MAX_OUTPUT_BYTES - 256);
+            assert!(estimate_json_bytes(&r) <= MAX_OUTPUT_BYTES - 256);
             assert!(r.content[0]
                 .as_text()
                 .unwrap()
@@ -612,7 +607,7 @@ mod tests {
             OutputFormat::Json,
         );
         assert_eq!(err_res.is_error, Some(true));
-        assert!(serialized_bytes(&err_res) <= MAX_OUTPUT_BYTES - 256);
+        assert!(estimate_json_bytes(&err_res) <= MAX_OUTPUT_BYTES - 256);
 
         let fitting_text = "λ".repeat(36_000);
         let fitting = result_with_format(
@@ -624,7 +619,7 @@ mod tests {
             OutputFormat::Json,
         );
         assert_ne!(fitting.is_error, Some(true), "{fitting:?}");
-        assert!(serialized_bytes(&fitting) <= MAX_OUTPUT_BYTES - 256);
+        assert!(estimate_json_bytes(&fitting) <= MAX_OUTPUT_BYTES - 256);
 
         let low = ResponsePolicy {
             max_output_bytes: 4_096,
@@ -636,7 +631,7 @@ mod tests {
             OutputFormat::Json,
         );
         assert_eq!(low_err.is_error, Some(true));
-        assert!(serialized_bytes(&low_err) <= 4_096 - 256);
+        assert!(estimate_json_bytes(&low_err) <= 4_096 - 256);
 
         let trim_policy = ResponsePolicy {
             max_output_bytes: 2_048,
@@ -651,7 +646,7 @@ mod tests {
             &trim_policy,
         );
         assert_ne!(bounded.is_error, Some(true), "{bounded:?}");
-        assert!(serialized_bytes(&bounded) <= 2_048 - 256);
+        assert!(estimate_json_bytes(&bounded) <= 2_048 - 256);
         let text = bounded.content[0].as_text().unwrap().text.as_str();
         assert!(
             text.contains("first-retained")

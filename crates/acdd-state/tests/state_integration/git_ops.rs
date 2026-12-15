@@ -83,13 +83,16 @@ fn worktree_layout_macos_var_symlink_and_snapshot_guards_matrix() {
     .expect("write spec");
 
     let wt_dir = tmp.path().join("private/var/worktrees/run-wt-01");
-    let created_wt = create_run_worktree(&CreateWorktreeReq {
-        primary_worktree: aliased_repo.clone(),
-        worktree_path: wt_dir.clone(),
-        branch_name: "milestone/AC-001".to_owned(),
-        base_ref: "main".to_owned(),
-        copy_uncommitted_paths: vec!["docs/milestones/AC-001.md".to_owned()],
-    })
+    let created_wt = create_managed_worktree(
+        &CreateWorktreeReq {
+            primary_worktree: aliased_repo.clone(),
+            worktree_path: wt_dir.clone(),
+            branch_name: "milestone/AC-001".to_owned(),
+            base_ref: "main".to_owned(),
+            copy_uncommitted_paths: vec!["docs/milestones/AC-001.md".to_owned()],
+        },
+        None,
+    )
     .expect("create run worktree");
     assert!(created_wt
         .worktree
@@ -527,13 +530,16 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         let _main_head = init_test_repo(&primary);
 
         let run_wt = tmp.path().join("run-wt");
-        let created_run = create_run_worktree(&CreateWorktreeReq {
-            primary_worktree: primary.clone(),
-            worktree_path: run_wt,
-            branch_name: "milestone/run-0".to_owned(),
-            base_ref: "main".to_owned(),
-            copy_uncommitted_paths: vec![],
-        })
+        let created_run = create_managed_worktree(
+            &CreateWorktreeReq {
+                primary_worktree: primary.clone(),
+                worktree_path: run_wt,
+                branch_name: "milestone/run-0".to_owned(),
+                base_ref: "main".to_owned(),
+                copy_uncommitted_paths: vec![],
+            },
+            None,
+        )
         .expect("run wt");
 
         let task_wt = tmp.path().join("task-wt");
@@ -623,13 +629,16 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         let primary = tmp.path().join("primary");
         let _ = init_test_repo(&primary);
         let run_wt = tmp.path().join("run-wt");
-        let created_run = create_run_worktree(&CreateWorktreeReq {
-            primary_worktree: primary.clone(),
-            worktree_path: run_wt,
-            branch_name: "milestone/conflict".to_owned(),
-            base_ref: "main".to_owned(),
-            copy_uncommitted_paths: vec![],
-        })
+        let created_run = create_managed_worktree(
+            &CreateWorktreeReq {
+                primary_worktree: primary.clone(),
+                worktree_path: run_wt,
+                branch_name: "milestone/conflict".to_owned(),
+                base_ref: "main".to_owned(),
+                copy_uncommitted_paths: vec![],
+            },
+            None,
+        )
         .expect("run wt");
         let task_wt = tmp.path().join("task-wt");
         let created_task = create_task_worktree(
@@ -693,13 +702,16 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
     let primary = tmp.path().join("primary");
     let _ = init_test_repo(&primary);
     let run_wt = tmp.path().join("run-wt");
-    let created_run = create_run_worktree(&CreateWorktreeReq {
-        primary_worktree: primary.clone(),
-        worktree_path: run_wt,
-        branch_name: "milestone/complete-check".to_owned(),
-        base_ref: "main".to_owned(),
-        copy_uncommitted_paths: vec![],
-    })
+    let created_run = create_managed_worktree(
+        &CreateWorktreeReq {
+            primary_worktree: primary.clone(),
+            worktree_path: run_wt,
+            branch_name: "milestone/complete-check".to_owned(),
+            base_ref: "main".to_owned(),
+            copy_uncommitted_paths: vec![],
+        },
+        None,
+    )
     .expect("run wt");
 
     let task_a_wt = tmp.path().join("task-a");
@@ -903,13 +915,16 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
         let tmp_mode = TempDir::new().expect("tempdir mode");
         let primary_mode = tmp_mode.path().join("primary");
         let _ = init_test_repo(&primary_mode);
-        let created_run_mode = create_run_worktree(&CreateWorktreeReq {
-            primary_worktree: primary_mode.clone(),
-            worktree_path: tmp_mode.path().join("run-wt"),
-            branch_name: "milestone/mode-check".to_owned(),
-            base_ref: "main".to_owned(),
-            copy_uncommitted_paths: vec![],
-        })
+        let created_run_mode = create_managed_worktree(
+            &CreateWorktreeReq {
+                primary_worktree: primary_mode.clone(),
+                worktree_path: tmp_mode.path().join("run-wt"),
+                branch_name: "milestone/mode-check".to_owned(),
+                base_ref: "main".to_owned(),
+                copy_uncommitted_paths: vec![],
+            },
+            None,
+        )
         .expect("run wt mode");
 
         let created_t1 = create_task_worktree(
@@ -1009,13 +1024,16 @@ fn integrate_rebase_ff_conflict_abort_and_completeness_matrix() {
     let tmp_dirty = TempDir::new().expect("tempdir dirty");
     let primary_dirty = tmp_dirty.path().join("primary");
     let _ = init_test_repo(&primary_dirty);
-    let created_run_dirty = create_run_worktree(&CreateWorktreeReq {
-        primary_worktree: primary_dirty.clone(),
-        worktree_path: tmp_dirty.path().join("run-dirty"),
-        branch_name: "milestone/dirty-rebase".to_owned(),
-        base_ref: "main".to_owned(),
-        copy_uncommitted_paths: vec![],
-    })
+    let created_run_dirty = create_managed_worktree(
+        &CreateWorktreeReq {
+            primary_worktree: primary_dirty.clone(),
+            worktree_path: tmp_dirty.path().join("run-dirty"),
+            branch_name: "milestone/dirty-rebase".to_owned(),
+            base_ref: "main".to_owned(),
+            copy_uncommitted_paths: vec![],
+        },
+        None,
+    )
     .expect("run wt dirty");
     let created_task_dirty = create_task_worktree(
         &CreateWorktreeReq {
@@ -1707,13 +1725,16 @@ fn failpoint_crash_recovery_matrix() {
         let primary = tmp.path().join("primary");
         let _ = init_test_repo(&primary);
         let run_wt = tmp.path().join("run-wt");
-        let created_run = create_run_worktree(&CreateWorktreeReq {
-            primary_worktree: primary.clone(),
-            worktree_path: run_wt,
-            branch_name: "milestone/fp".to_owned(),
-            base_ref: "main".to_owned(),
-            copy_uncommitted_paths: vec![],
-        })
+        let created_run = create_managed_worktree(
+            &CreateWorktreeReq {
+                primary_worktree: primary.clone(),
+                worktree_path: run_wt,
+                branch_name: "milestone/fp".to_owned(),
+                base_ref: "main".to_owned(),
+                copy_uncommitted_paths: vec![],
+            },
+            None,
+        )
         .expect("run wt");
         let task_wt = tmp.path().join("task-wt");
         let created_task = create_task_worktree(

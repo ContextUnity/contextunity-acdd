@@ -7,8 +7,8 @@ use crate::machine::tree::{
     effective_node_status, is_precompleted_skip, is_terminal_eff, validate_shard_subtasks_complete,
 };
 use crate::types::{
-    ArtifactKind, DependencySatisfiedPatch, GateArtifactRecord, GateNodeRecord, NodeKind,
-    NodeStatus, NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    ArtifactKind, GateArtifactRecord, GateNodeRecord, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::{AcddError, ErrorCode};
@@ -20,7 +20,7 @@ fn unlock_eligible_pending_tasks<'a>(
     task_statuses: &std::collections::BTreeMap<&acdd_core::contracts::ids::TaskRef, NodeStatus>,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
     let mut active_by_container: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
@@ -41,7 +41,7 @@ fn unlock_eligible_pending_tasks<'a>(
 
     for task_node in &snapshot.nodes {
         if !task_node.is_shard_root()
-            || effective_node_status(snapshot, node_patches, &task_node.node_id)
+            || effective_node_status(snapshot, &plan.node_patches, &task_node.node_id)
                 != Some(NodeStatus::Pending)
         {
             continue;
@@ -68,7 +68,7 @@ fn unlock_eligible_pending_tasks<'a>(
         if let Some(ref pid) = task_node.parent_id {
             let parent_container = snapshot.nodes.iter().find(|c| &c.node_id == pid);
             if parent_container.is_some_and(|c| {
-                effective_node_status(snapshot, node_patches, &c.node_id)
+                effective_node_status(snapshot, &plan.node_patches, &c.node_id)
                     == Some(NodeStatus::Pending)
             }) {
                 continue;
@@ -87,7 +87,7 @@ fn unlock_eligible_pending_tasks<'a>(
         }
 
         watch_ids.push(task_node.node_id.as_str());
-        node_patches.push(NodeStatusPatch::status_only(
+        plan.push_node_patch(NodeStatusPatch::status_only(
             &task_node.node_id,
             NodeStatus::Ready,
         ));
@@ -97,29 +97,19 @@ fn unlock_eligible_pending_tasks<'a>(
             .filter(|n| n.parent_id.as_deref() == Some(task_node.node_id.as_str()))
             .min_by_key(|n| n.seq_order)
         {
-            let skip = is_precompleted_skip(snapshot, node_patches, first_gate);
+            let skip = is_precompleted_skip(snapshot, &plan.node_patches, first_gate);
             let need_chain = skip
-                || (effective_node_status(snapshot, node_patches, &first_gate.node_id)
+                || (effective_node_status(snapshot, &plan.node_patches, &first_gate.node_id)
                     == Some(NodeStatus::Pending)
                     && !activate_node_and_parallel_children(
-                        snapshot,
-                        profile,
-                        first_gate,
-                        watch_ids,
-                        node_patches,
+                        snapshot, profile, first_gate, watch_ids, plan,
                     ));
             if need_chain {
                 let first_pass = resolve_gate_def_in_snapshot(snapshot, profile, first_gate)
                     .ok()
                     .and_then(|d| d.pass.as_deref());
-                let _ = activate_pass_chain(
-                    snapshot,
-                    profile,
-                    first_gate,
-                    first_pass,
-                    watch_ids,
-                    node_patches,
-                );
+                let _ =
+                    activate_pass_chain(snapshot, profile, first_gate, first_pass, watch_ids, plan);
             }
         }
     }
@@ -153,17 +143,10 @@ pub(crate) fn unblock_newly_ready_tasks<'a>(
     just_completed: Option<&acdd_core::contracts::ids::TaskRef>,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
-    let task_statuses = collect_task_statuses(snapshot, node_patches, just_completed);
-    unlock_eligible_pending_tasks(
-        snapshot,
-        profile,
-        &task_statuses,
-        obs,
-        watch_ids,
-        node_patches,
-    );
+    let task_statuses = collect_task_statuses(snapshot, &plan.node_patches, just_completed);
+    unlock_eligible_pending_tasks(snapshot, profile, &task_statuses, obs, watch_ids, plan);
 }
 
 pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
@@ -171,7 +154,7 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
     profile: &MachineProfileInput,
     obs: &ValidatedObservations,
     watch_ids: &mut Vec<&'a str>,
-    node_patches: &mut Vec<NodeStatusPatch>,
+    plan: &mut TransitionPlan,
 ) {
     if let Some(block) = snapshot
         .nodes
@@ -184,12 +167,12 @@ pub(in crate::machine::submit) fn activate_tasks_after_pre_barrier<'a>(
         .min_by_key(|b| b.seq_order)
     {
         watch_ids.push(block.node_id.as_str());
-        node_patches.push(NodeStatusPatch::status_only(
+        plan.push_node_patch(NodeStatusPatch::status_only(
             &block.node_id,
             NodeStatus::Ready,
         ));
     }
-    unblock_newly_ready_tasks(snapshot, profile, None, obs, watch_ids, node_patches);
+    unblock_newly_ready_tasks(snapshot, profile, None, obs, watch_ids, plan);
 }
 
 pub(in crate::machine::submit) fn make_gate_artifact<T: serde::Serialize>(
@@ -282,7 +265,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
     task_patch.invariants = Some(inv.clone());
     crate::machine::tree::upsert_patch(
         watch_ids,
-        &mut transition.node_patches,
+        transition,
         &shard_root.node_id,
         task_patch,
         None,
@@ -297,7 +280,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         {
             crate::machine::tree::upsert_patch(
                 watch_ids,
-                &mut transition.node_patches,
+                transition,
                 &sibling.node_id,
                 NodeStatusPatch::status_only(&sibling.node_id, NodeStatus::Cancelled),
                 Some(NodeStatus::Cancelled),
@@ -305,19 +288,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         }
     }
 
-    if !transition
-        .dependency_patches
-        .iter()
-        .any(|d| &d.depends_on_ref == task_ref && d.satisfied)
-    {
-        transition
-            .dependency_patches
-            .push(DependencySatisfiedPatch {
-                depends_on_ref: task_ref.clone(),
-                dependent_task_ref: None,
-                satisfied: true,
-            });
-    }
+    transition.set_dependency_satisfied(task_ref, true);
 
     if let Some(input) = receipt_input {
         let receipt_payload = json!({
@@ -335,7 +306,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
                 "review_summary": input.summary,
             }
         });
-        transition.new_artifacts.push(make_gate_artifact(
+        transition.push_artifact(make_gate_artifact(
             snapshot,
             trigger_node,
             ArtifactKind::Receipt,
@@ -352,7 +323,7 @@ pub(in crate::machine::submit) fn close_shard_root<'a>(
         Some(task_ref),
         obs,
         watch_ids,
-        &mut transition.node_patches,
+        transition,
     );
     Ok(())
 }

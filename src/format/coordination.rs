@@ -5,11 +5,6 @@ use super::core::{
 use acdd_core::ports::DomainToolOutput;
 use serde_json::Value;
 
-/// Render a blackboard page or posted message JSON payload as Markdown.
-pub fn render_blackboard_markdown(value: &Value, title: &str) -> String {
-    render_markdown(value, title)
-}
-
 /// Render a [`DomainToolOutput`] returned by an external `DomainProvider` plugin tool.
 pub fn render_plugin_tool_markdown(tool_name: &str, output: &DomainToolOutput) -> String {
     match output {

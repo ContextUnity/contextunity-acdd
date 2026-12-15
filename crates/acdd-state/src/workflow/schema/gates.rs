@@ -4,6 +4,7 @@ use super::commands_proofs::{CheckRef, ContextEntry, GateGuidanceRef, ProofDef};
 use super::common::{PatchField, DEFAULT_MAX_ATTEMPTS};
 use super::save::SavePolicy;
 use crate::types::RejectionKind;
+use crate::workflow::when::normalize_optional_when;
 use acdd_core::contracts::ids::{GateId, GateSelector};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::canonical_json_sha256;
@@ -301,7 +302,146 @@ impl Default for GateDef {
     }
 }
 
+fn has_domain_prefix(qualified: &str, domain: &str) -> bool {
+    qualified
+        .split_once('.')
+        .is_some_and(|(prefix, _)| prefix == domain)
+}
+
+fn context_belongs_to_domain(qualified: &str, domain: &str) -> bool {
+    has_domain_prefix(qualified, domain)
+        || (domain == "docs"
+            && (has_domain_prefix(qualified, "paths") || has_domain_prefix(qualified, "specs")))
+}
+
+/// Whether the MCP `tool` belongs to the capability `domain`.
+pub(crate) fn tool_belongs_to_domain(tool: &str, domain: &str) -> bool {
+    if acdd_core::subsystems::SubsystemRegistry::subsystem_for_tool(tool) == Some(domain) {
+        return true;
+    }
+    if !acdd_core::ports::is_builtin_mcp_tool(tool) {
+        if let Some((prefix, _)) = tool.split_once('_') {
+            return prefix == domain;
+        }
+    }
+    false
+}
+
 impl GateDef {
+    /// Applies the scalar fields of a gate patch; the resolver owns gate-tree (`gates`, `swarm`) and tool
+    /// add/remove bookkeeping.
+    pub(crate) fn apply_patch_fields(&mut self, raw: &RawGateDef) -> Result<(), AcddError> {
+        raw.agent.apply_to_option(&mut self.agent, Clone::clone);
+        raw.coordinator
+            .apply_to_option(&mut self.coordinator, Clone::clone);
+        raw.mode.clone().apply(&mut self.mode, || GateMode::Linear);
+        raw.max_concurrency
+            .apply_to_option(&mut self.max_concurrency, |v| *v);
+        raw.command.apply_to_option(&mut self.command, Clone::clone);
+        raw.call.apply_to_option(&mut self.call, Clone::clone);
+        raw.with.apply_to_option(&mut self.with, Clone::clone);
+        raw.checks.clone().apply(&mut self.checks, Default::default);
+        raw.context
+            .clone()
+            .apply(&mut self.context, Default::default);
+        raw.use_template
+            .apply_to_option(&mut self.use_template, Clone::clone);
+        raw.when.apply_to_option(&mut self.when, Clone::clone);
+        self.when = normalize_optional_when(self.when.as_deref())?;
+        raw.proof.clone().apply(&mut self.proof, ProofDef::default);
+        match &raw.tools {
+            PatchField::Unset => {}
+            PatchField::Clear => self.tools = Some(Vec::new()),
+            PatchField::Set(v) => self.tools = Some(v.clone()),
+        }
+        raw.guidance
+            .clone()
+            .apply(&mut self.guidance, Default::default);
+        raw.contours
+            .clone()
+            .apply(&mut self.contours, Default::default);
+        raw.scope.clone().apply(&mut self.scope, Default::default);
+        raw.save.clone().apply(&mut self.save, || SavePolicy::None);
+        match &raw.max_attempts {
+            PatchField::Unset => {}
+            PatchField::Clear => self.max_attempts = DEFAULT_MAX_ATTEMPTS,
+            PatchField::Set(v) => self.max_attempts = *v,
+        }
+        raw.independent_from
+            .clone()
+            .apply(&mut self.independent_from, Default::default);
+        raw.need.clone().apply(&mut self.need, Default::default);
+        raw.pass.apply_to_option(&mut self.pass, Clone::clone);
+        raw.fail.apply_to_option(&mut self.fail, Clone::clone);
+        Ok(())
+    }
+
+    /// Fills `command`, `guidance`, and (unless explicitly set) `max_attempts` from a gate template.
+    pub(crate) fn apply_template_defaults(
+        &mut self,
+        tpl: &GateTemplate,
+        max_attempts_explicit: bool,
+    ) {
+        if self.command.is_none() {
+            self.command = tpl.command.clone();
+        }
+        if self.guidance.is_empty() && !tpl.guidance.is_empty() {
+            self.guidance = tpl.guidance.clone();
+        }
+        if let Some(max_att) = tpl.max_attempts {
+            if !max_attempts_explicit {
+                self.max_attempts = max_att;
+            }
+        }
+    }
+
+    /// Removes tools, context, guidance, checks, and `call` that belong to disabled capability domains
+    /// from this gate (not its children).
+    pub(crate) fn strip_disabled_domains(&mut self, disabled: &BTreeSet<String>) {
+        if let Some(tools) = &mut self.tools {
+            tools.retain(|tool| !disabled.iter().any(|d| tool_belongs_to_domain(tool, d)));
+        }
+        self.context.retain(|ctx| {
+            !disabled
+                .iter()
+                .any(|d| context_belongs_to_domain(ctx.as_str(), d))
+        });
+        self.guidance.retain(|g| match g {
+            GateGuidanceRef::Slot(slot) => !disabled.iter().any(|d| has_domain_prefix(slot, d)),
+            GateGuidanceRef::Inline(_) => true,
+        });
+        self.checks
+            .retain(|chk| !disabled.iter().any(|d| has_domain_prefix(&chk.check, d)));
+        if self
+            .call
+            .as_deref()
+            .is_some_and(|c| disabled.iter().any(|d| has_domain_prefix(c, d)))
+        {
+            self.call = None;
+        }
+    }
+
+    /// Downgrades `save: commit` to `readonly` (and stops handoff commits) across this gate subtree
+    /// for `in_place` runs, which never commit.
+    pub fn neutralize_commit(&mut self) {
+        match &mut self.save {
+            SavePolicy::Commit(opts) => {
+                self.save = SavePolicy::Readonly(opts.clone());
+                self.mutates_workspace = true;
+            }
+            SavePolicy::Handoff(h) => h.commit_scope = false,
+            SavePolicy::None | SavePolicy::Readonly(_) | SavePolicy::Snapshot(_) => {}
+        }
+        for child in &mut self.gates {
+            child.neutralize_commit();
+        }
+        if let Some(sw) = &mut self.swarm {
+            for task_gate in &mut sw.gates {
+                task_gate.neutralize_commit();
+            }
+        }
+    }
+
     /// Compute the deterministic RFC-8785 SHA-256 digest of this resolved `GateDef`.
     pub fn definition_digest(&self) -> Result<String, AcddError> {
         let value = serde_json::to_value(self).map_err(|err| {

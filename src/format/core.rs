@@ -111,11 +111,7 @@ pub fn shorten_metadata_hashes(value: &mut Value) {
     }
 }
 
-pub(super) fn render_serializable<T: Serialize>(value: &T, title: &str) -> String {
-    render_markdown(&serde_json::to_value(value).unwrap_or(Value::Null), title)
-}
-
-pub(super) fn render_markdown(value: &Value, title: &str) -> String {
+pub(crate) fn render_markdown(value: &Value, title: &str) -> String {
     let mut out = format!("# {}\n", escape_text(title));
     render_markdown_fields(&mut out, value, 0, &[]);
     out

@@ -174,3 +174,21 @@ pub struct AgentPatch {
     /// Override or clear `prompt_template`.
     pub prompt_template: PatchField<String>,
 }
+
+impl AgentDef {
+    /// Applies an agent patch: omitted fields stay, `null` resets a field to its default.
+    pub fn merge(&mut self, patch: AgentPatch) {
+        patch.mode.apply(&mut self.mode, Default::default);
+        patch
+            .reuse
+            .apply(&mut self.reuse, AgentReusePolicy::default);
+        patch.models.apply(&mut self.models, Vec::new);
+        patch
+            .guidance
+            .apply_to_option(&mut self.guidance, Clone::clone);
+        patch.runner.apply_to_option(&mut self.runner, Clone::clone);
+        patch
+            .prompt_template
+            .apply_to_option(&mut self.prompt_template, Clone::clone);
+    }
+}
