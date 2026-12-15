@@ -111,6 +111,7 @@ cargo fmt --all -- --check
 git ls-files -z -- '*.rs' | xargs -0 rustfmt --edition 2021 --check --
 cargo test --test commitment_integrity
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo check -p acdd-index --no-default-features
 cargo run -q -- docs check
 cargo run -q -- validate
 

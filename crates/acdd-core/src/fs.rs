@@ -408,7 +408,7 @@ fn commit_atomic_temp(
             fs::hard_link(temporary, path)?;
             if let Some(pf) = parent_file {
                 if let Err(err) = pf.sync_all() {
-                    if same_file_identity(path, temporary) {
+                    if same_file_identity(path, temporary, false) {
                         #[expect(
                             clippy::let_underscore_must_use,
                             reason = "rollback; error returned"
@@ -430,18 +430,26 @@ fn commit_atomic_temp(
     result
 }
 
-fn same_file_identity(a: &Path, b: &Path) -> bool {
+/// Whether `a` and `b` name the same inode, comparing their symlink targets when `follow` is set.
+fn same_file_identity(a: &Path, b: &Path, follow: bool) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        let stat = |p: &Path| {
+            if follow {
+                fs::metadata(p)
+            } else {
+                fs::symlink_metadata(p)
+            }
+        };
+        match (stat(a), stat(b)) {
             (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
             _ => false,
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (a, b);
+        let _ = (a, b, follow);
         false
     }
 }
@@ -894,22 +902,6 @@ fn canonicalize_parent_preserving_leaf(path: &Path) -> PathBuf {
     }
 }
 
-fn same_target_file_identity(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
-            return false;
-        };
-        ma.dev() == mb.dev() && ma.ino() == mb.ino()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (a, b);
-        false
-    }
-}
-
 fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
@@ -1065,7 +1057,7 @@ fn resolve_bound_installed_path(
             .map(|p| canonicalize_parent_preserving_leaf(&p))
             .as_ref()
             == Some(&exe_live)
-        || same_target_file_identity(&candidate, running_image_path)
+        || same_file_identity(&candidate, running_image_path, true)
     {
         Ok(candidate)
     } else {
@@ -1123,27 +1115,23 @@ impl ExecutableIdentity {
             {
                 use std::os::unix::fs::MetadataExt;
                 let running_stat = macos_running_vnode_stat()?;
-                let disk_before = fs::metadata(&installed)?;
-                if disk_before.dev() != u64::from(running_stat.vst_dev)
-                    || disk_before.ino() != running_stat.vst_ino
-                    || u64::try_from(running_stat.vst_size).ok() != Some(disk_before.len())
-                {
-                    return Err(path_error(format!(
-                        "running image vnode does not match installed path '{}'",
+                // The installed path must name the running image vnode before and after the capture.
+                let ensure_running_vnode = |failure: &str| -> std::io::Result<()> {
+                    let disk = fs::metadata(&installed)?;
+                    if disk.dev() == u64::from(running_stat.vst_dev)
+                        && disk.ino() == running_stat.vst_ino
+                        && u64::try_from(running_stat.vst_size).ok() == Some(disk.len())
+                    {
+                        return Ok(());
+                    }
+                    Err(path_error(format!(
+                        "installed path '{}' {failure}",
                         installed.display()
-                    )));
-                }
+                    )))
+                };
+                ensure_running_vnode("does not match the running image vnode")?;
                 let captured = Self::capture_running_and_live(&installed, &installed)?;
-                let disk_after = fs::metadata(&installed)?;
-                if disk_after.dev() != u64::from(running_stat.vst_dev)
-                    || disk_after.ino() != running_stat.vst_ino
-                    || u64::try_from(running_stat.vst_size).ok() != Some(disk_after.len())
-                {
-                    return Err(path_error(format!(
-                        "installed path '{}' changed during startup identity capture",
-                        installed.display()
-                    )));
-                }
+                ensure_running_vnode("changed during startup identity capture")?;
                 Ok(captured)
             }
             #[cfg(target_os = "linux")]

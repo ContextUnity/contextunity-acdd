@@ -241,7 +241,7 @@ impl Cli {
                 .flatten(),
             ..CliRunSources::default()
         };
-        let _ = self.run_inner(output, None, &sources).await?;
+        self.run_inner(output, None, &sources).await?;
         Ok(())
     }
 

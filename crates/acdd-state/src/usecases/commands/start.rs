@@ -201,7 +201,7 @@ fn start_holding_repo_lock(
 ) -> Result<StartResp, AcddError> {
     let requested_specs = collect_requested_specs(&req);
     let (inputs, event) = req.take_payloads();
-    let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
+    resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
 
     let caller = resolve_source_checkout(primary, layout, &config.worktree, false)?;
     let explicit = req
@@ -600,7 +600,7 @@ fn start_holding_repo_lock(
                 )?;
                 for attached in &graph.run.attached_specs {
                     let raw_att = read_confined_utf8(&created.worktree, &attached.path)?;
-                    let _ = parse_spec_at_relpath(&raw_att, &attached.path, &dest_collections)?;
+                    parse_spec_at_relpath(&raw_att, &attached.path, &dest_collections)?;
                 }
                 crate::validate::validate_spec_for_run(
                     &destination,

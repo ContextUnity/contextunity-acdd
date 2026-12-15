@@ -996,6 +996,31 @@ pub(crate) fn observability_snapshot(
     })
 }
 
+/// Row count per `status` of `table`, each status validated as a closed `T` wire value.
+fn status_counts<T: std::str::FromStr<Err = AcddError>>(
+    conn: &Connection,
+    table: &str,
+) -> Result<BTreeMap<String, usize>, AcddError> {
+    let context = format!("observability_snapshot({table})");
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT status, COUNT(*) FROM {table} GROUP BY status"
+        ))
+        .map_err(|err| map_sql_err(err, &context))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|err| map_sql_err(err, &context))?;
+    let mut counts = BTreeMap::new();
+    for row in rows {
+        let (status, count) = row.map_err(|err| map_sql_err(err, &context))?;
+        parse_enum::<T>(&status, &format!("{table}.status"))?;
+        counts.insert(status, to_usize(count, &context)?);
+    }
+    Ok(counts)
+}
+
 fn observability_snapshot_inner(conn: &Connection) -> Result<ObservabilitySnapshot, AcddError> {
     let active_runs: i64 = conn
         .query_row(
@@ -1023,26 +1048,7 @@ fn observability_snapshot_inner(conn: &Connection) -> Result<ObservabilitySnapsh
         )
         .map_err(|err| map_sql_err(err, "observability_snapshot(cleared_runs)"))?;
 
-    let mut nodes_by_status = BTreeMap::new();
-    let mut node_stmt = conn
-        .prepare("SELECT status, COUNT(*) FROM gate_nodes GROUP BY status")
-        .map_err(|err| map_sql_err(err, "prepare observability_snapshot(nodes)"))?;
-    let node_rows = node_stmt
-        .query_map([], |row| {
-            let status: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
-            Ok((status, count))
-        })
-        .map_err(|err| map_sql_err(err, "observability_snapshot(nodes)"))?;
-    for row in node_rows {
-        let (status_raw, count_raw) =
-            row.map_err(|err| map_sql_err(err, "observability_snapshot(node row)"))?;
-        let status: NodeStatus = parse_enum(&status_raw, "gate_nodes.status")?;
-        nodes_by_status.insert(
-            status.as_str().to_owned(),
-            to_usize(count_raw, "nodes_by_status")?,
-        );
-    }
+    let nodes_by_status = status_counts::<NodeStatus>(conn, "gate_nodes")?;
 
     let active_claims: i64 = conn
         .query_row(
@@ -1052,26 +1058,7 @@ fn observability_snapshot_inner(conn: &Connection) -> Result<ObservabilitySnapsh
         )
         .map_err(|err| map_sql_err(err, "observability_snapshot(active_claims)"))?;
 
-    let mut traces_by_status = BTreeMap::new();
-    let mut trace_stmt = conn
-        .prepare("SELECT status, COUNT(*) FROM gate_traces GROUP BY status")
-        .map_err(|err| map_sql_err(err, "prepare observability_snapshot(traces)"))?;
-    let trace_rows = trace_stmt
-        .query_map([], |row| {
-            let status: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
-            Ok((status, count))
-        })
-        .map_err(|err| map_sql_err(err, "observability_snapshot(traces)"))?;
-    for row in trace_rows {
-        let (status_raw, count_raw) =
-            row.map_err(|err| map_sql_err(err, "observability_snapshot(trace row)"))?;
-        let status: TraceStatus = parse_enum(&status_raw, "gate_traces.status")?;
-        traces_by_status.insert(
-            status.as_str().to_owned(),
-            to_usize(count_raw, "traces_by_status")?,
-        );
-    }
+    let traces_by_status = status_counts::<TraceStatus>(conn, "gate_traces")?;
 
     let open_blackboard_items: i64 = conn
         .query_row(

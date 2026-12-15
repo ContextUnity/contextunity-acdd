@@ -853,7 +853,7 @@ fn read_git_blob_specs_batch(
             continue;
         }
         let mut parts = header.split_whitespace();
-        let _object = parts.next().context("missing git batch object")?;
+        parts.next().context("missing git batch object")?;
         let kind = parts.next().context("missing git batch object kind")?;
         let size: usize = parts
             .next()
@@ -1107,12 +1107,6 @@ pub fn list_git_tree_entries_multi(
 ) -> std::result::Result<Vec<GitTreeEntry>, crate::errors::AcddError> {
     use crate::errors::{AcddError, ErrorCode};
     let trimmed = tree_or_commit.trim();
-    if trimmed.is_empty() || trimmed.starts_with('-') {
-        return Err(AcddError::new(
-            ErrorCode::WorkflowSchemaInvalid,
-            format!("invalid tree/commit reference '{tree_or_commit}'"),
-        ));
-    }
     let mut dir_prefixes = Vec::with_capacity(dir_rels.len());
     let mut full_tree = dir_rels.is_empty();
     for &dir_rel in dir_rels {
@@ -1139,15 +1133,7 @@ pub fn list_git_tree_entries_multi(
     let is_hex_oid = (trimmed.len() == 40 || trimmed.len() == 64)
         && trimmed.bytes().all(|b| b.is_ascii_hexdigit());
     if !is_hex_oid {
-        let tree_spec = format!("{trimmed}^{{tree}}");
-        run_git_stdout(
-            worktree,
-            &["rev-parse", "--verify", &tree_spec],
-            None,
-            &[],
-            None,
-        )
-        .map_err(|err| AcddError::new(ErrorCode::ExternalGitDrift, err.to_string()))?;
+        resolve_git_tree_oid(worktree, tree_or_commit)?;
     }
     let mut args = vec!["ls-tree", "-r", "-z", "--full-tree", trimmed];
     if !full_tree {

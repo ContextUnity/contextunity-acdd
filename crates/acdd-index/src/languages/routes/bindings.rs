@@ -363,7 +363,7 @@ impl RouteContext {
         if builder.active {
             walk_in_order(root, false, &mut |node, entering| {
                 let kind = if entering { node.kind() } else { "" };
-                let _ = builder.observe_with_kind(node, kind, entering);
+                builder.observe_with_kind(node, kind, entering);
             });
         }
         builder.finish()

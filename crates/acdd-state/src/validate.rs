@@ -354,20 +354,7 @@ pub fn validate_document(
                 };
             let mut sink = Vec::new();
             let (scanned_specs, _) = scan_collection_specs(root, &adapter, &mut sink);
-            let replaces_scanned = scanned_specs.iter().any(|e| e.rel_path == rel_display);
-            let mut active_docs: Vec<SpecDocument> = scanned_specs
-                .into_iter()
-                .map(|s| {
-                    if s.rel_path == rel_display {
-                        doc.clone()
-                    } else {
-                        s.doc
-                    }
-                })
-                .collect();
-            if !replaces_scanned {
-                active_docs.push(doc.clone());
-            }
+            let active_docs = active_docs_with(scanned_specs, &rel_display, &doc);
             let col = match_spec_collection(&adapter.specs, &rel_display)
                 .and_then(|k| adapter.specs.get(&k));
             let noop = NoopRuntimeOverlay;
@@ -491,6 +478,29 @@ fn is_rel_under_dirs(rel: &str, dirs: &[String]) -> bool {
     dirs.iter()
         .filter_map(|dir| acdd_core::path_policy::normalize_rel_path(dir))
         .any(|norm| rel == norm || rel.starts_with(&format!("{norm}/")))
+}
+
+/// Active spec documents with `doc` substituted for (or appended to) the scanned entry at `rel_path`.
+fn active_docs_with(
+    scanned: Vec<ScannedSpec>,
+    rel_path: &str,
+    doc: &SpecDocument,
+) -> Vec<SpecDocument> {
+    let replaces = scanned.iter().any(|e| e.rel_path == rel_path);
+    let mut docs: Vec<SpecDocument> = scanned
+        .into_iter()
+        .map(|s| {
+            if s.rel_path == rel_path {
+                doc.clone()
+            } else {
+                s.doc
+            }
+        })
+        .collect();
+    if !replaces {
+        docs.push(doc.clone());
+    }
+    docs
 }
 
 fn path_kind(path: &Path) -> Option<DocumentKind> {
@@ -707,7 +717,7 @@ fn validate_tasks_against_profile(
             if block_matches {
                 matched_blocks += 1;
                 for g in &sw.gates {
-                    let _ = static_when_matches(
+                    static_when_matches(
                         g.when.as_deref(),
                         &eff_tags,
                         Some(&spec_json),

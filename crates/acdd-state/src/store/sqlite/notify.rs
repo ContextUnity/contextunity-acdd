@@ -356,6 +356,7 @@ pub(crate) struct SqliteWaitHandle {
 
 impl WaitHandle for SqliteWaitHandle {
     fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
         if timeout.is_zero() {
             return false;
         }
@@ -373,15 +374,15 @@ impl WaitHandle for SqliteWaitHandle {
 
         #[cfg(unix)]
         if let Some(ref sock) = self.slot.sock {
-            let deadline = Instant::now() + timeout;
             let mut buf = [0u8; 16];
             loop {
                 let now = Instant::now();
                 if now >= deadline {
                     return false;
                 }
-                #[expect(clippy::let_underscore_must_use, reason = "deadline loop bounds recv")]
-                let _ = sock.set_read_timeout(Some(deadline - now));
+                if sock.set_read_timeout(Some(deadline - now)).is_err() {
+                    break;
+                }
                 match sock.recv(&mut buf) {
                     Ok(_) => {
                         let mut guard = self
@@ -414,7 +415,11 @@ impl WaitHandle for SqliteWaitHandle {
         let (mut after, _) = self
             .slot
             .cvar
-            .wait_timeout_while(guard, timeout, |s| !*s)
+            .wait_timeout_while(
+                guard,
+                deadline.saturating_duration_since(Instant::now()),
+                |s| !*s,
+            )
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if *after {
             *after = false;

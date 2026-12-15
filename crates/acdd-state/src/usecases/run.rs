@@ -655,7 +655,7 @@ fn land_completed_task_branches(
             .as_deref()
             .map(|p| canonicalize_macos_var(Path::new(p)))
             .unwrap_or_else(|| primary.to_path_buf());
-        let _ = abort_in_progress_git_ops(&run_worktree)?;
+        abort_in_progress_git_ops(&run_worktree)?;
 
         let run_branch = current_branch_name(&run_worktree)?;
         if is_protected_main_branch(run_branch.as_deref()) && !allow_main {
@@ -699,7 +699,7 @@ fn land_completed_task_branches(
             let source_wt = task_node.worktree.as_deref().map(PathBuf::from);
             if let Some(ref swt) = source_wt {
                 if swt.exists() {
-                    let _ = abort_in_progress_git_ops(swt)?;
+                    abort_in_progress_git_ops(swt)?;
                 }
             }
 

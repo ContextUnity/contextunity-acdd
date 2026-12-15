@@ -62,7 +62,7 @@ fn cgroup_available_memory_bytes(proc_cgroup: Option<&str>, cgroup_root: &Path) 
     };
     let v1_path = proc_cgroup.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
-        let _hierarchy = fields.next()?;
+        fields.next()?;
         let controllers = fields.next()?;
         let path = fields.next()?;
         controllers

@@ -56,7 +56,7 @@ impl ResolvedPaths {
             None => None,
         };
         if workflow_ref.is_some() {
-            let _resolved = resolve_optional_workflow_ref_with_dirs(
+            resolve_optional_workflow_ref_with_dirs(
                 workflow_ref.as_deref(),
                 Some(root),
                 Some(&adapter.modules),

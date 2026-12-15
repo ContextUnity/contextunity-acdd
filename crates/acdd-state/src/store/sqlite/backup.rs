@@ -294,7 +294,7 @@ where
             format!("backup database failed integrity check: {integrity}"),
         ));
     }
-    let _ = read_meta(&bak_conn)?;
+    read_meta(&bak_conn)?;
 
     let parent = db_path.parent().ok_or_else(|| {
         AcddError::new(

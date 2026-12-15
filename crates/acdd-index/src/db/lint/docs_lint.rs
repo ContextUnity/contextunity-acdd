@@ -8,7 +8,7 @@ use crate::models::{
     tags::{EdgeKind, NodeKind},
 };
 use acdd_core::contracts::facts::FileRole;
-use acdd_core::lint::{ArchRuleKind, BuiltinRuleId, LintCategory, LintSeverity};
+use acdd_core::lint::{BuiltinRuleId, LintCategory, LintSeverity};
 use acdd_core::response::QueryOptions;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -805,7 +805,6 @@ pub(super) fn evaluate_doc_integrity_rule(
             Some(rule),
         );
     }
-    let _ = ArchRuleKind::DocIntegrity;
 }
 
 pub(super) fn evaluate_docs_lint(

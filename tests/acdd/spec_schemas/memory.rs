@@ -439,6 +439,52 @@ fn reusable_spec_examples_validate_cleanly() {
             .expect("drafted memories doc must pass parse_spec_at_relpath");
     assert_eq!(parsed_mem.spec.as_deref(), Some("memories"));
 
+    // Required integer/number defaults render a representable minimum exactly, never below it.
+    // Each minimum is the exact value of its rendered literal, which the draft must reproduce digit for digit.
+    let minimum_rows = [
+        ("big_int", "integer", "9100000000000000000"),
+        ("big_num", "number", "9100000000000000000"),
+        ("near_max", "number", "9223372036854774784"),
+        ("signed_min", "number", "-9223372036854775808"),
+    ];
+    let mut fields = acdd_core::contracts::schema::SchemaDef::object();
+    for (key, ty, rendered) in minimum_rows {
+        let mut bound = acdd_core::contracts::schema::SchemaDef::of_type(ty);
+        bound.minimum = Some(rendered.parse().unwrap());
+        fields.properties.insert(key.to_owned(), bound);
+        fields.required.push(key.to_owned());
+    }
+    cols.insert(
+        "bounds".to_owned(),
+        acdd_core::config::SpecConfig {
+            path: Some("docs/bounds".to_owned()),
+            prefixes: vec!["BND".to_owned()],
+            roadmap: Some(false),
+            fields: Some(fields),
+            ..Default::default()
+        },
+    );
+    let drafted_bounds = acdd_spec::draft::draft_spec(
+        tmp.path(),
+        &cols,
+        &acdd_spec::DraftReq {
+            spec: "bounds".to_owned(),
+            slug: "large-minimum".to_owned(),
+            prefix: None,
+            title: None,
+            workflow: None,
+        },
+        &acdd_spec::overlay::NoopRuntimeOverlay,
+    )
+    .expect("draft_spec must render a representable large minimum");
+    let bounds_raw = fs::read_to_string(tmp.path().join(&drafted_bounds.spec_path)).unwrap();
+    for (key, _, rendered) in minimum_rows {
+        let line = format!("{key}: {rendered}\n");
+        assert!(bounds_raw.contains(&line), "{line:?} in:\n{bounds_raw}");
+    }
+    acdd_spec::discovery::parse_spec_at_relpath(&bounds_raw, &drafted_bounds.spec_path, &cols)
+        .expect("drafted large-minimum doc must pass parse_spec_at_relpath");
+
     for (doc_spec, dir_col, selector, expected) in [
         (Some("contract"), Some("milestones"), "milestones", true),
         (Some("contract"), Some("milestones"), "plans", false),

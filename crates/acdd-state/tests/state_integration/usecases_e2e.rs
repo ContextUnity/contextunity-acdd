@@ -1586,7 +1586,7 @@ gates:
         &loc_eng,
         StartReq {
             spec_path: Some("docs/milestones/AC-LOC.md".to_owned()),
-            workflow: Some(lazy_loc_p),
+            workflow: Some(lazy_loc_p.clone()),
             run_name: Some("lazy-loc".parse().unwrap()),
             worktree: true,
             ..StartReq::default()
@@ -1834,17 +1834,33 @@ gates:
             None,
         ),
     ];
-    // A numeric approval whose target is not a budget-enforced gate or its container (none, missing, root gate, review gates) is rejected at post time.
-    for recipient_node in [
-        None,
-        Some("root:missing"),
-        Some("design.review"),
-        Some("t1.review"),
-        Some("t1.review.impl_review"),
+    // A numeric approval whose target is not a budget-enforced gate or its container (none, missing, root gate, review gates),
+    // or whose build gate and container carry no blueprint `max_net_loc` to override, is rejected at post time.
+    let budgetless_rid = start_run(
+        &loc_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-LOC.md".to_owned()),
+            workflow: Some(lazy_loc_p),
+            run_name: Some("budgetless".parse().unwrap()),
+            worktree: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap()
+    .run
+    .run_id;
+    for (rid, recipient_node) in [
+        (&loc_rid, None),
+        (&loc_rid, Some("root:missing")),
+        (&loc_rid, Some("design.review")),
+        (&loc_rid, Some("t1.review")),
+        (&loc_rid, Some("t1.review.impl_review")),
+        (&budgetless_rid, Some("t1.build")),
+        (&budgetless_rid, Some("task:t1")),
     ] {
         let err = loc_eng
             .execute(StateCommand::BlackboardPost(BlackboardPostReq {
-                run: Some(loc_rid.to_string()),
+                run: Some(rid.to_string()),
                 node: None,
                 recipient_node: recipient_node.map(str::to_owned),
                 subtask_ref: None,
@@ -1857,9 +1873,10 @@ gates:
         assert_eq!(
             err.code,
             ErrorCode::WorkflowSchemaInvalid,
-            "{recipient_node:?}"
+            "{rid} {recipient_node:?}"
         );
     }
+    clear_run(&loc_eng, budgetless_rid.as_str());
     for (posts, expect_err) in budget_rows {
         // The lifting approval is addressed by `recipient_node` only and still binds to the task container.
         let by_recipient = expect_err.is_none();

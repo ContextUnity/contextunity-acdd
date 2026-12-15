@@ -243,7 +243,7 @@ fn claim_with_loaded(
             steal_remote: req.steal_remote,
             previous_local_pid_alive,
         };
-        let _ = evaluate_transition(
+        evaluate_transition(
             &loaded.snapshot,
             &loaded.machine_profile,
             &sched_obs,

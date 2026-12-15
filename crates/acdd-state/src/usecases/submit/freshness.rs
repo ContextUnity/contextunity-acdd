@@ -517,14 +517,13 @@ pub(super) fn ensure_fresh_trace(
         return Ok(None);
     }
 
-    let _gate_def =
-        crate::usecases::queries::find_profile_gate_def_for_node(snapshot, resolved_profile, node)
-            .ok_or_else(|| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("no gate definition found for '{cursor}'"),
-                )
-            })?;
+    crate::usecases::queries::find_profile_gate_def_for_node(snapshot, resolved_profile, node)
+        .ok_or_else(|| {
+            AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                format!("no gate definition found for '{cursor}'"),
+            )
+        })?;
 
     let existing_fresh =
         select_fresh_candidate_trace(snapshot, node, TraceStatus::Passed, current_tree);

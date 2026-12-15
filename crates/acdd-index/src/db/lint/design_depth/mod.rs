@@ -6,7 +6,7 @@ pub(crate) mod universal;
 use super::types::{ArchSourceProvider, IndexedEdge, IndexedNode, LintIndexData, LintViolation};
 use crate::db::traversal::cycles::kosaraju_cycle_sccs;
 use crate::models::details::NodeDetailKey;
-use crate::models::tags::{EdgeKind, NodeKind};
+use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use acdd_core::lint::{ArchitectureConfig, BuiltinRuleId, RuleOption};
 use anyhow::Result;
 use common::{is_node_excluded, is_source_language, push_violation};
@@ -110,9 +110,40 @@ pub(super) fn shallow_module(
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     let exclusions = load_generated_and_stub_exclusions(conn);
+    let unresolved = load_unresolved_references(conn)?;
     with_graph(conn, index, |index, nodes, edges| {
-        collect_shallow_modules(index, nodes, edges, &exclusions, cfg, violations);
+        let graph = ModuleGraph::new(index, nodes, edges, &unresolved);
+        collect_shallow_modules(index, &graph, &exclusions, cfg, violations);
     })
+}
+
+/// Per file, the line of each unresolved reference and the name its expression ends in. The index cannot
+/// prove a same-named callable of that file unreached (a function used as a value through a path the linker
+/// does not resolve), so the shallow-module measure links the reference's enclosing node to it, as
+/// `dead_tails` credits unresolved method names.
+fn load_unresolved_references(conn: &Connection) -> Result<HashMap<String, Vec<(usize, String)>>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT p.path, c.line, x.expression
+         FROM resolution_coverage c
+         JOIN path_dictionary p ON p.path_id = c.path_id
+         JOIN coverage_expressions x ON x.expression_id = c.expression_id
+         WHERE c.status = '{}'",
+        CoverageStatus::Unresolved.as_str()
+    ))?;
+    let mut references: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let (path, line, expression): (String, usize, String) =
+            (row.get(0)?, row.get(1)?, row.get(2)?);
+        let tail = expression.rsplit(['.', ':']).next().unwrap_or_default();
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            references
+                .entry(path)
+                .or_default()
+                .push((line, tail.to_owned()));
+        }
+    }
+    Ok(references)
 }
 
 /// `arch.design_depth.tangle`.
@@ -144,13 +175,10 @@ pub(super) fn pass_through(
     conn: &Connection,
     index: &mut LintIndexData,
     cfg: &ArchitectureConfig,
-    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) -> Result<()> {
     with_graph(conn, index, |index, nodes, edges| {
-        universal::collect_pass_through_violations(
-            conn, index, nodes, edges, cfg, sources, violations,
-        );
+        universal::collect_pass_through_violations(conn, index, nodes, edges, cfg, violations);
     })
 }
 
@@ -259,8 +287,8 @@ fn collect_tangles(
     }
 }
 
-/// How a module callable that nothing outside the module calls still counts: every such callable,
-/// including each private method, is hidden depth.
+/// How a module callable that nothing outside the module calls still counts: such a callable,
+/// including each private method, is hidden depth once the rest of the module reaches it.
 enum MemberDepth {
     /// Free function or method of a type declared in another file: module surface once called
     /// from outside the module.
@@ -323,12 +351,15 @@ fn is_module_node(node: &IndexedNode) -> bool {
     matches!(node.kind.as_str(), "module" | "namespace")
 }
 
-/// Containment and call facts the shallow-module measure reads.
+/// Containment, call, and unresolved-reference facts the shallow-module measure reads.
 struct ModuleGraph<'a> {
     nodes: &'a HashMap<i64, IndexedNode>,
     children: HashMap<i64, Vec<i64>>,
     container: HashMap<i64, &'a IndexedNode>,
     inbound_calls: HashMap<i64, Vec<i64>>,
+    /// Call and reference targets of each node, through which a module reaches its own callables, including
+    /// the same-file callables an unresolved reference names (see [`load_unresolved_references`]).
+    outbound_uses: HashMap<i64, Vec<i64>>,
 }
 
 impl<'a> ModuleGraph<'a> {
@@ -336,17 +367,29 @@ impl<'a> ModuleGraph<'a> {
         index: &LintIndexData,
         nodes: &'a HashMap<i64, IndexedNode>,
         edges: &[IndexedEdge],
+        unresolved: &HashMap<String, Vec<(usize, String)>>,
     ) -> Self {
         let mut graph = Self {
             nodes,
             children: HashMap::new(),
             container: HashMap::new(),
             inbound_calls: HashMap::new(),
+            outbound_uses: HashMap::new(),
         };
         for edge in edges {
             let Some((src, dst)) = edge_nodes(index, nodes, edge) else {
                 continue;
             };
+            if matches!(
+                edge.kind,
+                EdgeKind::Calls | EdgeKind::PossibleCalls | EdgeKind::References
+            ) {
+                graph
+                    .outbound_uses
+                    .entry(src.hash)
+                    .or_default()
+                    .push(dst.hash);
+            }
             match edge.kind {
                 EdgeKind::Contains => {
                     graph.children.entry(src.hash).or_default().push(dst.hash);
@@ -360,7 +403,55 @@ impl<'a> ModuleGraph<'a> {
                 _ => {}
             }
         }
+        graph.link_unresolved_references(unresolved);
         graph
+    }
+
+    /// Links the innermost node enclosing each unresolved reference (its file's module for module-level code)
+    /// to the same-file nodes the reference's name matches, so the reference reaches them only once its own
+    /// source is reached.
+    fn link_unresolved_references(&mut self, unresolved: &HashMap<String, Vec<(usize, String)>>) {
+        let mut by_path: HashMap<&str, Vec<&IndexedNode>> = HashMap::new();
+        for node in self.nodes.values() {
+            if unresolved.contains_key(&node.path) {
+                by_path.entry(node.path.as_str()).or_default().push(node);
+            }
+        }
+        for (path, references) in unresolved {
+            let Some(file_nodes) = by_path.get(path.as_str()) else {
+                continue;
+            };
+            for (line, name) in references {
+                let source = file_nodes
+                    .iter()
+                    .filter(|node| (node.line..=node.end_line).contains(line))
+                    .min_by_key(|node| (node.end_line.saturating_sub(node.line), &node.id))
+                    .or_else(|| file_nodes.iter().find(|node| is_module_node(node)));
+                let Some(source) = source else {
+                    continue;
+                };
+                let targets = file_nodes.iter().filter(|node| node.name == *name);
+                self.outbound_uses
+                    .entry(source.hash)
+                    .or_default()
+                    .extend(targets.map(|node| node.hash));
+            }
+        }
+    }
+
+    /// Nodes of `group` reachable through calls and references inside `group` from its nodes outside
+    /// `unrooted`.
+    fn reachable_within(&self, group: &HashSet<i64>, unrooted: &HashSet<i64>) -> HashSet<i64> {
+        let mut seen: HashSet<i64> = group.difference(unrooted).copied().collect();
+        let mut queue: VecDeque<i64> = seen.iter().copied().collect();
+        while let Some(cur) = queue.pop_front() {
+            for &next in self.outbound_uses.get(&cur).into_iter().flatten() {
+                if group.contains(&next) && seen.insert(next) {
+                    queue.push_back(next);
+                }
+            }
+        }
+        seen
     }
 
     /// `module` and every node it transitively contains.
@@ -451,15 +542,14 @@ impl ModuleGroups {
 /// Measures each in-scope module that roots its group over the whole group.
 fn collect_shallow_modules(
     index: &LintIndexData,
-    nodes: &HashMap<i64, IndexedNode>,
-    edges: &[IndexedEdge],
+    graph: &ModuleGraph<'_>,
     exclusions: &GeneratedStubExclusions,
     cfg: &ArchitectureConfig,
     violations: &mut Vec<LintViolation>,
 ) {
-    let graph = ModuleGraph::new(index, nodes, edges);
-    let groups = ModuleGroups::new(&graph);
-    let mut modules: Vec<&IndexedNode> = nodes
+    let groups = ModuleGroups::new(graph);
+    let mut modules: Vec<&IndexedNode> = graph
+        .nodes
         .values()
         .filter(|n| {
             is_module_node(n)
@@ -474,7 +564,7 @@ fn collect_shallow_modules(
     modules.sort_by(|a, b| (&a.path, a.line, &a.id).cmp(&(&b.path, b.line, &b.id)));
     for module in modules {
         if let Some(group) = groups.members.get(&module.hash) {
-            measure_shallow_group(&graph, exclusions, module, group, (index, cfg), violations);
+            measure_shallow_group(graph, exclusions, module, group, (index, cfg), violations);
         }
     }
 }
@@ -488,7 +578,12 @@ fn measure_shallow_group(
     violations: &mut Vec<LintViolation>,
 ) {
     let mut shown_names = Vec::new();
-    let mut hidden_count = 0usize;
+    // Callables nothing outside calls. A private one hides depth once the rest of the group (its surface,
+    // interfaces, entrypoints, trait hooks, module-level code, or unused public callables) reaches it; an
+    // unused public one is exposed surface whose calls may be unresolved, so it is a reachability root and
+    // hides depth only when the group reaches it from another root.
+    let (mut uncalled, mut unused_public) = (HashSet::new(), HashSet::new());
+    let mut uncalled_entrypoints = 0usize;
     for &member_hash in group {
         let Some(member) = graph.nodes.get(&member_hash) else {
             continue;
@@ -502,11 +597,23 @@ fn measure_shallow_group(
             .get(&member_hash)
             .is_some_and(|callers| callers.iter().any(|c| !group.contains(c)));
         match (called_outside, depth) {
-            (false, _) => hidden_count += 1,
+            // The framework reaches an entrypoint, so it is hidden depth by itself.
+            (false, _) if member.entrypoint.is_some() => uncalled_entrypoints += 1,
+            (false, _) if member.explicit_is_public == Some(true) => {
+                unused_public.insert(member_hash);
+            }
+            (false, _) => {
+                uncalled.insert(member_hash);
+            }
             (true, MemberDepth::Surface) => shown_names.push(member.name.clone()),
             (true, MemberDepth::Interface) => {}
         }
     }
+    let from_surface = graph.reachable_within(group, &uncalled);
+    let from_used = graph.reachable_within(group, &(&uncalled | &unused_public));
+    let hidden_count = uncalled_entrypoints
+        + uncalled.intersection(&from_surface).count()
+        + unused_public.intersection(&from_used).count();
     let shown_count = shown_names.len();
     if shown_count
         <= cfg

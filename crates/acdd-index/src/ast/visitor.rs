@@ -266,9 +266,9 @@ impl SinglePassExtractor<'_> {
             let named_scope = frame.name.is_some();
             #[cfg(feature = "lang-python")]
             if context.deferred_python {
-                traversal.deferred.push(PythonAction::Publication(
+                traversal.deferred.push(PythonAction::Publication(Box::new(
                     frame.prepare_publication(context, state),
-                ));
+                )));
             } else {
                 frame.publish(context, state, facts);
             }
@@ -853,7 +853,7 @@ enum PythonAction<'tree> {
         owner: std::sync::Arc<str>,
         frontiers: (usize, usize, usize),
     },
-    Publication(ScopePublication<'tree>),
+    Publication(Box<ScopePublication<'tree>>),
 }
 
 #[cfg(feature = "lang-python")]
@@ -870,7 +870,7 @@ fn finish_python_actions(
     let mut reference_batches = Vec::new();
     for action in actions {
         match action {
-            PythonAction::Publication(publication) => publication.publish(context, state, facts),
+            PythonAction::Publication(publication) => (*publication).publish(context, state, facts),
             PythonAction::Orm {
                 node,
                 owner,
@@ -1320,9 +1320,7 @@ fn merge_previous_scope_flow(
                     flow.framework = Some(current);
                 }
             }
-            if previous.fact_limit_exceeded {
-                flow.fact_limit_exceeded = true;
-            }
+            flow.fact_limit_exceeded |= previous.fact_limit_exceeded;
         }
         flow.bindings.extend(previous.bindings);
         flow.immutable_initializers

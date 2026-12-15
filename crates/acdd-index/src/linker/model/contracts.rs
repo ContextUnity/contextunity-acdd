@@ -65,6 +65,11 @@ impl<'a> Contracts<'a> {
             .enumerate()
             .filter(|(_, node)| node.kind != crate::models::tags::NodeKind::Component)
         {
+            let mut details = self.details(node, facts.semantic.state(index));
+            // Call arity is a body fact for lints; it never changes how references to the node resolve.
+            if let Some(details) = details.as_object_mut() {
+                details.remove(crate::models::details::NodeDetailKey::CALL_ARITY);
+            }
             let mut hasher = ResolutionHasher::default();
             serde_json::to_writer(
                 &mut hasher,
@@ -77,7 +82,7 @@ impl<'a> Contracts<'a> {
                     node.is_test,
                     &node.language,
                     node.generated,
-                    self.details(node, facts.semantic.state(index)),
+                    details,
                 ),
             )?;
             digests.insert(hasher.finish());

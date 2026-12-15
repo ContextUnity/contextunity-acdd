@@ -160,7 +160,7 @@ No hidden magic bridges `specs:` to `paths:`:
     instructions: ["**/AGENTS.md", "TESTS.md"]
   ```
   `docs.instructions` and `docs.adrs` are replaced by `paths.instructions` and `paths.adrs` (legacy names fail validation with a redirect hint); `docs.invariants` reads `paths.docs`; unknown `specs.<name>` or `paths.<name>` fails validation (`ACDD_WORKFLOW_SCHEMA_INVALID`), and an empty matched set emits a warning.
-- **Deterministic 4-tier relevance ranking** (co-documented in [ADR 0006](0006-budgeted-gate-context-and-dual-surface-parity.md) and `docs/reference/workflows.md`, sliced top-down by `max_bytes` via `budget_scored_items`):
+- **Deterministic 4-tier relevance ranking** (co-documented in [ADR 0006](0006-budgeted-gate-context-and-dual-surface-parity.md) and `docs/reference/workflows.md`, sliced top-down by `max_bytes` via `pack_knapsack_indices`):
   1. **Direct ID/title citation** in the current task `target` or owning Spec body (highest priority).
   2. **Explicit `scope` / `owners` overlap** (`scopes_overlap` between item `scope` / spec `owners` and task `admitted_scope`).
   3. **Indexed code-map graph edges** (`documents`, `references_doc`, `cites_doc`, `governs`, `governed_by` in `code-map.sqlite` linking the document to any path/symbol in `admitted_scope`).

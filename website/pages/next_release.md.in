@@ -37,6 +37,8 @@ Installed by default with `install.sh`:
 
 ### Governance Enforcement (`AC-011`)
 - Budget overruns lift only under a numeric, non-self `{"approved_max_net_loc": N}` decision; the latest decision governs and free-text `BUDGET_OVERRIDE` lines never count.
+- A numeric budget approval binds only to a budget-enforced gate or its task container; other targets are rejected at post time.
+- `shallow_module` measures depth (externally called surface against hidden callables, sole-caller splits merged, entrypoints excluded), and allow-file entries carry an owner-accepted `reason`.
 - Cumulative rejected build/review cycles per task escalate at `limits.max_review_cycles` (default `3`); `reopen` never resets the count.
 - `extend-scope` reserves the declared scope of every non-terminal task (pending and distinct worktrees included) and stays inside the spec `owners` roots.
 - The run worktree spec is the single source: task worktrees copy it from there, `sync` commits it to the run branch after the state update, and `claim` fails on a spec digest mismatch.
