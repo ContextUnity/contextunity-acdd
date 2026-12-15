@@ -1,7 +1,6 @@
 //! Settings-aware `fail` / `pass` / `skip` examples of the embedded built-in rules, built only when `acdd lint eval` runs.
 
 use super::fixtures::{fixture_file, multi_fixture, single_fixture};
-use crate::db::lint::heuristics::examples as heuristic;
 use acdd_core::lint::{
     ArchitectureConfig, BuiltinRuleId, ResolvedRule, RuleExampleFixture, RuleExamples, RuleOption,
 };
@@ -24,7 +23,6 @@ pub(in crate::db::lint) fn embedded_examples(
 ) -> Option<Result<RuleExamples, String>> {
     use BuiltinRuleId as R;
     let rule = arch.settings.rule(id);
-    let literal_tests = || in_range(&rule, RuleOption::MinLiteralTests, 2..=3);
     let fixtures = match id {
         R::DesignDepthTangle => Ok(tangle()),
         R::DesignDepthShallowModule => {
@@ -39,10 +37,6 @@ pub(in crate::db::lint) fn embedded_examples(
         }
         R::DesignDepthTestOnlyParam => Ok(test_only_param()),
         R::SyntaxCognitiveComplexityExceeded => Ok(cognitive_complexity(&rule)),
-        R::SyntaxTextClassifier => literal_tests().map(|_| heuristic::text_classifier()),
-        R::SyntaxErrorTextMatch => Ok(heuristic::error_text_match()),
-        R::DuplicatesClassifierOverlap => literal_tests().map(|_| heuristic::classifier_overlap()),
-        R::ArchLanguageHardcode => Ok(heuristic::language_hardcode()),
         _ => return None,
     };
     Some(fixtures.map(|[fail, pass, skip]| RuleExamples { fail, pass, skip }))

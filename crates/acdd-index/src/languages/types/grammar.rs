@@ -1,4 +1,3 @@
-use crate::models::string_test_facts::StringTestForm;
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// Typed declaration role mapped onto [`crate::models::tags::NodeKind`].
@@ -175,12 +174,6 @@ pub struct StringLiteralSpec {
     pub concat: Option<&'static str>,
     /// Tag whose template argument is raw: `String.raw`.
     pub raw_tag: Option<RawTagSpec>,
-    /// Statement kinds that are documentation when they hold only a literal.
-    pub doc_statements: &'static [&'static str],
-    /// Transparent grouping kinds seen through to the literal of a documentation statement.
-    pub doc_groups: &'static [&'static str],
-    /// Attribute kind and name whose whole subtree is documentation, such as `#[doc = "..."]`.
-    pub doc_attribute: Option<(&'static str, &'static str)>,
 }
 
 /// A template tag matched through syntax fields, so spacing and comments inside it do not matter.
@@ -212,8 +205,6 @@ impl StringLiteralSpec {
         for (names, role) in [
             (self.kinds, StringRole::Literal),
             (self.concat.as_slice(), StringRole::Concat),
-            (self.doc_statements, StringRole::DocStatement),
-            (self.doc_groups, StringRole::DocGroup),
             (self.content, StringRole::Content),
             (self.escapes, StringRole::Escape),
             (self.interpolations, StringRole::Interpolation),
@@ -221,13 +212,6 @@ impl StringLiteralSpec {
             for name in names {
                 assign(kind(name)?, role, name)?;
             }
-        }
-        if let Some((attribute, name)) = self.doc_attribute {
-            anyhow::ensure!(
-                !name.is_empty(),
-                "SyntaxGrammarSpec doc attribute name is empty"
-            );
-            assign(kind(attribute)?, StringRole::DocAttribute(name), attribute)?;
         }
         let Some(tag) = self.raw_tag else {
             return Ok(None);
@@ -245,152 +229,11 @@ impl StringLiteralSpec {
     }
 }
 
-/// A profile's string-test calls, comparison operators, and optional match/switch arm form.
-#[derive(Clone, Copy, Debug)]
-pub struct StringTestSpec {
-    /// Call syntax kind of a method call.
-    pub call: &'static str,
-    /// Field holding the callee of a call.
-    pub callee_field: &'static str,
-    /// Field holding the argument list of a call.
-    pub args_field: &'static str,
-    /// Member-access syntax kind of a method callee.
-    pub member: &'static str,
-    /// Field of the member access holding the method name.
-    pub member_name_field: &'static str,
-    /// Method names testing the receiver against their first literal argument.
-    pub methods: &'static [(&'static str, StringTestForm)],
-    /// Comparison syntax kinds whose operator token may test a string against a literal operand.
-    pub comparisons: &'static [&'static str],
-    /// Operator tokens of string tests.
-    pub operators: &'static [(&'static str, StringTestForm)],
-    /// Match/switch arm kind and the field holding its pattern; a literal pattern is an equality test.
-    pub arm: Option<(&'static str, &'static str)>,
-    /// Match/switch kind enclosing an arm and the field holding the tested subject.
-    pub arm_subject: Option<(&'static str, &'static str)>,
-    /// Error-to-text conversions and error bindings marking tests of rendered error text.
-    pub errors: Option<&'static ErrorTextSpec>,
-}
-
-impl StringTestSpec {
-    fn compile(
-        &self,
-        grammar: &tree_sitter::Language,
-        kind: &dyn Fn(&str) -> anyhow::Result<u16>,
-        assign: &mut dyn FnMut(u16, StringRole, &str) -> anyhow::Result<()>,
-    ) -> anyhow::Result<CompiledStringTests> {
-        let field = |name: &str| field_id(grammar, name);
-        assign(kind(self.call)?, StringRole::Call, self.call)?;
-        assign(kind(self.member)?, StringRole::Member, self.member)?;
-        for name in self.comparisons {
-            assign(kind(name)?, StringRole::Comparison, name)?;
-        }
-        for (name, form) in self.operators {
-            let id = anonymous_kind(grammar, name)?;
-            assign(id, StringRole::Operator(*form), name)?;
-        }
-        let arm_pattern = match self.arm {
-            Some((arm, pattern)) => {
-                assign(kind(arm)?, StringRole::Arm, arm)?;
-                Some(field(pattern)?)
-            }
-            None => None,
-        };
-        Ok(CompiledStringTests {
-            callee: field(self.callee_field)?,
-            args: field(self.args_field)?,
-            member_name: field(self.member_name_field)?,
-            arm_pattern,
-            arm_subject: self
-                .arm_subject
-                .map(|(owner, subject)| Ok::<_, anyhow::Error>((kind(owner)?, field(subject)?)))
-                .transpose()?,
-            methods: self.methods,
-            errors: self
-                .errors
-                .map(|errors| errors.compile(grammar, kind))
-                .transpose()?,
-        })
-    }
-}
-
-/// The id of the anonymous token `name`, failing closed when the grammar has no such token.
-fn anonymous_kind(grammar: &tree_sitter::Language, name: &str) -> anyhow::Result<u16> {
-    let id = grammar.id_for_node_kind(name, false);
-    anyhow::ensure!(
-        grammar.node_kind_for_id(id) == Some(name) && !grammar.node_kind_is_named(id),
-        "SyntaxGrammarSpec names unknown anonymous token '{name}'"
-    );
-    Ok(id)
-}
-
 fn field_id(grammar: &tree_sitter::Language, name: &str) -> anyhow::Result<u16> {
     grammar
         .field_id_for_name(name)
         .map(std::num::NonZeroU16::get)
         .ok_or_else(|| anyhow::anyhow!("SyntaxGrammarSpec names unknown field '{name}'"))
-}
-
-/// A syntax form binding an error value to a name, such as `catch (e)` or `except E as e`.
-#[derive(Clone, Copy, Debug)]
-pub struct ErrorBindingSpec {
-    /// Syntax kind of the binding form.
-    pub kind: &'static str,
-    /// Syntax kind the form must sit in, when the form alone is not specific to errors.
-    pub parent: Option<&'static str>,
-    /// Field and text the form must carry, such as the `Err` constructor of a pattern.
-    pub tag: Option<(&'static str, &'static str)>,
-    /// Syntax kind of the bound name.
-    pub name_kind: &'static str,
-    /// Anonymous token directly before the bound name.
-    pub after: &'static str,
-}
-
-/// A profile's error-to-text conversions and error-binding forms; a string test whose receiver renders a bound
-/// error as text is marked as testing error text.
-#[derive(Clone, Copy, Debug)]
-pub struct ErrorTextSpec {
-    /// Syntax kind of a bare name.
-    pub name_kind: &'static str,
-    /// Transparent grouping kinds, such as a parenthesized expression, seen through to the rendered error.
-    pub groups: &'static [&'static str],
-    /// Forms binding an error value.
-    pub bindings: &'static [ErrorBindingSpec],
-    /// Method names rendering their receiver as text: `error.to_string()`.
-    pub methods: &'static [&'static str],
-    /// Function names rendering their first argument as text: `str(error)`.
-    pub functions: &'static [&'static str],
-    /// Property names holding the text of their receiver: `error.message`.
-    pub properties: &'static [&'static str],
-}
-
-impl ErrorTextSpec {
-    fn compile(
-        &'static self,
-        grammar: &tree_sitter::Language,
-        kind: &dyn Fn(&str) -> anyhow::Result<u16>,
-    ) -> anyhow::Result<CompiledErrorText> {
-        let bindings = self.bindings.iter().map(|binding| {
-            let tag = binding
-                .tag
-                .map(|(field, text)| Ok::<_, anyhow::Error>((field_id(grammar, field)?, text)))
-                .transpose()?;
-            Ok(CompiledErrorBinding {
-                kind: kind(binding.kind)?,
-                parent: binding.parent.map(kind).transpose()?,
-                tag,
-                name: kind(binding.name_kind)?,
-                after: anonymous_kind(grammar, binding.after)?,
-            })
-        });
-        let groups = self.groups.iter().map(|group| kind(group));
-        Ok(CompiledErrorText {
-            name: kind(self.name_kind)?,
-            groups: groups.collect::<anyhow::Result<_>>()?,
-            bindings: bindings.collect::<anyhow::Result<_>>()?,
-            spec: self,
-        })
-    }
 }
 
 /// Declarative syntax categories for profiles using the shared extractor.
@@ -432,10 +275,6 @@ pub struct SyntaxGrammarSpec {
     pub mutations: &'static [&'static str],
     /// String-literal forms decoded by the canonical AST literal decoder.
     pub string_literals: Option<&'static StringLiteralSpec>,
-    /// String-test forms recorded as per-callable string-test facts.
-    pub string_tests: Option<&'static StringTestSpec>,
-    /// Syntax tokens (path separators, attribute openers) that a literal in shared code must not repeat.
-    pub syntax_tokens: &'static [&'static str],
 }
 
 impl SyntaxGrammarSpec {
@@ -459,8 +298,6 @@ impl SyntaxGrammarSpec {
         visibility_modifiers: &[],
         mutations: &[],
         string_literals: None,
-        string_tests: None,
-        syntax_tokens: &[],
     };
 }
 
@@ -469,52 +306,16 @@ pub(crate) struct CompiledSyntaxGrammar {
     has_value_flow_selectors: bool,
     string_literals: Option<&'static StringLiteralSpec>,
     raw_tag: Option<CompiledRawTag>,
-    string_tests: Option<CompiledStringTests>,
 }
 
-/// [`ErrorTextSpec`] with validated kind and field ids.
-pub(crate) struct CompiledErrorText {
-    pub(crate) name: u16,
-    pub(crate) groups: Vec<u16>,
-    pub(crate) bindings: Vec<CompiledErrorBinding>,
-    pub(crate) spec: &'static ErrorTextSpec,
-}
-
-pub(crate) struct CompiledErrorBinding {
-    pub(crate) kind: u16,
-    pub(crate) parent: Option<u16>,
-    pub(crate) tag: Option<(u16, &'static str)>,
-    pub(crate) name: u16,
-    pub(crate) after: u16,
-}
-
-/// Role of a syntax kind in string literals and string tests.
+/// Role of a syntax kind in string literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StringRole {
     Literal,
     Concat,
-    DocStatement,
-    DocGroup,
-    DocAttribute(&'static str),
     Content,
     Escape,
     Interpolation,
-    Call,
-    Member,
-    Comparison,
-    Operator(StringTestForm),
-    Arm,
-}
-
-/// [`StringTestSpec`] with validated field ids.
-pub(crate) struct CompiledStringTests {
-    pub(crate) callee: u16,
-    pub(crate) args: u16,
-    pub(crate) member_name: u16,
-    pub(crate) arm_pattern: Option<u16>,
-    pub(crate) arm_subject: Option<(u16, u16)>,
-    pub(crate) methods: &'static [(&'static str, StringTestForm)],
-    pub(crate) errors: Option<CompiledErrorText>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -712,10 +513,6 @@ impl CompiledSyntaxGrammar {
     pub(crate) fn raw_tag(&self) -> Option<&CompiledRawTag> {
         self.raw_tag.as_ref()
     }
-
-    pub(crate) fn string_tests(&self) -> Option<&CompiledStringTests> {
-        self.string_tests.as_ref()
-    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -826,20 +623,11 @@ impl SyntaxGrammarSpec {
             Some(literals) => literals.compile(grammar, &kind, &mut assign_role)?,
             None => None,
         };
-        anyhow::ensure!(
-            self.string_tests.is_none() || self.string_literals.is_some(),
-            "SyntaxGrammarSpec declares string tests without string literals"
-        );
-        let string_tests = self
-            .string_tests
-            .map(|tests| tests.compile(grammar, &kind, &mut assign_role))
-            .transpose()?;
         Ok(CompiledSyntaxGrammar {
             kinds: compiled_kinds,
             has_value_flow_selectors,
             string_literals: self.string_literals,
             raw_tag,
-            string_tests,
         })
     }
 

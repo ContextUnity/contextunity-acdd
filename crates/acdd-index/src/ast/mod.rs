@@ -1,7 +1,5 @@
 mod declarations;
-mod error_text;
 pub(crate) mod fingerprints;
-pub(crate) mod literals;
 /// Low-level AST file extraction entrypoint.
 pub mod parse;
 pub(crate) mod places;
@@ -10,7 +8,6 @@ pub mod route_includes;
 pub mod scope_analysis;
 pub mod search;
 pub(crate) mod string_literal;
-pub(crate) mod string_test_facts;
 pub mod syntax;
 pub mod visitor;
 use crate::languages;

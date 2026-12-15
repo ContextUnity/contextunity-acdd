@@ -4568,19 +4568,6 @@ fn embedded_examples_follow_resolved_settings_or_report_not_applicable_matrix() 
         ("arch.design_depth.tangle", "max_members: 2", true),
         ("arch.design_depth.pass_through", "max_lines: 3", true),
         ("arch.design_depth.pass_through", "max_lines: 1", false),
-        ("syntax.text_classifier", "min_literal_tests: 2", true),
-        ("syntax.text_classifier", "min_literal_tests: 4", false),
-        (
-            "duplicates.classifier_overlap",
-            "min_literal_tests: 3\n    min_overlap_percent: 100",
-            true,
-        ),
-        (
-            "duplicates.classifier_overlap",
-            "min_literal_tests: 1",
-            false,
-        ),
-        ("arch.language_hardcode", "zones: [core]", true),
     ];
     for (rule, options, applicable) in rows {
         let yaml = format!("zones:\n  core: [\"src/**\"]\nsettings:\n  {rule}:\n    {options}\n");
@@ -4634,8 +4621,8 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
         ("defaults", "", None),
         (
             "disabled",
-            "settings:\n  syntax.text_classifier:\n    enabled: false\n",
-            Some("syntax.text_classifier"),
+            "settings:\n  arch.design_depth.tangle:\n    enabled: false\n",
+            Some("arch.design_depth.tangle"),
         ),
     ] {
         let arch = architecture_from_lint_yaml(&[("t.yaml", yaml)]).unwrap();
@@ -4658,7 +4645,7 @@ fn eval_without_a_code_map_runs_the_embedded_examples_the_catalog_lists_and_skip
         }
         // A disabled rule is in neither the catalog nor the eval; an enabled one is in both.
         assert_eq!(
-            embedded.contains("syntax.text_classifier"),
+            embedded.contains("arch.design_depth.tangle"),
             disabled.is_none(),
             "{label}"
         );
@@ -4852,28 +4839,6 @@ fn persisted_doc_integrity_selectors_claim_document_findings_only_when_they_matc
     };
     assert_eq!(lint(", node_kinds: [function]"), ["docs.orphan_invariant"]);
     assert_eq!(lint(""), ["SEL-DOC"]);
-}
-
-/// A zone referenced only by `arch.language_hardcode.zones` is a used zone; an unreferenced zone is reported.
-#[test]
-fn zones_named_by_language_hardcode_count_as_referenced_for_the_unused_zone_rule() {
-    let example = |bucket: &str| {
-        format!("  docs.unused_arch_zone:\n    examples:\n      {bucket}:\n        - {{ path: app/ok.py, code: \"x = 1\\n\" }}\n")
-    };
-    let zones = "zones:\n  core: [\"src/**\"]\n";
-    let hardcode = "settings:\n  arch.language_hardcode:\n    zones: [core]\n";
-    let rule = "docs.unused_arch_zone";
-    let used = format!("{zones}{hardcode}{}", example("pass"));
-    assert_eq!(eval_declared(&used, &[rule])["summary"]["errors"], 0);
-    let unused = format!("{zones}  extra: [\"lib/**\"]\n{hardcode}");
-    assert_eq!(
-        eval_declared(&format!("{unused}{}", example("fail")), &[rule])["summary"]["errors"],
-        0
-    );
-    assert_eq!(
-        eval_declared(&format!("{unused}{}", example("pass")), &[rule])["summary"]["errors"],
-        1
-    );
 }
 
 /// Duplicate groups tied on size, locations, and name order `exact` before `block` (the `MatchType` declaration order).

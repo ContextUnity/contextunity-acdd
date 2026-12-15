@@ -4,7 +4,6 @@ pub mod allow;
 mod arch;
 mod ast_pattern;
 mod catalog;
-mod heuristics;
 mod hygiene;
 
 mod design_depth;

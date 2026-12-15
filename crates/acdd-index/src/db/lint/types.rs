@@ -381,60 +381,6 @@ pub(super) fn is_glob_pattern(pattern: &str) -> bool {
 
 pub(super) use acdd_core::file_roles::{classify_path, is_test_line, TestLineSpans};
 
-/// A workspace production callable with its persisted string-test facts and owning module.
-pub(super) struct StringTestFact {
-    pub(super) qualname: String,
-    pub(super) path: String,
-    pub(super) line: usize,
-    /// Nearest containing module node id, or the file path when no module contains the callable.
-    pub(super) module: String,
-    pub(super) tests: crate::models::string_test_facts::StringTests,
-}
-
-impl StringTestFact {
-    /// Finding location `(path, line, symbol, target)` of the callable.
-    pub(super) fn loc(&self) -> (String, Option<usize>, Option<String>, Option<String>) {
-        (
-            self.path.clone(),
-            Some(self.line),
-            Some(self.qualname.clone()),
-            None,
-        )
-    }
-}
-
-/// Non-test, non-generated nodes carrying string-test facts with the nearest module that `contains` them.
-fn string_test_facts_sql() -> String {
-    format!(
-        "WITH RECURSIVE up(start, cur, kind, depth) AS (
-        SELECT n.node_hash, n.node_hash, n.kind, 0 FROM nodes n
-        WHERE n.is_test = 0 AND n.generated = 0 AND n.kind NOT IN ('{module}', 'file')
-          AND n.details LIKE '%\"string_tests\"%'
-        UNION ALL
-        SELECT up.start, e.src_hash, s.kind, up.depth + 1 FROM up
-        JOIN edges e ON e.dst_hash = up.cur AND e.kind = '{contains}'
-        JOIN nodes s ON s.node_hash = e.src_hash
-        WHERE up.depth < 32
-          AND (up.depth = 0 OR up.kind NOT IN ('{module}', '{module_decl}', '{namespace}'))
-    ),
-    owner(start, module, depth) AS (
-        SELECT start, cur, MIN(depth) FROM up
-        WHERE depth > 0 AND kind IN ('{module}', '{module_decl}', '{namespace}') GROUP BY start
-    )
-    SELECT n.qualname, p.path, n.line, json_extract(n.details, '$.string_tests'), m.id
-    FROM nodes n
-    JOIN path_dictionary p ON p.path_id = n.path_id
-    LEFT JOIN owner o ON o.start = n.node_hash
-    LEFT JOIN nodes m ON m.node_hash = o.module
-    WHERE n.node_hash IN (SELECT start FROM up WHERE depth = 0)
-    ORDER BY p.path, n.line, n.id",
-        contains = EdgeKind::Contains.as_str(),
-        module = NodeKind::Module.as_str(),
-        module_decl = NodeKind::ModuleDeclaration.as_str(),
-        namespace = NodeKind::Namespace.as_str(),
-    )
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct IndexedFile {
     pub(super) language: Option<String>,
@@ -531,7 +477,6 @@ pub(super) struct LintIndexData {
     pub(super) edges: Option<Vec<IndexedEdge>>,
     pub(super) external_occurrences: Option<Vec<ExternalOccurrence>>,
     pub(super) externals_by_path: Option<HashMap<String, Vec<usize>>>,
-    pub(super) string_tests: Option<Vec<StringTestFact>>,
     dependency_registry: std::sync::OnceLock<Option<DependencyRegistry>>,
 }
 
@@ -567,7 +512,6 @@ impl LintIndexData {
             edges: None,
             external_occurrences: None,
             externals_by_path: None,
-            string_tests: None,
             dependency_registry: std::sync::OnceLock::new(),
         })
     }
@@ -702,46 +646,6 @@ impl LintIndexData {
             self.nodes_by_path = Some(by_path);
         }
         Ok(self.nodes.as_ref().expect("nodes initialized"))
-    }
-
-    /// Workspace production callables with persisted string-test facts, loaded once per lint run.
-    /// Test, archived, and generated callables are excluded; each rule applies the lint scope itself. Facts are
-    /// ordered by module, then path and line.
-    pub(super) fn ensure_string_tests(&mut self, conn: &Connection) -> Result<&[StringTestFact]> {
-        if self.string_tests.is_none() {
-            let _budget = QueryBudget::new(conn);
-            let mut facts = Vec::new();
-            let mut stmt = conn.prepare(&string_test_facts_sql())?;
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let (qualname, path, line): (String, String, i64) =
-                    (row.get(0)?, row.get(1)?, row.get(2)?);
-                let line = crate::models::sql_usize(line, 1);
-                let role = self.file_role(&path);
-                if role.is_archive() || role.is_generated() || self.is_test_location(&path, line) {
-                    continue;
-                }
-                let raw = row.get::<_, Option<String>>(3)?;
-                let Some(Ok(tests)) = raw.as_deref().map(serde_json::from_str) else {
-                    continue;
-                };
-                let module = row.get::<_, Option<String>>(4)?;
-                facts.push(StringTestFact {
-                    qualname,
-                    module: module.unwrap_or_else(|| path.clone()),
-                    path,
-                    line,
-                    tests,
-                });
-            }
-            // Grouped by module (stably, keeping path order within one), so each module is a contiguous run.
-            facts.sort_by(|a, b| a.module.cmp(&b.module));
-            self.string_tests = Some(facts);
-        }
-        Ok(self
-            .string_tests
-            .as_deref()
-            .expect("string tests initialized"))
     }
 
     pub(super) fn ensure_edges(&mut self, conn: &Connection) -> Result<&[IndexedEdge]> {

@@ -6,12 +6,6 @@ pub fn text<'a>(node: Syntax<'_>, source: &'a str) -> &'a str {
     &source[node.byte_range()]
 }
 
-/// The first named child of `node` that is not a comment or other extra.
-pub(crate) fn first_operand(node: Syntax<'_>) -> Option<Syntax<'_>> {
-    std::iter::successors(node.named_child(0), |child| child.next_named_sibling())
-        .find(|child| !child.is_extra())
-}
-
 /// Extracts child field text by field name.
 pub fn field<'a>(node: Syntax<'_>, source: &'a str, name: &str) -> Option<&'a str> {
     node.child_by_field_name(name)

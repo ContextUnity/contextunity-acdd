@@ -4,7 +4,6 @@ pub mod facts;
 pub(crate) mod navigation;
 pub mod node_id;
 pub mod semantic;
-pub mod string_test_facts;
 pub mod tags;
 pub mod types;
 

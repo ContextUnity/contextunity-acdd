@@ -1,6 +1,5 @@
 use super::details::NodeDetailKey;
 use super::semantic::{NodeSemanticDto, NodeSemanticEntry, ParameterTypesView};
-use super::string_test_facts::StringTests;
 use super::tags::{LanguageId, NodeKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -482,13 +481,6 @@ impl Node {
                 .or_insert_with(|| Value::Array(Vec::new()));
         }
         reserved
-    }
-
-    /// Records the callable's string-test facts in its native semantics.
-    pub(crate) fn set_string_tests(&mut self, tests: StringTests) {
-        self.native_semantic
-            .get_or_insert_with(Default::default)
-            .string_tests = Some(tests);
     }
 
     /// Absorbs a classic-script fragment of this global scope: its native semantics, bindings,

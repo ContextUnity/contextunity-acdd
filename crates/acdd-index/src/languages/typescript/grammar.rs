@@ -8,11 +8,7 @@ use super::prototypes::prototype_assignment;
 use super::types::kind;
 use crate::ast::syntax::Syntax;
 use crate::languages::context::FileContext;
-use crate::languages::types::{
-    ErrorBindingSpec, ErrorTextSpec, RawTagSpec, StringLiteralSpec, StringTestSpec,
-    SyntaxGrammarSpec,
-};
-use crate::models::string_test_facts::StringTestForm::{Contains, Equals, Prefix, Suffix};
+use crate::languages::types::{RawTagSpec, StringLiteralSpec, SyntaxGrammarSpec};
 
 pub(super) fn ts_symbol_with_parent(
     javascript: bool,
@@ -141,8 +137,6 @@ pub(super) static TS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::TS_KINDS,
     string_literals: Some(&STRING_LITERALS),
-    string_tests: Some(&STRING_TESTS),
-    syntax_tokens: &["=>"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -189,8 +183,6 @@ pub(super) static JS_SPEC: SyntaxGrammarSpec = SyntaxGrammarSpec {
     comments: &["comment"],
     mutations: mutations::JS_KINDS,
     string_literals: Some(&STRING_LITERALS),
-    string_tests: Some(&STRING_TESTS),
-    syntax_tokens: &["=>"],
     ..SyntaxGrammarSpec::DEFAULT
 };
 
@@ -213,47 +205,4 @@ static STRING_LITERALS: StringLiteralSpec = StringLiteralSpec {
         member: "member_expression",
         parts: [("object", "String"), ("property", "raw")],
     }),
-    doc_statements: &[],
-    doc_groups: &[],
-    doc_attribute: None,
-};
-
-/// TS/JS string-test calls, operators, and switch-case arms.
-static STRING_TESTS: StringTestSpec = StringTestSpec {
-    call: "call_expression",
-    callee_field: "function",
-    args_field: "arguments",
-    member: "member_expression",
-    member_name_field: "property",
-    methods: &[
-        ("startsWith", Prefix),
-        ("endsWith", Suffix),
-        ("includes", Contains),
-    ],
-    comparisons: &["binary_expression"],
-    operators: &[
-        ("===", Equals),
-        ("!==", Equals),
-        ("==", Equals),
-        ("!=", Equals),
-    ],
-    arm: Some(("switch_case", "value")),
-    arm_subject: Some(("switch_statement", "value")),
-    errors: Some(&ERROR_TEXT),
-};
-
-/// TS/JS `catch (error)` binds an error; `error.message`, `error.toString()`, and `String(error)` render one.
-static ERROR_TEXT: ErrorTextSpec = ErrorTextSpec {
-    name_kind: "identifier",
-    groups: &["parenthesized_expression"],
-    bindings: &[ErrorBindingSpec {
-        kind: "catch_clause",
-        parent: None,
-        name_kind: "identifier",
-        tag: None,
-        after: "(",
-    }],
-    methods: &["toString"],
-    functions: &["String"],
-    properties: &["message"],
 };

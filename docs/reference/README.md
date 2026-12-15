@@ -6,6 +6,7 @@ doc_type: guide
 # Reference
 
 - [Configuration](configuration.md): `acdd.yaml`, `specs:`, `state_db`, `modules:`, and `adapter.digest` isolation.
+- [Lint rule recipes](lint-rule-recipes.md): practical `ast_pattern`, `single_owner`, and anti-pattern guard recipes for any repository.
 - [CLI](cli.md): flat CLI commands and global options.
 - [MCP tools](mcp-tools.md): 17 built-in tools, `<domain>_<name>` plugin tools, selectors, `code_map_analyze`, `code_map_lint`, and pagination.
 - [Markdown and JSON presentation](mcp-markdown-contracts.md): format selection, domain layouts, evidence preservation, and continuations.
