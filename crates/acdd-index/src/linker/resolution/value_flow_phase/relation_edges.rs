@@ -53,7 +53,6 @@ pub(super) fn emit_inherited_method_edges(
                     target_method.qualname,
                     target_method.name
                 ),
-                crate::models::tags::EdgeConfidence::Exact,
             );
         }
     }

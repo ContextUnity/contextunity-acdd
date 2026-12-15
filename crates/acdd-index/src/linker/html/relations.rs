@@ -68,7 +68,6 @@ pub(in crate::linker) fn emit_render_targets(
                 "render target: {} from {}",
                 target.path, provider.source.path
             ),
-            crate::models::tags::EdgeConfidence::Exact,
         );
     }
 }
@@ -170,11 +169,13 @@ pub(in crate::linker) fn emit_request_routes(
                 let matched = match_request_route(routes, method, url);
                 crate::linker::facts::semantic::emit_route_match(
                     graph,
-                    path,
-                    &node.id,
-                    node.line,
+                    crate::linker::facts::semantic::RouteSite {
+                        path,
+                        src: &node.id,
+                        line: node.line,
+                        expression: &node.name,
+                    },
                     crate::linker::facts::semantic::ENDPOINT_ROUTE_PRIMITIVE,
-                    &node.name,
                     matched,
                     None,
                     &node.name,
@@ -218,7 +219,6 @@ pub(in crate::linker) fn emit_template_references(
                     crate::models::tags::EdgeKind::References,
                     reference.line,
                     format!("template binding from {} via {}", symbol.path, module.path),
-                    crate::models::tags::EdgeConfidence::Exact,
                 );
                 graph.reference_coverage(
                     path,
@@ -250,7 +250,6 @@ pub(in crate::linker) fn emit_template_references(
                                 crate::models::tags::EdgeKind::ContextProvider,
                                 reference.line,
                                 format!("render context: {}", provider.source.path),
-                                crate::models::tags::EdgeConfidence::Exact,
                             );
                             (
                                 "resolved",

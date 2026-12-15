@@ -68,19 +68,25 @@ impl OccurrenceTable {
         for ((owner, line, _, relation), (expression, targets, ambiguous, unresolved)) in
             self.entries
         {
-            emit_occurrence(
-                graph,
-                path,
-                owner,
-                line,
-                relation.as_str(),
-                interner.resolve_symbol(expression).to_owned(),
-                targets,
-                ambiguous,
-                unresolved,
-                evidence,
-                interner,
-            );
+            let expression = interner.resolve_symbol(expression).to_owned();
+            let status = if ambiguous || targets.len() > 1 {
+                "ambiguous"
+            } else if unresolved || targets.is_empty() {
+                "unresolved"
+            } else {
+                "resolved"
+            };
+            if status == "resolved" {
+                graph.push_edge(
+                    path,
+                    interner.resolve_symbol(owner),
+                    interner.resolve_symbol(targets.into_iter().next().expect("resolved target")),
+                    crate::models::tags::EdgeKind::parse(relation.as_str()),
+                    line,
+                    expression.as_str(),
+                );
+            }
+            graph.push_coverage(path, line, expression, status, evidence);
         }
     }
 }
@@ -177,41 +183,6 @@ impl<'a> PreparedSemanticFacts<'a> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_occurrence(
-    graph: &mut Graph,
-    path: &str,
-    owner_id: SymbolId,
-    line: usize,
-    kind: &str,
-    expression: String,
-    targets: BTreeSet<SymbolId>,
-    ambiguous: bool,
-    unresolved: bool,
-    evidence: &'static str,
-    interner: &LinkerInterner<'_>,
-) {
-    let status = if ambiguous || targets.len() > 1 {
-        "ambiguous"
-    } else if unresolved || targets.is_empty() {
-        "unresolved"
-    } else {
-        "resolved"
-    };
-    if status == "resolved" {
-        graph.push_edge(
-            path,
-            interner.resolve_symbol(owner_id),
-            interner.resolve_symbol(targets.into_iter().next().expect("resolved target")),
-            crate::models::tags::EdgeKind::parse(kind),
-            line,
-            expression.as_str(),
-            crate::models::tags::EdgeConfidence::Exact,
-        );
-    }
-    graph.push_coverage(path, line, expression, status, evidence);
-}
-
 pub(in crate::linker) const ENDPOINT_ROUTE_PRIMITIVE: DeclarativeRulePrimitive =
     DeclarativeRulePrimitive::EmitRoute {
         kind: crate::models::tags::EdgeKind::CallsEndpoint,
@@ -228,18 +199,28 @@ pub(in crate::linker) const NAMED_ROUTE_PRIMITIVE: DeclarativeRulePrimitive =
         ambiguous_prefix: "ambiguous route name",
     };
 
-#[allow(clippy::too_many_arguments)]
+/// Source location of a route reference whose match is being emitted.
+pub(in crate::linker) struct RouteSite<'s> {
+    pub(in crate::linker) path: &'s str,
+    pub(in crate::linker) src: &'s str,
+    pub(in crate::linker) line: usize,
+    pub(in crate::linker) expression: &'s str,
+}
+
 pub(in crate::linker) fn emit_route_match<E>(
     graph: &mut Graph,
-    path: &str,
-    src: &str,
-    line: usize,
+    site: RouteSite<'_>,
     primitive: DeclarativeRulePrimitive,
-    expression: &str,
     matched: Result<Option<&Node>, E>,
     resolved_value: Option<&str>,
     error_value: &str,
 ) {
+    let RouteSite {
+        path,
+        src,
+        line,
+        expression,
+    } = site;
     let DeclarativeRulePrimitive::EmitRoute {
         kind,
         resolved_prefix,
@@ -251,15 +232,7 @@ pub(in crate::linker) fn emit_route_match<E>(
     };
     let (status, evidence) = match matched {
         Ok(Some(route)) => {
-            graph.push_edge(
-                path,
-                src,
-                route.id.clone(),
-                kind,
-                line,
-                expression,
-                crate::models::tags::EdgeConfidence::Exact,
-            );
+            graph.push_edge(path, src, route.id.clone(), kind, line, expression);
             (
                 "resolved",
                 format!(

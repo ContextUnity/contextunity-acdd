@@ -1154,11 +1154,11 @@ impl LanguageLinker for RustLinker {
         interner: &LinkerInterner<'a>,
         module: &'a Node,
         member: &str,
-        by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        by_qual: &HashMap<&'a str, Vec<&'a Node>>,
+        index: &crate::linker::LinkerIndex<'a>,
         exports: &PackageExports<'a>,
         lookup_key: &mut String,
     ) -> Vec<&'a Node> {
+        let (by_module, by_qual) = (index.by_module, index.by_qual);
         if let Some(Some(target)) = package_export(exports, interner, module.path.as_str(), member)
         {
             return vec![target];
@@ -1367,15 +1367,12 @@ impl LanguageLinker for RustLinker {
     fn external_parameter_annotation<'a>(
         &self,
         profile: Option<&dyn LanguageProfile>,
-        raw_annotation: &'a str,
-        raw_head: &'a str,
-        head: &str,
-        _member: &str,
+        annotation: &crate::languages::ParameterAnnotation<'a, '_>,
         path: &str,
         dependencies: &DependencyRegistry,
-        try_qualified: bool,
     ) -> Option<crate::linker::model::types::ReceiverType<'a>> {
         use crate::linker::model::types::ReceiverType;
+        let head = annotation.head;
         match head {
             "std" => return Some(ReceiverType::External("std", 0)),
             "core" => return Some(ReceiverType::External("core", 0)),
@@ -1384,10 +1381,10 @@ impl LanguageLinker for RustLinker {
         }
         #[cfg(feature = "lang-rust")]
         {
-            if try_qualified {
+            if annotation.try_qualified {
                 if let Some(q) = super::semantic_context::qualified_external_annotation(
                     profile,
-                    raw_annotation,
+                    annotation.raw,
                     head,
                     path,
                     dependencies,
@@ -1397,7 +1394,7 @@ impl LanguageLinker for RustLinker {
             }
             super::semantic_context::external_annotation_type(
                 profile,
-                raw_head,
+                annotation.raw_head,
                 head,
                 path,
                 dependencies,
@@ -1405,14 +1402,7 @@ impl LanguageLinker for RustLinker {
         }
         #[cfg(not(feature = "lang-rust"))]
         {
-            let _ = (
-                profile,
-                raw_annotation,
-                raw_head,
-                path,
-                dependencies,
-                try_qualified,
-            );
+            let _ = (profile, annotation, path, dependencies);
             None
         }
     }

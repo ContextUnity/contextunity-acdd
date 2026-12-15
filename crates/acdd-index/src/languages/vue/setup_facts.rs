@@ -46,7 +46,6 @@ impl SetupFactOutputs<'_> {
     fn invalidate_typed_slots(&mut self) {
         *self.typed_slots_invalid = true;
     }
-
     fn push_macro_call(&mut self, fact: ComponentMacroFact) {
         self.macro_calls.push(fact);
     }
@@ -77,61 +76,58 @@ fn record_setup_reassignment(
     };
     output.record_reassignment(setup_script, text(target_node, source));
 }
-
-#[allow(clippy::too_many_arguments)]
-fn record_setup_declaration_facts(
+/// Records component registrations and setup-scope producers declared by a top-level statement.
+fn record_top_level_declaration(
     node: Syntax<'_>,
     source: &str,
-    depth: usize,
-    statement_kind: &str,
-    const_declaration: bool,
     setup_script: bool,
-    typescript: bool,
-    slots_stopped: &mut bool,
     output: &mut SetupFactOutputs<'_>,
     rules: &LanguageContext,
 ) {
-    if depth == 0 {
-        if !setup_script && node.kind() == "export_statement" {
-            collect_registered_component(
-                node,
-                source,
-                output.registered_components,
-                output.duplicate_components,
-                rules,
-            );
-        }
-        if setup_script && matches!(node.kind(), "function_declaration" | "class_declaration") {
-            if let Some(name) = node.child_by_field_name("name") {
-                insert_macro_name(text(name, source), output.shadowed_producers);
-            }
+    if !setup_script && node.kind() == "export_statement" {
+        collect_registered_component(
+            node,
+            source,
+            output.registered_components,
+            output.duplicate_components,
+            rules,
+        );
+    }
+    if setup_script && matches!(node.kind(), "function_declaration" | "class_declaration") {
+        if let Some(name) = node.child_by_field_name("name") {
+            insert_macro_name(text(name, source), output.shadowed_producers);
         }
     }
-    if depth != 1 {
-        return;
-    }
-    if setup_script
-        && matches!(
-            statement_kind,
-            "lexical_declaration" | "variable_declaration"
-        )
-    {
+}
+
+/// Records the facts of one `<script setup>` declarator directly under a top-level declaration.
+fn record_setup_declarator(
+    node: Syntax<'_>,
+    source: &str,
+    statement_kind: &str,
+    const_declaration: bool,
+    typescript: bool,
+    output: &mut SetupFactOutputs<'_>,
+    rules: &LanguageContext,
+) {
+    if matches!(
+        statement_kind,
+        "lexical_declaration" | "variable_declaration"
+    ) {
         if let Some(name) = node.child_by_field_name("name") {
             insert_macro_name(text(name, source), output.shadowed_producers);
         }
         if typescript
-            && !*slots_stopped
+            && !*output.typed_slots_invalid
             && node.kind() == "variable_declarator"
             && node
                 .child_by_field_name("value")
                 .is_some_and(|value| is_slot_call(value, source, rules))
         {
             output.invalidate_typed_slots();
-            *slots_stopped = true;
         }
     }
-    if setup_script
-        && statement_kind == "lexical_declaration"
+    if statement_kind == "lexical_declaration"
         && const_declaration
         && node.kind() == "variable_declarator"
     {
@@ -167,7 +163,6 @@ fn record_setup_import_shadow_and_slots(
     node: Syntax<'_>,
     source: &str,
     (depth, in_import, setup_script, typescript): (usize, bool, bool, bool),
-    slots_stopped: &mut bool,
     output: &mut SetupFactOutputs<'_>,
     rules: &LanguageContext,
 ) {
@@ -192,12 +187,15 @@ fn record_setup_import_shadow_and_slots(
             if let Some(fact) = macro_fact(call, source, rules, None) {
                 output.push_macro_call(fact);
             }
-            if depth == 0 && typescript && !*slots_stopped && is_slot_call(call, source, rules) {
+            if depth == 0
+                && typescript
+                && !*output.typed_slots_invalid
+                && is_slot_call(call, source, rules)
+            {
                 let typed_slot_calls = output.count_typed_slot_call();
                 if typed_slot_calls > 1 || collect_typed_slot_call(call, source, output.typed_slots)
                 {
                     output.invalidate_typed_slots();
-                    *slots_stopped = true;
                 }
             }
         }
@@ -212,7 +210,6 @@ pub(super) fn collect_setup_facts(
     output: &mut SetupFactOutputs<'_>,
     rules: &LanguageContext,
 ) {
-    let mut slots_stopped = *output.typed_slots_invalid;
     let mut contexts = Vec::new();
     let statements: Vec<_> = root.named_children(&mut root.walk()).collect();
     for statement in statements.into_iter().rev() {
@@ -249,23 +246,23 @@ pub(super) fn collect_setup_facts(
             if !active {
                 return;
             }
-            record_setup_declaration_facts(
-                node,
-                source,
-                depth,
-                statement_kind,
-                const_declaration,
-                setup_script,
-                typescript,
-                &mut slots_stopped,
-                output,
-                rules,
-            );
+            if depth == 0 {
+                record_top_level_declaration(node, source, setup_script, output, rules);
+            } else if depth == 1 && setup_script {
+                record_setup_declarator(
+                    node,
+                    source,
+                    statement_kind,
+                    const_declaration,
+                    typescript,
+                    output,
+                    rules,
+                );
+            }
             record_setup_import_shadow_and_slots(
                 node,
                 source,
                 (depth, in_import, setup_script, typescript),
-                &mut slots_stopped,
                 output,
                 rules,
             );

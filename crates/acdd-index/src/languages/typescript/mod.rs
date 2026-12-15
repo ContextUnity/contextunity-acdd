@@ -3,7 +3,7 @@ use crate::ast::scope_analysis::ScopeAnalysis;
 use crate::ast::syntax::{field, symbol_name as syntax_symbol_name, text, ScopeBindings, Syntax};
 use crate::languages::context::{FileContext, LanguageContext};
 use crate::languages::profile::LanguageProfile;
-use crate::languages::routes::{self, RouteContext};
+use crate::languages::routes;
 use crate::languages::sql;
 use crate::languages::types::{
     call, AstSearchCapabilities, ImportPath, LanguageFamily, LanguageFileState, SymbolMetadata,
@@ -748,11 +748,14 @@ impl LanguageProfile for TypeScript {
         ctx: &SyntaxContext<'_, '_>,
         facts: &mut Facts,
         symbols: &HashMap<usize, String>,
-        rules: &LanguageContext,
-        rule_ir: &crate::languages::RuleIRHandle,
-        route_context: &RouteContext,
+        extraction: &crate::languages::RuleExtraction<'_>,
         projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
+        let crate::languages::RuleExtraction {
+            rules,
+            rule_ir,
+            routes: route_context,
+        } = *extraction;
         extract_projections(ctx, rules);
         if matches!(ctx.node.kind(), "method_definition" | "method_declaration") {
             routes::registration::declaration_with_context(ctx, facts, rule_ir, route_context);

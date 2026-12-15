@@ -115,19 +115,26 @@ pub(super) fn collect_receiver_registrations<'tree>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_receiver_registrations(
     root: Node<'_>,
     source: &str,
-    module: &str,
-    constructors: &[String],
-    path_argument: usize,
-    handler_argument: usize,
-    name_keyword: &str,
+    rule: &SyntaxOperation,
     registrations: &ReceiverRegistrations<'_>,
     imports: &HashMap<(&str, &str), Vec<(&str, usize)>>,
     module_proof: &mut Option<ReceiverModuleProof>,
 ) -> (HashSet<usize>, HashSet<usize>) {
+    let SyntaxOperation::ReceiverRegistration {
+        module,
+        constructors,
+        path_argument,
+        handler_argument,
+        name_keyword,
+        ..
+    } = rule
+    else {
+        return (HashSet::new(), HashSet::new());
+    };
+    let (path_argument, handler_argument) = (*path_argument, *handler_argument);
     if registrations.calls.is_empty()
         || !constructors.iter().any(|constructor| {
             imports

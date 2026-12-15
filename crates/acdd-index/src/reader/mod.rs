@@ -6,7 +6,8 @@ mod shields;
 pub use search::strip_root_path;
 use search::{
     check_scope_sensitive, is_directory_or_glob_search, scan_matching_lines,
-    search_directory_or_glob, split_linked_workspace, validated_search_bounds,
+    search_directory_or_glob, split_linked_workspace, validated_search_bounds, SearchQuery,
+    SearchSink,
 };
 
 use crate::db::facade::read_facade::{batch_enclosing_ranges_for_read, doc_hint_for_path_or_id};
@@ -285,8 +286,26 @@ fn trim_lines_to_inline_cap(value: &mut Value, start_line: usize, cap: usize) ->
     Ok(())
 }
 
+fn search_query(request: &ReadRequest) -> SearchQuery<'_> {
+    SearchQuery {
+        pattern: request.pattern.as_deref(),
+        regex: request.regex,
+        context: request.context,
+    }
+}
+
+/// Borrowed graph, scope, and preload state one read evaluates against.
+#[derive(Clone, Copy)]
+struct ReadEnv<'e> {
+    root: &'e Path,
+    adapter: &'e Adapter,
+    conn: Option<&'e CodeMapReader>,
+    node_ctx: Option<&'e ActiveNodeContext>,
+    preloaded: Option<&'e shields::PreloadedReadData>,
+    targets: Option<&'e shields::PreloadedTargets>,
+}
+
 /// Read a file or symbol using already admitted graph state and optional pre-resolved active-node scope context.
-#[allow(clippy::too_many_arguments)]
 pub fn acdd_read_tool(
     root: &Path,
     adapter: &Adapter,
@@ -311,7 +330,6 @@ pub fn acdd_read_tool(
     Ok(val)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn acdd_read_tool_with_digest(
     root: &Path,
     adapter: &Adapter,
@@ -361,6 +379,14 @@ pub fn acdd_read_tool_with_digest(
             })
         })
         .flatten();
+    let env = ReadEnv {
+        root,
+        adapter,
+        conn,
+        node_ctx,
+        preloaded: preloaded.as_ref(),
+        targets: Some(&targets),
+    };
     if let Some(paths) = &request.paths {
         if !paths.is_empty() {
             let normalized_paths: Vec<String> = paths
@@ -389,18 +415,7 @@ pub fn acdd_read_tool_with_digest(
                     ..request.clone()
                 };
                 let read_entry = |budget: usize| -> Result<Option<(String, Value)>> {
-                    match acdd_read_single(
-                        root,
-                        adapter,
-                        &single_req,
-                        page,
-                        source,
-                        conn,
-                        node_ctx,
-                        preloaded.as_ref(),
-                        Some(&targets),
-                        budget,
-                    ) {
+                    match acdd_read_single(&env, &single_req, page, source, budget) {
                         Ok(mut val) => {
                             let content = rendered_content(&val).unwrap_or("").to_owned();
                             val.as_object_mut().and_then(|obj| obj.remove("content"));
@@ -481,15 +496,10 @@ pub fn acdd_read_tool_with_digest(
         }
     }
     acdd_read_single(
-        root,
-        adapter,
+        &env,
         request,
         page,
         source,
-        conn,
-        node_ctx,
-        preloaded.as_ref(),
-        Some(&targets),
         inline_budget_cap(adapter, page.detail),
     )
 }
@@ -629,19 +639,21 @@ fn read_outline_content(
     Ok((content, false, digest))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn read_non_snippet_value(
-    root: &Path,
-    adapter: &Adapter,
+    env: &ReadEnv<'_>,
     request: &ReadRequest,
     mode: ReadMode,
     markdown: bool,
-    conn: Option<&CodeMapReader>,
-    preloaded: Option<&shields::PreloadedReadData>,
-    targets: Option<&shields::PreloadedTargets>,
-    node_ctx: Option<&ActiveNodeContext>,
     inline_budget: usize,
 ) -> Result<(Value, bool)> {
+    let ReadEnv {
+        root,
+        adapter,
+        conn,
+        node_ctx,
+        preloaded,
+        targets,
+    } = *env;
     let path = request
         .path
         .as_deref()
@@ -664,9 +676,7 @@ fn read_non_snippet_value(
             adapter,
             path,
             &bounds,
-            request.pattern.as_deref(),
-            request.regex,
-            request.context,
+            &search_query(request),
             preloaded_files,
         )?;
         let content = shields::render_search_hits(&hits, path, conn, preloaded);
@@ -685,28 +695,13 @@ fn read_non_snippet_value(
                 (content, truncated, None, Some(d))
             }
             ReadMode::Search => {
-                let (start, count, context, matcher) = validated_search_bounds(
-                    &bounds,
-                    request.pattern.as_deref(),
-                    request.regex,
-                    request.context,
-                )?;
-                let (mut hits, mut approx_bytes, mut kept) = (Vec::new(), 0usize, 0);
+                let scan = validated_search_bounds(&bounds, &search_query(request))?;
+                let mut sink = SearchSink::default();
                 let mut reader = BufReader::new(shields::HashingReader::new(File::open(&file)?));
-                let truncated = scan_matching_lines(
-                    &mut reader,
-                    start,
-                    count,
-                    context,
-                    max_slice_bytes,
-                    None,
-                    &matcher,
-                    &mut hits,
-                    &mut approx_bytes,
-                    &mut kept,
-                )?;
+                let truncated =
+                    scan_matching_lines(&mut reader, &scan, max_slice_bytes, None, &mut sink)?;
                 let d = Some(reader.into_inner().finish_hex()?);
-                let content = shields::render_search_hits(&hits, path, conn, preloaded);
+                let content = shields::render_search_hits(sink.hits(), path, conn, preloaded);
                 (content, truncated, None, d)
             }
             _ => {
@@ -744,19 +739,21 @@ fn read_non_snippet_value(
     Ok((val, !single_file))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn acdd_read_single(
-    root: &Path,
-    adapter: &Adapter,
+    env: &ReadEnv<'_>,
     request: &ReadRequest,
     page: &QueryOptions,
     source: &SourceOptions,
-    conn: Option<&CodeMapReader>,
-    node_ctx: Option<&ActiveNodeContext>,
-    preloaded: Option<&shields::PreloadedReadData>,
-    targets: Option<&shields::PreloadedTargets>,
     inline_budget: usize,
 ) -> Result<Value> {
+    let ReadEnv {
+        root,
+        adapter,
+        conn,
+        node_ctx,
+        preloaded,
+        targets,
+    } = *env;
     let normalized_req = with_stripped_root_path(request, root);
     let request = normalized_req.as_ref().unwrap_or(request);
     let mode = request.resolved_mode();
@@ -772,18 +769,7 @@ fn acdd_read_single(
         }
         (v, false)
     } else {
-        read_non_snippet_value(
-            root,
-            adapter,
-            request,
-            mode,
-            markdown,
-            conn,
-            preloaded,
-            targets,
-            node_ctx,
-            inline_budget,
-        )?
+        read_non_snippet_value(env, request, mode, markdown, inline_budget)?
     };
     if returned {
         return Ok(val);
@@ -875,13 +861,9 @@ fn acdd_read_single(
     }
     if request.include_hints {
         let mut hints = render_read_hints(
-            root,
-            conn,
-            adapter,
+            env,
             &path,
             &value,
-            node_ctx,
-            preloaded,
             value["in_write_scope"] == "OUT_OF_SCOPE",
         )?;
         if let Some(ref footer) = footer_hint {
@@ -1002,17 +984,20 @@ fn compute_file_delta(
 }
 
 /// Produce at most three lines of copy-ready calls, only for confirmed signals.
-#[allow(clippy::too_many_arguments)]
 fn render_read_hints(
-    root: &Path,
-    conn: Option<&CodeMapReader>,
-    adapter: &Adapter,
+    env: &ReadEnv<'_>,
     path: &str,
     value: &Value,
-    node_ctx: Option<&ActiveNodeContext>,
-    preloaded: Option<&shields::PreloadedReadData>,
     out_of_scope: bool,
 ) -> Result<String> {
+    let ReadEnv {
+        root,
+        adapter,
+        conn,
+        node_ctx,
+        preloaded,
+        ..
+    } = *env;
     let mut calls: Vec<(&str, String)> = Vec::new();
     if let Some(conn) = conn {
         if adapter.modules.is_enabled("codemap") {

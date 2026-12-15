@@ -638,7 +638,6 @@ impl CodeMapReader {
             .map_err(IndexError::from_anyhow)
     }
     /// Federated symbol/rule/config search.
-    #[allow(clippy::too_many_arguments)]
     pub fn search_federated(
         &self,
         root: &Path,

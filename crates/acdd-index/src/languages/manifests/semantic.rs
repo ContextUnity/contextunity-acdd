@@ -588,12 +588,9 @@ pub struct EffectiveSemanticRule {
 }
 
 impl EffectiveSemanticRule {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn fact(
         &self,
-        owner: &str,
-        line: usize,
-        column: usize,
+        occurrence: crate::semantic::SemanticOccurrence,
         path: String,
         expression: String,
         target: &SemanticTarget,
@@ -608,11 +605,7 @@ impl EffectiveSemanticRule {
                 target: target.clone(),
                 path,
             },
-            occurrence: crate::semantic::SemanticOccurrence {
-                owner_id: owner.to_owned(),
-                line,
-                column,
-            },
+            occurrence,
             expression,
             role,
         }
@@ -848,9 +841,11 @@ pub(crate) fn execute_class_attribute_rule(
         _ => return,
     };
     facts.push_semantic_fact(req.effective.fact(
-        req.owner,
-        req.position.line,
-        req.position.column,
+        crate::semantic::SemanticOccurrence {
+            owner_id: req.owner.to_owned(),
+            line: req.position.line,
+            column: req.position.column,
+        },
         identity,
         req.expression.to_owned(),
         target,

@@ -9,9 +9,7 @@ use crate::languages::profile::ProfileLinker;
 pub(super) use crate::languages::{
     self, context::LanguageContext, dependency_registry::DependencyRegistry, types::ImportPath,
 };
-pub(super) use crate::linker::model::types::{
-    import_provider_modules, ModulesByNamespace, PackageExports,
-};
+pub(super) use crate::linker::model::types::import_provider_modules;
 pub(super) use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget};
 pub(super) use crate::{
     models::{Facts, Node, ReceiverHint, Reference},
@@ -124,12 +122,8 @@ pub(crate) struct Context<'a> {
     pub(in crate::linker) interner: &'a crate::interner::LinkerInterner<'a>,
     pub(in crate::linker) dependencies: &'a DependencyRegistry,
     pub(super) named: crate::linker::facts::named_bindings::NamedBindings<'a>,
+    pub(in crate::linker) index: crate::linker::model::types::LinkerIndex<'a>,
     pub(super) flows: Option<&'a HashMap<SymbolId, &'a crate::typed_facts::FlowState>>,
-    pub(in crate::linker) by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
-    pub(super) by_id: &'a HashMap<SymbolId, &'a Node>,
-    pub(super) node_bindings: &'a crate::linker::model::types::NodeBindingIndex,
-    pub(super) node_rebindings: &'a crate::linker::model::types::NodeBindingIndex,
-    pub(super) exports: &'a HashMap<&'a str, PackageExports<'a>>,
     pub(in crate::linker) imports: HashMap<SymbolId, HashMap<SymbolId, Imported<'a>>>,
     pub(super) factory_imports: HashMap<(SymbolId, SymbolId), FactoryImport<'a>>,
     pub(super) factory_bindings: HashMap<(SymbolId, SymbolId), FactoryBinding<'a>>,
@@ -341,6 +335,7 @@ impl<'a> Context<'a> {
         let mut key = String::new();
         for _ in 0..crate::linker::value_flow::SemanticLimits::default().alias_depth {
             if self
+                .index
                 .by_qual
                 .get(scope)
                 .into_iter()
@@ -361,6 +356,7 @@ impl<'a> Context<'a> {
                                 }))
                 })
                 || self
+                    .index
                     .by_qual
                     .get(crate::linker::model::types::qualified(
                         &mut key, scope, name,
@@ -779,10 +775,11 @@ impl<'a> Context<'a> {
         name: &str,
         at: SourcePosition,
     ) -> bool {
+        let by_qual = self.index.by_qual;
         let mut scope = owner.qualname.as_str();
         let mut lookup_key = String::with_capacity(128);
         loop {
-            if self.by_qual.get(scope).into_iter().flatten().any(|node| {
+            if by_qual.get(scope).into_iter().flatten().any(|node| {
                 node.path == owner.path
                     && (node.binding_names().any(|candidate| candidate == name)
                         || node.rebinding_names().any(|candidate| candidate == name)
@@ -797,8 +794,7 @@ impl<'a> Context<'a> {
                                 .iter()
                                 .any(|binding| binding.name == name && binding.position <= at)
                         }))
-            }) || self
-                .by_qual
+            }) || by_qual
                 .get(crate::linker::model::types::qualified(
                     &mut lookup_key,
                     scope,
@@ -827,7 +823,8 @@ impl<'a> Context<'a> {
         self.lookup_symbol(&owner.id)
             .zip(self.lookup_symbol(alias))
             .is_some_and(|(owner, alias)| {
-                self.node_rebindings
+                self.index
+                    .node_rebindings
                     .get(&owner)
                     .is_some_and(|bindings| bindings.binary_search(&alias).is_ok())
             })
@@ -1007,7 +1004,8 @@ impl<'a> Context<'a> {
         qualified: &str,
         path: &'s str,
     ) -> impl Iterator<Item = &'a Node> + 's {
-        self.by_qual
+        self.index
+            .by_qual
             .get(qualified)
             .into_iter()
             .flatten()
@@ -1046,7 +1044,8 @@ impl<'a> Context<'a> {
         }
         let mut lookup_key = String::with_capacity(128);
         self.classify(
-            self.by_qual
+            self.index
+                .by_qual
                 .get(crate::linker::model::types::qualified(
                     &mut lookup_key,
                     &receiver.qualname,

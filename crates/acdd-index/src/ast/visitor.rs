@@ -2,8 +2,8 @@ use super::declarations::{declaration_signature_if_informative, symbol_metadata_
 use super::places::{FrameSites, PlaceScopes};
 use super::scope_analysis::{ScopeAnalysis, ScopeEvent};
 use super::syntax::{
-    binding_scope_kind, qualified, text, walk_in_order_with_ancestors, BindingCollector,
-    ScopeBindings,
+    binding_scope_kind, module_export_enter_kind, module_export_exit_kind, qualified,
+    scope_boundary_kind, text, walk_in_order_with_ancestors, BindingCollector, ScopeBindings,
 };
 use crate::languages::{
     context::{FileContext, LanguageContext, RuleIRHandle},
@@ -332,9 +332,11 @@ impl SinglePassExtractor<'_> {
             &ctx,
             facts,
             state.symbols,
-            context.language_context,
-            context.rule_ir,
-            context.route_context,
+            &crate::languages::RuleExtraction {
+                rules: context.language_context,
+                rule_ir: context.rule_ir,
+                routes: context.route_context,
+            },
             &mut state.projections,
         );
     }
@@ -906,9 +908,11 @@ fn finish_python_actions(
                     &ctx,
                     facts,
                     state.symbols,
-                    context.language_context,
-                    context.rule_ir,
-                    lexical,
+                    &crate::languages::RuleExtraction {
+                        rules: context.language_context,
+                        rule_ir: context.rule_ir,
+                        routes: lexical,
+                    },
                     &mut state.projections,
                 );
                 node_batches.push((event.frontiers.0, facts.nodes.len() - before.0));
@@ -1482,56 +1486,6 @@ impl ScopePublication<'_> {
                 .profile
                 .finalize_file_visibility(root, context.source, facts, exports);
         }
-    }
-}
-
-fn module_export_enter_kind(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function_definition"
-            | "class_definition"
-            | "lambda"
-            | "assignment"
-            | "augmented_assignment"
-            | "delete_statement"
-            | "import_statement"
-            | "import_from_statement"
-            | "for_statement"
-            | "named_expression"
-            | "as_pattern"
-    )
-}
-
-fn module_export_exit_kind(kind: &str) -> bool {
-    matches!(kind, "function_definition" | "class_definition" | "lambda")
-}
-
-fn scope_boundary_kind(language: &str, kind: &str) -> bool {
-    match language {
-        "python" => matches!(kind, "function_definition" | "class_definition" | "lambda"),
-        "rust" => matches!(
-            kind,
-            "function_item"
-                | "function_signature_item"
-                | "closure_expression"
-                | "impl_item"
-                | "trait_item"
-                | "mod_item"
-        ),
-        "javascript" | "typescript" | "vue" => matches!(
-            kind,
-            "function_declaration"
-                | "function_expression"
-                | "generator_function_declaration"
-                | "generator_function"
-                | "generator_function_expression"
-                | "arrow_function"
-                | "method_definition"
-                | "method_declaration"
-                | "class_declaration"
-                | "class"
-        ),
-        _ => binding_scope_kind(kind),
     }
 }
 

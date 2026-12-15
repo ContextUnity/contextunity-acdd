@@ -146,7 +146,6 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
                     crate::models::tags::EdgeKind::parse(&reference.kind),
                     reference.line,
                     format!("{path}: {} {}", reference.kind, target.path),
-                    crate::models::tags::EdgeConfidence::Exact,
                 );
                 graph.reference_coverage(
                     path,
@@ -201,7 +200,6 @@ impl<'a> ReferenceExtensionFactory<'a> for WorkspaceReferences<'a> {
                             "template library {} from {}{provenance}",
                             load.expression, module.path
                         ),
-                        crate::models::tags::EdgeConfidence::Exact,
                     );
                     graph.reference_coverage(
                         path,

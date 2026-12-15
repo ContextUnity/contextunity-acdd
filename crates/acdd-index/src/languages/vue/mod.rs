@@ -104,6 +104,48 @@ impl LanguageProfile for Vue {
 /// Language profiles provided by this module.
 pub(crate) static PROFILES: &[&dyn LanguageProfile] = &[&VUE];
 
+/// Setup-script facts accumulated across every `<script>` block of one component.
+#[derive(Default)]
+struct VueSetupState {
+    macro_calls: Vec<crate::semantic::ComponentMacroFact>,
+    setup_callables: BTreeMap<String, (ReceiverHint, Position)>,
+    duplicate_callables: HashSet<String>,
+    typed_props: BTreeMap<String, BTreeMap<String, Position>>,
+    duplicate_typed_props: HashSet<String>,
+    typed_iterables: BTreeMap<String, crate::semantic::TypeExpr>,
+    duplicate_typed_iterables: HashSet<String>,
+    typed_slots: Vec<crate::semantic::VueSlotFact>,
+    typed_slots_invalid: bool,
+    typed_slot_calls: usize,
+    shadowed_producers: HashSet<String>,
+    setup_reassignments: HashSet<String>,
+    registered_components: BTreeMap<String, RegisteredComponent>,
+    duplicate_components: HashSet<String>,
+    component_reassignments: HashSet<String>,
+}
+
+impl VueSetupState {
+    fn outputs(&mut self) -> SetupFactOutputs<'_> {
+        SetupFactOutputs {
+            macro_calls: &mut self.macro_calls,
+            setup_callables: &mut self.setup_callables,
+            duplicate_callables: &mut self.duplicate_callables,
+            typed_props: &mut self.typed_props,
+            duplicate_typed_props: &mut self.duplicate_typed_props,
+            typed_iterables: &mut self.typed_iterables,
+            duplicate_typed_iterables: &mut self.duplicate_typed_iterables,
+            typed_slots: &mut self.typed_slots,
+            typed_slots_invalid: &mut self.typed_slots_invalid,
+            typed_slot_calls: &mut self.typed_slot_calls,
+            shadowed_producers: &mut self.shadowed_producers,
+            setup_reassignments: &mut self.setup_reassignments,
+            registered_components: &mut self.registered_components,
+            duplicate_components: &mut self.duplicate_components,
+            component_reassignments: &mut self.component_reassignments,
+        }
+    }
+}
+
 fn extract_file_impl(
     path: &str,
     source: &str,
@@ -120,21 +162,7 @@ fn extract_file_impl(
     let mut base = 0;
     let mut setup_positions = Vec::new();
     let mut script_setup_bindings = std::collections::BTreeSet::new();
-    let mut setup_callables = BTreeMap::new();
-    let mut duplicate_callables = HashSet::new();
-    let mut typed_props = BTreeMap::new();
-    let mut typed_iterables = BTreeMap::new();
-    let mut typed_slots = Vec::new();
-    let mut macro_calls = Vec::new();
-    let mut typed_slots_invalid = false;
-    let mut typed_slot_calls = 0;
-    let mut duplicate_typed_iterables = HashSet::new();
-    let mut duplicate_typed_props = HashSet::new();
-    let mut shadowed_producers = HashSet::new();
-    let mut setup_reassignments = HashSet::new();
-    let mut registered_components = BTreeMap::new();
-    let mut duplicate_components = HashSet::new();
-    let mut component_reassignments = HashSet::new();
+    let mut state = VueSetupState::default();
     let mut script_setup_ranges_overflowed = false;
     while let Some(start) = rest.find("<script") {
         let opening = start
@@ -176,33 +204,14 @@ fn extract_file_impl(
             )
         })?
         .context("Tree-sitter parse cancelled")?;
-        {
-            let mut output = SetupFactOutputs {
-                macro_calls: &mut macro_calls,
-                setup_callables: &mut setup_callables,
-                duplicate_callables: &mut duplicate_callables,
-                typed_props: &mut typed_props,
-                duplicate_typed_props: &mut duplicate_typed_props,
-                typed_iterables: &mut typed_iterables,
-                duplicate_typed_iterables: &mut duplicate_typed_iterables,
-                typed_slots: &mut typed_slots,
-                typed_slots_invalid: &mut typed_slots_invalid,
-                typed_slot_calls: &mut typed_slot_calls,
-                shadowed_producers: &mut shadowed_producers,
-                setup_reassignments: &mut setup_reassignments,
-                registered_components: &mut registered_components,
-                duplicate_components: &mut duplicate_components,
-                component_reassignments: &mut component_reassignments,
-            };
-            collect_setup_facts(
-                tree.root_node(),
-                source,
-                setup_script,
-                lang == "typescript",
-                &mut output,
-                rules,
-            );
-        }
+        collect_setup_facts(
+            tree.root_node(),
+            source,
+            setup_script,
+            lang == "typescript",
+            &mut state.outputs(),
+            rules,
+        );
         let bindings = tree_extract(
             TreeExtractArgs {
                 profile,
@@ -228,32 +237,19 @@ fn extract_file_impl(
         path,
         facts,
         flows.as_deref_mut(),
-        &mut macro_calls,
-        &mut typed_slots,
-        &shadowed_producers,
-        &setup_reassignments,
+        &mut state,
         script_setup_ranges_overflowed,
-        typed_slots_invalid,
     );
 
-    retain_valid_vue_bindings(
-        facts,
-        rules,
-        &mut registered_components,
-        &duplicate_components,
-        &component_reassignments,
-        &mut typed_iterables,
-        &duplicate_typed_iterables,
-        &setup_reassignments,
-    );
+    retain_valid_vue_bindings(facts, rules, &mut state);
     template::extract(
         path,
         source,
         module,
         template::TemplateBindings {
             setup_positions: &setup_positions,
-            registered_components: &registered_components,
-            typed_iterables: &typed_iterables,
+            registered_components: &state.registered_components,
+            typed_iterables: &state.typed_iterables,
         },
         facts,
         flows,
@@ -264,30 +260,27 @@ fn extract_file_impl(
             facts,
             &setup_positions,
             &script_setup_bindings,
-            &setup_callables,
-            &duplicate_callables,
-            &typed_props,
-            &duplicate_typed_props,
-            &macro_calls,
-            &shadowed_producers,
-            &setup_reassignments,
+            &state,
         );
     }
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn enrich_vue_module_flows(
     path: &str,
     facts: &mut Facts,
     flows: Option<&mut crate::typed_facts::FlowStore>,
-    macro_calls: &mut Vec<crate::semantic::ComponentMacroFact>,
-    typed_slots: &mut Vec<crate::semantic::VueSlotFact>,
-    shadowed_producers: &HashSet<String>,
-    setup_reassignments: &HashSet<String>,
+    state: &mut VueSetupState,
     script_setup_ranges_overflowed: bool,
-    typed_slots_invalid: bool,
 ) {
+    let typed_slots_invalid = state.typed_slots_invalid;
+    let VueSetupState {
+        macro_calls,
+        typed_slots,
+        shadowed_producers,
+        setup_reassignments,
+        ..
+    } = state;
     macro_calls.retain(|fact| {
         !shadowed_producers.contains(&fact.callee)
             && !setup_reassignments.contains(&fact.callee)
@@ -361,17 +354,20 @@ fn enrich_vue_module_flows(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn retain_valid_vue_bindings(
     facts: &Facts,
     rules: &Arc<LanguageContext>,
-    registered_components: &mut BTreeMap<String, RegisteredComponent>,
-    duplicate_components: &HashSet<String>,
-    component_reassignments: &HashSet<String>,
-    typed_iterables: &mut BTreeMap<String, crate::semantic::TypeExpr>,
-    duplicate_typed_iterables: &HashSet<String>,
-    setup_reassignments: &HashSet<String>,
+    state: &mut VueSetupState,
 ) {
+    let VueSetupState {
+        registered_components,
+        duplicate_components,
+        component_reassignments,
+        typed_iterables,
+        duplicate_typed_iterables,
+        setup_reassignments,
+        ..
+    } = state;
     let imported_aliases: HashSet<&str> = facts
         .references
         .iter()
@@ -475,20 +471,23 @@ fn collect_typed_prop_fields<'a>(
     typed_prop_fields
 }
 
-#[allow(clippy::too_many_arguments)]
 fn annotate_vue_setup_references(
     path: &str,
     facts: &mut Facts,
     setup_positions: &[(Position, Position)],
     script_setup_bindings: &std::collections::BTreeSet<String>,
-    setup_callables: &BTreeMap<String, (ReceiverHint, Position)>,
-    duplicate_callables: &HashSet<String>,
-    typed_props: &BTreeMap<String, BTreeMap<String, Position>>,
-    duplicate_typed_props: &HashSet<String>,
-    macro_calls: &[crate::semantic::ComponentMacroFact],
-    shadowed_producers: &HashSet<String>,
-    setup_reassignments: &HashSet<String>,
+    state: &VueSetupState,
 ) {
+    let VueSetupState {
+        setup_callables,
+        duplicate_callables,
+        typed_props,
+        duplicate_typed_props,
+        macro_calls,
+        shadowed_producers,
+        setup_reassignments,
+        ..
+    } = state;
     let (nodes, _, references) = facts.rows_mut();
     let typed_prop_fields = collect_typed_prop_fields(
         path,

@@ -46,7 +46,7 @@ impl<'a> Context<'a> {
             uncertainties,
             faults,
             dependencies,
-            self.by_id,
+            self.index.by_id,
         );
         self.prepare_registry_bindings();
         self.prepare_factory_bindings(all);

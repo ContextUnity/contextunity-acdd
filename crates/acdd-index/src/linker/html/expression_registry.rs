@@ -244,7 +244,6 @@ pub(in crate::linker) fn resolve_reference(
                             "configured template {kind} from {}{provenance}",
                             target.path
                         ),
-                        crate::models::tags::EdgeConfidence::Exact,
                     );
                     (
                         "resolved",
@@ -296,7 +295,6 @@ pub(in crate::linker) fn resolve_reference(
                     "template {kind} from {} via {}{provenance}",
                     symbol.path, module.path
                 ),
-                crate::models::tags::EdgeConfidence::Exact,
             );
             graph.reference_coverage(
                 path,

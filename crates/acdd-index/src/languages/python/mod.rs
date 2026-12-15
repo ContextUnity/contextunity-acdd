@@ -7,7 +7,7 @@ use crate::languages::context::{
     execute_call_rules, CallRulesInput, CallRulesResolvers, FileContext, LanguageContext,
 };
 use crate::languages::profile::LanguageProfile;
-use crate::languages::routes::{self, RouteContext};
+use crate::languages::routes;
 use crate::languages::sql;
 use crate::languages::types::{
     call, module_stem, AstSearchCapabilities, ImportPath, LanguageFamily, LanguageFileState,
@@ -93,17 +93,19 @@ pub(crate) fn prepare_deferred_event<'tree>(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_deferred_event(
     event: &DeferredEvent<'_>,
     ctx: &SyntaxContext<'_, '_>,
     facts: &mut Facts,
     symbols: &HashMap<usize, String>,
-    rules: &LanguageContext,
-    rule_ir: &crate::languages::RuleIRHandle,
-    lexical: &routes::RouteContext,
+    extraction: &crate::languages::RuleExtraction<'_>,
     projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
 ) {
+    let crate::languages::RuleExtraction {
+        rules,
+        rule_ir,
+        routes: lexical,
+    } = *extraction;
     if ctx.node.kind() == "class_definition" {
         syntax_operations::default_table::extract_default_table(ctx, facts, rules, lexical);
     }
@@ -592,11 +594,14 @@ impl LanguageProfile for Python {
         ctx: &SyntaxContext<'_, '_>,
         facts: &mut Facts,
         symbols: &HashMap<usize, String>,
-        rules: &LanguageContext,
-        rule_ir: &crate::languages::RuleIRHandle,
-        route_context: &RouteContext,
+        extraction: &crate::languages::RuleExtraction<'_>,
         projections: &mut HashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
+        let crate::languages::RuleExtraction {
+            rules,
+            rule_ir,
+            routes: route_context,
+        } = *extraction;
         if ctx.node.kind() == "class_definition" && !route_context.defer_python_orm() {
             syntax_operations::default_table::extract_default_table(
                 ctx,

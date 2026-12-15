@@ -25,17 +25,18 @@ impl<'a> Context<'a> {
                 count == 0 && index.get(&owner_id).is_some_and(|names| !names.is_empty())
             };
             let declarations = if self
+                .index
                 .by_id
                 .get(&owner_id)
                 .is_none_or(|canonical| !std::ptr::eq(*canonical, owner))
-                || inherited_names(binding_count, self.node_bindings)
-                || inherited_names(rebinding_count, self.node_rebindings)
+                || inherited_names(binding_count, self.index.node_bindings)
+                || inherited_names(rebinding_count, self.index.node_rebindings)
             {
                 FactoryDeclarations::Raw(owner)
             } else {
                 FactoryDeclarations::Indexed {
-                    bindings: self.node_bindings.get(&owner_id).map(Vec::as_slice),
-                    rebindings: self.node_rebindings.get(&owner_id).map(Vec::as_slice),
+                    bindings: self.index.node_bindings.get(&owner_id).map(Vec::as_slice),
+                    rebindings: self.index.node_rebindings.get(&owner_id).map(Vec::as_slice),
                 }
             };
             self.factory_declarations.insert(owner_id, declarations);

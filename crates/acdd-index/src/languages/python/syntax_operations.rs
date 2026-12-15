@@ -40,12 +40,11 @@ pub(super) fn prepare_file(root: Node<'_>, source: &str, language_context: &Arc<
         let mut module_proof = None;
         for rule in rules {
             if let SyntaxOperation::ReceiverRegistration {
-                module,
-                constructors,
                 member,
                 path_argument,
                 handler_argument,
                 name_keyword,
+                ..
             } = &rule.operation
             {
                 let raw = raw_registrations
@@ -62,11 +61,7 @@ pub(super) fn prepare_file(root: Node<'_>, source: &str, language_context: &Arc<
                 let (candidates, conflicts) = prepare_receiver_registrations(
                     root,
                     source,
-                    module,
-                    constructors,
-                    *path_argument,
-                    *handler_argument,
-                    name_keyword,
+                    &rule.operation,
                     raw,
                     &imports,
                     &mut module_proof,

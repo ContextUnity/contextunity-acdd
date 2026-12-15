@@ -1,4 +1,5 @@
 use super::context::*;
+use super::symbol_resolution::NameQuery;
 use crate::languages::profile::ProfileLinker;
 
 impl<'a> Context<'a> {
@@ -1105,7 +1106,8 @@ impl<'a> Context<'a> {
             {
                 let (export, rest) = member.split_once('.').unwrap_or((member, ""));
                 let Some(exported) = self
-                    .exports
+                    .index
+                    .package_exports
                     .get(target.language.as_str())
                     .and_then(|exports| {
                         self.lookup_path(target.path.as_str())
@@ -1132,7 +1134,8 @@ impl<'a> Context<'a> {
                 continue;
             }
             nodes.extend(
-                self.by_qual
+                self.index
+                    .by_qual
                     .get(super::super::qualified(
                         lookup_key,
                         &target.qualname,
@@ -1147,19 +1150,21 @@ impl<'a> Context<'a> {
         self.classify(nodes.into_iter(), role)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_imported_symbol_in_scope(
         &self,
         owner: &'a Node,
-        scope: &str,
-        name: &str,
-        head: &str,
-        member: &str,
-        at: SourcePosition,
-        role: SymbolRole,
+        query: &NameQuery<'_>,
         import: &Imported<'a>,
         lookup_key: &mut String,
     ) -> Symbol<'a> {
+        let NameQuery {
+            scope,
+            name,
+            head,
+            member,
+            at,
+            role,
+        } = *query;
         let imported_at = match import {
             Imported::Nodes(_, position, _) | Imported::External(_, position, _, _) => {
                 Some(*position)
@@ -1168,6 +1173,7 @@ impl<'a> Context<'a> {
         };
         if let Some(imported_at) = imported_at {
             let local = self
+                .index
                 .by_qual
                 .get(super::super::qualified(lookup_key, scope, name))
                 .into_iter()
@@ -1245,19 +1251,14 @@ impl<'a> Context<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_symbol_in_node(
         &self,
         owner: &'a Node,
         node: &'a Node,
-        scope: &str,
-        name: &str,
-        head: &str,
-        member: &str,
-        at: SourcePosition,
-        role: SymbolRole,
+        query: &NameQuery<'_>,
         lookup_key: &mut String,
     ) -> Option<Symbol<'a>> {
+        let NameQuery { head, at, .. } = *query;
         if self.import_states.values().any(|state| {
             state.tracks_binding(node, head) && !state.admits_binding(node, head, owner, at)
         }) {
@@ -1272,8 +1273,6 @@ impl<'a> Context<'a> {
             .lookup_symbol(&node.id)
             .and_then(|node_id| self.imports.get(&node_id))
             .and_then(|aliases| self.lookup_symbol(head).and_then(|head| aliases.get(&head)))?;
-        Some(self.resolve_imported_symbol_in_scope(
-            owner, scope, name, head, member, at, role, import, lookup_key,
-        ))
+        Some(self.resolve_imported_symbol_in_scope(owner, query, import, lookup_key))
     }
 }

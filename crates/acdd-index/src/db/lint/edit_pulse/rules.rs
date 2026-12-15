@@ -9,7 +9,7 @@ use super::super::arch::{
     check_single_owner_edge_violation, external_source_matches_selector,
 };
 use super::super::ast_pattern::{
-    run_ast_pattern_rules_on_files, scoped_node_covers, AstPatternFileCandidate,
+    compile_rules, run_ast_pattern_rules_on_files, scoped_node_covers, AstPatternFileCandidate,
 };
 use super::super::catalog::rules::{
     edge_kind_and_confidence_match_rule, load_all_rules, resolve_architecture,
@@ -286,31 +286,27 @@ fn build_live_link_catalog(
     Ok(catalog)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Workspace, index, and live-edit inputs every live architecture rule evaluates against.
+#[derive(Clone, Copy)]
+pub(super) struct LiveRuleContext<'a> {
+    pub(super) root: &'a Path,
+    pub(super) conn: Option<&'a Connection>,
+    pub(super) arch: &'a ArchitectureConfig,
+    pub(super) loaded_rules: &'a [LoadedRule],
+    pub(super) live_code: &'a [LiveCodeFile],
+    pub(super) adapter: Option<&'a crate::scanner::Adapter>,
+    pub(super) link_fn: Option<EditPulseLinkFn>,
+}
+
 pub(super) fn evaluate_live_rules(
-    root: &Path,
-    conn: Option<&Connection>,
-    arch: &ArchitectureConfig,
-    loaded_rules: &[LoadedRule],
-    live_code: &[LiveCodeFile],
-    adapter: Option<&crate::scanner::Adapter>,
-    link_fn: Option<EditPulseLinkFn>,
+    ctx: &LiveRuleContext<'_>,
     out: &mut Vec<EditPulseFinding>,
 ) -> Result<()> {
-    if loaded_rules.is_empty() || live_code.is_empty() {
+    if ctx.loaded_rules.is_empty() || ctx.live_code.is_empty() {
         return Ok(());
     }
-    evaluate_ast_pattern_rules(arch, loaded_rules, live_code, out)?;
-    evaluate_dependency_and_owner_rules(
-        root,
-        conn,
-        arch,
-        loaded_rules,
-        live_code,
-        adapter,
-        link_fn,
-        out,
-    )
+    evaluate_ast_pattern_rules(ctx.arch, ctx.loaded_rules, ctx.live_code, out)?;
+    evaluate_dependency_and_owner_rules(ctx, out)
 }
 
 fn evaluate_ast_pattern_rules(
@@ -338,12 +334,8 @@ fn evaluate_ast_pattern_rules(
         .collect();
 
     run_ast_pattern_rules_on_files(
-        arch,
-        &ast_rules,
-        &candidates,
-        64,
-        std::time::Duration::from_millis(500),
-        false,
+        compile_rules(arch, &ast_rules, &candidates, false)?,
+        (64, std::time::Duration::from_millis(500), false),
         |path| {
             let file = live_by_path[path];
             Ok(Cow::Borrowed(file.source.as_str()))
@@ -374,17 +366,19 @@ fn evaluate_ast_pattern_rules(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_dependency_and_owner_rules(
-    root: &Path,
-    conn: Option<&Connection>,
-    arch: &ArchitectureConfig,
-    loaded_rules: &[LoadedRule],
-    live_code: &[LiveCodeFile],
-    adapter: Option<&crate::scanner::Adapter>,
-    link_fn: Option<EditPulseLinkFn>,
+    ctx: &LiveRuleContext<'_>,
     out: &mut Vec<EditPulseFinding>,
 ) -> Result<()> {
+    let LiveRuleContext {
+        root,
+        conn,
+        arch,
+        loaded_rules,
+        live_code,
+        adapter,
+        link_fn,
+    } = *ctx;
     let Some(link) = link_fn else {
         return Ok(());
     };

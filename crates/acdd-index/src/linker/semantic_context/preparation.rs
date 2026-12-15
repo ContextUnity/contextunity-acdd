@@ -1,5 +1,6 @@
 use super::context::*;
 use crate::languages::profile::ProfileLinker;
+use crate::linker::model::types::LinkerIndex;
 use crate::linker::traits::ImportContext;
 
 pub(super) struct PendingExternalImport<'a> {
@@ -10,6 +11,19 @@ pub(super) struct PendingExternalImport<'a> {
     symbol_name: &'a str,
     reference: &'a Reference,
     factory_safe: bool,
+}
+
+/// Per-run memo of rule contexts shared by files whose rule sets are identical.
+#[derive(Default)]
+struct RuleCaches {
+    pinned: Vec<std::sync::Arc<languages::LanguageContext>>,
+    hierarchy: HashMap<usize, Option<std::sync::Arc<HierarchyAuthorities>>>,
+    hierarchy_specs: HashMap<
+        usize,
+        Option<std::sync::Arc<HashMap<String, languages::manifests::syntax::ReturnTypeSpec>>>,
+    >,
+    receiver_types: HashMap<(usize, &'static str), Option<std::sync::Arc<ReceiverTypes>>>,
+    argument_factories: HashMap<(usize, &'static str), Option<std::sync::Arc<ArgumentFactories>>>,
 }
 
 impl<'a> Context<'a> {
@@ -80,26 +94,9 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn build_rule_caches_for_paths(
-        &mut self,
-        all: &'a dyn crate::FactsLookup,
-        dependencies: &'a languages::dependency_registry::DependencyRegistry,
-    ) {
-        let mut hierarchy_cache: HashMap<usize, Option<std::sync::Arc<HierarchyAuthorities>>> =
-            HashMap::new();
-        let mut hierarchy_specs_cache: HashMap<
-            usize,
-            Option<std::sync::Arc<HashMap<String, languages::manifests::syntax::ReturnTypeSpec>>>,
-        > = HashMap::new();
-        let mut receiver_types_cache: HashMap<
-            (usize, &'static str),
-            Option<std::sync::Arc<ReceiverTypes>>,
-        > = HashMap::new();
-        let mut argument_factories_cache: HashMap<
-            (usize, &'static str),
-            Option<std::sync::Arc<ArgumentFactories>>,
-        > = HashMap::new();
-        let mut pinned_rules: Vec<std::sync::Arc<languages::LanguageContext>> = Vec::new();
+    fn build_rule_caches_for_paths(&mut self, all: &'a dyn crate::FactsLookup) {
+        let dependencies = self.dependencies;
+        let mut caches = RuleCaches::default();
         for (path, facts) in all.iter_facts() {
             let Some(module) = facts
                 .nodes
@@ -109,49 +106,26 @@ impl<'a> Context<'a> {
                 continue;
             };
             let rules = dependencies.language_context_for_path(path);
-            let rules_ptr = std::sync::Arc::as_ptr(&rules) as usize;
             if languages::by_id(module.language.as_str())
                 .is_some_and(|profile| profile.linker().uses_hierarchy_rules())
             {
-                self.cache_hierarchy_rules(
-                    path,
-                    &rules,
-                    rules_ptr,
-                    dependencies,
-                    &mut pinned_rules,
-                    &mut hierarchy_cache,
-                    &mut hierarchy_specs_cache,
-                );
+                self.cache_hierarchy_rules(path, &rules, &mut caches);
             }
-            self.cache_receiver_rules(
-                path,
-                module.language.as_str(),
-                &rules,
-                rules_ptr,
-                &mut pinned_rules,
-                &mut receiver_types_cache,
-                &mut argument_factories_cache,
-            );
+            self.cache_receiver_rules(path, module.language.as_str(), &rules, &mut caches);
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn cache_hierarchy_rules(
         &mut self,
         path: &str,
         rules: &std::sync::Arc<languages::LanguageContext>,
-        rules_ptr: usize,
-        dependencies: &'a languages::dependency_registry::DependencyRegistry,
-        pinned_rules: &mut Vec<std::sync::Arc<languages::LanguageContext>>,
-        hierarchy_cache: &mut HashMap<usize, Option<std::sync::Arc<HierarchyAuthorities>>>,
-        hierarchy_specs_cache: &mut HashMap<
-            usize,
-            Option<std::sync::Arc<HashMap<String, languages::manifests::syntax::ReturnTypeSpec>>>,
-        >,
+        caches: &mut RuleCaches,
     ) {
+        let rules_ptr = std::sync::Arc::as_ptr(rules) as usize;
+        let dependencies = self.dependencies;
         let interner = self.interner;
-        let cached = hierarchy_cache.entry(rules_ptr).or_insert_with(|| {
-            pinned_rules.push(std::sync::Arc::clone(rules));
+        let cached = caches.hierarchy.entry(rules_ptr).or_insert_with(|| {
+            caches.pinned.push(std::sync::Arc::clone(rules));
             let mut map = HashMap::new();
             let mut specs = HashMap::new();
             for (origin_pack, raw_base) in dependencies.hierarchy_return_targets_for_path(path) {
@@ -184,7 +158,7 @@ impl<'a> Context<'a> {
                     );
                 }
             }
-            hierarchy_specs_cache.insert(
+            caches.hierarchy_specs.insert(
                 rules_ptr,
                 (!specs.is_empty()).then(|| std::sync::Arc::new(specs)),
             );
@@ -194,38 +168,28 @@ impl<'a> Context<'a> {
             let path_id = self.interner.lookup_path(path).expect("catalog path");
             self.hierarchy_results.insert(path_id, hierarchy.clone());
         }
-        if let Some(Some(specs)) = hierarchy_specs_cache.get(&rules_ptr) {
+        if let Some(Some(specs)) = caches.hierarchy_specs.get(&rules_ptr) {
             let path_id = self.interner.lookup_path(path).expect("catalog path");
             self.hierarchy_return_specs.insert(path_id, specs.clone());
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn cache_receiver_rules(
         &mut self,
         path: &str,
         module_language: &str,
         rules: &std::sync::Arc<languages::LanguageContext>,
-        rules_ptr: usize,
-        pinned_rules: &mut Vec<std::sync::Arc<languages::LanguageContext>>,
-        receiver_types_cache: &mut HashMap<
-            (usize, &'static str),
-            Option<std::sync::Arc<ReceiverTypes>>,
-        >,
-        argument_factories_cache: &mut HashMap<
-            (usize, &'static str),
-            Option<std::sync::Arc<ArgumentFactories>>,
-        >,
+        caches: &mut RuleCaches,
     ) {
         let language = languages::by_id(module_language)
             .map(|profile| profile.id())
             .unwrap_or("");
-        let key = (rules_ptr, language);
-        if !receiver_types_cache.contains_key(&key) {
-            pinned_rules.push(std::sync::Arc::clone(rules));
+        let key = (std::sync::Arc::as_ptr(rules) as usize, language);
+        if !caches.receiver_types.contains_key(&key) {
+            caches.pinned.push(std::sync::Arc::clone(rules));
             let (indices, factories) =
                 collect_receiver_type_and_factory_rules(rules, module_language, self.interner);
-            receiver_types_cache.insert(
+            caches.receiver_types.insert(
                 key,
                 (!indices.is_empty()).then(|| {
                     std::sync::Arc::new(ReceiverTypes {
@@ -234,32 +198,25 @@ impl<'a> Context<'a> {
                     })
                 }),
             );
-            argument_factories_cache.insert(
+            caches.argument_factories.insert(
                 key,
                 (!factories.is_empty()).then(|| std::sync::Arc::new(factories)),
             );
         }
-        if let Some(Some(receiver_types)) = receiver_types_cache.get(&key) {
+        if let Some(Some(receiver_types)) = caches.receiver_types.get(&key) {
             let path_id = self.interner.lookup_path(path).expect("catalog path");
             self.receiver_types.insert(path_id, receiver_types.clone());
         }
-        if let Some(Some(argument_factories)) = argument_factories_cache.get(&key) {
+        if let Some(Some(argument_factories)) = caches.argument_factories.get(&key) {
             let path_id = self.interner.lookup_path(path).expect("catalog path");
             self.argument_factories
                 .insert(path_id, argument_factories.clone());
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn populate_file_imports(
         &mut self,
         all: &'a dyn crate::FactsLookup,
-        modules: &'a ModulesByNamespace<'a>,
-        by_module: &'a HashMap<&'a str, Vec<&'a Node>>,
-        by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
-        exports: &'a HashMap<&'a str, PackageExports<'a>>,
-        normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
-        dependencies: &'a languages::dependency_registry::DependencyRegistry,
     ) -> Vec<PendingExternalImport<'a>> {
         let mut pending_cross_module = Vec::new();
         for (path, facts) in all.iter_facts() {
@@ -273,10 +230,9 @@ impl<'a> Context<'a> {
             let Some(profile) = languages::by_id(module.language.as_str()) else {
                 continue;
             };
-            let linker = profile.linker();
-            let Some(package_exports) = exports.get(profile.id()) else {
+            if !self.index.package_exports.contains_key(profile.id()) {
                 continue;
-            };
+            }
             let owners: HashMap<&str, &Node> = facts
                 .nodes
                 .iter()
@@ -287,21 +243,9 @@ impl<'a> Context<'a> {
                 .iter()
                 .filter(|reference| reference.kind == "imports")
             {
-                if let Some(pending) = self.record_single_file_import(
-                    path,
-                    facts,
-                    module,
-                    profile,
-                    linker,
-                    package_exports,
-                    &owners,
-                    reference,
-                    modules,
-                    by_module,
-                    by_qual,
-                    normalized_imports,
-                    dependencies,
-                ) {
+                if let Some(pending) =
+                    self.record_single_file_import(path, facts, module, profile, &owners, reference)
+                {
                     pending_cross_module.push(pending);
                 }
             }
@@ -309,23 +253,26 @@ impl<'a> Context<'a> {
         pending_cross_module
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record_single_file_import(
         &mut self,
         path: &'a str,
         facts: &'a Facts,
         module: &'a Node,
         profile: &'static dyn languages::LanguageProfile,
-        linker: &'static dyn crate::linker::traits::LanguageLinker,
-        package_exports: &'a PackageExports<'a>,
         owners: &HashMap<&str, &'a Node>,
         reference: &'a Reference,
-        modules: &'a ModulesByNamespace<'a>,
-        by_module: &'a HashMap<&'a str, Vec<&'a Node>>,
-        by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
-        normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
-        dependencies: &'a languages::dependency_registry::DependencyRegistry,
     ) -> Option<PendingExternalImport<'a>> {
+        let linker = profile.linker();
+        let LinkerIndex {
+            by_module,
+            by_qual,
+            normalized_imports,
+            modules_by_namespace: modules,
+            package_exports,
+            ..
+        } = self.index;
+        let package_exports = package_exports.get(profile.id())?;
+        let dependencies = self.dependencies;
         let alias = reference.alias.as_deref().filter(|alias| *alias != "*")?;
         let owner = owners.get(reference.source.as_str()).copied()?;
         let key = (
@@ -368,15 +315,9 @@ impl<'a> Context<'a> {
             Some(ReceiverHint::TypeOnlyImport)
         );
         let unproven_guard = is_type_only
-            && profile.linker().type_only_import_is_unproven(
-                profile,
-                path,
-                facts,
-                modules,
-                dependencies,
-                self.interner,
-                self.node_rebindings,
-            );
+            && profile
+                .linker()
+                .type_only_import_is_unproven(profile, path, facts, self);
         if self
             .imports
             .get(&owner_id)
@@ -574,7 +515,7 @@ impl<'a> Context<'a> {
                 let Some(owner_id) = self.interner.lookup_symbol(&reference.source) else {
                     continue;
                 };
-                let Some(owner) = self.by_id.get(&owner_id).copied() else {
+                let Some(owner) = self.index.by_id.get(&owner_id).copied() else {
                     continue;
                 };
                 if languages::by_id(owner.language.as_str())
@@ -584,7 +525,7 @@ impl<'a> Context<'a> {
                     continue;
                 }
                 let candidates = if reference.expression.contains('.') {
-                    self.by_qual.get(reference.expression.as_str())
+                    self.index.by_qual.get(reference.expression.as_str())
                 } else {
                     classes_by_name.get(reference.expression.as_str())
                 };
@@ -620,18 +561,10 @@ impl<'a> Context<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::linker) fn build(
         all: &'a dyn crate::FactsLookup,
         interner: &'a crate::interner::LinkerInterner<'a>,
-        modules: &'a ModulesByNamespace<'a>,
-        by_module: &'a HashMap<&'a str, Vec<&'a Node>>,
-        by_qual: &'a HashMap<&'a str, Vec<&'a Node>>,
-        by_id: &'a HashMap<SymbolId, &'a Node>,
-        node_bindings: &'a super::super::NodeBindingIndex,
-        node_rebindings: &'a super::super::NodeBindingIndex,
-        exports: &'a HashMap<&'a str, PackageExports<'a>>,
-        normalized_imports: &'a HashMap<(&'a str, &'a str), Option<ImportPath>>,
+        index: LinkerIndex<'a>,
         import_states: HashMap<
             &'static str,
             &'a (dyn languages::profile::LanguageImportState + 'a),
@@ -643,11 +576,7 @@ impl<'a> Context<'a> {
             dependencies,
             flows: None,
             named: Default::default(),
-            by_qual,
-            by_id,
-            node_bindings,
-            node_rebindings,
-            exports,
+            index,
             imports: HashMap::new(),
             factory_imports: HashMap::new(),
             factory_bindings: HashMap::new(),
@@ -671,21 +600,13 @@ impl<'a> Context<'a> {
             import_states,
             shadowed_root_bindings: HashSet::new(),
         };
-        context.build_rule_caches_for_paths(all, dependencies);
-        let pending_cross_module = context.populate_file_imports(
-            all,
-            modules,
-            by_module,
-            by_qual,
-            exports,
-            normalized_imports,
-            dependencies,
-        );
+        context.build_rule_caches_for_paths(all);
+        let pending_cross_module = context.populate_file_imports(all);
         let prep = crate::linker::traits::SemanticContextPrep {
             all,
-            by_id,
-            normalized_imports,
-            modules,
+            by_id: index.by_id,
+            normalized_imports: index.normalized_imports,
+            modules: index.modules_by_namespace,
         };
         let mut seen = std::collections::BTreeSet::new();
         for profile in languages::profiles() {
@@ -696,7 +617,7 @@ impl<'a> Context<'a> {
             }
         }
         context.propagate_cross_module_external_imports(&pending_cross_module);
-        context.populate_class_members(all, by_qual);
+        context.populate_class_members(all, index.by_qual);
         context
     }
 
@@ -764,7 +685,7 @@ impl<'a> Context<'a> {
                             ),
                             SymbolOperand::Node { id } => self
                                 .interner
-                                .lookup_node(self.by_id, id)
+                                .lookup_node(self.index.by_id, id)
                                 .filter(|node| {
                                     node.path == definition.owner.path
                                         && matches!(node.kind.as_str(), "function" | "method")

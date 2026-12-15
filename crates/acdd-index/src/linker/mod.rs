@@ -29,6 +29,7 @@ pub mod value_flow;
 pub(crate) mod vue;
 use crate::models::tags::NodeKind;
 pub(crate) use model::types::qualified;
+pub(crate) use model::types::LinkerIndex;
 pub use model::types::NodeBindingIndex;
 
 /// Reports whether reference identities in `facts` must be diffed for incremental relinking.
@@ -862,7 +863,6 @@ fn merge_compact_graph_parts(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn link_compact_impl<'a, 'maps, 'uncertainties>(
     all: &'a (dyn crate::FactsLookup + Sync),
     owners: Option<&std::collections::BTreeSet<String>>,
@@ -988,25 +988,27 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             rust_forwarding.package_exports().clone(),
         );
         mark("namespace indexes and exports");
+        let index = LinkerIndex {
+            by_qual: &by_qual,
+            by_id: &by_id,
+            by_module: &by_module,
+            node_bindings: &node_bindings,
+            node_rebindings: &node_rebindings,
+            profiles: &namespace_indexes.profiles,
+            normalized_imports: &namespace_indexes.normalized_imports,
+            modules_by_namespace: &namespace_indexes.modules_by_namespace,
+            package_exports: &package_exports,
+        };
         let inheritance_indexes = indexing::InheritanceIndexes::build(
             all,
             &*interner,
             #[cfg(feature = "lang-rust")]
             flows,
-            &by_id,
-            &by_qual,
-            &node_bindings,
-            &node_rebindings,
-            &by_module,
-            &namespace_indexes,
-            &package_exports,
+            index,
             dependency_registry,
             #[cfg(feature = "lang-rust")]
             &rust_forwarding,
         );
-        let profiles = &namespace_indexes.profiles;
-        let normalized_imports = &namespace_indexes.normalized_imports;
-        let modules_by_namespace = &namespace_indexes.modules_by_namespace;
         let python_receivers = inheritance_indexes.python_receivers;
         #[cfg(feature = "lang-rust")]
         let rust_members = inheritance_indexes.rust_members;
@@ -1034,14 +1036,7 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
         let semantic_context = semantic_context::Context::build(
             all,
             interner,
-            modules_by_namespace,
-            &by_module,
-            &by_qual,
-            &by_id,
-            &node_bindings,
-            &node_rebindings,
-            &package_exports,
-            normalized_imports,
+            index,
             import_states,
             dependency_registry,
         )
@@ -1081,17 +1076,9 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
             sort_per_file,
             occurrences,
             by_name: &by_name,
-            by_qual: &by_qual,
+            index,
             by_suffix: &by_suffix,
-            by_id: &by_id,
-            by_module: &by_module,
-            node_bindings: &node_bindings,
-            node_rebindings: &node_rebindings,
             children_by_parent: &children_by_parent,
-            profiles,
-            normalized_imports,
-            modules_by_namespace,
-            package_exports: &package_exports,
             semantic_context: &semantic_context,
             prepared_semantic_facts: &prepared_semantic_facts,
             module_nodes: &module_nodes,
@@ -1107,7 +1094,6 @@ fn link_compact_impl<'a, 'maps, 'uncertainties>(
                 owners,
                 flows,
                 dependency_registry,
-                profiles,
                 &semantic_context,
                 occurrences,
                 facts::semantic::CompositionInput {
@@ -1239,7 +1225,6 @@ fn manifest_entrypoint_edges(
             crate::models::tags::EdgeKind::Handles,
             1,
             "manifest entrypoint",
-            crate::models::tags::EdgeConfidence::Exact,
         );
     }
 }

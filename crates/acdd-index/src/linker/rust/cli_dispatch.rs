@@ -12,7 +12,7 @@ use crate::linker::value_flow::{SemanticResolver, Symbol, SymbolRole, TypeTarget
 use crate::models::{
     compact_graph::CompactGraph as Graph,
     details::NodeDetailKey,
-    tags::{EdgeConfidence, EdgeKind, LanguageId, NodeKind},
+    tags::{EdgeKind, LanguageId, NodeKind},
     Facts, Node,
 };
 use crate::semantic::SourcePosition;
@@ -157,7 +157,6 @@ pub(in crate::linker) fn compose_file_relations<'a>(
                 "{}::{} -> {}",
                 dispatch.enum_type, dispatch.variant, dispatch.handler
             ),
-            EdgeConfidence::Exact,
         );
     }
 }

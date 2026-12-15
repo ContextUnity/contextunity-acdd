@@ -7,12 +7,14 @@ use crate::ast::{
 use crate::interner::{LinkerInterner, SymbolId};
 pub use crate::languages::import_context::{ImportContext, LanguageImportState};
 use crate::languages::{
-    context::{publish_scope_projections, FileContext, LanguageContext, RuleIRHandle},
+    context::{
+        publish_scope_projections, FileContext, LanguageContext, RuleExtraction, RuleIRHandle,
+    },
     dependency_registry::{parser::ModulePrefix, DependencyRegistry},
     routes::RouteContext,
     types::{
         self as languages, module_stem, AstSearchCapabilities, ImportPath, LanguageFamily,
-        SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
+        ParameterAnnotation, SymbolMetadata, SyntaxContext, SyntaxGrammarSpec,
     },
 };
 use crate::linker::{
@@ -1306,14 +1308,12 @@ pub(crate) trait LanguageLinker: Send + Sync {
     }
 
     /// Resolves a member through language-specific companion declarations.
-    #[allow(clippy::too_many_arguments)]
     fn resolve_imported_member<'a>(
         &self,
         _interner: &LinkerInterner<'a>,
         _module: &'a Node,
         _member: &str,
-        _by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        _by_qual: &HashMap<&'a str, Vec<&'a Node>>,
+        _index: &crate::linker::LinkerIndex<'a>,
         _exports: &PackageExports<'a>,
         _lookup_key: &mut String,
     ) -> Vec<&'a Node> {
@@ -1404,16 +1404,12 @@ pub(crate) trait LanguageLinker: Send + Sync {
     fn emits_single_imported_target_edge(&self) -> bool {
         false
     }
-    #[allow(clippy::too_many_arguments)]
     fn type_only_import_is_unproven(
         &self,
         _profile: &dyn LanguageProfile,
         _path: &str,
         _facts: &Facts,
-        _modules: &ModulesByNamespace<'_>,
-        _dependencies: &DependencyRegistry,
-        _interner: &LinkerInterner<'_>,
-        _node_rebindings: &NodeBindingIndex,
+        _context: &crate::linker::semantic_context::context::Context<'_>,
     ) -> bool {
         false
     }
@@ -1442,17 +1438,12 @@ pub(crate) trait LanguageLinker: Send + Sync {
     ) -> bool {
         true
     }
-    #[allow(clippy::too_many_arguments)]
     fn external_parameter_annotation<'a>(
         &self,
         _profile: Option<&dyn LanguageProfile>,
-        _raw_annotation: &'a str,
-        _raw_head: &'a str,
-        _head: &str,
-        _member: &str,
+        _annotation: &ParameterAnnotation<'a, '_>,
         _path: &str,
         _dependencies: &DependencyRegistry,
-        _try_qualified: bool,
     ) -> Option<crate::linker::model::types::ReceiverType<'a>> {
         None
     }
@@ -2141,9 +2132,11 @@ pub trait LanguageProfile: Send + Sync {
                 ctx,
                 facts,
                 symbols,
-                rules,
-                rule_ir,
-                routes,
+                &RuleExtraction {
+                    rules,
+                    rule_ir,
+                    routes,
+                },
                 &mut projections,
             );
             publish_scope_projections(facts, projections);
@@ -2156,17 +2149,19 @@ pub trait LanguageProfile: Send + Sync {
         false
     }
     #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
     fn extract_routes_with_typed_projections(
         &self,
         ctx: &SyntaxContext<'_, '_>,
         facts: &mut Facts,
         symbols: &StdHashMap<usize, String>,
-        rules: &LanguageContext,
-        rule_ir: &RuleIRHandle,
-        routes: &RouteContext,
+        extraction: &RuleExtraction<'_>,
         _projections: &mut StdHashMap<String, crate::semantic::ValueFlowFacts>,
     ) {
+        let RuleExtraction {
+            rules,
+            rule_ir,
+            routes,
+        } = *extraction;
         self.extract_routes_with_rule_ir(ctx, facts, symbols, rules, rule_ir, routes);
     }
     /// Finalizes extracted facts after the syntax walk.

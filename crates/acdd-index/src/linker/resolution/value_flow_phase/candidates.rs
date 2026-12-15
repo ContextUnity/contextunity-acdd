@@ -429,6 +429,24 @@ where
         .unwrap_or(default)
 }
 
+/// Classifies a resolved reference edge: a base that is an interface (or protocol/ABC) of a
+/// non-interface owner is `Implements`, other bases `Inherits`; any other kind keeps its tag.
+fn resolved_edge_kind(r: &Reference, candidate: &Node, owner: Option<&Node>) -> Option<EdgeKind> {
+    if r.kind != EdgeKind::Bases.as_str() && r.kind != EdgeKind::Inherits.as_str() {
+        return EdgeKind::parse(&r.kind);
+    }
+    let is_interface = candidate.kind == NodeKind::Interface
+        || crate::languages::by_id(candidate.language.as_str())
+            .is_some_and(|profile| profile.linker().has_protocol_or_abc_base(candidate));
+    Some(
+        if is_interface && owner.is_some_and(|n| n.kind != NodeKind::Interface) {
+            EdgeKind::Implements
+        } else {
+            EdgeKind::Inherits
+        },
+    )
+}
+
 fn emit_resolution_outcome<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     graph: &mut Graph,
@@ -481,38 +499,22 @@ fn emit_resolution_outcome<'a, 'file, 'res>(
         } else {
             (source.as_str(), target)
         };
-        let kind = if r.kind == EdgeKind::Bases.as_str() || r.kind == EdgeKind::Inherits.as_str() {
-            let is_interface = candidate.kind == NodeKind::Interface
-                || crate::languages::by_id(candidate.language.as_str())
-                    .is_some_and(|profile| profile.linker().has_protocol_or_abc_base(candidate));
-            if is_interface && q.owner.is_some_and(|n| n.kind != NodeKind::Interface) {
-                EdgeKind::Implements
-            } else {
-                EdgeKind::Inherits
-            }
-        } else {
-            let Some(kind) = EdgeKind::parse(&r.kind) else {
-                return;
-            };
-            kind
+        let Some(kind) = resolved_edge_kind(r, candidate, q.owner) else {
+            return;
         };
-        graph.push_edge(
-            ctx.path,
-            src,
-            dst,
-            kind,
-            r.line,
-            r.expression.as_str(),
-            if source_heuristic {
-                EdgeConfidence::Heuristic
-            } else if state.typed_receiver.is_some()
-                || (state.receiver_member.is_some() && !exact_same_class_member_reference)
-            {
-                EdgeConfidence::Inferred
-            } else {
-                EdgeConfidence::Exact
-            },
-        );
+        let confidence = if source_heuristic {
+            EdgeConfidence::Heuristic
+        } else if state.typed_receiver.is_some()
+            || (state.receiver_member.is_some() && !exact_same_class_member_reference)
+        {
+            EdgeConfidence::Inferred
+        } else {
+            EdgeConfidence::Exact
+        };
+        if let Some(edge) = graph.push_edge(ctx.path, src, dst, kind, r.line, r.expression.as_str())
+        {
+            edge.confidence(confidence);
+        }
         if (kind == EdgeKind::Implements || kind == EdgeKind::Inherits)
             && r.kind != EdgeKind::Decorates.as_str()
         {

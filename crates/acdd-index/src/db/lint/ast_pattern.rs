@@ -37,7 +37,7 @@ pub(super) fn scoped_node_covers<'a>(
     }
 }
 
-struct CompiledAstRule<'a> {
+pub(super) struct CompiledAstRule<'a> {
     loaded: &'a LoadedRule,
     spec: &'a AstPatternSpec,
     matchers: Vec<(&'a str, PreparedAstMatcher)>,
@@ -53,7 +53,7 @@ pub(super) struct AstPatternFileCandidate<'a> {
 type GroupKey<'a> = (&'a str, &'a str);
 
 /// Compiled rules and their files per (language, extension) group.
-type CompiledByGroup<'a> = (
+pub(super) type CompiledByGroup<'a> = (
     BTreeMap<GroupKey<'a>, Vec<CompiledAstRule<'a>>>,
     BTreeMap<GroupKey<'a>, BTreeMap<&'a str, Vec<usize>>>,
 );
@@ -100,7 +100,7 @@ fn compile_group<'a>(
 
 /// Compiles per (rule, grammar): a failing pair is skipped, or fails closed when `strict_errors`
 /// and the rule names its languages explicitly (or no pair of the rule compiles).
-fn compile_rules<'a>(
+pub(super) fn compile_rules<'a>(
     arch: &ArchitectureConfig,
     ast_rules: &[&'a LoadedRule],
     candidates: &[AstPatternFileCandidate<'a>],
@@ -211,25 +211,18 @@ fn rule_hits(
         .collect()
 }
 
-/// Evaluates every active `ast_pattern` rule over `candidates` and reports each kept match.
+/// Searches every file of the `compile_rules` groups within `limits` (match limit, timeout,
+/// strict errors) and reports each kept match.
 ///
 /// `in_node_scope` runs only for rules whose `from` selector is node-scoped.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn run_ast_pattern_rules_on_files<'a>(
-    arch: &ArchitectureConfig,
-    ast_rules: &[&'a LoadedRule],
-    candidates: &[AstPatternFileCandidate<'a>],
-    match_limit: usize,
-    timeout: std::time::Duration,
-    strict_errors: bool,
+    (by_group_rules, by_group_files): CompiledByGroup<'a>,
+    limits: (usize, std::time::Duration, bool),
     mut read_source: impl FnMut(&str) -> Result<std::borrow::Cow<'a, str>>,
     mut is_test_line: impl FnMut(&str, usize) -> bool,
     mut in_node_scope: impl FnMut(&ZoneSelector, &str, RangeInclusive<usize>) -> bool,
     mut on_match: impl FnMut(&'a LoadedRule, &'a str, usize, &str),
 ) -> Result<()> {
-    let (by_group_rules, by_group_files) =
-        compile_rules(arch, ast_rules, candidates, strict_errors)?;
-    let limits = (match_limit, timeout, strict_errors);
     for (group, mut rules_for_lang) in by_group_rules {
         let Some(file_map) = by_group_files.get(&group) else {
             continue;
@@ -293,12 +286,8 @@ pub(super) fn eval_ast_patterns_batched(
         .collect();
 
     run_ast_pattern_rules_on_files(
-        arch,
-        ast_rules,
-        &candidates,
-        match_limit,
-        timeout,
-        true,
+        compile_rules(arch, ast_rules, &candidates, true)?,
+        (match_limit, timeout, true),
         |path| sources.read_source(conn, source_cache, index, path),
         |path, line| index.is_test_location(path, line),
         |from, path, lines| {

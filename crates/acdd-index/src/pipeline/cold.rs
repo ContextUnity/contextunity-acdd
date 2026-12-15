@@ -16,8 +16,7 @@ use crate::{
         },
     },
     languages::dependency_registry::DependencyRegistry,
-    linker,
-    scanner::{self, BuildCandidate},
+    linker, scanner,
 };
 use acdd_core::{
     config::{
@@ -36,20 +35,49 @@ use std::{
     time::Instant,
 };
 
-#[allow(clippy::too_many_arguments)]
+/// Scans build candidates: code-enabled builds also collect dependency manifests, while
+/// docs-only builds stream candidates without them.
+fn scan_cold_candidates(root: &Path, adapter: &Adapter) -> Result<scanner::ColdScanResult> {
+    if adapter.modules.is_enabled("code") {
+        return Ok(scanner::collect_for_build(root, adapter)?);
+    }
+    let mut candidates = Vec::new();
+    let scan = scanner::stream_for_build(root, adapter, |candidate| {
+        candidates.push(candidate);
+        Ok(())
+    })?;
+    Ok(scanner::ColdScanResult {
+        candidates,
+        dependency_manifests: Vec::new(),
+        report: scan,
+    })
+}
+
+/// Scans admitted candidates, then stages and publishes one cold generation.
 fn atomic_build(
     root: &Path,
     output: &Path,
     adapter: &Adapter,
-    dependencies: Arc<DependencyRegistry>,
     extraction_cache: Arc<ExtractionCache>,
-    memory_budget: u64,
-    candidates: Vec<BuildCandidate>,
-    scan: scanner::BuildStreamReport,
-    scan_ms: f64,
     test_hooks: Option<Arc<PipelineTestHooks>>,
     before_publish: Option<&(dyn Fn() -> Result<()> + Sync)>,
 ) -> Result<Value> {
+    let scanning = Instant::now();
+    let scanner::ColdScanResult {
+        candidates,
+        dependency_manifests,
+        report: scan,
+    } = scan_cold_candidates(root, adapter)?;
+    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
+    let dependencies = Arc::new(DependencyRegistry::try_collect_with_paths(
+        root,
+        Some(adapter),
+        &dependency_manifests,
+    )?);
+    let memory_budget = test_hooks
+        .as_ref()
+        .and_then(|hooks| hooks.memory_budget_override)
+        .map_or_else(|| resolve_memory_budget_bytes(&adapter.limits), Ok)?;
     validate_code_map_target(root, output)?;
     let output = if output.is_absolute() {
         output.to_owned()
@@ -393,46 +421,11 @@ fn build_inner_with_cache(
         .into());
     }
     config::check_root_scope(&root, adapter.limits.allow_broad_root)?;
-    let scanning = Instant::now();
-    let scanner::ColdScanResult {
-        candidates,
-        dependency_manifests,
-        report: scan,
-    } = if adapter.modules.is_enabled("code") {
-        scanner::collect_for_build(&root, &adapter)?
-    } else {
-        let mut candidates = Vec::new();
-        let scan = scanner::stream_for_build(&root, &adapter, |candidate| {
-            candidates.push(candidate);
-            Ok(())
-        })?;
-        scanner::ColdScanResult {
-            candidates,
-            dependency_manifests: Vec::new(),
-            report: scan,
-        }
-    };
-    let scan_ms = scanning.elapsed().as_secs_f64() * 1000.;
-    let dependencies =
-        DependencyRegistry::try_collect_with_paths(&root, Some(&adapter), &dependency_manifests)?;
-    let budget = match test_hooks
-        .as_ref()
-        .and_then(|hooks| hooks.memory_budget_override)
-    {
-        Some(budget) => budget,
-        None => resolve_memory_budget_bytes(&adapter.limits)?,
-    };
-    let dependencies = Arc::new(dependencies);
     let mut report = atomic_build(
         &root,
         output,
         &adapter,
-        dependencies,
         extraction_cache,
-        budget,
-        candidates,
-        scan,
-        scan_ms,
         test_hooks,
         before_publish,
     )?;

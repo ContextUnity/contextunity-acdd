@@ -1,6 +1,6 @@
 use crate::models::{
     compact_graph::CompactGraph as Graph,
-    tags::{EdgeConfidence, EdgeKind, LanguageId, NodeKind},
+    tags::{EdgeKind, LanguageId, NodeKind},
     Facts, Node, Reference,
 };
 use hashbrown::{HashMap, HashSet};
@@ -220,7 +220,7 @@ pub(in crate::linker) fn compose_file_relations(
     let mut emitted_keys: HashSet<(String, EdgeKind, String)> = HashSet::new();
     let mut emit = |src: &str, kind: EdgeKind, dst: &str, line: usize, expr: &str| {
         if emitted_keys.insert((src.to_owned(), kind, dst.to_owned())) {
-            graph.push_edge(path, src, dst, kind, line, expr, EdgeConfidence::Exact);
+            graph.push_edge(path, src, dst, kind, line, expr);
         }
     };
 

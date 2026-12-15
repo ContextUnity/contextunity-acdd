@@ -468,17 +468,7 @@ impl LanguageLinker for TypeScriptLinker {
         &self,
         context: &mut crate::linker::traits::ObjectReference<'_, '_, '_>,
     ) -> bool {
-        crate::linker::javascript::resolution::object_factory_this_member(
-            context.phase.input,
-            context.phase.path,
-            context.phase.reference,
-            context.aliases,
-            context.ownership,
-            context.calls,
-            context.language_context,
-            context.activation_signals,
-            context.phase.graph,
-        )
+        crate::linker::javascript::resolution::object_factory_this_member(context)
     }
     fn lexical_this_member(
         &self,
@@ -521,19 +511,7 @@ impl LanguageLinker for TypeScriptLinker {
         lookup: &mut String,
     ) -> Option<&'a Node> {
         crate::linker::javascript::resolution::commonjs_default_callable(
-            phase.reference,
-            phase.profile,
-            first,
-            phase.owner,
-            facts,
-            imported,
-            phase.input.semantic_context,
-            phase.input.interner,
-            self,
-            phase.input.by_module,
-            phase.input.by_qual,
-            exports,
-            lookup,
+            phase, first, facts, imported, self, exports, lookup,
         )
     }
     fn template_tag_reference(
@@ -780,8 +758,7 @@ impl LanguageLinker for TypeScriptLinker {
         interner: &LinkerInterner<'a>,
         module: &'a Node,
         member: &str,
-        _by_module: &HashMap<&'a str, Vec<&'a Node>>,
-        _by_qual: &HashMap<&'a str, Vec<&'a Node>>,
+        _index: &crate::linker::LinkerIndex<'a>,
         exports: &PackageExports<'a>,
         _lookup_key: &mut String,
     ) -> Vec<&'a Node> {

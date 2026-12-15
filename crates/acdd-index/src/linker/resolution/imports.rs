@@ -7,7 +7,7 @@ use crate::linker::{
         import_provider_modules, ImportContext, ImportResolution, LanguageLinker, GENERIC_LINKER,
     },
 };
-use crate::models::tags::{CoverageStatus, EdgeConfidence, EdgeKind, NodeKind};
+use crate::models::tags::{CoverageStatus, EdgeKind, NodeKind};
 use crate::models::{Node, ReceiverHint, Reference};
 use std::borrow::Cow;
 
@@ -322,7 +322,6 @@ fn emit_import_edges<'a, 'file>(
             EdgeKind::Imports,
             r.line,
             r.expression.as_str(),
-            EdgeConfidence::Exact,
         );
         if let [declaration] = item.candidates.as_slice() {
             if language_linker.admits_imported_declaration_edge(declaration, item.modules[0]) {
@@ -333,7 +332,6 @@ fn emit_import_edges<'a, 'file>(
                     EdgeKind::Imports,
                     r.line,
                     r.expression.as_str(),
-                    EdgeConfidence::Exact,
                 );
             }
         }
@@ -355,7 +353,6 @@ fn emit_import_edges<'a, 'file>(
                 EdgeKind::Imports,
                 r.line,
                 r.expression.as_str(),
-                EdgeConfidence::Exact,
             );
         }
     }
@@ -368,7 +365,6 @@ fn emit_import_edges<'a, 'file>(
                 crate::models::tags::EdgeKind::Imports,
                 r.line,
                 r.expression.as_str(),
-                crate::models::tags::EdgeConfidence::Exact,
             );
         }
         if item.stub_symbol {
@@ -380,7 +376,6 @@ fn emit_import_edges<'a, 'file>(
                     crate::models::tags::EdgeKind::Imports,
                     r.line,
                     r.expression.as_str(),
-                    crate::models::tags::EdgeConfidence::Exact,
                 );
             }
         }
@@ -392,7 +387,6 @@ fn emit_import_edges<'a, 'file>(
                 EdgeKind::Imports,
                 r.line,
                 r.expression.as_str(),
-                EdgeConfidence::Exact,
             );
         } else if language_linker.emits_single_imported_target_edge()
             && !item.child_module
@@ -406,7 +400,6 @@ fn emit_import_edges<'a, 'file>(
                 crate::models::tags::EdgeKind::Imports,
                 r.line,
                 r.expression.as_str(),
-                crate::models::tags::EdgeConfidence::Exact,
             );
         }
     }
@@ -518,10 +511,7 @@ where
                     profile,
                     path,
                     facts,
-                    input.modules_by_namespace,
-                    input.dependency_registry,
-                    input.interner,
-                    input.node_rebindings,
+                    input.semantic_context,
                 )
             });
         let mut item = ImportItem {

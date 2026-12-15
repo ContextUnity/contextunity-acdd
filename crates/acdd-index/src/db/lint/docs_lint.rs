@@ -446,18 +446,31 @@ pub(super) fn load_symbol_claim_targets_for_paths(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_symbol_claims(
     conn: &Connection,
     scope: Option<&LintScope>,
     symbol_claims: &[SymbolClaimRef],
-    candidates_by_path: &HashMap<String, Vec<TargetCandidateNode>>,
-    indexed_code_paths: &HashSet<String>,
-    resolved_root: Option<&Path>,
+    workspace_root: Option<&Path>,
     is_lint_mode: bool,
     generation: Option<&str>,
     findings: &mut Vec<DocIntegrityFinding>,
-) {
+) -> Result<()> {
+    let target_paths: BTreeSet<&str> = symbol_claims
+        .iter()
+        .filter(|c| scope.is_none_or(|s| s.in_scope(&c.doc_path)))
+        .map(|c| c.target_path.as_str())
+        .collect();
+    let SymbolClaimTargets {
+        candidates_by_path,
+        indexed_code_paths,
+    } = load_symbol_claim_targets_for_paths(conn, &target_paths)?;
+    let resolved_root: Option<PathBuf> = workspace_root.map(Path::to_path_buf).or_else(|| {
+        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
+            .ok()
+            .flatten()
+            .map(PathBuf::from)
+    });
+    let resolved_root = resolved_root.as_deref();
     let mut source_loader = source::VerifiedSourceCache::new();
     let mut line_count_cache: HashMap<String, Option<usize>> = HashMap::new();
     let claim_json = |c: &SymbolClaimRef| json!({"name": c.name, "target_path": c.target_path, "start_line": c.start_line, "end_line": c.end_line});
@@ -585,6 +598,7 @@ fn check_symbol_claims(
             );
         }
     }
+    Ok(())
 }
 
 fn check_duplicate_and_orphan_invariants(
@@ -684,33 +698,15 @@ fn collect_doc_findings(
         collect_stored_doc_errors(conn, scope, &mut findings)?;
     }
 
-    let target_paths: BTreeSet<&str> = symbol_claims
-        .iter()
-        .filter(|c| scope.is_none_or(|s| s.in_scope(&c.doc_path)))
-        .map(|c| c.target_path.as_str())
-        .collect();
-    let SymbolClaimTargets {
-        candidates_by_path,
-        indexed_code_paths,
-    } = load_symbol_claim_targets_for_paths(conn, &target_paths)?;
-
-    let resolved_root: Option<PathBuf> = workspace_root.map(Path::to_path_buf).or_else(|| {
-        read_metadata_optional(conn, MetadataKey::WorkspaceRoot)
-            .ok()
-            .flatten()
-            .map(PathBuf::from)
-    });
     check_symbol_claims(
         conn,
         scope,
         &symbol_claims,
-        &candidates_by_path,
-        &indexed_code_paths,
-        resolved_root.as_deref(),
+        workspace_root,
         is_lint_mode,
         generation,
         &mut findings,
-    );
+    )?;
 
     if is_lint_mode {
         check_duplicate_and_orphan_invariants(

@@ -732,3 +732,15 @@ pub fn call(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts, dynamic_imports: boo
         receiver_hint: None,
     });
 }
+
+/// Parts of a parameter type annotation that an external-type lookup keys on.
+pub(crate) struct ParameterAnnotation<'a, 'p> {
+    /// Annotation text as written.
+    pub raw: &'a str,
+    /// Leading path segment as written.
+    pub raw_head: &'a str,
+    /// Normalized leading segment.
+    pub head: &'p str,
+    /// Whether the annotation names a qualified member that may be imported lazily.
+    pub try_qualified: bool,
+}
