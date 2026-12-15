@@ -71,7 +71,6 @@ pub fn evaluate_verify(
         input.claim_revision,
         input.worker_id.as_ref(),
     )?;
-    let _node_id = node.node_id.as_str();
 
     let gate = resolve_gate_def_in_snapshot(snapshot, profile, node)?;
     let admitted_scope = container_scope(snapshot, node);

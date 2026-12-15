@@ -52,7 +52,7 @@ fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
     if n_level > FTS5_MAX_SEGMENT || n_segment > FTS5_MAX_SEGMENT {
         return None;
     }
-    let _write_counter = next_varint::<u64>(s, &mut i)?;
+    next_varint::<u64>(s, &mut i)?;
     let mut segments = Vec::with_capacity(n_segment as usize);
     for _ in 0..n_level {
         let n_merge = next_varint::<u32>(s, &mut i)?;
@@ -67,11 +67,11 @@ fn decode_fts5_structure_segments(s: &[u8]) -> Option<Vec<(i64, i64, i64)>> {
             let pgno_first = next_varint::<u32>(s, &mut i)?;
             let pgno_last = next_varint::<u32>(s, &mut i)?;
             if v2 {
-                let _ = next_varint::<u64>(s, &mut i)?;
-                let _ = next_varint::<u64>(s, &mut i)?;
+                next_varint::<u64>(s, &mut i)?;
+                next_varint::<u64>(s, &mut i)?;
                 let n_pg_tomb = next_varint::<u32>(s, &mut i)?;
                 let n_entry_tomb = next_varint::<u64>(s, &mut i)?;
-                let _ = next_varint::<u64>(s, &mut i)?;
+                next_varint::<u64>(s, &mut i)?;
                 if n_pg_tomb > 0 || n_entry_tomb > 0 {
                     return None;
                 }

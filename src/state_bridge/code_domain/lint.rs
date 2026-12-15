@@ -258,7 +258,7 @@ impl CodeDomainProvider {
         params: &Value,
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
-        let _ = parse_lint_check_params(params)?;
+        parse_lint_check_params(params)?;
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let scoped_paths = resolve_lint_scope_paths(req);
         let (wt_db, _) =

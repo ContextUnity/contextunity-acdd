@@ -79,7 +79,7 @@ pub fn parse_dep_syntax(
             )));
         }
         validate_dep_ref_token(hash_part, trimmed, "item_ref")?;
-        let _ = TaskRef::new(hash_part).map_err(|err| {
+        TaskRef::new(hash_part).map_err(|err| {
             dep_syntax_err(format!(
                 "invalid item_ref '{hash_part}' in depends_on entry '{trimmed}': {err}"
             ))

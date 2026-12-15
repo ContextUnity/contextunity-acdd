@@ -107,7 +107,7 @@ impl SpecDomainProvider {
         params: &Value,
         req: &DomainCheckReq,
     ) -> Result<FreshnessObservation> {
-        let _ = parse_spec_deltas_params(params)?;
+        parse_spec_deltas_params(params)?;
         let worktree_adapter = resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
         let digest = compute_specs_digest(
             &req.worktree,

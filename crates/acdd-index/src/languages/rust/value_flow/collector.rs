@@ -232,11 +232,7 @@ impl<'source, 'tree> RustValueFlowCollector<'source, 'tree> {
     }
 
     fn current_shadows(&self) -> HashSet<&'static str> {
-        let mut shadows = HashSet::new();
-        for scope in &self.block_shadows {
-            shadows.extend(scope);
-        }
-        shadows
+        self.block_shadows.iter().flatten().copied().collect()
     }
 
     fn push_binding_checked(

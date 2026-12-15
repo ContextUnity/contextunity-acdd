@@ -275,13 +275,13 @@ fn submit_inner(
                 ),
             )
         })?;
-    let _gate_def =
-        find_profile_gate_def_for_node(snapshot, &loaded.profile, node).ok_or_else(|| {
-            AcddError::new(
-                ErrorCode::WorkflowSchemaInvalid,
-                format!("no gate definition found for '{cursor}'"),
-            )
-        })?;
+
+    find_profile_gate_def_for_node(snapshot, &loaded.profile, node).ok_or_else(|| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("no gate definition found for '{cursor}'"),
+        )
+    })?;
     let mut pf = SubmitPreflight::resolve(
         config,
         backend,
@@ -316,7 +316,7 @@ fn submit_inner(
         (rec.committed_oid, Some(rec.archive_rel), None)
     } else {
         // Pre-save pure evaluation before mutating Git state.
-        let _ = eval_submit_with_swarm_or_mark_stale(
+        eval_submit_with_swarm_or_mark_stale(
             config,
             backend,
             snapshot,

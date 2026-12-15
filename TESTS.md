@@ -87,6 +87,7 @@ To prevent test-suite bloat, redundant execution storms, and synthetic masking, 
     - Task integration and lifecycle tests must NOT hardcode private gate lists (`&["contract", "build", "review", "deliver"]`).
     - Task advancement must be driven dynamically via the task's active `ResolvedWorkflow` (`harness.profile().executable_gates()`, `claim_next()`, `advance_to()`, `advance_to_completion()`).
     - The test harness automatically derives isolated synthetic sessions per simulated worker (`test-session-{worker}`) to make in-process tests immune to ambient host environment variables.
+    - The shared `tests/common` harness strips ambient `ACDD_*` and `GIT_*` variables from every `acdd` subprocess it spawns (`isolate_acdd_env`), keeping only those configured explicitly, so tests run through `acdd exec` target their fixture workspace instead of the run worktree.
     - Dedicated integration tests must verify that an independent gate rejects the accepted predecessor's `worker_id` with `TASK_REVIEW_NOT_INDEPENDENT`, regardless of session metadata, while a distinct worker is not vetoed by missing or equal session metadata.
     - Runner tests must separately verify distinct session identities and fingerprints, process isolation, and retained session reuse on rejection.
 

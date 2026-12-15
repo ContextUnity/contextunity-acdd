@@ -1,5 +1,8 @@
+#[cfg(feature = "lang-python")]
 pub(crate) mod base_resolution;
+#[cfg(feature = "lang-python")]
 pub(crate) mod package_exports;
+#[cfg(feature = "lang-python")]
 pub(crate) mod profile_linker;
 pub(crate) mod receivers;
 pub(in crate::linker) mod resolution;

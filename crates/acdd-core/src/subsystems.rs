@@ -141,7 +141,7 @@ impl SubsystemRegistry {
             .chain(&self.disabled)
             .chain(&self.required)
         {
-            let _ = name.parse::<SubsystemId>()?;
+            name.parse::<SubsystemId>()?;
         }
         for name in &self.enabled {
             let id = name.parse::<SubsystemId>()?;

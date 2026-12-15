@@ -266,7 +266,7 @@ pub fn verify_tasks_integrated_with_mode(
     if scope_mode == HandoffScopeMode::Off {
         return Ok(Vec::new());
     }
-    let _head = current_head_commit(run_worktree)?;
+    current_head_commit(run_worktree)?;
     let policy = WorkspacePathPolicy::default();
     let tasks_by_ref: BTreeMap<&TaskRef, &TaskIntegrationCheckInput> =
         tasks.iter().map(|t| (&t.task_ref, t)).collect();

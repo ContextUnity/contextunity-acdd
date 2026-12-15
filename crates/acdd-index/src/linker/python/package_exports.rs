@@ -245,7 +245,7 @@ fn register_export<'a>(
             node.kind != crate::models::tags::NodeKind::Component && node.qualname == qualified
         })
         .collect();
-    let _ = prefer_live_declaration(&mut candidates);
+    prefer_live_declaration(&mut candidates);
     crate::linker::traits::filter_stubs_and_overloads(&mut candidates);
     if candidates.len() == 1
         && candidates[0].kind == crate::models::tags::NodeKind::Variable

@@ -476,9 +476,7 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
                         existing_oid.as_str(),
                     )
                     .unwrap_or_default();
-                    #[expect(clippy::let_underscore_must_use, reason = "best-effort index refresh")]
-                    let _ =
-                        sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed);
+                    sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
                 }
                 return Ok(ArchiveCommitResp {
                     archive_path: norm_archive,

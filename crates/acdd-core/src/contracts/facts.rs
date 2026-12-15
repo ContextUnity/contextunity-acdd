@@ -237,6 +237,7 @@ node_detail_keys! {
         ArchRules ARCH_RULES => "arch_rules",
         CognitiveComplexity COGNITIVE_COMPLEXITY => "cognitive_complexity",
         MaxNestingDepth MAX_NESTING_DEPTH => "max_nesting_depth",
+        CallArity CALL_ARITY => "call_arity",
         StringTests STRING_TESTS => "string_tests",
         FactLimitExceeded FACT_LIMIT_EXCEEDED => "fact_limit_exceeded",
         Bindings BINDINGS => "bindings",

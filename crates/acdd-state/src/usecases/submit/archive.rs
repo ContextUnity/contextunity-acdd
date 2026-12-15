@@ -546,6 +546,6 @@ pub(super) fn finalize_with_prune(
 
     acdd_core::platform::failpoint::hit("submit_archive_after_sqlite");
 
-    let _ = resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
+    resume_pending_tombstone_cleanups_dyn(config, backend, layout)?;
     Ok(())
 }

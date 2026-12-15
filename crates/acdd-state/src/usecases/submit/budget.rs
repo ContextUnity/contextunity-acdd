@@ -352,7 +352,8 @@ fn is_budget_enforced_gate(
         && !is_reset_context_target
 }
 
-/// Whether `payload` is a numeric budget approval whose `target` is neither a budget-enforced gate nor its container.
+/// Whether `payload` is a numeric budget approval whose `target` is neither a budget-enforced gate with a blueprint
+/// `max_net_loc` nor its container.
 pub(crate) fn is_unbound_budget_approval(
     snapshot: &RunGraphSnapshot,
     profile: &MachineProfileInput,
@@ -363,6 +364,7 @@ pub(crate) fn is_unbound_budget_approval(
         && !target.is_some_and(|target| {
             snapshot.nodes.iter().any(|node| {
                 is_budget_target_of(node, target)
+                    && blueprint_max_net_loc(snapshot, node).is_some()
                     && crate::usecases::verify::find_machine_gate(snapshot, profile, node)
                         .is_ok_and(|gate| is_budget_enforced_gate(profile, snapshot, node, gate))
             })

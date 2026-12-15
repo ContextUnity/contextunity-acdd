@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 struct CallableSigInfo {
     cognitive_complexity: usize,
     params: Vec<String>,
+    /// Extracted per-callee argument counts of the callable's own calls (straight-line callables only).
+    call_arity: HashMap<String, usize>,
 }
 
 struct CallArgs {
@@ -58,11 +60,24 @@ fn load_callable_sig_info(conn: &Connection) -> HashMap<i64, CallableSigInfo> {
                             .collect()
                     })
                     .unwrap_or_default();
+                let call_arity = details
+                    .get(NodeDetailKey::CALL_ARITY)
+                    .and_then(Value::as_object)
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .filter_map(|(name, n)| {
+                                Some((name.clone(), crate::models::json_usize(n.as_u64()?)))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 out.insert(
                     hash,
                     CallableSigInfo {
                         cognitive_complexity: cc,
                         params,
+                        call_arity,
                     },
                 );
             }
@@ -194,7 +209,6 @@ pub(crate) fn collect_pass_through_violations(
     nodes: &HashMap<i64, IndexedNode>,
     edges: &[IndexedEdge],
     cfg: &ArchitectureConfig,
-    sources: ArchSourceProvider<'_>,
     violations: &mut Vec<LintViolation>,
 ) {
     let sig_info = load_callable_sig_info(conn);
@@ -222,7 +236,6 @@ pub(crate) fn collect_pass_through_violations(
             trait_members.insert(edge.dst_hash);
         }
     }
-    let mut reader = CallSiteReader::new(conn, index, sources);
     for node in sorted_prod_callables(index, nodes) {
         if node.impl_trait.is_some()
             || trait_members.contains(&node.hash)
@@ -256,7 +269,7 @@ pub(crate) fn collect_pass_through_violations(
             || info.cognitive_complexity > 0
             || info.params.is_empty()
             || adapts_other_package(nodes, registry, node, call)
-            || fixes_delegate_argument(nodes, &mut reader, info, call)
+            || fixes_delegate_argument(nodes, info, call)
         {
             continue;
         }
@@ -330,18 +343,17 @@ fn adapts_other_package(
     wrapper_pkg.is_some() && callee_pkg.is_some() && wrapper_pkg != callee_pkg
 }
 
-/// Whether the wrapper's delegation call passes more arguments than the wrapper receives, so it supplies a
-/// fixed value of its own. Forwarding into a delegate's omitted optional parameters fixes nothing.
+/// Whether the wrapper's extracted delegation call passes more arguments than the wrapper receives, so it
+/// supplies a fixed value of its own. Forwarding into a delegate's omitted optional parameters fixes nothing.
 fn fixes_delegate_argument(
     nodes: &HashMap<i64, IndexedNode>,
-    reader: &mut CallSiteReader<'_>,
     wrapper: &CallableSigInfo,
     call: &IndexedEdge,
 ) -> bool {
     nodes
         .get(&call.dst_hash)
-        .and_then(|callee| reader.read_call_args(&call.path, call.line, &callee.name))
-        .is_some_and(|args| args.positional_count + args.keyword_names.len() > wrapper.params.len())
+        .and_then(|callee| wrapper.call_arity.get(&callee.name))
+        .is_some_and(|&arity| arity > wrapper.params.len())
 }
 
 /// Whether a production call reaches an exported callee from a different manifest package, which

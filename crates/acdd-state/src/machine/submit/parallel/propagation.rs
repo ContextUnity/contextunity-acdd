@@ -85,7 +85,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     }
                     PassChainOutcome::Exhausted(_) => {
                         let (watch_ids, plan) = sink.split();
-                        let _ = cancel_pending_recovery_siblings_if_terminal(
+                        cancel_pending_recovery_siblings_if_terminal(
                             snapshot,
                             profile,
                             parent_node,

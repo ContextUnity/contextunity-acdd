@@ -16,8 +16,8 @@ use crate::machine::inputs::MachineProofKind;
 use crate::machine::plan_container_blackboard_cleanup;
 use crate::store::traits::StateBackend;
 use crate::types::{
-    BlackboardListReq, BlackboardRecord, BlackboardStatus, BlackboardTopic, GateNodeRecord,
-    RunGraphSnapshot, SaveAction, TransitionPlan,
+    BlackboardListReq, BlackboardRecord, BlackboardStatus, BlackboardStatusPatch, BlackboardTopic,
+    GateNodeRecord, RunGraphSnapshot, SaveAction, TransitionPlan,
 };
 use crate::usecases::archive_notes::{build_archive_render_input, build_provisional_receipt};
 use crate::usecases::config::StateEngineConfig;
@@ -160,7 +160,7 @@ pub(super) fn execute_post_save_git(
                 ));
             }
         }
-        let _ = render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
+        render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
     }
 
     let mut repack_base_head: Option<CommitOid> = None;
@@ -198,7 +198,7 @@ pub(super) fn execute_post_save_git(
                         repack_base_head = Some(rep.head_after);
                     }
                 } else {
-                    let _ = repack_run_worktree(&RepackWorktreeReq {
+                    repack_run_worktree(&RepackWorktreeReq {
                         worktree: target_worktree.to_path_buf(),
                         base_commit,
                         mode: repack_mode,
@@ -712,36 +712,52 @@ pub(super) fn attach_container_blackboard_cleanup(
     }
 
     // Promote carried-over deferred items at run level by inserting carried-over notice if needed.
-    let mut notices = Vec::new();
-    for p in &plan.blackboard_patches {
-        if p.status == BlackboardStatus::CarriedOver {
-            if let Some(src) = all_items.iter().find(|i| i.id == Some(p.id)) {
-                let key = (src.subtask_ref.clone(), src.payload.clone());
-                if existing_carried.insert(key) {
-                    notices.push(BlackboardRecord {
-                        id: None,
-                        run_id: snapshot.run.run_id.clone(),
-                        node_id: None,
-                        recipient_node_id: None,
-                        subtask_ref: src.subtask_ref.clone(),
-                        gate: src.gate.clone(),
-                        author: src.author.clone(),
-                        topic: BlackboardTopic::Deferred,
-                        status: BlackboardStatus::CarriedOver,
-                        payload: src.payload.clone(),
-                        created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
-                        mentions: src.mentions.clone(),
-                        thread_id: src.thread_id.clone(),
-                        seq: 0,
-                    });
-                }
-            }
-        }
-    }
+    let notices = carried_over_notices(
+        &snapshot.run.run_id,
+        &all_items,
+        &plan.blackboard_patches,
+        &mut existing_carried,
+    );
     for notice in notices {
         plan.push_blackboard(notice);
     }
     Ok(())
+}
+
+fn carried_over_notices(
+    run_id: &RunId,
+    all_items: &[BlackboardRecord],
+    patches: &[BlackboardStatusPatch],
+    existing_carried: &mut BTreeSet<(Option<SubtaskRef>, String)>,
+) -> Vec<BlackboardRecord> {
+    let mut notices = Vec::new();
+    for p in patches {
+        if p.status != BlackboardStatus::CarriedOver {
+            continue;
+        }
+        let Some(src) = all_items.iter().find(|i| i.id == Some(p.id)) else {
+            continue;
+        };
+        if existing_carried.insert((src.subtask_ref.clone(), src.payload.clone())) {
+            notices.push(BlackboardRecord {
+                id: None,
+                run_id: run_id.clone(),
+                node_id: None,
+                recipient_node_id: None,
+                subtask_ref: src.subtask_ref.clone(),
+                gate: src.gate.clone(),
+                author: src.author.clone(),
+                topic: BlackboardTopic::Deferred,
+                status: BlackboardStatus::CarriedOver,
+                payload: src.payload.clone(),
+                created_at: acdd_core::platform::telemetry::now_utc_iso_ms(),
+                mentions: src.mentions.clone(),
+                thread_id: src.thread_id.clone(),
+                seq: 0,
+            });
+        }
+    }
+    notices
 }
 
 #[cfg(test)]

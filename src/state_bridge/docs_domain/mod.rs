@@ -572,7 +572,7 @@ impl DomainProvider for DocsDomainProvider {
                 let worktree_adapter =
                     resolve_worktree_adapter(&self.root, &req.worktree, &self.config)?;
                 let effective_cols = acdd_spec::effective_spec_collections(&worktree_adapter.specs);
-                let _ = resolve_target_spec_collections(&parsed, &effective_cols)?;
+                resolve_target_spec_collections(&parsed, &effective_cols)?;
                 let digest = compute_specs_digest(
                     &req.worktree,
                     &worktree_adapter,

@@ -1,4 +1,5 @@
-//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, and string-test facts.
+//! Single-pass AST statement fingerprinting, structural cognitive complexity metrics, call arities, and
+//! string-test facts.
 
 use super::string_test_facts::StringTestCollector;
 use crate::languages::types::CompiledSyntaxGrammar;
@@ -6,6 +7,7 @@ use crate::models::string_test_facts::StringTests;
 use crate::models::{
     stable_hash64, CallableFingerprints, Node, NodeDetailKey, StatementFingerprint,
 };
+use std::collections::BTreeMap;
 use tree_sitter::Node as Syntax;
 
 const NESTED_DECLS: &[&str] = &[
@@ -119,6 +121,11 @@ pub(crate) struct CallableMetricsTracker {
     current_depth: usize,
     pub(crate) statements: Vec<StatementFingerprint>,
     string_tests: StringTestCollector,
+    /// Fewest arguments any body call of the callable passes, keyed by the bare callee name.
+    call_arity: BTreeMap<String, usize>,
+    /// Whether the current top-level child of the callable is its body (or the callable has no body field),
+    /// so calls in parameters, annotations, defaults, and return types never count.
+    in_body: bool,
     scratch: String,
     skeleton_scratch: String,
     stack: Vec<MetricsNodeFrame>,
@@ -141,6 +148,16 @@ impl CallableMetricsTracker {
         }
         if let Some(grammar) = grammar {
             super::string_test_facts::observe(grammar, node, source, &mut self.string_tests);
+        }
+        if self.stack.is_empty() {
+            self.in_body = node
+                .parent()
+                .and_then(|callable| callable.child_by_field_name("body"))
+                .is_none_or(|body| body.id() == node_id);
+        }
+        if let Some((name, arity)) = call_arity(node, source).filter(|_| self.in_body) {
+            let fewest = self.call_arity.entry(name.to_owned()).or_insert(arity);
+            *fewest = (*fewest).min(arity);
         }
         if is_nested_or_comment(kind) {
             self.stack.push(MetricsNodeFrame {
@@ -235,6 +252,7 @@ impl CallableMetricsTracker {
             max_nesting_depth: self.max_nesting_depth,
             statements: self.statements,
             string_tests: self.string_tests.finish(),
+            call_arity: self.call_arity,
         }
     }
 
@@ -251,11 +269,19 @@ pub(crate) struct CallableMetrics {
     max_nesting_depth: usize,
     statements: Vec<StatementFingerprint>,
     string_tests: StringTests,
+    call_arity: BTreeMap<String, usize>,
 }
 
 impl CallableMetrics {
-    /// Publishes the callable's complexity details, typed string-test facts, and statement fingerprints.
+    /// Publishes the callable's complexity details, typed string-test facts, and statement fingerprints, plus
+    /// the call arities of a straight-line callable (the only shape a pass-through wrapper has).
     pub(crate) fn publish(self, node: &mut Node) -> Option<CallableFingerprints> {
+        if self.cognitive_complexity == 0 && !self.call_arity.is_empty() {
+            node.set_detail(
+                NodeDetailKey::CALL_ARITY,
+                serde_json::json!(self.call_arity),
+            );
+        }
         if self.cognitive_complexity > 0 {
             node.set_detail(
                 NodeDetailKey::COGNITIVE_COMPLEXITY,
@@ -276,6 +302,30 @@ impl CallableMetrics {
             statements: self.statements,
         })
     }
+}
+
+/// The bare name a call node invokes and how many arguments it passes, read from its callee field and its
+/// `arguments` field; a non-list `arguments` node (a bare generator argument) is one argument.
+fn call_arity<'s>(node: Syntax<'_>, source: &'s str) -> Option<(&'s str, usize)> {
+    let args = node.child_by_field_name("arguments")?;
+    let mut callee = ["function", "name", "method", "constructor"]
+        .into_iter()
+        .find_map(|field| node.child_by_field_name(field))?;
+    if callee.kind() == "generic_function" {
+        callee = callee.child_by_field_name("function")?;
+    }
+    let name = super::syntax::text(callee, source)
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .find(|segment| !segment.is_empty())?;
+    let arity = if args.kind().contains("argument") {
+        let mut cursor = args.walk();
+        args.named_children(&mut cursor)
+            .filter(|arg| !arg.is_extra())
+            .count()
+    } else {
+        1
+    };
+    Some((name, arity))
 }
 
 fn is_nested_or_comment(kind: &str) -> bool {

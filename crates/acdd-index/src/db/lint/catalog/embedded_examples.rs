@@ -196,6 +196,22 @@ fn shallow_module(limit: usize) -> Fixtures {
                 fixture_file("app/consumer.py", &python_caller("shallow")),
                 fixture_file("app/report.py", &python_caller("shallow")),
             ]),
+            multi_fixture("unreachable_private_methods_hide_nothing", vec![
+                fixture_file("app/padded.py", &format!(
+                    "{python_api}class _Padding:\n{}    def _m_last(self):\n        return 0\n",
+                    lines(&|i| format!("    def _m_{i}(self):\n        return {i}\n"))
+                )),
+                fixture_file("app/consumer.py", &python_caller("padded")),
+                fixture_file("app/report.py", &python_caller("padded")),
+            ]),
+            multi_fixture("unreached_unresolved_self_references_hide_nothing", vec![
+                fixture_file("app/phantom.py", &format!(
+                    "{python_api}class _Unused:\n{}    def _u_last(self):\n        return phantom._u_last()\n",
+                    lines(&|i| format!("    def _u_{i}(self):\n        return phantom._u_{i}()\n"))
+                )),
+                fixture_file("app/consumer.py", &python_caller("phantom")),
+                fixture_file("app/report.py", &python_caller("phantom")),
+            ]),
             multi_fixture("methods_of_type_declared_elsewhere_are_surface", rust_store("store",
                 format!("use crate::store::Store;\nimpl Store {{\n{rust_methods}}}\n"),
             )),
@@ -302,9 +318,12 @@ fn pass_through() -> Fixtures {
                   single_fixture("ts_quoted_record_key", "app/wrap5.ts", "function inner(r: string) {\n    return r;\n}\nfunction wrapper(r: Record<'a-b', number>) {\n    return inner(r);\n}\n"),
                   single_fixture("js_destructured_param_wrapper", "app/wrapobj.js", "function inner(a) {\n    return a + 1;\n}\nexport function wrapObj({ a }) {\n    return inner(a);\n}\n"),
                   single_fixture("js_bare_arrow_wrapper", "app/wraparrow.js", "function inner(v) {\n    return v + 1;\n}\nexport const wrap = x => inner(x);\n"),
-                  single_fixture("python_forward_into_callee_default", "app/forward.py", "def helper(n, bias=1):\n    return n + bias\ndef pure_forward(n):\n    return helper(n)\n")],
+                  single_fixture("python_forward_into_callee_default", "app/forward.py", "def helper(n, bias=1):\n    return n + bias\ndef pure_forward(n):\n    return helper(n)\n"),
+                  single_fixture("python_docstring_mentions_fixed_call", "app/doc_decoy.py", "def delegate(x, y=0):\n    return x + y\ndef forwards_with_docstring(x): \"delegate(x, 1)\"; return delegate(x)\n"),
+                  single_fixture("python_annotation_call_decoy", "app/annotation_decoy.py", "def delegate(x, y=0):\n    return x + y\ndef annotated(x: delegate(1, 2)):\n    return delegate(x)\n")],
             vec![single_fixture("cohesive_orchestrator", "app/work.py", "def a(x):\n    return x + 1\ndef b(x):\n    return x * 2\ndef combine(x):\n    return a(x) + b(x)\n"),
             single_fixture("python_default_argument_facade", "app/facade.py", "def inner(x, mode):\n    return x\ndef facade(x):\n    return inner(x, 'r')\n"),
+            single_fixture("python_split_line_fixed_argument", "app/facade_split.py", "def inner(x, mode):\n    return x\ndef facade(x):\n    return inner(x,\n                 'r')\n"),
             single_fixture("rust_trait_default_hook", "src/hook.rs", "fn helper(x: u32) -> u32 {\n    x + 1\n}\npub trait Hook {\n    fn run(&self, x: u32) -> u32 {\n        helper(x)\n    }\n}\n"),
             single_fixture("rust_typed_self_receiver_only", "src/typed_self.rs", "use std::sync::Arc;\npub struct Svc;\nimpl Svc {\n    fn inner(&self) -> usize {\n        1\n    }\n    pub fn run(self: Arc<Self>) -> usize {\n        self.inner()\n    }\n}\n")],
             vec![single_fixture("test_wrapper_ignored", "tests/test_wrap.py", "def inner(x):\n    return x\ndef test_wrapper(x):\n    return inner(x)\n")]]

@@ -344,7 +344,7 @@ pub(crate) fn validate_tasks_spec(
                 format!("duplicate task_ref '{}' in specification", task.task_ref),
             ));
         }
-        let _ = effective_task_tags(&task.tags, allowed_tags)?;
+        effective_task_tags(&task.tags, allowed_tags)?;
         adj.entry(&task.task_ref).or_default();
     }
 

@@ -175,7 +175,7 @@ pub fn draft_spec(
         rendered.push_str("```\n");
     }
 
-    let _ = parse_spec_with_collections(&rendered, Some((req.spec.as_str(), col)), &collections)?;
+    parse_spec_with_collections(&rendered, Some((req.spec.as_str(), col)), &collections)?;
 
     match acdd_core::fs::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes()) {
         Ok(()) => {}
@@ -234,16 +234,29 @@ fn default_yaml_value(schema: Option<&SchemaDef>) -> String {
             }
         }
         "boolean" => "false".to_owned(),
-        "integer" => format!("{:.0}", s.minimum.map_or(0.0, f64::ceil).max(0.0)),
-        "number" => {
-            let v = s.minimum.unwrap_or(0.0);
-            if v.fract() == 0.0 {
-                format!("{v:.0}")
-            } else {
-                v.to_string()
-            }
-        }
+        "integer" => yaml_number(finite_minimum(s.minimum).ceil().max(0.0)),
+        "number" => yaml_number(finite_minimum(s.minimum)),
         _ => "\"TBD\"".to_owned(),
+    }
+}
+
+/// Schema minimum usable as a rendered default: a missing or non-finite minimum falls back to 0.
+fn finite_minimum(minimum: Option<f64>) -> f64 {
+    minimum.filter(|v| v.is_finite()).unwrap_or(0.0)
+}
+
+/// Exact YAML scalar for a finite schema number: whole values inside the parsed integer range
+/// (`i64::MIN..=u64::MAX`) print every digit (`{:.0}` is exact, unlike shortest round-trip
+/// `Display`); other whole values print as a float and fractions use round-trip `Display`.
+fn yaml_number(value: f64) -> String {
+    const INTEGER_RANGE: std::ops::Range<f64> =
+        -9_223_372_036_854_775_808.0..18_446_744_073_709_551_616.0;
+    if value.fract() != 0.0 {
+        value.to_string()
+    } else if INTEGER_RANGE.contains(&value) {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
     }
 }
 

@@ -54,13 +54,6 @@ fn resolve_selector_alias<'a>(
     Ok(aliased_value(selector, &[symbol], "selector")?.unwrap_or(""))
 }
 
-fn resolve_path_alias<'a>(
-    path: Option<&'a str>,
-    file_path: Option<&'a str>,
-) -> anyhow::Result<Option<&'a str>> {
-    aliased_value(path, &[file_path], "path")
-}
-
 // An empty schema object accepts any JSON value and stays valid for MCP clients.
 fn any_json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     serde_json::Map::new().into()
@@ -159,7 +152,7 @@ pub struct OverviewInput {
 }
 impl OverviewInput {
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 #[derive(Default, Deserialize, JsonSchema)]
@@ -237,7 +230,7 @@ impl Inspect {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 
@@ -385,7 +378,7 @@ impl Explain {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 #[expect(
@@ -500,7 +493,7 @@ impl Impact {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -553,7 +546,7 @@ impl Query {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 #[derive(Deserialize, JsonSchema)]
@@ -622,7 +615,7 @@ impl Ast {
     }
 
     pub(super) fn path(&self) -> anyhow::Result<Option<&str>> {
-        resolve_path_alias(self.path.as_deref(), self.file_path.as_deref())
+        aliased_value(self.path.as_deref(), &[self.file_path.as_deref()], "path")
     }
 }
 #[derive(Deserialize, JsonSchema)]

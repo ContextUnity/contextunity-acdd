@@ -394,7 +394,7 @@ fn cascade_next_activation(
         }
         if let Some(parent_node) = snapshot.nodes.iter().find(|n| n.node_id == *parent_id) {
             let mut recovery_watches = Vec::new();
-            let _ = cancel_pending_recovery_siblings_if_terminal(
+            cancel_pending_recovery_siblings_if_terminal(
                 snapshot,
                 profile,
                 parent_node,

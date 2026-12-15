@@ -78,20 +78,11 @@ impl AliasWrites {
             }
         }
         if matches!(kind, "import_statement" | "import_from_statement") {
-            let mut cursor = node.walk();
-            for child in node.children_by_field_name("name", &mut cursor) {
-                let name = field(child, source, "alias")
-                    .or_else(|| field(child, source, "name"))
-                    .unwrap_or_else(|| text(child, source));
-                let bound = if kind == "import_statement" && !child.kind().contains("alias") {
-                    name.split('.').next().unwrap_or(name)
-                } else {
-                    name
-                };
+            import_aliases(node, source, |bound| {
                 let entry = self.writes.entry(bound.to_owned()).or_insert((0, true));
                 entry.0 += 1;
                 entry.1 = false;
-            }
+            });
         }
     }
     pub(crate) fn exit(&mut self) {
@@ -138,6 +129,23 @@ fn annotation_reference_positions(node: Node<'_>, source: &str, facts: &mut Valu
     }
 }
 
+/// Each name an `import_statement` or `import_from_statement` binds: its alias, else the imported name (the
+/// first dotted segment for a plain `import`).
+fn import_aliases(node: Node<'_>, source: &str, mut emit: impl FnMut(&str)) {
+    let mut cursor = node.walk();
+    for child in node.children_by_field_name("name", &mut cursor) {
+        let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
+        let alias = field(child, source, "alias").unwrap_or_else(|| {
+            if node.kind() == "import_statement" {
+                name.split('.').next().unwrap_or(name)
+            } else {
+                name
+            }
+        });
+        emit(alias);
+    }
+}
+
 fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyImportFact> {
     fn target_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
         if matches!(node.kind(), "identifier" | "attribute") {
@@ -150,21 +158,6 @@ fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyImportFact> 
             for child in node.named_children(&mut cursor) {
                 target_names(child, source, names);
             }
-        }
-    }
-
-    fn import_aliases(node: Node<'_>, source: &str, mut emit: impl FnMut(&str)) {
-        let mut cursor = node.walk();
-        for child in node.children_by_field_name("name", &mut cursor) {
-            let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
-            let alias = field(child, source, "alias").unwrap_or_else(|| {
-                if node.kind() == "import_statement" {
-                    name.split('.').next().unwrap_or(name)
-                } else {
-                    name
-                }
-            });
-            emit(alias);
         }
     }
 

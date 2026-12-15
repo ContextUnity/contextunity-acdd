@@ -104,7 +104,7 @@ pub fn materialize_ephemeral_goal_spec_with_options(
     } else {
         format!("---\n{}---\n\n# {}\n\n{}\n", fm_yaml, title, trimmed_goal)
     };
-    let _ = parse_spec(&rendered)?;
+    parse_spec(&rendered)?;
     Ok(rendered)
 }
 
@@ -203,7 +203,7 @@ pub fn render_archive_markdown_with_collections(
 
     let body_trimmed = new_body.trim_start_matches('\n');
     let rendered = format!("---\n{new_fm_yaml}---\n\n{body_trimmed}");
-    let _ = parse_spec_with_collections(&rendered, owning_col, collections)?;
+    parse_spec_with_collections(&rendered, owning_col, collections)?;
     let digest = acdd_core::format::sha256_hex(rendered.as_bytes());
     Ok((rendered, digest))
 }

@@ -24,7 +24,7 @@ pub(super) fn handle_reject(
 ) -> Result<SubmitResp, AcddError> {
     let node_id = cursor.to_node_id()?;
     if let Some(node) = snapshot.nodes.iter().find(|n| n.node_id == node_id) {
-        let _ = resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
+        resolve_bound_node_worktree(config, snapshot, node, req.worktree.as_deref())?;
     }
     let obs = ValidatedObservations {
         now_utc: acdd_core::platform::telemetry::now_utc_iso_ms(),

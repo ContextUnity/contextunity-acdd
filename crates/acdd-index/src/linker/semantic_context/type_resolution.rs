@@ -326,10 +326,7 @@ impl<'a> SemanticResolver<'a> for Context<'a> {
                 if let Some(value) = self.factory_value(provider, binding, owner) {
                     return Some(value);
                 }
-                if imported.is_some() {
-                    return None;
-                }
-                if self.factory_declares(lexical, callee) {
+                if imported.is_some() || self.factory_declares(lexical, callee) {
                     return None;
                 }
             }

@@ -20,6 +20,7 @@ pub(crate) mod javascript;
 pub mod model;
 pub(crate) mod python;
 pub(crate) mod resolution;
+#[cfg(feature = "lang-rust")]
 pub(crate) mod rust;
 pub(crate) mod semantic_context;
 pub mod traits;

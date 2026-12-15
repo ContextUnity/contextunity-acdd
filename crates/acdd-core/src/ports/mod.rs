@@ -622,7 +622,7 @@ impl CompositeDomainProvider {
     ) -> std::result::Result<Option<&ContextCapability>, AcddError> {
         match ctx_ref {
             ContextRef::Paths(_) | ContextRef::Specs(_) => {
-                let _ = self.active_collection_provider(ctx_ref)?;
+                self.active_collection_provider(ctx_ref)?;
                 Ok(None)
             }
             ContextRef::Domain { .. } => {

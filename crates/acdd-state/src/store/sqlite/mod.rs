@@ -533,8 +533,7 @@ impl SqliteStateBackend {
 
         if !options.is_custom_db {
             if let Some(ref backup_dir) = options.backup_dir {
-                let _ =
-                    backup::restore_from_backup_if_missing(&confined_path, backup_dir, reconciler)?;
+                backup::restore_from_backup_if_missing(&confined_path, backup_dir, reconciler)?;
             }
         }
 
@@ -747,7 +746,7 @@ impl StateBackend for SqliteStateBackend {
                 "SQLite write connection mutex poisoned",
             )
         })?;
-        let _backed_up = backup::perform_backup_if_needed(&mut guard, backup_dir, true)?;
+        backup::perform_backup_if_needed(&mut guard, backup_dir, true)?;
         self.significant_dirty.store(false, Ordering::Release);
         Ok(())
     }

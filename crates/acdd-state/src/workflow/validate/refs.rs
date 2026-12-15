@@ -117,14 +117,14 @@ pub(super) fn validate_gate_context_entry(
     let ctx_ref = ContextRef::parse(lens)?;
     match &ctx_ref {
         ContextRef::Paths(_) => {
-            let _ = validate_named_path_ref(lens, profile, ctx, "context:")?;
+            validate_named_path_ref(lens, profile, ctx, "context:")?;
             if let Some(col_domain) = providers.collection_context_domain() {
                 ensure_domain_enabled(col_domain, &profile.modules, opts.acdd_modules, ctx)?;
             }
             providers.validate_context_ref(&ctx_ref, &entry.with)
         }
         ContextRef::Specs(_) => {
-            let _ = validate_named_spec_ref(lens, &effective_specs, ctx, "context:")?;
+            validate_named_spec_ref(lens, &effective_specs, ctx, "context:")?;
             if let Some(col_domain) = providers.collection_context_domain() {
                 ensure_domain_enabled(col_domain, &profile.modules, opts.acdd_modules, ctx)?;
             }
