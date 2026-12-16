@@ -381,17 +381,15 @@ fn html_files_are_indexed_and_snippets_preserve_markup_after_delta() {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn browser_asset_resolution() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
     let cases = [
         ("inline_javascript_imports_resolve_without_html_namespace_collision", "inline.html", "<html>\n<script type=\"module\">\nimport { answer } from './app.js';\n</script>\n<script type=\"application/ld+json\">{\"invalidJS\": true}</script>\n<script src=\"other.js\">import ignored from 'ignored';</script>\n</html>\n", &["./app.js", "./other.js"][..], Some(3), None),
         ("html_local_script_and_link_assets_resolve_and_remote_assets_stay_out", "app.html", "<script src='app.js?v=1'></script>\n<link rel='modulepreload' href='/app.js#module'>\n<script src='https://cdn.invalid/remote.js'></script>\n<link rel='stylesheet' href='app.css'>\n", &["./app.js", "/app.js"][..], None, Some(2)),
     ];
-    workspace.write("app.js", "export function answer() { return 42; }\n");
-    for (_, path, source, ..) in cases {
-        workspace.write(path, source);
-    }
-    workspace.build();
-    let conn = workspace.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("app.js", "export function answer() { return 42; }\n"),
+        (cases[0].1, cases[0].2),
+        (cases[1].1, cases[1].2),
+    ]);
     for (case_id, path, source, modules, inline_line, occurrences) in cases {
         let facts = ExtractorHarness::for_lang("html")
             .at_path(path)
@@ -654,7 +652,6 @@ fn classic_javascript_globals_are_shared_by_scripts_and_inline_handlers() {
 
 #[test]
 fn embedded_javascript_uses_its_owner_profile_inside_html() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
     let source = "<div>{{ encodeURIComponent }}</div>\n<script>\nfunction make() {\n  return { count: 0, inc() { this.count += 1; this.reset(); }, reset() { this.count = 0; } };\n}\nfunction render() { encodeURIComponent('x'); document.querySelector('#card'); return Date.now(); }\n</script>\n";
     let path = "templates/island.html";
     let facts = ExtractorHarness::for_lang("html")
@@ -678,9 +675,7 @@ fn embedded_javascript_uses_its_owner_profile_inside_html() {
             "{expression} does not belong to a JavaScript island owner"
         );
     }
-    workspace.write(path, source);
-    workspace.build();
-    let conn = workspace.open();
+    let conn = crate::languages::harness::index_in_memory(&[(path, source)]);
     for (expression, status) in [
         ("this.count", "resolved"),
         ("this.reset", "resolved"),

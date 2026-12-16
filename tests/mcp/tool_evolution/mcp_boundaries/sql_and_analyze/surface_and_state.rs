@@ -373,32 +373,30 @@ fn ux004_mcp_surface_consolidation_and_analyze_cli_parity_contract() {
         let mcp_val = m
             .payload("code_map_analyze", mcp_args.clone())
             .unwrap_or_else(|e| panic!("MCP analyze {expected_mode} failed: {e}"));
-        let cli_val = w
-            .query(&cli_args)
-            .unwrap_or_else(|e| panic!("CLI analyze {expected_mode} failed: {e}"));
         assert_eq!(mcp_val["mode"], expected_mode);
-        assert_eq!(cli_val["mode"], expected_mode);
-        if expected_mode == "file_domains" {
-            assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
-            assert_eq!(mcp_val["summary"], cli_val["summary"]);
-        }
         let mut md_args = mcp_args;
         md_args["format"] = json!("markdown");
         let md = m
             .text("code_map_analyze", md_args)
             .expect("markdown analyze");
         assert!(md.contains(expected_mode), "{expected_mode}: {md}");
-        if matches!(expected_mode, "diff_impact" | "cochange") {
-            let mcp_json = serde_json::to_string(&mcp_val).unwrap();
-            let cli_json = serde_json::to_string(&cli_val).unwrap();
-            for excluded in [".env", "custom-state.sqlite-wal"] {
-                assert!(
-                    !md.contains(excluded)
-                        && !mcp_json.contains(excluded)
-                        && !cli_json.contains(excluded),
-                    "excluded path '{excluded}' leaked in {expected_mode}: md={md}"
-                );
-            }
+        let cli_val = w
+            .query(&cli_args)
+            .unwrap_or_else(|e| panic!("CLI analyze {expected_mode} failed: {e}"));
+        assert_eq!(cli_val["mode"], expected_mode);
+        if expected_mode == "file_domains" {
+            assert_eq!(mcp_val["files"]["items"], cli_val["files"]["items"]);
+            assert_eq!(mcp_val["summary"], cli_val["summary"]);
+        }
+        let mcp_json = serde_json::to_string(&mcp_val).unwrap();
+        let cli_json = serde_json::to_string(&cli_val).unwrap();
+        for excluded in [".env", "custom-state.sqlite-wal"] {
+            assert!(
+                !md.contains(excluded)
+                    && !mcp_json.contains(excluded)
+                    && !cli_json.contains(excluded),
+                "excluded path '{excluded}' leaked in {expected_mode}: md={md}"
+            );
         }
     }
     assert!(

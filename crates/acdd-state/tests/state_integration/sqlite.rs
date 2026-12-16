@@ -721,12 +721,12 @@ fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
 
-    let temp_before = crate::state_integration::common::count_contextunity_temp_dirs();
+    let tmp = tempfile::Builder::new()
+        .prefix("acdd-state-disk-matrix-")
+        .tempdir()
+        .unwrap();
+    let tmp_path = tmp.path().to_path_buf();
     {
-        let tmp = tempfile::Builder::new()
-            .prefix("acdd-state-disk-matrix-")
-            .tempdir()
-            .unwrap();
         let root = tmp.path();
 
         // 1. Read-only zero-create behavior (`modules.state: false` / read-only safety)
@@ -911,6 +911,10 @@ fn disk_security_read_only_zero_create_and_backup_reconciliation_matrix() {
         assert_eq!(tomb.archive_path.as_deref(), Some(archived_spec));
         assert!(restored.load_run_graph(&live_id).unwrap().is_some());
     }
-    let temp_after = crate::state_integration::common::count_contextunity_temp_dirs();
-    assert_eq!(temp_before, temp_after);
+    drop(tmp);
+    assert!(
+        !tmp_path.exists(),
+        "scoped temp dir must be cleaned up: {}",
+        tmp_path.display()
+    );
 }

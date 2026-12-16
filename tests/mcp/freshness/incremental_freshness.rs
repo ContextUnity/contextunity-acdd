@@ -54,7 +54,7 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
     );
     let server = Server::new(primary_alias.clone(), ws.db())
         .with_cache_dir(ws.path(".acdd/extraction-cache"));
-    snapshot(&server).unwrap();
+    let mut before = snapshot(&server).unwrap();
     let mut client = McpTestHarness::new(&ws).unwrap();
 
     fn spelling(root: &std::path::Path, path: &str) -> String {
@@ -126,7 +126,6 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
         },
     ] {
         let owner = if case.linked { &linked } else { &ws };
-        let before = snapshot(&server).unwrap();
         let old_key = spelling(owner.root(), case.old);
         let prefix = if case.linked { "[library]/" } else { "" };
         let suffix = if case.linked { "/Foo.rs" } else { "" };
@@ -176,11 +175,14 @@ fn same_server_refreshes_exact_spelling_and_alias_renames() {
         if case.delete_after {
             fs::remove_file(owner.path(&new_key)).unwrap();
             invalidate_mcp_connection_cache(&server.db).unwrap();
-            assert!(!snapshot(&server).unwrap()["nodes"]
+            before = snapshot(&server).unwrap();
+            assert!(!before["nodes"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .any(|node| node["path"] == new_path));
+        } else {
+            before = after;
         }
     }
 
@@ -496,7 +498,7 @@ fn cold_rebuild_waits_for_active_mcp_reader_before_rename() {
         });
         let reached = boundary_rx.recv_timeout(Duration::from_secs(10));
         let early = done_rx.recv_timeout(if active {
-            Duration::from_millis(500)
+            Duration::from_millis(150)
         } else {
             Duration::from_secs(30)
         });

@@ -2,15 +2,10 @@ use super::support::{git_cmd, init_git_repo_on_branch};
 use crate::common::Workspace;
 use serde_json::Value;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn run_acdd(root: &Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut cmd)
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("run acdd binary")
+    crate::common::cli::run_acdd_with_root("--root", root, args)
 }
 
 fn parse_lint_json(out: &Output) -> Value {

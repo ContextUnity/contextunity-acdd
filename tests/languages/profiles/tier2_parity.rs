@@ -1,5 +1,3 @@
-use super::*;
-
 struct ParityCase {
     name: &'static str,
     files: &'static [(&'static str, &'static str)],
@@ -21,14 +19,9 @@ const EMPTY_PARITY: ParityCase = ParityCase {
 fn run_parity_cases(cases: &[ParityCase]) {
     let mut failures = Vec::new();
     for case in cases {
-        let w = PersistedWorkspaceHarness::new();
-        for &(path, source) in case.files {
-            w.write(path, source);
-        }
-        w.build();
-
-        let calls = w.calls();
-        let coverage = w.coverage();
+        let conn = crate::languages::harness::index_in_memory(case.files);
+        let calls = crate::languages::harness::calls_in(&conn);
+        let coverage = crate::languages::harness::coverage_in(&conn);
         let mut case_errors = Vec::new();
         for &(kind, caller, target_path, target_name) in case.expected_edges {
             if !calls.iter().any(|c| {
@@ -66,7 +59,6 @@ fn run_parity_cases(cases: &[ParityCase]) {
         }
 
         if !case.expected_concrete_methods.is_empty() {
-            let conn = w.build_and_open();
             for &(path, name, receiver_type) in case.expected_concrete_methods {
                 let count: i64 = conn
                     .query_row(

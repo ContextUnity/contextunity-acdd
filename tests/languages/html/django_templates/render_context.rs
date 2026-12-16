@@ -45,32 +45,32 @@ fn render_context_requires_a_unique_unshadowed_import_provider() {
 
 #[test]
 fn django_core_template_builtins_require_verified_load_context() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "shop/pyproject.toml",
-        "[project]\nname = 'shop'\ndependencies = ['django>=5', 'jinja2>=3']\n",
-    );
-    workspace.write(
-        "shop/templates/loaded.html",
-        "{% load i18n static l10n %}\n{% translate 'Hello' %}\n{% static 'site.css' %}\n{% with title='Hello' %}\n{% endwith %}\n{% block content %}\n{% if title %}\n{% elif fallback %}\n{% else %}\n{% for item in items %}\n{{ item|escape|safe|upper|lower|urlencode|escapejs|json_script:'item' }}\n{% empty %}\n{% endfor %}\n{% endif %}\n{% autoescape off %}\n{% endautoescape %}\n{% url 'item' %}\n{% csrf_token %}\n{% endblock %}\n",
-    );
-    workspace.write(
-        "shop/templates/unloaded.html",
-        "{% translate 'Hello' %}\n{% static 'site.css' %}\n{% load missing_library %}\n{% unknown_tag %}\n",
-    );
-    workspace.write(
-        "shop/templates/selected.html",
-        "{% load trans from i18n %}\n{% trans 'Hello' %}\n{% translate 'Hello' %}\n",
-    );
-    workspace.write(
-        "shop/templates/jinja.html",
-        "{% macro badge(label) %}{{ label|e }}{% endmacro %}\n{% set title = 'Hello' %}\n{{ title|e|selectattr('active')|list }}\n",
-    );
-    workspace.write(
-        "shop/environment.py",
-        "from pathlib import Path\nfrom jinja2 import Environment, FileSystemLoader\nTEMPLATES = Path(__file__).parent / 'templates'\nenv = Environment(loader=FileSystemLoader(str(TEMPLATES)))\n",
-    );
-    let conn = workspace.build_and_open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "shop/pyproject.toml",
+            "[project]\nname = 'shop'\ndependencies = ['django>=5', 'jinja2>=3']\n",
+        ),
+        (
+            "shop/templates/loaded.html",
+            "{% load i18n static l10n %}\n{% translate 'Hello' %}\n{% static 'site.css' %}\n{% with title='Hello' %}\n{% endwith %}\n{% block content %}\n{% if title %}\n{% elif fallback %}\n{% else %}\n{% for item in items %}\n{{ item|escape|safe|upper|lower|urlencode|escapejs|json_script:'item' }}\n{% empty %}\n{% endfor %}\n{% endif %}\n{% autoescape off %}\n{% endautoescape %}\n{% url 'item' %}\n{% csrf_token %}\n{% endblock %}\n",
+        ),
+        (
+            "shop/templates/unloaded.html",
+            "{% translate 'Hello' %}\n{% static 'site.css' %}\n{% load missing_library %}\n{% unknown_tag %}\n",
+        ),
+        (
+            "shop/templates/selected.html",
+            "{% load trans from i18n %}\n{% trans 'Hello' %}\n{% translate 'Hello' %}\n",
+        ),
+        (
+            "shop/templates/jinja.html",
+            "{% macro badge(label) %}{{ label|e }}{% endmacro %}\n{% set title = 'Hello' %}\n{{ title|e|selectattr('active')|list }}\n",
+        ),
+        (
+            "shop/environment.py",
+            "from pathlib import Path\nfrom jinja2 import Environment, FileSystemLoader\nTEMPLATES = Path(__file__).parent / 'templates'\nenv = Environment(loader=FileSystemLoader(str(TEMPLATES)))\n",
+        ),
+    ]);
     let status = |path: &str, expression: &str| -> String {
         conn.query_row(
             "SELECT rc.status FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id WHERE pd.path=?1 AND ce.expression=?2",

@@ -3,21 +3,7 @@ use super::super::*;
 #[cfg(feature = "lang-vue")]
 #[test]
 fn vue_template_binding_members() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    {
-        w.write(
-            "MyButton.vue",
-            r#"<template>
-  <button>{{ label }}</button>
-</template>
-<script setup lang="ts">
-defineProps<{ label: string }>();
-</script>
-"#,
-        );
-        w.write(
-            "App.vue",
-            r#"<template>
+    let app_source = r#"<template>
   <div>
     <MyButton :label="buttonText" @click="onSubmit" />
     <p>{{ user.name }}</p>
@@ -35,11 +21,20 @@ ref(); computed(); reactive(); shallowRef(); shallowReactive(); toRef(); toRefs(
 watch(); watchEffect(); onMounted(); onUnmounted(); onUpdated(); onBeforeMount(); onBeforeUnmount();
 nextTick(); inject(); provide(); useSlots(); useAttrs(); useI18n(); t();
 </script>
+"#;
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "MyButton.vue",
+            r#"<template>
+  <button>{{ label }}</button>
+</template>
+<script setup lang="ts">
+defineProps<{ label: string }>();
+</script>
 "#,
-        );
-    }
-    {
-        w.write(
+        ),
+        ("App.vue", app_source),
+        (
             "Props.vue",
             r#"<template>
   <p>{{ props.label }}</p>
@@ -48,39 +43,37 @@ nextTick(); inject(); provide(); useSlots(); useAttrs(); useI18n(); t();
 <script setup lang="ts">
 const props = defineProps<{ label: string }>();
 </script>"#,
-        );
-        w.write(
+        ),
+        (
         "Case2Shadow.vue",
         r#"<template><div v-for="props in items">{{ props.label }}</div></template>
 <script setup lang="ts">const props = defineProps<{ label: string }>(); const items = [{}];</script>"#,
-    );
-        w.write(
+    ),
+        (
             "Case2Sibling.vue",
             "<template><p>{{ props.label }}</p></template><script setup>const other = 1;</script>",
-        );
-        w.write(
+        ),
+        (
         "Duplicate.vue",
         "<template><p>{{ props.label }}</p></template><script setup lang=\"ts\">const props = defineProps<{ label: string; label: string; label: string }>();</script>",
-    );
-        w.write(
+    ),
+        (
         "Reassigned.vue",
         "<template><p>{{ props.label }}</p></template><script setup lang=\"ts\">const props = defineProps<{ label: string }>(); props = { label: 'local' };</script>",
-    );
-        w.write(
+    ),
+        (
         "DuplicateBinding.vue",
         "<template><p>{{ props.label }}</p></template><script setup lang=\"ts\">const props = defineProps<{ label: string }>(); const props = defineProps<{ label: string }>();</script>",
-    );
-        w.write(
+    ),
+        (
         "ShadowedProducer.vue",
         "<template><p>{{ props.label }}</p></template><script setup lang=\"ts\">function defineProps() { return { label: 'local' }; } const props = defineProps<{ label: string }>();</script>",
-    );
-        w.write(
+    ),
+        (
         "Ordinary.vue",
         "<template><p>{{ props.label }}</p></template><script lang=\"ts\">const props = defineProps<{ label: string }>();</script>",
-    );
-    }
-    {
-        w.write(
+    ),
+        (
             "Nested.vue",
             r#"<template>
   <p>{{ props.user.profile.name }}</p>
@@ -90,28 +83,25 @@ const props = defineProps<{ label: string }>();
 <script setup lang="ts">
 const props = defineProps<{ user?: { profile: { name?: string } } }>();
 </script>"#,
-        );
-        w.write(
+        ),
+        (
         "Case3Shadow.vue",
         r#"<template><div v-for="props in items">{{ props.user.profile.name }}</div></template>
 <script setup lang="ts">const props = defineProps<{ user: { profile: { name: string } } }>(); const items = [];</script>"#,
-    );
-        w.write(
+    ),
+        (
         "Case3Sibling.vue",
         r#"<template>{{ props.user.profile.name }}</template><script setup lang="ts">const other = 1;</script>"#,
-    );
-        w.write(
+    ),
+        (
         "SameLine.vue",
         r#"<template>{{ props.left.name }} {{ props.right.name }}</template><script setup lang="ts">const props = defineProps<{ left: { name: string }; right: { name: string } }>();</script>"#,
-    );
-    }
-
-    w.build();
-    let conn = w.open();
+    ),
+    ]);
     {
         let facts = ExtractorHarness::for_lang("vue")
             .at_path("App.vue")
-            .extract(&fs::read_to_string(w.root().join("App.vue")).unwrap());
+            .extract(app_source);
 
         let expressions: Vec<&str> = facts
             .references

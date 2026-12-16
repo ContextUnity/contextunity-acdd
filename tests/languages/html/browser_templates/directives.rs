@@ -119,33 +119,20 @@ fn django_jinja_directives_are_external_while_template_targets_remain_local() {
 
 #[test]
 fn template_targets_resolve_within_the_owning_template_tree() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "commerce/templates/page.html",
-        "{% extends 'base.html' %}\n{% include 'partials/card.html' %}\n{% import 'macros/forms.html' as forms %}\n{% from 'macros/forms.html' import field %}\n",
-    );
-    workspace.write("commerce/templates/base.html", "<main></main>");
-    workspace.write("commerce/templates/partials/card.html", "<div></div>");
-    workspace.write(
-        "commerce/templates/macros/forms.html",
-        "{% macro field() %}{% endmacro %}",
-    );
-    workspace.write("other/templates/base.html", "<main></main>");
-    workspace.write("other/templates/partials/card.html", "<div></div>");
-    workspace.write(
-        "other/templates/macros/forms.html",
-        "{% macro field() %}{% endmacro %}",
-    );
-    workspace.write(
-        "other/templates/page.html",
-        "{% include 'partials/card.html' %}",
-    );
-    workspace.write(
-        "isolated/templates/page.html",
-        "{% include 'partials/card.html' %}",
-    );
-
-    let conn = workspace.build_and_open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "commerce/templates/page.html",
+            "{% extends 'base.html' %}\n{% include 'partials/card.html' %}\n{% import 'macros/forms.html' as forms %}\n{% from 'macros/forms.html' import field %}\n",
+        ),
+        ("commerce/templates/base.html", "<main></main>"),
+        ("commerce/templates/partials/card.html", "<div></div>"),
+        ("commerce/templates/macros/forms.html", "{% macro field() %}{% endmacro %}"),
+        ("other/templates/base.html", "<main></main>"),
+        ("other/templates/partials/card.html", "<div></div>"),
+        ("other/templates/macros/forms.html", "{% macro field() %}{% endmacro %}"),
+        ("other/templates/page.html", "{% include 'partials/card.html' %}"),
+        ("isolated/templates/page.html", "{% include 'partials/card.html' %}"),
+    ]);
     for (path, target, status, expected_target) in [
         (
             "commerce/templates/page.html",

@@ -3,10 +3,10 @@ use super::super::*;
 #[cfg(feature = "lang-vue")]
 #[test]
 fn vue_transitive_nested_defineprops_interfaces() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "app/types.ts",
-        r#"export interface Citation {
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "app/types.ts",
+            r#"export interface Citation {
   url: string;
   summary: string;
 }
@@ -20,10 +20,10 @@ export interface Props {
   bookmark: BookmarkItem;
 }
 "#,
-    );
-    w.write(
-        "app/InlineProps.vue",
-        r#"<template>
+        ),
+        (
+            "app/InlineProps.vue",
+            r#"<template>
   <p>{{ props.bookmark.title }}</p>
   <p>{{ props.bookmark.citation.url }}</p>
   <p>{{ props.bookmark.citation?.summary }}</p>
@@ -36,10 +36,10 @@ const props = defineProps<{
 }>();
 </script>
 "#,
-    );
-    w.write(
-        "app/NamedProps.vue",
-        r#"<template>
+        ),
+        (
+            "app/NamedProps.vue",
+            r#"<template>
   <p>{{ props.bookmark.citation.url }}</p>
 </template>
 <script setup lang="ts">
@@ -47,9 +47,8 @@ import type { Props } from './types';
 const props = defineProps<Props>();
 </script>
 "#,
-    );
-    w.build();
-    let conn = w.open();
+        ),
+    ]);
     let coverage = |path: &str, expression: &str| -> (String, String) {
         conn.query_row(
             "SELECT r.status,e.evidence FROM resolution_coverage r JOIN path_dictionary p ON p.path_id=r.path_id JOIN coverage_expressions x ON x.expression_id=r.expression_id JOIN coverage_evidence e ON e.evidence_id=r.evidence_id WHERE p.path=?1 AND x.expression=?2 AND r.line=2",

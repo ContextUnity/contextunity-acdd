@@ -4,34 +4,33 @@ use crate::languages::harness::ExtractorHarness;
 #[cfg(feature = "lang-vue")]
 #[test]
 fn vue_options_api_registered_components_use_imported_aliases() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write("LeafCard.vue", "<template><article /></template>");
-    w.write(
-        "Plain.vue",
-        "<template><card-alias /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: { CardAlias: LeafCard } };</script>",
-    );
-    w.write(
-        "Wrapped.vue",
-        "<template><WrappedAlias /></template>\n<script lang=\"ts\">import { defineComponent } from 'vue'; import LeafCard from './LeafCard.vue'; export default defineComponent({ components: { WrappedAlias: LeafCard } });</script>",
-    );
-    w.write(
-        "Unregistered.vue",
-        "<template><orphan-card /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: {} };</script>",
-    );
-    w.write(
-        "UnregisteredImport.vue",
-        "<template><LeafCard /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { data() { return {}; } };</script>",
-    );
-    w.write(
-        "NoVueWrapper.vue",
-        "<template><SpoofAlias /></template>\n<script>import LeafCard from './LeafCard.vue'; function defineComponent(options) { return options; } export default defineComponent({ components: { SpoofAlias: LeafCard } });</script>",
-    );
-    w.write(
-        "Duplicate.vue",
-        "<template><DuplicateAlias /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: { DuplicateAlias: LeafCard, DuplicateAlias: LeafCard } };</script>",
-    );
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("LeafCard.vue", "<template><article /></template>"),
+        (
+            "Plain.vue",
+            "<template><card-alias /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: { CardAlias: LeafCard } };</script>",
+        ),
+        (
+            "Wrapped.vue",
+            "<template><WrappedAlias /></template>\n<script lang=\"ts\">import { defineComponent } from 'vue'; import LeafCard from './LeafCard.vue'; export default defineComponent({ components: { WrappedAlias: LeafCard } });</script>",
+        ),
+        (
+            "Unregistered.vue",
+            "<template><orphan-card /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: {} };</script>",
+        ),
+        (
+            "UnregisteredImport.vue",
+            "<template><LeafCard /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { data() { return {}; } };</script>",
+        ),
+        (
+            "NoVueWrapper.vue",
+            "<template><SpoofAlias /></template>\n<script>import LeafCard from './LeafCard.vue'; function defineComponent(options) { return options; } export default defineComponent({ components: { SpoofAlias: LeafCard } });</script>",
+        ),
+        (
+            "Duplicate.vue",
+            "<template><DuplicateAlias /></template>\n<script>import LeafCard from './LeafCard.vue'; export default { components: { DuplicateAlias: LeafCard, DuplicateAlias: LeafCard } };</script>",
+        ),
+    ]);
     let status = |path: &str, expression: &str| -> String {
         conn.query_row(
             "SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 AND line=1",
@@ -57,14 +56,8 @@ fn vue_options_api_registered_components_use_imported_aliases() {
 #[cfg(feature = "lang-vue")]
 #[test]
 fn setup_component_bridge_cardinality() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "MyButton.vue",
-        "<template><button /></template><script setup>const label = 'ok';</script>",
-    );
-    w.write(
-        "App.vue",
-        r#"<template>
+    let button_source = "<template><button /></template><script setup>const label = 'ok';</script>";
+    let app_source = r#"<template>
   <my-button @click="worker.run" />
   <button @click="worker.run()" />
   <p>{{ buttonText }}</p>
@@ -77,11 +70,10 @@ const worker = new Worker();
 const buttonText = ref('Ready');
 function onlyInside() { const hidden = 'private'; return hidden; }
 </script>
-"#,
-    );
+"#;
     let facts = ExtractorHarness::for_lang("vue")
         .at_path("App.vue")
-        .extract(&fs::read_to_string(w.root().join("App.vue")).unwrap());
+        .extract(app_source);
     assert_eq!(
         facts
             .references
@@ -99,18 +91,18 @@ function onlyInside() { const hidden = 'private'; return hidden; }
         "template interpolation retains its setup binding reference: {facts:#?}"
     );
 
-    {
-        let declarations = (0..192)
-            .map(|index| format!("const item{index} = {index};"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let source = format!(
-            "<template><p>{{{{ item191 }}}}</p></template><script setup>{declarations}</script>"
-        );
-        w.write("Large.vue", &source);
-    }
-    w.build();
-    let conn = w.open();
+    let declarations = (0..192)
+        .map(|index| format!("const item{index} = {index};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let large_source = format!(
+        "<template><p>{{{{ item191 }}}}</p></template><script setup>{declarations}</script>"
+    );
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("MyButton.vue", button_source),
+        ("App.vue", app_source),
+        ("Large.vue", &large_source),
+    ]);
     let calls: i64 = query_scalar(&conn, "SELECT COALESCE(sum(e.occurrence_count),0) FROM edges e JOIN nodes n ON n.node_hash=e.dst_hash WHERE (SELECT path FROM path_dictionary WHERE path_id=e.path_id)='App.vue' AND e.kind='calls' AND n.name='run'", []);
     let mut statement = conn.prepare("SELECT (SELECT id FROM nodes WHERE node_hash=edge_occurrences.src_hash),(SELECT id FROM nodes WHERE node_hash=edge_occurrences.dst_hash),line,(SELECT evidence FROM coverage_evidence WHERE evidence_id=edge_occurrences.evidence_id) FROM edge_occurrences WHERE (SELECT path FROM path_dictionary WHERE path_id=edge_occurrences.owner_id)='App.vue' AND kind='calls'").unwrap();
     let occurrences: Vec<(String, String, usize, String)> = statement
@@ -151,7 +143,7 @@ function onlyInside() { const hidden = 'private'; return hidden; }
     {
         let facts = ExtractorHarness::for_lang("vue")
             .at_path("Large.vue")
-            .extract(&fs::read_to_string(w.root().join("Large.vue")).unwrap());
+            .extract(&large_source);
         let graph = ExtractorHarness::link_graph(&std::collections::BTreeMap::from([(
             "Large.vue".to_owned(),
             facts,

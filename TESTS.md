@@ -201,6 +201,11 @@ Run all modules with `cargo test --test acdd`, or select a single module:
 `profiles_and_inheritance`, `lifecycle_and_state`, `blackboard`,
 `verification_and_git`, `runner_and_waves`).
 
+Target Linux debug budgets for the consolidated integration binaries:
+`linker` (`< 5s`), `commitment_integrity` (`< 10s`), `query_context` (`< 15s`),
+`acdd` (`< 15s`), `state_integration` (`< 15s`), `core` (`< 25s`),
+`languages` (`< 60s`), and `mcp` (`< 65s`).
+
 ## Cross-checking macOS targets from Linux
 
 For cross-platform boundary verification, record the host locale, the original

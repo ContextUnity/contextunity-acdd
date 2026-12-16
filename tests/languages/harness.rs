@@ -76,60 +76,62 @@ impl PersistedWorkspaceHarness {
     }
 
     pub(super) fn calls(&self) -> Vec<CallObservation> {
-        let connection = self.workspace.open();
-        let mut statement = connection
-            .prepare(
-                "SELECT caller_path.path,caller.name,caller.is_test,target_path.path,target.name,edge.kind \
-                 FROM edges edge \
-                 JOIN nodes caller ON caller.node_hash=edge.src_hash \
-                 JOIN nodes target ON target.node_hash=edge.dst_hash \
-                 JOIN path_dictionary caller_path ON caller_path.path_id=caller.path_id \
-                 JOIN path_dictionary target_path ON target_path.path_id=target.path_id \
-                 ORDER BY caller_path.path,caller.name,target_path.path,target.name,edge.kind",
-            )
-            .unwrap();
-        statement
-            .query_map([], |row| {
-                Ok(CallObservation {
-                    caller_path: row.get(0)?,
-                    caller_name: row.get(1)?,
-                    caller_is_test: row.get::<_, i64>(2)? != 0,
-                    target_path: row.get(3)?,
-                    target_name: row.get(4)?,
-                    kind: row.get(5)?,
-                })
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
+        calls_in(&self.workspace.open())
     }
+}
 
-    pub(super) fn coverage(&self) -> Vec<CoverageObservation> {
-        let connection = self.workspace.open();
-        let mut statement = connection
-            .prepare(
-                "SELECT path.path,coverage.line,expression.expression,coverage.status,evidence.evidence \
-                 FROM resolution_coverage coverage \
-                 JOIN path_dictionary path ON path.path_id=coverage.path_id \
-                 JOIN coverage_expressions expression ON expression.expression_id=coverage.expression_id \
-                 JOIN coverage_evidence evidence ON evidence.evidence_id=coverage.evidence_id \
-                 ORDER BY path.path,coverage.line,expression.expression,coverage.status,evidence.evidence",
-            )
-            .unwrap();
-        statement
-            .query_map([], |row| {
-                Ok(CoverageObservation {
-                    path: row.get(0)?,
-                    line: row.get(1)?,
-                    expression: row.get(2)?,
-                    status: row.get(3)?,
-                    evidence: row.get(4)?,
-                })
+pub(crate) fn calls_in(connection: &Connection) -> Vec<CallObservation> {
+    let mut statement = connection
+        .prepare(
+            "SELECT caller_path.path,caller.name,caller.is_test,target_path.path,target.name,edge.kind \
+             FROM edges edge \
+             JOIN nodes caller ON caller.node_hash=edge.src_hash \
+             JOIN nodes target ON target.node_hash=edge.dst_hash \
+             JOIN path_dictionary caller_path ON caller_path.path_id=caller.path_id \
+             JOIN path_dictionary target_path ON target_path.path_id=target.path_id \
+             ORDER BY caller_path.path,caller.name,target_path.path,target.name,edge.kind",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok(CallObservation {
+                caller_path: row.get(0)?,
+                caller_name: row.get(1)?,
+                caller_is_test: row.get::<_, i64>(2)? != 0,
+                target_path: row.get(3)?,
+                target_name: row.get(4)?,
+                kind: row.get(5)?,
             })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap()
-    }
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+pub(crate) fn coverage_in(connection: &Connection) -> Vec<CoverageObservation> {
+    let mut statement = connection
+        .prepare(
+            "SELECT path.path,coverage.line,expression.expression,coverage.status,evidence.evidence \
+             FROM resolution_coverage coverage \
+             JOIN path_dictionary path ON path.path_id=coverage.path_id \
+             JOIN coverage_expressions expression ON expression.expression_id=coverage.expression_id \
+             JOIN coverage_evidence evidence ON evidence.evidence_id=coverage.evidence_id \
+             ORDER BY path.path,coverage.line,expression.expression,coverage.status,evidence.evidence",
+        )
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok(CoverageObservation {
+                path: row.get(0)?,
+                line: row.get(1)?,
+                expression: row.get(2)?,
+                status: row.get(3)?,
+                evidence: row.get(4)?,
+            })
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
 }
 
 impl Deref for PersistedWorkspaceHarness {
@@ -334,4 +336,8 @@ impl<'a> ExtractorHarness<'a> {
         let graph = crate::common::link_facts_with_root(&facts, None, root);
         LinkedCatalog { facts, graph }
     }
+}
+
+pub(crate) fn index_in_memory(files: &[(&str, &str)]) -> Connection {
+    crate::manifests::VirtualWorkspace::index_in_memory(files)
 }

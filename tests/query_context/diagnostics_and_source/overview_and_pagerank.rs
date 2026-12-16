@@ -1052,21 +1052,10 @@ fn analyze_graph_and_pagerank_modes_contract_matrix() {
     empty_slow
         .execute_batch(acdd_index::db::schema::SCHEMA_DDL)
         .unwrap();
-    let slept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let slept_cb = std::sync::Arc::clone(&slept);
-    empty_slow.progress_handler(
-        1,
-        Some(move || {
-            if !slept_cb.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            false
-        }),
-    );
     let late_err = pagerank_centrality(
         &empty_slow,
         &PageRankConfig {
-            budget: Duration::from_millis(20),
+            budget: Duration::ZERO,
             ..Default::default()
         },
     )

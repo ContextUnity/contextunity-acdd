@@ -7,12 +7,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run_acdd(root: &Path, args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut cmd)
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("run acdd binary")
+    crate::common::cli::run_acdd_with_root("--root", root, args)
 }
 
 #[test]

@@ -64,93 +64,89 @@ fn vue_iteration_and_slot_scopes_keep_all_bindings_and_source_coordinates() {
 #[cfg(feature = "lang-vue")]
 #[test]
 fn typed_iteration_and_slot_members() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    {
-        let source = "<template><ul><li v-for=\"(item, index) in items\">{{ item.title }} {{ index }}</li></ul></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = [];</script>";
-        w.write("TypedList.vue", source);
-        w.write(
-        "TypedCall.vue",
-        "<template><button v-for=\"item in items\" @click=\"item.title()\" /></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = [];</script>",
-    );
-        w.write(
-        "ShadowedIterable.vue",
-        "<template><div v-for=\"items in groups\"><span v-for=\"item in items\">{{ item.title }}</span></div></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = []; const groups = [];</script>",
-    );
-    }
-    {
-        w.write(
-        "app/Panel.vue",
-        "<template><slot /></template>\n<script lang=\"ts\">const runtimeTsSlots = defineSlots();</script>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-        w.write(
-        "app/JavascriptSlotsPanel.vue",
-        "<template><slot /></template>\n<script>const runtimeJsSlots = defineSlots();</script>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-        w.write(
-        "app/View.vue",
-        "<template><Panel v-slot=\"{ entry }\">{{ entry.title }}</Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
-    );
-        w.write(
-        "app/NestedSlot.vue",
-        "<template><Panel><template #default=\"{ entry }\">{{ entry.title }}</template></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
-    );
-        w.write(
-        "app/JavascriptSlots.vue",
-        "<template><JavascriptSlotsPanel v-slot=\"{ entry }\">{{ entry.title }}</JavascriptSlotsPanel></template>\n<script setup lang=\"ts\">import JavascriptSlotsPanel from './JavascriptSlotsPanel.vue';</script>",
-    );
-        w.write("app/Plain.vue", "<template><slot /></template>");
-        w.write(
-        "app/AssignedSlotsPanel.vue",
-        "<template><slot /></template>\n<script setup lang=\"ts\">interface Item { title: string } const slots = defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-        w.write(
-        "app/AssignedSlots.vue",
-        "<template><AssignedSlotsPanel v-slot=\"{ entry }\">{{ entry.title }}</AssignedSlotsPanel></template>\n<script setup lang=\"ts\">import AssignedSlotsPanel from './AssignedSlotsPanel.vue';</script>",
-    );
-        w.write(
-        "app/NestedComponent.vue",
-        "<template><Panel><Plain><template #default=\"{ entry }\">{{ entry.title }}</template></Plain></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue'; import Plain from './Plain.vue';</script>",
-    );
-        w.write(
-        "app/Unknown.vue",
-        "<template><MissingPanel v-slot=\"{ entry }\">{{ entry.title }}</MissingPanel></template>",
-    );
-        w.write(
-        "app/Shadow.vue",
-        "<template><Panel v-slot=\"{ entry }\"><span v-for=\"entry in entries\">{{ entry.title }}</span></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue'; const entries = [];</script>",
-    );
-        w.write(
-        "app/FieldCall.vue",
-        "<template><Panel v-slot=\"{ entry }\"><button @click=\"entry.title()\" /></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
-    );
-        w.write(
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "TypedList.vue",
+            "<template><ul><li v-for=\"(item, index) in items\">{{ item.title }} {{ index }}</li></ul></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = [];</script>",
+        ),
+        (
+            "TypedCall.vue",
+            "<template><button v-for=\"item in items\" @click=\"item.title()\" /></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = [];</script>",
+        ),
+        (
+            "ShadowedIterable.vue",
+            "<template><div v-for=\"items in groups\"><span v-for=\"item in items\">{{ item.title }}</span></div></template>\n<script setup lang=\"ts\">interface Item { title: string } const items: Item[] = []; const groups = [];</script>",
+        ),
+        (
+            "app/Panel.vue",
+            "<template><slot /></template>\n<script lang=\"ts\">const runtimeTsSlots = defineSlots();</script>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+        (
+            "app/JavascriptSlotsPanel.vue",
+            "<template><slot /></template>\n<script>const runtimeJsSlots = defineSlots();</script>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+        (
+            "app/View.vue",
+            "<template><Panel v-slot=\"{ entry }\">{{ entry.title }}</Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
+        ),
+        (
+            "app/NestedSlot.vue",
+            "<template><Panel><template #default=\"{ entry }\">{{ entry.title }}</template></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
+        ),
+        (
+            "app/JavascriptSlots.vue",
+            "<template><JavascriptSlotsPanel v-slot=\"{ entry }\">{{ entry.title }}</JavascriptSlotsPanel></template>\n<script setup lang=\"ts\">import JavascriptSlotsPanel from './JavascriptSlotsPanel.vue';</script>",
+        ),
+        ("app/Plain.vue", "<template><slot /></template>"),
+        (
+            "app/AssignedSlotsPanel.vue",
+            "<template><slot /></template>\n<script setup lang=\"ts\">interface Item { title: string } const slots = defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+        (
+            "app/AssignedSlots.vue",
+            "<template><AssignedSlotsPanel v-slot=\"{ entry }\">{{ entry.title }}</AssignedSlotsPanel></template>\n<script setup lang=\"ts\">import AssignedSlotsPanel from './AssignedSlotsPanel.vue';</script>",
+        ),
+        (
+            "app/NestedComponent.vue",
+            "<template><Panel><Plain><template #default=\"{ entry }\">{{ entry.title }}</template></Plain></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue'; import Plain from './Plain.vue';</script>",
+        ),
+        (
+            "app/Unknown.vue",
+            "<template><MissingPanel v-slot=\"{ entry }\">{{ entry.title }}</MissingPanel></template>",
+        ),
+        (
+            "app/Shadow.vue",
+            "<template><Panel v-slot=\"{ entry }\"><span v-for=\"entry in entries\">{{ entry.title }}</span></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue'; const entries = [];</script>",
+        ),
+        (
+            "app/FieldCall.vue",
+            "<template><Panel v-slot=\"{ entry }\"><button @click=\"entry.title()\" /></Panel></template>\n<script setup lang=\"ts\">import Panel from './Panel.vue';</script>",
+        ),
+        (
             "app/macro.ts",
             "export function other() {} export function defineSlots() {}",
-        );
-        w.write(
-        "app/ShadowedMacroPanel.vue",
-        "<template><slot /></template>\n<script setup lang=\"ts\">import { other as defineSlots } from './macro'; interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-        w.write(
-        "app/ShadowedMacro.vue",
-        "<template><ShadowedMacroPanel v-slot=\"{ entry }\">{{ entry.title }}</ShadowedMacroPanel></template>\n<script setup lang=\"ts\">import ShadowedMacroPanel from './ShadowedMacroPanel.vue';</script>",
-    );
-        w.write(
-        "app/UnrelatedImportPanel.vue",
-        "<template><slot /></template>\n<script setup lang=\"ts\">import { defineSlots as other } from './macro'; interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-        w.write(
-        "app/UnrelatedImport.vue",
-        "<template><UnrelatedImportPanel v-slot=\"{ entry }\">{{ entry.title }}</UnrelatedImportPanel></template>\n<script setup lang=\"ts\">import UnrelatedImportPanel from './UnrelatedImportPanel.vue';</script>",
-    );
-        w.write(
-        "other/Panel.vue",
-        "<template><slot /></template>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
-    );
-    }
-
-    w.build();
-    let conn = w.open();
+        ),
+        (
+            "app/ShadowedMacroPanel.vue",
+            "<template><slot /></template>\n<script setup lang=\"ts\">import { other as defineSlots } from './macro'; interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+        (
+            "app/ShadowedMacro.vue",
+            "<template><ShadowedMacroPanel v-slot=\"{ entry }\">{{ entry.title }}</ShadowedMacroPanel></template>\n<script setup lang=\"ts\">import ShadowedMacroPanel from './ShadowedMacroPanel.vue';</script>",
+        ),
+        (
+            "app/UnrelatedImportPanel.vue",
+            "<template><slot /></template>\n<script setup lang=\"ts\">import { defineSlots as other } from './macro'; interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+        (
+            "app/UnrelatedImport.vue",
+            "<template><UnrelatedImportPanel v-slot=\"{ entry }\">{{ entry.title }}</UnrelatedImportPanel></template>\n<script setup lang=\"ts\">import UnrelatedImportPanel from './UnrelatedImportPanel.vue';</script>",
+        ),
+        (
+            "other/Panel.vue",
+            "<template><slot /></template>\n<script setup lang=\"ts\">interface Item { title: string } defineSlots<{ default(props: { entry: Item }): any }>();</script>",
+        ),
+    ]);
     for (path, expression, expected, evidence) in [
         ("TypedList.vue", "item.title", "resolved", ""),
         ("TypedCall.vue", "item.title", "unresolved", ""),

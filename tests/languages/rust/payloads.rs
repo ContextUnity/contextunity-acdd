@@ -17,12 +17,7 @@ fn member_rules(returns: Option<&str>) -> String {
     manifest
 }
 
-fn policy_workspace(manifest: Option<&str>) -> (PersistedWorkspaceHarness, Vec<String>) {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write("Cargo.toml", "[package]\nname='batch11-probe'\nversion='0.1.0'\n[dependencies]\nserde_json='1'\nserde_yaml='0.9'\nserde={version='1',features=['derive']}\n");
-    if let Some(manifest) = manifest {
-        workspace.write(".acdd/frameworks/rust-cargo.toml", manifest);
-    }
+fn policy_workspace(manifest: Option<&str>) -> (rusqlite::Connection, Vec<String>) {
     let mut source = String::from("#[derive(serde::Deserialize)] struct LeafBatch11 {} impl LeafBatch11 { fn finish(&self) {} }\n");
     let mut functions = Vec::new();
     for (package, alias, methods) in [
@@ -60,9 +55,17 @@ fn policy_workspace(manifest: Option<&str>) -> (PersistedWorkspaceHarness, Vec<S
             }
         }
     }
-    workspace.write("src/lib.rs", &source);
-    workspace.build();
-    (workspace, functions)
+    let mut files = vec![
+        ("Cargo.toml", "[package]\nname='batch11-probe'\nversion='0.1.0'\n[dependencies]\nserde_json='1'\nserde_yaml='0.9'\nserde={version='1',features=['derive']}\n"),
+        ("src/lib.rs", source.as_str()),
+    ];
+    if let Some(manifest) = manifest {
+        files.push((".acdd/frameworks/rust-cargo.toml", manifest));
+    }
+    (
+        crate::languages::harness::index_in_memory(&files),
+        functions,
+    )
 }
 
 #[test]
@@ -83,8 +86,7 @@ fn effective_cargo_policy_controls_inferred_deserialization_payloads() {
             false,
         ),
     ] {
-        let (workspace, functions) = policy_workspace(manifest.as_deref());
-        let db = workspace.open();
+        let (db, functions) = policy_workspace(manifest.as_deref());
         for function in functions {
             for (suffix, expected) in [
                 ("", inferred),

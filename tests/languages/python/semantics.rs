@@ -992,7 +992,6 @@ fn python_typing_chains_context_and_super_matrix() {
 fn agnostic_destructuring_callback_and_polymorphic_protocol_dispatch() {
     use acdd_index::languages::manifests::syntax::ReturnTypeSpec;
     assert!(ReturnTypeSpec::parse("django.db.models.QuerySet<Self>").is_ok());
-    let w = crate::languages::PersistedWorkspaceHarness::new();
     let mut overflow_impls = String::from(
         "from typing import Protocol\nclass ManyHandler(Protocol):\n    def handle(self): pass\n",
     );
@@ -1002,28 +1001,28 @@ fn agnostic_destructuring_callback_and_polymorphic_protocol_dispatch() {
         ));
     }
     overflow_impls.push_str("def run_many(m: ManyHandler):\n    m.handle()\n");
-    w.write("overflow.py", &overflow_impls);
-    w.write(
-        "app.py",
-        concat!(
-            "from typing import Callable, Protocol\n",
-            "class User:\n    def save(self): pass\n",
-            "class Repo:\n    def close(self): pass\n",
-            "def make_pair() -> tuple[User, Repo]:\n    return (User(), Repo())\n",
-            "def run_callback(fn: Callable[[User], None]):\n    fn(User())\n",
-            "def destructure_and_callback():\n",
-            "    u, r = make_pair()\n",
-            "    u.save()\n",
-            "    r.close()\n",
-            "    run_callback(lambda cb_u: cb_u.save())\n",
-            "class Handler(Protocol):\n    def handle(self): pass\n",
-            "class EmailHandler(Handler):\n    def handle(self): pass\n",
-            "class SmsHandler(Handler):\n    def handle(self): pass\n",
-            "def dispatch(h: Handler):\n    h.handle()\n",
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("overflow.py", &overflow_impls),
+        (
+            "app.py",
+            concat!(
+                "from typing import Callable, Protocol\n",
+                "class User:\n    def save(self): pass\n",
+                "class Repo:\n    def close(self): pass\n",
+                "def make_pair() -> tuple[User, Repo]:\n    return (User(), Repo())\n",
+                "def run_callback(fn: Callable[[User], None]):\n    fn(User())\n",
+                "def destructure_and_callback():\n",
+                "    u, r = make_pair()\n",
+                "    u.save()\n",
+                "    r.close()\n",
+                "    run_callback(lambda cb_u: cb_u.save())\n",
+                "class Handler(Protocol):\n    def handle(self): pass\n",
+                "class EmailHandler(Handler):\n    def handle(self): pass\n",
+                "class SmsHandler(Handler):\n    def handle(self): pass\n",
+                "def dispatch(h: Handler):\n    h.handle()\n",
+            ),
         ),
-    );
-    w.build();
-    let conn = w.open();
+    ]);
     for expr in ["u.save", "r.close", "cb_u.save"] {
         let (status, evidence): (String, String) = conn
             .query_row(

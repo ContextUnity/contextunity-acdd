@@ -352,15 +352,25 @@ fn schema_delta_matches_independent_fresh_cold_build() {
 
 #[test]
 fn undeclared_sqlx_and_sqlalchemy_packs_do_not_activate_model_rules() {
-    let without_sqlx = crate::languages::PersistedWorkspaceHarness::new();
-    without_sqlx.write("schema.sql", "CREATE TABLE orders (id INTEGER);\n");
+    let mut files = vec![
+        ("schema.sql", "CREATE TABLE orders (id INTEGER);\n"),
+        (
+            "query.rs",
+            "struct NotActive;\nfn load() { let _ = sqlx::query_as!(NotActive, \"SELECT * FROM orders\"); }\n",
+        ),
+    ];
     #[cfg(feature = "lang-python")]
-    without_sqlx.write("inactive.py", "from sqlalchemy.orm import DeclarativeBase\nclass Inactive(DeclarativeBase):\n    __tablename__ = 'orders'\n");
-    #[cfg(feature = "lang-python")]
-    without_sqlx.write("inactive_factory.py", "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\nclass InactiveFactory(Base):\n    __tablename__ = 'orders'\n");
-    without_sqlx.write("query.rs", "struct NotActive;\nfn load() { let _ = sqlx::query_as!(NotActive, \"SELECT * FROM orders\"); }\n");
-    without_sqlx.build();
-    let db = without_sqlx.open();
+    files.extend([
+        (
+            "inactive.py",
+            "from sqlalchemy.orm import DeclarativeBase\nclass Inactive(DeclarativeBase):\n    __tablename__ = 'orders'\n",
+        ),
+        (
+            "inactive_factory.py",
+            "from sqlalchemy.orm import declarative_base\nBase = declarative_base()\nclass InactiveFactory(Base):\n    __tablename__ = 'orders'\n",
+        ),
+    ]);
+    let db = crate::languages::harness::index_in_memory(&files);
     let edges: i64 = db.query_row("SELECT count(*) FROM edges e JOIN nodes s ON s.node_hash=e.src_hash WHERE s.name='NotActive' AND e.kind='queries_table'", [], |row| row.get(0)).unwrap();
     assert_eq!(edges, 0, "undeclared SQLx must not activate its model rule");
     #[cfg(feature = "lang-python")]

@@ -220,7 +220,7 @@ fn get_doc_large_doc_decouples_candidates_and_read_engine_defaults() {
         ));
     }
     let long_file: String = (1..=125).map(|i| format!("line_{i}\n")).collect();
-    let (ws, harness) = McpTestHarness::with_files(&[
+    let (_ws, harness) = McpTestHarness::with_files(&[
         (
             "src/a.py",
             "def shared():\n    return 'a'\n\ndef helper():\n    return 'needle_hit'\n",
@@ -231,8 +231,9 @@ fn get_doc_large_doc_decouples_candidates_and_read_engine_defaults() {
         ("src/long.txt", &long_file),
     ]);
     let mut client = harness.expect("MCP initialize");
-    // Prime index before measuring the 2s SQLite query boundary on get_doc
-    ws.build();
+    client
+        .payload("code_map_overview", json!({}))
+        .expect("prime server reader before measuring get_doc");
 
     // 1. Large-doc get_doc default (include_candidates: false) stays well below 2s SQLite boundary and omits candidates
     let started = std::time::Instant::now();
