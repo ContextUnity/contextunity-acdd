@@ -1021,22 +1021,24 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         (6, None, None, r#"{"approved_max_net_loc": 400}"#),
     ]
     .into_iter()
-    .map(|(seq, node_id, recipient_node_id, payload)| BlackboardRecord {
-        id: Some(seq),
-        run_id: RunId::new("run-1").unwrap(),
-        node_id: node_id.map(str::to_owned),
-        recipient_node_id: recipient_node_id.map(str::to_owned),
-        subtask_ref: None,
-        gate: Some("build".to_owned()),
-        author: "architect".to_owned(),
-        topic: BlackboardTopic::Decisions,
-        status: BlackboardStatus::Open,
-        payload: payload.to_owned(),
-        created_at: "2026-11-17T10:00:00.000Z".to_owned(),
-        mentions: Vec::new(),
-        thread_id: None,
-        seq,
-    })
+    .map(
+        |(seq, node_id, recipient_node_id, payload)| BlackboardRecord {
+            id: Some(seq),
+            run_id: RunId::new("run-1").unwrap(),
+            node_id: node_id.map(str::to_owned),
+            recipient_node_id: recipient_node_id.map(str::to_owned),
+            subtask_ref: None,
+            gate: Some("build".to_owned()),
+            author: "architect".to_owned(),
+            topic: BlackboardTopic::Decisions,
+            status: BlackboardStatus::Open,
+            payload: payload.to_owned(),
+            created_at: "2026-11-17T10:00:00.000Z".to_owned(),
+            mentions: Vec::new(),
+            thread_id: None,
+            seq,
+        },
+    )
     .collect();
     let dedup_resp = build_claim_context(&dedup_req, &empty_provider).unwrap();
     assert_eq!(
