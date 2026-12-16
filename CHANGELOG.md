@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-16
+
 ### Added
+
+- **Rebased run-branch target rebinding (`acdd sync --rebind-base`)**: Added `--rebind-base` to `acdd sync` and `rebind_base` to `acdd_state(action="sync")` to fail-closed verify (`git merge-base --is-ancestor`) and atomically rebind a run's `target_base_commit` after rebasing the run branch onto an updated base commit.
+- **Declarative lint rule recipes & parallel subtask guidance**: Added repository lint rule authoring recipes (`docs/reference/lint-rule-recipes.md`, website docs, and `skills/acdd/references/lint-rules.md`) and sharpened disjoint-path parallel `subtasks` guidance in the embedded `code` workflow and `acdd` skill.
 
 - **File-domain analysis**: Added `acdd query analyze --mode file_domains` and `code_map_analyze(mode="file_domains")`, which partition a file's production symbols into domain clusters (facade-hub-discounted) and classify it as `multi_domain` (with a split plan), `oversized_callables` (with its top cognitive-complexity callables), or `cohesive`. `syntax.file_prod_lines_exceeded` carries the classification in its message and the split plan or callables to simplify in its `fix`.
 - **Absolute cognitive-complexity ceiling**: Added the `max_cognitive_complexity_ceiling` option of `syntax.cognitive_complexity_exceeded`. `syntax.cognitive_complexity_exceeded` always reports callables above the ceiling regardless of the Git baseline, while callables between the limit and the ceiling keep the growth-only ratchet.

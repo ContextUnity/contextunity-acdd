@@ -290,7 +290,7 @@ The parameter clusters, from the audit:
 | reader (`root`, `adapter`, request, page, source, connection, node context, preloaded, targets, budget) | 5 + 3 | new read environment plus a scan sink |
 | Python per-file relations, value-flow evaluation, symbol query, usecase environment, spec validation, edit pulse, Vue setup state, seam traversal, MCP presentation, edge emission | 2–6 each | existing `SetupFactOutputs`, `ImportContext`, or one new context per domain |
 
-Classification: about 65 functions thread a shared context, 17 are constructors that want a parameter struct, 18 do too much (cognitive complexity at least 40; their splitting belongs to [LS-007](../LS-007-cognitive-complexity-staged-remediation.md)), and 4 are internal trait defaults that can take the existing `ImportContext`. The estimated effect is about −500 net production lines.
+Classification: about 65 functions thread a shared context, 17 are constructors that want a parameter struct, 18 do too much (cognitive complexity at least 40; their splitting belongs to [LS-007](LS-007-cognitive-complexity-staged-remediation.md)), and 4 are internal trait defaults that can take the existing `ImportContext`. The estimated effect is about −500 net production lines.
 
 `dev` already denies `dbg_macro`, `todo`, and `unimplemented` (zero violations). This milestone enables the rest of the agent-mistake Clippy lints once their violations are fixed. Pure style lints with hundreds of hits and little signal (`too_many_lines`, which overlaps `LS-007`; `map_unwrap_or`; `redundant_closure_for_method_calls`) stay off.
 

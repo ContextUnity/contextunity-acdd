@@ -122,10 +122,10 @@ Full reference: **[MCP tools](docs/reference/mcp-tools.md)** · **[CLI](docs/ref
 
 ## What's Next
 
-Current stable: `v0.9.0` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
+Current stable: `v0.9.1` ([changelog](CHANGELOG.md)). Details in [`ROADMAP.md`](ROADMAP.md) and the [next-release page](https://acdd.contextunity.com/docs/releases/next/).
 
-- **`v0.9.1`** — file-domain analysis with split plans for oversized files, an absolute cognitive-complexity ceiling, and cross-type `field_leak` fidelity.
-- **`v0.10`** — Live Gate Board web UI with Prometheus/OTLP telemetry, zero-daemon approvals and timers (`acdd tick`), and an ACP connector so `acdd run` can drive any ACP-compatible harness.
+- **`v0.9.2`** — test-suite consolidation and speedup (`LS-008`), subsystem registry and `acdd-lint` contract crate (`AR-010`), and strict lint zero-debt remediation (0 warnings, 0 baseline ratchets, 0 `allow.yaml` overrides).
+- **Next** — language facts layer and tier-2 language parity, agent-integrity and error-handling lint rules, graph-anchored incident ledger with built-in security scanner workflow, PreToolUse enforcement hooks, Live Gate Board with Prometheus/OTLP telemetry, zero-daemon approvals and timers (`acdd tick`), and an ACP multi-harness connector.
 - **Later** — authenticated HTTP MCP, interactive web steering, HMAC webhook ingress, and pluggable domain crates.
 
 ---

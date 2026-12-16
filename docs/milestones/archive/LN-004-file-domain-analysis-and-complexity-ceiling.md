@@ -122,7 +122,7 @@ closure:
 
 # LN-004: File-domain cohesion analysis and an absolute cognitive-complexity ceiling
 
-Adds the tooling that `INV-SPLIT-ALONG-DOMAIN-SEAMS` ([modularity](../../architecture/modularity.md#single-owner-and-modularity-invariants)) needs. It runs before [LS-005](LS-005-field-leak-fidelity-and-design-depth-remediation.md), which splits oversized files, and [LS-007](../LS-007-cognitive-complexity-staged-remediation.md), which pays down complexity debt.
+Adds the tooling that `INV-SPLIT-ALONG-DOMAIN-SEAMS` ([modularity](../../architecture/modularity.md#single-owner-and-modularity-invariants)) needs. It runs before [LS-005](LS-005-field-leak-fidelity-and-design-depth-remediation.md), which splits oversized files, and [LS-007](LS-007-cognitive-complexity-staged-remediation.md), which pays down complexity debt.
 
 Problem measured on `dev` after `LN-003`:
 
