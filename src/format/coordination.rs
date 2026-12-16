@@ -32,60 +32,58 @@ pub(super) fn render_docs(value: &Value, title: &str) -> String {
             ("referenced_symbols", "Verified referenced symbols", true),
         ] {
             if let Some(page) = value.get(field) {
-                if u64_field(page, "total") == Some(0)
-                    && page.get("omitted") != Some(&Value::Bool(true))
-                {
-                    continue;
-                }
-                render_page_metadata(&mut output, heading, page);
-                for (i, item) in page_items(page).unwrap_or(&[]).iter().enumerate() {
-                    output.push_str(&format!("### Entry {}\n\n", i + 1));
-                    render_entity_link(&mut output, item, line_is_coord);
-                    let excl: &[&str] = if line_is_coord {
-                        &["uri", "path", "line", "end_line"]
-                    } else {
-                        &["uri", "path"]
-                    };
-                    render_markdown_fields(&mut output, item, 0, excl);
-                }
+                render_relation_page(&mut output, heading, page, line_is_coord);
             }
         }
         if let Some(candidates) = value.get("referenced_symbol_candidates") {
-            if candidates.get("omitted") != Some(&Value::Bool(true))
-                && u64_field(candidates, "total").unwrap_or(0) > 0
-            {
-                output.push_str("## Ambiguous symbol candidates (navigation only; unverified)\n\n");
-                render_page_metadata(&mut output, "Candidate page", candidates);
-                for (i, cand) in page_items(candidates).unwrap_or(&[]).iter().enumerate() {
-                    output.push_str(&format!("### Candidate {}\n\n", i + 1));
-                    for (field, label) in
-                        [("source", "Claim source"), ("target", "Possible target")]
-                    {
-                        if let Some(entity) = cand.get(field) {
-                            output.push_str(&format!("**{label}**\n\n"));
-                            render_entity_link(&mut output, entity, true);
-                            render_markdown_fields(
-                                &mut output,
-                                entity,
-                                0,
-                                &["uri", "path", "line", "end_line"],
-                            );
-                        }
-                    }
-                    render_markdown_fields(&mut output, cand, 0, &["source", "target"]);
-                }
-            }
+            render_symbol_candidates(&mut output, candidates);
         }
     }
-    if let Some(freshness) = value.get("freshness") {
-        if freshness
-            .as_object()
+    if let Some(freshness) = value.get("freshness").filter(|f| {
+        f.as_object()
             .is_some_and(|o| is_freshness_envelope(o, true))
-        {
-            render_field(&mut output, "freshness", freshness, 0);
-        }
+    }) {
+        render_field(&mut output, "freshness", freshness, 0);
     }
     output
+}
+
+fn render_relation_page(output: &mut String, heading: &str, page: &Value, line_is_coord: bool) {
+    if u64_field(page, "total") == Some(0) && page.get("omitted") != Some(&Value::Bool(true)) {
+        return;
+    }
+    render_page_metadata(output, heading, page);
+    let excl: &[&str] = if line_is_coord {
+        &["uri", "path", "line", "end_line"]
+    } else {
+        &["uri", "path"]
+    };
+    for (i, item) in page_items(page).unwrap_or(&[]).iter().enumerate() {
+        output.push_str(&format!("### Entry {}\n\n", i + 1));
+        render_entity_link(output, item, line_is_coord);
+        render_markdown_fields(output, item, 0, excl);
+    }
+}
+
+fn render_symbol_candidates(output: &mut String, candidates: &Value) {
+    if candidates.get("omitted") == Some(&Value::Bool(true))
+        || u64_field(candidates, "total").unwrap_or(0) == 0
+    {
+        return;
+    }
+    output.push_str("## Ambiguous symbol candidates (navigation only; unverified)\n\n");
+    render_page_metadata(output, "Candidate page", candidates);
+    for (i, cand) in page_items(candidates).unwrap_or(&[]).iter().enumerate() {
+        output.push_str(&format!("### Candidate {}\n\n", i + 1));
+        for (field, label) in [("source", "Claim source"), ("target", "Possible target")] {
+            if let Some(entity) = cand.get(field) {
+                output.push_str(&format!("**{label}**\n\n"));
+                render_entity_link(output, entity, true);
+                render_markdown_fields(output, entity, 0, &["uri", "path", "line", "end_line"]);
+            }
+        }
+        render_markdown_fields(output, cand, 0, &["source", "target"]);
+    }
 }
 
 fn render_search_section_page(output: &mut String, page: &Value) {

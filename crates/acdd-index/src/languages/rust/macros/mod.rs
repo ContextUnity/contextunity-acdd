@@ -4,6 +4,7 @@
 
 pub(in crate::languages::rust) mod derives;
 pub(in crate::languages::rust) mod templates;
+pub(in crate::languages::rust) mod tokens;
 
 use self::derives::{
     push_synthetic_constant, push_synthetic_method, synthesize_derive_methods, SyntheticOwner,

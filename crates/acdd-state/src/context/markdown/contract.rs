@@ -65,6 +65,33 @@ fn render_contract_scalars(out: &mut String, obj: &serde_json::Map<String, Value
     }
 }
 
+fn render_proof_schema(out: &mut String, ps: &Map<String, Value>) {
+    out.push_str("\n### Proof Schema\n\n");
+    for (list_key, list_label, map_key, prefix) in [
+        ("required", "Required Fields", "fields", ""),
+        (
+            "tasks_entry_required",
+            "Task Slice Required Fields",
+            "tasks_entry_constraints",
+            "tasks.<task_ref>.",
+        ),
+    ] {
+        if let Some(arr) = ps.get(list_key).and_then(Value::as_array) {
+            push_str_list(out, list_label, arr);
+        }
+        for (name, desc) in ps
+            .get(map_key)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(desc) = desc.as_str() {
+                out.push_str(&format!("- `{prefix}{name}`: `{desc}`\n"));
+            }
+        }
+    }
+}
+
 pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
     let Some(obj) = contract.as_object() else {
         out.push_str(&format!("{contract}\n"));
@@ -72,28 +99,7 @@ pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
     };
     render_contract_scalars(out, obj);
     if let Some(ps) = obj.get("proof_schema").and_then(Value::as_object) {
-        out.push_str("\n### Proof Schema\n\n");
-        if let Some(req_arr) = ps.get("required").and_then(Value::as_array) {
-            push_str_list(out, "Required Fields", req_arr);
-        }
-        if let Some(fields) = ps.get("fields").and_then(Value::as_object) {
-            for (fname, fdesc) in fields {
-                if let Some(desc) = fdesc.as_str() {
-                    out.push_str(&format!("- `{fname}`: `{desc}`\n"));
-                }
-            }
-        }
-        if let Some(task_req) = ps.get("tasks_entry_required").and_then(Value::as_array) {
-            push_str_list(out, "Task Slice Required Fields", task_req);
-        }
-        if let Some(task_constraints) = ps.get("tasks_entry_constraints").and_then(Value::as_object)
-        {
-            for (cname, cdesc) in task_constraints {
-                if let Some(desc) = cdesc.as_str() {
-                    out.push_str(&format!("- `tasks.<task_ref>.{cname}`: `{desc}`\n"));
-                }
-            }
-        }
+        render_proof_schema(out, ps);
     }
     if let Some(arr) = obj
         .get("checks")
@@ -150,12 +156,14 @@ pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
         }
     }
     if let Some(inv) = obj.get("invariants").and_then(Value::as_object) {
-        if let Some(app) = inv.get("applicable").and_then(Value::as_array) {
-            push_str_list(out, "Applicable Invariants", app);
-        }
-        if let Some(ver) = inv.get("verified").and_then(Value::as_array) {
-            push_str_list(out, "Verified Invariants", ver);
-        }
+        push_labeled_lists(
+            out,
+            inv,
+            &[
+                ("applicable", "Applicable Invariants"),
+                ("verified", "Verified Invariants"),
+            ],
+        );
     }
     for (key, label) in [("spec", "Spec Details"), ("task_spec", "Task Spec")] {
         if let Some(s) = obj
@@ -216,12 +224,9 @@ pub(super) fn render_contract_markdown(out: &mut String, contract: &Value) {
             if !desc.is_empty() {
                 out.push_str(&format!("{desc}\n"));
             }
-            if let Some(criteria) = def.get("criteria").and_then(Value::as_array) {
-                for c in criteria {
-                    if let Some(cs) = c.as_str() {
-                        out.push_str(&format!("- {cs}\n"));
-                    }
-                }
+            let criteria = def.get("criteria").and_then(Value::as_array);
+            for cs in criteria.into_iter().flatten().filter_map(Value::as_str) {
+                out.push_str(&format!("- {cs}\n"));
             }
         }
     }

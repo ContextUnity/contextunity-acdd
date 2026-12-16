@@ -171,6 +171,9 @@ const READ_DEDUP_MAX_ENTRIES: usize = 128;
 
 type LastLineEntry = (usize, usize, String, bool, Instant);
 
+const UNCHANGED_NOTICE: &str =
+    "[unchanged since last read <60s ago; edit file or change range/mode to refresh]";
+
 #[derive(Default)]
 pub(crate) struct ReadDedupCache {
     exact: std::collections::HashMap<String, (String, Instant)>,
@@ -255,12 +258,7 @@ impl ReadDedupCache {
                 obj.remove("_file_digest");
                 if all_unchanged {
                     obj.insert("dedup_unchanged".into(), serde_json::json!(true));
-                    obj.insert(
-                        "content".into(),
-                        serde_json::json!(
-                            "[unchanged since last read <60s ago; edit file or change range/mode to refresh]"
-                        ),
-                    );
+                    obj.insert("content".into(), serde_json::json!(UNCHANGED_NOTICE));
                 } else if any_unchanged {
                     obj.insert(
                         "content".into(),
@@ -301,103 +299,98 @@ impl ReadDedupCache {
             return;
         };
         let full_key = format!("{}|{}|{}", workspace_root.display(), path, req_key);
-        if let Some((prev_digest, _)) = self.exact.get(&full_key) {
-            if *prev_digest == digest {
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("dedup_unchanged".into(), serde_json::json!(true));
-                    obj.insert(
-                        "content".into(),
-                        serde_json::json!(
-                            "[unchanged since last read <60s ago; edit file or change range/mode to refresh]"
-                        ),
-                    );
-                    for key in [
-                        "source",
-                        "graph_pulse",
-                        "governance",
-                        "pre_edit_shield",
-                        "Hints",
-                        "footer",
-                    ] {
-                        obj.remove(key);
-                    }
+        if self
+            .exact
+            .get(&full_key)
+            .is_some_and(|(prev_digest, _)| *prev_digest == digest)
+        {
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("dedup_unchanged".into(), serde_json::json!(true));
+                obj.insert("content".into(), serde_json::json!(UNCHANGED_NOTICE));
+                for key in [
+                    "source",
+                    "graph_pulse",
+                    "governance",
+                    "pre_edit_shield",
+                    "Hints",
+                    "footer",
+                ] {
+                    obj.remove(key);
                 }
-                self.exact.insert(full_key, (digest, now));
-                return;
             }
+            self.exact.insert(full_key, (digest, now));
+            return;
         }
         self.exact.insert(full_key, (digest.clone(), now));
 
         let gov_key = (workspace_root.to_path_buf(), path);
-        if let Some((prev_digest, _)) = self.governance.get(&gov_key) {
-            if *prev_digest == digest {
-                if let Some(obj) = result.as_object_mut() {
-                    let mut removed = obj.remove("governance").is_some()
-                        | obj.remove("pre_edit_shield").is_some();
-                    if let Some(pulse) = obj.get_mut("graph_pulse").and_then(|v| v.as_object_mut())
-                    {
-                        removed |=
-                            pulse.remove("zones").is_some() | pulse.remove("arch_rules").is_some();
-                    }
-                    if removed {
-                        obj.insert("dedup_governance".into(), serde_json::json!(true));
-                    }
-                }
+        let governance_unchanged = self
+            .governance
+            .get(&gov_key)
+            .is_some_and(|(prev_digest, _)| *prev_digest == digest);
+        if let Some(obj) = result.as_object_mut().filter(|_| governance_unchanged) {
+            let mut removed =
+                obj.remove("governance").is_some() | obj.remove("pre_edit_shield").is_some();
+            if let Some(pulse) = obj.get_mut("graph_pulse").and_then(|v| v.as_object_mut()) {
+                removed |= pulse.remove("zones").is_some() | pulse.remove("arch_rules").is_some();
+            }
+            if removed {
+                obj.insert("dedup_governance".into(), serde_json::json!(true));
             }
         }
         self.governance
             .insert(gov_key.clone(), (digest.clone(), now));
 
-        if mode == acdd_core::contracts::model::ReadMode::Lines {
-            let start = start_line.unwrap_or(1).max(1);
-            let end = result
-                .get("next_start_line")
-                .and_then(|v| v.as_u64())
-                .map(|n| {
-                    usize::try_from(n)
-                        .unwrap_or(usize::MAX)
-                        .saturating_sub(1)
-                        .max(start)
-                })
-                .or_else(|| {
-                    line_count
-                        .filter(|&c| c > 0)
-                        .map(|c| start.saturating_add(c.saturating_sub(1)))
-                })
-                .unwrap_or_else(|| {
-                    let count = result
-                        .get("content")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.lines().count())
-                        .unwrap_or(1)
-                        .max(1);
-                    start.saturating_add(count.saturating_sub(1))
-                });
-            let mut tipped = false;
-            if let Some((prev_start, prev_end, prev_digest, prev_tipped, _)) =
-                self.last_lines.get(&gov_key)
-            {
-                if *prev_digest == digest {
-                    tipped = *prev_tipped;
-                    let adjacent =
-                        start == prev_end.saturating_add(1) || end.saturating_add(1) == *prev_start;
-                    if adjacent && !tipped {
-                        tipped = true;
-                        if let Some(obj) = result.as_object_mut() {
-                            obj.insert(
-                                "slice_tip".into(),
-                                serde_json::json!(
-                                    "Tip: prefer acdd_read(selector=...) or detail=\"full\" over sequential line paging."
-                                ),
-                            );
-                        }
-                    }
-                }
-            }
-            self.last_lines
-                .insert(gov_key, (start, end, digest, tipped, now));
+        if mode != acdd_core::contracts::model::ReadMode::Lines {
+            return;
         }
+        let start = start_line.unwrap_or(1).max(1);
+        let end = lines_read_end(result, start, line_count);
+        let previous = self
+            .last_lines
+            .get(&gov_key)
+            .filter(|(_, _, prev_digest, _, _)| *prev_digest == digest);
+        let was_tipped = previous.is_some_and(|prev| prev.3);
+        let adjacent = previous.is_some_and(|&(prev_start, prev_end, ..)| {
+            start == prev_end.saturating_add(1) || end.saturating_add(1) == prev_start
+        });
+        if let Some(obj) = result.as_object_mut().filter(|_| adjacent && !was_tipped) {
+            obj.insert(
+                "slice_tip".into(),
+                serde_json::json!(
+                    "Tip: prefer acdd_read(selector=...) or detail=\"full\" over sequential line paging."
+                ),
+            );
+        }
+        self.last_lines
+            .insert(gov_key, (start, end, digest, was_tipped || adjacent, now));
     }
+}
+
+fn lines_read_end(result: &serde_json::Value, start: usize, line_count: Option<usize>) -> usize {
+    result
+        .get("next_start_line")
+        .and_then(|v| v.as_u64())
+        .map(|n| {
+            usize::try_from(n)
+                .unwrap_or(usize::MAX)
+                .saturating_sub(1)
+                .max(start)
+        })
+        .or_else(|| {
+            line_count
+                .filter(|&c| c > 0)
+                .map(|c| start.saturating_add(c.saturating_sub(1)))
+        })
+        .unwrap_or_else(|| {
+            let count = result
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|s| s.lines().count())
+                .unwrap_or(1)
+                .max(1);
+            start.saturating_add(count.saturating_sub(1))
+        })
 }
 
 pub(super) struct ReloadSignal {

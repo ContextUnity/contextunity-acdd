@@ -7,7 +7,7 @@ use crate::models::{
     tags::{CoverageStatus, EdgeKind, NodeKind},
 };
 use crate::semantic::types::ValueExpr;
-use crate::typed_facts::{decode_facts, FlowState};
+use crate::typed_facts::{decode_facts, FlowState, TypedFacts};
 use acdd_core::path_policy::normalize_rel_path;
 use anyhow::Result;
 use rusqlite::Connection;
@@ -32,6 +32,19 @@ fn is_callable_kind(kind: &str) -> bool {
     matches!(
         NodeKind::parse(kind),
         Some(NodeKind::Function | NodeKind::Method)
+    )
+}
+
+fn is_registration_kind(kind: &str) -> bool {
+    matches!(
+        NodeKind::parse(kind),
+        Some(
+            NodeKind::MainRegistration
+                | NodeKind::Route
+                | NodeKind::ToolRegistration
+                | NodeKind::CliCommandRegistration
+                | NodeKind::EventHandlerRegistration
+        )
     )
 }
 
@@ -251,24 +264,25 @@ fn seed_manifest_entrypoints(
     for entry in dep_registry.manifest_entrypoints() {
         if let Some((mod_part, callable)) = entry.target.split_once(':') {
             let mod_path = mod_part.replace('.', "/");
-            for (&path, pnodes) in &by_path {
-                let Some(rel) = entry.relative_path(path) else {
-                    continue;
-                };
-                let stem = rel
-                    .strip_prefix("src/")
-                    .unwrap_or(rel)
-                    .rsplit_once('.')
-                    .map_or(rel, |(s, _)| s);
-                if stem == mod_path || stem == format!("{mod_path}/__init__") {
-                    roots.extend(
-                        pnodes
-                            .iter()
-                            .filter(|n| candidates.contains(&n.hash) && n.name == callable)
-                            .map(|n| n.hash),
-                    );
-                }
-            }
+            let init_path = format!("{mod_path}/__init__");
+            let module_nodes = by_path
+                .iter()
+                .filter(|(path, _)| {
+                    entry.relative_path(path).is_some_and(|rel| {
+                        let stem = rel
+                            .strip_prefix("src/")
+                            .unwrap_or(rel)
+                            .rsplit_once('.')
+                            .map_or(rel, |(s, _)| s);
+                        stem == mod_path || stem == init_path
+                    })
+                })
+                .flat_map(|(_, pnodes)| pnodes);
+            roots.extend(
+                module_nodes
+                    .filter(|n| candidates.contains(&n.hash) && n.name == callable)
+                    .map(|n| n.hash),
+            );
             continue;
         }
         let Some(target_rel) = normalize_rel_path(entry.target.trim()) else {
@@ -282,35 +296,35 @@ fn seed_manifest_entrypoints(
         let Some(pnodes) = by_path.get(full.as_str()) else {
             continue;
         };
-        let mut names = HashSet::new();
-        let (mut has_exports, mut has_star) = (false, false);
-        for n in pnodes {
-            if n.kind != NodeKind::Module.as_str() {
-                continue;
-            }
-            for e in &n.exports_raw {
-                has_exports = true;
-                if e.type_only {
-                    continue;
-                }
-                has_star |= e.star;
-                if let Some(l) = e.local.as_deref() {
-                    names.insert(l);
-                }
-                if !e.name.is_empty() {
-                    names.insert(e.name.as_str());
-                }
-            }
-        }
-        for n in pnodes {
-            if candidates.contains(&n.hash)
-                && ((!has_exports && n.flags.is_public)
-                    || (has_exports
-                        && ((has_star && n.flags.is_public) || names.contains(n.name.as_str()))))
-            {
-                roots.insert(n.hash);
-            }
-        }
+        let exports: Vec<_> = pnodes
+            .iter()
+            .filter(|n| n.kind == NodeKind::Module.as_str())
+            .flat_map(|n| &n.exports_raw)
+            .collect();
+        let value_exports = exports.iter().filter(|e| !e.type_only);
+        let has_star = value_exports.clone().any(|e| e.star);
+        let names: HashSet<&str> = value_exports
+            .flat_map(|e| {
+                [
+                    e.local.as_deref(),
+                    Some(e.name.as_str()).filter(|n| !n.is_empty()),
+                ]
+            })
+            .flatten()
+            .collect();
+        roots.extend(
+            pnodes
+                .iter()
+                .filter(|n| {
+                    candidates.contains(&n.hash)
+                        && if exports.is_empty() {
+                            n.flags.is_public
+                        } else {
+                            (has_star && n.flags.is_public) || names.contains(n.name.as_str())
+                        }
+                })
+                .map(|n| n.hash),
+        );
     }
 }
 
@@ -377,7 +391,6 @@ pub(super) fn load_dead_tails_graph(
     let mut implements_connected: HashSet<i64> = HashSet::new();
     let mut non_test_ref_targets: HashSet<i64> = HashSet::new();
     let mut non_callable_prod_targets: HashSet<i64> = HashSet::new();
-    let mut test_targeted: HashSet<i64> = HashSet::new();
 
     {
         let mut stmt = conn.prepare(&format!(
@@ -401,31 +414,28 @@ pub(super) fn load_dead_tails_graph(
             let src: i64 = row.get(0)?;
             let kind_str: String = row.get(1)?;
             let dst: i64 = row.get(2)?;
-            if kind_str == "exports" && src != dst {
-                if let Some(src_node) = nodes.get(&src) {
-                    if !src_node.is_test_ctx && nodes.contains_key(&dst) {
-                        non_callable_prod_targets.insert(dst);
-                    }
+            let src_node = nodes.get(&src);
+            let prod_src = src_node.filter(|n| !n.is_test_ctx);
+            let known_other_dst = src != dst && nodes.contains_key(&dst);
+            if kind_str == "exports" {
+                if known_other_dst && prod_src.is_some() {
+                    non_callable_prod_targets.insert(dst);
                 }
                 continue;
             }
             match EdgeKind::parse(&kind_str) {
                 Some(EdgeKind::Contains) => {
-                    if let Some(parent) = nodes.get(&src) {
-                        if parent.kind == NodeKind::Trait.as_str()
-                            || (parent.kind == NodeKind::Impl.as_str()
-                                && parent.flags.has_impl_trait)
-                        {
-                            trait_members.insert(dst);
-                        }
+                    if src_node.is_some_and(|p| {
+                        p.kind == NodeKind::Trait.as_str()
+                            || (p.kind == NodeKind::Impl.as_str() && p.flags.has_impl_trait)
+                    }) {
+                        trait_members.insert(dst);
                     }
-                    if src != dst && nodes.contains_key(&src) && nodes.contains_key(&dst) {
+                    if known_other_dst && src_node.is_some() {
                         contains_children.entry(src).or_default().push(dst);
                     }
                 }
-                Some(EdgeKind::Inherits | EdgeKind::Bases) => {
-                    inherit_edges.push((src, dst));
-                }
+                Some(EdgeKind::Inherits | EdgeKind::Bases) => inherit_edges.push((src, dst)),
                 Some(EdgeKind::ReferencesDoc | EdgeKind::Documents | EdgeKind::Governs) => {
                     doc_edges.push((src, dst));
                 }
@@ -434,43 +444,19 @@ pub(super) fn load_dead_tails_graph(
                     implements_connected.insert(src);
                     implements_connected.insert(dst);
                 }
-                Some(EdgeKind::Handles) if src != dst => {
-                    if let Some(src_node) = nodes.get(&src) {
-                        if !src_node.is_test_ctx
-                            && nodes.contains_key(&dst)
-                            && matches!(
-                                NodeKind::parse(&src_node.kind),
-                                Some(
-                                    NodeKind::MainRegistration
-                                        | NodeKind::Route
-                                        | NodeKind::ToolRegistration
-                                        | NodeKind::CliCommandRegistration
-                                        | NodeKind::EventHandlerRegistration
-                                )
-                            )
-                        {
-                            non_callable_prod_targets.insert(dst);
-                        }
-                    }
+                Some(EdgeKind::Handles)
+                    if known_other_dst
+                        && prod_src.is_some_and(|n| is_registration_kind(&n.kind)) =>
+                {
+                    non_callable_prod_targets.insert(dst);
                 }
                 Some(
                     edge_kind @ (EdgeKind::Calls | EdgeKind::References | EdgeKind::PossibleCalls),
-                ) if src != dst => {
-                    let Some(src_node) = nodes.get(&src) else {
-                        continue;
-                    };
-                    if !nodes.contains_key(&dst) {
-                        continue;
-                    }
-                    if src_node.is_test_ctx {
-                        test_targeted.insert(dst);
-                    }
-                    if edge_kind == EdgeKind::References && !src_node.is_test_ctx {
+                ) if known_other_dst && src_node.is_some() => {
+                    if edge_kind == EdgeKind::References && prod_src.is_some() {
                         non_test_ref_targets.insert(dst);
                     }
-                    if !src_node.is_test_ctx
-                        && (!is_callable_kind(&src_node.kind) || src_node.generated)
-                    {
+                    if prod_src.is_some_and(|n| !is_callable_kind(&n.kind) || n.generated) {
                         non_callable_prod_targets.insert(dst);
                     }
                     fwd_set.entry(src).or_default().insert(dst);
@@ -662,143 +648,177 @@ fn wire_indexed_callbacks_and_unresolved_receivers(
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let path: String = row.get(0)?;
-            if !paths_needing_facts.contains(path.as_str()) {
-                continue;
-            }
-            let Some(by_name) = path_cands_by_name.get(path.as_str()) else {
-                continue;
-            };
-            let blob: Vec<u8> = row.get(1)?;
-            let Ok(typed) = decode_facts(&blob) else {
+            let Some(by_name) = path_cands_by_name
+                .get(path.as_str())
+                .filter(|_| paths_needing_facts.contains(path.as_str()))
+            else {
                 continue;
             };
-            for node in &typed.facts.nodes {
-                if node
-                    .detail_get(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE)
-                    .and_then(serde_json::Value::as_str)
-                    .is_some()
-                {
-                    if let Some(dt_node) = nodes_by_id.get(node.id.as_str()) {
-                        if !dt_node.is_test_ctx && candidates.contains(&dt_node.hash) {
-                            roots.insert(dt_node.hash);
-                        }
-                    }
-                }
-            }
+            let Ok(typed) = decode_facts(&row.get::<_, Vec<u8>>(1)?) else {
+                continue;
+            };
             let test_spans = path_test_spans
                 .get(path.as_str())
                 .map_or(&[][..], Vec::as_slice);
-            let mut wire_expr = |source_id: &str, expr: &str, line: usize| {
-                if is_test_line(test_spans, false, line) {
-                    return;
-                }
-                let caller = nodes_by_id.get(source_id).copied();
-                if caller.is_some_and(|c| c.is_test_ctx) {
-                    return;
-                }
-                let tail = expr
-                    .rsplit("::")
-                    .next()
-                    .unwrap_or(expr)
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(expr);
-                let has_scope = expr.contains("::");
-                let Some(targets) = by_name.get(tail) else {
-                    return;
-                };
-                for &target in targets {
-                    if !has_scope && target.kind != NodeKind::Function.as_str() {
-                        continue;
-                    }
-                    if (sql_usize(target.line, 0)..=sql_usize(target.end_line, 0)).contains(&line) {
-                        continue;
-                    }
-                    match caller {
-                        Some(c) if candidates.contains(&c.hash) && c.hash != target.hash => {
-                            fwd_set.entry(c.hash).or_default().insert(target.hash);
-                        }
-                        Some(_) | None => {
-                            roots.insert(target.hash);
-                        }
-                    }
-                }
-            };
-            for r in &typed.facts.references {
-                if r.kind == EdgeKind::References.as_str() {
-                    wire_expr(r.source.as_str(), r.expression.as_str(), r.line);
-                }
+            wire_path_facts(
+                &typed,
+                by_name,
+                test_spans,
+                &nodes_by_id,
+                candidates,
+                fwd_set,
+                roots,
+            );
+        }
+    }
+    seed_unresolved_receiver_methods(conn, &method_cands_by_name, &path_test_spans, roots)
+}
+
+struct PathWireTables<'a> {
+    by_name: &'a HashMap<&'a str, Vec<&'a DeadTailsNode>>,
+    test_spans: &'a [(usize, usize)],
+    nodes_by_id: &'a HashMap<&'a str, &'a DeadTailsNode>,
+    candidates: &'a HashSet<i64>,
+}
+
+fn wire_reference_expression(
+    source_id: &str,
+    expr: &str,
+    line: usize,
+    tables: &PathWireTables<'_>,
+    fwd_set: &mut HashMap<i64, HashSet<i64>>,
+    roots: &mut HashSet<i64>,
+) {
+    let caller = tables.nodes_by_id.get(source_id).copied();
+    if is_test_line(tables.test_spans, false, line) || caller.is_some_and(|c| c.is_test_ctx) {
+        return;
+    }
+    let tail = expr
+        .rsplit("::")
+        .next()
+        .unwrap_or(expr)
+        .rsplit('.')
+        .next()
+        .unwrap_or(expr);
+    let has_scope = expr.contains("::");
+    let targets = tables
+        .by_name
+        .get(tail)
+        .into_iter()
+        .flatten()
+        .filter(|target| {
+            (has_scope || target.kind == NodeKind::Function.as_str())
+                && !(sql_usize(target.line, 0)..=sql_usize(target.end_line, 0)).contains(&line)
+        });
+    for target in targets {
+        match caller.filter(|c| tables.candidates.contains(&c.hash) && c.hash != target.hash) {
+            Some(c) => {
+                fwd_set.entry(c.hash).or_default().insert(target.hash);
             }
-            for (owner_id, state) in typed.flows.cache_entries() {
-                let FlowState::Valid { facts, .. } = state else {
-                    continue;
-                };
-                for binding in &facts.bindings {
-                    wire_value_expr_callbacks(
-                        owner_id,
-                        &binding.value,
-                        binding.position.line,
-                        &mut wire_expr,
-                    );
-                }
-                for join in &facts.branch_joins {
-                    wire_value_expr_callbacks(
-                        owner_id,
-                        &join.value,
-                        join.position.line,
-                        &mut wire_expr,
-                    );
-                }
-                for field in &facts.fields {
-                    wire_value_expr_callbacks(
-                        owner_id,
-                        &field.value,
-                        field.position.line,
-                        &mut wire_expr,
-                    );
-                }
+            None => {
+                roots.insert(target.hash);
             }
         }
     }
+}
 
-    // Conservatively treat production method candidates as reachable when non-test code
-    // has an unresolved receiver method call with the same method name.
-    if !method_cands_by_name.is_empty() {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT p.path, c.line, x.expression
-             FROM resolution_coverage c
-             JOIN path_dictionary p ON p.path_id = c.path_id
-             JOIN coverage_expressions x ON x.expression_id = c.expression_id
-             LEFT JOIN files f ON f.path = p.path
-             WHERE c.status = '{unresolved}'
-               AND COALESCE(f.is_test, 0) = 0
-               AND x.expression LIKE '%.%'",
-            unresolved = CoverageStatus::Unresolved.as_str(),
-        ))?;
-        let mut rows = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?;
-        while let Some((path, line, expr)) = rows.next().transpose()? {
-            let spans = path_test_spans
-                .get(path.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            if is_test_line(spans, false, sql_usize(line, 0)) {
-                continue;
-            }
-            let tail = expr.rsplit('.').next().unwrap_or("");
-            if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                if let Some(cands) = method_cands_by_name.get(tail) {
-                    for &cand in cands {
-                        roots.insert(cand.hash);
-                    }
-                }
-            }
+fn wire_path_facts(
+    typed: &TypedFacts,
+    by_name: &HashMap<&str, Vec<&DeadTailsNode>>,
+    test_spans: &[(usize, usize)],
+    nodes_by_id: &HashMap<&str, &DeadTailsNode>,
+    candidates: &HashSet<i64>,
+    fwd_set: &mut HashMap<i64, HashSet<i64>>,
+    roots: &mut HashSet<i64>,
+) {
+    let entrypoint_nodes = typed.facts.nodes.iter().filter(|node| {
+        node.detail_get(crate::models::details::NodeDetailKey::ENTRYPOINT_BASE)
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    });
+    for dt_node in entrypoint_nodes.filter_map(|node| nodes_by_id.get(node.id.as_str())) {
+        if !dt_node.is_test_ctx && candidates.contains(&dt_node.hash) {
+            roots.insert(dt_node.hash);
         }
     }
+    let tables = PathWireTables {
+        by_name,
+        test_spans,
+        nodes_by_id,
+        candidates,
+    };
+    let mut wire_expr = |source_id: &str, expr: &str, line: usize| {
+        wire_reference_expression(source_id, expr, line, &tables, fwd_set, roots);
+    };
+    for r in &typed.facts.references {
+        if r.kind == EdgeKind::References.as_str() {
+            wire_expr(r.source.as_str(), r.expression.as_str(), r.line);
+        }
+    }
+    for (owner_id, state) in typed.flows.cache_entries() {
+        let FlowState::Valid { facts, .. } = state else {
+            continue;
+        };
+        let values = facts
+            .bindings
+            .iter()
+            .map(|b| (&b.value, b.position.line))
+            .chain(
+                facts
+                    .branch_joins
+                    .iter()
+                    .map(|j| (&j.value, j.position.line)),
+            )
+            .chain(facts.fields.iter().map(|f| (&f.value, f.position.line)));
+        for (value, line) in values {
+            wire_value_expr_callbacks(owner_id, value, line, &mut wire_expr);
+        }
+    }
+}
 
+// Conservatively treats production method candidates as reachable when non-test code
+// has an unresolved receiver method call with the same method name.
+fn seed_unresolved_receiver_methods(
+    conn: &Connection,
+    method_cands_by_name: &HashMap<&str, Vec<&DeadTailsNode>>,
+    path_test_spans: &HashMap<&str, Vec<(usize, usize)>>,
+    roots: &mut HashSet<i64>,
+) -> Result<()> {
+    if method_cands_by_name.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT p.path, c.line, x.expression
+         FROM resolution_coverage c
+         JOIN path_dictionary p ON p.path_id = c.path_id
+         JOIN coverage_expressions x ON x.expression_id = c.expression_id
+         LEFT JOIN files f ON f.path = p.path
+         WHERE c.status = '{unresolved}'
+           AND COALESCE(f.is_test, 0) = 0
+           AND x.expression LIKE '%.%'",
+        unresolved = CoverageStatus::Unresolved.as_str(),
+    ))?;
+    let mut rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    while let Some((path, line, expr)) = rows.next().transpose()? {
+        let spans = path_test_spans
+            .get(path.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        if is_test_line(spans, false, sql_usize(line, 0)) {
+            continue;
+        }
+        let tail = expr.rsplit('.').next().unwrap_or("");
+        if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        if let Some(cands) = method_cands_by_name.get(tail) {
+            roots.extend(cands.iter().map(|cand| cand.hash));
+        }
+    }
     Ok(())
 }

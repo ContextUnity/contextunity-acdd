@@ -7,7 +7,7 @@ use crate::db::reader::{
 use acdd_core::config::Adapter;
 use acdd_core::contracts::model::ReadMode;
 use acdd_core::response::{QueryOptions, SourceOptions};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Row};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -22,6 +22,27 @@ pub(crate) struct PreloadedReadData {
     pub(crate) enclosing_symbols: BTreeMap<String, Vec<EnclosingSymbol>>,
 }
 
+fn keyed_rows<T>(
+    conn: &Connection,
+    sql: &str,
+    keys: &[String],
+    row: impl FnMut(&Row<'_>) -> rusqlite::Result<(String, T)>,
+) -> Vec<(String, T)> {
+    let Ok(keys_json) = serde_json::to_string(keys) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare_cached(sql) else {
+        return Vec::new();
+    };
+    stmt.query_map([&keys_json], row)
+        .map(|rows| rows.flatten().collect())
+        .unwrap_or_default()
+}
+
+fn edge_stats_row(r: &Row<'_>) -> rusqlite::Result<(String, (u64, u64, u64, u64))> {
+    Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+}
+
 fn load_doc_hint_map(
     conn: &Connection,
     sql: &str,
@@ -29,24 +50,9 @@ fn load_doc_hint_map(
 ) -> BTreeMap<String, Option<(String, String)>> {
     let mut map: BTreeMap<String, Option<(String, String)>> =
         keys.iter().map(|k| (k.clone(), None)).collect();
-    let Ok(keys_json) = serde_json::to_string(keys) else {
-        return map;
-    };
-    if let Ok(mut stmt) = conn.prepare_cached(sql) {
-        if let Ok(rows) = stmt.query_map([&keys_json], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        }) {
-            for (k, dp, sec) in rows.flatten() {
-                let slot = map.entry(k).or_insert(None);
-                if slot.is_none() {
-                    *slot = Some((dp, sec));
-                }
-            }
-        }
+    let hints = keyed_rows(conn, sql, keys, |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))));
+    for (k, hint) in hints {
+        map.entry(k).or_insert(None).get_or_insert(hint);
     }
     map
 }
@@ -62,59 +68,51 @@ impl PreloadedReadData {
         include_docs_hints: bool,
     ) -> Self {
         let conn = reader.conn();
-        let gov = codemap_enabled
-            .then(|| preload_governance(conn, paths, protected, mode == ReadMode::Outline).ok())
-            .flatten();
-        let mut edge_stats = BTreeMap::new();
-        let mut id_edge_stats = BTreeMap::new();
-        let mut id_siblings: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut doc_hints = BTreeMap::new();
-        let mut id_doc_hints = BTreeMap::new();
-        let mut enclosing_symbols = BTreeMap::new();
+        let mut data = Self {
+            gov: codemap_enabled
+                .then(|| preload_governance(conn, paths, protected, mode == ReadMode::Outline).ok())
+                .flatten(),
+            edge_stats: BTreeMap::new(),
+            id_edge_stats: BTreeMap::new(),
+            id_siblings: BTreeMap::new(),
+            doc_hints: BTreeMap::new(),
+            id_doc_hints: BTreeMap::new(),
+            enclosing_symbols: BTreeMap::new(),
+        };
         if codemap_enabled && !snippet_ids.is_empty() {
-            if let Ok(ids_json) = serde_json::to_string(snippet_ids) {
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "WITH target_ids(id) AS (SELECT value FROM json_each(?1)), \
-                     selected(id, hash) AS (SELECT n.id, n.node_hash FROM nodes n JOIN target_ids ti ON ti.id = n.id) \
-                     SELECT s.id, count(e.src_hash), \
-                       count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash=s.hash THEN e.src_hash END), \
-                       coalesce(sum(CASE WHEN e.kind IN ('implements','inherits') AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0), \
-                       coalesce(sum(CASE WHEN e.kind='governs' AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0) \
-                     FROM selected s LEFT JOIN edges e ON e.src_hash = s.hash OR e.dst_hash = s.hash GROUP BY s.id",
-                ) {
-                    if let Ok(rows) = stmt.query_map([&ids_json], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?),
-                        ))
-                    }) {
-                        for (id, st) in rows.flatten() {
-                            id_edge_stats.insert(id, st);
-                        }
-                    }
-                }
-                if let Ok(mut stmt) = conn.prepare_cached(
-                    "WITH target_ids(id) AS (SELECT value FROM json_each(?1)) \
-                     SELECT DISTINCT dst.id, src.name FROM target_ids ti \
-                     JOIN nodes dst ON dst.id = ti.id \
-                     JOIN edges e ON e.dst_hash = dst.node_hash AND e.kind IN ('implements','inherits') \
-                     JOIN nodes src ON src.node_hash = e.src_hash ORDER BY dst.id, src.name ASC",
-                ) {
-                    if let Ok(rows) = stmt.query_map([&ids_json], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    }) {
-                        for (id, name) in rows.flatten() {
-                            let entry = id_siblings.entry(id).or_default();
-                            if entry.len() < 3 {
-                                entry.push(name);
-                            }
-                        }
-                    }
+            data.id_edge_stats = keyed_rows(
+                conn,
+                "WITH target_ids(id) AS (SELECT value FROM json_each(?1)), \
+                 selected(id, hash) AS (SELECT n.id, n.node_hash FROM nodes n JOIN target_ids ti ON ti.id = n.id) \
+                 SELECT s.id, count(e.src_hash), \
+                   count(DISTINCT CASE WHEN e.kind='calls' AND e.dst_hash=s.hash THEN e.src_hash END), \
+                   coalesce(sum(CASE WHEN e.kind IN ('implements','inherits') AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0), \
+                   coalesce(sum(CASE WHEN e.kind='governs' AND e.dst_hash=s.hash THEN 1 ELSE 0 END), 0) \
+                 FROM selected s LEFT JOIN edges e ON e.src_hash = s.hash OR e.dst_hash = s.hash GROUP BY s.id",
+                snippet_ids,
+                edge_stats_row,
+            )
+            .into_iter()
+            .collect();
+            let siblings = keyed_rows(
+                conn,
+                "WITH target_ids(id) AS (SELECT value FROM json_each(?1)) \
+                 SELECT DISTINCT dst.id, src.name FROM target_ids ti \
+                 JOIN nodes dst ON dst.id = ti.id \
+                 JOIN edges e ON e.dst_hash = dst.node_hash AND e.kind IN ('implements','inherits') \
+                 JOIN nodes src ON src.node_hash = e.src_hash ORDER BY dst.id, src.name ASC",
+                snippet_ids,
+                |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
+            );
+            for (id, name) in siblings {
+                let entry = data.id_siblings.entry(id).or_default();
+                if entry.len() < 3 {
+                    entry.push(name);
                 }
             }
         }
         if include_docs_hints && !snippet_ids.is_empty() {
-            id_doc_hints = load_doc_hint_map(
+            data.id_doc_hints = load_doc_hint_map(
                 conn,
                 "WITH target_ids(id) AS (SELECT value FROM json_each(?1)) \
                  SELECT target.id, d.path, d.section_title FROM target_ids ti \
@@ -126,29 +124,11 @@ impl PreloadedReadData {
             );
         }
         if paths.is_empty() {
-            return Self {
-                gov,
-                edge_stats,
-                id_edge_stats,
-                id_siblings,
-                doc_hints,
-                id_doc_hints,
-                enclosing_symbols,
-            };
+            return data;
         }
-        let Ok(paths_json) = serde_json::to_string(paths) else {
-            return Self {
-                gov,
-                edge_stats,
-                id_edge_stats,
-                id_siblings,
-                doc_hints,
-                id_doc_hints,
-                enclosing_symbols,
-            };
-        };
         if codemap_enabled {
-            if let Ok(mut stmt) = conn.prepare_cached(
+            data.edge_stats = keyed_rows(
+                conn,
                 "WITH target_paths(path) AS (SELECT value FROM json_each(?1)), \
                  selected(path, hash) AS ( \
                    SELECT p.path, n.node_hash FROM nodes n \
@@ -163,30 +143,18 @@ impl PreloadedReadData {
                  FROM selected s \
                  LEFT JOIN edges e ON e.src_hash = s.hash OR e.dst_hash = s.hash \
                  GROUP BY s.path",
-            ) {
-                if let Ok(rows) = stmt.query_map([&paths_json], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        (
-                            r.get::<_, u64>(1)?,
-                            r.get::<_, u64>(2)?,
-                            r.get::<_, u64>(3)?,
-                            r.get::<_, u64>(4)?,
-                        ),
-                    ))
-                }) {
-                    for row in rows.flatten() {
-                        edge_stats.insert(row.0, row.1);
-                    }
-                }
-            }
+                paths,
+                edge_stats_row,
+            )
+            .into_iter()
+            .collect();
             if matches!(mode, ReadMode::Lines | ReadMode::Search) {
                 let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                enclosing_symbols = batch_enclosing_for_paths(conn, &refs).unwrap_or_default();
+                data.enclosing_symbols = batch_enclosing_for_paths(conn, &refs).unwrap_or_default();
             }
         }
         if include_docs_hints {
-            doc_hints = load_doc_hint_map(
+            data.doc_hints = load_doc_hint_map(
                 conn,
                 "WITH target_paths(path) AS (SELECT value FROM json_each(?1)) \
                  SELECT tp.path, d.path, d.section_title \
@@ -204,15 +172,7 @@ impl PreloadedReadData {
                 paths,
             );
         }
-        Self {
-            gov,
-            edge_stats,
-            id_edge_stats,
-            id_siblings,
-            doc_hints,
-            id_doc_hints,
-            enclosing_symbols,
-        }
+        data
     }
 
     pub(crate) fn enclosing_for_lines(

@@ -101,86 +101,11 @@ pub(super) fn analyze_path(
         return Ok(path_response(from_node, to_node, Vec::new(), &generation));
     }
 
-    let mut found: Vec<(Vec<i64>, Vec<GraphEdge>)> = Vec::new();
-    if k == 1 {
-        let mut nodes_path = vec![to_hash];
-        let mut edges_path = Vec::new();
-        let mut cur = to_hash;
-        while cur != from_hash {
-            budget.check()?;
-            let Some(edge) = pred.get(&cur) else {
-                break;
-            };
-            cur = edge.src;
-            nodes_path.push(cur);
-            edges_path.push(edge.clone());
-        }
-        if cur == from_hash {
-            nodes_path.reverse();
-            edges_path.reverse();
-            found.push((nodes_path, edges_path));
-        }
+    let found = if k == 1 {
+        shortest_path(&pred, from_hash, to_hash, budget)?
     } else {
-        let mut dist_to: HashMap<i64, usize> = HashMap::from([(to_hash, 0)]);
-        let mut rev_queue = VecDeque::from([to_hash]);
-        while let Some(cur) = rev_queue.pop_front() {
-            budget.check()?;
-            let next_d = dist_to[&cur] + 1;
-            if next_d <= MAX_PATH_DEPTH {
-                for &prev in rev_adj.get(&cur).into_iter().flatten() {
-                    if !dist_to.contains_key(&prev)
-                        && dist_from
-                            .get(&prev)
-                            .is_some_and(|d| d + next_d <= MAX_PATH_DEPTH)
-                    {
-                        dist_to.insert(prev, next_d);
-                        rev_queue.push_back(prev);
-                    }
-                }
-            }
-        }
-
-        // Order equal f-scores by ascending remaining distance so search drives straight to `to_hash`.
-        type State = (usize, usize, Vec<i64>, Vec<GraphEdge>);
-        let mut heap: BinaryHeap<Reverse<State>> = dist_to
-            .get(&from_hash)
-            .map(|&r| Reverse((r, r, vec![from_hash], Vec::new())))
-            .into_iter()
-            .collect();
-        let mut created_states = 1usize;
-
-        while let Some(Reverse((f_score, _rem, nodes_path, edges_path))) = heap.pop() {
-            budget.check()?;
-            if f_score > MAX_PATH_DEPTH {
-                break;
-            }
-            let current = *nodes_path.last().expect("non-empty path");
-            if current == to_hash {
-                found.push((nodes_path, edges_path));
-                if found.len() >= k {
-                    break;
-                }
-                continue;
-            }
-            let next_hops = edges_path.len() + 1;
-            for edge in adj.get(&current).into_iter().flatten() {
-                let Some(&rem) = dist_to.get(&edge.dst) else {
-                    continue;
-                };
-                if nodes_path.contains(&edge.dst) || next_hops + rem > MAX_PATH_DEPTH {
-                    continue;
-                }
-                created_states += 1;
-                if created_states > MAX_PATH_STATES {
-                    bail!("path search exceeds state budget; narrow the selector or limit");
-                }
-                let (mut next_n, mut next_e) = (nodes_path.clone(), edges_path.clone());
-                next_n.push(edge.dst);
-                next_e.push(edge.clone());
-                heap.push(Reverse((next_hops + rem, rem, next_n, next_e)));
-            }
-        }
-    }
+        top_k_paths(&adj, &rev_adj, &dist_from, from_hash, to_hash, k, budget)?
+    };
 
     let unique: Vec<i64> = found
         .iter()
@@ -200,4 +125,109 @@ pub(super) fn analyze_path(
         })
         .collect();
     Ok(path_response(from_node, to_node, paths_json, &generation))
+}
+
+type PathChain = (Vec<i64>, Vec<GraphEdge>);
+
+fn shortest_path(
+    pred: &HashMap<i64, GraphEdge>,
+    from_hash: i64,
+    to_hash: i64,
+    budget: &QueryBudget<'_>,
+) -> Result<Vec<PathChain>> {
+    let mut nodes_path = vec![to_hash];
+    let mut edges_path = Vec::new();
+    let mut cur = to_hash;
+    while let Some(edge) = pred.get(&cur).filter(|_| cur != from_hash) {
+        budget.check()?;
+        cur = edge.src;
+        nodes_path.push(cur);
+        edges_path.push(edge.clone());
+    }
+    if cur != from_hash {
+        return Ok(Vec::new());
+    }
+    nodes_path.reverse();
+    edges_path.reverse();
+    Ok(vec![(nodes_path, edges_path)])
+}
+
+fn compute_reverse_distances(
+    rev_adj: &HashMap<i64, Vec<i64>>,
+    dist_from: &HashMap<i64, usize>,
+    to_hash: i64,
+    budget: &QueryBudget<'_>,
+) -> Result<HashMap<i64, usize>> {
+    let mut dist_to: HashMap<i64, usize> = HashMap::from([(to_hash, 0)]);
+    let mut rev_queue = VecDeque::from([to_hash]);
+    while let Some(cur) = rev_queue.pop_front() {
+        budget.check()?;
+        let next_d = dist_to[&cur] + 1;
+        for &prev in rev_adj.get(&cur).into_iter().flatten() {
+            if !dist_to.contains_key(&prev)
+                && dist_from
+                    .get(&prev)
+                    .is_some_and(|d| d + next_d <= MAX_PATH_DEPTH)
+            {
+                dist_to.insert(prev, next_d);
+                rev_queue.push_back(prev);
+            }
+        }
+    }
+    Ok(dist_to)
+}
+
+fn top_k_paths(
+    adj: &BTreeMap<i64, Vec<GraphEdge>>,
+    rev_adj: &HashMap<i64, Vec<i64>>,
+    dist_from: &HashMap<i64, usize>,
+    from_hash: i64,
+    to_hash: i64,
+    k: usize,
+    budget: &QueryBudget<'_>,
+) -> Result<Vec<PathChain>> {
+    let dist_to = compute_reverse_distances(rev_adj, dist_from, to_hash, budget)?;
+
+    // Order equal f-scores by ascending remaining distance so search drives straight to `to_hash`.
+    type State = (usize, usize, Vec<i64>, Vec<GraphEdge>);
+    let mut heap: BinaryHeap<Reverse<State>> = dist_to
+        .get(&from_hash)
+        .map(|&r| Reverse((r, r, vec![from_hash], Vec::new())))
+        .into_iter()
+        .collect();
+    let mut created_states = 1usize;
+    let mut found = Vec::new();
+
+    while let Some(Reverse((f_score, _rem, nodes_path, edges_path))) = heap.pop() {
+        budget.check()?;
+        if f_score > MAX_PATH_DEPTH {
+            break;
+        }
+        let current = *nodes_path.last().expect("non-empty path");
+        if current == to_hash {
+            found.push((nodes_path, edges_path));
+            if found.len() >= k {
+                break;
+            }
+            continue;
+        }
+        let next_hops = edges_path.len() + 1;
+        for edge in adj.get(&current).into_iter().flatten() {
+            let Some(&rem) = dist_to.get(&edge.dst) else {
+                continue;
+            };
+            if nodes_path.contains(&edge.dst) || next_hops + rem > MAX_PATH_DEPTH {
+                continue;
+            }
+            created_states += 1;
+            if created_states > MAX_PATH_STATES {
+                bail!("path search exceeds state budget; narrow the selector or limit");
+            }
+            let (mut next_n, mut next_e) = (nodes_path.clone(), edges_path.clone());
+            next_n.push(edge.dst);
+            next_e.push(edge.clone());
+            heap.push(Reverse((next_hops + rem, rem, next_n, next_e)));
+        }
+    }
+    Ok(found)
 }

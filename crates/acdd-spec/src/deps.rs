@@ -399,79 +399,101 @@ struct ValidationWorkspace {
     checkout_scoped: bool,
 }
 
-/// Validate intra-spec task DAG (`unknown local task_ref`, self-dependency, and cycles)
-/// plus external task and spec-level `depends_on` references using `overlay`.
-pub fn validate_spec_dependencies(
-    root: &Path,
-    adapter: &Adapter,
-    overlay: &dyn SpecRuntimeOverlay,
-    doc: &SpecDocument,
-    active_specs: &[SpecDocument],
-) -> Vec<DepValidationIssue> {
-    let mut issues = Vec::new();
-    let linked_workspaces: BTreeMap<String, PathBuf> = adapter
-        .linked_workspaces
-        .iter()
-        .map(|lw| (lw.name.clone(), lw.path.clone()))
-        .collect();
-    let spec_repos = resolve_spec_repositories(root, doc);
-    let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
-    let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
-        .unwrap_or_else(|| local_checkout.clone());
-    let mut workspaces: BTreeMap<String, ValidationWorkspace> = BTreeMap::new();
+/// Resolves external `depends_on` references of one spec, loading each target workspace once.
+struct ExternalDepResolver<'a> {
+    adapter: &'a Adapter,
+    overlay: &'a dyn SpecRuntimeOverlay,
+    doc: &'a SpecDocument,
+    active_specs: &'a [SpecDocument],
+    linked_workspaces: BTreeMap<String, PathBuf>,
+    spec_repos: BTreeMap<String, PathBuf>,
+    local_checkout: PathBuf,
+    local_primary: PathBuf,
+    workspaces: BTreeMap<String, ValidationWorkspace>,
+}
 
-    let mut validate_external_dep_ref = |trimmed: &str,
-                                         require_task: bool|
-     -> Result<(), AcddError> {
-        parse_dep_syntax(trimmed, &BTreeSet::new())?;
-        let self_spec_id = doc.id.as_str();
-        let (alias, _) = trimmed.split_once('/').unwrap_or(("", trimmed));
-        if !workspaces.contains_key(alias) {
-            let ws_path = if alias.is_empty() {
-                local_checkout.clone()
-            } else {
-                resolve_linked_workspace_root(alias, trimmed, &linked_workspaces, &spec_repos)?
-            };
-            let is_primary = ws_path == local_checkout;
-            let collections = if is_primary {
-                adapter.specs.clone()
-            } else {
-                load_ws_adapter(&ws_path)?.specs
-            };
-            let active = if is_primary {
-                active_specs.to_vec()
-            } else {
-                let scan = collect_workspace_specs(&ws_path, &collections);
-                if let Some(first_err) = scan.errors.into_iter().next() {
-                    return Err(AcddError::new(first_err.code, first_err.message));
-                }
-                scan.specs.into_iter().map(|s| s.doc).collect()
-            };
-            let (archives, _) = collect_archived_specs(&ws_path, &collections, false, None)?;
-            let archived = archives
+impl<'a> ExternalDepResolver<'a> {
+    fn new(
+        root: &Path,
+        adapter: &'a Adapter,
+        overlay: &'a dyn SpecRuntimeOverlay,
+        doc: &'a SpecDocument,
+        active_specs: &'a [SpecDocument],
+    ) -> Self {
+        let local_checkout = canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
+        let local_primary = acdd_core::git::primary_worktree_root(&local_checkout)
+            .unwrap_or_else(|| local_checkout.clone());
+        Self {
+            adapter,
+            overlay,
+            doc,
+            active_specs,
+            linked_workspaces: adapter
+                .linked_workspaces
+                .iter()
+                .map(|lw| (lw.name.clone(), lw.path.clone()))
+                .collect(),
+            spec_repos: resolve_spec_repositories(root, doc),
+            local_checkout,
+            local_primary,
+            workspaces: BTreeMap::new(),
+        }
+    }
+
+    fn load_workspace(&self, alias: &str, trimmed: &str) -> Result<ValidationWorkspace, AcddError> {
+        let ws_path = if alias.is_empty() {
+            self.local_checkout.clone()
+        } else {
+            resolve_linked_workspace_root(
+                alias,
+                trimmed,
+                &self.linked_workspaces,
+                &self.spec_repos,
+            )?
+        };
+        let is_primary = ws_path == self.local_checkout;
+        let collections = if is_primary {
+            self.adapter.specs.clone()
+        } else {
+            load_ws_adapter(&ws_path)?.specs
+        };
+        let active = if is_primary {
+            self.active_specs.to_vec()
+        } else {
+            let scan = collect_workspace_specs(&ws_path, &collections);
+            if let Some(first_err) = scan.errors.into_iter().next() {
+                return Err(AcddError::new(first_err.code, first_err.message));
+            }
+            scan.specs.into_iter().map(|s| s.doc).collect()
+        };
+        let (archives, _) = collect_archived_specs(&ws_path, &collections, false, None)?;
+        let checkout_scoped = !alias.is_empty()
+            && acdd_core::git::primary_worktree_root(&ws_path).as_deref()
+                == Some(&self.local_primary);
+        Ok(ValidationWorkspace {
+            path: ws_path,
+            collections,
+            active,
+            archived: archives
                 .into_iter()
                 .map(|(_, path, doc)| (doc.id.clone(), (path, doc)))
-                .collect();
-            let checkout_scoped = !alias.is_empty()
-                && acdd_core::git::primary_worktree_root(&ws_path).as_deref()
-                    == Some(&local_primary);
-            workspaces.insert(
-                alias.to_owned(),
-                ValidationWorkspace {
-                    path: ws_path,
-                    collections,
-                    active,
-                    archived,
-                    checkout_scoped,
-                },
-            );
-        }
-        let workspace = &workspaces[alias];
-        let ws_path = &workspace.path;
-        let is_primary = *ws_path == local_checkout;
+                .collect(),
+            checkout_scoped,
+        })
+    }
 
-        let empty_refs = BTreeSet::new();
-        let (run_sel, task_sel) = match parse_dep_syntax(trimmed, &empty_refs)? {
+    /// Validates one external dependency reference against its target workspace.
+    fn validate(&mut self, trimmed: &str, require_task: bool) -> Result<(), AcddError> {
+        let parsed = parse_dep_syntax(trimmed, &BTreeSet::new())?;
+        let (alias, _) = trimmed.split_once('/').unwrap_or(("", trimmed));
+        if !self.workspaces.contains_key(alias) {
+            let workspace = self.load_workspace(alias, trimmed)?;
+            self.workspaces.insert(alias.to_owned(), workspace);
+        }
+        let workspace = &self.workspaces[alias];
+        let ws_path = &workspace.path;
+
+        let (run_sel, task_sel) = match parsed {
             ParsedDepSyntax::LocalSpec {
                 spec_id,
                 task_ref,
@@ -498,121 +520,186 @@ pub fn validate_spec_dependencies(
             }
         };
 
-        if is_primary && run_sel == self_spec_id {
+        let self_spec_id = self.doc.id.as_str();
+        if *ws_path == self.local_checkout && run_sel == self_spec_id {
             return Err(AcddError::new(
                 ErrorCode::SpecSchemaInvalid,
                 format!("spec '{self_spec_id}' cannot depend on itself via '{trimmed}'"),
             ));
         }
 
-        match resolve_dep_target(
+        let resolution = resolve_dep_target(
             DepScope {
                 ws_path,
                 collections: &workspace.collections,
                 active_specs: Some(&workspace.active),
                 archived_specs: Some(&workspace.archived),
             },
-            overlay,
+            self.overlay,
             &run_sel,
             task_sel.as_deref(),
             trimmed,
             workspace.checkout_scoped.then_some(ws_path.as_path()),
-        )? {
-            DepTargetResolution::ActiveSpec {
-                cancelled,
-                task_exists,
-            } => {
-                if cancelled {
-                    return Err(AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!("dependency '{trimmed}' targets cancelled spec '{run_sel}'"),
-                    ));
-                }
-                if let Some(ref t_ref) = task_sel {
-                    if !task_exists {
-                        return Err(AcddError::new(
-                            ErrorCode::SpecSchemaInvalid,
-                            format!(
-                                "dependency '{trimmed}' references unknown item '{t_ref}' in spec '{run_sel}'"
-                            ),
-                        )
-                        .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN));
-                    }
-                }
-                Ok(())
-            }
-            DepTargetResolution::ActiveRun {
-                run_id,
-                task_exists,
-                ..
-            } => {
-                if let Some(ref t_ref) = task_sel {
-                    if !task_exists {
-                        return Err(AcddError::new(
-                            ErrorCode::SpecSchemaInvalid,
-                            format!(
-                                "dependency '{trimmed}' references unknown item '{t_ref}' in active run '{run_id}'"
-                            ),
-                        )
-                        .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN));
-                    }
-                }
-                Ok(())
-            }
-            DepTargetResolution::Tombstone {
-                cleared,
-                task_outcome,
-            } => {
-                if cleared {
-                    return Err(AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!(
-                            "dependency '{trimmed}' targets cleared run (terminal_status='cleared')"
-                        ),
-                    ));
-                }
-                task_outcome
-            }
-            DepTargetResolution::ArchivedSpec {
-                rel_path,
-                completed_doc,
-                task_exists,
-                task_completed,
-            } => {
-                if !completed_doc {
-                    return Err(AcddError::new(
-                        ErrorCode::GateVerificationFailed,
-                        format!(
-                            "dependency '{trimmed}' targets non-completed archive '{rel_path}'"
-                        ),
-                    ));
-                }
-                if let Some(t_ref) = task_sel {
-                    if !task_exists {
-                        return Err(AcddError::new(
-                            ErrorCode::SpecSchemaInvalid,
-                            format!(
-                                "dependency '{trimmed}' references unknown item '{t_ref}' in archive '{rel_path}'"
-                            ),
-                        )
-                        .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN));
-                    }
-                    if !task_completed {
-                        return Err(AcddError::new(
-                            ErrorCode::GateVerificationFailed,
-                            format!("dependency '{trimmed}' task '{t_ref}' is not completed"),
-                        ));
-                    }
-                }
-                Ok(())
-            }
-            DepTargetResolution::NotFound => Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("dependency '{trimmed}' target '{run_sel}' was not found"),
-            )
-            .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN)),
+        )?;
+        check_dep_target(resolution, trimmed, &run_sel, task_sel.as_deref())
+    }
+
+    /// Validates one item `depends_on` entry; `Ok(true)` marks an edge to a local item.
+    fn check_item_dep(
+        &mut self,
+        kind: &str,
+        item_ref: &str,
+        trimmed: &str,
+        local_item_refs: &BTreeSet<&str>,
+    ) -> Result<bool, DepValidationIssue> {
+        let invalid_entry = |message: String| {
+            DepValidationIssue::new(ErrorCode::SpecSchemaInvalid, message)
+                .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN)
+        };
+        if trimmed.is_empty() {
+            return Err(invalid_entry(format!(
+                "{kind} '{item_ref}' has an empty depends_on entry"
+            )));
         }
+        if trimmed.contains([':', '#', '/', '\\'])
+            || trimmed.contains(char::is_whitespace)
+            || trimmed.contains("..")
+        {
+            let require_item = trimmed.contains([':', '#']);
+            return self
+                .validate(trimmed, require_item)
+                .map(|()| false)
+                .map_err(|err| DepValidationIssue::from_err(&err, err.to_string()));
+        }
+        if let Err(err) = TaskRef::new(trimmed) {
+            return Err(invalid_entry(format!(
+                "{kind} '{item_ref}' depends_on '{trimmed}' is invalid: {err}"
+            )));
+        }
+        if trimmed == item_ref {
+            return Err(DepValidationIssue::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("{kind} '{item_ref}' cannot depend on itself"),
+            ));
+        }
+        if local_item_refs.contains(trimmed) {
+            return Ok(true);
+        }
+        self.validate(trimmed, false).map(|()| false).map_err(|err| {
+            DepValidationIssue::from_err(
+                &err,
+                format!(
+                    "{kind} '{item_ref}' depends on unknown local item or external spec '{trimmed}': {err}"
+                ),
+            )
+        })
+    }
+}
+
+/// Admits or rejects a resolved external dependency target.
+fn check_dep_target(
+    resolution: DepTargetResolution,
+    trimmed: &str,
+    run_sel: &str,
+    task_sel: Option<&str>,
+) -> Result<(), AcddError> {
+    let unknown_item = |t_ref: &str, location: String| {
+        dep_syntax_err(format!(
+            "dependency '{trimmed}' references unknown item '{t_ref}' in {location}"
+        ))
     };
+    match resolution {
+        DepTargetResolution::ActiveSpec {
+            cancelled: true, ..
+        } => Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("dependency '{trimmed}' targets cancelled spec '{run_sel}'"),
+        )),
+        DepTargetResolution::ActiveSpec { task_exists, .. } => match task_sel {
+            Some(t_ref) if !task_exists => Err(unknown_item(t_ref, format!("spec '{run_sel}'"))),
+            _ => Ok(()),
+        },
+        DepTargetResolution::ActiveRun {
+            run_id,
+            task_exists,
+            ..
+        } => match task_sel {
+            Some(t_ref) if !task_exists => {
+                Err(unknown_item(t_ref, format!("active run '{run_id}'")))
+            }
+            _ => Ok(()),
+        },
+        DepTargetResolution::Tombstone { cleared: true, .. } => Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("dependency '{trimmed}' targets cleared run (terminal_status='cleared')"),
+        )),
+        DepTargetResolution::Tombstone { task_outcome, .. } => task_outcome,
+        DepTargetResolution::ArchivedSpec {
+            rel_path,
+            completed_doc: false,
+            ..
+        } => Err(AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("dependency '{trimmed}' targets non-completed archive '{rel_path}'"),
+        )),
+        DepTargetResolution::ArchivedSpec {
+            rel_path,
+            task_exists,
+            task_completed,
+            ..
+        } => match task_sel {
+            Some(t_ref) if !task_exists => {
+                Err(unknown_item(t_ref, format!("archive '{rel_path}'")))
+            }
+            Some(t_ref) if !task_completed => Err(AcddError::new(
+                ErrorCode::GateVerificationFailed,
+                format!("dependency '{trimmed}' task '{t_ref}' is not completed"),
+            )),
+            _ => Ok(()),
+        },
+        DepTargetResolution::NotFound => Err(dep_syntax_err(format!(
+            "dependency '{trimmed}' target '{run_sel}' was not found"
+        ))),
+    }
+}
+
+/// Kahn topological sort over local item edges; `true` when some item is never released.
+fn local_dag_has_cycle(adj: &BTreeMap<&str, Vec<&str>>) -> bool {
+    let mut indegree: BTreeMap<&str, usize> = adj.keys().map(|&k| (k, 0)).collect();
+    for &nxt in adj.values().flatten() {
+        *indegree.entry(nxt).or_insert(0) += 1;
+    }
+    let mut queue: VecDeque<&str> = indegree
+        .iter()
+        .filter(|(_, &deg)| deg == 0)
+        .map(|(&k, _)| k)
+        .collect();
+    let mut visited = 0usize;
+    while let Some(cur) = queue.pop_front() {
+        visited += 1;
+        for &nxt in adj.get(cur).into_iter().flatten() {
+            if let Some(deg) = indegree.get_mut(nxt) {
+                *deg -= 1;
+                if *deg == 0 {
+                    queue.push_back(nxt);
+                }
+            }
+        }
+    }
+    visited != adj.len()
+}
+
+/// Validate intra-spec task DAG (`unknown local task_ref`, self-dependency, and cycles)
+/// plus external task and spec-level `depends_on` references using `overlay`.
+pub fn validate_spec_dependencies(
+    root: &Path,
+    adapter: &Adapter,
+    overlay: &dyn SpecRuntimeOverlay,
+    doc: &SpecDocument,
+    active_specs: &[SpecDocument],
+) -> Vec<DepValidationIssue> {
+    let mut issues = Vec::new();
+    let mut resolver = ExternalDepResolver::new(root, adapter, overlay, doc, active_specs);
 
     // 1. Validate intra-spec item/task DAG and external item.depends_on entries.
     let all_items: Vec<(&str, &[String], &str)> = doc
@@ -628,92 +715,19 @@ pub fn validate_spec_dependencies(
         }))
         .collect();
     let local_item_refs: BTreeSet<&str> = all_items.iter().map(|&(r, _, _)| r).collect();
-    let mut indegree: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for &(item_ref, _, _) in &all_items {
-        indegree.insert(item_ref, 0);
-        adj.entry(item_ref).or_default();
-    }
-
+    let mut adj: BTreeMap<&str, Vec<&str>> =
+        local_item_refs.iter().map(|&r| (r, Vec::new())).collect();
     for &(item_ref, deps, kind) in &all_items {
         for dep_raw in deps {
             let trimmed = dep_raw.trim();
-            if trimmed.is_empty() {
-                issues.push(
-                    DepValidationIssue::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!("{kind} '{item_ref}' has an empty depends_on entry"),
-                    )
-                    .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN),
-                );
-                continue;
-            }
-            if trimmed.contains(':')
-                || trimmed.contains('#')
-                || trimmed.contains('/')
-                || trimmed.contains(char::is_whitespace)
-                || trimmed.contains('\\')
-                || trimmed.contains("..")
-            {
-                let require_item = trimmed.contains(':') || trimmed.contains('#');
-                if let Err(err) = validate_external_dep_ref(trimmed, require_item) {
-                    issues.push(DepValidationIssue::from_err(&err, err.to_string()));
-                }
-                continue;
-            }
-            if let Err(err) = TaskRef::new(trimmed) {
-                issues.push(
-                    DepValidationIssue::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!("{kind} '{item_ref}' depends_on '{trimmed}' is invalid: {err}"),
-                    )
-                    .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN),
-                );
-                continue;
-            }
-            if trimmed == item_ref {
-                issues.push(DepValidationIssue::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("{kind} '{item_ref}' cannot depend on itself"),
-                ));
-                continue;
-            }
-            if !local_item_refs.contains(trimmed) {
-                if let Err(err) = validate_external_dep_ref(trimmed, false) {
-                    issues.push(DepValidationIssue::from_err(
-                        &err,
-                        format!(
-                            "{kind} '{item_ref}' depends on unknown local item or external spec '{trimmed}': {err}"
-                        ),
-                    ));
-                }
-                continue;
-            }
-            adj.entry(trimmed).or_default().push(item_ref);
-            *indegree.entry(item_ref).or_insert(0) += 1;
-        }
-    }
-
-    let mut queue: VecDeque<&str> = indegree
-        .iter()
-        .filter(|(_, &deg)| deg == 0)
-        .map(|(&k, _)| k)
-        .collect();
-    let mut visited = 0usize;
-    while let Some(cur) = queue.pop_front() {
-        visited += 1;
-        if let Some(nexts) = adj.get(cur) {
-            for &nxt in nexts {
-                if let Some(deg) = indegree.get_mut(nxt) {
-                    *deg -= 1;
-                    if *deg == 0 {
-                        queue.push_back(nxt);
-                    }
-                }
+            match resolver.check_item_dep(kind, item_ref, trimmed, &local_item_refs) {
+                Ok(true) => adj.entry(trimmed).or_default().push(item_ref),
+                Ok(false) => {}
+                Err(issue) => issues.push(issue),
             }
         }
     }
-    if visited != local_item_refs.len() {
+    if local_dag_has_cycle(&adj) {
         issues.push(DepValidationIssue::new(
             ErrorCode::SpecSchemaInvalid,
             format!("spec '{}' task dependency graph contains a cycle", doc.id),
@@ -731,14 +745,12 @@ pub fn validate_spec_dependencies(
                 )
                 .with_diag_code(DIAG_ITEM_DEPENDENCY_UNKNOWN),
             );
-            continue;
-        }
-        if let Err(err) = validate_external_dep_ref(trimmed, false) {
+        } else if let Err(err) = resolver.validate(trimmed, false) {
             issues.push(DepValidationIssue::from_err(&err, err.to_string()));
         }
     }
 
-    if has_cross_spec_cycle(root, &linked_workspaces, doc, active_specs) {
+    if has_cross_spec_cycle(root, &resolver.linked_workspaces, doc, active_specs) {
         issues.push(DepValidationIssue::new(
             ErrorCode::SpecSchemaInvalid,
             format!(

@@ -120,31 +120,31 @@ pub(crate) fn materialize_swarm_container(
         .as_deref()
         .map(WhenExpr::parse)
         .transpose()?;
-    let per_item_when = container_when_expr
-        .as_ref()
-        .is_some_and(|expr| expr.references_item() || !expr.referenced_tags().is_empty());
+    let when_holds = |expr: &WhenExpr, tags: &[String], item: Option<&Value>| {
+        expr.eval_with(&WhenEvalContext {
+            tags,
+            spec: env.ctx.spec_json,
+            input: env.ctx.run_inputs,
+            item,
+            event: env.ctx.run_event,
+            diff: env.ctx.diff_json,
+            gates: Some(env.gate_outputs),
+        })
+    };
+    let mut item_when = None;
     if let Some(ref expr) = container_when_expr {
         expr.validate_with_gates(
             &env.profile.tags,
             env.known_gates,
             &format!("gates.{}", container_gate.id),
         )?;
-        if !per_item_when {
-            let ctx = WhenEvalContext {
-                tags: &container.tags,
-                spec: env.ctx.spec_json,
-                input: env.ctx.run_inputs,
-                item: None,
-                event: env.ctx.run_event,
-                diff: env.ctx.diff_json,
-                gates: Some(env.gate_outputs),
-            };
-            if !expr.eval_with(&ctx) {
-                return Ok(SwarmMaterialization {
-                    empty_container: true,
-                    ..Default::default()
-                });
-            }
+        if expr.references_item() || !expr.referenced_tags().is_empty() {
+            item_when = Some(expr);
+        } else if !when_holds(expr, &container.tags, None) {
+            return Ok(SwarmMaterialization {
+                empty_container: true,
+                ..Default::default()
+            });
         }
     }
 
@@ -155,22 +155,17 @@ pub(crate) fn materialize_swarm_container(
         env.gate_outputs,
     )?;
     let from_spec_tasks = resolved.from_spec_tasks;
-    let spec_task_map: BTreeMap<&str, (usize, &MachineTaskSpec)> = if from_spec_tasks {
-        env.ctx
-            .spec_tasks
-            .map(|tasks| {
-                tasks
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, t)| (t.task_ref.as_str(), (idx, t)))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        BTreeMap::new()
-    };
+    let spec_task_map: BTreeMap<&str, (usize, &MachineTaskSpec)> = env
+        .ctx
+        .spec_tasks
+        .filter(|_| from_spec_tasks)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(idx, t)| (t.task_ref.as_str(), (idx, t)))
+        .collect();
     let mut raw_items = resolved.items;
-    if from_spec_tasks && !spec_task_map.is_empty() {
+    if !spec_task_map.is_empty() {
         raw_items.sort_by_key(|item| {
             spec_task_map
                 .get(item.id.as_str())
@@ -180,22 +175,11 @@ pub(crate) fn materialize_swarm_container(
 
     let mut filtered_items = Vec::with_capacity(raw_items.len());
     for item in raw_items {
-        let spec_task = spec_task_map.get(item.id.as_str()).map(|(_, t)| *t);
-        if let Some(ref expr) = container_when_expr {
-            if per_item_when {
-                let tags = shard_tags(spec_task, &item.tags, &env.profile.tags)?;
-                let ctx = WhenEvalContext {
-                    tags: &tags,
-                    spec: env.ctx.spec_json,
-                    input: env.ctx.run_inputs,
-                    item: Some(&item.item),
-                    event: env.ctx.run_event,
-                    diff: env.ctx.diff_json,
-                    gates: Some(env.gate_outputs),
-                };
-                if !expr.eval_with(&ctx) {
-                    continue;
-                }
+        if let Some(expr) = item_when {
+            let spec_task = spec_task_map.get(item.id.as_str()).map(|(_, t)| *t);
+            let tags = shard_tags(spec_task, &item.tags, &env.profile.tags)?;
+            if !when_holds(expr, &tags, Some(&item.item)) {
+                continue;
             }
         }
         filtered_items.push(item);
@@ -257,16 +241,15 @@ pub(crate) fn materialize_swarm_container(
 
         let tags = shard_tags(spec_task, &shard.tags, &env.profile.tags)?;
 
-        let is_root_wave = if let Some(task) = spec_task {
-            task.depends_on
-                .iter()
-                .all(|dep| completed_empty_shards.contains(dep.depends_on_ref.as_str()))
-        } else {
-            shard
-                .depends_on
-                .iter()
-                .all(|dep| completed_empty_shards.contains(dep))
-        };
+        let dependencies = shard_dependencies(
+            run_id,
+            &task_ref,
+            spec_task,
+            &shard.depends_on,
+            &id_to_task_ref,
+            &completed_empty_shards,
+        );
+        let is_root_wave = dependencies.iter().all(|dep| dep.satisfied);
         let shard_ready = container_ready && is_root_wave && admitted_root_wave < max_concurrency;
 
         let (task_scope, task_extended_scope, task_invariants) = if let Some(task) = spec_task {
@@ -282,14 +265,14 @@ pub(crate) fn materialize_swarm_container(
             (shard.scope.clone(), Vec::new(), InvariantsState::default())
         };
 
-        let mut shard_input_obj = Map::new();
-        shard_input_obj.insert("item".into(), shard.item.clone());
-        if let Some(ref args) = shard.args {
-            shard_input_obj.insert("args".into(), args.clone());
-        }
-        if let Some(run_in) = env.ctx.run_inputs {
-            shard_input_obj.insert("run_inputs".into(), run_in.clone());
-        }
+        let shard_input_obj: Map<String, Value> = [
+            ("item", Some(&shard.item)),
+            ("args", shard.args.as_ref()),
+            ("run_inputs", env.ctx.run_inputs),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| Some((key.to_owned(), value?.clone())))
+        .collect();
         let shard_input_val = Value::Object(shard_input_obj);
         out.shard_inputs
             .push((task_node_id.clone(), shard_input_val.clone()));
@@ -337,7 +320,7 @@ pub(crate) fn materialize_swarm_container(
         let mut activated_child = false;
         for g in child_gates.iter() {
             let mode = EntryMode::Pending.child(shard_ready && !activated_child);
-            if append_gate_subtree(
+            activated_child |= append_gate_subtree(
                 env,
                 &owner,
                 &mut emit_state,
@@ -345,21 +328,17 @@ pub(crate) fn materialize_swarm_container(
                 Some(&task_node_id),
                 Vec::new(),
                 mode,
-            )? {
-                activated_child = true;
-            }
+            )?;
         }
         let has_open_child = out.added_nodes[shard_root_idx + 1..]
             .iter()
             .any(|n| !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled));
-        if !has_open_child {
+        if has_open_child {
+            any_open_shard = true;
+            admitted_root_wave += usize::from(shard_ready);
+        } else {
             out.added_nodes[shard_root_idx].complete();
             completed_empty_shards.insert(shard.id.clone());
-        } else {
-            any_open_shard = true;
-            if shard_ready {
-                admitted_root_wave += 1;
-            }
         }
 
         if let Some(task) = spec_task {
@@ -376,36 +355,47 @@ pub(crate) fn materialize_swarm_container(
                     updated_at: updated_at.clone(),
                 });
             }
-            for dep in &task.depends_on {
-                out.added_dependencies.push(TaskDependencyRecord {
-                    run_id: run_id.clone(),
-                    task_ref: task_ref.clone(),
-                    depends_on_workspace: dep.depends_on_workspace.clone(),
-                    depends_on_run_id: dep.depends_on_run_id.clone(),
-                    depends_on_ref: dep.depends_on_ref.clone(),
-                    satisfied: completed_empty_shards.contains(dep.depends_on_ref.as_str()),
-                });
-            }
-        } else {
-            for dep in &shard.depends_on {
-                let dep_ref = id_to_task_ref.get(dep).expect("topo_sort_shards").clone();
-                out.added_dependencies.push(TaskDependencyRecord {
-                    run_id: run_id.clone(),
-                    task_ref: task_ref.clone(),
-                    depends_on_workspace: ".".to_owned(),
-                    depends_on_run_id: run_id.clone(),
-                    depends_on_ref: dep_ref,
-                    satisfied: completed_empty_shards.contains(dep),
-                });
-            }
         }
+        out.added_dependencies.extend(dependencies);
     }
 
-    if !any_open_shard {
-        out.empty_container = true;
-    }
+    out.empty_container = !any_open_shard;
 
     Ok(out)
+}
+
+fn shard_dependencies(
+    run_id: &RunId,
+    task_ref: &TaskRef,
+    spec_task: Option<&MachineTaskSpec>,
+    shard_deps: &[String],
+    id_to_task_ref: &BTreeMap<String, TaskRef>,
+    completed_empty_shards: &BTreeSet<String>,
+) -> Vec<TaskDependencyRecord> {
+    let Some(task) = spec_task else {
+        return shard_deps
+            .iter()
+            .map(|dep| TaskDependencyRecord {
+                run_id: run_id.clone(),
+                task_ref: task_ref.clone(),
+                depends_on_workspace: ".".to_owned(),
+                depends_on_run_id: run_id.clone(),
+                depends_on_ref: id_to_task_ref.get(dep).expect("topo_sort_shards").clone(),
+                satisfied: completed_empty_shards.contains(dep),
+            })
+            .collect();
+    };
+    task.depends_on
+        .iter()
+        .map(|dep| TaskDependencyRecord {
+            run_id: run_id.clone(),
+            task_ref: task_ref.clone(),
+            depends_on_workspace: dep.depends_on_workspace.clone(),
+            depends_on_run_id: dep.depends_on_run_id.clone(),
+            depends_on_ref: dep.depends_on_ref.clone(),
+            satisfied: completed_empty_shards.contains(dep.depends_on_ref.as_str()),
+        })
+        .collect()
 }
 
 /// How an appended gate subtree enters the graph.

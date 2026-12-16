@@ -222,102 +222,103 @@ pub(super) fn resolve_preload_targets(
     source: &super::SourceOptions,
     gov_paths: Vec<String>,
 ) -> anyhow::Result<PreloadedTargets> {
-    let mode = request.resolved_mode();
-    if mode == ReadMode::Snippet {
-        let mut paths = gov_paths;
-        let mut snippet_ids = Vec::new();
-        let mut snippets = BTreeMap::new();
-        if let Some(c) = db {
-            let is_batch = request.paths.as_ref().is_some_and(|p| !p.is_empty());
-            let batch_paths = paths.clone();
-            let items: Vec<(String, &str, Option<&str>)> = if is_batch {
-                batch_paths
-                    .iter()
-                    .map(|p| {
-                        let sel = request.selector.as_deref().unwrap_or(p.as_str());
-                        (
-                            p.clone(),
-                            sel,
-                            request.selector.as_deref().map(|_| p.as_str()),
-                        )
-                    })
-                    .collect()
-            } else if let Some(sel) = request.selector.as_deref().or(request.path.as_deref()) {
-                let pf = request
-                    .path
-                    .as_deref()
-                    .filter(|_| request.selector.is_some());
-                vec![(String::new(), sel, pf)]
-            } else {
-                Vec::new()
-            };
-            for (key, sel, pf) in items {
-                match resolve_snippet_entry(root, adapter, c, sel, pf, page, source) {
-                    Ok(val) => {
-                        if let Some(id) = val["node"]["id"].as_str() {
-                            if !snippet_ids.iter().any(|s| s == id) {
-                                snippet_ids.push(id.to_owned());
-                            }
-                        }
-                        if let Some(sp) = val["node"]["path"].as_str() {
-                            if !paths.iter().any(|existing| existing == sp) {
-                                paths.push(sp.to_owned());
-                            }
-                        }
-                        snippets.insert(key, Ok(val));
-                    }
-                    Err(e) if is_batch => {
-                        snippets.insert(key, Err(e.to_string()));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
+    let mut targets = PreloadedTargets {
+        gov_paths,
+        snippet_ids: Vec::new(),
+        search_files: BTreeMap::new(),
+        snippets: BTreeMap::new(),
+    };
+    match (request.resolved_mode(), db) {
+        (ReadMode::Snippet, Some(db)) => {
+            preload_snippets(root, adapter, db, request, page, source, &mut targets)?;
         }
-        return Ok(PreloadedTargets {
-            gov_paths: paths,
-            snippet_ids,
-            search_files: BTreeMap::new(),
-            snippets,
-        });
+        (ReadMode::Search, _) => preload_search_scope(root, adapter, &mut targets),
+        _ => {}
     }
-    if mode != ReadMode::Search {
-        return Ok(PreloadedTargets {
-            gov_paths,
-            snippet_ids: Vec::new(),
-            search_files: BTreeMap::new(),
-            snippets: BTreeMap::new(),
-        });
+    Ok(targets)
+}
+
+/// Resolves each requested snippet selector up front, recording its node id and file for governance preload.
+fn preload_snippets(
+    root: &Path,
+    adapter: &Adapter,
+    db: &CodeMapReader,
+    request: &super::ReadRequest,
+    page: &super::QueryOptions,
+    source: &super::SourceOptions,
+    targets: &mut PreloadedTargets,
+) -> anyhow::Result<()> {
+    let is_batch = request.paths.as_ref().is_some_and(|p| !p.is_empty());
+    let selector = request.selector.as_deref();
+    let batch_paths = targets.gov_paths.clone();
+    let items: Vec<(String, &str, Option<&str>)> = if is_batch {
+        batch_paths
+            .iter()
+            .map(|p| {
+                (
+                    p.clone(),
+                    selector.unwrap_or(p),
+                    selector.map(|_| p.as_str()),
+                )
+            })
+            .collect()
+    } else if let Some(sel) = selector.or(request.path.as_deref()) {
+        let path_filter = request.path.as_deref().filter(|_| selector.is_some());
+        vec![(String::new(), sel, path_filter)]
+    } else {
+        Vec::new()
+    };
+    for (key, sel, path_filter) in items {
+        let val = match resolve_snippet_entry(root, adapter, db, sel, path_filter, page, source) {
+            Ok(val) => val,
+            Err(e) if is_batch => {
+                targets.snippets.insert(key, Err(e.to_string()));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        let node = &val["node"];
+        if let Some(id) = node["id"]
+            .as_str()
+            .filter(|id| !targets.snippet_ids.iter().any(|s| s == id))
+        {
+            targets.snippet_ids.push(id.to_owned());
+        }
+        if let Some(path) = node["path"]
+            .as_str()
+            .filter(|p| !targets.gov_paths.iter().any(|e| e == p))
+        {
+            targets.gov_paths.push(path.to_owned());
+        }
+        targets.snippets.insert(key, Ok(val));
     }
-    let scope_inputs = if gov_paths.is_empty() {
+    Ok(())
+}
+
+/// Expands directory and glob search scopes into their admitted files, keeping plain file scopes as given.
+fn preload_search_scope(root: &Path, adapter: &Adapter, targets: &mut PreloadedTargets) {
+    let scope_inputs = if targets.gov_paths.is_empty() {
         vec![String::from(".")]
     } else {
-        gov_paths
+        std::mem::take(&mut targets.gov_paths)
     };
-    let mut out = Vec::new();
-    let mut search_files = BTreeMap::new();
-    for raw in &scope_inputs {
-        if !is_directory_or_glob_search(root, adapter, raw) {
-            if !out.contains(raw) {
-                out.push(raw.clone());
+    for raw in scope_inputs {
+        if !is_directory_or_glob_search(root, adapter, &raw) {
+            if !targets.gov_paths.contains(&raw) {
+                targets.gov_paths.push(raw);
             }
             continue;
         }
-        let Ok(files) = walk_search_scope_files(root, adapter, raw) else {
+        let Ok(files) = walk_search_scope_files(root, adapter, &raw) else {
             continue;
         };
         for file in &files {
-            if !out.contains(&file.display_path) {
-                out.push(file.display_path.clone());
+            if !targets.gov_paths.contains(&file.display_path) {
+                targets.gov_paths.push(file.display_path.clone());
             }
         }
-        search_files.insert(raw.clone(), files);
+        targets.search_files.insert(raw, files);
     }
-    Ok(PreloadedTargets {
-        gov_paths: out,
-        snippet_ids: Vec::new(),
-        search_files,
-        snippets: BTreeMap::new(),
-    })
 }
 
 pub(super) struct HashingReader<R> {
@@ -435,109 +436,78 @@ pub(super) fn build_pre_edit_shield(
         .unwrap_or(0);
     let is_protected = gov.is_some_and(|g| g.protected);
     let role = acdd_core::file_roles::classify_path(path);
-    let is_archive = role.is_archive();
-    let is_doc = role.is_doc();
-    let mut parts: Vec<String> = Vec::new();
-    match mode {
+    let flag = |on: bool, name: &str| on.then(|| name.to_owned());
+    let list = |label: &str, items: &[&str]| {
+        (!items.is_empty()).then(|| format!("{label}={}", items.join(",")))
+    };
+    let callers_part = (callers > 0).then(|| format!("callers={callers}"));
+    let parts: Vec<String> = match mode {
         ReadMode::Outline => {
-            if is_protected {
-                parts.push("protected".into());
-            }
-            if is_archive {
-                parts.push("archive".into());
-            }
-            if !zones.is_empty() {
-                parts.push(format!("zones={}", zones.join(",")));
-            }
-            if !arch_rules.is_empty() {
-                parts.push(format!("rules={}", arch_rules.join(",")));
-            }
             let inv_ids: Vec<&str> = gov
                 .map(|g| g.invariants.iter().map(|i| i.id.as_str()).take(3).collect())
                 .unwrap_or_default();
-            if !inv_ids.is_empty() {
-                parts.push(format!("inv={}", inv_ids.join(",")));
-            }
-            if callers > 0 {
-                parts.push(format!("callers={callers}"));
-            }
+            vec![
+                flag(is_protected, "protected"),
+                flag(role.is_archive(), "archive"),
+                list("zones", &zones),
+                list("rules", &arch_rules),
+                list("inv", &inv_ids),
+                callers_part,
+            ]
         }
         ReadMode::Snippet => {
-            if callers > 0 {
-                parts.push(format!("callers={callers}"));
-            }
-            if impls > 0 {
+            let impls_part = (impls > 0).then(|| {
                 let sibs: Vec<&str> = pulse_str_list(pulse, "trait_siblings")
                     .into_iter()
                     .take(3)
                     .collect();
-                parts.push(if sibs.is_empty() {
+                if sibs.is_empty() {
                     format!("impls={impls}")
                 } else {
                     format!("impls={impls} ({})", sibs.join(","))
-                });
-            }
-            if let Some(g) = gov {
-                let tests: Vec<&str> = g
-                    .covering_tests
-                    .iter()
-                    .map(String::as_str)
-                    .take(2)
-                    .collect();
-                if !tests.is_empty() {
-                    parts.push(format!("tests={}", tests.join(",")));
                 }
-                let inv_items: Vec<String> = g
-                    .invariants
-                    .iter()
-                    .take(2)
-                    .map(|i| match i.rule.as_deref().filter(|r| !r.is_empty()) {
-                        Some(r) => format!("{}: {}", i.id, r.chars().take(60).collect::<String>()),
-                        None => i.id.clone(),
-                    })
-                    .collect();
-                if !inv_items.is_empty() {
-                    parts.push(format!("inv={}", inv_items.join("; ")));
-                }
-            }
-            if !arch_rules.is_empty() {
-                parts.push(format!("rules={}", arch_rules.join(",")));
-            }
+            });
+            let tests: Vec<&str> = gov
+                .map(|g| {
+                    g.covering_tests
+                        .iter()
+                        .map(String::as_str)
+                        .take(2)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let inv_items: Vec<String> = gov
+                .into_iter()
+                .flat_map(|g| g.invariants.iter().take(2))
+                .map(|i| match i.rule.as_deref().filter(|r| !r.is_empty()) {
+                    Some(r) => format!("{}: {}", i.id, r.chars().take(60).collect::<String>()),
+                    None => i.id.clone(),
+                })
+                .collect();
+            vec![
+                callers_part,
+                impls_part,
+                list("tests", &tests),
+                (!inv_items.is_empty()).then(|| format!("inv={}", inv_items.join("; "))),
+                list("rules", &arch_rules),
+            ]
         }
-        ReadMode::Lines => {
-            if is_protected {
-                parts.push("protected".into());
-            }
-            if is_archive {
-                parts.push("archive".into());
-            }
-            if is_doc {
-                parts.push("docs".into());
-            }
-            if let Some(footer) = footer_hint {
-                parts.push(footer.to_owned());
-            }
-            if !arch_rules.is_empty() {
-                parts.push(format!("rules={}", arch_rules.join(",")));
-            }
-        }
-        ReadMode::Search => {
-            if !zones.is_empty() {
-                parts.push(format!("zones={}", zones.join(",")));
-            }
-            if !arch_rules.is_empty() {
-                parts.push(format!("rules={}", arch_rules.join(",")));
-            }
-        }
-        ReadMode::Delta => {
-            if let Some(n) = value
-                .pointer("/edit_pulse/findings")
-                .and_then(Value::as_u64)
-            {
-                parts.push(format!("edit_pulse={n} findings"));
-            }
-        }
-        ReadMode::Auto | ReadMode::Raw => {}
+        ReadMode::Lines => vec![
+            flag(is_protected, "protected"),
+            flag(role.is_archive(), "archive"),
+            flag(role.is_doc(), "docs"),
+            footer_hint.map(str::to_owned),
+            list("rules", &arch_rules),
+        ],
+        ReadMode::Search => vec![list("zones", &zones), list("rules", &arch_rules)],
+        ReadMode::Delta => vec![value
+            .pointer("/edit_pulse/findings")
+            .and_then(Value::as_u64)
+            .map(|n| format!("edit_pulse={n} findings"))],
+        ReadMode::Auto | ReadMode::Raw => Vec::new(),
     }
+    .into_iter()
+    .flatten()
+    .collect();
     (!parts.is_empty()).then(|| truncate_utf8_bytes(&parts.join(" | "), PRE_EDIT_SHIELD_MAX_BYTES))
 }

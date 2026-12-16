@@ -1,356 +1,24 @@
-use crate::ast::syntax::{
-    collect, field, strip_outer_parentheses, text, BitStack, ScopeBindings, ScopeVisitor,
-    SyntaxCollector,
+mod annotations;
+mod expr;
+mod type_imports;
+
+use annotations::{
+    annotation, annotation_reference_positions, extract_python_callback_params,
+    record_python_lambda_callback_params,
 };
+pub(super) use expr::{call_value_depth, value_depth};
+use expr::{literal_value, receiver_call};
+pub(crate) use type_imports::AliasWrites;
+use type_imports::type_only_imports;
+
+use crate::ast::syntax::{collect, field, text, ScopeBindings, ScopeVisitor, SyntaxCollector};
 use crate::languages::support::value_flow_core::{ScopeFrameFlags, ValueFlowCollectorCore};
 use crate::languages::types::source_end;
 use crate::semantic::{
-    AnnotationReferenceFact, CollectionElementFact, GuardImportFact, SourcePosition, TypeExpr,
-    TypeOnlyImportFact, ValueExpr, ValueFlowFacts,
+    CollectionElementFact, SourcePosition, TypeExpr, ValueExpr, ValueFlowFacts,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use tree_sitter::Node;
-
-pub(crate) struct AliasWrites {
-    writes: HashMap<String, (usize, bool)>,
-    active: BitStack,
-}
-impl AliasWrites {
-    pub(crate) fn new() -> Self {
-        Self {
-            writes: Default::default(),
-            active: BitStack::new(),
-        }
-    }
-    fn targets(
-        node: Node<'_>,
-        source: &str,
-        alias: bool,
-        writes: &mut std::collections::HashMap<String, (usize, bool)>,
-    ) {
-        if node.kind() == "identifier" {
-            let name = text(node, source);
-            if let Some(entry) = writes.get_mut(name) {
-                entry.0 += 1;
-                entry.1 &= alias;
-            } else {
-                writes.insert(name.to_owned(), (1, alias));
-            }
-        } else if matches!(
-            node.kind(),
-            "tuple_pattern"
-                | "list_pattern"
-                | "pattern_list"
-                | "list_splat_pattern"
-                | "dictionary_splat_pattern"
-                | "expression_list"
-        ) {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                Self::targets(child, source, false, writes);
-            }
-        }
-    }
-    pub(crate) fn enter_with_kind(&mut self, node: Node<'_>, kind: &str, source: &str) {
-        let active = self.active.last().unwrap_or(true)
-            && !matches!(kind, "function_definition" | "class_definition" | "lambda");
-        self.active.push(active);
-        if !active {
-            return;
-        }
-        let (target, alias) = match kind {
-            "assignment" => (
-                node.child_by_field_name("left"),
-                super::common::type_alias(node, source),
-            ),
-            "augmented_assignment" | "for_statement" => (node.child_by_field_name("left"), false),
-            "named_expression" => (node.child_by_field_name("name"), false),
-            "as_pattern" => (node.child_by_field_name("alias"), false),
-            _ => (None, false),
-        };
-        if let Some(target) = target {
-            Self::targets(target, source, alias, &mut self.writes);
-        }
-        if kind == "delete_statement" {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                Self::targets(child, source, false, &mut self.writes);
-            }
-        }
-        if matches!(kind, "import_statement" | "import_from_statement") {
-            import_aliases(node, source, |bound| {
-                let entry = self.writes.entry(bound.to_owned()).or_insert((0, true));
-                entry.0 += 1;
-                entry.1 = false;
-            });
-        }
-    }
-    pub(crate) fn exit(&mut self) {
-        self.active.pop();
-    }
-    pub(crate) fn aliases(&self) -> HashSet<String> {
-        self.writes
-            .iter()
-            .filter(|(_, (count, alias))| *count == 1 && *alias)
-            .map(|(name, _)| name.clone())
-            .collect()
-    }
-}
-
-fn annotation_reference_positions(node: Node<'_>, source: &str, facts: &mut ValueFlowFacts) {
-    let mut stack = vec![node];
-    while let Some(current) = stack.pop() {
-        let is_reference = match current.kind() {
-            "scoped_type_identifier" | "attribute" => true,
-            "type_identifier" | "identifier" => {
-                !matches!(
-                    text(current, source),
-                    "_" | "self" | "cls" | "this" | "true" | "false" | "None" | "nil" | "null"
-                ) && !text(current, source).starts_with('\'')
-            }
-            _ => false,
-        };
-        if is_reference {
-            let start = current.start_position();
-            facts.push(AnnotationReferenceFact {
-                expression: text(current, source).to_owned(),
-                value_query: false,
-                position: SourcePosition {
-                    line: start.row + 1,
-                    column: start.column,
-                },
-            });
-        } else {
-            let mut cursor = current.walk();
-            for child in current.named_children(&mut cursor) {
-                stack.push(child);
-            }
-        }
-    }
-}
-
-/// Each name an `import_statement` or `import_from_statement` binds: its alias, else the imported name (the
-/// first dotted segment for a plain `import`).
-fn import_aliases(node: Node<'_>, source: &str, mut emit: impl FnMut(&str)) {
-    let mut cursor = node.walk();
-    for child in node.children_by_field_name("name", &mut cursor) {
-        let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
-        let alias = field(child, source, "alias").unwrap_or_else(|| {
-            if node.kind() == "import_statement" {
-                name.split('.').next().unwrap_or(name)
-            } else {
-                name
-            }
-        });
-        emit(alias);
-    }
-}
-
-fn type_only_imports(module: Node<'_>, source: &str) -> Vec<TypeOnlyImportFact> {
-    fn target_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
-        if matches!(node.kind(), "identifier" | "attribute") {
-            names.insert(text(node, source).to_owned());
-        } else if matches!(
-            node.kind(),
-            "tuple_pattern" | "list_pattern" | "pattern_list"
-        ) {
-            let mut cursor = node.walk();
-            for child in node.named_children(&mut cursor) {
-                target_names(child, source, names);
-            }
-        }
-    }
-
-    fn written_names(node: Node<'_>, source: &str, names: &mut HashSet<String>) {
-        match node.kind() {
-            "function_definition" | "class_definition" => {
-                if let Some(name) = field(node, source, "name") {
-                    names.insert(name.to_owned());
-                }
-                return;
-            }
-            "import_from_statement" | "import_statement" => {
-                import_aliases(node, source, |alias| {
-                    names.insert(alias.to_owned());
-                });
-                return;
-            }
-            "assignment" | "augmented_assignment" | "for_statement" => {
-                if let Some(target) = node.child_by_field_name("left") {
-                    target_names(target, source, names);
-                }
-            }
-            "named_expression" => {
-                if let Some(target) = node.child_by_field_name("name") {
-                    target_names(target, source, names);
-                }
-            }
-            "as_pattern" => {
-                if let Some(target) = node.child_by_field_name("alias") {
-                    target_names(target, source, names);
-                }
-            }
-            "delete_statement" => {
-                let mut cursor = node.walk();
-                for target in node.named_children(&mut cursor) {
-                    target_names(target, source, names);
-                }
-            }
-            _ => {}
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            written_names(child, source, names);
-        }
-    }
-
-    fn guarded_imports(
-        node: Node<'_>,
-        source: &str,
-        guard: Option<&GuardImportFact>,
-        output: &mut Vec<TypeOnlyImportFact>,
-    ) {
-        match node.kind() {
-            "import_from_statement" | "import_statement" => {
-                import_aliases(node, source, |alias| {
-                    output.push(TypeOnlyImportFact {
-                        alias: alias.to_owned(),
-                        position: crate::languages::types::source_start(node),
-                        guard_import: guard.cloned(),
-                    });
-                });
-            }
-            "function_definition" | "class_definition" => {}
-            _ => {
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    guarded_imports(
-                        child,
-                        source,
-                        guard.filter(|_| node.kind() == "block"),
-                        output,
-                    );
-                }
-            }
-        }
-    }
-
-    fn nested_guards(
-        node: Node<'_>,
-        source: &str,
-        known: &HashSet<String>,
-        output: &mut Vec<TypeOnlyImportFact>,
-    ) {
-        if node.kind() == "if_statement" {
-            if let Some(condition) = field(node, source, "condition") {
-                let condition = condition.trim();
-                if condition == "TYPE_CHECKING"
-                    || condition.ends_with(".TYPE_CHECKING")
-                    || known.contains(condition)
-                {
-                    if let Some(consequence) = node.child_by_field_name("consequence") {
-                        guarded_imports(consequence, source, None, output);
-                    }
-                    return;
-                }
-            }
-        }
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            nested_guards(child, source, known, output);
-        }
-    }
-
-    let mut known_guards = HashSet::new();
-    let mut safe_guards: HashMap<String, GuardImportFact> = HashMap::new();
-    let mut output = Vec::new();
-    let mut cursor = module.walk();
-    for statement in module.named_children(&mut cursor) {
-        if !safe_guards.is_empty() {
-            let mut writes = HashSet::new();
-            written_names(statement, source, &mut writes);
-            safe_guards.retain(|guard, _| {
-                !writes.contains(guard)
-                    && !writes.contains(guard.split('.').next().unwrap_or(guard.as_str()))
-            });
-        }
-        match statement.kind() {
-            "import_from_statement"
-                if matches!(
-                    field(statement, source, "module_name"),
-                    Some("typing" | "typing_extensions")
-                ) =>
-            {
-                let mut names = statement.walk();
-                for child in statement.children_by_field_name("name", &mut names) {
-                    if field(child, source, "name").unwrap_or_else(|| text(child, source))
-                        == "TYPE_CHECKING"
-                    {
-                        let alias = field(child, source, "alias").unwrap_or("TYPE_CHECKING");
-                        known_guards.insert(alias.to_owned());
-                        safe_guards.insert(
-                            alias.to_owned(),
-                            GuardImportFact {
-                                alias: alias.to_owned(),
-                                position: crate::languages::types::source_start(statement),
-                            },
-                        );
-                    }
-                }
-            }
-            "import_statement" => {
-                let mut names = statement.walk();
-                for child in statement.children_by_field_name("name", &mut names) {
-                    let name = field(child, source, "name").unwrap_or_else(|| text(child, source));
-                    if matches!(name, "typing" | "typing_extensions") {
-                        let alias = field(child, source, "alias").unwrap_or(name);
-                        let guard = format!("{alias}.TYPE_CHECKING");
-                        known_guards.insert(guard.clone());
-                        safe_guards.insert(
-                            guard,
-                            GuardImportFact {
-                                alias: alias.to_owned(),
-                                position: crate::languages::types::source_start(statement),
-                            },
-                        );
-                    }
-                }
-            }
-            "if_statement" => {
-                if let Some(condition) = field(statement, source, "condition") {
-                    let condition = condition.trim();
-                    if condition == "TYPE_CHECKING"
-                        || condition.ends_with(".TYPE_CHECKING")
-                        || known_guards.contains(condition)
-                    {
-                        if let Some(consequence) = statement.child_by_field_name("consequence") {
-                            guarded_imports(
-                                consequence,
-                                source,
-                                safe_guards.get(condition),
-                                &mut output,
-                            );
-                        }
-                    } else {
-                        nested_guards(statement, source, &known_guards, &mut output);
-                    }
-                }
-            }
-            "function_definition"
-            | "class_definition"
-            | "decorated_definition"
-            | "try_statement"
-            | "with_statement"
-            | "for_statement"
-            | "while_statement"
-            | "match_statement" => {
-                nested_guards(statement, source, &known_guards, &mut output);
-            }
-            _ => {}
-        }
-    }
-    output
-}
 
 fn direct_branch_end(node: Node<'_>) -> Option<SourcePosition> {
     let statement = node.parent()?;
@@ -375,366 +43,6 @@ fn direct_branch_end(node: Node<'_>) -> Option<SourcePosition> {
         parent
     };
     matches!(enclosing.kind(), "function_definition" | "module").then(|| source_end(body))
-}
-
-fn static_name(node: Node<'_>) -> bool {
-    node.kind() == "identifier"
-        || (node.kind() == "attribute"
-            && node.child_by_field_name("object").is_some_and(static_name)
-            && node
-                .child_by_field_name("attribute")
-                .is_some_and(|member| member.kind() == "identifier"))
-}
-
-pub(crate) use super::common::split_python_pipe_types;
-
-fn parse_annotation_generic(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    remaining: &mut usize,
-    parse_fn: fn(Node<'_>, &str, usize, &mut usize) -> TypeExpr,
-) -> TypeExpr {
-    let base = if node.kind() == "subscript" {
-        node.child_by_field_name("value")
-    } else {
-        node.named_child(0)
-    };
-    let Some(base) = base.filter(|base| static_name(*base)) else {
-        return TypeExpr::Unknown;
-    };
-    let base = text(base, source);
-    if base.len() > 256 {
-        return TypeExpr::Unknown;
-    }
-    let mut cursor = node.walk();
-    let arguments: Vec<_> = if node.kind() == "subscript" {
-        let subs: Vec<_> = node
-            .children_by_field_name("subscript", &mut cursor)
-            .collect();
-        if subs.len() == 1 && subs[0].kind() == "tuple" {
-            let mut tuple_cursor = subs[0].walk();
-            subs[0].named_children(&mut tuple_cursor).collect()
-        } else {
-            subs
-        }
-    } else {
-        let Some(parameters) = node.named_child(1) else {
-            return TypeExpr::Unknown;
-        };
-        parameters.named_children(&mut cursor).collect()
-    };
-    if arguments.is_empty() || arguments.len() > *remaining {
-        return TypeExpr::Unknown;
-    }
-    let args = arguments
-        .into_iter()
-        .map(|arg| parse_fn(arg, source, depth + 1, remaining))
-        .collect();
-    TypeExpr::Applied {
-        base: base.to_owned(),
-        args,
-    }
-}
-
-fn parse_annotation_pipe_union(
-    node: Node<'_>,
-    source: &str,
-    depth: usize,
-    remaining: &mut usize,
-    parse_fn: fn(Node<'_>, &str, usize, &mut usize) -> TypeExpr,
-) -> Option<TypeExpr> {
-    let mut operands = Vec::new();
-    let mut stack = vec![node];
-    while let Some(curr) = stack.pop() {
-        if curr.kind() == "binary_operator"
-            && curr
-                .child_by_field_name("operator")
-                .is_some_and(|op| text(op, source) == "|")
-        {
-            if let Some(right) = curr.child_by_field_name("right") {
-                stack.push(right);
-            }
-            if let Some(left) = curr.child_by_field_name("left") {
-                stack.push(left);
-            }
-        } else if curr.kind() == "parenthesized_expression" {
-            if let Some(inner) = curr.named_child(0) {
-                stack.push(inner);
-            } else {
-                operands.push(curr);
-            }
-        } else {
-            operands.push(curr);
-        }
-    }
-    if !operands.is_empty() && operands.len() <= *remaining {
-        let args = operands
-            .into_iter()
-            .map(|arg| parse_fn(arg, source, depth + 1, remaining))
-            .collect();
-        Some(TypeExpr::Applied {
-            base: "Union".to_owned(),
-            args,
-        })
-    } else {
-        None
-    }
-}
-
-fn annotation(node: Node<'_>, source: &str) -> TypeExpr {
-    fn parse(node: Node<'_>, source: &str, depth: usize, remaining: &mut usize) -> TypeExpr {
-        if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH || *remaining == 0 {
-            return TypeExpr::Unknown;
-        }
-        *remaining -= 1;
-        if node.kind() == "type" {
-            return node.named_child(0).map_or(TypeExpr::Unknown, |child| {
-                parse(child, source, depth + 1, remaining)
-            });
-        }
-        if matches!(node.kind(), "generic_type" | "subscript") {
-            return parse_annotation_generic(node, source, depth, remaining, parse);
-        }
-        if node.kind() == "parenthesized_expression" {
-            if let Some(inner) = node.named_child(0) {
-                return parse(inner, source, depth, remaining);
-            }
-        }
-        if node.kind() == "binary_operator"
-            && node
-                .child_by_field_name("operator")
-                .is_some_and(|op| text(op, source) == "|")
-        {
-            if let Some(union_ty) =
-                parse_annotation_pipe_union(node, source, depth, remaining, parse)
-            {
-                return union_ty;
-            }
-        }
-        let value = text(node, source).trim();
-        let value = value
-            .strip_prefix('\'')
-            .and_then(|value| value.strip_suffix('\''))
-            .or_else(|| {
-                value
-                    .strip_prefix('"')
-                    .and_then(|value| value.strip_suffix('"'))
-            })
-            .unwrap_or(value);
-        let value = strip_outer_parentheses(value);
-        if let Some(parts) = split_python_pipe_types(value) {
-            if parts.len() >= 2 && parts.len() <= *remaining {
-                let args = parts
-                    .into_iter()
-                    .map(|part| TypeExpr::Named {
-                        name: strip_outer_parentheses(part).to_owned(),
-                    })
-                    .collect();
-                return TypeExpr::Applied {
-                    base: "Union".to_owned(),
-                    args,
-                };
-            }
-        }
-        if !value.is_empty()
-            && value.len() <= 256
-            && value.split('.').all(|part| {
-                !part.is_empty()
-                    && part.chars().enumerate().all(|(i, c)| {
-                        c == '_'
-                            || if i == 0 {
-                                c.is_alphabetic()
-                            } else {
-                                c.is_alphanumeric()
-                            }
-                    })
-            })
-        {
-            TypeExpr::Named {
-                name: value.to_owned(),
-            }
-        } else {
-            TypeExpr::Unknown
-        }
-    }
-    parse(node, source, 0, &mut 32)
-}
-
-fn literal_value(node: Node<'_>, source: &str) -> Option<ValueExpr> {
-    if node.kind() == "string" {
-        let bytes = node
-            .named_child(0)
-            .filter(|start| start.kind() == "string_start")
-            .and_then(|start| text(start, source).split(['\'', '"']).next())
-            .is_some_and(|prefix| prefix.bytes().any(|b| matches!(b, b'b' | b'B')));
-        return Some(ValueExpr::Construct {
-            callee: if bytes { "b\"\"" } else { "\"\"" }.to_owned(),
-        });
-    }
-    let kind = if node.kind() == "dictionary" {
-        "dict"
-    } else {
-        node.kind()
-    };
-    crate::semantic::python_literal_constructor(kind).map(|callee| ValueExpr::Construct {
-        callee: callee.to_owned(),
-    })
-}
-
-pub(super) fn valid_super_arguments(arguments: Node<'_>, source: &str) -> bool {
-    let mut cursor = arguments.walk();
-    let mut args = arguments.named_children(&mut cursor);
-    let Some(first) = args.next() else {
-        return true;
-    };
-    let Some(second) = args.next() else {
-        return false;
-    };
-    args.next().is_none()
-        && static_name(first)
-        && second.kind() == "identifier"
-        && matches!(text(second, source), "self" | "cls")
-}
-
-fn attribute_chain<'tree>(mut node: Node<'tree>, source: &str) -> Option<(Node<'tree>, String)> {
-    let mut members = Vec::new();
-    while node.kind() == "attribute" {
-        if members.len() >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
-            return None;
-        }
-        let member = node
-            .child_by_field_name("attribute")
-            .filter(|member| member.kind() == "identifier")?;
-        members.push(text(member, source));
-        node = node.child_by_field_name("object")?;
-    }
-    (!members.is_empty()).then(|| {
-        members.reverse();
-        (node, members.join("."))
-    })
-}
-
-fn receiver_call(receiver: ValueExpr, callee: impl Into<String>, node: Node<'_>) -> ValueExpr {
-    if matches!(receiver, ValueExpr::Unknown) {
-        return ValueExpr::Unknown;
-    }
-    ValueExpr::Call {
-        callee: callee.into(),
-        site: Some(crate::semantic::CallSiteEvidence {
-            position: crate::languages::types::source_start(node),
-            receiver: Some(Box::new(receiver)),
-            arguments: Vec::new(),
-        }),
-    }
-}
-
-pub(super) fn call_value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
-    if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
-        return ValueExpr::Unknown;
-    }
-    let Some(callee) = node.child_by_field_name("function") else {
-        return ValueExpr::Unknown;
-    };
-    if static_name(callee) {
-        let name = text(callee, source);
-        if name == "super"
-            && !node
-                .child_by_field_name("arguments")
-                .is_some_and(|args| valid_super_arguments(args, source))
-        {
-            return ValueExpr::Unknown;
-        }
-        return ValueExpr::Call {
-            callee: name.to_owned(),
-            site: None,
-        };
-    }
-    if callee.kind() == "call" {
-        return receiver_call(
-            call_value_depth(callee, source, depth + 1),
-            "__call__",
-            node,
-        );
-    }
-    if callee.kind() != "attribute" {
-        return ValueExpr::Unknown;
-    }
-    let Some((base, member_chain)) = attribute_chain(callee, source) else {
-        return ValueExpr::Unknown;
-    };
-    receiver_call(value_depth(base, source, depth + 1), member_chain, node)
-}
-
-pub(super) fn value_depth(node: Node<'_>, source: &str, depth: usize) -> ValueExpr {
-    if depth >= crate::languages::types::MAX_VALUE_FLOW_TYPE_DEPTH {
-        return ValueExpr::Unknown;
-    }
-    if let Some(literal) = literal_value(node, source) {
-        return literal;
-    }
-    match node.kind() {
-        "parenthesized_expression" => node.named_child(0).map_or(ValueExpr::Unknown, |inner| {
-            value_depth(inner, source, depth + 1)
-        }),
-        "identifier" => ValueExpr::Alias {
-            name: text(node, source).to_owned(),
-        },
-        "await" => node
-            .named_child(0)
-            .map_or(ValueExpr::Unknown, |expression| ValueExpr::Await {
-                value: Box::new(value_depth(expression, source, depth + 1)),
-            }),
-        "call" => call_value_depth(node, source, depth + 1),
-        "binary_operator" => {
-            let Some(op) = node.child_by_field_name("operator") else {
-                return ValueExpr::Unknown;
-            };
-            if text(op, source) != "/" {
-                return ValueExpr::Unknown;
-            }
-            let Some(left) = node.child_by_field_name("left") else {
-                return ValueExpr::Unknown;
-            };
-            receiver_call(value_depth(left, source, depth + 1), "__truediv__", node)
-        }
-        "subscript" => {
-            let mut cursor = node.walk();
-            let has_slice = node
-                .children_by_field_name("subscript", &mut cursor)
-                .any(|child| child.kind() == "slice");
-            if !has_slice {
-                return ValueExpr::Unknown;
-            }
-            let Some(object) = node.child_by_field_name("value") else {
-                return ValueExpr::Unknown;
-            };
-            receiver_call(value_depth(object, source, depth + 1), "__slice__", node)
-        }
-        "attribute" => {
-            let Some(object) = node.child_by_field_name("object") else {
-                return ValueExpr::Unknown;
-            };
-            let Some(member) = field(node, source, "attribute") else {
-                return ValueExpr::Unknown;
-            };
-            if static_name(object) {
-                return ValueExpr::Field {
-                    receiver: text(object, source).to_owned(),
-                    member: member.to_owned(),
-                };
-            }
-            let receiver = value_depth(object, source, depth + 1);
-            if matches!(receiver, ValueExpr::Unknown) {
-                return ValueExpr::Unknown;
-            }
-            ValueExpr::Project {
-                value: Box::new(receiver),
-                member: member.to_owned(),
-            }
-        }
-        _ => ValueExpr::Unknown,
-    }
 }
 
 fn direct_assignment<'tree>(
@@ -1187,24 +495,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         self.enter_with_kind(node, node.kind());
     }
 
-    pub(crate) fn enter_with_kind(&mut self, node: Node<'tree>, kind: &str) {
-        if let Some(aliases) = &mut self.aliases {
-            aliases.enter_with_kind(node, kind, self.source);
-        }
-        let prev = self.core.scope_state().current_or_default();
-        let is_body = self.body == Some(node);
-        let active = is_body || prev.is_active();
-        let conditional = if is_body {
-            false
-        } else {
-            prev.is_branch_conditional()
-        };
-        let collect_facts = is_body || prev.collects_facts();
-        let lexical_scope = is_body || prev.is_lexical_scope();
-        if !active {
-            self.core.scope_state_mut().push(ScopeFrameFlags::new());
-            return;
-        }
+    fn track_body_return_position(&mut self, node: Node<'tree>, kind: &str, is_body: bool) {
         if is_body {
             self.body_depth = Some(self.core.scope_state().depth());
         }
@@ -1217,38 +508,29 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             }
             self.return_last = Some(node);
         }
+    }
+
+    pub(crate) fn enter_with_kind(&mut self, node: Node<'tree>, kind: &str) {
+        if let Some(aliases) = &mut self.aliases {
+            aliases.enter_with_kind(node, kind, self.source);
+        }
+        let prev = self.core.scope_state().current_or_default();
+        let is_body = self.body == Some(node);
+        let active = is_body || prev.is_active();
+        let conditional = !is_body && prev.is_branch_conditional();
+        let collect_facts = is_body || prev.collects_facts();
+        let lexical_scope = is_body || prev.is_lexical_scope();
+        if !active {
+            self.core.scope_state_mut().push(ScopeFrameFlags::new());
+            return;
+        }
+        self.track_body_return_position(node, kind, is_body);
         if self.collect_summary {
             self.record_enter_summary(node, lexical_scope);
         }
 
         let nested_scope = matches!(kind, "function_definition" | "class_definition" | "lambda");
-        if !self.local_scope
-            && !self.class_scope
-            && matches!(kind, "assignment" | "type_alias_statement")
-            && super::common::type_alias(node, self.source)
-        {
-            self.core.scope_state_mut().push(
-                ScopeFrameFlags::new().with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
-            );
-            return;
-        }
-        if collect_facts
-            && self.local_scope
-            && matches!(kind, "function_definition" | "class_definition")
-        {
-            if let Some(name) = node.child_by_field_name("name") {
-                self.bind(name, ValueExpr::Unknown, source_end(node), conditional);
-            }
-        }
-        if (collect_facts && nested_scope) || (!collect_facts && !self.collect_summary) {
-            self.core.scope_state_mut().push(
-                ScopeFrameFlags::new()
-                    .with(
-                        ScopeFrameFlags::ACTIVE,
-                        collect_facts && self.collect_summary && self.collect_return_summary,
-                    )
-                    .with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
-            );
+        if self.try_enter_skipped_frame(node, kind, collect_facts, nested_scope, conditional) {
             return;
         }
         let conditional = conditional
@@ -1282,6 +564,46 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                     lexical_scope && !nested_scope,
                 ),
         );
+    }
+
+    fn try_enter_skipped_frame(
+        &mut self,
+        node: Node<'tree>,
+        kind: &str,
+        collect_facts: bool,
+        nested_scope: bool,
+        conditional: bool,
+    ) -> bool {
+        if !self.local_scope
+            && !self.class_scope
+            && matches!(kind, "assignment" | "type_alias_statement")
+            && super::common::type_alias(node, self.source)
+        {
+            self.core.scope_state_mut().push(
+                ScopeFrameFlags::new().with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
+            );
+            return true;
+        }
+        if collect_facts
+            && self.local_scope
+            && matches!(kind, "function_definition" | "class_definition")
+        {
+            if let Some(name) = node.child_by_field_name("name") {
+                self.bind(name, ValueExpr::Unknown, source_end(node), conditional);
+            }
+        }
+        if (collect_facts && nested_scope) || (!collect_facts && !self.collect_summary) {
+            self.core.scope_state_mut().push(
+                ScopeFrameFlags::new()
+                    .with(
+                        ScopeFrameFlags::ACTIVE,
+                        collect_facts && self.collect_summary && self.collect_return_summary,
+                    )
+                    .with(ScopeFrameFlags::BRANCH_CONDITIONAL, conditional),
+            );
+            return true;
+        }
+        false
     }
 
     pub(crate) fn exit(&mut self, node: Node<'tree>) {
@@ -1558,15 +880,7 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
             .as_ref()
             .map(|exports| exports.outputs(self.source, bindings))
     }
-    pub(crate) fn finish(mut self) -> ValueFlowFacts {
-        let node = self.root;
-        let source = self.source;
-        let callable = self.local_scope;
-        let decorated = self.decorated;
-        let return_statement = self
-            .return_last
-            .filter(|last| self.return_prefix_valid && last.kind() == "return_statement");
-        self.uncertain_callable |= callable && self.summary.has_yield;
+    fn apply_nonlocal_invalidations(&mut self) {
         if self.uncertain_callable && self.init {
             for field in &mut self.core.facts_mut().fields {
                 field.value = ValueExpr::Unknown;
@@ -1581,8 +895,8 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
         }
         let mut scoped_names: Vec<_> = self.summary.nonlocal_names.iter().collect();
         scoped_names.sort_unstable();
+        let start = self.root.start_position();
         for name in scoped_names {
-            let start = node.start_position();
             self.core.push_binding(
                 name.clone(),
                 SourcePosition {
@@ -1593,25 +907,27 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 false,
             );
         }
-        if callable {
-            let async_callable = text(node, source).trim_start().starts_with("async ");
-            if async_callable {
-                if !decorated && !self.summary.has_yield {
-                    // An async function's declared type describes the awaited
-                    // result, not the ordinary call result (a coroutine).
-                    self.core.facts_mut().async_return_type = node
-                        .child_by_field_name("return_type")
-                        .map(|ty| annotation(ty, source));
-                }
-            } else if !self.uncertain_callable {
-                let return_type = node
+    }
+
+    fn finalize_callable_return(&mut self, return_statement: Option<Node<'tree>>) {
+        let node = self.root;
+        let source = self.source;
+        let async_callable = text(node, source).trim_start().starts_with("async ");
+        if async_callable {
+            if !self.decorated && !self.summary.has_yield {
+                // An async function's declared type describes the awaited
+                // result, not the ordinary call result (a coroutine).
+                self.core.facts_mut().async_return_type = node
                     .child_by_field_name("return_type")
                     .map(|ty| annotation(ty, source));
-                self.core.facts_mut().set_return_type_if_none(return_type);
             }
+        } else if !self.uncertain_callable {
+            let return_type = node
+                .child_by_field_name("return_type")
+                .map(|ty| annotation(ty, source));
+            self.core.facts_mut().set_return_type_if_none(return_type);
         }
-        if callable
-            && !self.uncertain_callable
+        if !self.uncertain_callable
             && self.summary.nonlocal_names.is_empty()
             && self.collect_return_summary
             && !self.summary.has_uncertain_expression
@@ -1623,9 +939,19 @@ impl<'a, 'tree> PythonValueFlowCollector<'a, 'tree> {
                 self.core.facts_mut().set_return_position(at);
             }
         }
-        if node.kind() == "module" {
-            let imports = type_only_imports(node, source);
-            for import in imports {
+    }
+
+    pub(crate) fn finish(mut self) -> ValueFlowFacts {
+        let return_statement = self
+            .return_last
+            .filter(|last| self.return_prefix_valid && last.kind() == "return_statement");
+        self.uncertain_callable |= self.local_scope && self.summary.has_yield;
+        self.apply_nonlocal_invalidations();
+        if self.local_scope {
+            self.finalize_callable_return(return_statement);
+        }
+        if self.root.kind() == "module" {
+            for import in type_only_imports(self.root, self.source) {
                 self.core.facts_mut().push(import);
             }
         }
@@ -1682,103 +1008,6 @@ impl<'source, 'tree> ScopeVisitor<'source, 'tree> for PythonValueFlowCollector<'
 
 pub(super) fn extract(node: Node<'_>, source: &str) -> ValueFlowFacts {
     collect(node, PythonValueFlowCollector::new(node, source, false))
-}
-
-fn extract_python_callback_params(ty: Node<'_>, source: &str) -> Vec<TypeExpr> {
-    let mut target = ty;
-    if target.kind() == "type" {
-        let Some(inner) = target.named_child(0) else {
-            return Vec::new();
-        };
-        target = inner;
-    }
-    if target.kind() != "generic_type" && target.kind() != "subscript" {
-        return Vec::new();
-    }
-    let Some(base_node) = target
-        .named_child(0)
-        .filter(|n| matches!(n.kind(), "identifier" | "attribute"))
-    else {
-        return Vec::new();
-    };
-    let base_name = text(base_node, source).trim();
-    if base_name.rsplit('.').next() != Some("Callable") {
-        return Vec::new();
-    }
-    let args_list = target
-        .child_by_field_name("type_parameter")
-        .or_else(|| target.named_child(1));
-    let Some(args_list) = args_list else {
-        return Vec::new();
-    };
-    fn unwrap_type(n: Node<'_>) -> Node<'_> {
-        if n.kind() == "type" {
-            n.named_child(0).unwrap_or(n)
-        } else {
-            n
-        }
-    }
-    let mut cursor = args_list.walk();
-    let Some(params_list) = args_list
-        .named_children(&mut cursor)
-        .map(unwrap_type)
-        .find(|n| n.kind() == "list")
-        .or_else(|| (args_list.kind() == "list").then_some(args_list))
-    else {
-        return Vec::new();
-    };
-    let mut p_cursor = params_list.walk();
-    params_list
-        .named_children(&mut p_cursor)
-        .take(32)
-        .map(|arg| annotation(arg, source))
-        .collect()
-}
-
-fn record_python_lambda_callback_params(
-    node: Node<'_>,
-    source: &str,
-    core: &mut ValueFlowCollectorCore,
-) {
-    let Some(arguments) = node.parent().filter(|p| p.kind() == "argument_list") else {
-        return;
-    };
-    let Some(call) = arguments.parent().filter(|p| p.kind() == "call") else {
-        return;
-    };
-    let mut cursor = arguments.walk();
-    let Some(arg_index) = arguments
-        .named_children(&mut cursor)
-        .filter(|n| n.kind() != "comment")
-        .position(|n| n.id() == node.id())
-    else {
-        return;
-    };
-    let callee_expr = call_value_depth(call, source, 0);
-    if matches!(callee_expr, ValueExpr::Unknown) {
-        return;
-    }
-    let Some(parameters) = node.child_by_field_name("parameters") else {
-        return;
-    };
-    let at = crate::languages::types::source_start(node);
-    let mut p_cursor = parameters.walk();
-    for (param_index, param) in parameters.named_children(&mut p_cursor).enumerate() {
-        let Some(ident) = (param.kind() == "identifier")
-            .then_some(param)
-            .or_else(|| param.child_by_field_name("name"))
-            .filter(|n| n.kind() == "identifier")
-        else {
-            continue;
-        };
-        core.push_callback_param(
-            text(ident, source),
-            at,
-            callee_expr.clone(),
-            arg_index,
-            param_index,
-        );
-    }
 }
 
 #[cfg(test)]

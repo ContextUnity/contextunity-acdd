@@ -5,7 +5,7 @@ use crate::git_ops::worktree::{
     canonicalize_macos_var, create_managed_worktree, remove_worktree_and_branch, CreateWorktreeReq,
     RepoWorktreeLayout,
 };
-use crate::machine::BuildGraphInput;
+use crate::machine::{BuildGraphInput, MachineSpecInput};
 use crate::store::traits::{exec_tx_with, StateBackend};
 use crate::types::{
     AttachedSpecItemSummary, AttachedSpecRecord, IsolationMode, NodeStatus, RunGraphSnapshot,
@@ -234,44 +234,12 @@ fn start_holding_repo_lock(
     let ephemeral_spec_to_write;
     if !requested_specs.is_empty() {
         let collections = acdd_spec::effective_spec_collections(&checkout.spec_collections);
-        let mut seen_paths = BTreeSet::new();
-        let mut seen_ids = BTreeSet::new();
-        let mut parsed_specs = Vec::with_capacity(requested_specs.len());
-        let mut cached_scan = None;
-
-        for raw_spec in &requested_specs {
-            let norm_rel = resolve_spec_relpath(source, &collections, raw_spec, &mut cached_scan)?;
-            if !seen_paths.insert(norm_rel.clone()) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("duplicate spec attachment '{norm_rel}' in start"),
-                ));
-            }
-            let raw_content = read_confined_utf8(source, &norm_rel)?;
-            let (col, doc) = parse_spec_at_relpath(&raw_content, &norm_rel, &collections)?;
-            if !seen_ids.insert(doc.id.clone()) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("duplicate spec ID '{}' attached in start", doc.id),
-                ));
-            }
-            if matches!(doc.status, SpecStatus::Completed | SpecStatus::Cancelled) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "cannot start run from spec '{}' with terminal status '{:?}'",
-                        doc.id, doc.status
-                    ),
-                ));
-            }
-            verify_run_level_depends_on(&checkout, backend, &doc)?;
-            parsed_specs.push((norm_rel, col, doc));
-        }
-
-        let mut records = Vec::with_capacity(parsed_specs.len());
-        for (rel, col, doc) in &parsed_specs {
-            records.push(build_attached_spec_record(rel, col.clone(), doc));
-        }
+        let parsed_specs =
+            parse_attached_specs(source, &checkout, backend, &collections, &requested_specs)?;
+        let records: Vec<_> = parsed_specs
+            .iter()
+            .map(|(rel, col, doc)| build_attached_spec_record(rel, col.clone(), doc))
+            .collect();
         let Some((norm_rel, col, doc)) = parsed_specs.into_iter().next() else {
             return Err(AcddError::new(
                 ErrorCode::WorkflowSchemaInvalid,
@@ -302,10 +270,9 @@ fn start_holding_repo_lock(
         )?;
         validate_profile_fail_closed(config, &resolved, provider, true)?;
         run_id = generate_run_id(&doc.id)?;
-        run_name = match req.run_name {
-            Some(name) => name,
-            None => derive_run_name(&doc.id, run_id.as_str())?,
-        };
+        run_name = req
+            .run_name
+            .map_or_else(|| derive_run_name(&doc.id, run_id.as_str()), Ok)?;
         collection = col;
         spec_path_rel = Some(norm_rel.clone());
         is_ephemeral = false;
@@ -326,47 +293,26 @@ fn start_holding_repo_lock(
         )?;
         validate_profile_fail_closed(config, &resolved, provider, true)?;
         run_id = generate_run_id("goal")?;
-        run_name = match req.run_name {
-            Some(name) => name,
-            None => RunName::new(run_id.as_str())?,
-        };
+        run_name = req
+            .run_name
+            .map_or_else(|| RunName::new(run_id.as_str()), Ok)?;
         let has_tasks_block = resolved
             .gates
             .iter()
             .any(|gate| gate.swarm.as_ref().is_some_and(|sw| !sw.gates.is_empty()));
-        let effective_scope = if !has_tasks_block {
-            for pattern in &requested_scope {
-                if !acdd_core::path_policy::is_valid_scope_glob(pattern) {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!("goal run has invalid or non-normalized scope glob '{pattern}'"),
-                    ));
-                }
-            }
-            if requested_scope.is_empty()
-                && resolved.goal_scope == crate::workflow::GoalScopePolicy::SpecPlanning
-            {
-                let docs_roots = source_override
-                    .map(|adapter| adapter.docs.clone())
-                    .unwrap_or_else(|| {
-                        if primary.join(ACDD_CONFIG_FILE).is_file() {
-                            acdd_core::config::load_adapter(primary, None)
-                                .map(|adapter| adapter.docs)
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        }
-                    });
-                derive_spec_planning_scope(primary, &checkout, &docs_roots)
-            } else {
-                requested_scope
-            }
-        } else {
+        let effective_scope = if has_tasks_block {
             requested_scope
+        } else {
+            let scope = resolve_goal_scope(
+                primary,
+                &checkout,
+                source_override,
+                &resolved,
+                requested_scope,
+            )?;
+            assign_root_gate_scopes(&mut resolved.gates, &scope);
+            scope
         };
-        if !has_tasks_block && !effective_scope.is_empty() {
-            assign_root_gate_scopes(&mut resolved.gates, &effective_scope);
-        }
         let rendered_spec = materialize_ephemeral_goal_spec_with_options(
             &run_id,
             &run_name,
@@ -400,24 +346,19 @@ fn start_holding_repo_lock(
         &resolved_profile,
     )?;
 
-    let effective_isolation = if req.in_place {
-        IsolationMode::InPlace
-    } else if req.worktree || req.worktree_path.is_some() {
-        IsolationMode::Worktree
-    } else {
-        resolved_profile.git.isolation
+    let requested_worktree = req.worktree || req.worktree_path.is_some();
+    let (isolation, worktrees) = match (req.in_place, requested_worktree) {
+        (true, _) => (IsolationMode::InPlace, WorktreeLifecycle::Manual),
+        (false, true) => (IsolationMode::Worktree, WorktreeLifecycle::Managed),
+        (false, false) => (
+            resolved_profile.git.isolation,
+            resolved_profile.git.worktrees,
+        ),
     };
-    let effective_worktrees = if effective_isolation == IsolationMode::InPlace {
-        WorktreeLifecycle::Manual
-    } else if req.worktree || req.worktree_path.is_some() {
-        WorktreeLifecycle::Managed
-    } else {
-        resolved_profile.git.worktrees
-    };
-    apply_effective_isolation(
-        &mut resolved_profile,
-        effective_isolation,
-        effective_worktrees,
+    apply_effective_isolation(&mut resolved_profile, isolation, worktrees);
+    let (effective_isolation, effective_worktrees) = (
+        resolved_profile.git.isolation,
+        resolved_profile.git.worktrees,
     );
 
     let resolved_yaml = serde_yaml::to_string(&resolved_profile).map_err(|err| {
@@ -440,11 +381,7 @@ fn start_holding_repo_lock(
         None if layout.is_some() => current_branch_name(source)?,
         None => None,
     };
-    let target_base_commit = if layout.is_some() {
-        current_head_commit(source).ok()
-    } else {
-        None
-    };
+    let target_base_commit = layout.and_then(|_| current_head_commit(source).ok());
 
     let worktree_base = target_base
         .as_deref()
@@ -462,11 +399,7 @@ fn start_holding_repo_lock(
         let canon_wt = canonicalize_macos_var(&wt_path);
         let branch_name = format!("run/{run_name}");
         let base_ref = worktree_base.unwrap_or("HEAD").to_owned();
-        let copy_paths: Vec<String> = if !attached_specs.is_empty() {
-            attached_specs.iter().map(|s| s.path.clone()).collect()
-        } else {
-            spec_path_rel.iter().cloned().collect()
-        };
+        let copy_paths = attached_specs.iter().map(|s| s.path.clone()).collect();
         (
             Some(canon_wt.to_string_lossy().into_owned()),
             Some(branch_name.clone()),
@@ -479,11 +412,10 @@ fn start_holding_repo_lock(
             }),
         )
     } else {
-        let branch = if layout.is_some() {
-            current_branch_name(source)?
-        } else {
-            None
-        };
+        let branch = layout
+            .map(|_| current_branch_name(source))
+            .transpose()?
+            .flatten();
         if explicit.is_some() && effective_worktrees == WorktreeLifecycle::Managed {
             ensure_no_managed_worktree_collision(
                 primary,
@@ -496,18 +428,13 @@ fn start_holding_repo_lock(
         (Some(source.to_string_lossy().into_owned()), branch, None)
     };
     if let Some(worktree) = managed_wt_req.as_mut().filter(|_| !is_ephemeral) {
-        worktree
-            .copy_uncommitted_paths
-            .extend(crate::workflow::inherit::workflow_lineage_paths(
-                spec_source,
-                &resolved_profile.workflow_id,
-                &checkout.workflows_dirs,
-            )?);
-        if source != primary {
-            worktree
-                .copy_uncommitted_paths
-                .push(ACDD_CONFIG_FILE.to_owned());
-        }
+        let copy_paths = &mut worktree.copy_uncommitted_paths;
+        copy_paths.extend(crate::workflow::inherit::workflow_lineage_paths(
+            spec_source,
+            &resolved_profile.workflow_id,
+            &checkout.workflows_dirs,
+        )?);
+        copy_paths.extend((source != primary).then(|| ACDD_CONFIG_FILE.to_owned()));
     }
 
     let primary_str = primary.to_string_lossy().into_owned();
@@ -566,78 +493,36 @@ fn start_holding_repo_lock(
             created.branch.clone(),
         );
         let checked = (|| {
-            if !graph.run.is_ephemeral {
-                let destination =
-                    checkout_config(config, primary, &created.worktree, source_override)?;
-                let mut dest_profile = resolve_optional_workflow_ref_with_dirs(
-                    Some(&resolved_profile.workflow_id),
-                    Some(&created.worktree),
-                    Some(&config.modules),
-                    Some(&destination.workflows_dirs),
-                )?;
-                apply_effective_isolation(
-                    &mut dest_profile,
-                    effective_isolation,
-                    effective_worktrees,
-                );
-                let dest_spec_cols =
-                    acdd_spec::effective_spec_collections(&destination.spec_collections);
-                if to_machine_profile(&dest_profile, Some(&dest_spec_cols))?.profile_json
-                    != machine_profile.profile_json
-                {
-                    return Err(AcddError::new(
-                        ErrorCode::WorkflowSchemaInvalid,
-                        "managed checkout workflow differs from source",
-                    ));
-                }
-                let dest_collections =
-                    acdd_spec::effective_spec_collections(&destination.spec_collections);
-                let primary_rel = graph.run.spec_path.as_deref().unwrap_or_default();
-                let (_, dest_doc) = parse_spec_at_relpath(
-                    &read_confined_utf8(&created.worktree, primary_rel)?,
-                    primary_rel,
-                    &dest_collections,
-                )?;
-                for attached in &graph.run.attached_specs {
-                    let raw_att = read_confined_utf8(&created.worktree, &attached.path)?;
-                    parse_spec_at_relpath(&raw_att, &attached.path, &dest_collections)?;
-                }
-                crate::validate::validate_spec_for_run(
-                    &destination,
-                    backend,
-                    provider,
-                    &dest_doc,
-                    &dest_profile,
-                )?;
-                let dest_spec = build_machine_spec_input(
-                    &dest_doc,
-                    &primary_str,
-                    &graph.run.run_id,
-                    &destination,
-                )?;
-                let source_spec = build_machine_spec_input(
-                    &spec_doc,
-                    &primary_str,
-                    &graph.run.run_id,
-                    &checkout,
-                )?;
-                if dest_spec != source_spec {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        "managed checkout dependency bindings differ from source",
-                    ));
-                }
-                let satisfied_before_check: Vec<bool> =
-                    graph.dependencies.iter().map(|dep| dep.satisfied).collect();
-                graph.restore_dependency_satisfaction(std::iter::repeat(false));
-                let dest_satisfied = collect_external_satisfied_deps(&destination, &graph)?;
-                graph.restore_dependency_satisfaction(satisfied_before_check);
-                if dest_satisfied != obs.external_satisfied_deps {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        "managed checkout dependency satisfaction differs from source",
-                    ));
-                }
+            if graph.run.is_ephemeral {
+                return Ok(());
+            }
+            let (destination, dest_profile) = resolve_managed_checkout_workflow(
+                config,
+                primary,
+                &created.worktree,
+                source_override,
+                &resolved_profile,
+                &machine_profile.profile_json,
+            )?;
+            verify_managed_spec_bindings(
+                &destination,
+                &dest_profile,
+                backend,
+                provider,
+                &created.worktree,
+                &graph,
+                &build_machine_spec_input(&spec_doc, &primary_str, &graph.run.run_id, &checkout)?,
+            )?;
+            let satisfied_before_check: Vec<bool> =
+                graph.dependencies.iter().map(|dep| dep.satisfied).collect();
+            graph.restore_dependency_satisfaction(std::iter::repeat(false));
+            let dest_satisfied = collect_external_satisfied_deps(&destination, &graph)?;
+            graph.restore_dependency_satisfaction(satisfied_before_check);
+            if dest_satisfied != obs.external_satisfied_deps {
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    "managed checkout dependency satisfaction differs from source",
+                ));
             }
             Ok::<(), AcddError>(())
         })();
@@ -773,6 +658,154 @@ fn assign_root_gate_scopes(gates: &mut [crate::workflow::GateDef], scope: &[Stri
             assign_root_gate_scopes(&mut gate.gates, scope);
         }
     }
+}
+
+fn resolve_managed_checkout_workflow(
+    config: &StateEngineConfig,
+    primary: &Path,
+    worktree: &Path,
+    source_override: Option<&Adapter>,
+    source_profile: &ResolvedWorkflow,
+    source_profile_json: &str,
+) -> Result<(StateEngineConfig, ResolvedWorkflow), AcddError> {
+    let destination = checkout_config(config, primary, worktree, source_override)?;
+    let mut dest_profile = resolve_optional_workflow_ref_with_dirs(
+        Some(&source_profile.workflow_id),
+        Some(worktree),
+        Some(&config.modules),
+        Some(&destination.workflows_dirs),
+    )?;
+    apply_effective_isolation(
+        &mut dest_profile,
+        source_profile.git.isolation,
+        source_profile.git.worktrees,
+    );
+    let dest_spec_cols = acdd_spec::effective_spec_collections(&destination.spec_collections);
+    if to_machine_profile(&dest_profile, Some(&dest_spec_cols))?.profile_json != source_profile_json
+    {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "managed checkout workflow differs from source",
+        ));
+    }
+    Ok((destination, dest_profile))
+}
+
+fn verify_managed_spec_bindings(
+    destination: &StateEngineConfig,
+    dest_profile: &ResolvedWorkflow,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    worktree: &Path,
+    graph: &RunGraphSnapshot,
+    source_spec: &MachineSpecInput,
+) -> Result<(), AcddError> {
+    let dest_collections = acdd_spec::effective_spec_collections(&destination.spec_collections);
+    let primary_rel = graph.run.spec_path.as_deref().unwrap_or_default();
+    let (_, dest_doc) = parse_spec_at_relpath(
+        &read_confined_utf8(worktree, primary_rel)?,
+        primary_rel,
+        &dest_collections,
+    )?;
+    for attached in &graph.run.attached_specs {
+        let raw_att = read_confined_utf8(worktree, &attached.path)?;
+        parse_spec_at_relpath(&raw_att, &attached.path, &dest_collections)?;
+    }
+    crate::validate::validate_spec_for_run(
+        destination,
+        backend,
+        provider,
+        &dest_doc,
+        dest_profile,
+    )?;
+    let dest_spec = build_machine_spec_input(
+        &dest_doc,
+        &graph.run.workspace,
+        &graph.run.run_id,
+        destination,
+    )?;
+    if dest_spec != *source_spec {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            "managed checkout dependency bindings differ from source",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_attached_specs(
+    source: &Path,
+    checkout: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    collections: &BTreeMap<String, SpecConfig>,
+    requested_specs: &[String],
+) -> Result<Vec<(String, Option<String>, SpecDocument)>, AcddError> {
+    let mut seen_paths = BTreeSet::new();
+    let mut seen_ids = BTreeSet::new();
+    let mut parsed_specs = Vec::with_capacity(requested_specs.len());
+    let mut cached_scan = None;
+    for raw_spec in requested_specs {
+        let norm_rel = resolve_spec_relpath(source, collections, raw_spec, &mut cached_scan)?;
+        if !seen_paths.insert(norm_rel.clone()) {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("duplicate spec attachment '{norm_rel}' in start"),
+            ));
+        }
+        let raw_content = read_confined_utf8(source, &norm_rel)?;
+        let (col, doc) = parse_spec_at_relpath(&raw_content, &norm_rel, collections)?;
+        if !seen_ids.insert(doc.id.clone()) {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!("duplicate spec ID '{}' attached in start", doc.id),
+            ));
+        }
+        if matches!(doc.status, SpecStatus::Completed | SpecStatus::Cancelled) {
+            return Err(AcddError::new(
+                ErrorCode::SpecSchemaInvalid,
+                format!(
+                    "cannot start run from spec '{}' with terminal status '{:?}'",
+                    doc.id, doc.status
+                ),
+            ));
+        }
+        verify_run_level_depends_on(checkout, backend, &doc)?;
+        parsed_specs.push((norm_rel, col, doc));
+    }
+    Ok(parsed_specs)
+}
+
+fn resolve_goal_scope(
+    primary: &Path,
+    checkout: &StateEngineConfig,
+    source_override: Option<&Adapter>,
+    resolved: &ResolvedWorkflow,
+    requested_scope: Vec<String>,
+) -> Result<Vec<String>, AcddError> {
+    if let Some(pattern) = requested_scope
+        .iter()
+        .find(|pattern| !acdd_core::path_policy::is_valid_scope_glob(pattern))
+    {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!("goal run has invalid or non-normalized scope glob '{pattern}'"),
+        ));
+    }
+    if !requested_scope.is_empty()
+        || resolved.goal_scope != crate::workflow::GoalScopePolicy::SpecPlanning
+    {
+        return Ok(requested_scope);
+    }
+    let docs_roots = match source_override {
+        Some(adapter) => adapter.docs.clone(),
+        None if primary.join(ACDD_CONFIG_FILE).is_file() => {
+            acdd_core::config::load_adapter(primary, None)
+                .map(|adapter| adapter.docs)
+                .unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
+    Ok(derive_spec_planning_scope(primary, checkout, &docs_roots))
 }
 
 fn derive_spec_planning_scope(

@@ -165,6 +165,113 @@ impl CliStateOpts<'_> {
             || format::render_roadmap_markdown_with_options(resp, detail, opts),
         )
     }
+
+    fn subsystem_enabled(&self, id: acdd_core::subsystems::SubsystemId) -> bool {
+        self.services.adapter().modules.is_subsystem_enabled(id)
+    }
+
+    fn require_spec_subsystem(&self) -> Result<()> {
+        if self.subsystem_enabled(acdd_core::subsystems::SubsystemId::Spec) {
+            return Ok(());
+        }
+        Err(AcddError::new(
+            ErrorCode::FeatureDisabled,
+            "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
+        )
+        .into())
+    }
+}
+
+fn resolve_submit_evidence(
+    state_ctx: &CliStateOpts<'_>,
+    root: &Path,
+    raw: &str,
+    run: Option<String>,
+    worktree: Option<&Path>,
+    node: &str,
+) -> Result<(Value, bool, Option<String>)> {
+    let parsed = parse_json_or_at_file(root, raw, "--evidence")?;
+    let effective_run = effective_run_selector(state_ctx, run, worktree.is_some());
+    let proof_def = state_ctx
+        .services
+        .with_target_root(worktree.unwrap_or(root).to_path_buf())
+        .resolve_gate_proof(effective_run.as_deref(), node)?;
+    let is_custom = !matches!(proof_def, ProofDef::Kind(_));
+    Ok((parsed, is_custom, effective_run))
+}
+
+fn with_evidence_hint(
+    err: anyhow::Error,
+    node: &str,
+    is_custom: bool,
+    run: Option<&str>,
+    worktree: Option<&str>,
+) -> anyhow::Error {
+    let Some(acdd_err) = err
+        .downcast_ref::<AcddError>()
+        .filter(|e| e.code == ErrorCode::WorkflowSchemaInvalid)
+    else {
+        return err;
+    };
+    let show_cmd = match (run, worktree) {
+        (Some(r), _) => format!("acdd show {node} --run {r}"),
+        (None, Some(wt)) => {
+            let quoted = format!("'{}'", wt.replace('\'', "'\\''"));
+            format!("acdd --root {quoted} show {node}")
+        }
+        (None, None) => format!("acdd show {node}"),
+    };
+    let hint = if is_custom {
+        format!(
+            "hint: custom --evidence must match the proof schema for gate '{node}'; inspect it with `{show_cmd}` and resubmit corrected JSON via `--evidence '<json>'` or `--evidence @.acdd/tmp/evidence.json`"
+        )
+    } else {
+        format!(
+            "hint: gate '{node}' does not accept --evidence; omit --evidence and re-run `acdd submit` (inspect gate proof with `{show_cmd}`)"
+        )
+    };
+    AcddError::new(acdd_err.code, format!("{}\n{hint}", acdd_err.message)).into()
+}
+
+fn parse_blackboard_topic(raw: &str) -> Result<BlackboardTopic, AcddError> {
+    BlackboardTopic::from_str(raw).map_err(|err| {
+        AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
+            "invalid blackboard --topic '{raw}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
+        ))
+    })
+}
+
+fn resolve_snapshot_action(
+    mut action: Option<String>,
+    mut target: Option<String>,
+    delete: bool,
+) -> Result<(SnapshotAction, Option<String>)> {
+    if delete {
+        if target.is_none() {
+            target = action.take();
+        } else if !matches!(action.as_deref(), Some("clear" | "delete")) {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "conflicting action with --delete",
+            )
+            .into());
+        }
+        action = Some("clear".into());
+    }
+    let mapped = match action.as_deref() {
+        Some("save") => SnapshotAction::Save,
+        Some("restore") => SnapshotAction::Restore,
+        Some("clear" | "delete") => SnapshotAction::Clear,
+        Some("list") => SnapshotAction::List,
+        _ => {
+            return Err(AcddError::new(
+                ErrorCode::WorkflowSchemaInvalid,
+                "snapshot requires save, restore, list, or clear",
+            )
+            .into())
+        }
+    };
+    Ok((mapped, target))
 }
 
 fn render_cli_state_output<T: serde::Serialize>(
@@ -277,18 +384,7 @@ pub(super) fn dispatch(
             prefix,
             title: spec_title,
         } => {
-            if !state_ctx
-                .services
-                .adapter()
-                .modules
-                .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::Spec)
-            {
-                return Err(AcddError::new(
-                    ErrorCode::FeatureDisabled,
-                    "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
-                )
-                .into());
-            }
+            state_ctx.require_spec_subsystem()?;
             let req = DraftReq {
                 spec,
                 slug,
@@ -296,12 +392,7 @@ pub(super) fn dispatch(
                 title: spec_title,
                 workflow: explicit_workflow_ref,
             };
-            if state_ctx
-                .services
-                .adapter()
-                .modules
-                .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::State)
-            {
+            if state_ctx.subsystem_enabled(acdd_core::subsystems::SubsystemId::State) {
                 state_ctx.command(StateCommand::Draft(req))
             } else {
                 let primary = acdd_core::git::primary_worktree_root(root)
@@ -401,18 +492,7 @@ pub(super) fn dispatch(
             active,
             tasks,
         } => {
-            if !state_ctx
-                .services
-                .adapter()
-                .modules
-                .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::Spec)
-            {
-                return Err(AcddError::new(
-                    ErrorCode::FeatureDisabled,
-                    "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
-                )
-                .into());
-            }
+            state_ctx.require_spec_subsystem()?;
             let roadmap_cfg = &state_ctx.services.adapter().roadmap;
             let effective_group_by = group_by.or_else(|| roadmap_cfg.group_by.clone());
             let no_color_active = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
@@ -439,12 +519,7 @@ pub(super) fn dispatch(
                 ..Default::default()
             };
             let roadmap_detail = req.spec_id.is_some();
-            let resp = if state_ctx
-                .services
-                .adapter()
-                .modules
-                .is_subsystem_enabled(acdd_core::subsystems::SubsystemId::State)
-            {
+            let resp = if state_ctx.subsystem_enabled(acdd_core::subsystems::SubsystemId::State) {
                 match state_ctx
                     .services
                     .with_target_root(root.to_path_buf())
@@ -539,32 +614,22 @@ pub(super) fn dispatch(
                 ))
             })?;
             let worker_id = WorkerId::new(&worker)?;
-            let mut custom_evidence: Option<Value> = None;
-            let mut evidence_is_custom: Option<bool> = None;
-            let mut submit_run: Option<String> = None;
-            if let Some(raw) = evidence.as_deref() {
-                let parsed = parse_json_or_at_file(root, raw, "--evidence")?;
-                let effective_run =
-                    effective_run_selector(state_ctx, run.clone(), worktree.is_some());
-                let target_wt = worktree.as_deref().unwrap_or(root);
-                let proof_def = state_ctx
-                    .services
-                    .with_target_root(target_wt.to_path_buf())
-                    .resolve_gate_proof(effective_run.as_deref(), &node)?;
-                submit_run = effective_run;
-                match proof_def {
-                    ProofDef::Scheme { .. }
-                    | ProofDef::Named(_)
-                    | ProofDef::ResolvedNamed { .. } => {
-                        custom_evidence = Some(parsed);
-                        evidence_is_custom = Some(true);
-                    }
-                    ProofDef::Kind(_) => {
-                        custom_evidence = Some(parsed);
-                        evidence_is_custom = Some(false);
-                    }
-                }
-            }
+            let evidence = evidence
+                .as_deref()
+                .map(|raw| {
+                    resolve_submit_evidence(
+                        state_ctx,
+                        root,
+                        raw,
+                        run.clone(),
+                        worktree.as_deref(),
+                        &node,
+                    )
+                })
+                .transpose()?;
+            let hint_ctx = evidence
+                .as_ref()
+                .map(|(_, is_custom, run)| (*is_custom, run.clone()));
             let rejection_findings = findings
                 .as_deref()
                 .map(|raw| {
@@ -588,45 +653,21 @@ pub(super) fn dispatch(
                     claim_revision,
                     test_target: test,
                     rejection_findings,
-                    custom_evidence,
+                    custom_evidence: evidence.map(|(parsed, ..)| parsed),
                     verified_invariants: invariants,
                     summary,
                     allow_main,
                     worktree,
                 })))
-                .map_err(|err| {
-                    if let Some(is_custom) = evidence_is_custom {
-                        if let Some(acdd_err) = err.downcast_ref::<AcddError>() {
-                            if acdd_err.code == ErrorCode::WorkflowSchemaInvalid {
-                                let show_cmd = match (
-                                    submit_run.as_deref(),
-                                    submit_worktree.as_deref(),
-                                ) {
-                                    (Some(r), _) => format!("acdd show {submit_node} --run {r}"),
-                                    (None, Some(wt)) => {
-                                        let quoted = format!("'{}'", wt.replace('\'', "'\\''"));
-                                        format!("acdd --root {quoted} show {submit_node}")
-                                    }
-                                    (None, None) => format!("acdd show {submit_node}"),
-                                };
-                                let hint = if is_custom {
-                                    format!(
-                                        "hint: custom --evidence must match the proof schema for gate '{submit_node}'; inspect it with `{show_cmd}` and resubmit corrected JSON via `--evidence '<json>'` or `--evidence @.acdd/tmp/evidence.json`"
-                                    )
-                                } else {
-                                    format!(
-                                        "hint: gate '{submit_node}' does not accept --evidence; omit --evidence and re-run `acdd submit` (inspect gate proof with `{show_cmd}`)"
-                                    )
-                                };
-                                return AcddError::new(
-                                    acdd_err.code,
-                                    format!("{}\n{hint}", acdd_err.message),
-                                )
-                                .into();
-                            }
-                        }
-                    }
-                    err
+                .map_err(|err| match hint_ctx {
+                    Some((is_custom, run)) => with_evidence_hint(
+                        err,
+                        &submit_node,
+                        is_custom,
+                        run.as_deref(),
+                        submit_worktree.as_deref(),
+                    ),
+                    None => err,
                 })
         }
         Command::ExtendScope {
@@ -704,16 +745,7 @@ pub(super) fn dispatch(
             timeout,
         } => match action.as_str() {
             "read" => {
-                let topic = topic
-                    .as_deref()
-                    .map(|raw| {
-                        BlackboardTopic::from_str(raw).map_err(|err| {
-                            AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
-                                "invalid blackboard --topic '{raw}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
-                            ))
-                        })
-                    })
-                    .transpose()?;
+                let topic = topic.as_deref().map(parse_blackboard_topic).transpose()?;
                 let status = status
                     .as_deref()
                     .map(|raw| {
@@ -748,11 +780,7 @@ pub(super) fn dispatch(
                         "--topic is required for blackboard --action post\nhint: pass --topic <{BLACKBOARD_TOPICS_HINT}> --payload \"<text>\""
                     ))
                 })?;
-                let topic_val = BlackboardTopic::from_str(raw_topic).map_err(|err| {
-                    AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
-                        "invalid blackboard --topic '{raw_topic}': {err}\nhint: valid topics are {BLACKBOARD_TOPICS_HINT}"
-                    ))
-                })?;
+                let topic_val = parse_blackboard_topic(raw_topic)?;
                 let payload_val = payload.ok_or_else(|| {
                     AcddError::new(ErrorCode::WorkflowSchemaInvalid, format!(
                         "--payload is required for blackboard --action post\nhint: pass --payload \"<text>\" alongside --topic <{BLACKBOARD_TOPICS_HINT}>"
@@ -850,8 +878,8 @@ pub(super) fn dispatch(
             }
         },
         Command::Snapshot {
-            mut action,
-            mut target,
+            action,
+            target,
             all,
             rev,
             run,
@@ -859,25 +887,7 @@ pub(super) fn dispatch(
             older_than,
             worktree,
         } => {
-            if delete {
-                if target.is_none() {
-                    target = action.take();
-                } else if !matches!(action.as_deref(), Some("clear" | "delete")) {
-                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid, "conflicting action with --delete").into());
-                }
-                action = Some("clear".into());
-            }
-            let mapped = match action.as_deref() {
-                Some("save") => SnapshotAction::Save,
-                Some("restore") => SnapshotAction::Restore,
-                Some("clear" | "delete") => SnapshotAction::Clear,
-                Some("list") => SnapshotAction::List,
-                _ => {
-                    return Err(AcddError::new(ErrorCode::WorkflowSchemaInvalid,
-                        "snapshot requires save, restore, list, or clear",
-                    ).into())
-                }
-            };
+            let (mapped, target) = resolve_snapshot_action(action, target, delete)?;
             let run = effective_run_selector(state_ctx, run, worktree.is_some());
             let (task_ref, name) = match (run.is_some(), target) {
                 (true, Some(t)) => (
@@ -953,14 +963,12 @@ pub(super) fn dispatch(
                     .providers()
                     .call_tool(&tool_name, &parsed_args, &tool_req)
                     .map_err(|err| {
-                        if let Some(se) = AcddError::from_anyhow(&err) {
-                            anyhow::Error::from(se.clone())
-                        } else {
-                            anyhow::Error::from(AcddError::new(
+                        AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
+                            AcddError::new(
                                 ErrorCode::DomainCapabilityUnavailable,
                                 format!("plugin tool '{tool_name}' failed: {err}"),
-                            ))
-                        }
+                            )
+                        })
                     })?;
                 let wrapped =
                     StateCommandOutput::CallPluginTool(CallPluginToolResp { tool_name, output });

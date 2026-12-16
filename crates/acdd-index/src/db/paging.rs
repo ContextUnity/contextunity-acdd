@@ -503,33 +503,7 @@ fn collect_rows(
                     IndexError::RowBudgetExceeded(QUERY_RESULT_TOO_LARGE.to_owned()).into(),
                 );
             }
-            let (cell, val_bytes) = match raw {
-                ValueRef::Null => (Value::Null, 4),
-                ValueRef::Integer(v) => (json!(v), i64_decimal_len(v)),
-                ValueRef::Real(v) => {
-                    let c = json!(v);
-                    let l = estimate_json_bytes(&c);
-                    (c, l)
-                }
-                ValueRef::Text(v) => {
-                    let s = String::from_utf8_lossy(v);
-                    if json_col {
-                        match serde_json::from_str::<Value>(&s) {
-                            Ok(p) => {
-                                let l = estimate_json_bytes(&p);
-                                (p, l)
-                            }
-                            Err(_) => (json!(s), exact_json_str_bytes(&s)),
-                        }
-                    } else {
-                        (json!(s), exact_json_str_bytes(&s))
-                    }
-                }
-                ValueRef::Blob(v) => (
-                    json!(hex::encode(v)),
-                    v.len().saturating_mul(2).saturating_add(2),
-                ),
-            };
+            let (cell, val_bytes) = sqlite_cell_json(raw, json_col);
             row_bytes = row_bytes.saturating_add(overhead).saturating_add(val_bytes);
             prop_count += 1;
             if row_bytes > avail {
@@ -549,6 +523,35 @@ fn collect_rows(
     }
     budget.check()?;
     Ok((result, window_total, total_bytes))
+}
+
+fn sqlite_cell_json(raw: ValueRef<'_>, json_col: bool) -> (Value, usize) {
+    match raw {
+        ValueRef::Null => (Value::Null, 4),
+        ValueRef::Integer(v) => (json!(v), i64_decimal_len(v)),
+        ValueRef::Real(v) => {
+            let c = json!(v);
+            let l = estimate_json_bytes(&c);
+            (c, l)
+        }
+        ValueRef::Text(v) => {
+            let s = String::from_utf8_lossy(v);
+            match json_col
+                .then(|| serde_json::from_str::<Value>(&s).ok())
+                .flatten()
+            {
+                Some(p) => {
+                    let l = estimate_json_bytes(&p);
+                    (p, l)
+                }
+                None => (json!(s), exact_json_str_bytes(&s)),
+            }
+        }
+        ValueRef::Blob(v) => (
+            json!(hex::encode(v)),
+            v.len().saturating_mul(2).saturating_add(2),
+        ),
+    }
 }
 
 // Stored decorates edges point from decorator to target; dependency walks reverse them.

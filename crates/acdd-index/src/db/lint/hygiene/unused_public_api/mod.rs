@@ -11,8 +11,8 @@ use anyhow::Result;
 use emit::{emit_export_violations, emit_item_violations, ModuleExport};
 use facts::{
     collect_build_script_files, collect_edge_evidence, expand_reexport_targets, export_metas,
-    load_module_exports, load_rust_local_facts, should_track_public_item, EdgeEvidence, ExportMeta,
-    ReexportEdge,
+    load_module_exports, load_rust_local_facts, module_members, should_track_public_item,
+    EdgeEvidence, ExportMeta, ReexportEdge,
 };
 use naming::{evidence_tail, pkg_scope_for_path};
 use rusqlite::Connection;
@@ -148,6 +148,13 @@ fn export_matches_direct_ref(
     evidence_references_module_prefix(ctx, exp_idx, site)
 }
 
+/// Dotted-qualname ancestors of `qualname`, nearest first.
+fn qual_ancestors(qualname: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(qualname.rsplit_once('.').map(|(p, _)| p), |q| {
+        q.rsplit_once('.').map(|(p, _)| p)
+    })
+}
+
 fn mark_live_exports(
     ctx: &ExportResolutionCtx<'_>,
     ev: &EdgeEvidence,
@@ -166,14 +173,11 @@ fn mark_live_exports(
                     .push(idx);
             }
         }
-        if exp.star {
-            for tp in &exp.target_paths {
-                star_by_path.entry(tp.as_str()).or_default().push(idx);
-            }
+        for tp in exp.target_paths.iter().filter(|_| exp.star) {
+            star_by_path.entry(tp.as_str()).or_default().push(idx);
         }
     }
 
-    let mut matched_idxs: Vec<usize> = Vec::new();
     let mut segs: Vec<&str> = Vec::new();
     for (caller_path, dst_hash, evidence) in &ev.consumer_direct_refs {
         let Some(dst_node) = ctx.nodes.get(dst_hash) else {
@@ -186,49 +190,38 @@ fn mark_live_exports(
             .and_then(|(pq, _)| pq.rsplit('.').next());
         segs.clear();
         segs.extend(evidence.split("::"));
-        matched_idxs.clear();
-        matched_idxs.extend(by_target_hash.get(dst_hash).into_iter().flatten().copied());
-        if let Some(star_idxs) = star_by_path.get(dst_node.path.as_str()) {
-            matched_idxs.extend(star_idxs.iter().copied());
-        }
-        let mut parent = dst_node.qualname.as_str();
-        while let Some((prefix, _)) = parent.rsplit_once('.') {
-            if let Some(idxs) = by_target_qual.get(prefix) {
-                matched_idxs.extend(idxs.iter().copied());
-            }
-            parent = prefix;
-        }
         let site = DirectRefSite {
             caller_path,
             dst_node,
             dst_parent_type,
             segs: &segs,
         };
-        for &idx in &matched_idxs {
+        let candidates = by_target_hash
+            .get(dst_hash)
+            .into_iter()
+            .chain(star_by_path.get(dst_node.path.as_str()))
+            .chain(qual_ancestors(&dst_node.qualname).filter_map(|p| by_target_qual.get(p)))
+            .flatten()
+            .copied();
+        for idx in candidates {
             if state.live_exports[idx] && state.live_targets_by_export[idx].contains(dst_hash) {
                 continue;
             }
-            if export_matches_direct_ref(
+            if !export_matches_direct_ref(
                 ctx,
                 idx,
                 &site,
                 &ev.consumer_imported_names,
                 &ev.consumer_module_aliases,
             ) {
-                state.live_exports[idx] = true;
-                state.live_targets_by_export[idx].insert(*dst_hash);
-                let mut p = dst_node.qualname.as_str();
-                while let Some((prefix, _)) = p.rsplit_once('.') {
-                    if let Some(ths) = ctx.qual_to_hashes.get(prefix) {
-                        for &th in ths {
-                            if ctx.exports[idx].target_hashes.contains(&th) {
-                                state.live_targets_by_export[idx].insert(th);
-                            }
-                        }
-                    }
-                    p = prefix;
-                }
+                continue;
             }
+            state.live_exports[idx] = true;
+            let enclosing = qual_ancestors(&dst_node.qualname)
+                .filter_map(|p| ctx.qual_to_hashes.get(p))
+                .flatten()
+                .filter(|th| ctx.exports[idx].target_hashes.contains(th));
+            state.live_targets_by_export[idx].extend(std::iter::once(dst_hash).chain(enclosing));
         }
     }
     for (dst_mod_hash, caller_path, evidence) in &ev.consumer_module_imports {
@@ -238,10 +231,10 @@ fn mark_live_exports(
         let tail = evidence_tail(evidence);
         let mut matched_named = false;
         for &exp_idx in mod_exp_idxs {
-            if !ctx.exports[exp_idx].star && ctx.exports[exp_idx].name == tail {
+            let exp = &ctx.exports[exp_idx];
+            if !exp.star && exp.name == tail {
                 state.live_exports[exp_idx] = true;
-                state.live_targets_by_export[exp_idx]
-                    .extend(ctx.exports[exp_idx].target_hashes.iter().copied());
+                state.live_targets_by_export[exp_idx].extend(&exp.target_hashes);
                 matched_named = true;
             }
         }
@@ -251,31 +244,59 @@ fn mark_live_exports(
         let target_paths = ev
             .consumer_imported_paths
             .get(&(caller_path.clone(), evidence.clone()));
-        for &exp_idx in mod_exp_idxs {
-            if !ctx.exports[exp_idx].star {
-                continue;
-            }
-            let matching_name_hashes: Vec<i64> = if tail != "*" {
-                ctx.exports[exp_idx]
-                    .target_hashes
-                    .iter()
-                    .copied()
-                    .filter(|th| ctx.nodes.get(th).is_some_and(|n| n.name == tail))
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let path_matches = target_paths.is_some_and(|paths| {
-                paths
-                    .iter()
-                    .any(|p| ctx.exports[exp_idx].target_paths.contains(p))
-            });
-            if tail == "*" || path_matches || !matching_name_hashes.is_empty() {
+        for &exp_idx in mod_exp_idxs.iter().filter(|&&i| ctx.exports[i].star) {
+            let exp = &ctx.exports[exp_idx];
+            let named_targets: Vec<i64> = exp
+                .target_hashes
+                .iter()
+                .copied()
+                .filter(|th| tail != "*" && ctx.nodes.get(th).is_some_and(|n| n.name == tail))
+                .collect();
+            let path_matches = target_paths
+                .is_some_and(|paths| paths.iter().any(|p| exp.target_paths.contains(p)));
+            if tail == "*" || path_matches || !named_targets.is_empty() {
                 state.live_exports[exp_idx] = true;
-                state.live_targets_by_export[exp_idx].extend(matching_name_hashes);
+                state.live_targets_by_export[exp_idx].extend(named_targets);
             }
         }
     }
+}
+
+/// Whether an unresolved `head::name` path from another production file reaches export `idx`.
+fn unresolved_ref_reaches_export(
+    ctx: &ExportResolutionCtx<'_>,
+    idx: usize,
+    unresolved_by_pair: &HashMap<String, Vec<String>>,
+    consumer_imported_names: &HashMap<(String, i64), HashSet<String>>,
+) -> bool {
+    let exp = &ctx.exports[idx];
+    let meta = &ctx.metas[idx];
+    let callers = |head: &str| {
+        unresolved_by_pair
+            .get(&format!("{head}::{}", exp.name))
+            .into_iter()
+            .flatten()
+    };
+    let imported_via_module = !meta.mod_tail.is_empty()
+        && callers(meta.mod_tail).any(|caller_path| {
+            consumer_imported_names
+                .get(&(caller_path.clone(), exp.module_hash))
+                .is_some_and(|names| {
+                    names.contains(&exp.name)
+                        || names.contains("*")
+                        || names.contains(meta.mod_tail)
+                })
+        });
+    if imported_via_module || !meta.is_crate_root {
+        return imported_via_module;
+    }
+    meta.crate_ident
+        .as_deref()
+        .is_some_and(|ident| callers(ident).any(|caller_path| caller_path != &exp.mod_path))
+        || callers("crate").any(|caller_path| {
+            caller_path != &exp.mod_path
+                && pkg_scope_for_path(caller_path, ctx.dep_registry) == meta.pkg_scope
+        })
 }
 
 fn apply_unresolved_dependencies(
@@ -301,10 +322,11 @@ fn apply_unresolved_dependencies(
     while let Some(row) = rows.next()? {
         let (path, target_hash, symbol): (String, Option<i64>, String) =
             (row.get(0)?, row.get(1)?, row.get(2)?);
-        if let Some(allowed_syms) = mixed_prod_refs.get(&path) {
-            if !allowed_syms.contains(&symbol) {
-                continue;
-            }
+        if mixed_prod_refs
+            .get(&path)
+            .is_some_and(|allowed_syms| !allowed_syms.contains(&symbol))
+        {
+            continue;
         }
         if let Some(th) = target_hash {
             if ctx
@@ -314,62 +336,37 @@ fn apply_unresolved_dependencies(
             {
                 live_nodes.insert(th);
             }
-        } else if !symbol.contains('\n') && !symbol.contains('(') {
-            if let Some((head, tail)) = symbol.rsplit_once("::") {
-                let mod_head = head.rsplit("::").next().unwrap_or(head);
-                if !mod_head.is_empty() && !tail.is_empty() {
-                    unresolved_by_pair
-                        .entry(format!("{mod_head}::{tail}"))
-                        .or_default()
-                        .push(path);
-                }
-            }
+            continue;
+        }
+        if symbol.contains('\n') || symbol.contains('(') {
+            continue;
+        }
+        let Some((head, tail)) = symbol.rsplit_once("::") else {
+            continue;
+        };
+        let mod_head = head.rsplit("::").next().unwrap_or(head);
+        if !mod_head.is_empty() && !tail.is_empty() {
+            unresolved_by_pair
+                .entry(format!("{mod_head}::{tail}"))
+                .or_default()
+                .push(path);
         }
     }
     for (idx, exp) in ctx.exports.iter().enumerate() {
-        if state.live_exports[idx] || exp.star {
+        if state.live_exports[idx]
+            || exp.star
+            || !unresolved_ref_reaches_export(
+                ctx,
+                idx,
+                &unresolved_by_pair,
+                consumer_imported_names,
+            )
+        {
             continue;
         }
-        let meta = &ctx.metas[idx];
-        let mut matched = false;
-        if !meta.mod_tail.is_empty() {
-            let expected_pair = format!("{}::{}", meta.mod_tail, exp.name);
-            if let Some(callers) = unresolved_by_pair.get(&expected_pair) {
-                matched = callers.iter().any(|caller_path| {
-                    consumer_imported_names
-                        .get(&(caller_path.clone(), exp.module_hash))
-                        .is_some_and(|names| {
-                            names.contains(&exp.name)
-                                || names.contains("*")
-                                || names.contains(meta.mod_tail)
-                        })
-                });
-            }
-        }
-        if !matched && meta.is_crate_root {
-            if let Some(crate_ident) = meta.crate_ident.as_deref() {
-                let pkg_pair = format!("{crate_ident}::{}", exp.name);
-                if let Some(callers) = unresolved_by_pair.get(&pkg_pair) {
-                    matched = callers
-                        .iter()
-                        .any(|caller_path| caller_path != &exp.mod_path);
-                }
-            }
-            if !matched {
-                let crate_pair = format!("crate::{}", exp.name);
-                if let Some(callers) = unresolved_by_pair.get(&crate_pair) {
-                    matched = callers.iter().any(|caller_path| {
-                        caller_path != &exp.mod_path
-                            && pkg_scope_for_path(caller_path, ctx.dep_registry) == meta.pkg_scope
-                    });
-                }
-            }
-        }
-        if matched {
-            state.live_exports[idx] = true;
-            state.live_targets_by_export[idx].extend(exp.target_hashes.iter().copied());
-            live_nodes.extend(exp.target_hashes.iter().copied());
-        }
+        state.live_exports[idx] = true;
+        state.live_targets_by_export[idx].extend(&exp.target_hashes);
+        live_nodes.extend(&exp.target_hashes);
     }
     Ok(())
 }
@@ -386,26 +383,28 @@ fn target_belongs_to_child_export(
                 .is_some_and(|n| child.target_paths.contains(n.path.as_str())))
 }
 
-fn activate_matching_child_targets(
+/// Targets named `tail` that a glob-re-exporting child export exposes, directly or via its glob modules.
+fn star_child_targets_named(
     ctx: &ExportResolutionCtx<'_>,
-    parent_targets: &HashSet<i64>,
+    reexport_edges: &[ReexportEdge],
     child_idx: usize,
-    state: &mut LiveExportState,
-) -> (bool, bool) {
-    let child = &ctx.exports[child_idx];
-    let mut matched_any = false;
-    let mut changed = false;
-    for &th in parent_targets {
-        if target_belongs_to_child_export(th, child, ctx.nodes) {
-            matched_any = true;
-            changed |= state.live_targets_by_export[child_idx].insert(th);
-        }
+    tail: &str,
+) -> Vec<i64> {
+    let by_name: Vec<i64> = ctx.exports[child_idx]
+        .target_hashes
+        .iter()
+        .copied()
+        .filter(|th| ctx.nodes.get(th).is_some_and(|n| n.name == tail))
+        .collect();
+    if !by_name.is_empty() {
+        return by_name;
     }
-    if matched_any && !state.live_exports[child_idx] {
-        state.live_exports[child_idx] = true;
-        changed = true;
-    }
-    (matched_any, changed)
+    reexport_edges
+        .iter()
+        .filter(|e| e.export_idx == child_idx && e.dst_is_module)
+        .flat_map(|e| module_members(ctx.nodes, ctx.qual_to_hashes, e.dst_hash, tail))
+        .copied()
+        .collect()
 }
 
 fn propagate_live_reexports(
@@ -421,84 +420,41 @@ fn propagate_live_reexports(
                 continue;
             }
             changed |= live_nodes.insert(edge.dst_hash);
-            if !edge.dst_is_module {
-                continue;
-            }
-            let Some(child_exps) = ctx.exports_by_module.get(&edge.dst_hash) else {
-                continue;
+            let child_exps = match ctx.exports_by_module.get(&edge.dst_hash) {
+                Some(child_exps) if edge.dst_is_module => child_exps,
+                _ => continue,
             };
             let parent = &ctx.exports[edge.export_idx];
             let parent_targets = state.live_targets_by_export[edge.export_idx].clone();
-            if !parent.star {
-                let tail = evidence_tail(&parent.target_expr);
-                let has_named_child = child_exps
-                    .iter()
-                    .any(|&c| !ctx.exports[c].star && ctx.exports[c].name == tail);
-                let has_direct_in_mod = ctx.nodes.get(&edge.dst_hash).is_some_and(|m| {
-                    ctx.qual_to_hashes
-                        .contains_key(format!("{}.{tail}", m.qualname).as_str())
-                });
-                for &child_idx in child_exps {
-                    let child = &ctx.exports[child_idx];
-                    if !child.star && child.name == tail {
-                        if !state.live_exports[child_idx] {
-                            state.live_exports[child_idx] = true;
-                            changed = true;
-                        }
-                        if parent_targets.is_empty() {
-                            for &th in &child.target_hashes {
-                                changed |= state.live_targets_by_export[child_idx].insert(th);
-                            }
-                        } else {
-                            for &th in &parent_targets {
-                                if target_belongs_to_child_export(th, child, ctx.nodes) {
-                                    changed |= state.live_targets_by_export[child_idx].insert(th);
-                                }
-                            }
-                        }
-                    } else if child.star && !has_named_child && !has_direct_in_mod {
-                        let (mut matched_any, branch_changed) =
-                            activate_matching_child_targets(ctx, &parent_targets, child_idx, state);
-                        changed |= branch_changed;
-                        if !matched_any && parent_targets.is_empty() {
-                            for &th in &child.target_hashes {
-                                if ctx.nodes.get(&th).is_some_and(|n| n.name == tail) {
-                                    matched_any = true;
-                                    changed |= state.live_targets_by_export[child_idx].insert(th);
-                                }
-                            }
-                            if !matched_any {
-                                for child_edge in reexport_edges {
-                                    if child_edge.export_idx == child_idx
-                                        && child_edge.dst_is_module
-                                    {
-                                        if let Some(m) = ctx.nodes.get(&child_edge.dst_hash) {
-                                            if let Some(ths) = ctx
-                                                .qual_to_hashes
-                                                .get(format!("{}.{tail}", m.qualname).as_str())
-                                            {
-                                                matched_any = true;
-                                                for &th in ths {
-                                                    changed |= state.live_targets_by_export
-                                                        [child_idx]
-                                                        .insert(th);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if matched_any && !state.live_exports[child_idx] {
-                                state.live_exports[child_idx] = true;
-                                changed = true;
-                            }
-                        }
-                    }
+            let tail = evidence_tail(&parent.target_expr);
+            let is_named = |c: usize| !ctx.exports[c].star && ctx.exports[c].name == tail;
+            let via_star_child = !child_exps.iter().any(|&c| is_named(c))
+                && module_members(ctx.nodes, ctx.qual_to_hashes, edge.dst_hash, tail).is_empty();
+            for &child_idx in child_exps {
+                let child = &ctx.exports[child_idx];
+                let named = !parent.star && is_named(child_idx);
+                if !(parent.star || named || (child.star && via_star_child)) {
+                    continue;
                 }
-            } else {
-                for &child_idx in child_exps {
-                    changed |=
-                        activate_matching_child_targets(ctx, &parent_targets, child_idx, state).1;
+                let targets: Vec<i64> = if !parent_targets.is_empty() {
+                    parent_targets
+                        .iter()
+                        .copied()
+                        .filter(|&th| target_belongs_to_child_export(th, child, ctx.nodes))
+                        .collect()
+                } else if named {
+                    child.target_hashes.iter().copied().collect()
+                } else if parent.star {
+                    Vec::new()
+                } else {
+                    star_child_targets_named(ctx, reexport_edges, child_idx, tail)
+                };
+                if (named || !targets.is_empty()) && !state.live_exports[child_idx] {
+                    state.live_exports[child_idx] = true;
+                    changed = true;
+                }
+                for th in targets {
+                    changed |= state.live_targets_by_export[child_idx].insert(th);
                 }
             }
         }

@@ -549,6 +549,26 @@ pub(super) fn apply_tier6_context_lenses(
             .and_then(|t| t.target.clone())
     });
     let citation_text = build_citation_text(req, target.as_deref());
+    let baseline_ref = if req.node.kind == NodeKind::Gate
+        && req.node.task_ref.is_none()
+        && !is_pre_task_root_in_profile(&req.profile, &req.node)
+    {
+        req.run
+            .target_base_commit
+            .as_ref()
+            .map(|c| c.to_string())
+            .or_else(|| req.run.target_base.clone())
+            .or_else(|| req.shard_baseline_ref.clone())
+            .or_else(|| baseline_ref_from_node_record(&req.node))
+    } else {
+        req.shard_baseline_ref
+            .clone()
+            .or_else(|| baseline_ref_from_node_record(&req.node))
+            .or_else(|| req.run.target_base_commit.as_ref().map(|c| c.to_string()))
+            .or_else(|| req.run.target_base.clone())
+    };
+    let is_zero_tree = req.candidate_tree.as_str().bytes().all(|b| b == b'0');
+    let candidate_tree = (!is_zero_tree).then(|| req.candidate_tree.clone());
 
     let optional_target_cap = req.optional_target_cap();
     let mut budget_exhausted = false;
@@ -595,26 +615,6 @@ pub(super) fn apply_tier6_context_lenses(
         let remaining_lenses = req.gate.context.len().saturating_sub(idx).max(1);
         let lens_budget =
             (remaining / remaining_lenses).max(remaining.min(MIN_LENS_BUDGET_BYTES / 8));
-        let baseline_ref = if req.node.kind == NodeKind::Gate
-            && req.node.task_ref.is_none()
-            && !is_pre_task_root_in_profile(&req.profile, &req.node)
-        {
-            req.run
-                .target_base_commit
-                .as_ref()
-                .map(|c| c.to_string())
-                .or_else(|| req.run.target_base.clone())
-                .or_else(|| req.shard_baseline_ref.clone())
-                .or_else(|| baseline_ref_from_node_record(&req.node))
-        } else {
-            req.shard_baseline_ref
-                .clone()
-                .or_else(|| baseline_ref_from_node_record(&req.node))
-                .or_else(|| req.run.target_base_commit.as_ref().map(|c| c.to_string()))
-                .or_else(|| req.run.target_base.clone())
-        };
-        let is_zero_tree = req.candidate_tree.as_str().bytes().all(|b| b == b'0');
-        let candidate_tree = (!is_zero_tree).then(|| req.candidate_tree.clone());
         let ctx_ref = ContextRef::parse(qualified_lens)?;
         let cap = provider.context_capability(&ctx_ref)?;
         let scope_mode = cap.map(|c| c.scope_mode).unwrap_or_default();
@@ -646,8 +646,8 @@ pub(super) fn apply_tier6_context_lenses(
             target: target.clone(),
             max_bytes: lens_budget,
             path_policy: req.path_policy.clone(),
-            baseline_ref,
-            candidate_tree,
+            baseline_ref: baseline_ref.clone(),
+            candidate_tree: candidate_tree.clone(),
             candidate_object_dir: req.candidate_object_dir.clone(),
             rejected_claim_trees: req.rejected_claim_trees.clone(),
             reserved_task_scopes: req.reserved_task_scopes.clone(),
@@ -659,14 +659,12 @@ pub(super) fn apply_tier6_context_lenses(
         let val = provider
             .provide_context(qualified_lens, &ctx_req)
             .map_err(|err| {
-                if let Some(state_err) = AcddError::from_anyhow(&err) {
-                    state_err.clone()
-                } else {
+                AcddError::from_anyhow(&err).cloned().unwrap_or_else(|| {
                     AcddError::new(
                         ErrorCode::DomainCapabilityUnavailable,
                         format!("context lens '{qualified_lens}' failed: {err}"),
                     )
-                }
+                })
             })?;
 
         if is_empty_items_lens(&val) && !resp.context_lenses.contains_key(qualified_lens) {

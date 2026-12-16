@@ -414,42 +414,56 @@ fn ancestor_module_candidates(rel_path: &str) -> Vec<String> {
     candidates
 }
 
+fn try_load_context_file(
+    rel: &str,
+    policy: &WorkspacePathPolicy,
+    overlay: &mut LiveSourceOverlay,
+    newly_added: &mut Vec<String>,
+) -> bool {
+    if overlay.facts().len() >= MAX_SEAM_CONTEXT_FILES || overlay.facts().contains_key(rel) {
+        return false;
+    }
+    let Some(norm) = normalize_rel_path(rel) else {
+        return false;
+    };
+    if overlay.facts().contains_key(&norm) || !policy.is_candidate_included(&norm) {
+        return false;
+    }
+    if overlay.load(&norm).is_some() {
+        newly_added.push(norm);
+        return true;
+    }
+    false
+}
+
+fn load_with_ancestor_modules(
+    rel: &str,
+    policy: &WorkspacePathPolicy,
+    overlay: &mut LiveSourceOverlay,
+    newly_added: &mut Vec<String>,
+) {
+    if try_load_context_file(rel, policy, overlay, newly_added) {
+        for anc in ancestor_module_candidates(rel) {
+            try_load_context_file(&anc, policy, overlay, newly_added);
+        }
+    }
+}
+
 fn hydrate_seam_context_files(
     worktree: &Path,
     dependency_registry: &DependencyRegistry,
     policy: &WorkspacePathPolicy,
     overlay: &mut LiveSourceOverlay,
 ) {
-    let try_load = |rel: &str, overlay: &mut LiveSourceOverlay, newly_added: &mut Vec<String>| {
-        if overlay.facts().len() >= MAX_SEAM_CONTEXT_FILES || overlay.facts().contains_key(rel) {
-            return false;
-        }
-        let Some(norm) = normalize_rel_path(rel) else {
-            return false;
-        };
-        if overlay.facts().contains_key(&norm) || !policy.is_candidate_included(&norm) {
-            return false;
-        }
-        if overlay.load(&norm).is_some() {
-            newly_added.push(norm);
-            return true;
-        }
-        false
-    };
-
     let initial: Vec<String> = overlay.facts().keys().cloned().collect();
     let mut frontier = initial.clone();
     for rel in &initial {
         for anc in ancestor_module_candidates(rel) {
-            try_load(&anc, overlay, &mut frontier);
+            try_load_context_file(&anc, policy, overlay, &mut frontier);
         }
     }
     for entry in dependency_registry.workspace_entrypoint_candidates() {
-        if try_load(&entry, overlay, &mut frontier) {
-            for anc in ancestor_module_candidates(&entry) {
-                try_load(&anc, overlay, &mut frontier);
-            }
-        }
+        load_with_ancestor_modules(&entry, policy, overlay, &mut frontier);
     }
 
     for _ in 0..MAX_SEAM_HYDRATION_ROUNDS {
@@ -473,11 +487,7 @@ fn hydrate_seam_context_files(
                     &owner_path,
                     &raw_mod,
                 ) {
-                    if try_load(&cand, overlay, &mut next_frontier) {
-                        for anc in ancestor_module_candidates(&cand) {
-                            try_load(&anc, overlay, &mut next_frontier);
-                        }
-                    }
+                    load_with_ancestor_modules(&cand, policy, overlay, &mut next_frontier);
                 }
             }
         }

@@ -294,49 +294,26 @@ pub fn verify_tasks_integrated_with_mode(
             ErrorCode::ExternalGitDrift,
         )?;
 
-        let mut changed_paths = Vec::new();
-        for raw in diff_out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-            let s = String::from_utf8_lossy(raw);
-            if let Some(norm) = normalize_rel_path(&s) {
-                if task.admitted_scope.is_empty()
-                    || policy.is_scope_admitted(&norm, &task.admitted_scope)
-                {
-                    changed_paths.push(norm);
-                }
-            }
-        }
+        let changed_paths: Vec<String> = diff_out
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .filter_map(|raw| normalize_rel_path(&String::from_utf8_lossy(raw)))
+            .filter(|norm| {
+                task.admitted_scope.is_empty()
+                    || policy.is_scope_admitted(norm, &task.admitted_scope)
+            })
+            .collect();
         if changed_paths.is_empty() {
             continue;
         }
 
         let integrated_commit = if scope_mode == HandoffScopeMode::Lazy {
-            let trailer = format!(
-                "Acdd-Integrated: {}/{}/{}",
-                run_id.as_str(),
-                task.task_ref.as_str(),
-                task.accepted_tree.as_str()
-            );
-            match find_commit_with_trailer(run_worktree, &trailer, |line| line == trailer)? {
-                Some(oid) => Some(oid),
-                None => {
-                    let claim_prefix = format!(
-                        "Acdd-Claim: {}/task:{}:deliver/",
-                        run_id.as_str(),
-                        task.task_ref.as_str()
-                    );
-                    find_commit_with_trailer(run_worktree, &claim_prefix, |line| {
-                        line.strip_prefix(&claim_prefix).is_some_and(|rev| {
-                            rev.bytes().all(|b| b.is_ascii_digit())
-                                && rev.parse::<u32>().is_ok_and(|n| n > 0)
-                        })
-                    })?
-                }
-            }
+            find_task_integration_commit(run_id, run_worktree, task)?
         } else {
             None
         };
 
-        let mut task_ok = true;
         for path in &changed_paths {
             let head_entry = tree_entry_at(run_worktree, "HEAD", path)?;
             let accepted_entry = tree_entry_at(run_worktree, task.accepted_tree.as_str(), path)?;
@@ -349,15 +326,15 @@ pub fn verify_tasks_integrated_with_mode(
             // Rule (c): transitive downstream completed task owning `path` modified its `(mode, blob_oid)`
             // and its accepted entry matches run_worktree HEAD.
             let mut covered_by_downstream = false;
-            for downstream_ref in &task.downstream_tasks {
-                let Some(downstream) = tasks_by_ref.get(downstream_ref) else {
-                    continue;
-                };
-                if downstream.admitted_scope.is_empty()
-                    || !policy.is_scope_admitted(path, &downstream.admitted_scope)
-                {
-                    continue;
-                }
+            let downstream_owners = task
+                .downstream_tasks
+                .iter()
+                .filter_map(|downstream_ref| tasks_by_ref.get(downstream_ref))
+                .filter(|d| {
+                    !d.admitted_scope.is_empty()
+                        && policy.is_scope_admitted(path, &d.admitted_scope)
+                });
+            for downstream in downstream_owners {
                 let downstream_initial =
                     tree_entry_at(run_worktree, downstream.initial_claim_tree.as_str(), path)?;
                 let downstream_accepted =
@@ -391,16 +368,38 @@ pub fn verify_tasks_integrated_with_mode(
                 }
             }
 
-            task_ok = false;
-            break;
-        }
-
-        if !task_ok {
             missing.push(task.task_ref.clone());
+            break;
         }
     }
 
     Ok(missing)
+}
+
+fn find_task_integration_commit(
+    run_id: &RunId,
+    run_worktree: &Path,
+    task: &TaskIntegrationCheckInput,
+) -> Result<Option<CommitOid>, AcddError> {
+    let trailer = format!(
+        "Acdd-Integrated: {}/{}/{}",
+        run_id.as_str(),
+        task.task_ref.as_str(),
+        task.accepted_tree.as_str()
+    );
+    if let Some(oid) = find_commit_with_trailer(run_worktree, &trailer, |line| line == trailer)? {
+        return Ok(Some(oid));
+    }
+    let claim_prefix = format!(
+        "Acdd-Claim: {}/task:{}:deliver/",
+        run_id.as_str(),
+        task.task_ref.as_str()
+    );
+    find_commit_with_trailer(run_worktree, &claim_prefix, |line| {
+        line.strip_prefix(&claim_prefix).is_some_and(|rev| {
+            rev.bytes().all(|b| b.is_ascii_digit()) && rev.parse::<u32>().is_ok_and(|n| n > 0)
+        })
+    })
 }
 
 fn find_commit_with_trailer(

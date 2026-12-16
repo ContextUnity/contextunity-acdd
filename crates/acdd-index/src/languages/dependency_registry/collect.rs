@@ -287,10 +287,10 @@ fn record_dependency_manifest(
     snapshots.insert(origin.clone(), Sha256::digest(content.as_bytes()));
 
     let mut parsed_families = Vec::new();
-    for parser in MANIFEST_PARSERS {
-        if !parser.matches_filename(filename) {
-            continue;
-        }
+    for parser in MANIFEST_PARSERS
+        .iter()
+        .filter(|parser| parser.matches_filename(filename))
+    {
         let parsed = parser.parse(filename, content);
         if !parsed.own_packages.is_empty() {
             registry
@@ -308,35 +308,33 @@ fn record_dependency_manifest(
                 python: entry.python,
             });
         }
-        if let Some(rust_info) = parsed.rust_info {
-            if let Some(lib_name) = rust_info.package_library {
-                registry
-                    .rust_package_libraries
-                    .insert(scope.clone(), lib_name.clone());
-                if scope == prefix.trim_end_matches('/') {
-                    registry.rust_libraries.insert(scope.clone(), lib_name);
-                }
-            }
-            #[cfg(feature = "lang-rust")]
-            if directory.as_os_str().is_empty() {
-                if let Some(crate_name) = rust_info.root_crate {
-                    registry.rust_root_crates.insert(scope.clone(), crate_name);
-                }
+        let rust_info = parsed.rust_info.unwrap_or_default();
+        if let Some(lib_name) = rust_info.package_library {
+            registry
+                .rust_package_libraries
+                .insert(scope.clone(), lib_name.clone());
+            if scope == prefix.trim_end_matches('/') {
+                registry.rust_libraries.insert(scope.clone(), lib_name);
             }
         }
-        if !parsed.module_prefixes.is_empty() {
-            for mut prefix_entry in parsed.module_prefixes {
-                prefix_entry.source_root = join_workspace_root(&scope, &prefix_entry.source_root);
-                prefix_entry.origin = origin.clone();
-                for &family in parsed.ecosystem.families() {
-                    registry
-                        .module_prefixes
-                        .entry(family)
-                        .or_default()
-                        .entry(scope.clone())
-                        .or_default()
-                        .push(prefix_entry.clone());
-                }
+        #[cfg(feature = "lang-rust")]
+        if let Some(crate_name) = rust_info
+            .root_crate
+            .filter(|_| directory.as_os_str().is_empty())
+        {
+            registry.rust_root_crates.insert(scope.clone(), crate_name);
+        }
+        for mut prefix_entry in parsed.module_prefixes {
+            prefix_entry.source_root = join_workspace_root(&scope, &prefix_entry.source_root);
+            prefix_entry.origin = origin.clone();
+            for &family in parsed.ecosystem.families() {
+                registry
+                    .module_prefixes
+                    .entry(family)
+                    .or_default()
+                    .entry(scope.clone())
+                    .or_default()
+                    .push(prefix_entry.clone());
             }
         }
         if parsed.skip_dependency_recording {

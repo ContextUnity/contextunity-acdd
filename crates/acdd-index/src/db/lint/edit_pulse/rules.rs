@@ -73,54 +73,51 @@ pub(super) fn node_to_indexed(node: &Node) -> IndexedNode {
     }
 }
 
-fn format_rule_msg(spec: &ArchRuleSpec, detail: &str) -> String {
-    match spec.common.invariant.as_deref() {
+fn rule_finding(
+    spec: &ArchRuleSpec,
+    path: impl Into<String>,
+    line: usize,
+    detail: &str,
+) -> EditPulseFinding {
+    let message = match spec.common.invariant.as_deref() {
         Some(inv) => format!("[{} ({inv})] {detail}", spec.id),
         None => format!("[{}] {detail}", spec.id),
-    }
+    };
+    EditPulseFinding::new(
+        severity_priority(spec.severity(), PRIORITY_WARN_RULE),
+        "rule",
+        path,
+        line,
+        message,
+    )
 }
 
 fn load_bounded_dependency_registry(root: &Path, live_code: &[LiveCodeFile]) -> DependencyRegistry {
     let mut visited_dirs: HashSet<PathBuf> = HashSet::new();
     let mut manifests: BTreeSet<PathBuf> = BTreeSet::new();
     for live in live_code {
-        let mut dir = Path::new(&live.path)
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        loop {
-            if visited_dirs.insert(dir.clone()) {
-                let abs_dir = if dir.as_os_str().is_empty() {
-                    root.to_path_buf()
-                } else {
-                    root.join(&dir)
-                };
-                if let Ok(entries) = std::fs::read_dir(&abs_dir) {
-                    for entry in entries.flatten() {
-                        let name = entry.file_name();
-                        let Some(name_str) = name.to_str() else {
-                            continue;
-                        };
-                        if !is_dependency_manifest_filename(name_str) {
-                            continue;
-                        }
-                        let rel = if dir.as_os_str().is_empty() {
-                            PathBuf::from(name_str)
-                        } else {
-                            dir.join(name_str)
-                        };
-                        if let Ok(checked) = acdd_core::fs::checked_child(root, &rel) {
-                            if let Ok(meta) = std::fs::symlink_metadata(&checked) {
-                                if meta.is_file() && !meta.file_type().is_symlink() {
-                                    manifests.insert(checked);
-                                }
-                            }
-                        }
-                    }
-                }
+        let parent = Path::new(&live.path).parent().unwrap_or(Path::new(""));
+        for dir in parent.ancestors() {
+            if !visited_dirs.insert(dir.to_path_buf()) {
+                continue;
             }
-            if !dir.pop() {
-                break;
+            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str().filter(|n| is_dependency_manifest_filename(n))
+                else {
+                    continue;
+                };
+                let Ok(checked) = acdd_core::fs::checked_child(root, &dir.join(name_str)) else {
+                    continue;
+                };
+                if std::fs::symlink_metadata(&checked)
+                    .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+                {
+                    manifests.insert(checked);
+                }
             }
         }
     }
@@ -146,91 +143,103 @@ fn build_live_link_catalog(
     for live in live_code {
         live_paths.insert(live.path.as_str());
         catalog.insert(live.path.clone(), live.typed.clone());
-        for key in live.typed.reference_keys() {
-            if !key.is_empty() {
-                ref_keys.insert(key.to_owned());
-            }
-        }
+        ref_keys.extend(
+            live.typed
+                .reference_keys()
+                .into_iter()
+                .filter(|key| !key.is_empty())
+                .map(str::to_owned),
+        );
     }
 
-    if let Some(conn) = conn {
-        let keys_json = serde_json::to_string(&ref_keys.iter().collect::<Vec<_>>())?;
-        let live_json = serde_json::to_string(&live_paths.iter().collect::<Vec<_>>())?;
-        let mut stmt = conn.prepare(
-            "SELECT p.path, f.language, n.id, n.kind, n.name, n.qualname,
-                    n.line, n.end_line, n.is_test, n.details
-             FROM nodes n
-             JOIN path_dictionary p ON p.path_id = n.path_id
-             JOIN files f ON f.path = p.path
-             WHERE p.path NOT IN (SELECT value FROM json_each(?2))
-               AND (
-                   n.kind IN ('module', 'module_declaration')
-                   OR n.name IN (SELECT value FROM json_each(?1))
-                   OR n.qualname IN (SELECT value FROM json_each(?1))
-                   OR EXISTS (
-                       SELECT 1 FROM shared_owners so
-                       WHERE so.owner_id = n.path_id AND so.kind_id = 2
-                   )
-               )",
-        )?;
-        let rows = stmt.query_map([&keys_json, &live_json], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Option<String>>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)?,
-                row.get::<_, Option<String>>(9)?,
-            ))
-        })?;
-        let mut by_path: BTreeMap<String, Vec<Node>> = BTreeMap::new();
-        for row in rows {
-            let (path, lang, id, kind_str, name, qualname, line, end_line, is_test, details_raw) =
-                row?;
-            let Some(kind) = NodeKind::parse(&kind_str) else {
-                continue;
-            };
-            let details = match details_raw.as_deref() {
-                Some(raw) if !raw.is_empty() => {
-                    serde_json::from_str::<Value>(raw).unwrap_or(Value::Null)
-                }
-                _ => Value::Null,
-            };
-            let Some(language) = lang.as_deref().and_then(LanguageId::parse) else {
-                continue;
-            };
-            by_path.entry(path.clone()).or_default().push(Node {
-                id,
-                kind,
-                name,
-                qualname,
-                path,
-                language,
-                line: crate::models::sql_usize(line, 1),
-                end_line: crate::models::sql_usize(end_line.max(line), 1),
-                is_test: is_test != 0,
-                generated: false,
-                details,
-                native_semantic: None,
-            });
-        }
-        for (path, nodes) in by_path {
-            let facts = Facts {
-                nodes,
-                ..Default::default()
-            };
-            catalog.insert(path, TypedFacts::from_public(facts));
-        }
+    let Some(conn) = conn else {
+        extract_unindexed_link_neighbors(
+            root,
+            registry,
+            live_code,
+            &live_paths,
+            adapter,
+            &mut catalog,
+        );
         return Ok(catalog);
+    };
+    let keys_json = serde_json::to_string(&ref_keys.iter().collect::<Vec<_>>())?;
+    let live_json = serde_json::to_string(&live_paths.iter().collect::<Vec<_>>())?;
+    let mut stmt = conn.prepare(
+        "SELECT p.path, f.language, n.id, n.kind, n.name, n.qualname,
+                n.line, n.end_line, n.is_test, n.details
+         FROM nodes n
+         JOIN path_dictionary p ON p.path_id = n.path_id
+         JOIN files f ON f.path = p.path
+         WHERE p.path NOT IN (SELECT value FROM json_each(?2))
+           AND (
+               n.kind IN ('module', 'module_declaration')
+               OR n.name IN (SELECT value FROM json_each(?1))
+               OR n.qualname IN (SELECT value FROM json_each(?1))
+               OR EXISTS (
+                   SELECT 1 FROM shared_owners so
+                   WHERE so.owner_id = n.path_id AND so.kind_id = 2
+               )
+           )",
+    )?;
+    let rows = stmt.query_map([&keys_json, &live_json], |row| {
+        let kind = NodeKind::parse(&row.get::<_, String>(3)?);
+        let language = row
+            .get::<_, Option<String>>(1)?
+            .as_deref()
+            .and_then(LanguageId::parse);
+        let (Some(kind), Some(language)) = (kind, language) else {
+            return Ok(None);
+        };
+        let details = row
+            .get::<_, Option<String>>(9)?
+            .filter(|raw| !raw.is_empty())
+            .map_or(Value::Null, |raw| {
+                serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)
+            });
+        let line: i64 = row.get(6)?;
+        let end_line: i64 = row.get(7)?;
+        Ok(Some(Node {
+            id: row.get(2)?,
+            kind,
+            name: row.get(4)?,
+            qualname: row.get(5)?,
+            path: row.get(0)?,
+            language,
+            line: crate::models::sql_usize(line, 1),
+            end_line: crate::models::sql_usize(end_line.max(line), 1),
+            is_test: row.get::<_, i64>(8)? != 0,
+            generated: false,
+            details,
+            native_semantic: None,
+        }))
+    })?;
+    let mut by_path: BTreeMap<String, Vec<Node>> = BTreeMap::new();
+    for node in rows {
+        if let Some(node) = node? {
+            by_path.entry(node.path.clone()).or_default().push(node);
+        }
     }
+    for (path, nodes) in by_path {
+        let facts = Facts {
+            nodes,
+            ..Default::default()
+        };
+        catalog.insert(path, TypedFacts::from_public(facts));
+    }
+    Ok(catalog)
+}
 
-    // RAM-only mode: discover non-live confined regular non-ignored files via registry import
-    // candidates and crate/package roots.
-    let mut candidate_paths: BTreeSet<String> = BTreeSet::new();
+/// RAM-only mode: extract non-live confined regular non-ignored files reached through registry
+/// import candidates and crate/package roots.
+fn extract_unindexed_link_neighbors(
+    root: &Path,
+    registry: &DependencyRegistry,
+    live_code: &[LiveCodeFile],
+    live_paths: &BTreeSet<&str>,
+    adapter: Option<&crate::scanner::Adapter>,
+    catalog: &mut BTreeMap<String, TypedFacts>,
+) {
     const ROOT_FILES: &[&str] = &[
         "src/lib.rs",
         "src/main.rs",
@@ -241,30 +250,27 @@ fn build_live_link_catalog(
         "index.js",
         "__init__.py",
     ];
+    let mut candidate_paths: BTreeSet<String> = BTreeSet::new();
     for live in live_code {
         for r in &live.typed.facts.references {
             if !r.expression.is_empty() {
-                for cand in registry.import_file_candidates(Some(root), &live.path, &r.expression) {
-                    candidate_paths.insert(cand);
-                }
+                candidate_paths.extend(registry.import_file_candidates(
+                    Some(root),
+                    &live.path,
+                    &r.expression,
+                ));
             }
         }
-        let mut dir = Path::new(&live.path)
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        loop {
-            for root_file in ROOT_FILES {
-                let rel = if dir.as_os_str().is_empty() {
+        let parent = Path::new(&live.path).parent().unwrap_or(Path::new(""));
+        for dir in parent.ancestors() {
+            let prefix = dir.to_string_lossy().replace('\\', "/");
+            candidate_paths.extend(ROOT_FILES.iter().map(|root_file| {
+                if prefix.is_empty() {
                     (*root_file).to_owned()
                 } else {
-                    format!("{}/{}", dir.to_string_lossy().replace('\\', "/"), root_file)
-                };
-                candidate_paths.insert(rel);
-            }
-            if !dir.pop() {
-                break;
-            }
+                    format!("{prefix}/{root_file}")
+                }
+            }));
         }
     }
     for cand in candidate_paths {
@@ -283,7 +289,6 @@ fn build_live_link_catalog(
             catalog.insert(cand, typed);
         }
     }
-    Ok(catalog)
 }
 
 /// Workspace, index, and live-edit inputs every live architecture rule evaluates against.
@@ -354,13 +359,11 @@ fn evaluate_ast_pattern_rules(
                 .any(|n| covers(&node_to_indexed(n)))
         },
         |loaded, path, line, matched_text| {
-            let spec = &loaded.spec;
-            out.push(EditPulseFinding::new(
-                severity_priority(spec.severity(), PRIORITY_WARN_RULE),
-                "rule",
+            out.push(rule_finding(
+                &loaded.spec,
                 path,
                 line,
-                format_rule_msg(spec, &format!("forbidden AST pattern `{matched_text}`")),
+                &format!("forbidden AST pattern `{matched_text}`"),
             ));
         },
     )
@@ -418,16 +421,16 @@ fn evaluate_dependency_and_owner_rules(
     }
 
     let is_test_loc = |path: &str, line: usize| -> bool {
-        if let Some(live) = live_by_path.get(path) {
-            return is_test_line(&live.test_spans, live.file_is_test, line);
-        }
-        false
+        live_by_path
+            .get(path)
+            .is_some_and(|live| is_test_line(&live.test_spans, live.file_is_test, line))
     };
 
     for edge in &graph.edges {
-        let src_id: &str = edge.src.as_ref();
-        let dst_id: &str = edge.dst.as_ref();
-        let (Some(src), Some(dst)) = (nodes_by_id.get(src_id), nodes_by_id.get(dst_id)) else {
+        let (Some(src), Some(dst)) = (
+            nodes_by_id.get(edge.src.as_ref() as &str),
+            nodes_by_id.get(edge.dst.as_ref() as &str),
+        ) else {
             continue;
         };
         if !live_by_path.contains_key(src.path.as_str()) {
@@ -435,45 +438,39 @@ fn evaluate_dependency_and_owner_rules(
         }
         let src_lang = lang_by_path.get(src.path.as_str()).copied();
         let dst_lang = lang_by_path.get(dst.path.as_str()).copied();
-        let edge_path: &str = edge.path.as_ref();
+        let edge_in_tests = src.is_test
+            || dst.is_test
+            || is_test_loc(&src.path, src.line)
+            || is_test_loc(&dst.path, dst.line)
+            || is_test_loc(edge.path.as_ref(), edge.line);
 
         for loaded in &dep_rules {
             let spec = &loaded.spec;
-            if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec) {
-                continue;
-            }
-            if !spec.include_tests
-                && (src.is_test
-                    || dst.is_test
-                    || is_test_loc(&src.path, src.line)
-                    || is_test_loc(&dst.path, dst.line)
-                    || is_test_loc(edge_path, edge.line))
+            if !edge_kind_and_confidence_match_rule(edge.kind, edge.confidence, spec)
+                || (!spec.include_tests && edge_in_tests)
             {
                 continue;
             }
             let detail = match spec.kind {
-                ArchRuleKind::ForbidDependency => {
-                    check_dependency_edge_violation(arch, spec, false, src, src_lang, dst, dst_lang)
+                ArchRuleKind::ForbidDependency | ArchRuleKind::AllowOnlyDependencies => {
+                    let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
+                    check_dependency_edge_violation(
+                        arch, spec, allow_only, src, src_lang, dst, dst_lang,
+                    )
                 }
-                ArchRuleKind::AllowOnlyDependencies => {
-                    check_dependency_edge_violation(arch, spec, true, src, src_lang, dst, dst_lang)
-                }
-                ArchRuleKind::SingleOwner => {
-                    if spec.to.as_ref().is_some_and(selector_has_internal_criteria) {
-                        check_single_owner_edge_violation(arch, spec, src, src_lang, dst, dst_lang)
-                    } else {
-                        None
-                    }
+                ArchRuleKind::SingleOwner
+                    if spec.to.as_ref().is_some_and(selector_has_internal_criteria) =>
+                {
+                    check_single_owner_edge_violation(arch, spec, src, src_lang, dst, dst_lang)
                 }
                 _ => None,
             };
             if let Some(detail) = detail {
-                out.push(EditPulseFinding::new(
-                    severity_priority(spec.severity(), PRIORITY_WARN_RULE),
-                    "rule",
+                out.push(rule_finding(
+                    spec,
                     src.path.clone(),
                     edge.line.max(1),
-                    format_rule_msg(spec, &detail),
+                    &detail,
                 ));
             }
         }
@@ -484,53 +481,39 @@ fn evaluate_dependency_and_owner_rules(
         if cov.status != CoverageStatus::External.as_str() || !live_by_path.contains_key(cov_path) {
             continue;
         }
-        let module_symbol =
-            extract_external_module_from_evidence(&cov.evidence).filter(|m| m != &cov.expression);
+        let line = cov.line.max(1);
         let ext = ExternalOccurrence {
             path: cov_path.to_owned(),
-            line: Some(cov.line.max(1)),
+            line: Some(line),
             symbol: cov.expression.clone(),
-            module_symbol,
+            module_symbol: extract_external_module_from_evidence(&cov.evidence)
+                .filter(|m| m != &cov.expression),
         };
         let src_lang = lang_by_path.get(cov_path).copied();
+        let cov_in_tests = is_test_loc(cov_path, line);
 
         for loaded in &dep_rules {
             let spec = &loaded.spec;
-            if !spec.include_tests && is_test_loc(cov_path, cov.line.max(1)) {
-                continue;
-            }
-            if let Some(from_sel) = &spec.from {
-                let path_nodes: Vec<&IndexedNode> = nodes_by_id
-                    .values()
-                    .filter(|n| n.path == cov_path)
-                    .collect();
-                if !external_source_matches_selector(
+            let source_excluded = spec.from.as_ref().is_some_and(|from_sel| {
+                let path_nodes = nodes_by_id.values().filter(|n| n.path == cov_path);
+                !external_source_matches_selector(
                     from_sel,
                     arch,
                     cov_path,
                     src_lang,
-                    Some(cov.line.max(1)),
+                    Some(line),
                     path_nodes,
-                ) {
-                    continue;
-                }
+                )
+            });
+            if (!spec.include_tests && cov_in_tests) || source_excluded {
+                continue;
             }
-            let (allow_only, single_owner) = match spec.kind {
-                ArchRuleKind::ForbidDependency => (false, false),
-                ArchRuleKind::AllowOnlyDependencies => (true, false),
-                ArchRuleKind::SingleOwner => (false, true),
-                _ => continue,
-            };
+            let allow_only = spec.kind == ArchRuleKind::AllowOnlyDependencies;
+            let single_owner = spec.kind == ArchRuleKind::SingleOwner;
             if let Some((detail, _display)) =
                 check_external_rule_violation(spec, allow_only, single_owner, &ext)
             {
-                out.push(EditPulseFinding::new(
-                    severity_priority(spec.severity(), PRIORITY_WARN_RULE),
-                    "rule",
-                    cov_path,
-                    cov.line.max(1),
-                    format_rule_msg(spec, &detail),
-                ));
+                out.push(rule_finding(spec, cov_path, line, &detail));
             }
         }
     }

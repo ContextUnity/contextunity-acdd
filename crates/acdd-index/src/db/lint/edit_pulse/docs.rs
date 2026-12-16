@@ -74,6 +74,111 @@ struct PendingAnchorCheck<'a> {
     anchor: String,
 }
 
+enum CitationStatus {
+    Valid,
+    BrokenLink,
+    BrokenAnchor,
+    /// Target file exists outside the live set; its anchor is checked in one batch later.
+    PendingAnchor {
+        resolved_path: String,
+        anchor: String,
+    },
+}
+
+fn resolve_citation(
+    root: &Path,
+    doc_path: &str,
+    target: &str,
+    live_doc_map: &HashMap<&str, &LiveDocFile>,
+) -> CitationStatus {
+    if !is_document_link_target(target) {
+        let raw_path = target.split('#').next().unwrap_or_default().trim();
+        if raw_path.is_empty()
+            || raw_path.starts_with('/')
+            || raw_path.contains('\\')
+            || raw_path.contains('?')
+        {
+            return CitationStatus::BrokenLink;
+        }
+        let base_dir = Path::new(doc_path).parent().unwrap_or(Path::new(""));
+        let joined = acdd_core::fs::normalize_path(&base_dir.join(raw_path));
+        return if acdd_core::fs::checked_child(root, &joined).is_ok_and(|p| p.exists()) {
+            CitationStatus::Valid
+        } else {
+            CitationStatus::BrokenLink
+        };
+    }
+    let Some((resolved_path, anchor)) = crate::docs::resolve_document_target(doc_path, target)
+    else {
+        return CitationStatus::BrokenLink;
+    };
+    if let Some(target_doc) = live_doc_map.get(resolved_path.as_ref()) {
+        return if anchor.is_empty() || target_doc.anchors.contains(&anchor) {
+            CitationStatus::Valid
+        } else {
+            CitationStatus::BrokenAnchor
+        };
+    }
+    if !acdd_core::fs::checked_child(root, Path::new(resolved_path.as_ref()))
+        .is_ok_and(|p| p.is_file())
+    {
+        return CitationStatus::BrokenLink;
+    }
+    if anchor.is_empty() {
+        return CitationStatus::Valid;
+    }
+    CitationStatus::PendingAnchor {
+        resolved_path: resolved_path.into_owned(),
+        anchor,
+    }
+}
+
+/// Heading slugs per non-live target path: indexed `doc_sections` first, then a confined
+/// disk parse for paths the index does not know.
+fn load_anchor_slugs(
+    root: &Path,
+    conn: Option<&Connection>,
+    anchor_paths: &BTreeSet<&str>,
+) -> Result<HashMap<String, HashSet<String>>> {
+    let mut anchors_by_path: HashMap<String, HashSet<String>> = HashMap::new();
+    if let Some(conn) = conn {
+        let paths_json = serde_json::to_string(anchor_paths)?;
+        let mut stmt = conn.prepare(
+            "SELECT path, section_title FROM doc_sections
+             WHERE path IN (SELECT value FROM json_each(?1))",
+        )?;
+        let mut rows = stmt.query([&paths_json])?;
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let slug = crate::docs::markdown_slug(&row.get::<_, String>(1)?);
+            let set = anchors_by_path.entry(path).or_default();
+            if !slug.is_empty() {
+                set.insert(slug);
+            }
+        }
+    }
+    for &target_path in anchor_paths {
+        if anchors_by_path.contains_key(target_path) {
+            continue;
+        }
+        let Ok(content) = acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
+        else {
+            continue;
+        };
+        if let Ok(sections) =
+            crate::docs::extract_with_details_with_zones(target_path, &content, 0.0, &[], None)
+        {
+            let set = sections
+                .into_iter()
+                .map(|(sec, _)| crate::docs::markdown_slug(&sec.section_title))
+                .filter(|s| !s.is_empty())
+                .collect();
+            anchors_by_path.insert(target_path.to_owned(), set);
+        }
+    }
+    Ok(anchors_by_path)
+}
+
 fn check_markdown_citations_and_claims(
     root: &Path,
     conn: Option<&Connection>,
@@ -85,99 +190,48 @@ fn check_markdown_citations_and_claims(
 ) -> Result<()> {
     let mut pending_anchors: Vec<PendingAnchorCheck<'_>> = Vec::new();
     let mut claims: Vec<SymbolClaimRef> = Vec::new();
+    let link_finding = |doc_path: &str, line: usize, message: String| {
+        EditPulseFinding::new(PRIORITY_DOC_LINK, "doc_link", doc_path, line, message)
+    };
 
     for doc in live_docs {
         for (_sec, details) in &doc.sections {
             let section_line = details.get("line").and_then(Value::as_i64).unwrap_or(1);
             collect_claim_refs_from_details(&doc.path, section_line, details, &mut claims);
-            let Some(citations) = details.get("citations").and_then(Value::as_array) else {
-                continue;
-            };
-            for citation in citations {
+            let citations = details.get("citations").and_then(Value::as_array);
+            for citation in citations.into_iter().flatten() {
                 let Some(target) = citation.get("target").and_then(Value::as_str) else {
                     continue;
                 };
+                if target.contains("://") || target.starts_with("mailto:") {
+                    continue;
+                }
                 let line = citation.get("line").and_then(Value::as_u64).map_or(
                     crate::models::sql_usize(section_line, 1),
                     crate::models::json_usize,
                 );
-                if target.contains("://") || target.starts_with("mailto:") {
-                    continue;
-                }
-                if is_document_link_target(target) {
-                    let Some((resolved_path, anchor)) =
-                        crate::docs::resolve_document_target(&doc.path, target)
-                    else {
-                        out.push(EditPulseFinding::new(
-                            PRIORITY_DOC_LINK,
-                            "doc_link",
-                            doc.path.clone(),
-                            line,
-                            format!("broken doc link `{target}`"),
-                        ));
-                        continue;
-                    };
-                    if let Some(target_doc) = live_doc_map.get(resolved_path.as_ref()) {
-                        if !anchor.is_empty() && !target_doc.anchors.contains(&anchor) {
-                            out.push(EditPulseFinding::new(
-                                PRIORITY_DOC_LINK,
-                                "doc_link",
-                                doc.path.clone(),
-                                line,
-                                format!("broken doc anchor `{target}`"),
-                            ));
-                        }
-                        continue;
-                    }
-                    let exists =
-                        acdd_core::fs::checked_child(root, Path::new(resolved_path.as_ref()))
-                            .is_ok_and(|p| p.is_file());
-                    if !exists {
-                        out.push(EditPulseFinding::new(
-                            PRIORITY_DOC_LINK,
-                            "doc_link",
-                            doc.path.clone(),
-                            line,
-                            format!("broken doc link `{target}`"),
-                        ));
-                    } else if !anchor.is_empty() {
-                        pending_anchors.push(PendingAnchorCheck {
-                            doc_path: &doc.path,
-                            line,
-                            target,
-                            resolved_path: resolved_path.into_owned(),
-                            anchor,
-                        });
-                    }
-                } else {
-                    let raw_path = target.split('#').next().unwrap_or_default().trim();
-                    if raw_path.is_empty()
-                        || raw_path.starts_with('/')
-                        || raw_path.contains('\\')
-                        || raw_path.contains('?')
-                    {
-                        out.push(EditPulseFinding::new(
-                            PRIORITY_DOC_LINK,
-                            "doc_link",
-                            doc.path.clone(),
-                            line,
-                            format!("broken doc link `{target}`"),
-                        ));
-                        continue;
-                    }
-                    let base_dir = Path::new(&doc.path).parent().unwrap_or(Path::new(""));
-                    let joined = acdd_core::fs::normalize_path(&base_dir.join(raw_path));
-                    let exists =
-                        acdd_core::fs::checked_child(root, &joined).is_ok_and(|p| p.exists());
-                    if !exists {
-                        out.push(EditPulseFinding::new(
-                            PRIORITY_DOC_LINK,
-                            "doc_link",
-                            doc.path.clone(),
-                            line,
-                            format!("broken doc link `{target}`"),
-                        ));
-                    }
+                match resolve_citation(root, &doc.path, target, live_doc_map) {
+                    CitationStatus::Valid => {}
+                    CitationStatus::BrokenLink => out.push(link_finding(
+                        &doc.path,
+                        line,
+                        format!("broken doc link `{target}`"),
+                    )),
+                    CitationStatus::BrokenAnchor => out.push(link_finding(
+                        &doc.path,
+                        line,
+                        format!("broken doc anchor `{target}`"),
+                    )),
+                    CitationStatus::PendingAnchor {
+                        resolved_path,
+                        anchor,
+                    } => pending_anchors.push(PendingAnchorCheck {
+                        doc_path: &doc.path,
+                        line,
+                        target,
+                        resolved_path,
+                        anchor,
+                    }),
                 }
             }
         }
@@ -188,54 +242,13 @@ fn check_markdown_citations_and_claims(
             .iter()
             .map(|p| p.resolved_path.as_str())
             .collect();
-        let mut anchors_by_path: HashMap<String, HashSet<String>> = HashMap::new();
-        if let Some(conn) = conn {
-            let paths_json = serde_json::to_string(&anchor_paths)?;
-            let mut stmt = conn.prepare(
-                "SELECT path, section_title FROM doc_sections
-                 WHERE path IN (SELECT value FROM json_each(?1))",
-            )?;
-            let mut rows = stmt.query([&paths_json])?;
-            while let Some(row) = rows.next()? {
-                let path: String = row.get(0)?;
-                let title: String = row.get(1)?;
-                let slug = crate::docs::markdown_slug(&title);
-                let set = anchors_by_path.entry(path).or_default();
-                if !slug.is_empty() {
-                    set.insert(slug);
-                }
-            }
-        }
-        for target_path in anchor_paths {
-            if !anchors_by_path.contains_key(target_path) {
-                if let Ok(content) =
-                    acdd_core::fs::read_confined_regular_utf8(root, Path::new(target_path))
-                {
-                    if let Ok(sections) = crate::docs::extract_with_details_with_zones(
-                        target_path,
-                        &content,
-                        0.0,
-                        &[],
-                        None,
-                    ) {
-                        let set = sections
-                            .into_iter()
-                            .map(|(sec, _)| crate::docs::markdown_slug(&sec.section_title))
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        anchors_by_path.insert(target_path.to_owned(), set);
-                    }
-                }
-            }
-        }
-        for pending in pending_anchors {
+        let anchors_by_path = load_anchor_slugs(root, conn, &anchor_paths)?;
+        for pending in &pending_anchors {
             if anchors_by_path
                 .get(&pending.resolved_path)
                 .is_some_and(|set| !set.contains(&pending.anchor))
             {
-                out.push(EditPulseFinding::new(
-                    PRIORITY_DOC_LINK,
-                    "doc_link",
+                out.push(link_finding(
                     pending.doc_path,
                     pending.line,
                     format!("broken doc anchor `{}`", pending.target),

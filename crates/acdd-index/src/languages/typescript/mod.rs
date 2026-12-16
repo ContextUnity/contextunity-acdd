@@ -263,120 +263,31 @@ impl LanguageProfile for TypeScript {
     }
     fn extract_imports(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
         let (node, source) = (ctx.node, ctx.source);
-        if node.kind() == "import_statement" {
-            let before = facts.references.len();
-            let module =
-                field(node, source, "source").map(|s| s.trim_matches(['\'', '"']).to_owned());
-            fn ids(
-                node: Syntax<'_>,
-                source: &str,
-                values: &mut Vec<(String, Option<String>, bool)>,
-            ) {
-                match node.kind() {
-                    "import_specifier" => {
-                        let name =
-                            field(node, source, "name").unwrap_or_else(|| text(node, source));
-                        values.push((
-                            name.into(),
-                            field(node, source, "alias")
-                                .map(str::to_owned)
-                                .or_else(|| Some(name.into())),
-                            has_type_import_modifier(node),
-                        ));
-                    }
-                    "namespace_import" => {
-                        if let Some(n) = node.named_child(0) {
-                            values.push(("*".into(), Some(text(n, source).into()), false));
-                        }
-                    }
-                    "identifier" => {
-                        values.push(("default".into(), Some(text(node, source).into()), false))
-                    }
-                    _ => {
-                        let mut c = node.walk();
-                        for n in node.named_children(&mut c) {
-                            ids(n, source, values);
-                        }
-                    }
+        match node.kind() {
+            "import_statement" => extract_import_statement(ctx, facts),
+            "export_statement" => {
+                if let Some(module) = field(node, source, "source")
+                    .map(|module| module.trim_matches(['\'', '"']).to_owned())
+                {
+                    ctx.import(facts, module.clone(), None, Some(module));
                 }
             }
-            let mut names = Vec::new();
-            let mut type_only_aliases = Vec::new();
-            let mut c = node.walk();
-            for n in node.named_children(&mut c) {
-                if n.kind() == "import_clause" {
-                    ids(n, source, &mut names);
-                }
-            }
-            if names.is_empty() {
-                ctx.import(facts, "*".into(), None, module);
-            } else {
-                for (index, (name, alias, type_only)) in names.into_iter().enumerate() {
-                    ctx.import(facts, name, alias, module.clone());
-                    if type_only {
-                        type_only_aliases.push(before + index);
-                    }
-                }
-            }
-            let statement_type_only = has_type_import_modifier(node);
-            for (index, reference) in facts.references.iter_mut().enumerate().skip(before) {
-                if statement_type_only || type_only_aliases.contains(&index) {
-                    reference.set_receiver_hint(ReceiverHint::TypeOnlyImport);
-                }
-            }
-            return;
-        }
-        let mut add = |expression, alias, module| ctx.import(facts, expression, alias, module);
-        if node.kind() == "export_statement" {
-            if let Some(module) = field(node, source, "source")
-                .map(|module| module.trim_matches(['\'', '"']).to_owned())
-            {
-                add(module.clone(), None, Some(module));
-            }
-        } else if node.kind() == "assignment_expression" && !require_is_shadowed(ctx) {
-            if let Some(module) = node
-                .child_by_field_name("right")
-                .and_then(|right| required_module(right, source))
-            {
-                if field(node, source, "left").is_some_and(|left| {
+            "assignment_expression" if !require_is_shadowed(ctx) => {
+                let reexport = field(node, source, "left").is_some_and(|left| {
                     left == "module.exports"
                         || left.starts_with("exports.")
                         || left.starts_with("module.exports.")
-                }) {
-                    add(module.clone(), None, Some(module));
+                });
+                if let Some(module) = node
+                    .child_by_field_name("right")
+                    .and_then(|right| required_module(right, source))
+                    .filter(|_| reexport)
+                {
+                    ctx.import(facts, module.clone(), None, Some(module));
                 }
             }
-        } else if node.kind() == "variable_declarator" {
-            if !stable_module_binding(node, source) {
-                return;
-            }
-            let Some(value) = node.child_by_field_name("value") else {
-                return;
-            };
-            let Some(module) = required_module(value, source) else {
-                return;
-            };
-            if require_is_shadowed(ctx) {
-                return;
-            }
-            let Some(pattern) = node.child_by_field_name("name") else {
-                add(module.clone(), None, Some(module));
-                return;
-            };
-            if pattern.kind() == "identifier" {
-                add("*".into(), Some(text(pattern, source).into()), Some(module));
-                return;
-            }
-
-            let mut imports = Vec::new();
-            collect_require_bindings(pattern, source, &mut imports);
-            if imports.is_empty() {
-                add(module.clone(), None, Some(module));
-            } else {
-                for (name, alias) in imports {
-                    add(name, alias, Some(module.clone()));
-                }
-            }
+            "variable_declarator" => extract_require_declarator(ctx, facts),
+            _ => {}
         }
     }
     fn extract_calls(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
@@ -616,59 +527,18 @@ impl LanguageProfile for TypeScript {
     }
 
     fn extract_relations(&self, ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
-        let (node, source, id, line) = (ctx.node, ctx.source, ctx.owner, ctx.line());
-        let mut c = node.walk();
-        for child in node.named_children(&mut c) {
-            if child.kind() == "class_heritage" {
-                let mut h = child.walk();
-                let clauses: Vec<_> = child.named_children(&mut h).collect();
-                let has_clauses = clauses
-                    .iter()
-                    .any(|c| c.kind() == "extends_clause" || c.kind() == "implements_clause");
-                if has_clauses {
-                    for clause in clauses {
-                        let kind = match clause.kind() {
-                            "extends_clause" => "inherits",
-                            "implements_clause" => "implements",
-                            _ => continue,
-                        };
-                        let mut t = clause.walk();
-                        for target in clause
-                            .named_children(&mut t)
-                            .filter(|n| n.kind() != "type_arguments")
-                        {
-                            relations::reference(
-                                facts,
-                                id,
-                                relations::type_name(target, source),
-                                kind,
-                                line,
-                            );
-                        }
-                    }
-                } else {
-                    for target in clauses {
-                        relations::reference(
-                            facts,
-                            id,
-                            relations::type_name(target, source),
-                            "inherits",
-                            line,
-                        );
+        let mut c = ctx.node.walk();
+        for child in ctx.node.named_children(&mut c) {
+            match child.kind() {
+                "class_heritage" => relate_class_heritage(ctx, child, facts),
+                "extends_type_clause" => {
+                    let mut t = child.walk();
+                    for target in child.named_children(&mut t) {
+                        let name = relations::type_name(target, ctx.source);
+                        relations::reference(facts, ctx.owner, name, "inherits", ctx.line());
                     }
                 }
-            }
-            if child.kind() == "extends_type_clause" {
-                let mut t = child.walk();
-                for target in child.named_children(&mut t) {
-                    relations::reference(
-                        facts,
-                        id,
-                        relations::type_name(target, source),
-                        "inherits",
-                        line,
-                    );
-                }
+                _ => {}
             }
         }
 
@@ -683,36 +553,36 @@ impl LanguageProfile for TypeScript {
                 ctx.offset,
             );
         };
-        if matches!(
-            ctx.kind(),
+        match ctx.kind() {
             "function_declaration"
-                | "function_signature"
-                | "method_definition"
-                | "method_signature"
-                | "arrow_function"
-                | "function"
-        ) {
-            if let Some(params) = ctx.node.child_by_field_name("parameters") {
-                let mut c = params.walk();
-                for param in params.named_children(&mut c) {
-                    if let Some(ty) = param.child_by_field_name("type") {
-                        record_type(ty);
+            | "function_signature"
+            | "method_definition"
+            | "method_signature"
+            | "arrow_function"
+            | "function" => {
+                if let Some(params) = ctx.node.child_by_field_name("parameters") {
+                    let mut c = params.walk();
+                    for param in params.named_children(&mut c) {
+                        if let Some(ty) = param.child_by_field_name("type") {
+                            record_type(ty);
+                        }
                     }
                 }
+                if let Some(ret) = ctx.node.child_by_field_name("return_type") {
+                    record_type(ret);
+                }
             }
-            if let Some(ret) = ctx.node.child_by_field_name("return_type") {
-                record_type(ret);
+            "property_signature" | "field_definition" => {
+                if let Some(ty) = ctx.node.child_by_field_name("type") {
+                    record_type(ty);
+                }
             }
-        }
-        if matches!(ctx.node.kind(), "property_signature" | "field_definition") {
-            if let Some(ty) = ctx.node.child_by_field_name("type") {
-                record_type(ty);
+            "type_alias_declaration" => {
+                if let Some(val) = ctx.node.child_by_field_name("value") {
+                    record_type(val);
+                }
             }
-        }
-        if ctx.node.kind() == "type_alias_declaration" {
-            if let Some(val) = ctx.node.child_by_field_name("value") {
-                record_type(val);
-            }
+            _ => {}
         }
     }
 
@@ -778,6 +648,137 @@ impl LanguageProfile for TypeScript {
     fn finish(&self, facts: &mut Facts) {
         deferred::finish(facts, self.javascript);
         relations::implicit_fields(facts);
+    }
+}
+
+fn import_clause_names(
+    node: Syntax<'_>,
+    source: &str,
+    values: &mut Vec<(String, Option<String>, bool)>,
+) {
+    match node.kind() {
+        "import_specifier" => {
+            let name = field(node, source, "name").unwrap_or_else(|| text(node, source));
+            values.push((
+                name.into(),
+                field(node, source, "alias")
+                    .map(str::to_owned)
+                    .or_else(|| Some(name.into())),
+                has_type_import_modifier(node),
+            ));
+        }
+        "namespace_import" => {
+            if let Some(n) = node.named_child(0) {
+                values.push(("*".into(), Some(text(n, source).into()), false));
+            }
+        }
+        "identifier" => values.push(("default".into(), Some(text(node, source).into()), false)),
+        _ => {
+            let mut c = node.walk();
+            for n in node.named_children(&mut c) {
+                import_clause_names(n, source, values);
+            }
+        }
+    }
+}
+
+fn extract_import_statement(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    let (node, source) = (ctx.node, ctx.source);
+    let before = facts.references.len();
+    let module = field(node, source, "source").map(|s| s.trim_matches(['\'', '"']).to_owned());
+    let mut names = Vec::new();
+    let mut type_only_aliases = Vec::new();
+    let mut c = node.walk();
+    for n in node.named_children(&mut c) {
+        if n.kind() == "import_clause" {
+            import_clause_names(n, source, &mut names);
+        }
+    }
+    if names.is_empty() {
+        ctx.import(facts, "*".into(), None, module);
+    } else {
+        for (index, (name, alias, type_only)) in names.into_iter().enumerate() {
+            ctx.import(facts, name, alias, module.clone());
+            if type_only {
+                type_only_aliases.push(before + index);
+            }
+        }
+    }
+    let statement_type_only = has_type_import_modifier(node);
+    for (index, reference) in facts.references.iter_mut().enumerate().skip(before) {
+        if statement_type_only || type_only_aliases.contains(&index) {
+            reference.set_receiver_hint(ReceiverHint::TypeOnlyImport);
+        }
+    }
+}
+
+fn extract_require_declarator(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
+    let (node, source) = (ctx.node, ctx.source);
+    if !stable_module_binding(node, source) {
+        return;
+    }
+    let Some(module) = node
+        .child_by_field_name("value")
+        .and_then(|value| required_module(value, source))
+    else {
+        return;
+    };
+    if require_is_shadowed(ctx) {
+        return;
+    }
+    let mut imports = Vec::new();
+    match node.child_by_field_name("name") {
+        Some(pattern) if pattern.kind() == "identifier" => {
+            ctx.import(
+                facts,
+                "*".into(),
+                Some(text(pattern, source).into()),
+                Some(module),
+            );
+            return;
+        }
+        Some(pattern) => collect_require_bindings(pattern, source, &mut imports),
+        None => {}
+    }
+    if imports.is_empty() {
+        ctx.import(facts, module.clone(), None, Some(module));
+        return;
+    }
+    for (name, alias) in imports {
+        ctx.import(facts, name, alias, Some(module.clone()));
+    }
+}
+
+fn relate_class_heritage(ctx: &SyntaxContext<'_, '_>, heritage: Syntax<'_>, facts: &mut Facts) {
+    let (source, id, line) = (ctx.source, ctx.owner, ctx.line());
+    let mut h = heritage.walk();
+    let clauses: Vec<_> = heritage.named_children(&mut h).collect();
+    let has_clauses = clauses
+        .iter()
+        .any(|c| c.kind() == "extends_clause" || c.kind() == "implements_clause");
+    for clause in clauses {
+        let kind = match clause.kind() {
+            "extends_clause" => "inherits",
+            "implements_clause" => "implements",
+            _ if !has_clauses => {
+                relations::reference(
+                    facts,
+                    id,
+                    relations::type_name(clause, source),
+                    "inherits",
+                    line,
+                );
+                continue;
+            }
+            _ => continue,
+        };
+        let mut t = clause.walk();
+        for target in clause
+            .named_children(&mut t)
+            .filter(|n| n.kind() != "type_arguments")
+        {
+            relations::reference(facts, id, relations::type_name(target, source), kind, line);
+        }
     }
 }
 

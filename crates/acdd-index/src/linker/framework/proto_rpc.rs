@@ -34,7 +34,26 @@ fn canonical_ident(name: &str) -> String {
 }
 
 fn strip_service_affixes(type_name: &str) -> Vec<(&str, ServiceRole)> {
-    let mut candidates = Vec::new();
+    const AFFIXES: &[(ServiceRole, &[&str], &[&str])] = &[
+        (
+            ServiceRole::Client,
+            &["AsyncStub", "BlockingStub", "FutureStub", "Stub", "Client"],
+            &["Async", "New"],
+        ),
+        (
+            ServiceRole::Impl,
+            &[
+                "Servicer",
+                "ServiceImpl",
+                "Server",
+                "Handler",
+                "Impl",
+                "Base",
+                "Service",
+            ],
+            &["Unimplemented", "Unsafe"],
+        ),
+    ];
     let trimmed = type_name
         .rsplit('.')
         .next()
@@ -43,49 +62,24 @@ fn strip_service_affixes(type_name: &str) -> Vec<(&str, ServiceRole)> {
         .next()
         .unwrap_or(type_name);
     if trimmed.is_empty() {
-        return candidates;
+        return Vec::new();
     }
-
-    const CLIENT_SUFFIXES: &[&str] = &["AsyncStub", "BlockingStub", "FutureStub", "Stub", "Client"];
-    const IMPL_SUFFIXES: &[&str] = &[
-        "Servicer",
-        "ServiceImpl",
-        "Server",
-        "Handler",
-        "Impl",
-        "Base",
-        "Service",
-    ];
-
-    for suffix in CLIENT_SUFFIXES {
-        if let Some(stem) = trimmed.strip_suffix(suffix) {
-            if !stem.is_empty() {
-                candidates.push((stem, ServiceRole::Client));
-                if let Some(unprefixed) = stem.strip_prefix("Async") {
-                    if !unprefixed.is_empty() {
-                        candidates.push((unprefixed, ServiceRole::Client));
-                    }
-                }
-                if let Some(unprefixed) = stem.strip_prefix("New") {
-                    if !unprefixed.is_empty() {
-                        candidates.push((unprefixed, ServiceRole::Client));
-                    }
-                }
-            }
-        }
-    }
-    for suffix in IMPL_SUFFIXES {
-        if let Some(stem) = trimmed.strip_suffix(suffix) {
-            if !stem.is_empty() {
-                candidates.push((stem, ServiceRole::Impl));
-                for prefix in ["Unimplemented", "Unsafe"] {
-                    if let Some(unprefixed) = stem.strip_prefix(prefix) {
-                        if !unprefixed.is_empty() {
-                            candidates.push((unprefixed, ServiceRole::Impl));
-                        }
-                    }
-                }
-            }
+    let non_empty = |stem: &&str| !stem.is_empty();
+    let mut candidates = Vec::new();
+    for &(role, suffixes, prefixes) in AFFIXES {
+        for stem in suffixes
+            .iter()
+            .filter_map(|suffix| trimmed.strip_suffix(suffix))
+            .filter(non_empty)
+        {
+            candidates.push((stem, role));
+            candidates.extend(
+                prefixes
+                    .iter()
+                    .filter_map(|prefix| stem.strip_prefix(prefix))
+                    .filter(non_empty)
+                    .map(|unprefixed| (unprefixed, role)),
+            );
         }
     }
     candidates.push((trimmed, ServiceRole::Impl));
@@ -224,39 +218,39 @@ pub(in crate::linker) fn compose_file_relations(
         }
     };
 
-    let mut type_nodes: HashMap<&str, &Node> = HashMap::new();
-    for node in &facts.nodes {
-        if matches!(
-            node.kind,
-            NodeKind::Class | NodeKind::Struct | NodeKind::Impl | NodeKind::Trait
-        ) {
-            type_nodes.insert(node.id.as_str(), node);
-        }
-    }
-
-    let mut parent_type: HashMap<&str, &str> = HashMap::new();
-    for edge in facts.edges.iter().filter(|edge| edge.kind == "contains") {
-        if type_nodes.contains_key(edge.src.as_str()) {
-            parent_type.insert(edge.dst.as_str(), edge.src.as_str());
-        }
-    }
-
-    let mut type_roles: HashMap<&str, (String, ServiceRole)> = HashMap::new();
-    for (&type_id, &type_node) in &type_nodes {
-        if let Some(matched) = index.resolve_service_role(&type_node.name) {
-            type_roles.insert(type_id, matched);
-        }
-    }
-    for reference in references
+    let type_nodes: HashMap<&str, &Node> = facts
+        .nodes
         .iter()
-        .filter(|reference| matches!(reference.kind.as_str(), "inherits" | "implements"))
-    {
-        if type_roles.contains_key(reference.source.as_str()) {
-            continue;
-        }
-        if type_nodes.contains_key(reference.source.as_str()) {
+        .filter(|node| {
+            matches!(
+                node.kind,
+                NodeKind::Class | NodeKind::Struct | NodeKind::Impl | NodeKind::Trait
+            )
+        })
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let parent_type: HashMap<&str, &str> = facts
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == "contains" && type_nodes.contains_key(edge.src.as_str()))
+        .map(|edge| (edge.dst.as_str(), edge.src.as_str()))
+        .collect();
+
+    let mut type_roles: HashMap<&str, (String, ServiceRole)> = type_nodes
+        .iter()
+        .filter_map(|(&type_id, type_node)| {
+            Some((type_id, index.resolve_service_role(&type_node.name)?))
+        })
+        .collect();
+    for reference in references.iter().filter(|reference| {
+        matches!(reference.kind.as_str(), "inherits" | "implements")
+            && type_nodes.contains_key(reference.source.as_str())
+    }) {
+        if let hashbrown::hash_map::Entry::Vacant(slot) =
+            type_roles.entry(reference.source.as_str())
+        {
             if let Some(matched) = index.resolve_service_role(&reference.expression) {
-                type_roles.insert(reference.source.as_str(), matched);
+                slot.insert(matched);
             }
         }
     }
@@ -265,43 +259,32 @@ pub(in crate::linker) fn compose_file_relations(
         if node.generated || !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
             continue;
         }
-        let Some(&owner_type_id) = parent_type.get(node.id.as_str()) else {
+        let Some((service_key, role)) = parent_type
+            .get(node.id.as_str())
+            .and_then(|owner_type_id| type_roles.get(owner_type_id))
+        else {
             continue;
         };
-        let Some((service_key, role)) = type_roles.get(owner_type_id) else {
-            continue;
+        let edge_kind = match (role, node.is_test) {
+            (ServiceRole::Impl, true) => continue,
+            (ServiceRole::Impl, false) => EdgeKind::Implements,
+            (ServiceRole::Client, _) => EdgeKind::Calls,
         };
-        let rpcs = index.rpcs_for(service_key, &node.name);
-        if rpcs.is_empty() {
-            continue;
-        }
-        let edge_kind = match role {
-            ServiceRole::Impl => {
-                if node.is_test {
-                    continue;
-                }
-                EdgeKind::Implements
-            }
-            ServiceRole::Client => EdgeKind::Calls,
-        };
-        for rpc in rpcs {
+        for rpc in index.rpcs_for(service_key, &node.name) {
             emit(&node.id, edge_kind, &rpc.id, node.line, &node.name);
         }
     }
 
-    let mut file_client_services: HashSet<String> = HashSet::new();
-    for reference in references {
-        if let Some((service_key, ServiceRole::Client)) =
-            index.resolve_service_role(&reference.expression)
-        {
-            file_client_services.insert(service_key);
-        }
-        if let Some(alias) = reference.alias.as_deref() {
-            if let Some((service_key, ServiceRole::Client)) = index.resolve_service_role(alias) {
-                file_client_services.insert(service_key);
-            }
-        }
-    }
+    let file_client_services: HashSet<String> = references
+        .iter()
+        .flat_map(|reference| {
+            std::iter::once(reference.expression.as_str()).chain(reference.alias.as_deref())
+        })
+        .filter_map(|name| match index.resolve_service_role(name) {
+            Some((service_key, ServiceRole::Client)) => Some(service_key),
+            _ => None,
+        })
+        .collect();
 
     for reference in references
         .iter()
@@ -310,28 +293,21 @@ pub(in crate::linker) fn compose_file_relations(
         let Some((receiver, method_name)) = split_member_call(&reference.expression) else {
             continue;
         };
-        if let Some((service_key, _)) = index.resolve_service_role(receiver) {
-            for rpc in index.rpcs_for(&service_key, method_name) {
-                emit(
-                    &reference.source,
-                    EdgeKind::Calls,
-                    &rpc.id,
-                    reference.line,
-                    &reference.expression,
-                );
-            }
-            continue;
-        }
-        for service_key in &file_client_services {
-            for rpc in index.rpcs_for(service_key, method_name) {
-                emit(
-                    &reference.source,
-                    EdgeKind::Calls,
-                    &rpc.id,
-                    reference.line,
-                    &reference.expression,
-                );
-            }
+        let service_keys: Vec<String> = match index.resolve_service_role(receiver) {
+            Some((service_key, _)) => vec![service_key],
+            None => file_client_services.iter().cloned().collect(),
+        };
+        for rpc in service_keys
+            .iter()
+            .flat_map(|service_key| index.rpcs_for(service_key, method_name))
+        {
+            emit(
+                &reference.source,
+                EdgeKind::Calls,
+                &rpc.id,
+                reference.line,
+                &reference.expression,
+            );
         }
     }
 }

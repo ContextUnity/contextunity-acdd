@@ -571,7 +571,7 @@ impl<'a> FileAnalyzer<'a> {
             }
             let Some(rp) = args
                 .get(*path_argument)
-                .and_then(|n| super::unquote_rust_string(*n, self.src))
+                .and_then(|n| super::macros::tokens::unquote_rust_string(*n, self.src))
             else {
                 continue;
             };
@@ -627,26 +627,80 @@ impl<'a> FileAnalyzer<'a> {
         }
     }
 
-    fn visit_node(&mut self, node: Syntax<'_>) {
-        match node.kind() {
-            "attribute_item" if self.collect_signals => {
-                if let Some(p) = node
-                    .named_children(&mut node.walk())
-                    .find(|c| c.kind() == "attribute")
-                    .and_then(|a| a.named_child(0))
-                    .map(|p| text(p, self.src))
-                {
-                    let keys = self.rules.syntax_activation_keys();
-                    if keys.exact_attributes.contains(p)
-                        || keys
-                            .attribute_prefixes
-                            .iter()
-                            .any(|k| p.starts_with(k.as_str()))
-                    {
-                        self.signals.insert(p.to_owned());
-                    }
+    fn record_activation_attribute(&mut self, node: Syntax<'_>) {
+        let Some(p) = node
+            .named_children(&mut node.walk())
+            .find(|c| c.kind() == "attribute")
+            .and_then(|a| a.named_child(0))
+            .map(|p| text(p, self.src))
+        else {
+            return;
+        };
+        let keys = self.rules.syntax_activation_keys();
+        if keys.exact_attributes.contains(p)
+            || keys
+                .attribute_prefixes
+                .iter()
+                .any(|k| p.starts_with(k.as_str()))
+        {
+            self.signals.insert(p.to_owned());
+        }
+    }
+
+    fn visit_function(&mut self, node: Syntax<'_>) {
+        self.check_func_attrs(node);
+        let mut params = Vec::new();
+        if let Some(plist) = node.child_by_field_name("parameters") {
+            let mut c = plist.walk();
+            for param in plist.named_children(&mut c) {
+                if let Some(pat) = param.child_by_field_name("pattern") {
+                    let r = param
+                        .child_by_field_name("type")
+                        .map_or_else(Vec::new, |t| {
+                            self.builder_type_rules(text(t, self.src), None)
+                        });
+                    params.push((pat, r));
                 }
             }
+        }
+        self.frames.push(RegistrationScopeFrame::default());
+        for (pat, r) in params {
+            self.bind_pattern(pat, r);
+        }
+        if let Some(b) = node.child_by_field_name("body") {
+            self.visit_container(b, false);
+        }
+        self.frames.pop();
+    }
+
+    fn visit_assignment(&mut self, node: Syntax<'_>) {
+        let rules = node
+            .child_by_field_name("right")
+            .map_or_else(Vec::new, |r| {
+                self.visit_node(r);
+                self.expr_builder_rules(r)
+            });
+        let Some(left) = node.child_by_field_name("left") else {
+            return;
+        };
+        self.visit_node(left);
+        if left.kind() != "identifier" {
+            return;
+        }
+        let id = text(left, self.src).trim();
+        let start = self.active_start();
+        if let Some(slot) = self.frames[start..]
+            .iter_mut()
+            .rev()
+            .find_map(|f| f.bindings.get_mut(id))
+        {
+            *slot = rules;
+        }
+    }
+
+    fn visit_node(&mut self, node: Syntax<'_>) {
+        match node.kind() {
+            "attribute_item" if self.collect_signals => self.record_activation_attribute(node),
             "mod_item" => {
                 if let Some(body) = node.child_by_field_name("body") {
                     self.visit_container(body, true);
@@ -673,31 +727,7 @@ impl<'a> FileAnalyzer<'a> {
                 self.visit_fields(node, &["body"]);
                 self.frames.pop();
             }
-            "function_item" => {
-                self.check_func_attrs(node);
-                let mut params = Vec::new();
-                if let Some(plist) = node.child_by_field_name("parameters") {
-                    let mut c = plist.walk();
-                    for param in plist.named_children(&mut c) {
-                        if let Some(pat) = param.child_by_field_name("pattern") {
-                            let r = param
-                                .child_by_field_name("type")
-                                .map_or_else(Vec::new, |t| {
-                                    self.builder_type_rules(text(t, self.src), None)
-                                });
-                            params.push((pat, r));
-                        }
-                    }
-                }
-                self.frames.push(RegistrationScopeFrame::default());
-                for (pat, r) in params {
-                    self.bind_pattern(pat, r);
-                }
-                if let Some(b) = node.child_by_field_name("body") {
-                    self.visit_container(b, false);
-                }
-                self.frames.pop();
-            }
+            "function_item" => self.visit_function(node),
             "closure_expression" | "match_arm" => {
                 self.frames.push(RegistrationScopeFrame::default());
                 for f in ["parameters", "pattern"] {
@@ -721,37 +751,17 @@ impl<'a> FileAnalyzer<'a> {
                         self.visit_node(v);
                         self.expr_builder_rules(v)
                     });
-                if rules.is_empty() {
-                    if let Some(ty) = node.child_by_field_name("type") {
-                        rules = self.builder_type_rules(text(ty, self.src), None);
-                    }
+                if let Some(ty) = node
+                    .child_by_field_name("type")
+                    .filter(|_| rules.is_empty())
+                {
+                    rules = self.builder_type_rules(text(ty, self.src), None);
                 }
                 if let Some(p) = node.child_by_field_name("pattern") {
                     self.bind_pattern(p, rules);
                 }
             }
-            "assignment_expression" => {
-                let rules = node
-                    .child_by_field_name("right")
-                    .map_or_else(Vec::new, |r| {
-                        self.visit_node(r);
-                        self.expr_builder_rules(r)
-                    });
-                if let Some(left) = node.child_by_field_name("left") {
-                    self.visit_node(left);
-                    if left.kind() == "identifier" {
-                        let id = text(left, self.src).trim();
-                        let start = self.active_start();
-                        if let Some(slot) = self.frames[start..]
-                            .iter_mut()
-                            .rev()
-                            .find_map(|f| f.bindings.get_mut(id))
-                        {
-                            *slot = rules;
-                        }
-                    }
-                }
-            }
+            "assignment_expression" => self.visit_assignment(node),
             "call_expression" => {
                 self.visit_children(node);
                 self.check_route_call(node);
@@ -799,11 +809,11 @@ fn parse_attr_args(
             && text(slot[1], src) == "="
             && is_str(slot[2])
         {
-            if let Some(v) = super::unquote_rust_string(slot[2], src) {
+            if let Some(v) = super::macros::tokens::unquote_rust_string(slot[2], src) {
                 map.insert(text(slot[0], src).to_owned(), v);
             }
         } else if slot.len() == 1 && is_str(slot[0]) {
-            pos.push(super::unquote_rust_string(slot[0], src));
+            pos.push(super::macros::tokens::unquote_rust_string(slot[0], src));
         } else if !slot.is_empty() {
             pos.push(None);
         }

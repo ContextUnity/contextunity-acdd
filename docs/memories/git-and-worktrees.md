@@ -4,7 +4,7 @@ title: Git Operations, Worktrees, and Cross-Platform Isolation Memory
 spec: memories
 status: active
 owners:
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
   - crates/acdd-core/src/path_policy.rs
   - crates/acdd-spec/src/roadmap/**
   - crates/acdd-state/src/git_ops/**
@@ -18,7 +18,7 @@ owners:
 ### rule: non-symlink-bidirectional-git-ownership
 ```yaml
 scope:
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
   - crates/acdd-spec/src/roadmap/**
   - crates/acdd-state/src/git_ops/**
 symbols:
@@ -28,20 +28,20 @@ statement: Enforce symlink_metadata non-symlink checks, private <git_dir>/gitdir
 status: active
 evidence:
   - AC-006-universal-repository-memory-synthesis
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
 ```
 
 ### rule: platform-exact-path-and-line-ending-decoding
 ```yaml
 scope:
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
   - crates/acdd-state/src/git_ops/**
   - tests/**
 statement: 'Never blindly strip trailing CRLF on Unix filenames where trailing \r is valid, and guard 0xFF/non-UTF8 filename tests with #[cfg(all(unix, not(target_os = "macos")))] for APFS compatibility.'
 status: active
 evidence:
   - AC-006-universal-repository-memory-synthesis
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
 ```
 
 ### rule: staged-renames-and-tracked-binaries-in-snapshots
@@ -63,7 +63,7 @@ evidence:
 ### rule: treeoid-baseline-and-commit-ref-resolution
 ```yaml
 scope:
-  - crates/acdd-core/src/git.rs
+  - crates/acdd-core/src/git/**
   - crates/acdd-index/src/db/traversal/**
   - crates/acdd-state/src/usecases/verify.rs
   - src/state_bridge/**

@@ -14,7 +14,7 @@ use crate::workflow::when::WhenExpr;
 use acdd_core::contracts::ids::{GateId, GateSelector};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::ports::CompositeDomainProvider;
-use acdd_core::{GateMode, WithSource};
+use acdd_core::{GateMode, SwarmDef, WithSource};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -63,6 +63,80 @@ fn validate_swarm_over_expr(
         }
     }
     Ok(())
+}
+
+fn validate_swarm_container(
+    profile: &ResolvedWorkflow,
+    gate: &GateDef,
+    sw: &SwarmDef<GateDef>,
+    known_gates: &BTreeSet<String>,
+    task_gate_ids: &BTreeSet<String>,
+    opts: &WorkflowValidationOptions<'_>,
+) -> Result<(), AcddError> {
+    let err = |msg: &str| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!("gate '{}': {msg}", gate.id),
+        )
+    };
+    if !gate.gates.is_empty() {
+        return Err(err("cannot declare both 'swarm' and 'gates'"));
+    }
+    if gate.with.is_some() {
+        return Err(err("'with:' is forbidden on swarm containers"));
+    }
+    match &sw.over {
+        WithSource::Expr(expr) => validate_swarm_over_expr(expr, &gate.id, known_gates)?,
+        WithSource::List(items) if items.is_empty() => {
+            return Err(err("swarm.over list cannot be empty"))
+        }
+        WithSource::List(items) => {
+            for expr in items {
+                validate_swarm_over_expr(expr, &gate.id, known_gates)?;
+            }
+        }
+        WithSource::Count { .. } | WithSource::Items { .. } => {}
+    }
+    if sw.max_concurrency == Some(0) {
+        return Err(err("swarm.max_concurrency must be >= 1"));
+    }
+    if let Some(ref sup) = sw.supervisor {
+        if !profile.agents.contains_key(&sup.agent) {
+            return Err(err(&format!(
+                "swarm.supervisor references unknown agent '{}'",
+                sup.agent
+            )));
+        }
+        if sup.wake_on.is_empty() {
+            return Err(err("swarm.supervisor.wake_on cannot be empty"));
+        }
+        if let Some(bad) = sup.wake_on.iter().find(|t| {
+            !matches!(
+                t.as_str(),
+                "stuck" | "escalated" | "reject" | "failed" | "stalled"
+            )
+        }) {
+            return Err(err(&format!("swarm.supervisor.wake_on contains unsupported trigger '{bad}'; expected stuck|escalated|reject|failed|stalled")));
+        }
+        if sup.max_interventions == Some(0) {
+            return Err(err("swarm.supervisor.max_interventions must be >= 1"));
+        }
+    }
+    if gate.save.archive() || gate.save.prune() {
+        return Err(err(
+            "archive/prune are only allowed on leaf root_gate nodes",
+        ));
+    }
+    if sw.gates.is_empty() {
+        return Ok(());
+    }
+    validate_gate_container(
+        profile,
+        &sw.gates,
+        GateScopeKind::TaskGate,
+        task_gate_ids,
+        opts,
+    )
 }
 
 pub(super) fn validate_gate_container(
@@ -114,69 +188,7 @@ pub(super) fn validate_gate_container(
         }
 
         if let Some(sw) = &gate.swarm {
-            let err = |msg: &str| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!("gate '{}': {msg}", gate.id),
-                )
-            };
-            if !gate.gates.is_empty() {
-                return Err(err("cannot declare both 'swarm' and 'gates'"));
-            }
-            if gate.with.is_some() {
-                return Err(err("'with:' is forbidden on swarm containers"));
-            }
-            match &sw.over {
-                WithSource::Expr(expr) => validate_swarm_over_expr(expr, &gate.id, &known_gates)?,
-                WithSource::List(items) if items.is_empty() => {
-                    return Err(err("swarm.over list cannot be empty"))
-                }
-                WithSource::List(items) => {
-                    for expr in items {
-                        validate_swarm_over_expr(expr, &gate.id, &known_gates)?;
-                    }
-                }
-                WithSource::Count { .. } | WithSource::Items { .. } => {}
-            }
-            if sw.max_concurrency == Some(0) {
-                return Err(err("swarm.max_concurrency must be >= 1"));
-            }
-            if let Some(ref sup) = sw.supervisor {
-                if !profile.agents.contains_key(&sup.agent) {
-                    return Err(err(&format!(
-                        "swarm.supervisor references unknown agent '{}'",
-                        sup.agent
-                    )));
-                }
-                if sup.wake_on.is_empty() {
-                    return Err(err("swarm.supervisor.wake_on cannot be empty"));
-                }
-                if let Some(bad) = sup.wake_on.iter().find(|t| {
-                    !matches!(
-                        t.as_str(),
-                        "stuck" | "escalated" | "reject" | "failed" | "stalled"
-                    )
-                }) {
-                    return Err(err(&format!("swarm.supervisor.wake_on contains unsupported trigger '{bad}'; expected stuck|escalated|reject|failed|stalled")));
-                }
-                if sup.max_interventions == Some(0) {
-                    return Err(err("swarm.supervisor.max_interventions must be >= 1"));
-                }
-            }
-            if gate.save.archive() || gate.save.prune() {
-                return Err(err(
-                    "archive/prune are only allowed on leaf root_gate nodes",
-                ));
-            }
-            if !sw.gates.is_empty() {
-                validate_gate_container(
-                    profile,
-                    &sw.gates,
-                    GateScopeKind::TaskGate,
-                    task_gate_ids,
-                    opts,
-                )?;
-            }
+            validate_swarm_container(profile, gate, sw, &known_gates, task_gate_ids, opts)?;
         }
 
         let is_container =

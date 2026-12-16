@@ -3,7 +3,8 @@ use super::provenance::{
 };
 use super::types::{
     effective_stmt_hash, path_matches_probe, DuplicateCandidate, DuplicateGroup, DuplicateLocation,
-    DuplicateScanRequest, LiveDuplicateFile, MatchType, ReuseHint, SymbolDuplicateReport,
+    DuplicateScanRequest, DuplicateThresholds, LiveDuplicateFile, MatchType, ReuseHint,
+    SymbolDuplicateReport,
 };
 use crate::db::lint::types::{
     is_test_line, load_test_line_spans, node_test_spans, FileRoles, TestLineSpans,
@@ -84,9 +85,14 @@ fn compute_statement_similarity(
     if (min_len as f64) < min_ratio * max_len as f64 {
         return 0.0;
     }
-    let lcs_ratio = lcs_statement_len(a, b, use_skeleton) as f64 / max_len as f64;
-    let jaccard = jaccard_statement_similarity(a, b, use_skeleton);
-    0.5 * lcs_ratio + 0.5 * jaccard
+    let score = |skeleton: bool| {
+        let lcs_ratio = lcs_statement_len(a, b, skeleton) as f64 / max_len as f64;
+        0.5 * lcs_ratio + 0.5 * jaccard_statement_similarity(a, b, skeleton)
+    };
+    let exact = score(false);
+    use_skeleton
+        .then(|| score(true))
+        .map_or(exact, |s| s.max(exact))
 }
 
 fn hash_statement_slice(stmts: &[StatementFingerprint]) -> [u8; 32] {
@@ -218,12 +224,13 @@ fn load_statement_fingerprints_for_paths(
     if let Ok(mut skel_stmt) = conn.prepare("SELECT path, skeleton_blob FROM statement_skeletons") {
         if let Ok(mut skel_rows) = skel_stmt.query([]) {
             while let Ok(Some(row)) = skel_rows.next() {
-                let Ok(path) = row.get::<_, String>(0) else {
+                let Some(path) = row
+                    .get::<_, String>(0)
+                    .ok()
+                    .filter(|p| needed_paths.contains(p))
+                else {
                     continue;
                 };
-                if !needed_paths.contains(&path) {
-                    continue;
-                }
                 let Ok(blob) = row.get::<_, Vec<u8>>(1) else {
                     continue;
                 };
@@ -249,20 +256,18 @@ fn load_statement_fingerprints_for_paths(
             if !needed_paths.contains(&path) || resolved_v2.contains(&path) {
                 continue;
             }
-            let blob: Vec<u8> = row.get(1)?;
-            let Ok(typed) = crate::typed_facts::decode_facts(&blob) else {
+            let Ok(typed) = crate::typed_facts::decode_facts(&row.get::<_, Vec<u8>>(1)?) else {
                 continue;
             };
             for entry in typed.facts.statement_fingerprints {
                 fp_by_node.insert((path.clone(), entry.node_id), entry.statements);
             }
-            if let Some(decoded) = v1_skeletons.remove(&path) {
-                for (node_id, skel_hashes) in decoded {
-                    if let Some(stmts) = fp_by_node.get_mut(&(path.clone(), node_id)) {
-                        for (stmt, skel) in stmts.iter_mut().zip(skel_hashes) {
-                            stmt.skeleton_hash = skel;
-                        }
-                    }
+            for (node_id, skel_hashes) in v1_skeletons.remove(&path).into_iter().flatten() {
+                let Some(stmts) = fp_by_node.get_mut(&(path.clone(), node_id)) else {
+                    continue;
+                };
+                for (stmt, skel) in stmts.iter_mut().zip(skel_hashes) {
+                    stmt.skeleton_hash = skel;
                 }
             }
         }
@@ -380,6 +385,159 @@ fn coalesce_block_window_matches(
     }
 }
 
+type StatementOverlapIndex = HashMap<(u64, usize), Vec<usize>>;
+
+fn build_statement_overlap_index(
+    prepared: &[PreparedDupCandidate],
+) -> (StatementOverlapIndex, Vec<usize>) {
+    let mut stmt_index: StatementOverlapIndex = HashMap::new();
+    let mut similar_pool: Vec<usize> = Vec::new();
+    for (idx, p) in prepared.iter().enumerate() {
+        if p.body_hash.is_none() {
+            continue;
+        }
+        similar_pool.push(idx);
+        let keys: HashSet<_> = p
+            .statements
+            .iter()
+            .map(|s| (effective_stmt_hash(s, true), s.token_count))
+            .collect();
+        for key in keys {
+            stmt_index.entry(key).or_default().push(idx);
+        }
+    }
+    (stmt_index, similar_pool)
+}
+
+fn score_similar_peers(
+    rep_idx: usize,
+    raw_candidates: &[DuplicateCandidate],
+    prepared: &[PreparedDupCandidate],
+    stmt_index: &HashMap<(u64, usize), Vec<usize>>,
+    clustered: &HashSet<usize>,
+    min_ratio: f64,
+) -> Vec<(usize, f64)> {
+    let rep_stmts = &prepared[rep_idx].statements;
+    let rep_trivial = is_trivial_trait_mapper(
+        raw_candidates[rep_idx].is_standard_mapper_impl,
+        rep_stmts.len(),
+    );
+    let mut overlap_counts: HashMap<usize, usize> = HashMap::new();
+    let mut skipped_common = 0usize;
+    for s in rep_stmts {
+        let Some(cands) = stmt_index.get(&(effective_stmt_hash(s, true), s.token_count)) else {
+            continue;
+        };
+        if cands.len() > 64 {
+            skipped_common += 1;
+            continue;
+        }
+        for &cand_idx in cands {
+            if cand_idx != rep_idx && !clustered.contains(&cand_idx) {
+                *overlap_counts.entry(cand_idx).or_default() += 1;
+            }
+        }
+    }
+    let mut scored: Vec<(usize, f64)> = overlap_counts
+        .into_iter()
+        .filter(|&(cand_idx, shared)| {
+            let max_len = rep_stmts.len().max(prepared[cand_idx].statements.len());
+            (shared + skipped_common) as f64 >= min_ratio * max_len as f64
+        })
+        .map(|(cand_idx, _)| {
+            let cand_stmts = &prepared[cand_idx].statements;
+            let use_skeleton = !rep_trivial
+                && !is_trivial_trait_mapper(
+                    raw_candidates[cand_idx].is_standard_mapper_impl,
+                    cand_stmts.len(),
+                );
+            let sim = compute_statement_similarity(rep_stmts, cand_stmts, use_skeleton, min_ratio);
+            (cand_idx, sim)
+        })
+        .collect();
+    scored.sort_unstable_by_key(|s| s.0);
+    scored
+}
+
+fn cluster_similar_candidates(
+    raw_candidates: &[DuplicateCandidate],
+    prepared: &[PreparedDupCandidate],
+    is_probe: &[bool],
+    thresholds: DuplicateThresholds,
+    counted_duplicate_locations: &mut HashSet<(String, usize)>,
+    whole_symbol_duplicate_members: &mut HashSet<usize>,
+    result_groups: &mut Vec<DuplicateGroup>,
+) -> Vec<ReuseHint> {
+    let similar_ratio = thresholds.similar_percent as f64 / 100.0;
+    let hint_ratio = thresholds.hint_percent as f64 / 100.0;
+    // Similarity never exceeds the shared-statement or length ratio, so the lower configured
+    // threshold soundly bounds every prefilter below.
+    let min_ratio = similar_ratio.min(hint_ratio);
+    let (stmt_index, similar_pool) = build_statement_overlap_index(prepared);
+    let mut clustered: HashSet<usize> = HashSet::new();
+    let mut reuse_hints: Vec<ReuseHint> = Vec::new();
+    for &rep_idx in &similar_pool {
+        if !is_probe[rep_idx] || clustered.contains(&rep_idx) {
+            continue;
+        }
+        let scored = score_similar_peers(
+            rep_idx,
+            raw_candidates,
+            prepared,
+            &stmt_index,
+            &clustered,
+            min_ratio,
+        );
+        let group: Vec<usize> = std::iter::once(rep_idx)
+            .chain(scored.iter().filter(|s| s.1 >= similar_ratio).map(|s| s.0))
+            .collect();
+        let hint_rank = |(idx, sim): (usize, f64)| {
+            (raw_candidates[idx].inbound_callers, (sim * 1000.0).floor())
+        };
+        let best_hint = scored
+            .iter()
+            .copied()
+            .filter(|&(idx, sim)| {
+                (hint_ratio..similar_ratio).contains(&sim)
+                    && raw_candidates[idx].path != raw_candidates[rep_idx].path
+            })
+            .reduce(|best, next| {
+                if hint_rank(next) > hint_rank(best) {
+                    next
+                } else {
+                    best
+                }
+            });
+        let rep_hash = prepared[rep_idx].body_hash;
+        if group.len() >= 2 && group.iter().any(|&m| prepared[m].body_hash != rep_hash) {
+            clustered.extend(&group);
+            push_symbol_group(
+                raw_candidates,
+                &group,
+                MatchType::Similar,
+                counted_duplicate_locations,
+                whole_symbol_duplicate_members,
+                result_groups,
+            );
+        } else if let Some((owner_idx, sim)) = best_hint {
+            let probe = &raw_candidates[rep_idx];
+            let owner = &raw_candidates[owner_idx];
+            reuse_hints.push(ReuseHint {
+                probe_name: probe.name.clone(),
+                probe_path: probe.path.clone(),
+                probe_line: probe.line,
+                owner_name: owner.name.clone(),
+                owner_path: owner.path.clone(),
+                owner_line: owner.line,
+                owner_signature: owner.signature.clone(),
+                inbound_callers: owner.inbound_callers,
+                similarity: sim,
+            });
+        }
+    }
+    reuse_hints
+}
+
 pub(crate) fn collect_symbol_duplicates(
     conn: &Connection,
     req: &DuplicateScanRequest<'_>,
@@ -394,11 +552,6 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
     suppressed_paths: &HashSet<&str>,
 ) -> Result<SymbolDuplicateReport> {
     let min_stmts = req.thresholds.min_lines.max(1);
-    let similar_ratio = req.thresholds.similar_percent as f64 / 100.0;
-    let hint_ratio = req.thresholds.hint_percent as f64 / 100.0;
-    // Similarity never exceeds the shared-statement or length ratio, so the lower configured
-    // threshold soundly bounds every prefilter below.
-    let min_ratio = similar_ratio.min(hint_ratio);
     let live_paths: HashSet<&str> = live_files.iter().map(|f| f.path).collect();
     let roles = conn.map(FileRoles::load).transpose()?.unwrap_or_default();
     let include_tests = roles.scope_is_test(req.scope)
@@ -506,10 +659,8 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
             live_fp.insert(entry.node_id.as_str(), entry.statements.as_slice());
         }
         for node in &live.typed.facts.nodes {
-            if !matches!(node.kind, NodeKind::Function | NodeKind::Method) {
-                continue;
-            }
-            if (!include_tests && (node.is_test || node.generated))
+            if !matches!(node.kind, NodeKind::Function | NodeKind::Method)
+                || (!include_tests && (node.is_test || node.generated))
                 || skip_candidate(live.path, node.line)
             {
                 continue;
@@ -527,9 +678,8 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                 .get(node.id.as_str())
                 .map(|s| s.to_vec())
                 .unwrap_or_default();
-            let mut probe_hit = path_matches_probe(live.path, req.scope, req.probe_paths);
-            if probe_hit
-                && live.unchanged_callables.is_some_and(|base| {
+            let probe_hit = path_matches_probe(live.path, req.scope, req.probe_paths)
+                && !live.unchanged_callables.is_some_and(|base| {
                     super::baseline::callable_matches_baseline(
                         base,
                         &node.qualname,
@@ -537,10 +687,7 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
                         resolved_trait.as_deref(),
                         &stmts,
                     )
-                })
-            {
-                probe_hit = false;
-            }
+                });
             fp_by_node.insert((live.path.to_owned(), node.id.clone()), stmts);
             node_ids.push(node.id.clone());
             is_probe.push(probe_hit);
@@ -602,120 +749,15 @@ pub(in crate::db::lint) fn collect_symbol_duplicates_with_live(
         }
     }
 
-    let mut stmt_index: HashMap<(u64, usize), Vec<usize>> = HashMap::new();
-    let mut similar_pool: Vec<usize> = Vec::new();
-    for (idx, p) in prepared.iter().enumerate() {
-        if p.body_hash.is_some() {
-            similar_pool.push(idx);
-            let mut seen_stmt = HashSet::new();
-            for s in &p.statements {
-                let key = (effective_stmt_hash(s, true), s.token_count);
-                if seen_stmt.insert(key) {
-                    stmt_index.entry(key).or_default().push(idx);
-                }
-            }
-        }
-    }
-    let mut clustered: HashSet<usize> = HashSet::new();
-    let mut reuse_hints: Vec<ReuseHint> = Vec::new();
-    for &rep_idx in &similar_pool {
-        if !is_probe[rep_idx] || clustered.contains(&rep_idx) {
-            continue;
-        }
-        let rep_stmts = &prepared[rep_idx].statements;
-        let rep_trivial = is_trivial_trait_mapper(
-            raw_candidates[rep_idx].is_standard_mapper_impl,
-            rep_stmts.len(),
-        );
-        let mut overlap_counts: HashMap<usize, usize> = HashMap::new();
-        let mut skipped_common = 0usize;
-        for s in rep_stmts {
-            let key = (effective_stmt_hash(s, true), s.token_count);
-            if let Some(cands) = stmt_index.get(&key) {
-                if cands.len() > 64 {
-                    skipped_common += 1;
-                    continue;
-                }
-                for &cand_idx in cands {
-                    if cand_idx != rep_idx && !clustered.contains(&cand_idx) {
-                        *overlap_counts.entry(cand_idx).or_default() += 1;
-                    }
-                }
-            }
-        }
-        let mut group = vec![rep_idx];
-        let mut best_hint: Option<(usize, f64)> = None;
-        let mut candidates_to_score: Vec<usize> = overlap_counts
-            .into_iter()
-            .filter_map(|(cand_idx, shared)| {
-                let max_len = rep_stmts.len().max(prepared[cand_idx].statements.len());
-                ((shared + skipped_common) as f64 >= min_ratio * max_len as f64).then_some(cand_idx)
-            })
-            .collect();
-        candidates_to_score.sort_unstable();
-        for cand_idx in candidates_to_score {
-            let cand_stmts = &prepared[cand_idx].statements;
-            let use_skeleton = !rep_trivial
-                && !is_trivial_trait_mapper(
-                    raw_candidates[cand_idx].is_standard_mapper_impl,
-                    cand_stmts.len(),
-                );
-            let exact_sim = compute_statement_similarity(rep_stmts, cand_stmts, false, min_ratio);
-            let sim = if use_skeleton {
-                exact_sim.max(compute_statement_similarity(
-                    rep_stmts, cand_stmts, true, min_ratio,
-                ))
-            } else {
-                exact_sim
-            };
-            if sim >= similar_ratio {
-                group.push(cand_idx);
-            } else if sim >= hint_ratio
-                && raw_candidates[cand_idx].path != raw_candidates[rep_idx].path
-            {
-                let better = best_hint.is_none_or(|(prev_idx, prev_sim)| {
-                    (
-                        raw_candidates[cand_idx].inbound_callers,
-                        (sim * 1000.0).floor(),
-                    ) > (
-                        raw_candidates[prev_idx].inbound_callers,
-                        (prev_sim * 1000.0).floor(),
-                    )
-                });
-                if better {
-                    best_hint = Some((cand_idx, sim));
-                }
-            }
-        }
-        let rep_hash = prepared[rep_idx].body_hash;
-        if group.len() >= 2 && group.iter().any(|&m| prepared[m].body_hash != rep_hash) {
-            for &m in &group {
-                clustered.insert(m);
-            }
-            push_symbol_group(
-                &raw_candidates,
-                &group,
-                MatchType::Similar,
-                &mut counted_duplicate_locations,
-                &mut whole_symbol_duplicate_members,
-                &mut result_groups,
-            );
-        } else if let Some((owner_idx, sim)) = best_hint {
-            let probe = &raw_candidates[rep_idx];
-            let owner = &raw_candidates[owner_idx];
-            reuse_hints.push(ReuseHint {
-                probe_name: probe.name.clone(),
-                probe_path: probe.path.clone(),
-                probe_line: probe.line,
-                owner_name: owner.name.clone(),
-                owner_path: owner.path.clone(),
-                owner_line: owner.line,
-                owner_signature: owner.signature.clone(),
-                inbound_callers: owner.inbound_callers,
-                similarity: sim,
-            });
-        }
-    }
+    let mut reuse_hints = cluster_similar_candidates(
+        &raw_candidates,
+        &prepared,
+        &is_probe,
+        req.thresholds,
+        &mut counted_duplicate_locations,
+        &mut whole_symbol_duplicate_members,
+        &mut result_groups,
+    );
 
     coalesce_block_window_matches(
         &raw_candidates,

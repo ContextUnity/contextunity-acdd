@@ -558,55 +558,15 @@ fn render_test_item(out: &mut String, item: &Value, response: &Value) {
     }
     append_location(out, item, " — ");
     let mut conn_excl: Vec<&str> = relation.map(|_| "relation").into_iter().collect();
-    if let Some(conn) = conn {
-        if text_field(response, "direction") == Some("inbound")
-            && text_field(response, "discovery_method") == Some("graph")
-        {
-            if let (Some(ids), Some(nodes)) = (
-                conn.get("call_path").and_then(Value::as_array),
-                conn.get("verified_call_path_nodes")
-                    .and_then(Value::as_array),
-            ) {
-                if ids.len() == nodes.len()
-                    && !nodes.is_empty()
-                    && ids
-                        .iter()
-                        .zip(nodes)
-                        .all(|(id, n)| id.as_str().is_some() && n.get("id") == Some(id))
-                {
-                    out.push_str(" | Verified call path: ");
-                    for (i, node) in nodes.iter().enumerate() {
-                        if i > 0 {
-                            out.push_str(" -> ");
-                        }
-                        let hop = text_field(node, "name")
-                            .or_else(|| text_field(node, "qualname"))
-                            .or_else(|| text_field(node, "id"))
-                            .unwrap_or("node");
-                        render_name(out, hop, text_field(node, "uri"), false);
-                        if let Some(r) = text_field(node, "test_role") {
-                            out.push_str(&format!(" ({r})"));
-                        }
-                        if i + 1 == nodes.len()
-                            && text_field(node, "id")
-                                .is_some_and(|id| response["selector"]["id"].as_str() == Some(id))
-                        {
-                            out.push_str(" (target)");
-                        }
-                    }
-                    conn_excl.extend(["call_path", "verified_call_path_nodes"]);
-                }
-            }
-        }
+    if conn.is_some_and(|c| render_verified_call_path(out, c, response)) {
+        conn_excl.extend(["call_path", "verified_call_path_nodes"]);
     }
     out.push('\n');
-    if let Some(conn) = conn {
-        if conn
-            .as_object()
+    if let Some(conn) = conn.filter(|c| {
+        c.as_object()
             .is_some_and(|f| f.keys().any(|k| !conn_excl.contains(&k.as_str())))
-        {
-            render_markdown_fields(out, conn, 1, &conn_excl);
-        }
+    }) {
+        render_markdown_fields(out, conn, 1, &conn_excl);
     }
     let mut excluded = record_exclusions(item);
     excluded.extend([
@@ -618,6 +578,51 @@ fn render_test_item(out: &mut String, item: &Value, response: &Value) {
         "language",
     ]);
     render_markdown_fields(out, item, 1, &excluded);
+}
+
+fn render_verified_call_path(out: &mut String, conn: &Value, response: &Value) -> bool {
+    if text_field(response, "direction") != Some("inbound")
+        || text_field(response, "discovery_method") != Some("graph")
+    {
+        return false;
+    }
+    let (Some(ids), Some(nodes)) = (
+        conn.get("call_path").and_then(Value::as_array),
+        conn.get("verified_call_path_nodes")
+            .and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    let verified = ids.len() == nodes.len()
+        && !nodes.is_empty()
+        && ids
+            .iter()
+            .zip(nodes)
+            .all(|(id, n)| id.as_str().is_some() && n.get("id") == Some(id));
+    if !verified {
+        return false;
+    }
+    out.push_str(" | Verified call path: ");
+    for (i, node) in nodes.iter().enumerate() {
+        if i > 0 {
+            out.push_str(" -> ");
+        }
+        let hop = text_field(node, "name")
+            .or_else(|| text_field(node, "qualname"))
+            .or_else(|| text_field(node, "id"))
+            .unwrap_or("node");
+        render_name(out, hop, text_field(node, "uri"), false);
+        if let Some(r) = text_field(node, "test_role") {
+            out.push_str(&format!(" ({r})"));
+        }
+        if i + 1 == nodes.len()
+            && text_field(node, "id")
+                .is_some_and(|id| response["selector"]["id"].as_str() == Some(id))
+        {
+            out.push_str(" (target)");
+        }
+    }
+    true
 }
 
 fn render_invariants(out: &mut String, value: &Value) {

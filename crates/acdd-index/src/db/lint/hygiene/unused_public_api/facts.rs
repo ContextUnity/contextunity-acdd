@@ -55,6 +55,19 @@ fn module_tail_name(qualname: &str) -> &str {
         .unwrap_or("")
 }
 
+/// Non-module items named `name` declared directly inside module `mod_hash`.
+pub(super) fn module_members<'a>(
+    nodes: &HashMap<i64, DeadTailsNode>,
+    qual_to_hashes: &'a HashMap<&str, Vec<i64>>,
+    mod_hash: i64,
+    name: &str,
+) -> &'a [i64] {
+    nodes
+        .get(&mod_hash)
+        .and_then(|m| qual_to_hashes.get(format!("{}.{name}", m.qualname).as_str()))
+        .map_or(&[], Vec::as_slice)
+}
+
 fn is_crate_lib_root(path: &str) -> bool {
     path == "src/lib.rs"
         || path.ends_with("/src/lib.rs")
@@ -151,23 +164,24 @@ pub(super) fn load_rust_local_facts(
             let is_prod_source = nodes_by_id
                 .get(r.source.as_str())
                 .is_none_or(|n| !n.is_test_ctx);
-            if r.kind == EdgeKind::Imports.as_str() {
-                if let Some(module) = r.module.as_ref() {
-                    if is_prod_source {
-                        if let Some(alias) = r.alias.as_ref() {
-                            if alias != "*" && alias != evidence_tail(module) {
-                                module_import_aliases
-                                    .entry((path.clone(), module.clone()))
-                                    .or_default()
-                                    .push(alias.clone());
-                            }
-                        }
-                    }
-                    if need_lines {
-                        ref_lines
-                            .entry((path.clone(), module.clone(), r.alias.clone()))
-                            .or_insert(r.line);
-                    }
+            let import_module = r
+                .module
+                .as_ref()
+                .filter(|_| r.kind == EdgeKind::Imports.as_str());
+            if let Some(module) = import_module {
+                let renamed = r.alias.as_ref().filter(|alias| {
+                    is_prod_source && *alias != "*" && *alias != evidence_tail(module)
+                });
+                if let Some(alias) = renamed {
+                    module_import_aliases
+                        .entry((path.clone(), module.clone()))
+                        .or_default()
+                        .push(alias.clone());
+                }
+                if need_lines {
+                    ref_lines
+                        .entry((path.clone(), module.clone(), r.alias.clone()))
+                        .or_insert(r.line);
                 }
             }
             if is_mixed && is_prod_source {
@@ -322,44 +336,42 @@ pub(super) fn collect_edge_evidence(
             }
             continue;
         }
+        let dst_is_module = dst.kind == NodeKind::Module.as_str();
         if kind_str == EdgeKind::Imports.as_str() {
+            let tail = evidence_tail(&evidence);
+            if dst_is_module {
+                ev.consumer_imported_names
+                    .entry((src.path.clone(), dst_hash))
+                    .or_default()
+                    .insert(tail.to_owned());
+            }
+            let direct_targets: Vec<(i64, &DeadTailsNode)> = if dst_is_module && tail != "*" {
+                module_members(nodes, qual_to_hashes, dst_hash, tail)
+                    .iter()
+                    .filter_map(|&th| Some((th, nodes.get(&th)?)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if let Some(exp_idxs) = export_lookup.get(&(src_hash, evidence.as_str())) {
-                let tail = evidence_tail(&evidence);
-                if dst.kind == NodeKind::Module.as_str() {
-                    ev.consumer_imported_names
-                        .entry((src.path.clone(), dst_hash))
-                        .or_default()
-                        .insert(tail.to_owned());
-                }
-                let direct_targets = (dst.kind == NodeKind::Module.as_str() && tail != "*")
-                    .then(|| qual_to_hashes.get(format!("{}.{tail}", dst.qualname).as_str()))
-                    .flatten();
                 for &export_idx in exp_idxs {
                     ev.reexport_edges.push(ReexportEdge {
                         export_idx,
                         dst_hash,
                         dst_path: dst.path.clone(),
-                        dst_is_module: dst.kind == NodeKind::Module.as_str(),
+                        dst_is_module,
                     });
-                    for &target_hash in direct_targets.into_iter().flatten() {
-                        if let Some(target_node) = nodes.get(&target_hash) {
-                            ev.reexport_edges.push(ReexportEdge {
-                                export_idx,
-                                dst_hash: target_hash,
-                                dst_path: target_node.path.clone(),
-                                dst_is_module: false,
-                            });
-                        }
-                    }
+                    ev.reexport_edges
+                        .extend(direct_targets.iter().map(|(th, tn)| ReexportEdge {
+                            export_idx,
+                            dst_hash: *th,
+                            dst_path: tn.path.clone(),
+                            dst_is_module: false,
+                        }));
                 }
                 continue;
             }
-            if dst.kind == NodeKind::Module.as_str() {
-                let tail = evidence_tail(&evidence);
-                ev.consumer_imported_names
-                    .entry((src.path.clone(), dst_hash))
-                    .or_default()
-                    .insert(tail.to_owned());
+            if dst_is_module {
                 if let Some(aliases) =
                     module_import_aliases.get(&(src.path.clone(), evidence.clone()))
                 {
@@ -368,21 +380,12 @@ pub(super) fn collect_edge_evidence(
                         .or_default()
                         .extend(aliases.iter().cloned());
                 }
-                if tail != "*" {
-                    let target_qual = format!("{}.{tail}", dst.qualname);
-                    if let Some(targets) = qual_to_hashes.get(target_qual.as_str()) {
-                        for &target_hash in targets {
-                            if let Some(target_node) = nodes.get(&target_hash) {
-                                if target_node.path != src.path {
-                                    ev.live_nodes.insert(target_hash);
-                                    ev.consumer_imported_paths
-                                        .entry((src.path.clone(), evidence.clone()))
-                                        .or_default()
-                                        .insert(target_node.path.clone());
-                                }
-                            }
-                        }
-                    }
+                for (th, tn) in direct_targets.iter().filter(|(_, tn)| tn.path != src.path) {
+                    ev.live_nodes.insert(*th);
+                    ev.consumer_imported_paths
+                        .entry((src.path.clone(), evidence.clone()))
+                        .or_default()
+                        .insert(tn.path.clone());
                 }
                 ev.consumer_module_imports
                     .push((dst_hash, src.path.clone(), evidence));
@@ -390,7 +393,7 @@ pub(super) fn collect_edge_evidence(
             }
         }
         ev.live_nodes.insert(dst_hash);
-        if dst.kind != NodeKind::Module.as_str() {
+        if !dst_is_module {
             ev.consumer_direct_refs
                 .push((src.path.clone(), dst_hash, evidence.clone()));
         }
@@ -411,96 +414,65 @@ pub(super) fn expand_reexport_targets(
 ) {
     let mut star_modules: HashMap<usize, Vec<i64>> = HashMap::new();
     for edge in reexport_edges {
-        exports[edge.export_idx]
-            .target_paths
-            .insert(edge.dst_path.clone());
-        if edge.dst_is_module {
-            if exports[edge.export_idx].star {
-                star_modules
-                    .entry(edge.export_idx)
-                    .or_default()
-                    .push(edge.dst_hash);
-            }
-        } else {
-            exports[edge.export_idx].target_hashes.insert(edge.dst_hash);
+        let exp = &mut exports[edge.export_idx];
+        exp.target_paths.insert(edge.dst_path.clone());
+        if !edge.dst_is_module {
+            exp.target_hashes.insert(edge.dst_hash);
+        } else if exp.star {
+            star_modules
+                .entry(edge.export_idx)
+                .or_default()
+                .push(edge.dst_hash);
         }
     }
+    let node_path = |th: &i64| nodes.get(th).map(|n| n.path.clone());
     loop {
         let mut changed = false;
-        for edge in reexport_edges {
-            if !edge.dst_is_module {
-                continue;
-            }
-            let parent_idx = edge.export_idx;
-            let parent_star = exports[parent_idx].star;
-            let parent_tail = evidence_tail(&exports[parent_idx].target_expr).to_owned();
-            if !parent_star {
-                if let Some(m) = nodes.get(&edge.dst_hash) {
-                    if let Some(ths) =
-                        qual_to_hashes.get(format!("{}.{parent_tail}", m.qualname).as_str())
-                    {
-                        for &th in ths {
-                            changed |= exports[parent_idx].target_hashes.insert(th);
-                            if let Some(tn) = nodes.get(&th) {
-                                changed |= exports[parent_idx].target_paths.insert(tn.path.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            let Some(child_exps) = exports_by_module.get(&edge.dst_hash) else {
-                continue;
+        for edge in reexport_edges.iter().filter(|e| e.dst_is_module) {
+            let parent = &exports[edge.export_idx];
+            let tail = evidence_tail(&parent.target_expr);
+            let direct = if parent.star {
+                &[][..]
+            } else {
+                module_members(nodes, qual_to_hashes, edge.dst_hash, tail)
             };
-            let has_named_child = !parent_star
-                && child_exps
-                    .iter()
-                    .any(|&c| !exports[c].star && exports[c].name == parent_tail);
-            let has_direct_in_mod = !parent_star
-                && nodes.get(&edge.dst_hash).is_some_and(|m| {
-                    qual_to_hashes.contains_key(format!("{}.{parent_tail}", m.qualname).as_str())
-                });
+            let mut hashes: Vec<i64> = direct.to_vec();
+            let mut paths: Vec<String> = direct.iter().filter_map(node_path).collect();
+            let child_exps = exports_by_module
+                .get(&edge.dst_hash)
+                .map_or(&[][..], Vec::as_slice);
+            let is_named = |c: &ModuleExport| !c.star && c.name == tail;
+            let via_star_child = !parent.star
+                && direct.is_empty()
+                && !child_exps.iter().any(|&c| is_named(&exports[c]));
             for &child_idx in child_exps {
-                if parent_star
-                    || (!exports[child_idx].star && exports[child_idx].name == parent_tail)
-                {
-                    let paths: Vec<String> =
-                        exports[child_idx].target_paths.iter().cloned().collect();
-                    let hashes: Vec<i64> =
-                        exports[child_idx].target_hashes.iter().copied().collect();
-                    changed |= paths
-                        .into_iter()
-                        .fold(false, |c, p| c | exports[parent_idx].target_paths.insert(p));
-                    changed |= hashes.into_iter().fold(false, |c, h| {
-                        c | exports[parent_idx].target_hashes.insert(h)
-                    });
-                } else if exports[child_idx].star && !has_named_child && !has_direct_in_mod {
-                    let matching_hashes: Vec<i64> = exports[child_idx]
+                let child = &exports[child_idx];
+                if parent.star || is_named(child) {
+                    hashes.extend(&child.target_hashes);
+                    paths.extend(child.target_paths.iter().cloned());
+                } else if child.star && via_star_child {
+                    let by_name = child
                         .target_hashes
                         .iter()
-                        .copied()
-                        .filter(|th| nodes.get(th).is_some_and(|n| n.name == parent_tail))
-                        .collect();
-                    for th in matching_hashes {
-                        changed |= exports[parent_idx].target_hashes.insert(th);
-                        if let Some(tn) = nodes.get(&th) {
-                            changed |= exports[parent_idx].target_paths.insert(tn.path.clone());
-                        }
-                    }
+                        .filter(|th| nodes.get(th).is_some_and(|n| n.name == tail));
+                    hashes.extend(by_name.clone());
+                    paths.extend(by_name.filter_map(node_path));
                     for &mod_hash in star_modules.get(&child_idx).into_iter().flatten() {
-                        if let Some(m) = nodes.get(&mod_hash) {
-                            if let Some(ths) =
-                                qual_to_hashes.get(format!("{}.{parent_tail}", m.qualname).as_str())
-                            {
-                                for &th in ths {
-                                    changed |= exports[parent_idx].target_hashes.insert(th);
-                                    changed |=
-                                        exports[parent_idx].target_paths.insert(m.path.clone());
-                                }
-                            }
+                        let members = module_members(nodes, qual_to_hashes, mod_hash, tail);
+                        hashes.extend(members);
+                        if !members.is_empty() {
+                            paths.extend(node_path(&mod_hash));
                         }
                     }
                 }
             }
+            let parent = &mut exports[edge.export_idx];
+            changed |= hashes
+                .into_iter()
+                .fold(false, |c, h| c | parent.target_hashes.insert(h));
+            changed |= paths
+                .into_iter()
+                .fold(false, |c, p| c | parent.target_paths.insert(p));
         }
         if !changed {
             break;

@@ -163,52 +163,7 @@ pub(super) fn execute_post_save_git(
         render_gate_report(pf, req, rel, closes_container, None, now_utc)?;
     }
 
-    let mut repack_base_head: Option<CommitOid> = None;
-    if let SavePolicy::Handoff(h) = &machine_gate.save {
-        if let Some(repack_mode) = h.repack.filter(|m| *m != HandoffRepackMode::None) {
-            if let Some(base_commit) = snapshot.run.target_base_commit.clone() {
-                if should_commit && snapshot.run.is_ephemeral {
-                    if let Some(parent) = head_parent_if_exact_claim_commit(
-                        target_worktree,
-                        &snapshot.run.run_id,
-                        &node.node_id,
-                        node.claim_revision,
-                    )? {
-                        repack_base_head = Some(parent);
-                    } else {
-                        if let Some(ref c) = node.baseline_commit {
-                            let actual_head = current_head_commit(target_worktree)?;
-                            if actual_head != *c {
-                                return Err(AcddError::new(
-                                    ErrorCode::ExternalGitDrift,
-                                    format!(
-                                        "HEAD drifted from baseline commit '{}' to '{}' before handoff repack",
-                                        c, actual_head
-                                    ),
-                                ));
-                            }
-                        }
-                        let rep = repack_run_worktree(&RepackWorktreeReq {
-                            worktree: target_worktree.to_path_buf(),
-                            base_commit,
-                            mode: repack_mode,
-                            allow_main: req.allow_main,
-                            squash_message: None,
-                        })?;
-                        repack_base_head = Some(rep.head_after);
-                    }
-                } else {
-                    repack_run_worktree(&RepackWorktreeReq {
-                        worktree: target_worktree.to_path_buf(),
-                        base_commit,
-                        mode: repack_mode,
-                        allow_main: req.allow_main,
-                        squash_message: None,
-                    })?;
-                }
-            }
-        }
-    }
+    let repack_base_head = repack_handoff_worktree(pf, req, should_commit)?;
 
     let (committed_oid, archive_path) = if machine_gate.save.archive() && !snapshot.run.is_ephemeral
     {
@@ -248,16 +203,7 @@ pub(super) fn execute_post_save_git(
         )?;
 
         if should_commit {
-            let branch = current_branch_name(target_worktree)?;
-            if is_protected_main_branch(branch.as_deref()) && !req.allow_main {
-                return Err(AcddError::new(
-                    ErrorCode::MainBranchProtected,
-                    format!(
-                        "refusing archive commit onto protected branch '{}' without --allow-main",
-                        branch.as_deref().unwrap_or("main")
-                    ),
-                ));
-            }
+            ensure_commit_branch_allowed(target_worktree, req.allow_main, "archive")?;
         }
 
         let arch_resp = archive_spec_with_git(&ArchiveCommitReq {
@@ -279,22 +225,10 @@ pub(super) fn execute_post_save_git(
         })?;
         (arch_resp.committed_oid, Some(arch_resp.archive_path))
     } else if should_commit {
-        let branch = current_branch_name(target_worktree)?;
-        if is_protected_main_branch(branch.as_deref()) && !req.allow_main {
-            return Err(AcddError::new(
-                ErrorCode::MainBranchProtected,
-                format!(
-                    "refusing scoped commit onto protected branch '{}' without --allow-main",
-                    branch.as_deref().unwrap_or("main")
-                ),
-            ));
-        }
-        let base_head = match repack_base_head {
-            Some(h) => h,
-            None => match node.baseline_commit.clone() {
-                Some(c) => c,
-                None => current_head_commit(target_worktree)?,
-            },
+        ensure_commit_branch_allowed(target_worktree, req.allow_main, "scoped")?;
+        let base_head = match repack_base_head.or_else(|| node.baseline_commit.clone()) {
+            Some(head) => head,
+            None => current_head_commit(target_worktree)?,
         };
         let commit_scope = if admitted_scope.is_empty() {
             vec!["**".to_owned()]
@@ -334,36 +268,21 @@ pub(super) fn execute_post_save_git(
         })
         .transpose()?;
 
-    if let Some(task) = snapshot_task {
-        let prefix = snapshot_prefix(&snapshot.run.run_id, Some(task));
-        if should_snapshot {
-            let reference = format!("{prefix}r{}", node.claim_revision);
-            save_task_snapshot(target_worktree, &reference, expected_scoped_tree, false)?;
-        }
-        if closes_container {
-            if let Some(ref locked_repos) = repos {
-                cleanup_locked_refs(
-                    locked_repos,
-                    &snapshot.run.run_id,
-                    Some(prefix),
-                    None,
-                    None,
-                    None,
-                )?;
-            }
-        }
-    } else if cleanup_run_snapshots {
-        if let Some(ref locked_repos) = repos {
-            let prefix = snapshot_prefix(&snapshot.run.run_id, None);
-            cleanup_locked_refs(
-                locked_repos,
-                &snapshot.run.run_id,
-                Some(prefix),
-                None,
-                None,
-                None,
-            )?;
-        }
+    let run_id = &snapshot.run.run_id;
+    if let Some(task) = snapshot_task.filter(|_| should_snapshot) {
+        let reference = format!(
+            "{}r{}",
+            snapshot_prefix(run_id, Some(task)),
+            node.claim_revision
+        );
+        save_task_snapshot(target_worktree, &reference, expected_scoped_tree, false)?;
+    }
+    let cleanup_prefix = match snapshot_task {
+        Some(task) => closes_container.then(|| snapshot_prefix(run_id, Some(task))),
+        None => cleanup_run_snapshots.then(|| snapshot_prefix(run_id, None)),
+    };
+    if let (Some(locked_repos), Some(prefix)) = (&repos, cleanup_prefix) {
+        cleanup_locked_refs(locked_repos, run_id, Some(prefix), None, None, None)?;
     }
 
     if archive_path.is_some() {
@@ -373,6 +292,77 @@ pub(super) fn execute_post_save_git(
     }
 
     Ok((committed_oid, archive_path, written_report))
+}
+
+fn repack_handoff_worktree(
+    pf: &SubmitPreflight<'_>,
+    req: &SubmitReq,
+    should_commit: bool,
+) -> Result<Option<CommitOid>, AcddError> {
+    let SubmitPreflight {
+        snapshot,
+        node,
+        machine_gate,
+        ref target_worktree,
+        ..
+    } = *pf;
+    let SavePolicy::Handoff(handoff) = &machine_gate.save else {
+        return Ok(None);
+    };
+    let Some(mode) = handoff.repack.filter(|m| *m != HandoffRepackMode::None) else {
+        return Ok(None);
+    };
+    let Some(base_commit) = snapshot.run.target_base_commit.clone() else {
+        return Ok(None);
+    };
+    let ephemeral_commit = should_commit && snapshot.run.is_ephemeral;
+    if ephemeral_commit {
+        if let Some(parent) = head_parent_if_exact_claim_commit(
+            target_worktree,
+            &snapshot.run.run_id,
+            &node.node_id,
+            node.claim_revision,
+        )? {
+            return Ok(Some(parent));
+        }
+        if let Some(baseline) = &node.baseline_commit {
+            let actual_head = current_head_commit(target_worktree)?;
+            if actual_head != *baseline {
+                return Err(AcddError::new(
+                    ErrorCode::ExternalGitDrift,
+                    format!(
+                        "HEAD drifted from baseline commit '{baseline}' to '{actual_head}' before handoff repack"
+                    ),
+                ));
+            }
+        }
+    }
+    let rep = repack_run_worktree(&RepackWorktreeReq {
+        worktree: target_worktree.to_path_buf(),
+        base_commit,
+        mode,
+        allow_main: req.allow_main,
+        squash_message: None,
+    })?;
+    Ok(ephemeral_commit.then_some(rep.head_after))
+}
+
+fn ensure_commit_branch_allowed(
+    worktree: &Path,
+    allow_main: bool,
+    commit_kind: &str,
+) -> Result<(), AcddError> {
+    let branch = current_branch_name(worktree)?;
+    if is_protected_main_branch(branch.as_deref()) && !allow_main {
+        return Err(AcddError::new(
+            ErrorCode::MainBranchProtected,
+            format!(
+                "refusing {commit_kind} commit onto protected branch '{}' without --allow-main",
+                branch.as_deref().unwrap_or("main")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn expand_report_relpath(

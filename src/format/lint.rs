@@ -2,11 +2,10 @@ use super::core::{escape_text, inline_code, line_number, text_field, u64_field};
 use serde_json::Value;
 
 pub(super) fn render(value: &Value, title: &str) -> String {
-    if value.get("mode").and_then(Value::as_str) == Some("rule_catalog") {
-        return render_catalog(value, title);
-    }
-    if value.get("mode").and_then(Value::as_str) == Some("lint_eval") {
-        return render_eval(value, title);
+    match value.get("mode").and_then(Value::as_str) {
+        Some("rule_catalog") => return render_catalog(value, title),
+        Some("lint_eval") => return render_eval(value, title),
+        _ => {}
     }
     if value.get("checked_paths").is_some() && value.get("lines").is_some() {
         return value
@@ -69,43 +68,9 @@ pub(super) fn render(value: &Value, title: &str) -> String {
         .unwrap_or(&[]);
     if items.is_empty() {
         out.push_str("No lint violations found.\n");
-    } else {
-        for item in items {
-            let sev = text_field(item, "severity")
-                .unwrap_or("error")
-                .to_ascii_uppercase();
-            let cat = text_field(item, "category").unwrap_or("unknown");
-            let rule_id = text_field(item, "rule_id").unwrap_or("unknown");
-            let loc = format_item_location(item);
-            let msg = text_field(item, "message").unwrap_or("");
-            out.push_str(&format!(
-                "- **[{sev}]** ({} / {}) {loc}: {}\n",
-                inline_code(cat),
-                inline_code(rule_id),
-                escape_text(msg)
-            ));
-            if let Some(inv) = text_field(item, "invariant") {
-                out.push_str(&format!("  - **Invariant:** {}\n", inline_code(inv)));
-            }
-            if let Some(sym) = text_field(item, "symbol") {
-                out.push_str(&format!("  - **Symbol:** {}\n", inline_code(sym)));
-            }
-            if let Some(tgt) = text_field(item, "target") {
-                out.push_str(&format!("  - **Target:** {}\n", inline_code(tgt)));
-            }
-            if let Some(src) = item.get("rule_source") {
-                let src_loc = format_item_location(src);
-                if !src_loc.is_empty() {
-                    out.push_str(&format!("  - **Rule source:** {src_loc}\n"));
-                }
-            }
-            if let Some(sug) = text_field(item, "suggestion") {
-                out.push_str(&format!("  - **Suggestion:** {}\n", escape_text(sug)));
-            }
-            if let Some(fix) = text_field(item, "fix") {
-                out.push_str(&format!("  - **Fix:** {}\n", escape_text(fix)));
-            }
-        }
+    }
+    for item in items {
+        render_violation(&mut out, item);
     }
 
     if value.get("has_more") == Some(&Value::Bool(true)) {
@@ -120,6 +85,43 @@ pub(super) fn render(value: &Value, title: &str) -> String {
         out.push_str("- **Budget:** truncated to response byte budget; narrow target/rules or page with `offset`.\n");
     }
     out
+}
+
+fn render_violation(out: &mut String, item: &Value) {
+    let sev = text_field(item, "severity")
+        .unwrap_or("error")
+        .to_ascii_uppercase();
+    let cat = text_field(item, "category").unwrap_or("unknown");
+    let rule_id = text_field(item, "rule_id").unwrap_or("unknown");
+    let loc = format_item_location(item);
+    let msg = text_field(item, "message").unwrap_or("");
+    out.push_str(&format!(
+        "- **[{sev}]** ({} / {}) {loc}: {}\n",
+        inline_code(cat),
+        inline_code(rule_id),
+        escape_text(msg)
+    ));
+    for (field, label) in [
+        ("invariant", "Invariant"),
+        ("symbol", "Symbol"),
+        ("target", "Target"),
+    ] {
+        if let Some(text) = text_field(item, field) {
+            out.push_str(&format!("  - **{label}:** {}\n", inline_code(text)));
+        }
+    }
+    let src_loc = item
+        .get("rule_source")
+        .map(format_item_location)
+        .unwrap_or_default();
+    if !src_loc.is_empty() {
+        out.push_str(&format!("  - **Rule source:** {src_loc}\n"));
+    }
+    for (field, label) in [("suggestion", "Suggestion"), ("fix", "Fix")] {
+        if let Some(text) = text_field(item, field) {
+            out.push_str(&format!("  - **{label}:** {}\n", escape_text(text)));
+        }
+    }
 }
 
 fn render_catalog(value: &Value, title: &str) -> String {

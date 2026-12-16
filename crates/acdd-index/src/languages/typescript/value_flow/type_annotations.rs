@@ -75,20 +75,35 @@ fn type_expr(node: Syntax<'_>, source: &str, depth: usize) -> TypeExpr {
         });
     }
     let value = text(node, source).trim().trim_start_matches(':').trim();
-    if !value.is_empty()
-        && value.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-        })
-    {
+    if is_identifier_path(value) {
         TypeExpr::Named {
             name: value.to_owned(),
         }
     } else {
         TypeExpr::Unknown
     }
+}
+
+fn is_identifier(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+fn is_identifier_path(value: &str) -> bool {
+    value
+        .split('.')
+        .all(|part| !part.is_empty() && is_identifier(part))
+}
+
+fn parse_jsdoc_braced_type(rest: &str) -> Option<(Option<&str>, TypeExpr, &str)> {
+    let (ty, tail) = rest.trim_start().strip_prefix('{')?.split_once('}')?;
+    let ty = ty.trim();
+    let valid = is_identifier_path(ty).then_some(ty);
+    let expr = valid.map_or(TypeExpr::Unknown, |name| TypeExpr::Named {
+        name: name.to_owned(),
+    });
+    Some((valid, expr, tail))
 }
 
 pub(in super::super) fn jsdoc(
@@ -119,10 +134,8 @@ pub(in super::super) fn jsdoc(
     }
     let mut parameters = BTreeMap::new();
     let mut duplicates = HashSet::new();
-    let mut returned = None;
-    let mut declared = None;
-    let mut returns = 0;
-    let mut types = 0;
+    let (mut returned, mut declared) = (None, None);
+    let (mut returns, mut types) = (0, 0);
     let mut invalid_parameters = false;
     for line in comment.lines() {
         let line = line
@@ -130,83 +143,43 @@ pub(in super::super) fn jsdoc(
             .trim_start_matches("/**")
             .trim_start_matches('*')
             .trim();
-        let (tag, rest) = if let Some(rest) = line.strip_prefix("@param ") {
-            ("param", rest)
-        } else if let Some(rest) = line
-            .strip_prefix("@returns ")
-            .or_else(|| line.strip_prefix("@return "))
-        {
-            ("return", rest)
-        } else if let Some(rest) = line.strip_prefix("@type ") {
-            ("type", rest)
-        } else {
-            continue;
-        };
-        if tag == "return" {
-            returns += 1;
-            if returns > 1 {
-                returned = Some(TypeExpr::Unknown);
-            }
-        }
-        if tag == "type" {
-            types += 1;
-            if types > 1 {
-                declared = Some(TypeExpr::Unknown);
-            }
-        }
-        let Some(rest) = rest.trim_start().strip_prefix('{') else {
-            if tag == "param" {
+        if let Some(rest) = line.strip_prefix("@param ") {
+            let typed = parse_jsdoc_braced_type(rest).and_then(|(ty, _, tail)| ty.zip(Some(tail)));
+            let Some((ty, tail)) = typed else {
                 invalid_parameters = true;
-            }
-            continue;
-        };
-        let Some((ty, tail)) = rest.split_once('}') else {
-            if tag == "param" {
-                invalid_parameters = true;
-            }
-            continue;
-        };
-        let ty = ty.trim();
-        if ty.is_empty()
-            || !ty.split('.').all(|part| {
-                !part.is_empty()
-                    && part
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-            })
-        {
-            match tag {
-                "return" => returned = Some(TypeExpr::Unknown),
-                "type" => declared = Some(TypeExpr::Unknown),
-                _ => invalid_parameters = true,
-            }
-            continue;
-        }
-        if tag == "param" {
-            let Some(name) = tail.split_whitespace().next().filter(|name| {
-                name.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
-            }) else {
+                continue;
+            };
+            let Some(name) = tail
+                .split_whitespace()
+                .next()
+                .filter(|name| is_identifier(name))
+            else {
                 continue;
             };
             if parameters.insert(name.to_owned(), ty.to_owned()).is_some() {
                 duplicates.insert(name.to_owned());
             }
-        } else if tag == "return" {
-            if returns != 1 {
-                returned = Some(TypeExpr::Unknown);
-            } else {
-                returned = Some(TypeExpr::Named {
-                    name: ty.to_owned(),
-                });
+        } else if let Some(rest) = line
+            .strip_prefix("@returns ")
+            .or_else(|| line.strip_prefix("@return "))
+        {
+            returns += 1;
+            if let Some((_, expr, _)) = parse_jsdoc_braced_type(rest) {
+                returned = Some(expr);
             }
-        } else if types != 1 {
-            declared = Some(TypeExpr::Unknown);
-        } else {
-            declared = Some(TypeExpr::Named {
-                name: ty.to_owned(),
-            });
+        } else if let Some(rest) = line.strip_prefix("@type ") {
+            types += 1;
+            if let Some((_, expr, _)) = parse_jsdoc_braced_type(rest) {
+                declared = Some(expr);
+            }
         }
+    }
+    // Repeated `@returns` / `@type` tags make the annotation ambiguous.
+    if returns > 1 {
+        returned = Some(TypeExpr::Unknown);
+    }
+    if types > 1 {
+        declared = Some(TypeExpr::Unknown);
     }
     for duplicate in duplicates {
         parameters.remove(&duplicate);

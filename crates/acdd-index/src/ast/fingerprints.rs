@@ -558,6 +558,41 @@ fn push_normalized_token<'a>(
     }
 }
 
+/// Appends one leaf's tokens to the normalized stream and, unless masked, the
+/// skeleton stream; returns whether the leaf counts as a content token.
+fn push_leaf_tokens<'a>(
+    out: &mut String,
+    mut skeleton_out: Option<&mut String>,
+    raw: &'a str,
+    kind: &str,
+    node_id: usize,
+    parent_rule: (bool, Option<usize>),
+    ident_slots: &mut IdentSlots<'a>,
+) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    if matches!(raw, ")" | "]" | "}") {
+        for stream in std::iter::once(&mut *out).chain(skeleton_out.as_deref_mut()) {
+            if stream.ends_with(" ,") {
+                stream.truncate(stream.len() - 2);
+            }
+        }
+    }
+    for part in raw.split_whitespace() {
+        push_normalized_token(
+            out,
+            skeleton_out.as_deref_mut(),
+            kind,
+            node_id,
+            part,
+            parent_rule,
+            ident_slots,
+        );
+    }
+    !matches!(raw, "{" | "}" | "(" | ")" | "[" | "]" | ";" | ",")
+}
+
 fn normalize_statement_into(
     stmt: Syntax<'_>,
     source: &str,
@@ -582,67 +617,31 @@ fn normalize_statement_into(
                 && (STATEMENT_CONTAINERS.contains(&kind)
                     || CONTROL_CLAUSES.contains(&kind)
                     || NESTED_DECLS.contains(&kind)));
-        let entered_literal = !skip
-            && inside_masked_literal_depth == 0
-            && literal_skeleton_placeholder(kind).is_some();
-        if entered_literal {
-            if let Some(placeholder) = literal_skeleton_placeholder(kind) {
+        if !skip {
+            if inside_masked_literal_depth > 0 {
+                inside_masked_literal_depth += 1;
+            } else if let Some(placeholder) = literal_skeleton_placeholder(kind) {
                 push_skeleton_token(skeleton_out, placeholder);
+                inside_masked_literal_depth = 1;
             }
-            inside_masked_literal_depth = 1;
-        } else if !skip && inside_masked_literal_depth > 0 {
-            inside_masked_literal_depth += 1;
-        }
-        if !skip && node.child_count() == 0 {
-            let raw = source[node.byte_range()].trim();
-            if !raw.is_empty() {
-                if matches!(raw, ")" | "]" | "}") && out.ends_with(" ,") {
-                    out.truncate(out.len() - 2);
-                }
-                if inside_masked_literal_depth == 0
-                    && matches!(raw, ")" | "]" | "}")
-                    && skeleton_out.ends_with(" ,")
-                {
-                    skeleton_out.truncate(skeleton_out.len() - 2);
-                }
+            if node.child_count() == 0 {
                 let parent_rule = parents.last().copied().unwrap_or((false, None));
-                let skel_ref = (inside_masked_literal_depth == 0).then_some(&mut *skeleton_out);
-                if let Some(skel) = skel_ref {
-                    for part in raw.split_whitespace() {
-                        push_normalized_token(
-                            out,
-                            Some(skel),
-                            kind,
-                            node_id,
-                            part,
-                            parent_rule,
-                            &mut ident_slots,
-                        );
-                    }
-                } else {
-                    for part in raw.split_whitespace() {
-                        push_normalized_token(
-                            out,
-                            None,
-                            kind,
-                            node_id,
-                            part,
-                            parent_rule,
-                            &mut ident_slots,
-                        );
-                    }
-                }
-                if !matches!(raw, "{" | "}" | "(" | ")" | "[" | "]" | ";" | ",") {
-                    token_count += 1;
-                }
+                let skeleton = (inside_masked_literal_depth == 0).then_some(&mut *skeleton_out);
+                token_count += usize::from(push_leaf_tokens(
+                    out,
+                    skeleton,
+                    source[node.byte_range()].trim(),
+                    kind,
+                    node_id,
+                    parent_rule,
+                    &mut ident_slots,
+                ));
             }
-        }
-        if !skip && cursor.goto_first_child() {
-            parents.push(normalization_parent_rule(node, kind));
-            continue;
-        }
-        if !skip && inside_masked_literal_depth > 0 {
-            inside_masked_literal_depth -= 1;
+            if cursor.goto_first_child() {
+                parents.push(normalization_parent_rule(node, kind));
+                continue;
+            }
+            inside_masked_literal_depth = inside_masked_literal_depth.saturating_sub(1);
         }
         loop {
             if cursor.node().id() == stmt_id {

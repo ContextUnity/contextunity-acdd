@@ -1,3 +1,4 @@
+use super::core::OperationKind;
 use super::discovery::{file_uri_for_path, DiscoveryKind};
 use acdd_core::config::{resolve_file_path, Adapter};
 use acdd_core::fs::canonical_root;
@@ -84,7 +85,7 @@ fn attach_document_uris(root: &Path, adapter: &Adapter, page: &mut Value) {
 }
 
 /// Adds workspace-resolved URIs to documentation coordinates before Markdown rendering.
-pub(crate) fn attach_document_presentation_uris(
+fn attach_document_presentation_uris(
     root: &Path,
     adapter: &Adapter,
     value: &mut Value,
@@ -152,8 +153,37 @@ fn attach_page_uris_without_line(root: &Path, adapter: &Adapter, page: Option<&m
     }
 }
 
+/// Adds the presentation URIs that apply to one CLI or MCP tool response in Markdown output.
+pub(crate) fn attach_response_presentation_uris(
+    root: &Path,
+    adapter: &Adapter,
+    value: &mut Value,
+    title: &str,
+    operation: OperationKind,
+    discovery: Option<DiscoveryKind>,
+) {
+    if let Some(kind) = discovery {
+        attach_presentation_uris(root, adapter, value, kind);
+    } else if matches!(title, "search_docs" | "get_doc") {
+        attach_document_presentation_uris(root, adapter, value, title);
+    } else if title == "code_map_lint" {
+        attach_lint_presentation_uris(root, adapter, value);
+    } else if operation == OperationKind::Navigation
+        && matches!(
+            title,
+            "code_map_impact"
+                | "code_map_explain"
+                | "code_map_tests"
+                | "code_map_analyze"
+                | "code_map_query"
+        )
+    {
+        attach_traversal_presentation_uris(root, adapter, value);
+    }
+}
+
 /// Adds absolute coordinates for Markdown presentation after canonical path resolution.
-pub(crate) fn attach_presentation_uris(
+fn attach_presentation_uris(
     root: &Path,
     adapter: &Adapter,
     value: &mut Value,
@@ -195,7 +225,7 @@ pub(crate) fn attach_presentation_uris(
 }
 
 /// Adds workspace-resolved URIs to lint violation coordinates before Markdown rendering.
-pub(crate) fn attach_lint_presentation_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
+fn attach_lint_presentation_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
     let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) else {
         return;
     };
@@ -233,11 +263,7 @@ fn attach_array_items_uris(
 }
 
 /// Adds guarded file links for supplied traversal coordinates in Markdown output.
-pub(crate) fn attach_traversal_presentation_uris(
-    root: &Path,
-    adapter: &Adapter,
-    value: &mut Value,
-) {
+fn attach_traversal_presentation_uris(root: &Path, adapter: &Adapter, value: &mut Value) {
     for field in ["selector", "node"] {
         if let Some(entry) = value.get_mut(field) {
             attach_uri_from_fields(root, adapter, entry, "path", "line");

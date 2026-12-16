@@ -462,66 +462,51 @@ fn is_line_terminator(character: char) -> bool {
     matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
+fn skip_while(source: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {
+    source.get(from..).map_or(from, |rest| {
+        from + rest
+            .find(|character: char| !keep(character))
+            .unwrap_or(rest.len())
+    })
+}
+
+fn skip_member_trivia(source: &str, mut property: usize) -> usize {
+    loop {
+        property = skip_while(source, property, is_scope_trivia);
+        match source.as_bytes().get(property..property + 2) {
+            Some(b"//") => {
+                property = skip_while(source, property + 2, |character| {
+                    !is_line_terminator(character)
+                });
+            }
+            Some(b"/*") => {
+                property = source[property + 2..]
+                    .find("*/")
+                    .map_or(source.len(), |end| property + 2 + end + 2);
+            }
+            _ => return property,
+        }
+    }
+}
+
 fn member_candidates(source: &str) -> MemberCandidates {
     let bytes = source.as_bytes();
     let mut candidates = MemberCandidates::default();
-    let mut dot = 0;
-    while dot < bytes.len() {
-        if bytes[dot] != b'.' {
-            dot += 1;
-            continue;
-        }
-        let mut property = dot + 1;
-        loop {
-            while let Some(character) = source.get(property..).and_then(|rest| rest.chars().next())
-            {
-                if !is_scope_trivia(character) {
-                    break;
-                }
-                property += character.len_utf8();
-            }
-            if bytes.get(property..property + 2) == Some(b"//") {
-                property += 2;
-                while let Some(character) =
-                    source.get(property..).and_then(|rest| rest.chars().next())
-                {
-                    if is_line_terminator(character) {
-                        break;
-                    }
-                    property += character.len_utf8();
-                }
-                continue;
-            }
-            if bytes.get(property..property + 2) == Some(b"/*") {
-                property += 2;
-                while property + 1 < bytes.len() && bytes.get(property..property + 2) != Some(b"*/")
-                {
-                    property += 1;
-                }
-                property = (property + 2).min(bytes.len());
-                continue;
-            }
-            break;
-        }
-        let start = property;
-        while let Some(character) = source.get(property..).and_then(|rest| rest.chars().next()) {
-            let identifier_continuation = if character.is_ascii() {
+    for (dot, _) in source.match_indices('.') {
+        let start = skip_member_trivia(source, dot + 1);
+        let end = skip_while(source, start, |character| {
+            if character.is_ascii() {
                 character.is_ascii_alphanumeric() || matches!(character, '_' | '$')
             } else {
                 !is_scope_trivia(character)
-            };
-            if !identifier_continuation {
-                break;
             }
-            property += character.len_utf8();
-        }
-        let name = &bytes[start..property];
+        });
+        let name = &bytes[start..end];
         candidates.dom_event_property |=
-            is_dom_event_property(name) || (name == b"on" && bytes.get(property) == Some(&b'\\'));
+            is_dom_event_property(name) || (name == b"on" && bytes.get(end) == Some(&b'\\'));
         candidates.add_event_listener |= name == b"addEventListener";
         candidates.array_callback |= is_array_callback_property(name);
         candidates.dom_array_receiver |= is_dom_array_receiver_property(name);
-        dot += 1;
     }
     candidates
 }

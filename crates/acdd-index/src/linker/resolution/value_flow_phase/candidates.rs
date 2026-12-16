@@ -347,36 +347,7 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
     } else if let Some((_, builtin_evidence)) = builtin_classified {
         builtin_evidence
     } else if let Some((module, import_line)) = external_origin {
-        let module = module.as_ref();
-        if let Some(provider) = framework_provider {
-            let diagnostic_marker = if ctx
-                .profile
-                .is_some_and(|profile| profile.linker().framework_magic_diagnostic(profile, module))
-            {
-                "; diagnostic_reason=framework_magic"
-            } else {
-                ""
-            };
-            format!("{} {provider}.{} via external import {module} at line {import_line}{diagnostic_marker}", ctx.language_linker.framework_member_label(), q.tail).into()
-        } else if let Some(evidence) = ctx.profile.and_then(|profile| {
-            profile
-                .linker()
-                .external_builtin_evidence(profile, module, q.expression)
-        }) {
-            evidence.into()
-        } else {
-            match (
-                r.kind == EdgeKind::Calls.as_str(),
-                ctx.profile
-                    .is_some_and(|profile| profile.linker().preserves_external_import_line())
-                    && import_line > 0,
-            ) {
-                (true, true) => format!("call through external import {module} at line {import_line}; callable target unverified").into(),
-                (true, false) => format!("call through external import {module}; callable target unverified").into(),
-                (false, true) => format!("reference through external import {module} at line {import_line}; target unverified").into(),
-                (false, false) => format!("reference through external import {module}; target unverified").into(),
-            }
-        }
+        external_import_evidence(ctx, q, &module, import_line, framework_provider)
     } else if let Some(ReceiverType::Local(receiver)) = state.typed_receiver {
         format!(
             "parameter receiver type {}; {} statically inferred candidates",
@@ -397,6 +368,55 @@ fn determine_external_origin_and_evidence<'a, 'file, 'res>(
         .into()
     };
     (status, evidence)
+}
+
+/// Evidence for a reference resolved through an external import of `module`.
+fn external_import_evidence(
+    ctx: &PhaseContext<'_, '_, '_>,
+    q: &RefQuery<'_, '_>,
+    module: &str,
+    import_line: usize,
+    framework_provider: Option<&str>,
+) -> Cow<'static, str> {
+    if let Some(provider) = framework_provider {
+        let diagnostic_marker = if ctx
+            .profile
+            .is_some_and(|profile| profile.linker().framework_magic_diagnostic(profile, module))
+        {
+            "; diagnostic_reason=framework_magic"
+        } else {
+            ""
+        };
+        return format!(
+            "{} {provider}.{} via external import {module} at line {import_line}{diagnostic_marker}",
+            ctx.language_linker.framework_member_label(),
+            q.tail
+        )
+        .into();
+    }
+    if let Some(evidence) = ctx.profile.and_then(|profile| {
+        profile
+            .linker()
+            .external_builtin_evidence(profile, module, q.expression)
+    }) {
+        return evidence.into();
+    }
+    let is_call = q.r.kind == EdgeKind::Calls.as_str();
+    let (subject, target) = if is_call {
+        ("call", "callable target unverified")
+    } else {
+        ("reference", "target unverified")
+    };
+    let at_line = if ctx
+        .profile
+        .is_some_and(|profile| profile.linker().preserves_external_import_line())
+        && import_line > 0
+    {
+        format!(" at line {import_line}")
+    } else {
+        String::new()
+    };
+    format!("{subject} through external import {module}{at_line}; {target}").into()
 }
 
 /// Source node and heuristic flag of an edge; `implements` edges let the language linker rebind

@@ -344,16 +344,16 @@ pub fn acdd_read_tool_with_digest(
     }
     let normalized_req = with_stripped_root_path(request, root);
     let request = normalized_req.as_ref().unwrap_or(request);
-    let gov_paths: Vec<String> = if let Some(paths) = &request.paths {
+    let batch_paths: Option<Vec<String>> = request.paths.as_ref().map(|paths| {
         paths
             .iter()
             .map(|p| strip_root_path(p, root).unwrap_or_else(|| p.clone()))
             .collect()
-    } else if let Some(p) = &request.path {
-        vec![p.clone()]
-    } else {
-        Vec::new()
-    };
+    });
+    let gov_paths = batch_paths
+        .clone()
+        .or_else(|| request.path.clone().map(|p| vec![p]))
+        .unwrap_or_default();
     let protected = node_ctx
         .map(|c| c.protected_paths.as_slice())
         .unwrap_or(&[]);
@@ -387,121 +387,110 @@ pub fn acdd_read_tool_with_digest(
         preloaded: preloaded.as_ref(),
         targets: Some(&targets),
     };
-    if let Some(paths) = &request.paths {
-        if !paths.is_empty() {
-            let normalized_paths: Vec<String> = paths
-                .iter()
-                .map(|p| strip_root_path(p, root).unwrap_or_else(|| p.clone()))
-                .collect();
-            let paths = &normalized_paths;
-            let cap = inline_budget_cap(adapter, page.detail);
-            let make_resp = |res: &[Value], secs: &[String], trunc: bool, next_i: Option<usize>| {
-                build_batch_response(paths, res, secs, trunc, next_i, cap)
-            };
-            let mut results = Vec::new();
-            let mut markdown_sections = Vec::new();
-            let mut batch_truncated = false;
-            for (idx, p) in paths.iter().enumerate() {
-                let probe = make_resp(&results, &markdown_sections, true, Some(idx));
-                let item_budget = cap.saturating_sub(serialized_pretty_json_len(&probe));
-                if item_budget < 160 {
-                    batch_truncated = true;
-                    break;
-                }
+    let cap = inline_budget_cap(adapter, page.detail);
+    match batch_paths.filter(|paths| !paths.is_empty()) {
+        Some(paths) => read_batch(&env, request, page, source, &paths, cap),
+        None => acdd_read_single(&env, request, page, source, cap),
+    }
+}
 
-                let single_req = ReadRequest {
-                    path: Some(p.clone()),
-                    paths: None,
-                    ..request.clone()
-                };
-                let read_entry = |budget: usize| -> Result<Option<(String, Value)>> {
-                    match acdd_read_single(&env, &single_req, page, source, budget) {
-                        Ok(mut val) => {
-                            let content = rendered_content(&val).unwrap_or("").to_owned();
-                            val.as_object_mut().and_then(|obj| obj.remove("content"));
-                            Ok(Some((format!("### {p}\n\n{content}"), val)))
-                        }
-                        Err(e) if e.is::<LineTooLong>() => {
-                            if idx == 0 {
-                                Err(e)
-                            } else {
-                                Ok(None)
-                            }
-                        }
-                        Err(e) => Ok(Some((
-                            format!("### {p}\n\n*Error reading file: {e}*"),
-                            json!({ "path": p, "error": e.to_string() }),
-                        ))),
-                    }
-                };
-                let Some((mut section, mut entry)) = read_entry(item_budget)? else {
-                    batch_truncated = true;
-                    break;
-                };
-                let mut measure = |sec: &str, ent: &Value| {
-                    results.push(ent.clone());
-                    markdown_sections.push(sec.to_owned());
-                    let trunc = ent["truncated"] == true || idx + 1 < paths.len();
-                    let next_i = (idx + 1 < paths.len()).then_some(idx + 1);
-                    let len = serialized_pretty_json_len(&make_resp(
-                        &results,
-                        &markdown_sections,
-                        trunc,
-                        next_i,
-                    ));
-                    results.pop();
-                    markdown_sections.pop();
-                    len
-                };
-                let mut len = measure(&section, &entry);
-                if len > cap {
-                    if let Some(excess) = item_budget.checked_sub(len - cap + 64) {
-                        if let Some((sec2, ent2)) = read_entry(excess)? {
-                            let len2 = measure(&sec2, &ent2);
-                            if len2 <= cap {
-                                (section, entry, len) = (sec2, ent2, len2);
-                            }
-                        }
-                    }
+/// Reads `paths` in order into one inline-budgeted batch response, truncating at the first item
+/// that no longer fits and reporting `next_path_index` for continuation.
+fn read_batch(
+    env: &ReadEnv<'_>,
+    request: &ReadRequest,
+    page: &QueryOptions,
+    source: &SourceOptions,
+    paths: &[String],
+    cap: usize,
+) -> Result<Value> {
+    let make_resp = |res: &[Value], secs: &[String], trunc: bool, next_i: Option<usize>| {
+        build_batch_response(paths, res, secs, trunc, next_i, cap)
+    };
+    let mut results = Vec::new();
+    let mut markdown_sections = Vec::new();
+    let mut batch_truncated = false;
+    for (idx, p) in paths.iter().enumerate() {
+        let probe = make_resp(&results, &markdown_sections, true, Some(idx));
+        let item_budget = cap.saturating_sub(serialized_pretty_json_len(&probe));
+        if item_budget < 160 {
+            batch_truncated = true;
+            break;
+        }
+
+        let single_req = ReadRequest {
+            path: Some(p.clone()),
+            paths: None,
+            ..request.clone()
+        };
+        let read_entry = |budget: usize| -> Result<Option<(String, Value)>> {
+            match acdd_read_single(env, &single_req, page, source, budget) {
+                Ok(mut val) => {
+                    let content = rendered_content(&val).unwrap_or("").to_owned();
+                    val.as_object_mut().and_then(|obj| obj.remove("content"));
+                    Ok(Some((format!("### {p}\n\n{content}"), val)))
                 }
-                if len > cap {
-                    ensure!(
-                        idx > 0,
-                        "BATCH_ITEM_EXCEEDS_BUDGET: batch read for '{p}' exceeds inline byte limit ({cap} bytes); use detail=\"full\" or read '{p}' alone and continue with next_start_line"
-                    );
-                    batch_truncated = true;
-                    break;
-                }
-                let item_truncated = entry["truncated"] == true;
-                markdown_sections.push(section);
-                results.push(entry);
-                if item_truncated {
-                    batch_truncated = true;
-                    break;
-                }
+                Err(e) if e.is::<LineTooLong>() && idx == 0 => Err(e),
+                Err(e) if e.is::<LineTooLong>() => Ok(None),
+                Err(e) => Ok(Some((
+                    format!("### {p}\n\n*Error reading file: {e}*"),
+                    json!({ "path": p, "error": e.to_string() }),
+                ))),
             }
-            let next_path_index =
-                (batch_truncated && results.len() < paths.len()).then_some(results.len());
-            let response = make_resp(
-                &results,
-                &markdown_sections,
-                batch_truncated,
-                next_path_index,
-            );
+        };
+        let Some((mut section, mut entry)) = read_entry(item_budget)? else {
+            batch_truncated = true;
+            break;
+        };
+        let mut measure = |sec: &str, ent: &Value| {
+            results.push(ent.clone());
+            markdown_sections.push(sec.to_owned());
+            let trunc = ent["truncated"] == true || idx + 1 < paths.len();
+            let next_i = (idx + 1 < paths.len()).then_some(idx + 1);
+            let len =
+                serialized_pretty_json_len(&make_resp(&results, &markdown_sections, trunc, next_i));
+            results.pop();
+            markdown_sections.pop();
+            len
+        };
+        let mut len = measure(&section, &entry);
+        let retry_budget = (len > cap)
+            .then(|| item_budget.checked_sub(len - cap + 64))
+            .flatten();
+        if let Some((sec2, ent2)) = retry_budget.map(&read_entry).transpose()?.flatten() {
+            let len2 = measure(&sec2, &ent2);
+            if len2 <= cap {
+                (section, entry, len) = (sec2, ent2, len2);
+            }
+        }
+        if len > cap {
             ensure!(
-                serialized_pretty_json_len(&response) <= cap,
-                "BATCH_EXCEEDS_BUDGET: batch response exceeds inline byte limit ({cap} bytes); pass fewer paths, use detail=\"full\", or continue from next_path_index"
+                idx > 0,
+                "BATCH_ITEM_EXCEEDS_BUDGET: batch read for '{p}' exceeds inline byte limit ({cap} bytes); use detail=\"full\" or read '{p}' alone and continue with next_start_line"
             );
-            return Ok(response);
+            batch_truncated = true;
+            break;
+        }
+        let item_truncated = entry["truncated"] == true;
+        markdown_sections.push(section);
+        results.push(entry);
+        if item_truncated {
+            batch_truncated = true;
+            break;
         }
     }
-    acdd_read_single(
-        &env,
-        request,
-        page,
-        source,
-        inline_budget_cap(adapter, page.detail),
-    )
+    let next_path_index = (batch_truncated && results.len() < paths.len()).then_some(results.len());
+    let response = make_resp(
+        &results,
+        &markdown_sections,
+        batch_truncated,
+        next_path_index,
+    );
+    ensure!(
+        serialized_pretty_json_len(&response) <= cap,
+        "BATCH_EXCEEDS_BUDGET: batch response exceeds inline byte limit ({cap} bytes); pass fewer paths, use detail=\"full\", or continue from next_path_index"
+    );
+    Ok(response)
 }
 
 fn line_coordinates(start: usize, count: Option<usize>) -> Result<(i64, Option<i64>)> {
@@ -781,19 +770,14 @@ fn acdd_read_single(
         .unwrap_or("")
         .to_owned();
     let preloaded_gov = preloaded.and_then(|p| p.gov.as_ref());
-    if adapter.modules.is_enabled("codemap") {
-        if let Some(conn) = conn {
-            let pulse = shields::graph_signals(conn, &path, value.get("node"), adapter, preloaded)?;
-            if pulse.as_object().is_some_and(|map| !map.is_empty()) {
-                value["graph_pulse"] = pulse;
-            }
-            if mode == ReadMode::Outline {
-                if let Some(gov) = preloaded_gov {
-                    if let Some(summary) = gov.cached_summary(&path) {
-                        value["governance"] = serde_json::to_value(summary)?;
-                    }
-                }
-            }
+    if let Some(conn) = conn.filter(|_| adapter.modules.is_enabled("codemap")) {
+        let pulse = shields::graph_signals(conn, &path, value.get("node"), adapter, preloaded)?;
+        if pulse.as_object().is_some_and(|map| !map.is_empty()) {
+            value["graph_pulse"] = pulse;
+        }
+        let outline_gov = preloaded_gov.filter(|_| mode == ReadMode::Outline);
+        if let Some(summary) = outline_gov.and_then(|gov| gov.cached_summary(&path)) {
+            value["governance"] = serde_json::to_value(summary)?;
         }
     }
     if let Some(ctx) = node_ctx {
@@ -808,37 +792,11 @@ fn acdd_read_single(
             .is_agent_writable(&path, scope, &ctx.protected_paths);
         value["in_write_scope"] = json!(if allowed { "ALLOWED" } else { "OUT_OF_SCOPE" });
     }
-    let footer_hint = if mode == ReadMode::Lines {
-        if let (Some(conn), Some(start_line)) = (conn, request.start_line) {
-            let (start, end_line) = line_coordinates(start_line, request.line_count)?;
-            let sym = if let Some(pre) = preloaded {
-                pre.enclosing_for_lines(
-                    &path,
-                    start.cast_unsigned(),
-                    end_line.unwrap_or(start).max(start).cast_unsigned(),
-                )
-            } else {
-                find_enclosing_symbol(conn, &path, start, end_line)?
-            };
-            sym.map(|(kind, name)| {
-                let kind_label = match kind.as_str() {
-                    "function" | "method" => "fn",
-                    "struct" => "struct",
-                    "class" => "class",
-                    "trait" => "trait",
-                    "enum" => "enum",
-                    "interface" => "interface",
-                    other => other,
-                };
-                format!(
-                    "Enclosing: `{kind_label} {name}` — acdd_read(path=\"{path}\", selector=\"{name}\")"
-                )
-            })
-        } else {
-            None
+    let footer_hint = match (mode, conn, request.start_line) {
+        (ReadMode::Lines, Some(conn), Some(start_line)) => {
+            enclosing_symbol_footer(conn, preloaded, &path, start_line, request.line_count)?
         }
-    } else {
-        None
+        _ => None,
     };
     if mode == ReadMode::Delta {
         let ctx_revs = node_ctx.map(|c| {
@@ -860,19 +818,15 @@ fn acdd_read_single(
         value["footer"] = json!(footer);
     }
     if request.include_hints {
-        let mut hints = render_read_hints(
-            env,
-            &path,
-            &value,
-            value["in_write_scope"] == "OUT_OF_SCOPE",
-        )?;
-        if let Some(ref footer) = footer_hint {
-            if hints.is_empty() {
-                hints = footer.clone();
-            } else {
-                hints = format!("{footer}\n{hints}");
-            }
-        }
+        let out_of_scope = value["in_write_scope"] == "OUT_OF_SCOPE";
+        let hints = render_read_hints(env, &path, &value, out_of_scope)?;
+        let hints = footer_hint
+            .iter()
+            .chain([&hints])
+            .filter(|part| !part.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
         if !hints.is_empty() {
             value["Hints"] = json!(hints);
         }
@@ -881,6 +835,34 @@ fn acdd_read_single(
         trim_lines_to_inline_cap(&mut value, request.start_line.unwrap_or(1), inline_budget)?;
     }
     Ok(value)
+}
+
+/// Footer pointing a line-window read at the selector of its enclosing symbol.
+fn enclosing_symbol_footer(
+    conn: &CodeMapReader,
+    preloaded: Option<&shields::PreloadedReadData>,
+    path: &str,
+    start_line: usize,
+    line_count: Option<usize>,
+) -> Result<Option<String>> {
+    let (start, end_line) = line_coordinates(start_line, line_count)?;
+    let sym = match preloaded {
+        Some(pre) => pre.enclosing_for_lines(
+            path,
+            start.cast_unsigned(),
+            end_line.unwrap_or(start).max(start).cast_unsigned(),
+        ),
+        None => find_enclosing_symbol(conn, path, start, end_line)?,
+    };
+    Ok(sym.map(|(kind, name)| {
+        let kind_label = match kind.as_str() {
+            "function" | "method" => "fn",
+            other => other,
+        };
+        format!(
+            "Enclosing: `{kind_label} {name}` — acdd_read(path=\"{path}\", selector=\"{name}\")"
+        )
+    }))
 }
 
 /// Read bounded text windows or matching lines without loading the complete file.

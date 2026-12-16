@@ -2,13 +2,13 @@
 
 use crate::discovery::{effective_spec_collections, next_spec_id_for_prefix};
 use crate::overlay::SpecRuntimeOverlay;
-use crate::schema::resolve_spec_schema;
+use crate::schema::{resolve_spec_schema, SpecItemSchemaDef};
 use crate::spec::parse_spec_with_collections;
 use crate::types::{DraftReq, DraftResp};
 use acdd_core::config::SpecConfig;
 use acdd_core::contracts::schema::SchemaDef;
 use acdd_core::errors::{AcddError, ErrorCode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Normalize a user-supplied draft slug into a bounded lowercase `[a-z0-9_-]` identifier.
@@ -64,18 +64,16 @@ pub fn draft_spec(
         (slug.clone(), format!("{draft_dir}/{slug}.md"))
     } else {
         let prefix = match req.prefix {
-            Some(ref p) => {
-                if !col.prefixes.is_empty() && !col.prefixes.contains(p) {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!(
-                            "prefix '{p}' is not allowed for collection '{}' (allowed: {:?})",
-                            req.spec, col.prefixes
-                        ),
-                    ));
-                }
-                p.clone()
+            Some(ref p) if !col.prefixes.is_empty() && !col.prefixes.contains(p) => {
+                return Err(AcddError::new(
+                    ErrorCode::SpecSchemaInvalid,
+                    format!(
+                        "prefix '{p}' is not allowed for collection '{}' (allowed: {:?})",
+                        req.spec, col.prefixes
+                    ),
+                ));
             }
+            Some(ref p) => p.clone(),
             None => col
                 .prefixes
                 .first()
@@ -109,7 +107,7 @@ pub fn draft_spec(
         title.replace('"', "\\\""),
         req.spec
     );
-    let mut emitted_fields = std::collections::BTreeSet::from([
+    let mut emitted_fields = BTreeSet::from([
         "id".to_owned(),
         "title".to_owned(),
         "spec".to_owned(),
@@ -132,72 +130,59 @@ pub fn draft_spec(
     let mut rendered = format!("{frontmatter}# {spec_id}: {title}\n");
     if let Some((group_key, item_schema)) = schema.items.iter().next() {
         let token = item_schema.item.as_deref().unwrap_or(group_key.as_str());
-        let item_ref = if token == "task" {
-            "T1".to_owned()
-        } else {
-            let prefix = token
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_uppercase())
-                .unwrap_or('I');
-            format!("{prefix}1")
-        };
-        rendered.push_str(&format!("\n### {token}: {item_ref}\n\n```yaml\n"));
-        if token == "task" {
-            rendered.push_str(
-                "target: \"Describe task T1 target\"\nscope: []\ntags: [default]\ninvariants: []\nacceptance_criteria: []\n",
-            );
-            let preset = [
-                "target",
-                "scope",
-                "tags",
-                "invariants",
-                "acceptance_criteria",
-            ];
-            for req_field in &item_schema.fields.required {
-                if !preset.contains(&req_field.as_str()) {
-                    let val = default_yaml_value(item_schema.fields.properties.get(req_field));
-                    rendered.push_str(&format!("{req_field}: {val}\n"));
-                }
-            }
-        } else {
-            let mut item_emitted = std::collections::BTreeSet::new();
-            for req_field in &item_schema.fields.required {
-                if item_emitted.insert(req_field.clone()) {
-                    let val = default_yaml_value(item_schema.fields.properties.get(req_field));
-                    rendered.push_str(&format!("{req_field}: {val}\n"));
-                }
-            }
-            if item_emitted.is_empty() {
-                rendered.push_str(&format!("title: \"Describe {token} {item_ref}\"\n"));
-            }
-        }
-        rendered.push_str("```\n");
+        rendered.push_str(&render_item_template(token, item_schema));
     }
 
     parse_spec_with_collections(&rendered, Some((req.spec.as_str(), col)), &collections)?;
 
-    match acdd_core::fs::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes()) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("draft target '{spec_rel}' already exists"),
-            ));
-        }
-        Err(err) => {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("failed to write drafted spec '{spec_rel}': {err}"),
-            ));
-        }
-    }
+    acdd_core::fs::write_new_confined(primary, Path::new(&spec_rel), rendered.as_bytes()).map_err(
+        |err| {
+            let message = if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("draft target '{spec_rel}' already exists")
+            } else {
+                format!("failed to write drafted spec '{spec_rel}': {err}")
+            };
+            AcddError::new(ErrorCode::SpecSchemaInvalid, message)
+        },
+    )?;
 
     Ok(DraftResp {
         spec_id,
         spec_path: spec_rel,
         spec: req.spec.clone(),
     })
+}
+
+/// Renders the first item heading with a YAML body holding schema-required defaults.
+fn render_item_template(token: &str, item_schema: &SpecItemSchemaDef) -> String {
+    let initial = token.chars().next().map_or('I', |c| c.to_ascii_uppercase());
+    let item_ref = format!("{initial}1");
+    let mut rendered = format!("\n### {token}: {item_ref}\n\n```yaml\n");
+    let is_task = token == "task";
+    let mut emitted: BTreeSet<&str> = BTreeSet::new();
+    if is_task {
+        rendered.push_str(
+            "target: \"Describe task T1 target\"\nscope: []\ntags: [default]\ninvariants: []\nacceptance_criteria: []\n",
+        );
+        emitted.extend([
+            "target",
+            "scope",
+            "tags",
+            "invariants",
+            "acceptance_criteria",
+        ]);
+    }
+    for req_field in &item_schema.fields.required {
+        if emitted.insert(req_field) {
+            let val = default_yaml_value(item_schema.fields.properties.get(req_field));
+            rendered.push_str(&format!("{req_field}: {val}\n"));
+        }
+    }
+    if emitted.is_empty() {
+        rendered.push_str(&format!("title: \"Describe {token} {item_ref}\"\n"));
+    }
+    rendered.push_str("```\n");
+    rendered
 }
 
 fn default_yaml_value(schema: Option<&SchemaDef>) -> String {

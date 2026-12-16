@@ -323,41 +323,17 @@ fn evaluate_pass(
     let mut required_predecessor_trees = Vec::new();
     let mut stale_node_ids = Vec::new();
     let mut stale_watch_ids = Vec::new();
-    let is_zero_tree = |t: &TreeOid| t.as_str().bytes().all(|b| b == b'0');
-    let current_is_zero = is_zero_tree(current_tree);
+    let live_tree = if is_zero_tree(current_tree) {
+        obs.predecessor_live_tree.as_ref()
+    } else {
+        Some(current_tree)
+    };
     for selector in &gate.need {
-        let preds = resolve_need_targets(snapshot, node, selector)?;
-        for pred in preds {
+        for pred in resolve_need_targets(snapshot, node, selector)? {
             stale_watch_ids.push(pred.node_id.as_str());
-            if pred.status != NodeStatus::Completed {
-                stale_node_ids.push(pred.node_id.clone());
-                continue;
-            }
-            let pred_is_save_none = pred.accepted_tree.as_ref().is_some_and(&is_zero_tree);
-            if pred_is_save_none {
-                if let Some(ref pred_tree) = pred.accepted_tree {
-                    required_predecessor_trees.push(PredecessorTreeExpectation {
-                        node_id: pred.node_id.clone(),
-                        expected_accepted_tree: pred_tree.clone(),
-                    });
-                }
-                continue;
-            }
-            let live_tree = if current_is_zero {
-                obs.predecessor_live_tree.as_ref()
-            } else {
-                Some(current_tree)
-            };
-            match (&pred.accepted_tree, live_tree) {
-                (Some(pred_tree), Some(live)) if !is_zero_tree(pred_tree) && pred_tree == live => {
-                    required_predecessor_trees.push(PredecessorTreeExpectation {
-                        node_id: pred.node_id.clone(),
-                        expected_accepted_tree: pred_tree.clone(),
-                    });
-                }
-                _ => {
-                    stale_node_ids.push(pred.node_id.clone());
-                }
+            match need_predecessor_expectation(pred, live_tree) {
+                Some(expectation) => required_predecessor_trees.push(expectation),
+                None => stale_node_ids.push(pred.node_id.clone()),
             }
         }
     }
@@ -449,51 +425,8 @@ fn evaluate_pass(
         }
     }
 
-    // Parallel container barrier & sliding-window `max_concurrency` promotion.
-    if let Some((parent_node, parent_gate)) =
-        parallel::resolve_parallel_parent(snapshot, profile, node)
-    {
-        let parent_id = parent_node.node_id.as_str();
-        let newly_activated_sibling = sink.plan.node_patches.iter().any(|p| {
-            p.new_status == NodeStatus::Ready
-                && p.node_id != node.node_id
-                && snapshot
-                    .nodes
-                    .iter()
-                    .find(|n| n.node_id == p.node_id)
-                    .is_some_and(|n| n.parent_id.as_deref() == Some(parent_id))
-        });
-        let any_in_progress = newly_activated_sibling
-            || parallel::has_in_progress_sibling_branch(
-                snapshot,
-                parent_id,
-                &node.node_id,
-                sink.split().0,
-            );
-        let has_pending_barrier =
-            has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id));
-        if !any_in_progress && has_pending_barrier {
-            return finalize_parallel_barrier_failure(
-                ctx,
-                (parent_node, parent_gate),
-                attempt,
-                ClaimOutcome::Passed,
-                None,
-                &[],
-            );
-        }
-        if !has_pending_barrier {
-            let (watch_ids, plan) = sink.split();
-            promote_parallel_window(
-                snapshot,
-                profile,
-                parent_id,
-                parent_gate,
-                &node.node_id,
-                watch_ids,
-                plan,
-            );
-        }
+    if let Some(eval) = settle_parallel_parent(ctx, attempt, &mut sink)? {
+        return Ok(eval);
     }
 
     // Handle receipt closure & unified upward parent_id container/shard/run propagation.
@@ -549,6 +482,80 @@ fn evaluate_pass(
         ended_at: obs.now_utc.clone(),
     });
     Ok(SubmitEvaluation::Apply(transition))
+}
+
+fn settle_parallel_parent<'a>(
+    ctx: EvalCtx<'a>,
+    attempt: Attempt<'a>,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<Option<SubmitEvaluation>, AcddError> {
+    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    let node = attempt.node;
+    let Some((parent_node, parent_gate)) =
+        parallel::resolve_parallel_parent(snapshot, profile, node)
+    else {
+        return Ok(None);
+    };
+    let parent_id = parent_node.node_id.as_str();
+    let newly_activated_sibling = sink.plan.node_patches.iter().any(|p| {
+        p.new_status == NodeStatus::Ready
+            && p.node_id != node.node_id
+            && snapshot
+                .nodes
+                .iter()
+                .find(|n| n.node_id == p.node_id)
+                .is_some_and(|n| n.parent_id.as_deref() == Some(parent_id))
+    });
+    let any_in_progress = newly_activated_sibling
+        || parallel::has_in_progress_sibling_branch(
+            snapshot,
+            parent_id,
+            &node.node_id,
+            sink.split().0,
+        );
+    if has_barrier_pending_siblings(snapshot, parent_id, Some(&node.node_id)) {
+        if any_in_progress {
+            return Ok(None);
+        }
+        return finalize_parallel_barrier_failure(
+            ctx,
+            (parent_node, parent_gate),
+            attempt,
+            ClaimOutcome::Passed,
+            None,
+            &[],
+        )
+        .map(Some);
+    }
+    let (watch_ids, plan) = sink.split();
+    promote_parallel_window(
+        snapshot,
+        profile,
+        parent_id,
+        parent_gate,
+        &node.node_id,
+        watch_ids,
+        plan,
+    );
+    Ok(None)
+}
+
+fn is_zero_tree(tree: &TreeOid) -> bool {
+    tree.as_str().bytes().all(|b| b == b'0')
+}
+
+fn need_predecessor_expectation(
+    pred: &GateNodeRecord,
+    live_tree: Option<&TreeOid>,
+) -> Option<PredecessorTreeExpectation> {
+    if pred.status != NodeStatus::Completed {
+        return None;
+    }
+    let pred_tree = pred.accepted_tree.as_ref()?;
+    (is_zero_tree(pred_tree) || live_tree == Some(pred_tree)).then(|| PredecessorTreeExpectation {
+        node_id: pred.node_id.clone(),
+        expected_accepted_tree: pred_tree.clone(),
+    })
 }
 
 fn verify_pass_trace(

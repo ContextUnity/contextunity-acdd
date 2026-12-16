@@ -26,6 +26,45 @@ struct ActiveLink {
     claim_start: usize,
 }
 
+impl ActiveLink {
+    fn open(
+        source_path: &str,
+        target: &str,
+        line: usize,
+        occurrence: usize,
+        claim_start: usize,
+    ) -> Self {
+        let raw_path = target.split('#').next().unwrap_or_default();
+        let explicit_path = !raw_path.is_empty();
+        Self {
+            line,
+            target_path: explicit_path
+                .then(|| normalize_claim_path(source_path, raw_path))
+                .flatten(),
+            explicit_path,
+            range: line_anchor(target).and_then(|(raw_path, first, last)| {
+                normalize_claim_path(source_path, &raw_path).map(|_| (first, last))
+            }),
+            occurrence,
+            claim_start,
+        }
+    }
+
+    /// Binds a code-span symbol claim inside this link to the link's target.
+    fn annotate_claim(&self, claim: &mut Value) {
+        claim["explicit_path"] = json!(self.explicit_path);
+        claim["link_occurrence"] = json!(self.occurrence);
+        claim["line"] = json!(self.line);
+        if let Some(target_path) = &self.target_path {
+            claim["target_path"] = json!(target_path);
+        }
+        if let Some((first, last)) = self.range {
+            claim["start_line"] = json!(first);
+            claim["end_line"] = json!(last);
+        }
+    }
+}
+
 fn heading_level_depth(level: pulldown_cmark::HeadingLevel) -> usize {
     match level {
         pulldown_cmark::HeadingLevel::H1 => 1,
@@ -83,6 +122,13 @@ struct ScannedSectionEvents {
     arch_rule_errors: Vec<Value>,
     rule_refs: Vec<Value>,
     fenced_line_ranges: Vec<(usize, usize)>,
+}
+
+fn is_invariant_callout(quote: &str) -> bool {
+    quote.contains("Invariant:")
+        && ["[!IMPORTANT]", "[!WARNING]", "[!NOTE]"]
+            .iter()
+            .any(|alert| quote.contains(alert))
 }
 
 fn is_rule_id_ref(token: &str) -> bool {
@@ -147,7 +193,6 @@ fn scan_section_events(
     let mut quote = String::new();
     let mut in_quote = false;
     let mut active_link: Option<ActiveLink> = None;
-    let mut next_link_occurrence = 0usize;
     for (event, range) in Parser::new(content).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
@@ -187,26 +232,14 @@ fn scan_section_events(
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let line = line_at(range.start);
-                let target = dest_url.to_string();
-                citations.push(json!({"target":target,"line":line}));
-                let raw_path = target.split('#').next().unwrap_or_default();
-                let explicit_path = !raw_path.is_empty();
-                let target_path = explicit_path
-                    .then(|| normalize_claim_path(path, raw_path))
-                    .flatten();
-                let range = line_anchor(&target).and_then(|(raw_path, first, last)| {
-                    normalize_claim_path(path, &raw_path)
-                        .map(|target_path| (target_path, first, last))
-                });
-                active_link = Some(ActiveLink {
+                active_link = Some(ActiveLink::open(
+                    path,
+                    &dest_url,
                     line,
-                    target_path,
-                    explicit_path,
-                    range: range.map(|(_, first, last)| (first, last)),
-                    occurrence: next_link_occurrence,
-                    claim_start: symbol_claims.len(),
-                });
-                next_link_occurrence = next_link_occurrence.saturating_add(1);
+                    citations.len(),
+                    symbol_claims.len(),
+                ));
+                citations.push(json!({"target":dest_url.to_string(),"line":line}));
             }
             Event::End(TagEnd::Link) => {
                 if let Some(link) = active_link.take() {
@@ -228,19 +261,11 @@ fn scan_section_events(
                     let mut claim = json!({
                         "name":name,
                         "line":line,
-                        "explicit_path":active_link.as_ref().is_some_and(|link| link.explicit_path),
+                        "explicit_path":false,
                         "label_count":1,
                     });
                     if let Some(link) = &active_link {
-                        claim["link_occurrence"] = json!(link.occurrence);
-                        claim["line"] = json!(link.line);
-                        if let Some(target_path) = &link.target_path {
-                            claim["target_path"] = json!(target_path);
-                        }
-                        if let Some((first, last)) = link.range {
-                            claim["start_line"] = json!(first);
-                            claim["end_line"] = json!(last);
-                        }
+                        link.annotate_claim(&mut claim);
                     }
                     symbol_claims.push(claim);
                 }
@@ -253,11 +278,7 @@ fn scan_section_events(
                 quote.clear();
             }
             Event::End(TagEnd::BlockQuote) => {
-                if quote.contains("Invariant:")
-                    && ["[!IMPORTANT]", "[!WARNING]", "[!NOTE]"]
-                        .iter()
-                        .any(|alert| quote.contains(alert))
-                {
+                if is_invariant_callout(&quote) {
                     invariants.push(quote.trim().to_owned());
                 }
                 in_quote = false;

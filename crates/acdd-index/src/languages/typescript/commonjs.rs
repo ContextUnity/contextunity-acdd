@@ -445,6 +445,38 @@ fn collect_commonjs_binding_scopes<'a>(
     (bindings, declaration_scopes)
 }
 
+fn written_target<'tree>(node: Node<'tree>, source: &str) -> Option<Node<'tree>> {
+    match node.kind() {
+        "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
+            node.child_by_field_name("left")
+        }
+        "update_expression" => node.child_by_field_name("argument"),
+        "unary_expression"
+            if node
+                .child_by_field_name("operator")
+                .is_some_and(|operator| text(operator, source) == "delete") =>
+        {
+            node.child_by_field_name("argument")
+        }
+        _ => None,
+    }
+}
+
+fn safe_alias_use(node: Node<'_>, source: &str, declaration_ids: &[usize]) -> bool {
+    candidate_declaration_name(node, declaration_ids)
+        || node.kind() == "identifier"
+            && node.parent().is_some_and(|parent| match parent.kind() {
+                "variable_declarator" => parent.child_by_field_name("name") == Some(node),
+                "member_expression" | "subscript_expression" => receiver_is_called(node, source),
+                "call_expression" => parent.child_by_field_name("function") == Some(node),
+                "new_expression" => parent.child_by_field_name("constructor") == Some(node),
+                "unary_expression" => parent
+                    .child_by_field_name("operator")
+                    .is_some_and(|operator| text(operator, source) == "typeof"),
+                _ => false,
+            })
+}
+
 pub(crate) fn commonjs_bindings(
     root: Node<'_>,
     source: &str,
@@ -494,60 +526,30 @@ pub(crate) fn commonjs_bindings(
             if let Some(pattern) = node.child_by_field_name("name") {
                 names(pattern, source, &mut bound);
             }
-            for name in &bound {
-                if candidates
+            invalidated.extend(bound.iter().copied().filter(|name| {
+                candidates
                     .iter()
                     .zip(&declaration_ids)
                     .any(|(binding, id)| binding.alias == *name && *id != node.id())
-                {
-                    invalidated.insert(*name);
-                }
-            }
+            }));
         }
-        let written = match node.kind() {
-            "assignment_expression" | "augmented_assignment_expression" | "for_in_statement" => {
-                node.child_by_field_name("left")
-            }
-            "update_expression" => node.child_by_field_name("argument"),
-            "unary_expression"
-                if node
-                    .child_by_field_name("operator")
-                    .is_some_and(|operator| text(operator, source) == "delete") =>
-            {
-                node.child_by_field_name("argument")
-            }
-            _ => None,
-        };
-        if let Some(written) = written {
+        if let Some(written) = written_target(node, source) {
             bound.clear();
             target(written, source, &mut bound);
-            for &name in &bound {
-                if aliases.contains(name) && module_binding(node, name) {
-                    invalidated.insert(name);
-                }
-            }
+            invalidated.extend(
+                bound
+                    .iter()
+                    .copied()
+                    .filter(|name| aliases.contains(name) && module_binding(node, name)),
+            );
         }
+        let alias = text(node, source);
         if matches!(node.kind(), "identifier" | "shorthand_property_identifier")
-            && aliases.contains(text(node, source))
+            && aliases.contains(alias)
+            && !safe_alias_use(node, source, &declaration_ids)
+            && module_binding(node, alias)
         {
-            let alias = text(node, source);
-            let safe_use = candidate_declaration_name(node, &declaration_ids)
-                || node.kind() == "identifier"
-                    && node.parent().is_some_and(|parent| match parent.kind() {
-                        "variable_declarator" => parent.child_by_field_name("name") == Some(node),
-                        "member_expression" | "subscript_expression" => {
-                            receiver_is_called(node, source)
-                        }
-                        "call_expression" => parent.child_by_field_name("function") == Some(node),
-                        "new_expression" => parent.child_by_field_name("constructor") == Some(node),
-                        "unary_expression" => parent
-                            .child_by_field_name("operator")
-                            .is_some_and(|operator| text(operator, source) == "typeof"),
-                        _ => false,
-                    });
-            if !safe_use && module_binding(node, alias) {
-                invalidated.insert(alias);
-            }
+            invalidated.insert(alias);
         }
     }
     let require_invalidated = invalidated.contains("require");

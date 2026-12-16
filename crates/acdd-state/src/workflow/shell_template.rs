@@ -72,76 +72,52 @@ fn scan_shell_template<'a>(template: &str, placeholders: &[&'a str]) -> ShellSca
 
     while i < bytes.len() {
         if state == ShellQuoteState::Unquoted && !escaped && is_shell_comment_start(bytes, i) {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            if i == bytes.len() {
-                out.ends_in_comment = true;
-                break;
-            }
-            i += 1;
-            continue;
-        }
-
-        if bytes[i] == b'{' {
-            if let Some(ph) = placeholders
-                .iter()
-                .copied()
-                .find(|ph| template[i..].starts_with(ph))
-            {
-                if escaped {
-                    out.bad_placeholder
-                        .get_or_insert((ph, "must not be backslash-escaped"));
-                } else {
-                    match state {
-                        ShellQuoteState::Unquoted => {
-                            out.active_placeholders.push((ph, i));
-                            i += ph.len();
-                            continue;
-                        }
-                        ShellQuoteState::SingleQuoted => {
-                            out.bad_placeholder
-                                .get_or_insert((ph, "must not appear inside single quotes"));
-                        }
-                        ShellQuoteState::DoubleQuoted => {
-                            out.bad_placeholder
-                                .get_or_insert((ph, "must not appear inside double quotes"));
-                        }
-                    }
+            match bytes[i..].iter().position(|&b| b == b'\n') {
+                Some(offset) => {
+                    i += offset + 1;
+                    continue;
+                }
+                None => {
+                    out.ends_in_comment = true;
+                    break;
                 }
             }
         }
 
-        let b = bytes[i];
-        match state {
-            ShellQuoteState::SingleQuoted => {
-                if b == b'\'' {
+        let placeholder = placeholders
+            .iter()
+            .copied()
+            .find(|ph| bytes[i] == b'{' && template[i..].starts_with(ph));
+        if let Some(ph) = placeholder {
+            let reason = match (escaped, state) {
+                (true, _) => "must not be backslash-escaped",
+                (false, ShellQuoteState::Unquoted) => {
+                    out.active_placeholders.push((ph, i));
+                    i += ph.len();
+                    continue;
+                }
+                (false, ShellQuoteState::SingleQuoted) => "must not appear inside single quotes",
+                (false, ShellQuoteState::DoubleQuoted) => "must not appear inside double quotes",
+            };
+            out.bad_placeholder.get_or_insert((ph, reason));
+        }
+
+        if escaped {
+            escaped = false;
+        } else {
+            match (state, bytes[i]) {
+                (ShellQuoteState::SingleQuoted, b'\'') | (ShellQuoteState::DoubleQuoted, b'"') => {
                     state = ShellQuoteState::Unquoted;
                 }
-            }
-            ShellQuoteState::DoubleQuoted => {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else if b == b'"' {
-                    state = ShellQuoteState::Unquoted;
+                (ShellQuoteState::SingleQuoted, _) => {}
+                (_, b'\\') => escaped = true,
+                (ShellQuoteState::Unquoted, b'\'') => state = ShellQuoteState::SingleQuoted,
+                (ShellQuoteState::Unquoted, b'"') => state = ShellQuoteState::DoubleQuoted,
+                (ShellQuoteState::Unquoted, b';' | b'|') => out.has_chain_op = true,
+                (ShellQuoteState::Unquoted, b'&') if bytes.get(i + 1) == Some(&b'&') => {
+                    out.has_chain_op = true;
                 }
-            }
-            ShellQuoteState::Unquoted => {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else {
-                    match b {
-                        b'\'' => state = ShellQuoteState::SingleQuoted,
-                        b'"' => state = ShellQuoteState::DoubleQuoted,
-                        b';' | b'|' => out.has_chain_op = true,
-                        b'&' if bytes.get(i + 1) == Some(&b'&') => out.has_chain_op = true,
-                        _ => {}
-                    }
-                }
+                _ => {}
             }
         }
         i += 1;

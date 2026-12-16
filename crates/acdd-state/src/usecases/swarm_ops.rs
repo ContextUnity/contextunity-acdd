@@ -68,6 +68,32 @@ pub(crate) fn resolve_nearest_coordinator_and_thread(
 
 pub(crate) use crate::machine::swarm::scoped_coordinator_mention;
 
+fn mention_tokens(payload: &str) -> Vec<&str> {
+    let is_token_byte =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.' | b'[' | b']');
+    let bytes = payload.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_blocks = i > 0 && (is_token_byte(bytes[i - 1]) || bytes[i - 1] == b'@');
+        if bytes[i] != b'@' || prev_blocks {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let end = bytes[start..]
+            .iter()
+            .position(|&b| !is_token_byte(b))
+            .map_or(bytes.len(), |len| start + len);
+        let token = payload[start..end].trim_end_matches(['.', ':']);
+        if !token.is_empty() {
+            tokens.push(token);
+        }
+        i = end;
+    }
+    tokens
+}
+
 pub(crate) fn extract_blackboard_mentions(
     snapshot: &RunGraphSnapshot,
     profile: &ResolvedWorkflow,
@@ -84,61 +110,26 @@ pub(crate) fn extract_blackboard_mentions(
         }
     };
 
-    let bytes = payload.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            let prev_ok = i == 0 || {
-                let prev = payload[..i].chars().next_back().unwrap_or(' ');
-                !(prev.is_ascii_alphanumeric()
-                    || matches!(prev, '_' | '-' | ':' | '.' | '[' | ']' | '@'))
-            };
-            if prev_ok {
-                let start = i + 1;
-                let mut end = start;
-                while end < bytes.len() {
-                    let b = bytes[end];
-                    if b.is_ascii_alphanumeric()
-                        || matches!(b, b'_' | b'-' | b':' | b'.' | b'[' | b']')
-                    {
-                        end += 1;
-                    } else {
-                        break;
-                    }
+    for raw_tok in mention_tokens(payload) {
+        let Ok(rec) = raw_tok.parse::<acdd_core::BlackboardRecipient>() else {
+            continue;
+        };
+        let resolved = match rec {
+            acdd_core::BlackboardRecipient::Coordinator => {
+                match (coord_agent.as_deref(), coord_container.as_deref()) {
+                    (Some(agent), Some(cid)) => scoped_coordinator_mention(agent, cid),
+                    _ => "@coordinator".to_owned(),
                 }
-                let raw_tok = payload[start..end].trim_end_matches(['.', ':']);
-                if !raw_tok.is_empty() {
-                    if let Ok(rec) = raw_tok.parse::<acdd_core::BlackboardRecipient>() {
-                        let resolved = match rec {
-                            acdd_core::BlackboardRecipient::Coordinator => {
-                                match (coord_agent.as_deref(), coord_container.as_deref()) {
-                                    (Some(agent), Some(cid)) => {
-                                        scoped_coordinator_mention(agent, cid)
-                                    }
-                                    _ => "@coordinator".to_owned(),
-                                }
-                            }
-                            acdd_core::BlackboardRecipient::Node(cursor) => {
-                                if let Ok(c) = parse_cursor_for_snapshot(snapshot, &cursor) {
-                                    if let Ok(nid) = c.to_node_id() {
-                                        format!("@{nid}")
-                                    } else {
-                                        format!("@{cursor}")
-                                    }
-                                } else {
-                                    format!("@{cursor}")
-                                }
-                            }
-                            other => other.to_string(),
-                        };
-                        push_unique(resolved);
-                    }
-                }
-                i = end;
-                continue;
             }
-        }
-        i += 1;
+            acdd_core::BlackboardRecipient::Node(cursor) => {
+                parse_cursor_for_snapshot(snapshot, &cursor)
+                    .ok()
+                    .and_then(|c| c.to_node_id().ok())
+                    .map_or_else(|| format!("@{cursor}"), |nid| format!("@{nid}"))
+            }
+            other => other.to_string(),
+        };
+        push_unique(resolved);
     }
 
     if let Some(rid) = recipient_node_id {

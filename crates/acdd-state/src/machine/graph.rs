@@ -110,21 +110,18 @@ pub(crate) fn build_initial_run_graph_with_context(
     let default_tags = vec!["default".to_owned()];
 
     let first_tasks_idx = profile.gates.iter().position(|g| g.swarm.is_some());
-    let has_pre_task_root = first_tasks_idx.is_some_and(|idx| idx > 0);
-    if let Some(idx) = first_tasks_idx {
-        if !has_pre_task_root
-            && input.spec.tasks.is_empty()
-            && swarm_requires_static_spec_tasks(&profile.gates[idx])
-        {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!(
-                    "spec '{}' declares 0 tasks, but workflow '{}' starts directly with a `swarm:` container without a pre-task synthesis gate; add at least one `### task:` block or start an ephemeral run with `--goal`",
-                    input.spec_path.as_deref().unwrap_or("<inline>"),
-                    profile.profile_id
-                ),
-            ));
-        }
+    if first_tasks_idx == Some(0)
+        && input.spec.tasks.is_empty()
+        && swarm_requires_static_spec_tasks(&profile.gates[0])
+    {
+        return Err(AcddError::new(
+            ErrorCode::SpecSchemaInvalid,
+            format!(
+                "spec '{}' declares 0 tasks, but workflow '{}' starts directly with a `swarm:` container without a pre-task synthesis gate; add at least one `### task:` block or start an ephemeral run with `--goal`",
+                input.spec_path.as_deref().unwrap_or("<inline>"),
+                profile.profile_id
+            ),
+        ));
     }
 
     let (mut nodes, mut subtasks, mut dependencies, mut seq_counter) =
@@ -172,9 +169,7 @@ pub(crate) fn build_initial_run_graph_with_context(
             });
             let defer_static_swarm =
                 !container_ready && (gate.when.is_some() || sw_has_runtime_gate_when);
-            if defer_static_swarm && sw_over_spec_tasks(&sw.over, false) {
-                any_deferred_static_swarm = true;
-            }
+            any_deferred_static_swarm |= defer_static_swarm && sw_over_spec_tasks(&sw.over, false);
             let prematerialize_static = !container_ready
                 && !defer_static_swarm
                 && !input.spec.tasks.is_empty()
@@ -207,28 +202,25 @@ pub(crate) fn build_initial_run_graph_with_context(
                     gate,
                     &mut seq_counter,
                 )?;
-                if mat.from_spec_tasks {
-                    for n in &mat.added_nodes {
-                        if n.is_shard_root() {
-                            if let Some(ref tr) = n.task_ref {
-                                if !assigned_tasks.insert(tr.clone()) {
-                                    return Err(AcddError::new(
-                                        ErrorCode::WorkflowSchemaInvalid,
-                                        format!(
-                                            "task '{}' matches multiple swarm task containers in profile '{}'",
-                                            tr, profile.profile_id
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                    }
+                let duplicate_task = mat
+                    .added_nodes
+                    .iter()
+                    .filter(|n| mat.from_spec_tasks && n.is_shard_root())
+                    .filter_map(|n| n.task_ref.as_ref())
+                    .find(|tr| !assigned_tasks.insert((*tr).clone()));
+                if let Some(tr) = duplicate_task {
+                    return Err(AcddError::new(
+                        ErrorCode::WorkflowSchemaInvalid,
+                        format!(
+                            "task '{}' matches multiple swarm task containers in profile '{}'",
+                            tr, profile.profile_id
+                        ),
+                    ));
                 }
                 if mat.empty_container && container_ready {
                     container_node.status = NodeStatus::Completed;
-                } else if container_ready {
-                    activated_entry = true;
                 }
+                activated_entry |= container_ready && !mat.empty_container;
                 nodes.push(container_node);
                 nodes.extend(mat.added_nodes);
                 dependencies.extend(mat.added_dependencies);
@@ -247,7 +239,7 @@ pub(crate) fn build_initial_run_graph_with_context(
                 seq_counter: &mut seq_counter,
                 existing_task_refs: &mut existing_task_refs,
             };
-            let activated = append_gate_subtree(
+            activated_entry |= append_gate_subtree(
                 &env,
                 &root_owner,
                 &mut state,
@@ -256,9 +248,6 @@ pub(crate) fn build_initial_run_graph_with_context(
                 Vec::new(),
                 EntryMode::Pending.child(activate_this),
             )?;
-            if activated {
-                activated_entry = true;
-            }
         }
     }
 
@@ -268,18 +257,19 @@ pub(crate) fn build_initial_run_graph_with_context(
                 .as_ref()
                 .is_some_and(|sw| sw_over_spec_tasks(&sw.over, true))
     });
-    if enforces_static_spec_tasks && !any_deferred_static_swarm {
-        for task in &input.spec.tasks {
-            if !assigned_tasks.contains(&task.task_ref) {
-                return Err(AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    format!(
-                        "task '{}' did not match any 'swarm:' container in profile '{}'",
-                        task.task_ref, profile.profile_id
-                    ),
-                ));
-            }
-        }
+    let unassigned_task = input.spec.tasks.iter().find(|task| {
+        enforces_static_spec_tasks
+            && !any_deferred_static_swarm
+            && !assigned_tasks.contains(&task.task_ref)
+    });
+    if let Some(task) = unassigned_task {
+        return Err(AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            format!(
+                "task '{}' did not match any 'swarm:' container in profile '{}'",
+                task.task_ref, profile.profile_id
+            ),
+        ));
     }
 
     let (run_status, completed_at) = if activated_entry {

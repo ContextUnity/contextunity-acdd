@@ -440,139 +440,130 @@ pub(super) fn normalize_spec_collection_path(raw: &str) -> std::result::Result<S
         })
 }
 
+fn spec_schema_error(message: impl Into<String>) -> AcddError {
+    AcddError::new(ErrorCode::SpecSchemaInvalid, message)
+}
+
 pub(super) fn validate_and_normalize_specs(
     specs: &mut BTreeMap<String, SpecConfig>,
 ) -> std::result::Result<(), AcddError> {
     let mut normalized_entries: Vec<(String, Vec<String>)> = Vec::with_capacity(specs.len());
     for (name, cfg) in specs.iter_mut() {
-        if name.trim().is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                "spec collection name must not be empty",
-            ));
-        }
-        if let Some(ref base) = cfg.base {
-            if !matches!(base.as_str(), "contract" | "memory") {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "specs.{name}.base '{base}' must be 'contract' or 'memory' (multi-hop spec inheritance is forbidden)"
-                    ),
-                ));
-            }
-            if cfg.spec_ref.is_some() {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "specs.{name} cannot declare both 'base' and 'ref' (single-hop inheritance only)"
-                    ),
-                ));
-            }
-        }
-        if let Some(ref mut ignore_pats) = cfg.ignore {
-            for pat in ignore_pats.iter_mut() {
-                let trimmed = pat.trim().to_owned();
-                if trimmed.is_empty()
-                    || matches!(trimmed.as_str(), "." | "..")
-                    || trimmed.contains('/')
-                    || trimmed.contains('\\')
-                {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!(
-                            "specs.{name}.ignore entry '{pat}' must be a non-empty single-segment directory name or glob"
-                        ),
-                    ));
-                }
-                *pat = trimmed;
-            }
-        }
-        if let Some(ref workflow) = cfg.workflow {
-            if workflow.trim().is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("specs.{name}.workflow must not be empty when specified"),
-                ));
-            }
-        }
-        if !(1..=16).contains(&cfg.digits) {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("specs.{name}.digits must be in 1..=16, got {}", cfg.digits),
-            ));
-        }
-        if let Some(ref fields) = cfg.fields {
-            validate_spec_fields_schema(fields, &format!("specs.{name}.fields"))?;
-        }
-        let mut seen_item_tokens = BTreeSet::new();
-        for (col_key, item_cfg) in &cfg.items {
-            if col_key.trim().is_empty() {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!("specs.{name}.items collection key must not be empty"),
-                ));
-            }
-            if let Some(ref token) = item_cfg.item {
-                if token.trim().is_empty() || token.trim() != token || token.contains(':') {
-                    return Err(AcddError::new(
-                        ErrorCode::SpecSchemaInvalid,
-                        format!("specs.{name}.items.{col_key}.item '{token}' is invalid"),
-                    ));
-                }
-            }
-            let effective_token = item_cfg.effective_item_token(col_key);
-            if !seen_item_tokens.insert(effective_token.to_owned()) {
-                return Err(AcddError::new(
-                    ErrorCode::SpecSchemaInvalid,
-                    format!(
-                        "specs.{name}.items declares duplicate heading token '{effective_token}'"
-                    ),
-                ));
-            }
-            if let Some(ref item_fields) = item_cfg.fields {
-                validate_spec_fields_schema(
-                    item_fields,
-                    &format!("specs.{name}.items.{col_key}.fields"),
-                )?;
-            }
-        }
-        if let Some(ref mut p) = cfg.path {
-            *p = normalize_spec_collection_path(p)?;
-        }
-        for p in &mut cfg.paths {
-            *p = normalize_spec_collection_path(p)?;
-        }
-        let pats: Vec<String> = cfg.patterns().into_iter().map(str::to_owned).collect();
-        if pats.is_empty() {
-            return Err(AcddError::new(
-                ErrorCode::SpecSchemaInvalid,
-                format!("specs.{name} must configure 'path' or non-empty 'paths'"),
-            ));
-        }
-        normalized_entries.push((name.clone(), pats));
+        normalized_entries.push((name.clone(), validate_and_normalize_spec(name, cfg)?));
     }
     for (i, (left_name, left_pats)) in normalized_entries.iter().enumerate() {
         let left_cfg = &specs[left_name];
         for (right_name, right_pats) in normalized_entries.iter().skip(i + 1) {
             let right_cfg = &specs[right_name];
-            for pat_a in left_pats {
-                for pat_b in right_pats {
-                    if crate::path_policy::patterns_overlap(pat_a, pat_b)
-                        && !left_cfg.ignores_subpattern(pat_b)
-                        && !right_cfg.ignores_subpattern(pat_a)
-                    {
-                        return Err(AcddError::new(
-                            ErrorCode::SpecSchemaInvalid,
-                            format!(
-                                "specs.{left_name} pattern '{pat_a}' overlaps specs.{right_name} pattern '{pat_b}'"
-                            ),
-                        ));
-                    }
-                }
+            let overlap = left_pats
+                .iter()
+                .flat_map(|a| right_pats.iter().map(move |b| (a, b)))
+                .find(|(a, b)| {
+                    crate::path_policy::patterns_overlap(a, b)
+                        && !left_cfg.ignores_subpattern(b)
+                        && !right_cfg.ignores_subpattern(a)
+                });
+            if let Some((pat_a, pat_b)) = overlap {
+                return Err(spec_schema_error(format!(
+                    "specs.{left_name} pattern '{pat_a}' overlaps specs.{right_name} pattern '{pat_b}'"
+                )));
             }
         }
     }
     Ok(())
+}
+
+fn validate_spec_items_config(
+    name: &str,
+    items: &BTreeMap<String, SpecItemConfig>,
+) -> std::result::Result<(), AcddError> {
+    let mut seen_item_tokens = BTreeSet::new();
+    for (col_key, item_cfg) in items {
+        if col_key.trim().is_empty() {
+            return Err(spec_schema_error(format!(
+                "specs.{name}.items collection key must not be empty"
+            )));
+        }
+        if let Some(token) = item_cfg
+            .item
+            .as_deref()
+            .filter(|t| t.trim().is_empty() || t.trim() != *t || t.contains(':'))
+        {
+            return Err(spec_schema_error(format!(
+                "specs.{name}.items.{col_key}.item '{token}' is invalid"
+            )));
+        }
+        let effective_token = item_cfg.effective_item_token(col_key);
+        if !seen_item_tokens.insert(effective_token.to_owned()) {
+            return Err(spec_schema_error(format!(
+                "specs.{name}.items declares duplicate heading token '{effective_token}'"
+            )));
+        }
+        if let Some(ref item_fields) = item_cfg.fields {
+            validate_spec_fields_schema(
+                item_fields,
+                &format!("specs.{name}.items.{col_key}.fields"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates one `specs.<name>` collection in place and returns its normalized patterns.
+fn validate_and_normalize_spec(
+    name: &str,
+    cfg: &mut SpecConfig,
+) -> std::result::Result<Vec<String>, AcddError> {
+    if name.trim().is_empty() {
+        return Err(spec_schema_error("spec collection name must not be empty"));
+    }
+    match cfg.base.as_deref() {
+        Some(base) if !matches!(base, "contract" | "memory") => {
+            return Err(spec_schema_error(format!(
+                "specs.{name}.base '{base}' must be 'contract' or 'memory' (multi-hop spec inheritance is forbidden)"
+            )));
+        }
+        Some(_) if cfg.spec_ref.is_some() => {
+            return Err(spec_schema_error(format!(
+                "specs.{name} cannot declare both 'base' and 'ref' (single-hop inheritance only)"
+            )));
+        }
+        _ => {}
+    }
+    for pat in cfg.ignore.iter_mut().flatten() {
+        let trimmed = pat.trim();
+        if trimmed.is_empty() || matches!(trimmed, "." | "..") || trimmed.contains(['/', '\\']) {
+            return Err(spec_schema_error(format!(
+                "specs.{name}.ignore entry '{pat}' must be a non-empty single-segment directory name or glob"
+            )));
+        }
+        *pat = trimmed.to_owned();
+    }
+    if cfg.workflow.as_deref().is_some_and(|w| w.trim().is_empty()) {
+        return Err(spec_schema_error(format!(
+            "specs.{name}.workflow must not be empty when specified"
+        )));
+    }
+    if !(1..=16).contains(&cfg.digits) {
+        return Err(spec_schema_error(format!(
+            "specs.{name}.digits must be in 1..=16, got {}",
+            cfg.digits
+        )));
+    }
+    if let Some(ref fields) = cfg.fields {
+        validate_spec_fields_schema(fields, &format!("specs.{name}.fields"))?;
+    }
+    validate_spec_items_config(name, &cfg.items)?;
+    for p in cfg.path.iter_mut().chain(cfg.paths.iter_mut()) {
+        *p = normalize_spec_collection_path(p)?;
+    }
+    let pats: Vec<String> = cfg.patterns().into_iter().map(str::to_owned).collect();
+    if pats.is_empty() {
+        return Err(spec_schema_error(format!(
+            "specs.{name} must configure 'path' or non-empty 'paths'"
+        )));
+    }
+    Ok(pats)
 }
 
 fn default_max_files() -> usize {

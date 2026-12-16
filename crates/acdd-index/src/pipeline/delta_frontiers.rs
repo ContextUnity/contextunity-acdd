@@ -744,6 +744,86 @@ fn expand_html_include_dependents(
     Ok(())
 }
 
+/// Marks HTML templates under every template loader root whose provider changed, before or after the edit.
+fn expand_changed_loader_root_templates(
+    admission: &DeltaAdmission,
+    facts: &BTreeMap<String, TypedFacts>,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    affected: &mut BTreeSet<String>,
+) -> Result<()> {
+    let modified = &admission.modified;
+    let old_loader_roots = delta_queries::load_modified_template_loader_roots(&admission.admitted)?;
+    let new_loader_roots = facts
+        .iter()
+        .filter(|(provider, _)| {
+            modified.contains(*provider) && inventory.contains_key(provider.as_str())
+        })
+        .flat_map(|(provider, file_facts)| {
+            file_facts
+                .nodes
+                .iter()
+                .filter(|node| node.kind == crate::models::tags::NodeKind::TemplateLoaderRoot)
+                .map(move |node| (provider.as_str(), node.name.as_str()))
+        });
+    let changed_roots = old_loader_roots
+        .iter()
+        .filter(|(provider, _)| modified.contains(provider))
+        .map(|(provider, directory)| (provider.as_str(), directory.as_str()))
+        .chain(new_loader_roots);
+    let family = languages::LanguageFamily("python");
+    let dependencies = &admission.dependencies;
+    for (provider, directory) in changed_roots {
+        let Some(scope) = dependencies.nearest_manifest_scope_for_path(family, provider) else {
+            continue;
+        };
+        affected.extend(
+            inventory
+                .iter()
+                .filter(|(path, file)| {
+                    file.language == "html"
+                        && path
+                            .strip_prefix(directory)
+                            .is_some_and(|suffix| suffix.starts_with('/'))
+                        && dependencies.nearest_manifest_scope_for_path(family, path) == Some(scope)
+                })
+                .map(|(path, _)| (*path).to_owned()),
+        );
+    }
+    Ok(())
+}
+
+/// Loads the unmodified template loader providers whose roots contain an affected HTML template.
+fn add_affected_template_loader_owners(
+    admission: &DeltaAdmission,
+    inventory: &BTreeMap<&str, &FileEntry>,
+    affected: &BTreeSet<String>,
+    load_owners: &mut BTreeSet<String>,
+) -> Result<()> {
+    let roots: BTreeSet<String> = affected
+        .iter()
+        .filter(|path| {
+            inventory
+                .get(path.as_str())
+                .is_some_and(|file| file.language == "html")
+        })
+        .flat_map(|path| {
+            std::iter::successors(path.rsplit_once('/').map(|(dir, _)| dir), |dir| {
+                dir.rsplit_once('/').map(|(parent, _)| parent)
+            })
+        })
+        .map(str::to_owned)
+        .collect();
+    if roots.is_empty() {
+        return Ok(());
+    }
+    let providers =
+        delta_queries::load_template_loader_providers_by_roots(&admission.admitted, &roots)?;
+    load_owners.extend(providers.into_iter().filter(|provider| {
+        inventory.contains_key(provider.as_str()) && !admission.modified.contains(provider)
+    }));
+    Ok(())
+}
+
 fn expand_template_and_named_frontiers(
     admission: &DeltaAdmission,
     facts: &BTreeMap<String, TypedFacts>,
@@ -753,7 +833,6 @@ fn expand_template_and_named_frontiers(
     affected: &mut BTreeSet<String>,
 ) -> Result<TemplateFrontierOutputs> {
     let admitted = &admission.admitted;
-    let dependencies = &admission.dependencies;
     let modified = &admission.modified;
     let template_inputs_changed = modified.iter().any(|path| {
         inventory
@@ -761,49 +840,9 @@ fn expand_template_and_named_frontiers(
             .or_else(|| previous.get(path.as_str()))
             .is_some_and(|file| matches!(file.language.as_str(), "html" | "python"))
     });
-    let old_loader_roots = if template_inputs_changed {
-        delta_queries::load_modified_template_loader_roots(admitted)?
-    } else {
-        Vec::new()
-    };
     if template_inputs_changed {
-        let family = languages::LanguageFamily("python");
-        let mut changed_roots = Vec::new();
-        for (provider, directory) in &old_loader_roots {
-            if modified.contains(provider) {
-                changed_roots.push((provider.as_str(), directory.as_str()));
-            }
-        }
-        for (provider, file_facts) in facts {
-            if !modified.contains(provider) || !inventory.contains_key(provider.as_str()) {
-                continue;
-            }
-            for node in file_facts
-                .nodes
-                .iter()
-                .filter(|node| node.kind == crate::models::tags::NodeKind::TemplateLoaderRoot)
-            {
-                changed_roots.push((provider.as_str(), node.name.as_str()));
-            }
-        }
-        for (provider, directory) in changed_roots {
-            let Some(scope) = dependencies.nearest_manifest_scope_for_path(family, provider) else {
-                continue;
-            };
-            for (path, file) in inventory {
-                if file.language == "html"
-                    && path
-                        .strip_prefix(directory)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-                    && dependencies.nearest_manifest_scope_for_path(family, path) == Some(scope)
-                {
-                    affected.insert((*path).to_owned());
-                }
-            }
-        }
-    }
-    #[cfg(feature = "lang-html")]
-    if template_inputs_changed {
+        expand_changed_loader_root_templates(admission, facts, inventory, affected)?;
+        #[cfg(feature = "lang-html")]
         expand_html_include_targets(admission, facts, inventory, previous, affected)?;
     }
     affected.extend(semantic_fact_owners(admitted, facts, affected, inventory)?);
@@ -812,7 +851,7 @@ fn expand_template_and_named_frontiers(
         facts,
         affected,
         inventory,
-        dependencies,
+        &admission.dependencies,
         changed_resolution,
         Some(modified),
     )?;
@@ -825,30 +864,8 @@ fn expand_template_and_named_frontiers(
         .cloned()
         .collect();
     if template_inputs_changed {
-        let mut roots = BTreeSet::new();
-        for path in affected.iter().filter(|path| {
-            inventory
-                .get(path.as_str())
-                .is_some_and(|file| file.language == "html")
-        }) {
-            let mut ancestor = path.rsplit_once('/').map(|(directory, _)| directory);
-            while let Some(directory) = ancestor {
-                roots.insert(directory.to_owned());
-                ancestor = directory.rsplit_once('/').map(|(parent, _)| parent);
-            }
-        }
-        if !roots.is_empty() {
-            for provider in
-                delta_queries::load_template_loader_providers_by_roots(admitted, &roots)?
-            {
-                if inventory.contains_key(provider.as_str()) && !modified.contains(&provider) {
-                    load_owners.insert(provider);
-                }
-            }
-        }
-    }
-    #[cfg(feature = "lang-html")]
-    if template_inputs_changed {
+        add_affected_template_loader_owners(admission, inventory, affected, &mut load_owners)?;
+        #[cfg(feature = "lang-html")]
         expand_html_include_dependents(admission, inventory, affected, &mut load_owners)?;
     }
     Ok(TemplateFrontierOutputs {

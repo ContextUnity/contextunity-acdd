@@ -1,10 +1,11 @@
 //! Call-expression evaluation: payload constructors, generic deserializers, and receiver-method
-//! projections (`map`/`and_then` adapters, string fallbacks, `collect`/`parse` targets).
+//! projections (`map`/`and_then` adapters, string fallbacks, receiver-member projections).
 
 use super::super::paths::callee_name;
-use super::super::types::{type_expr, type_expr_has_unknown};
+use super::super::types::type_expr;
 use super::closures::{closure_projection_args, closure_projection_expr};
 use crate::ast::syntax::text;
+use crate::semantic::types::RustProjection;
 use crate::semantic::{CallSiteEvidence, SourcePosition, TypeExpr, ValueExpr};
 use tree_sitter::Node;
 
@@ -314,52 +315,73 @@ const PROJECTION_MEMBERS: &[&str] = &[
     "next_if_eq",
 ];
 
+fn map_function_projection(function: &str) -> Option<RustProjection> {
+    Some(match function {
+        "str::trim" | "str::trim_start" | "str::trim_end" | "String::as_str" => {
+            RustProjection::MapTrim
+        }
+        "str::to_owned"
+        | "str::to_string"
+        | "ToOwned::to_owned"
+        | "ToString::to_string"
+        | "Into::into"
+        | "String::from" => RustProjection::MapString,
+        "Value::as_str" | "serde_json::Value::as_str" | "toml::Value::as_str" => {
+            RustProjection::MapAsStr
+        }
+        "Value::as_u64" | "serde_json::Value::as_u64" => RustProjection::MapU64,
+        "toml::Value::as_integer" | "Value::as_i64" | "serde_json::Value::as_i64" => {
+            RustProjection::MapI64
+        }
+        "toml::Value::as_bool" | "Value::as_bool" | "serde_json::Value::as_bool" => {
+            RustProjection::MapBool
+        }
+        "Path::to_str"
+        | "std::path::Path::to_str"
+        | "OsStr::to_str"
+        | "std::ffi::OsStr::to_str" => RustProjection::MapPathStr,
+        "Path::to_path_buf" | "std::path::Path::to_path_buf" => RustProjection::MapPathBuf,
+        "Clone::clone" => RustProjection::MapCloned,
+        "Value::as_array"
+        | "Value::as_array_mut"
+        | "serde_json::Value::as_array"
+        | "serde_json::Value::as_array_mut" => RustProjection::MapArray,
+        "Value::as_object"
+        | "Value::as_object_mut"
+        | "serde_json::Value::as_object"
+        | "serde_json::Value::as_object_mut" => RustProjection::MapObject,
+        "toml::Value::as_table" => RustProjection::MapTomlTable,
+        _ => return None,
+    })
+}
+
 fn call_field_expression_expr(
     node: Node<'_>,
     function: Node<'_>,
-    generic_result: &Option<TypeExpr>,
     source: &str,
     kid: &dyn Fn(Node<'_>) -> ValueExpr,
 ) -> Option<ValueExpr> {
     let receiver = function.child_by_field_name("value")?;
-    let member = function.child_by_field_name("field")?;
-    let raw_member = text(member, source);
-    if raw_member == "and_then"
-        && single_arg_node(node).is_some_and(|arg| {
-            arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)
-        })
-    {
-        let inner = kid(receiver);
-        return Some(if matches!(inner, ValueExpr::Unknown) {
-            ValueExpr::Unknown
-        } else {
-            ValueExpr::RustProject {
-                value: Box::new(inner),
-                operation: crate::semantic::types::RustProjection::IdentitySome,
-            }
-        });
-    }
-    if raw_member == "filter_map" && is_filter_map_ok_arg(node, source) {
-        let inner = kid(receiver);
-        return Some(if matches!(inner, ValueExpr::Unknown) {
-            ValueExpr::Unknown
-        } else {
-            ValueExpr::RustProject {
-                value: Box::new(inner),
-                operation: crate::semantic::types::RustProjection::FilterMapOk,
-            }
-        });
-    }
-    let string_fallback = match raw_member {
-        "unwrap_or" if has_string_literal_first_arg(node, 1) => {
-            Some(crate::semantic::types::RustProjection::UnwrapOrStr)
+    let member = text(function.child_by_field_name("field")?, source);
+    let arg = single_arg_node(node);
+    let projection = match member {
+        "and_then"
+            if arg.is_some_and(|arg| {
+                arg.kind() == "closure_expression" && is_identity_some_closure(arg, source)
+            }) =>
+        {
+            Some(RustProjection::IdentitySome)
         }
-        "map_or" if has_string_literal_first_arg(node, 2) => {
-            Some(crate::semantic::types::RustProjection::MapOrStr)
+        "filter_map" if is_filter_map_ok_arg(node, source) => Some(RustProjection::FilterMapOk),
+        "unwrap_or" if has_string_literal_first_arg(node, 1) => Some(RustProjection::UnwrapOrStr),
+        "map_or" if has_string_literal_first_arg(node, 2) => Some(RustProjection::MapOrStr),
+        "map" | "and_then" => arg.and_then(|arg| map_function_projection(text(arg, source).trim())),
+        "get" if arg.is_some_and(|arg| arg.kind() == "range_expression") => {
+            Some(RustProjection::GetRange)
         }
         _ => None,
     };
-    if let Some(operation) = string_fallback {
+    if let Some(operation) = projection {
         let inner = kid(receiver);
         return Some(if matches!(inner, ValueExpr::Unknown) {
             ValueExpr::Unknown
@@ -370,111 +392,10 @@ fn call_field_expression_expr(
             }
         });
     }
-    if matches!(raw_member, "map" | "and_then") {
-        let operation = single_arg_node(node).and_then(|arg| match text(arg, source).trim() {
-            "str::trim" | "str::trim_start" | "str::trim_end" | "String::as_str" => {
-                Some(crate::semantic::types::RustProjection::MapTrim)
-            }
-            "str::to_owned"
-            | "str::to_string"
-            | "ToOwned::to_owned"
-            | "ToString::to_string"
-            | "Into::into"
-            | "String::from" => Some(crate::semantic::types::RustProjection::MapString),
-            "Value::as_str" | "serde_json::Value::as_str" | "toml::Value::as_str" => {
-                Some(crate::semantic::types::RustProjection::MapAsStr)
-            }
-            "Value::as_u64" | "serde_json::Value::as_u64" => {
-                Some(crate::semantic::types::RustProjection::MapU64)
-            }
-            "toml::Value::as_integer" | "Value::as_i64" | "serde_json::Value::as_i64" => {
-                Some(crate::semantic::types::RustProjection::MapI64)
-            }
-            "toml::Value::as_bool" | "Value::as_bool" | "serde_json::Value::as_bool" => {
-                Some(crate::semantic::types::RustProjection::MapBool)
-            }
-            "Path::to_str"
-            | "std::path::Path::to_str"
-            | "OsStr::to_str"
-            | "std::ffi::OsStr::to_str" => Some(crate::semantic::types::RustProjection::MapPathStr),
-            "Path::to_path_buf" | "std::path::Path::to_path_buf" => {
-                Some(crate::semantic::types::RustProjection::MapPathBuf)
-            }
-            "Clone::clone" => Some(crate::semantic::types::RustProjection::MapCloned),
-            "Value::as_array"
-            | "Value::as_array_mut"
-            | "serde_json::Value::as_array"
-            | "serde_json::Value::as_array_mut" => {
-                Some(crate::semantic::types::RustProjection::MapArray)
-            }
-            "Value::as_object"
-            | "Value::as_object_mut"
-            | "serde_json::Value::as_object"
-            | "serde_json::Value::as_object_mut" => {
-                Some(crate::semantic::types::RustProjection::MapObject)
-            }
-            "toml::Value::as_table" => Some(crate::semantic::types::RustProjection::MapTomlTable),
-            _ => None,
-        });
-        if let Some(operation) = operation {
-            let inner = kid(receiver);
-            return Some(if matches!(inner, ValueExpr::Unknown) {
-                ValueExpr::Unknown
-            } else {
-                ValueExpr::RustProject {
-                    value: Box::new(inner),
-                    operation,
-                }
-            });
-        }
-    }
-    if raw_member == "get"
-        && single_arg_node(node).is_some_and(|arg| arg.kind() == "range_expression")
-    {
-        let inner = kid(receiver);
-        return Some(if matches!(inner, ValueExpr::Unknown) {
-            ValueExpr::Unknown
-        } else {
-            ValueExpr::RustProject {
-                value: Box::new(inner),
-                operation: crate::semantic::types::RustProjection::GetRange,
-            }
-        });
-    }
-    let member_name = raw_member;
-    if let Some(projected) = closure_projection_expr(node, member_name, receiver, source, kid) {
+    if let Some(projected) = closure_projection_expr(node, member, receiver, source, kid) {
         return Some(projected);
     }
-    if member_name == "collect" {
-        if let Some(TypeExpr::Applied { args, .. }) = generic_result {
-            if let [target_ty] = args.as_slice() {
-                let inner = kid(receiver);
-                if matches!(inner, ValueExpr::Unknown) || !type_expr_has_unknown(target_ty) {
-                    return Some(ValueExpr::Annotated {
-                        type_expr: target_ty.clone(),
-                    });
-                }
-            }
-        }
-    }
-    if member_name == "parse" {
-        if let Some(TypeExpr::Applied { args, .. }) = generic_result {
-            if let [target_ty] = args.as_slice() {
-                return Some(ValueExpr::Annotated {
-                    type_expr: TypeExpr::Applied {
-                        base: "Result".to_owned(),
-                        args: vec![
-                            target_ty.clone(),
-                            TypeExpr::Named {
-                                name: "String".to_owned(),
-                            },
-                        ],
-                    },
-                });
-            }
-        }
-    }
-    if !PROJECTION_MEMBERS.contains(&member_name) {
+    if !PROJECTION_MEMBERS.contains(&member) {
         return None;
     }
     let inner = kid(receiver);
@@ -483,7 +404,7 @@ fn call_field_expression_expr(
     } else {
         ValueExpr::Project {
             value: Box::new(inner),
-            member: member_name.to_owned(),
+            member: member.to_owned(),
         }
     })
 }
@@ -516,8 +437,7 @@ pub(super) fn call_expression_expr(
         function = inner;
     }
     if function.kind() == "field_expression" {
-        if let Some(expr) = call_field_expression_expr(node, function, &generic_result, source, kid)
-        {
+        if let Some(expr) = call_field_expression_expr(node, function, source, kid) {
             return expr;
         }
     }
@@ -537,9 +457,9 @@ pub(super) fn call_expression_expr(
                     return ValueExpr::RustProject {
                         value: Box::new(inner),
                         operation: if callee.ends_with("Some") {
-                            crate::semantic::types::RustProjection::Some
+                            RustProjection::Some
                         } else {
-                            crate::semantic::types::RustProjection::Ok
+                            RustProjection::Ok
                         },
                     };
                 }
@@ -561,7 +481,7 @@ pub(super) fn call_expression_expr(
                 value: Box::new(ValueExpr::BranchJoin {
                     alternatives: vec![call, ValueExpr::Annotated { type_expr }],
                 }),
-                operation: crate::semantic::types::RustProjection::GenericCall,
+                operation: RustProjection::GenericCall,
             },
             _ => call,
         };

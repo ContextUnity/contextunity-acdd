@@ -1,7 +1,88 @@
 use serde::{Deserialize, Serialize};
 
-use super::builtins::{python_literal_type, DEFAULT_FACTS_PER_SCOPE};
-use crate::models::details::NodeDetailKey;
+pub(in crate::semantic) trait ProjectionFact {
+    fn valid(&self) -> bool;
+}
+
+pub(in crate::semantic) fn bounded_projection_vector<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + ProjectionFact,
+{
+    let values = Vec::<T>::deserialize(d)?;
+    if values.len() > 128 {
+        return Err(serde::de::Error::custom(
+            "projection vector exceeds 128 entries",
+        ));
+    }
+    if values.iter().any(|value| !value.valid()) {
+        return Err(serde::de::Error::custom(
+            "invalid configured projection fact",
+        ));
+    }
+    Ok(values)
+}
+
+fn deserialize_call_site<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CallSiteEvidence>, D::Error> {
+    let site = Option::<CallSiteEvidence>::deserialize(deserializer)?;
+    let probe = ValueExpr::Call {
+        callee: String::new(),
+        site,
+    };
+    if !probe.valid_call_sites(0) {
+        return Err(serde::de::Error::custom("invalid bounded call evidence"));
+    }
+    let ValueExpr::Call { site, .. } = probe else {
+        unreachable!()
+    };
+    Ok(site)
+}
+
+impl ValueExpr {
+    /// Checks only the additive call evidence; legacy value validation remains authoritative.
+    pub fn valid_call_sites(&self, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match self {
+            Self::Call {
+                site: Some(site), ..
+            } => {
+                site.position.line > 0
+                    && site.arguments.len() <= 4
+                    && site.arguments.iter().all(|argument| match argument {
+                        StaticArgument::String { value } => value.len() <= 256,
+                        StaticArgument::Unknown => true,
+                    })
+                    && site
+                        .arguments
+                        .iter()
+                        .map(|argument| match argument {
+                            StaticArgument::String { value } => value.len(),
+                            StaticArgument::Unknown => 0,
+                        })
+                        .sum::<usize>()
+                        <= 1024
+                    && site
+                        .receiver
+                        .as_deref()
+                        .is_none_or(|value| value.valid_call_sites(depth + 1))
+            }
+            Self::Await { value }
+            | Self::Scoped { value, .. }
+            | Self::Project { value, .. }
+            | Self::RustField { value, .. }
+            | Self::RustProject { value, .. }
+            | Self::CallbackParam { callee: value, .. } => value.valid_call_sites(depth + 1),
+            Self::BranchJoin { alternatives } => alternatives
+                .iter()
+                .all(|value| value.valid_call_sites(depth + 1)),
+            _ => true,
+        }
+    }
+}
 
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
@@ -163,131 +244,6 @@ pub enum RustProjection {
         /// Whether the reference is mutable.
         mutable: bool,
     },
-}
-
-impl ValueExpr {
-    /// Whether the value stays within the nesting depth and name sizes extracted values must respect.
-    pub(crate) fn within_nesting_bound(&self, depth: usize) -> bool {
-        if depth >= 8 {
-            return false;
-        }
-        match self {
-            ValueExpr::Alias { name } | ValueExpr::Construct { callee: name } => {
-                !name.is_empty() && name.len() <= 4_096
-            }
-            ValueExpr::Field { receiver, member } => {
-                !receiver.is_empty()
-                    && receiver.len() <= 4_096
-                    && !member.is_empty()
-                    && member.len() <= 4_096
-            }
-            ValueExpr::Call { callee, site } => {
-                !callee.is_empty()
-                    && callee.len() <= 4_096
-                    && self.valid_call_sites(depth)
-                    && site
-                        .as_ref()
-                        .and_then(|s| s.receiver.as_deref())
-                        .is_none_or(|receiver| receiver.within_nesting_bound(depth + 1))
-            }
-            ValueExpr::Await { value: inner } | ValueExpr::RustProject { value: inner, .. } => {
-                inner.within_nesting_bound(depth + 1)
-            }
-            ValueExpr::Scoped {
-                value: inner,
-                body_end,
-            } => body_end.line > 0 && inner.within_nesting_bound(depth + 1),
-            ValueExpr::Project {
-                value: inner,
-                member,
-            }
-            | ValueExpr::RustField {
-                value: inner,
-                member,
-            } => {
-                !member.is_empty() && member.len() <= 4_096 && inner.within_nesting_bound(depth + 1)
-            }
-            ValueExpr::BranchJoin { alternatives } => {
-                !alternatives.is_empty()
-                    && alternatives
-                        .iter()
-                        .all(|alt| alt.within_nesting_bound(depth + 1))
-            }
-            _ => true,
-        }
-    }
-
-    /// Checks only the additive call evidence; legacy value validation remains authoritative.
-    pub fn valid_call_sites(&self, depth: usize) -> bool {
-        if depth > 8 {
-            return false;
-        }
-        match self {
-            Self::Call {
-                site: Some(site), ..
-            } => {
-                site.position.line > 0
-                    && site.arguments.len() <= 4
-                    && site.arguments.iter().all(|argument| match argument {
-                        StaticArgument::String { value } => value.len() <= 256,
-                        StaticArgument::Unknown => true,
-                    })
-                    && site
-                        .arguments
-                        .iter()
-                        .map(|argument| match argument {
-                            StaticArgument::String { value } => value.len(),
-                            StaticArgument::Unknown => 0,
-                        })
-                        .sum::<usize>()
-                        <= 1024
-                    && site
-                        .receiver
-                        .as_deref()
-                        .is_none_or(|value| value.valid_call_sites(depth + 1))
-            }
-            Self::Await { value }
-            | Self::Scoped { value, .. }
-            | Self::Project { value, .. }
-            | Self::RustField { value, .. }
-            | Self::RustProject { value, .. }
-            | Self::CallbackParam { callee: value, .. } => value.valid_call_sites(depth + 1),
-            Self::BranchJoin { alternatives } => alternatives
-                .iter()
-                .all(|value| value.valid_call_sites(depth + 1)),
-            _ => true,
-        }
-    }
-}
-
-fn deserialize_call_site<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<CallSiteEvidence>, D::Error> {
-    let site = Option::<CallSiteEvidence>::deserialize(deserializer)?;
-    let probe = ValueExpr::Call {
-        callee: String::new(),
-        site,
-    };
-    if !probe.valid_call_sites(0) {
-        return Err(serde::de::Error::custom("invalid bounded call evidence"));
-    }
-    let ValueExpr::Call { site, .. } = probe else {
-        unreachable!()
-    };
-    Ok(site)
-}
-
-/// Strict typed-reference ingress, shared with canonical full facts.
-pub(crate) fn deserialize_typed_call<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<ValueExpr, D::Error> {
-    let value = ValueExpr::deserialize(deserializer)?;
-    if !matches!(value, ValueExpr::Call { .. }) || !value.valid_call_sites(0) {
-        return Err(serde::de::Error::custom(
-            "typed call hint requires bounded call",
-        ));
-    }
-    Ok(value)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -806,21 +762,6 @@ pub struct NamedDefinitionUncertainty {
     pub origin: ExtractionRuleOrigin,
 }
 
-impl NamedDefinitionUncertainty {
-    pub fn valid(&self) -> bool {
-        projection_identifier(&self.domain)
-            && [&self.origin.pack, &self.origin.rule]
-                .into_iter()
-                .all(|s| !s.is_empty() && s.len() <= 4096 && !s.chars().any(char::is_control))
-            && match &self.key {
-                StaticString::Unknown => true,
-                StaticString::Literal { value } => {
-                    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
-                }
-            }
-    }
-}
-
 /// A directly attached request with independently proven URL and method.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -833,114 +774,6 @@ pub struct EndpointRequestFact {
     pub url: StaticString,
     /// Literal normalized method or explicit uncertainty.
     pub method: StaticString,
-}
-
-pub(super) trait ProjectionFact {
-    fn valid(&self) -> bool;
-}
-fn projection_identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_alphabetic()
-                || matches!(byte, b'_' | b'$')
-                || (index > 0 && byte.is_ascii_digit())
-        })
-}
-fn projection_origin(origin: &ExtractionRuleOrigin, position: SourcePosition) -> bool {
-    !origin.pack.is_empty() && !origin.rule.is_empty() && position.line > 0
-}
-fn projection_operand(value: &SymbolOperand) -> bool {
-    match value {
-        SymbolOperand::Node { id } => !id.is_empty(),
-        SymbolOperand::Name { expression } => {
-            !expression.is_empty() && !expression.chars().any(char::is_control)
-        }
-        SymbolOperand::Unknown => true,
-    }
-}
-impl ProjectionFact for ObjectMember {
-    fn valid(&self) -> bool {
-        projection_identifier(&self.name)
-            && projection_identifier(self.declaration_name())
-            && self.position.line > 0
-    }
-}
-impl ProjectionFact for SymbolAttachmentFact {
-    fn valid(&self) -> bool {
-        projection_origin(&self.origin, self.position)
-            && projection_operand(&self.source)
-            && projection_operand(&self.target)
-    }
-}
-impl ProjectionFact for FactoryResultFact {
-    fn valid(&self) -> bool {
-        let mut names = std::collections::HashSet::new();
-        projection_origin(&self.origin, self.position)
-            && projection_identifier(&self.binding)
-            && self.configured_module.as_ref().is_none_or(|module| {
-                !module.is_empty()
-                    && module.len() <= 256
-                    && !module.chars().any(char::is_whitespace)
-            })
-            && self.members.len() <= 128
-            && self
-                .members
-                .iter()
-                .all(|member| member.valid() && names.insert(&member.name))
-    }
-}
-impl ProjectionFact for NamedBindingFact {
-    fn valid(&self) -> bool {
-        projection_origin(&self.origin, self.position)
-            && projection_identifier(&self.domain)
-            && match &self.role {
-                NamedBindingRole::Definition { target, .. } => projection_operand(target),
-                NamedBindingRole::RegistryDefinition { receiver, target } => {
-                    projection_operand(receiver) && projection_operand(target)
-                }
-                NamedBindingRole::Reference => true,
-            }
-    }
-}
-impl ProjectionFact for EndpointRequestFact {
-    fn valid(&self) -> bool {
-        projection_origin(&self.origin, self.position)
-            && match &self.method {
-                StaticString::Literal { value } => matches!(
-                    value.as_str(),
-                    "GET"
-                        | "POST"
-                        | "PUT"
-                        | "PATCH"
-                        | "DELETE"
-                        | "HEAD"
-                        | "OPTIONS"
-                        | "TRACE"
-                        | "CONNECT"
-                ),
-                StaticString::Unknown => true,
-            }
-    }
-}
-
-pub(super) fn bounded_projection_vector<'de, D, T>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + ProjectionFact,
-{
-    let values = Vec::<T>::deserialize(d)?;
-    if values.len() > 128 {
-        return Err(serde::de::Error::custom(
-            "projection vector exceeds 128 entries",
-        ));
-    }
-    if values.iter().any(|value| !value.valid()) {
-        return Err(serde::de::Error::custom(
-            "invalid configured projection fact",
-        ));
-    }
-    Ok(values)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, Serialize)]
@@ -1146,41 +979,6 @@ impl ValueFlowFacts {
                 .then_with(|| left.name.cmp(&right.name))
         });
     }
-
-    pub fn valid_for_cache(&self) -> bool {
-        if scope_fact_count(self) > DEFAULT_FACTS_PER_SCOPE {
-            return false;
-        }
-        let values_are_valid = self
-            .bindings
-            .iter()
-            .map(|fact| &fact.value)
-            .chain(self.fields.iter().map(|fact| &fact.value))
-            .chain(self.branch_joins.iter().map(|fact| &fact.value))
-            .chain(self.return_value.iter())
-            .all(|value| value.valid_call_sites(0));
-        if !values_are_valid {
-            return false;
-        }
-        self.framework.as_deref().is_none_or(|framework| {
-            !framework.fact_limit_exceeded
-                && framework.symbol_attachments().count() <= 128
-                && framework.factory_results().count() <= 128
-                && framework.named_bindings().count() <= 128
-                && framework.endpoint_requests().count() <= 128
-                && framework.symbol_attachments().all(ProjectionFact::valid)
-                && framework.factory_results().all(ProjectionFact::valid)
-                && framework.named_bindings().all(ProjectionFact::valid)
-                && framework.endpoint_requests().all(ProjectionFact::valid)
-                && framework
-                    .callable_signature
-                    .as_ref()
-                    .is_none_or(CallableSignature::valid)
-                && framework
-                    .factory_results()
-                    .all(|fact| fact.members.len() <= 128)
-        })
-    }
 }
 
 fn deserialize_framework_facts<'de, D: serde::Deserializer<'de>>(
@@ -1242,384 +1040,6 @@ impl ValueFlowFacts {
             }
         }
         Self::deserialize(encoded)
-    }
-
-    /// Performs reference keys.
-    pub fn reference_keys<'a>(&'a self, mut visit: impl FnMut(&'a str)) {
-        fn type_keys<'a>(ty: &'a TypeExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
-            if depth >= 8 {
-                return;
-            }
-            match ty {
-                TypeExpr::Named { name } => visit(name),
-                TypeExpr::Applied { base, args } => {
-                    if !matches!(base.as_str(), "&" | "&mut") {
-                        visit(base);
-                    }
-                    for argument in args.iter().take(16) {
-                        type_keys(argument, visit, depth + 1);
-                    }
-                }
-                TypeExpr::RustRange { item } | TypeExpr::RustArray { item } => {
-                    type_keys(item, visit, depth + 1)
-                }
-                TypeExpr::RustCallArguments { args } => {
-                    for argument in args.iter().take(16) {
-                        type_keys(argument, visit, depth + 1);
-                    }
-                }
-                TypeExpr::Unknown => {}
-            }
-        }
-        fn value_keys<'a>(value: &'a ValueExpr, visit: &mut impl FnMut(&'a str), depth: usize) {
-            if depth >= 8 {
-                return;
-            }
-            match value {
-                ValueExpr::Annotated { type_expr } => type_keys(type_expr, visit, 0),
-                ValueExpr::Construct { callee } => {
-                    if python_literal_type(callee).is_none() {
-                        visit(callee);
-                    }
-                }
-                ValueExpr::Call { callee, site } => {
-                    visit(callee);
-                    if let Some(receiver) = site.as_ref().and_then(|site| site.receiver.as_deref())
-                    {
-                        value_keys(receiver, visit, depth + 1);
-                    }
-                }
-                ValueExpr::Await { value } => value_keys(value, visit, depth + 1),
-                ValueExpr::LoopElement { iterable, .. } => visit(iterable),
-                ValueExpr::Scoped { value, .. } => value_keys(value, visit, depth + 1),
-                ValueExpr::BranchJoin { alternatives } => {
-                    for alternative in alternatives {
-                        value_keys(alternative, visit, depth + 1);
-                    }
-                }
-                ValueExpr::Alias { name } => visit(name),
-                ValueExpr::Field { receiver, member } => {
-                    visit(receiver);
-                    visit(member);
-                }
-                ValueExpr::Project { value, member } | ValueExpr::RustField { value, member } => {
-                    value_keys(value, visit, depth + 1);
-                    visit(member);
-                }
-                ValueExpr::RustProject { value, .. } => value_keys(value, visit, depth + 1),
-                ValueExpr::CallbackParam { callee, .. } => {
-                    value_keys(callee, visit, depth + 1);
-                }
-                ValueExpr::Object { .. } | ValueExpr::RustClosure | ValueExpr::Unknown => {}
-            }
-        }
-        for ty in self
-            .return_type
-            .iter()
-            .chain(self.async_return_type.iter())
-            .chain(self.alias_type.iter())
-            .chain(self.callable_signature.iter().flat_map(|sig| {
-                sig.return_type
-                    .iter()
-                    .chain(sig.params.iter().flat_map(|param| {
-                        std::iter::once(&param.type_expr).chain(param.callback_params.iter())
-                    }))
-            }))
-        {
-            type_keys(ty, &mut visit, 0);
-        }
-        for fact in self.collection_elements() {
-            type_keys(&fact.element_type, &mut visit, 0);
-        }
-        for fact in self.vue_slots() {
-            type_keys(&fact.type_expr, &mut visit, 0);
-        }
-        for value in self
-            .return_value
-            .iter()
-            .chain(self.bindings.iter().map(|fact| &fact.value))
-            .chain(self.branch_joins.iter().map(|fact| &fact.value))
-            .chain(self.fields.iter().map(|fact| &fact.value))
-        {
-            value_keys(value, &mut visit, 0);
-        }
-        let mut operand = |value: &'a SymbolOperand| match value {
-            SymbolOperand::Node { id } => visit(id),
-            SymbolOperand::Name { expression } => visit(expression),
-            SymbolOperand::Unknown => {}
-        };
-        for fact in self.symbol_attachments() {
-            operand(&fact.source);
-            operand(&fact.target);
-        }
-        for fact in self.named_bindings() {
-            match &fact.role {
-                NamedBindingRole::Definition { target, .. } => operand(target),
-                NamedBindingRole::RegistryDefinition { receiver, target } => {
-                    operand(receiver);
-                    operand(target);
-                }
-                NamedBindingRole::Reference => {}
-            }
-        }
-        for fact in self.factory_results() {
-            visit(&fact.binding);
-            for member in &fact.members {
-                visit(&member.name);
-                visit(member.declaration_name());
-            }
-        }
-        for fact in self.named_bindings() {
-            visit(&fact.domain);
-            if let StaticString::Literal { value } = &fact.key {
-                visit(value);
-            }
-        }
-        for fact in self.endpoint_requests() {
-            for value in [&fact.url, &fact.method] {
-                if let StaticString::Literal { value } = value {
-                    visit(value);
-                }
-            }
-        }
-    }
-
-    /// Performs reference keys from details.
-    pub fn reference_keys_from_details<'a>(
-        details: &'a serde_json::Value,
-        visit: impl FnMut(&'a str),
-    ) {
-        if let Some(flow) = details.get("value_flow") {
-            Self::reference_keys_from_value(flow, visit);
-        }
-    }
-
-    fn walk_type_reference_keys<'a>(
-        value: &'a serde_json::Value,
-        visit: &mut impl FnMut(&'a str),
-        depth: usize,
-    ) {
-        if depth >= 8 {
-            return;
-        }
-        match value.get("kind").and_then(serde_json::Value::as_str) {
-            Some("named") => {
-                if let Some(name) = value.get("name").and_then(serde_json::Value::as_str) {
-                    visit(name);
-                }
-            }
-            Some("applied") => {
-                if let Some(base) = value.get("base").and_then(serde_json::Value::as_str) {
-                    visit(base);
-                }
-                if let Some(args) = value.get("args").and_then(serde_json::Value::as_array) {
-                    for argument in args.iter().take(16) {
-                        Self::walk_type_reference_keys(argument, visit, depth + 1);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn walk_value_reference_keys<'a>(
-        value: &'a serde_json::Value,
-        visit: &mut impl FnMut(&'a str),
-        depth: usize,
-    ) {
-        if depth >= 8 {
-            return;
-        }
-        match value.get("kind").and_then(serde_json::Value::as_str) {
-            Some("scoped" | "await") => {
-                if let Some(inner) = value.get("value") {
-                    Self::walk_value_reference_keys(inner, visit, depth + 1);
-                }
-                return;
-            }
-            Some("callback_param") => {
-                if let Some(callee) = value.get("callee") {
-                    Self::walk_value_reference_keys(callee, visit, depth + 1);
-                }
-                return;
-            }
-            Some("branch_join") => {
-                if let Some(alternatives) = value
-                    .get("alternatives")
-                    .and_then(serde_json::Value::as_array)
-                {
-                    for alternative in alternatives {
-                        Self::walk_value_reference_keys(alternative, visit, depth + 1);
-                    }
-                }
-                return;
-            }
-            _ => {}
-        }
-        let fields: &[&str] = match value.get("kind").and_then(serde_json::Value::as_str) {
-            Some("annotated") => {
-                if let Some(ty) = value.get("type_expr") {
-                    Self::walk_type_reference_keys(ty, visit, 0);
-                }
-                &[]
-            }
-            Some("construct")
-                if value
-                    .get("callee")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|callee| python_literal_type(callee).is_some()) =>
-            {
-                &[]
-            }
-            Some("construct" | "call") => &["callee"],
-            Some("alias") => &["name"],
-            Some("loop_element") => &["iterable"],
-            Some("field") => &["receiver", "member"],
-            _ => &[],
-        };
-        for field in fields {
-            if let Some(name) = value.get(field).and_then(serde_json::Value::as_str) {
-                visit(name);
-            }
-        }
-    }
-
-    fn visit_flow_fact_entry<'a>(fact: &'a serde_json::Value, visit: &mut impl FnMut(&'a str)) {
-        for operand in [
-            fact.get("source"),
-            fact.get("target"),
-            fact.get("role").and_then(|role| role.get("target")),
-            fact.get("role").and_then(|role| role.get("receiver")),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for field in ["id", "expression"] {
-                if let Some(value) = operand.get(field).and_then(serde_json::Value::as_str) {
-                    visit(value);
-                }
-            }
-        }
-        for field in ["binding", "domain"] {
-            if let Some(value) = fact.get(field).and_then(serde_json::Value::as_str) {
-                visit(value);
-            }
-        }
-        for member in fact
-            .get("members")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = member.get("name").and_then(serde_json::Value::as_str) {
-                visit(name);
-            }
-            if let Some(name) = member
-                .get("target")
-                .and_then(|target| target.get("name"))
-                .and_then(serde_json::Value::as_str)
-            {
-                visit(name);
-            }
-        }
-        for field in ["key", "url", "method"] {
-            if let Some(value) = fact
-                .get(field)
-                .filter(|value| value["kind"] == "literal")
-                .and_then(|value| value.get("value"))
-                .and_then(serde_json::Value::as_str)
-            {
-                visit(value);
-            }
-        }
-    }
-
-    pub fn reference_keys_from_value<'a>(
-        flow: &'a serde_json::Value,
-        mut visit: impl FnMut(&'a str),
-    ) {
-        for key in [
-            NodeDetailKey::RETURN_TYPE,
-            "async_return_type",
-            "alias_type",
-        ] {
-            if let Some(ty) = flow.get(key) {
-                Self::walk_type_reference_keys(ty, &mut visit, 0);
-            }
-        }
-        if let Some(sig) = flow.get("callable_signature") {
-            Self::visit_callable_signature_keys(sig, &mut visit);
-        }
-        for (array_key, field_key) in [
-            ("collection_elements", "element_type"),
-            ("vue_slots", "type_expr"),
-        ] {
-            for fact in flow
-                .get(array_key)
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(ty) = fact.get(field_key) {
-                    Self::walk_type_reference_keys(ty, &mut visit, 0);
-                }
-            }
-        }
-        if let Some(value) = flow.get("return_value") {
-            Self::walk_value_reference_keys(value, &mut visit, 0);
-        }
-        for key in ["bindings", "branch_joins", "fields"] {
-            for fact in flow
-                .get(key)
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(value) = fact.get("value") {
-                    Self::walk_value_reference_keys(value, &mut visit, 0);
-                }
-            }
-        }
-        for key in [
-            "symbol_attachments",
-            "named_bindings",
-            "factory_results",
-            "endpoint_requests",
-        ] {
-            for fact in flow
-                .get(key)
-                .and_then(serde_json::Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                Self::visit_flow_fact_entry(fact, &mut visit);
-            }
-        }
-    }
-
-    fn visit_callable_signature_keys<'a>(
-        sig: &'a serde_json::Value,
-        visit: &mut impl FnMut(&'a str),
-    ) {
-        if let Some(ty) = sig.get("return_type") {
-            Self::walk_type_reference_keys(ty, visit, 0);
-        }
-        for param in sig
-            .get("params")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            for ty in param.get("type_expr").into_iter().chain(
-                param
-                    .get("callback_params")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten(),
-            ) {
-                Self::walk_type_reference_keys(ty, visit, 0);
-            }
-        }
     }
 
     /// Reports whether empty applies.

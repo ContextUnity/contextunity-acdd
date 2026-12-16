@@ -387,71 +387,8 @@ impl Cli {
 
         // `validate` handles potentially broken configs/workflows directly without ResolvedPaths pre-failing,
         // while still failing closed with `FEATURE_DISABLED` when `spec` is disabled on a valid config.
-        if let Some(Command::Validate { path }) = self.command {
-            let explicit_config = self.config.as_deref().map(|p| {
-                if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    root.join(p)
-                }
-            });
-            if let Ok(report) =
-                acdd_core::config::load_adapter_report(&root, explicit_config.as_deref())
-            {
-                if !report
-                    .adapter
-                    .modules
-                    .is_subsystem_enabled(SubsystemId::Spec)
-                {
-                    return Err(AcddError::new(
-                        ErrorCode::FeatureDisabled,
-                        "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
-                    )
-                    .into());
-                }
-            }
-            let explicit_workflow = self
-                .workflow
-                .as_deref()
-                .map(|p| p.to_string_lossy().into_owned());
-            let result = validate::run_with_options(
-                &root,
-                path.as_deref(),
-                explicit_config.as_deref(),
-                explicit_workflow.as_deref(),
-            )?;
-            let failed = result.get("valid").and_then(Value::as_bool) == Some(false);
-            let formatted = format::render_for_operation(
-                &result,
-                OutputFormat::from(self.format),
-                "validate result",
-                None,
-                OperationKind::Task,
-            );
-            writeln!(output, "{formatted}")?;
-            if failed {
-                let has_non_spec_err =
-                    result["diagnostics"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|d| {
-                            d["status"] == "fail"
-                                && d["code"]
-                                    .as_str()
-                                    .is_some_and(|c| c != ErrorCode::SpecSchemaInvalid.as_str())
-                        });
-                let code = if has_non_spec_err {
-                    ErrorCode::WorkflowSchemaInvalid
-                } else {
-                    ErrorCode::SpecSchemaInvalid
-                };
-                return Err(AcddError::new(
-                    code,
-                    "VALIDATION_FAILED: one or more documents failed validation",
-                )
-                .into());
-            }
+        if let Some(Command::Validate { path }) = &self.command {
+            self.run_validate(&root, path.as_deref(), output)?;
             return Ok(None);
         }
 
@@ -475,6 +412,72 @@ impl Cli {
         )
         .await?;
         Ok(None)
+    }
+
+    fn run_validate(
+        &self,
+        root: &Path,
+        path: Option<&Path>,
+        output: &mut dyn io::Write,
+    ) -> Result<()> {
+        let explicit_config = self.config.as_deref().map(|p| root.join(p));
+        let spec_disabled =
+            acdd_core::config::load_adapter_report(root, explicit_config.as_deref()).is_ok_and(
+                |report| {
+                    !report
+                        .adapter
+                        .modules
+                        .is_subsystem_enabled(SubsystemId::Spec)
+                },
+            );
+        if spec_disabled {
+            return Err(AcddError::new(
+                ErrorCode::FeatureDisabled,
+                "FEATURE_DISABLED: 'spec' subsystem is disabled in modules:",
+            )
+            .into());
+        }
+        let explicit_workflow = self
+            .workflow
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned());
+        let result = validate::run_with_options(
+            root,
+            path,
+            explicit_config.as_deref(),
+            explicit_workflow.as_deref(),
+        )?;
+        let formatted = format::render_for_operation(
+            &result,
+            OutputFormat::from(self.format),
+            "validate result",
+            None,
+            OperationKind::Task,
+        );
+        writeln!(output, "{formatted}")?;
+        if result.get("valid").and_then(Value::as_bool) != Some(false) {
+            return Ok(());
+        }
+        let has_non_spec_err = result["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| {
+                d["status"] == "fail"
+                    && d["code"]
+                        .as_str()
+                        .is_some_and(|c| c != ErrorCode::SpecSchemaInvalid.as_str())
+            });
+        let code = if has_non_spec_err {
+            ErrorCode::WorkflowSchemaInvalid
+        } else {
+            ErrorCode::SpecSchemaInvalid
+        };
+        Err(AcddError::new(
+            code,
+            "VALIDATION_FAILED: one or more documents failed validation",
+        )
+        .into())
     }
 
     async fn run_selected(
@@ -673,28 +676,14 @@ impl Cli {
             && (adapter.response.file_uris
                 || adapter.response.detail == acdd_core::response::Detail::Full)
         {
-            if let Some(kind) = discovery {
-                format::attach_presentation_uris(&root, adapter, &mut result, kind);
-            }
-            if matches!(title, "search_docs" | "get_doc") {
-                format::attach_document_presentation_uris(&root, adapter, &mut result, title);
-            }
-            if title == "code_map_lint" {
-                format::attach_lint_presentation_uris(&root, adapter, &mut result);
-            }
-            if operation == OperationKind::Navigation
-                && discovery.is_none()
-                && matches!(
-                    title,
-                    "code_map_impact"
-                        | "code_map_explain"
-                        | "code_map_tests"
-                        | "code_map_analyze"
-                        | "code_map_query"
-                )
-            {
-                format::attach_traversal_presentation_uris(&root, adapter, &mut result);
-            }
+            format::attach_response_presentation_uris(
+                &root,
+                adapter,
+                &mut result,
+                title,
+                operation,
+                discovery,
+            );
         }
         let lint_errors = (title == "code_map_lint")
             .then(|| result.pointer("/summary/errors").and_then(Value::as_u64))
