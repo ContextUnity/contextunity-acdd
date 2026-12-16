@@ -1,5 +1,29 @@
 use super::*;
 
+fn check_invalid_format_overview(
+    client: &mut McpTestHarness,
+    mut arguments: Value,
+    invalid_format: &Value,
+    context: &str,
+    failures: &mut Vec<String>,
+) {
+    arguments["format"] = invalid_format.clone();
+    let (wire_bytes, response) = client
+        .call("code_map_overview", arguments)
+        .expect("MCP transport");
+    let is_error = response["result"]["isError"] == true;
+    let error_code = response["result"]["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| value["error"]["code"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if wire_bytes > 1024 || !is_error || error_code != "INVALID_FORMAT" {
+        failures.push(format!(
+            "{context}: {wire_bytes} wire bytes, isError={is_error}, code={error_code:?}"
+        ));
+    }
+}
+
 #[test]
 fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     let workspace = Workspace::with_files(&[
@@ -57,22 +81,13 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     )
     .unwrap();
     for (label, invalid_format) in &invalid_formats {
-        let mut arguments = json!({"worktree":wt_str});
-        arguments["format"] = invalid_format.clone();
-        let (wire_bytes, response) = client
-            .call("code_map_overview", arguments)
-            .expect("MCP transport");
-        let is_error = response["result"]["isError"] == true;
-        let error_code = response["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|value| value["error"]["code"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        if wire_bytes > 1024 || !is_error || error_code != "INVALID_FORMAT" {
-            invalid_policy_failures.push(format!(
-                "explicit selected root {label}: {wire_bytes} wire bytes, isError={is_error}, code={error_code:?}"
-            ));
-        }
+        check_invalid_format_overview(
+            &mut client,
+            json!({"worktree": wt_str}),
+            invalid_format,
+            &format!("explicit selected root {label}"),
+            &mut invalid_policy_failures,
+        );
         if selected_index.exists() {
             invalid_policy_failures.push(format!(
                 "explicit selected root {label} created its index before rejection"
@@ -233,22 +248,13 @@ fn mcp_worktree_selectors_preserve_claim_independent_defaults() {
     let index_before_auto_rejection = fs::read(&selected_index).unwrap();
     let tasks_db_before_auto_rejection = fs::read(&tasks_db_path).unwrap();
     for (label, invalid_format) in &invalid_formats {
-        let mut arguments = json!({});
-        arguments["format"] = invalid_format.clone();
-        let (wire_bytes, response) = client
-            .call("code_map_overview", arguments)
-            .expect("MCP transport");
-        let is_error = response["result"]["isError"] == true;
-        let error_code = response["result"]["content"][0]["text"]
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|value| value["error"]["code"].as_str().map(str::to_owned))
-            .unwrap_or_default();
-        if wire_bytes > 1024 || !is_error || error_code != "INVALID_FORMAT" {
-            invalid_policy_failures.push(format!(
-                "default server root {label}: {wire_bytes} wire bytes, isError={is_error}, code={error_code:?}"
-            ));
-        }
+        check_invalid_format_overview(
+            &mut client,
+            json!({}),
+            invalid_format,
+            &format!("default server root {label}"),
+            &mut invalid_policy_failures,
+        );
         if fs::read(&selected_index).ok().as_deref() != Some(index_before_auto_rejection.as_slice())
         {
             invalid_policy_failures.push(format!(

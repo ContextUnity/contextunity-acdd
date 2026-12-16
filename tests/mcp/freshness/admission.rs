@@ -374,25 +374,21 @@ fn newly_created_configured_root_is_admitted() {
         for (path, source) in initial {
             ws.write(path, source);
         }
+        let read_names = |snap: &Value| -> Vec<String> {
+            snap["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|node| node["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
         invalidate_mcp_connection_cache(&server.db).unwrap();
         let before = snapshot(&server).unwrap();
-        let names: Vec<_> = before["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, expected_before);
+        assert_eq!(read_names(&before), expected_before);
         ws.write(mutation_path, mutation_source);
         invalidate_mcp_connection_cache(&server.db).unwrap();
         let after = snapshot(&server).unwrap();
-        let names: Vec<_> = after["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|node| node["name"].as_str().unwrap())
-            .collect();
-        assert_eq!(names, expected_after);
+        assert_eq!(read_names(&after), expected_after);
         assert_eq!(after["freshness"]["refresh"], "rebuild");
     }
 }

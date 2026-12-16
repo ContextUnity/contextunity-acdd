@@ -129,20 +129,23 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
             ast::extract_typed_with_registry(path, language, source, role, &registry).unwrap();
         let encoded = encode_facts(&extracted).unwrap();
         assert!(encoded.starts_with(b"ACDD-LOCAL-FACTS\0\x07"));
-        let mut decoded = decode_facts(&encoded).unwrap();
-        if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
-            let skels = decode_statement_skeletons(&skel_blob).unwrap();
-            for (entry, (_, hashes)) in decoded
-                .facts
-                .statement_fingerprints
-                .iter_mut()
-                .zip(skels.iter())
-            {
-                for (stmt, &h) in entry.statements.iter_mut().zip(hashes.iter()) {
-                    stmt.skeleton_hash = h;
+        let apply_skeleton_hashes = |target: &mut TypedFacts| {
+            if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
+                let skels = decode_statement_skeletons(&skel_blob).unwrap();
+                for (entry, (_, hashes)) in target
+                    .facts
+                    .statement_fingerprints
+                    .iter_mut()
+                    .zip(skels.iter())
+                {
+                    for (stmt, &h) in entry.statements.iter_mut().zip(hashes.iter()) {
+                        stmt.skeleton_hash = h;
+                    }
                 }
             }
-        }
+        };
+        let mut decoded = decode_facts(&encoded).unwrap();
+        apply_skeleton_hashes(&mut decoded);
         assert_eq!(
             serde_json::to_value(&extracted.facts).unwrap(),
             serde_json::to_value(&decoded.facts).unwrap(),
@@ -154,19 +157,7 @@ fn interned_extraction_and_linker_preserve_exact_graph_parity() {
         extracted.encode_with_string_table(&mut raw);
         let mut cursor = 0;
         let mut roundtrip = TypedFacts::decode_with_string_table(&raw, &mut cursor).unwrap();
-        if let Some(skel_blob) = encode_statement_skeletons(&extracted.facts) {
-            let skels = decode_statement_skeletons(&skel_blob).unwrap();
-            for (entry, (_, hashes)) in roundtrip
-                .facts
-                .statement_fingerprints
-                .iter_mut()
-                .zip(skels.iter())
-            {
-                for (stmt, &h) in entry.statements.iter_mut().zip(hashes.iter()) {
-                    stmt.skeleton_hash = h;
-                }
-            }
-        }
+        apply_skeleton_hashes(&mut roundtrip);
         assert_eq!(cursor, raw.len());
         assert_eq!(
             serde_json::to_value(&roundtrip.facts).unwrap(),

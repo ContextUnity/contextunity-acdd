@@ -289,6 +289,28 @@ fn document_search_and_section_validation_boundaries() {
     m.finish().expect("server must finish successfully");
 }
 
+fn assert_unsupported_ast_json(m: &mut McpTestHarness, language: &str) {
+    let (_, json_response) = m
+        .call(
+            "ast_grep_search",
+            json!({"pattern":"def (","language":language,"format":"json"}),
+        )
+        .expect("MCP transport");
+    assert_eq!(json_response["result"]["isError"], true, "{json_response}");
+    let json_error = json_response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    for expected in [
+        "unsupported_ast_pattern: Unsupported AST pattern",
+        " at 1:1 to 1:6.",
+        "Hint:",
+        "Examples of valid patterns",
+    ] {
+        assert!(json_error.contains(expected), "{json_error}");
+    }
+    assert!(!json_error.contains("> [!CAUTION]"), "{json_error}");
+}
+
 #[test]
 fn ast_language_inference_and_actionable_diagnostics() {
     use acdd_index::languages;
@@ -644,25 +666,7 @@ fn ast_language_inference_and_actionable_diagnostics() {
                 "selected profile examples must survive: {markdown}"
             );
         }
-        let (_, json_response) = m
-            .call(
-                "ast_grep_search",
-                json!({"pattern":"def (","language":language,"format":"json"}),
-            )
-            .expect("MCP transport");
-        assert_eq!(json_response["result"]["isError"], true, "{json_response}");
-        let json_error = json_response["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap();
-        for expected in [
-            "unsupported_ast_pattern: Unsupported AST pattern",
-            " at 1:1 to 1:6.",
-            "Hint:",
-            "Examples of valid patterns",
-        ] {
-            assert!(json_error.contains(expected), "{json_error}");
-        }
-        assert!(!json_error.contains("> [!CAUTION]"), "{json_error}");
+        assert_unsupported_ast_json(&mut m, language);
     }
     m.finish().expect("server must finish successfully");
 
@@ -688,25 +692,7 @@ fn ast_language_inference_and_actionable_diagnostics() {
     ] {
         assert!(markdown.contains(expected), "{markdown}");
     }
-    let (_, json_response) = m
-        .call(
-            "ast_grep_search",
-            json!({"pattern":"def (","language":"python","format":"json"}),
-        )
-        .expect("MCP transport");
-    assert_eq!(json_response["result"]["isError"], true, "{json_response}");
-    let json_error = json_response["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap();
-    for expected in [
-        "unsupported_ast_pattern: Unsupported AST pattern",
-        " at 1:1 to 1:6.",
-        "Hint:",
-        "Examples of valid patterns",
-    ] {
-        assert!(json_error.contains(expected), "{json_error}");
-    }
-    assert!(!json_error.contains("> [!CAUTION]"), "{json_error}");
+    assert_unsupported_ast_json(&mut m, "python");
     m.finish().expect("server must finish successfully");
 }
 

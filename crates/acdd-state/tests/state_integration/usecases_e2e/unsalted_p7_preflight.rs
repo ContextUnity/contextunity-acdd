@@ -1,0 +1,562 @@
+use super::*;
+
+#[test]
+fn seam_git_e2e_unsalted_archive_p7_and_commit_preflight() {
+    // 2. Unsalted check + fail-closed no-commit archive recovery matrix.
+    let nocommit_tmp = make_temp_dir("nocommit-rec");
+    let nroot = nocommit_tmp.path();
+    init_git_repo(nroot, "main");
+    fs::create_dir_all(nroot.join("docs/milestones/archive")).unwrap();
+    let nc_p = write_profile(
+        nroot,
+        "nocommit.yaml",
+        r#"version: 2
+inherit: none
+git: { isolation: in_place, worktrees: manual }
+commands:
+  build_cmd:
+    command: "sh -c 'printf \"test %s ... ok\\n\" \"$2\"; exit 0' -- {test_filter}"
+    test_filter: "--filter {test}"
+gates:
+  - id: pre
+    proof: command
+    command: build_cmd
+    checks: [{ check: http.headers }]
+    save: none
+  - id: tasks
+    swarm:
+      over: spec.tasks
+      gates:
+        - id: prep
+          proof: none
+          pass: work
+        - id: work
+          proof: none
+          need: [prep]
+  - id: handoff
+    proof: none
+    need: [pre]
+    save:
+      handoff: { commit_scope: false, immutable: true, archive: true, prune: true }
+"#,
+    );
+    fs::write(nroot.join("docs/milestones/AC-300.md"), "---\nid: AC-300\ntitle: NoCommit Recovery\nstatus: planned\n---\n### task: t1\n```yaml\ntask_ref: t1\ntarget: work\nscope: [src/lib.rs]\n```\n").unwrap();
+    git_ok(nroot, &["add", "."]);
+    git_ok(nroot, &["commit", "-m", "seed nocommit"]);
+    let ncfg = base_config(nroot);
+    let (nmock, nprov) = build_provider_with_mock(&ncfg.modules);
+    let neng = StateEngine::open(ncfg, nprov).unwrap();
+    let nstart = start_run(
+        &neng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-300.md".to_owned()),
+            workflow: Some(nc_p),
+            in_place: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let nrid = nstart.run.run_id.to_string();
+
+    let pre_c = claim_node(&neng, &nrid, "pre", "w-nc", None, false, false, None).unwrap();
+    nmock.set_unsalted_check(true);
+    assert!(
+        verify_node(
+            &neng,
+            &nrid,
+            "pre",
+            "w-nc",
+            Some("t_unsalted"),
+            Some(pre_c.claim_revision)
+        )
+        .unwrap()
+        .passed
+    );
+    nmock.set_fail_check(true);
+    let mut unsalted_req = pass_req(&nrid, "pre", "w-nc", Some(pre_c.claim_revision), true);
+    unsalted_req.test_target = Some("t_unsalted".to_owned());
+    assert_eq!(
+        submit_req(&neng, unsalted_req).unwrap_err().code,
+        ErrorCode::TaskProofUnobserved
+    );
+    nmock.set_fail_check(false);
+    nmock.set_unsalted_check(false);
+
+    verify_node(
+        &neng,
+        &nrid,
+        "pre",
+        "w-nc",
+        Some("t_ok"),
+        Some(pre_c.claim_revision),
+    )
+    .unwrap();
+    let mut pre_ok_req = pass_req(&nrid, "pre", "w-nc", Some(pre_c.claim_revision), true);
+    pre_ok_req.test_target = Some("t_ok".to_owned());
+    submit_req(&neng, pre_ok_req).unwrap();
+    let t1_p = claim_node(&neng, &nrid, "t1.prep", "w-nc", None, false, false, None).unwrap();
+    submit_req(
+        &neng,
+        pass_req(&nrid, "t1.prep", "w-nc", Some(t1_p.claim_revision), true),
+    )
+    .unwrap();
+    let t1_c = claim_node(&neng, &nrid, "t1.work", "w-nc", None, false, false, None).unwrap();
+    submit_req(
+        &neng,
+        pass_req(&nrid, "t1.work", "w-nc", Some(t1_c.claim_revision), true),
+    )
+    .unwrap();
+    let h_nc = claim_node(&neng, &nrid, "handoff", "w-nc", None, false, false, None).unwrap();
+    fs::remove_file(nroot.join("docs/milestones/AC-300.md")).unwrap();
+
+    let base_line = nstart
+        .run
+        .target_base
+        .as_deref()
+        .map(|b| format!("  target_base: {b}\n"))
+        .unwrap_or_default();
+    let commit_line = nstart
+        .run
+        .target_base_commit
+        .as_ref()
+        .map(|c| format!("  target_base_commit: {c}\n"))
+        .unwrap_or_default();
+    let mismatched_md = format!(
+        "---\nid: AC-300\ntitle: NoCommit Recovery\nstatus: completed\nclosure:\n  status: completed\n  closed_at: '2026-01-01T00:00:00Z'\n{base_line}{commit_line}---\n### task: t1\n```yaml\ntask_ref: t1\ntarget: work\nscope: [src/lib.rs]\n```\n"
+    );
+    for (label, content, drift_lib, expect_code) in [
+        ("bogus", "not valid spec frontmatter", false, ErrorCode::ExternalGitDrift),
+        ("wrong_id", "---\nid: AC-999\ntitle: Wrong\nstatus: completed\nclosure:\n  status: completed\n  closed_at: '2026-01-01T00:00:00Z'\n---\n# Wrong\n", false, ErrorCode::ExternalGitDrift),
+        ("mismatched_closure", mismatched_md.as_str(), false, ErrorCode::ExternalGitDrift),
+        ("immutable_drift", mismatched_md.as_str(), true, ErrorCode::TaskCandidateMismatch),
+    ] {
+        fs::write(nroot.join("docs/milestones/archive/AC-300.md"), content).unwrap();
+        if drift_lib {
+            fs::write(nroot.join("src/lib.rs"), "pub fn drifted_after_claim() {}\n").unwrap();
+        }
+        assert_eq!(submit_req(&neng, pass_req(&nrid, "handoff", "w-nc", Some(h_nc.claim_revision), true)).unwrap_err().code, expect_code, "{label}");
+    }
+
+    // 3. P7 seams (#25-state, #13, #15, #7, #16-usecases, #5, #2) on shared Git repo.
+    let p7_tmp = make_temp_dir("p7-seams");
+    let p7_root = p7_tmp.path();
+    let _ = init_git_repo(p7_root, "feat/p7");
+    fs::write(p7_root.join("src/a.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    fs::write(p7_root.join("src/b.rs"), "pub fn b() -> i32 { 2 }\n").unwrap();
+    git_ok(p7_root, &["add", "."]);
+    git_ok(p7_root, &["commit", "-m", "add src a and b"]);
+    let p7_p = write_profile(p7_root, "p7_base.yaml", "version: 2\ninherit: code\ngit: { isolation: worktree, worktrees: manual }\ncommands:\n  test:\n    command: \"true\"\n    test_filter: \"--filter {test}\"\n  check: { command: \"true\" }\n  lint: { command: \"true\" }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: command\n          command: test\n          save: snapshot\n          pass: review\n        - id: review\n          proof: none\n          need: [build]\n          save:\n            snapshot: { immutable: true }\n");
+    let p7_managed_p = write_profile(p7_root, "p7_managed.yaml", "version: 2\ninherit: none\ngit: { isolation: worktree, worktrees: managed }\ngates:\n  - id: tasks\n    swarm:\n      over: spec.tasks\n      gates:\n        - id: build\n          proof: none\n");
+    fs::create_dir_all(p7_root.join("docs/milestones")).unwrap();
+    fs::write(p7_root.join("docs/milestones/AC-700-seams.md"), "---\nid: AC-700\ntitle: P7 Seams\nstatus: active\n---\n### task: t1\n```yaml\ntask_ref: t1\nscope: [src/a.rs]\n```\n### task: t2\n```yaml\ntask_ref: t2\nscope: [src/b.rs]\n```\n").unwrap();
+
+    let p7_cfg = base_config(p7_root);
+    let (_, p7_prov) = build_provider_with_mock(&p7_cfg.modules);
+    let p7_eng = StateEngine::open(p7_cfg.clone(), p7_prov.clone()).unwrap();
+
+    let wt_s = start_run(
+        &p7_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-700-seams.md".to_owned()),
+            workflow: Some(p7_p.clone()),
+            worktree: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let disk_prof: ResolvedWorkflow = serde_yaml::from_str(
+        &fs::read_to_string(
+            p7_root
+                .join(".acdd/run")
+                .join(wt_s.run.run_id.as_str())
+                .join("profile.resolved.yaml"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (disk_prof.git.isolation, disk_prof.git.worktrees),
+        (IsolationMode::Worktree, WorktreeLifecycle::Managed)
+    );
+    let wt_t1_claim = claim_node(
+        &p7_eng,
+        wt_s.run.run_id.as_str(),
+        "t1.build",
+        "w-wt-1",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(wt_t1_claim.worktree.contains(".worktrees/"));
+    let wt_t2_claim = claim_node(
+        &p7_eng,
+        wt_s.run.run_id.as_str(),
+        "t2.build",
+        "w-wt-2",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    let wt_t2_path = PathBuf::from(&wt_t2_claim.worktree);
+    assert_ne!(wt_t1_claim.worktree, wt_t2_claim.worktree);
+    // Cross-checkout `--worktree` override MUST be rejected on both `verify` and `submit`
+    // before any `auto:lazy_scope` admission or trace publication.
+    fs::write(wt_t2_path.join("src/follower.rs"), "pub fn follower() {}\n").unwrap();
+    let cross_verify_err = p7_eng
+        .execute(StateCommand::Verify(acdd_state::usecases::VerifyReq {
+            run: Some(wt_s.run.run_id.as_str().to_owned()),
+            node: "t1.build".to_owned(),
+            worker_id: Some("w-wt-1".parse().unwrap()),
+            claim_revision: Some(wt_t1_claim.claim_revision),
+            test_target: None,
+            worktree: Some(wt_t2_path.clone()),
+        }))
+        .unwrap_err();
+    assert_eq!(cross_verify_err.code, ErrorCode::ExternalGitDrift);
+    let p7_reader = reader_for(&p7_cfg);
+    let wt_snap = p7_reader.load_run_graph(&wt_s.run.run_id).unwrap().unwrap();
+    assert!(
+        wt_snap
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "task:t1")
+            .unwrap()
+            .extended_scope
+            .is_empty(),
+        "cross-checkout verify override must not mutate t1 extended_scope"
+    );
+    assert!(
+        p7_reader
+            .latest_trace(
+                &wt_s.run.run_id,
+                "task:t1:build",
+                wt_t1_claim.claim_revision
+            )
+            .unwrap()
+            .is_none(),
+        "cross-checkout verify override must not publish a trace"
+    );
+    let mut cross_submit = pass_req(
+        wt_s.run.run_id.as_str(),
+        "t1.build",
+        "w-wt-1",
+        Some(wt_t1_claim.claim_revision),
+        false,
+    );
+    cross_submit.worktree = Some(wt_t2_path);
+    assert_eq!(
+        submit_req(&p7_eng, cross_submit).unwrap_err().code,
+        ErrorCode::ExternalGitDrift
+    );
+    clear_run(&p7_eng, wt_s.run.run_id.as_str());
+
+    let ip_s = start_run(
+        &p7_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-700-seams.md".to_owned()),
+            workflow: Some(p7_p),
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let ip_rid = ip_s.run.run_id.clone();
+
+    let mut unbound_cfg = p7_cfg.clone();
+    unbound_cfg.worktree = p7_root.join(".worktrees/unbound-checkout");
+    fs::create_dir_all(&unbound_cfg.worktree).unwrap();
+    assert_eq!(
+        StateQueryEngine::open_read_only(unbound_cfg, p7_prov.clone())
+            .unwrap()
+            .query(StateQuery::Status(StatusReq::default()))
+            .unwrap_err()
+            .code,
+        ErrorCode::RunSelectorAmbiguous
+    );
+
+    let mut tiny_cfg = p7_cfg.clone();
+    tiny_cfg.response_policy.max_output_bytes = 64;
+    // Show surfaces a context-preview assembly failure instead of dropping the preview.
+    let show_err = StateQueryEngine::open_read_only(tiny_cfg.clone(), p7_prov.clone())
+        .unwrap()
+        .query(StateQuery::Show(ShowReq {
+            run: Some(ip_rid.to_string()),
+            node: Some("t1.build".to_owned()),
+            ..ShowReq::default()
+        }))
+        .unwrap_err();
+    assert_eq!(
+        show_err.code,
+        ErrorCode::GuidanceBudgetExceeded,
+        "{show_err}"
+    );
+    let budget_eng = StateEngine::open(tiny_cfg, p7_prov.clone()).unwrap();
+    assert_eq!(
+        claim_node(
+            &budget_eng,
+            ip_rid.as_str(),
+            "t1.build",
+            "w-budget",
+            None,
+            false,
+            false,
+            None
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::GuidanceBudgetExceeded
+    );
+    let t1b_after_budget = reader_for(&p7_cfg)
+        .load_run_graph(&ip_rid)
+        .unwrap()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|n| n.node_id == "task:t1:build")
+        .unwrap();
+    assert_eq!(
+        (t1b_after_budget.status, t1b_after_budget.claim_revision),
+        (NodeStatus::Ready, 0)
+    );
+
+    let c1 = claim_node(
+        &p7_eng,
+        ip_rid.as_str(),
+        "t1.build",
+        "w-1",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+
+    verify_node(
+        &p7_eng,
+        ip_rid.as_str(),
+        "t1.build",
+        "w-1",
+        None,
+        Some(c1.claim_revision),
+    )
+    .unwrap();
+    submit_req(
+        &p7_eng,
+        pass_req(
+            ip_rid.as_str(),
+            "t1.build",
+            "w-1",
+            Some(c1.claim_revision),
+            true,
+        ),
+    )
+    .unwrap();
+    let r1 = claim_node(
+        &p7_eng,
+        ip_rid.as_str(),
+        "t1.review",
+        "w-rev1",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    fs::write(p7_root.join("src/a.rs"), "pub fn a() -> i32 { 999 }\n").unwrap();
+    assert_eq!(
+        submit_req(
+            &p7_eng,
+            pass_req(
+                ip_rid.as_str(),
+                "t1.review",
+                "w-rev1",
+                Some(r1.claim_revision),
+                true
+            )
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::TaskCandidateMismatch
+    );
+    assert_eq!(
+        reader_for(&p7_cfg)
+            .load_run_graph(&ip_rid)
+            .unwrap()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "task:t1:build")
+            .unwrap()
+            .status,
+        NodeStatus::Stale
+    );
+    clear_run(&p7_eng, ip_rid.as_str());
+
+    let mgr_s = start_run(
+        &p7_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-700-seams.md".to_owned()),
+            workflow: Some(p7_managed_p.clone()),
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let collide_wt = p7_root.join(format!(".worktrees/{}-t1", mgr_s.run.run_name));
+    fs::create_dir_all(&collide_wt).unwrap();
+    assert_eq!(
+        claim_node(
+            &p7_eng,
+            mgr_s.run.run_id.as_str(),
+            "t1.build",
+            "w-col",
+            None,
+            false,
+            false,
+            Some(collide_wt)
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ExternalGitDrift
+    );
+    clear_run(&p7_eng, mgr_s.run.run_id.as_str());
+
+    let start_col_wt = p7_root.join(".worktrees/start-col-run");
+    fs::create_dir_all(&start_col_wt).unwrap();
+    assert_eq!(
+        start_run(
+            &p7_eng,
+            StartReq {
+                spec_path: Some("docs/milestones/AC-700-seams.md".to_owned()),
+                run_name: Some(RunName::new("start-col-run").unwrap()),
+                workflow: Some(p7_managed_p),
+                worktree_path: Some(start_col_wt),
+                ..StartReq::default()
+            }
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ExternalGitDrift
+    );
+
+    // 4. Commit-mode preflight skip (#3), linked-worktree tombstone spec cleanup, and prune without archive.
+    let cskip_tmp = make_temp_dir("commit-preflight-skip");
+    let cs_root = cskip_tmp.path();
+    init_git_repo(cs_root, "main");
+    fs::create_dir_all(cs_root.join("docs/milestones/archive")).unwrap();
+    let cskip_p = write_profile(cs_root, "cskip.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ncommands:\n  fail_cmd: { command: \"false\" }\ngates:\n  - id: handoff\n    proof: command\n    command: fail_cmd\n    save:\n      handoff: { commit_scope: true, archive: true, prune: true }\n");
+    fs::write(
+        cs_root.join("docs/milestones/AC-310.md"),
+        "---\nid: AC-310\ntitle: Commit Preflight Skip\nstatus: planned\n---\n# Empty\n",
+    )
+    .unwrap();
+    git_ok(cs_root, &["add", "."]);
+    git_ok(cs_root, &["commit", "-m", "seed AC-310"]);
+    let cs_cfg = base_config(cs_root);
+    let (_, cs_prov) = build_provider_with_mock(&cs_cfg.modules);
+    let cs_eng = StateEngine::open(cs_cfg.clone(), cs_prov).unwrap();
+    let cs_s = start_run(
+        &cs_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-310.md".to_owned()),
+            workflow: Some(cskip_p.clone()),
+            in_place: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let cs_c = claim_node(
+        &cs_eng,
+        cs_s.run.run_id.as_str(),
+        "handoff",
+        "w-cs",
+        None,
+        false,
+        false,
+        None,
+    )
+    .unwrap();
+    fs::write(cs_root.join("docs/milestones/archive/AC-310.md"), "---\nid: AC-310\ntitle: Commit Preflight Skip\nstatus: completed\nclosure:\n  status: completed\n  closed_at: '2026-01-01T00:00:00Z'\n---\n").unwrap();
+    assert_eq!(
+        submit_req(
+            &cs_eng,
+            pass_req(
+                cs_s.run.run_id.as_str(),
+                "handoff",
+                "w-cs",
+                Some(cs_c.claim_revision),
+                true
+            )
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ExternalGitDrift
+    );
+    clear_run(&cs_eng, cs_s.run.run_id.as_str());
+
+    let prune_p = write_profile(cs_root, "prune_only.yaml", "version: 2\ninherit: none\ngit: { isolation: in_place, worktrees: manual }\ngates:\n  - id: handoff\n    proof: none\n    save:\n      handoff: { commit_scope: false, archive: false, prune: true }\n");
+    fs::write(
+        cs_root.join("docs/milestones/AC-NP.md"),
+        "---\nid: AC-NP\ntitle: Prune Without Archive\nstatus: planned\n---\n# Keep\n",
+    )
+    .unwrap();
+    let np_linked_wt = cs_root.join("np-linked-wt");
+    git_ok(
+        cs_root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/ac-np",
+            np_linked_wt.to_str().unwrap(),
+        ],
+    );
+    let np_linked_spec = np_linked_wt.join("docs/milestones/AC-NP.md");
+    fs::create_dir_all(np_linked_spec.parent().unwrap()).unwrap();
+    fs::write(
+        &np_linked_spec,
+        "---\nid: AC-NP\ntitle: Prune Without Archive\nstatus: planned\n---\n# Keep\n",
+    )
+    .unwrap();
+    let np_s = start_run(
+        &cs_eng,
+        StartReq {
+            spec_path: Some("docs/milestones/AC-NP.md".to_owned()),
+            workflow: Some(prune_p),
+            in_place: true,
+            ..StartReq::default()
+        },
+    )
+    .unwrap();
+    let np_c = claim_node(
+        &cs_eng,
+        np_s.run.run_id.as_str(),
+        "handoff",
+        "w-np",
+        None,
+        false,
+        false,
+        Some(np_linked_wt.clone()),
+    )
+    .unwrap();
+    let mut np_pass = pass_req(
+        np_s.run.run_id.as_str(),
+        "handoff",
+        "w-np",
+        Some(np_c.claim_revision),
+        true,
+    );
+    np_pass.worktree = Some(np_linked_wt);
+    submit_req(&cs_eng, np_pass).unwrap();
+    let np_tomb = reader_for(&cs_cfg)
+        .load_tombstone(&np_s.run.run_id)
+        .unwrap()
+        .unwrap();
+    assert!(!np_tomb
+        .cleanup_manifest
+        .iter()
+        .any(|e| e.kind == "spec_file"));
+    assert!(cs_root.join("docs/milestones/AC-NP.md").exists() && np_linked_spec.exists());
+}

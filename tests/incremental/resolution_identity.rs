@@ -4,7 +4,7 @@ use crate::common::Workspace;
 use acdd_index::db::{commitments, reader};
 use rusqlite::Connection;
 
-fn assert_cold_equivalent(workspace: &Workspace) {
+pub(super) fn assert_cold_equivalent(workspace: &Workspace) {
     let incremental = workspace.open();
     commitments::verify(&incremental).unwrap();
     let cold_path = workspace.path(".acdd/cold.sqlite");
@@ -41,7 +41,7 @@ fn assert_cold_equivalent(workspace: &Workspace) {
         assert_eq!(rows(&incremental, query), rows(&cold, query), "{query}");
     }
 }
-fn rows(conn: &Connection, sql: &str) -> Vec<String> {
+pub(super) fn rows(conn: &Connection, sql: &str) -> Vec<String> {
     conn.prepare(sql)
         .unwrap()
         .query_map([], |r| r.get(0))

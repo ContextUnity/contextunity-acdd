@@ -65,13 +65,24 @@ fn shared_server_constructor_keeps_cold_admission_in_the_workspace_cache() {
     assert!(global_copies(&cached).is_empty(), "{cached:?}");
 }
 
+fn assert_isolated_cache(workspace: &CacheFixture, directory: &std::path::Path, label: &str) {
+    let cached = entries(directory);
+    assert!(!cached.is_empty(), "{label}");
+    assert!(global_copies(&cached).is_empty(), "{label}: {cached:?}");
+    assert_eq!(workspace.isolated_symbol_count().unwrap(), 1, "{label}");
+}
+
+fn prepare_fallback_case(case: RebuildCause) -> (CacheFixture, std::path::PathBuf, &'static str) {
+    let workspace = CacheFixture::new();
+    workspace.prepare_fallback(case);
+    let directory = workspace.directory();
+    (workspace, directory, case.changed_path())
+}
+
 #[test]
 fn every_delta_rebuild_fallback_preserves_the_explicit_cache_directory() {
     for case in RebuildCause::ALL {
-        let workspace = CacheFixture::new();
-        workspace.prepare_fallback(case);
-        let directory = workspace.directory();
-        let changed = case.changed_path();
+        let (workspace, directory, changed) = prepare_fallback_case(case);
         let result = pipeline::delta_with_selection(
             workspace.root(),
             &workspace.db(),
@@ -81,10 +92,7 @@ fn every_delta_rebuild_fallback_preserves_the_explicit_cache_directory() {
         )
         .unwrap();
         assert!(result.is_object(), "{case:?}: {result}");
-        let cached = entries(&directory);
-        assert!(!cached.is_empty(), "{case:?}");
-        assert!(global_copies(&cached).is_empty(), "{case:?}: {cached:?}");
-        assert_eq!(workspace.isolated_symbol_count().unwrap(), 1);
+        assert_isolated_cache(&workspace, &directory, &format!("{case:?}"));
     }
 }
 
@@ -135,22 +143,13 @@ fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() 
 #[test]
 fn cli_delta_fallbacks_write_only_the_configured_workspace_cache() {
     for case in RebuildCause::ALL {
-        let workspace = CacheFixture::new();
-        workspace.prepare_fallback(case);
-        let directory = workspace.directory();
-        let changed = case.changed_path();
+        let (workspace, directory, changed) = prepare_fallback_case(case);
         let output = cli::run_cli_json(&workspace, &["delta", "--modified", changed]);
         crate::common::assertions::assert_command_succeeded(&output);
         assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .unwrap()
             .is_object());
-        let cached = entries(&directory);
-        assert!(!cached.is_empty(), "CLI {case:?}");
-        assert!(
-            global_copies(&cached).is_empty(),
-            "CLI {case:?}: {cached:?}"
-        );
-        assert_eq!(workspace.isolated_symbol_count().unwrap(), 1);
+        assert_isolated_cache(&workspace, &directory, &format!("CLI {case:?}"));
     }
 }
 

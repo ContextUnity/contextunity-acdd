@@ -41,6 +41,15 @@ required_skills:
 ```yaml
 task_ref: consolidate-v091-tests
 target: "Inventory the tests added or grown since v0.9.0, classify reachability (KEEP defensive | REWRITE | REMOVE), fold per-finding rows and duplicate fixture setups into existing contract matrices and shared harnesses, split >1500-line test monoliths along domain seams, record old test -> retained seam, and end with fewer tests and less test LOC than at milestone start"
+subtasks:
+  - subtask_ref: state-and-inline-tests
+    title: "Consolidate/split crates/acdd-state/tests/, crates/acdd-state/src/harness.rs inline #[cfg(test)], and src/ + crates/*/src/ inline tests below 1500 LOC (disjoint from tests/)"
+  - subtask_ref: acdd-and-mcp-tests
+    title: "Consolidate/split tests/acdd/ and tests/mcp/ below 1500 LOC (disjoint dirs; keep tests/mcp/cli.rs, tests/common, and root tests/*.rs intact until finalize-inventory-and-docs)"
+  - subtask_ref: core-query-linker-tests
+    title: "Consolidate/split tests/{core,incremental,commitment_integrity,query_context,linker,receivers,languages,framework_manifests}/ below 1500 LOC"
+  - subtask_ref: finalize-inventory-and-docs
+    title: "Sequential rollup: update tests/*.rs roots if split, verify 0 UNCERTAIN, <1500 LOC/file, baseline vs HEAD counts, old->retained map, reconcile 800-1600 rule in TESTS.md & tests/AGENTS.md"
 contract_revision: 1
 depends_on: []
 tags: [default]
@@ -63,6 +72,15 @@ status: planned
 ```yaml
 task_ref: speed-up-slow-tests
 target: "Replace wall-clock sleeps with readiness signals and explicit deadlines, move subprocess/Git/worktree fixtures that prove no process or isolation contract in-process on shared base state, and cut the mcp and languages binary run times"
+subtasks:
+  - subtask_ref: mcp-cli-and-transport
+    title: "Run before languages-and-manifests & core-acdd-and-state: move non-isolation CLI/MCP fixtures in tests/{common/{mod,cli,mcp_client,workspace}.rs,mcp.rs,mcp/} in-process and replace fixed sleeps"
+  - subtask_ref: languages-and-manifests
+    title: "After mcp-cli-and-transport (tests/common read-only): replace unnecessary cold disk builds in tests/{languages,framework_manifests}/ with in-memory harnesses or shared OnceLock<PersistedSnapshot>"
+  - subtask_ref: core-acdd-and-state
+    title: "After mcp-cli-and-transport (tests/common read-only): move non-isolation tests in tests/{core,query_context,acdd}/ and crates/acdd-state/tests/ in-process or to shared state and readiness waits"
+  - subtask_ref: timings-leaks-and-docs
+    title: "Sequential rollup: verify full suite green, measure mcp/languages/state_integration/core speedups vs baseline, check /tmp leaks==0, update TESTS.md"
 contract_revision: 1
 depends_on:
   - consolidate-v091-tests

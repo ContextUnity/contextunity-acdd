@@ -53,54 +53,22 @@ fn document_reference_identity_respects_workspace_and_match_tiers() {
         "src/claims.rs",
         "// documented ranges\npub fn alpha() {}\npub fn beta() {}\n",
     );
-    identity_ws.write(
-        "docs/exact-file.md",
-        "# Exact file\n[`target`](../src/provider.rs)\n",
-    );
-    identity_ws.write(
-        "docs/missing-file.md",
-        "# Missing file\n[`unique`](../src/absent.rs#L1)\n",
-    );
-    identity_ws.write(
-        "docs/unique-file.md",
-        "# Exact unique\n[`unique`](../src/unique.rs)\n",
-    );
-    identity_ws.write(
-        "docs/unlinked-unique.md",
-        "# Unlinked unique\nUse `unique` in this sentence.\n",
-    );
-    identity_ws.write(
-        "docs/ambiguous-unlinked.md",
-        "# Ambiguous unlinked\nUse `shared_target` without a file selector.\n",
-    );
-    identity_ws.write(
-        "docs/mixed-occurrences.md",
-        "# Mixed occurrences\n[`unique`](../src/unique.rs)\n[`unique`](../src/absent.rs#L1)\nUse `unique` here too.\n",
-    );
-    identity_ws.write(
-        "docs/module-identity.md",
-        "# Module identity\n[`src.unique`](../src/unique.rs)\n",
-    );
-    identity_ws.write(
-        "docs/path-tier.md",
-        "# Path tier\n[`target`](../src/provider.rs#L1)\n",
-    );
-    identity_ws.write(
-        "docs/unsafe-file.md",
-        "# Unsafe path\n[`unique`](../../outside.rs#L1)\n",
-    );
-    identity_ws.write(
-        "docs/qualified.md",
-        "# Qualified\n[`src.qualified.inner.live`](../src/qualified.rs#L2)\n",
-    );
-    identity_ws.write(
-        "docs/qualified-priority.md",
-        "# Qualified priority\n[`src.qualified.inner.live`](../src/qualified.rs#L1)\n[`src::qualified::inner::live`](../src/qualified.rs#L1)\n",
-    );
-    identity_ws.write(
-        "docs/suffix-only.md",
-        "# Suffix only\n[`suffix_only.leaf`](../src/qualified.rs)\n[`suffix_only::leaf`](../src/qualified.rs)\n",
-    );
+    for (path, body) in [
+        ("docs/exact-file.md", "# Exact file\n[`target`](../src/provider.rs)\n"),
+        ("docs/missing-file.md", "# Missing file\n[`unique`](../src/absent.rs#L1)\n"),
+        ("docs/unique-file.md", "# Exact unique\n[`unique`](../src/unique.rs)\n"),
+        ("docs/unlinked-unique.md", "# Unlinked unique\nUse `unique` in this sentence.\n"),
+        ("docs/ambiguous-unlinked.md", "# Ambiguous unlinked\nUse `shared_target` without a file selector.\n"),
+        ("docs/mixed-occurrences.md", "# Mixed occurrences\n[`unique`](../src/unique.rs)\n[`unique`](../src/absent.rs#L1)\nUse `unique` here too.\n"),
+        ("docs/module-identity.md", "# Module identity\n[`src.unique`](../src/unique.rs)\n"),
+        ("docs/path-tier.md", "# Path tier\n[`target`](../src/provider.rs#L1)\n"),
+        ("docs/unsafe-file.md", "# Unsafe path\n[`unique`](../../outside.rs#L1)\n"),
+        ("docs/qualified.md", "# Qualified\n[`src.qualified.inner.live`](../src/qualified.rs#L2)\n"),
+        ("docs/qualified-priority.md", "# Qualified priority\n[`src.qualified.inner.live`](../src/qualified.rs#L1)\n[`src::qualified::inner::live`](../src/qualified.rs#L1)\n"),
+        ("docs/suffix-only.md", "# Suffix only\n[`suffix_only.leaf`](../src/qualified.rs)\n[`suffix_only::leaf`](../src/qualified.rs)\n"),
+    ] {
+        identity_ws.write(path, body);
+    }
     identity_ws.write(
         "docs/multi-claim.md",
         "# Multi claim\n[`alpha` and `beta`](../src/claims.rs#L1)\n",
