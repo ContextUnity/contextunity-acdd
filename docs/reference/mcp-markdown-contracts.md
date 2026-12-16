@@ -37,7 +37,7 @@ mismatch warnings) remain visible. Parity checks separately assert the exact
 emitted envelope or its permitted absence, then normalize only that exact
 top-level block before comparing domain Markdown or parsed JSON. Preserve nested
 and arbitrary domain freshness fields. Compact Markdown omits `file://` URIs by
-default (`response.file_uris: false`, default `page_size: 12`, default
+default (`response.file_uris: false`, default `page_size: 20`, default
 `max_body_lines: 100`) to hold routine navigation payloads under the `< 4 KiB`
 inline threshold; pass `file_uris: true` or `detail: "full"` to opt into
 workspace-confined `file:///` links.

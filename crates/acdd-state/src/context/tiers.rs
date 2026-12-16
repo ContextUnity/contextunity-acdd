@@ -322,10 +322,19 @@ fn is_blackboard_relevant_to_node(item: &BlackboardRecord, node: &GateNodeRecord
         })
 }
 
+fn is_budget_decision_payload(trimmed: &str) -> bool {
+    trimmed.starts_with("BUDGET_OVERRIDE:")
+        || BlackboardRecord::parse_numeric_budget_approval(trimmed).is_some()
+}
+
 fn blackboard_dedup_key(item: &BlackboardRecord) -> (String, String) {
     let trimmed = item.payload.trim();
-    if item.topic == BlackboardTopic::Decisions && trimmed.starts_with("BUDGET_OVERRIDE:") {
-        let scope_key = match item.node_id.as_deref() {
+    if item.topic == BlackboardTopic::Decisions && is_budget_decision_payload(trimmed) {
+        let scope_key = match item
+            .node_id
+            .as_deref()
+            .or(item.recipient_node_id.as_deref())
+        {
             Some(nid) if nid.starts_with("task:") => {
                 let rest = &nid["task:".len()..];
                 let task_part = rest.split(':').next().unwrap_or(rest);
@@ -667,7 +676,8 @@ pub(super) fn apply_tier6_context_lenses(
         let effective_base = lens_effective_base(resp, *running_bytes, qualified_lens);
         let remaining = optional_target_cap.saturating_sub(effective_base);
         if remaining == 0 {
-            budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
+            omit(resp, running_bytes, qualified_lens)?;
+            budget_exhausted = true;
             continue;
         }
         let remaining_lenses = req.gate.context.len().saturating_sub(idx).max(1);
@@ -685,6 +695,9 @@ pub(super) fn apply_tier6_context_lenses(
             continue;
         }
         if is_exhausted_items_lens(&val) {
+            // Do not abort subsequent smaller lenses when a single oversized lens
+            // cannot fit into `lens_budget`; only stop early if `omit_context_lens`
+            // itself signals cap exhaustion by reclaiming earlier items.
             budget_exhausted = omit(resp, running_bytes, qualified_lens)?;
             continue;
         }

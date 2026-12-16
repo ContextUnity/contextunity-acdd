@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- **Recalibrated context, reader, shield, and paging budgets**: Raised `CLAIM_DEFAULT_MAX_BYTES` (`10,000` → `24,576` / `24 KiB`), `CLAIM_FULL_MAX_BYTES` (`32,768` → `49,152` / `48 KiB`), Tier 5 blackboard limits (`MAX_BLACKBOARD_ITEMS` `6` → `8`, `MAX_BLACKBOARD_CHARS` `220` → `600`), subtask projection/evidence caps (`1,024` → `2,048` and `512` → `1,536`), `READ_DEFAULT_MAX_INLINE_BYTES` (`9,000` → `20,480` / `20 KiB`), `PRE_EDIT_SHIELD_MAX_BYTES` (`250` → `512`), and `ResponsePolicy` default `page_size` (`12` → `20`).
+- **Tier 6 lens packing, `code.review_signals` priority, and numeric budget decision dedup**: Stopped Tier 6 context lens assembly from aborting subsequent smaller lenses when a single oversized lens cannot fit its slice (stopping early only when `remaining == 0` or `omit_context_lens` reclaims on cap exhaustion), moved `code.review_signals` ahead of heavy code lenses on `tasks.review` in the embedded `code` workflow, and extended Tier 5 blackboard deduplication to collapse repeated numeric `{"approved_max_net_loc": N}` / `approved_budget: N` decisions per task scope.
+
 ## [0.9.1] - 2026-12-16
 
 ### Added

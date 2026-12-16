@@ -312,7 +312,8 @@ fn latest_container_budget_approval(
                     .is_some_and(|nid| is_budget_target_of(node, nid))
         })
         .filter_map(|item| {
-            let approved = parse_numeric_budget_approval(&item.payload)?;
+            let approved =
+                crate::types::BlackboardRecord::parse_numeric_budget_approval(&item.payload)?;
             Some(((item.created_at, item.id), item.author, approved))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
@@ -360,7 +361,7 @@ pub(crate) fn is_unbound_budget_approval(
     payload: &str,
     target: Option<&str>,
 ) -> bool {
-    parse_numeric_budget_approval(payload).is_some()
+    crate::types::BlackboardRecord::parse_numeric_budget_approval(payload).is_some()
         && !target.is_some_and(|target| {
             snapshot.nodes.iter().any(|node| {
                 is_budget_target_of(node, target)
@@ -371,19 +372,3 @@ pub(crate) fn is_unbound_budget_approval(
         })
 }
 
-/// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line; anything else is not an approval.
-fn parse_numeric_budget_approval(payload: &str) -> Option<i64> {
-    const TEXT_PREFIX: &str = "approved_budget:";
-    let trimmed = payload.trim();
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        return val
-            .get("approved_max_net_loc")
-            .and_then(serde_json::Value::as_i64);
-    }
-    trimmed.lines().find_map(|raw_line| {
-        let line = raw_line.trim();
-        line.get(..TEXT_PREFIX.len())
-            .filter(|head| head.eq_ignore_ascii_case(TEXT_PREFIX))?;
-        line[TEXT_PREFIX.len()..].trim().parse::<i64>().ok()
-    })
-}

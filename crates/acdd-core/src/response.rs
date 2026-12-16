@@ -264,7 +264,7 @@ impl Default for ResponsePolicy {
     fn default() -> Self {
         Self {
             detail: Detail::Compact,
-            page_size: 12,
+            page_size: 20,
             max_output_bytes: MAX_OUTPUT_BYTES,
             file_uris: false,
             source_context: SourceContextPolicy::default(),
@@ -422,7 +422,7 @@ impl SourceOptions {
 fn source_preview_line_budgets_are_clamped() {
     let mut failures = Vec::new();
     let policy = ResponsePolicy::default();
-    assert_eq!(policy.page_size, 12);
+    assert_eq!(policy.page_size, 20);
     assert!(!policy.file_uris);
     for (requested, expected) in [
         (None, 100),

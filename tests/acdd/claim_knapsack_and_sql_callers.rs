@@ -225,7 +225,7 @@ fn sample_claim_request(
         reserved_task_scopes: Vec::new(),
         response_max_bytes,
         hard_max_bytes: None,
-        full_detail: response_max_bytes > 10_000,
+        full_detail: response_max_bytes > 24_576,
         proof_pointers: Vec::new(),
     }
 }
@@ -683,7 +683,8 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         RejectionFindings, RejectionKind,
     };
     use acdd_state::usecases::{ClaimReq, StartReq, StateCommand, StateCommandOutput, StateEngine};
-    const COMPACT_CLAIM_MAX_BYTES: usize = 10_000;
+    const COMPACT_CLAIM_MAX_BYTES: usize = 24_576;
+    const FULL_CLAIM_MAX_BYTES: usize = 49_152;
 
     let ws = crate::common::Workspace::new();
     let root = ws.root();
@@ -784,7 +785,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         ],
         vec!["src/api.rs".to_owned()],
         "Verify compact claim",
-        32_768,
+        FULL_CLAIM_MAX_BYTES,
     );
     direct_req.unresolved_findings = Some(RejectionFindings {
         kind: RejectionKind::defect(),
@@ -808,7 +809,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
             author: "builder".to_owned(),
             topic: BlackboardTopic::Notes,
             status: BlackboardStatus::Open,
-            payload: format!("bb-{i}: {}", "x".repeat(300)),
+            payload: format!("bb-{i}: {}", "x".repeat(700)),
             created_at: "2026-11-26T10:00:00.000Z".to_owned(),
             mentions: Vec::new(),
             thread_id: None,
@@ -872,7 +873,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
             vec!["code.symbols".to_owned()],
             gate_scope,
             "Investigate unrelated target description",
-            10_000,
+            COMPACT_CLAIM_MAX_BYTES,
         );
         cold_req.pre_task_slice = Some(json!({
             "cited_symbols": ["hot_api"],
@@ -906,7 +907,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         vec!["code.tests".to_owned()],
         vec!["src/api.rs".to_owned(), "tests/**".to_owned()],
         "Verify compact claim",
-        32_768,
+        FULL_CLAIM_MAX_BYTES,
     );
     let tests_assembled = GateContextAssembler::assemble(&tests_req, &provider, None).unwrap();
     let test_items = tests_assembled.context_lenses["code.tests"]["items"]
@@ -933,7 +934,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     assert!(md.contains("(+2 more)"), "{md}");
     assert!(md.contains("... (+2 more)"), "{md}");
 
-    // Blackboard bounded at 6 x 220 chars while keeping Tier 2 findings intact,
+    // Blackboard bounded at 8 x 600 chars while keeping Tier 2 findings intact,
     // and omission count recorded when shown < relevant_total.
     assert_eq!(assembled.blackboard.len(), MAX_BLACKBOARD_ITEMS);
     for item in &assembled.blackboard {
@@ -944,10 +945,10 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     }
     assert!(assembled
         .omitted_sections
-        .contains(&"blackboard (4 of 10 omitted)".to_owned()));
+        .contains(&"blackboard (2 of 10 omitted)".to_owned()));
     assert!(assembled.unresolved_findings.is_some());
 
-    // 2. StateEngine ClaimReq::detail: default Compact <= 10,000 bytes vs opt-in Full <= 32,768 bytes.
+    // 2. StateEngine ClaimReq::detail: default Compact <= 24 KiB vs opt-in Full <= 48 KiB.
     let repo_profile_src =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".acdd/workflows/default.yaml");
     let profile_text = std::fs::read_to_string(&repo_profile_src).unwrap();
@@ -991,7 +992,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         other => panic!("unexpected start: {other:?}"),
     };
     let rid = started.run.run_id.to_string();
-    for i in 1..=8 {
+    for i in 1..=10 {
         engine
             .execute(StateCommand::BlackboardPost(
                 acdd_state::usecases::BlackboardPostReq {
@@ -1002,7 +1003,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
                     gate: Some("build".to_owned()),
                     author: "coord".to_owned(),
                     topic: BlackboardTopic::Decisions,
-                    payload: format!("decision-{i}: {}", "d".repeat(260)),
+                    payload: format!("decision-{i}: {}", "d".repeat(660)),
                 },
             ))
             .unwrap();
@@ -1037,7 +1038,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     assert!(
         compact_claim
             .omitted_sections
-            .contains(&"blackboard (2 of 8 omitted)".to_owned()),
+            .contains(&"blackboard (2 of 10 omitted)".to_owned()),
         "{:?}",
         compact_claim.omitted_sections
     );
@@ -1046,18 +1047,21 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         "{compact_md}"
     );
 
-    // Oversized compact Tier 1 (> 10,000, within 32,768 hard cap) degrades gracefully instead of GuidanceBudgetExceeded.
+    // Oversized compact Tier 1 (> 24 KiB, within 48 KiB hard cap) degrades gracefully instead of GuidanceBudgetExceeded.
     let mut soft_req = direct_req.clone();
     soft_req.full_detail = false;
     soft_req.response_max_bytes = COMPACT_CLAIM_MAX_BYTES;
-    soft_req.hard_max_bytes = Some(32_768);
+    soft_req.hard_max_bytes = Some(FULL_CLAIM_MAX_BYTES);
     soft_req.gate.guidance.push(GateGuidanceRef::Inline(
         acdd_state::workflow::schema::InlineGuidance {
-            inline: "x".repeat(10_400),
+            inline: "x".repeat(COMPACT_CLAIM_MAX_BYTES + 400),
         },
     ));
     let degraded = GateContextAssembler::assemble(&soft_req, &provider, None).unwrap();
-    assert!(degraded.total_bytes > COMPACT_CLAIM_MAX_BYTES && degraded.total_bytes <= 32_768);
+    assert!(
+        degraded.total_bytes > COMPACT_CLAIM_MAX_BYTES
+            && degraded.total_bytes <= FULL_CLAIM_MAX_BYTES
+    );
     assert!(degraded
         .omitted_sections
         .contains(&"unresolved_findings".to_owned()));
@@ -1085,11 +1089,11 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
         StateCommandOutput::Claim(resp) => *resp,
         other => panic!("unexpected full claim: {other:?}"),
     };
-    assert!(full_claim.total_bytes <= 32_768);
+    assert!(full_claim.total_bytes <= FULL_CLAIM_MAX_BYTES);
     assert!(full_claim.total_bytes >= compact_claim.total_bytes);
     drop(engine);
 
-    // 3. CLI `acdd claim` parity: default (`compact`) <= 10,000 bytes, explicit `--detail compact|full`,
+    // 3. CLI `acdd claim` parity: default (`compact`) <= 24 KiB, explicit `--detail compact|full`,
     // and invalid `--detail` rejected.
     let cli_default = crate::common::cli::run_cli_json(
         &ws,
@@ -1143,7 +1147,7 @@ fn compact_claim_budget_detail_and_lens_compaction_matrix() {
     let cli_full_val: Value = serde_json::from_slice(&cli_full.stdout).unwrap();
     let cli_full_bytes =
         crate::common::assertions::json_usize(&cli_full_val["Claim"]["total_bytes"]);
-    assert!(cli_full_bytes <= 32_768);
+    assert!(cli_full_bytes <= FULL_CLAIM_MAX_BYTES);
     assert!(cli_full_bytes >= cli_default_bytes);
 
     let cli_bad_detail = crate::common::cli::run_cli_json(

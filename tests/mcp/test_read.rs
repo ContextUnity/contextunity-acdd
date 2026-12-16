@@ -1313,7 +1313,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     }
     let single_long = format!(
         "pub fn oversized() -> &'static str {{ \"{}\" }}\n",
-        "z".repeat(10_000)
+        "z".repeat(22_000)
     );
     let w = Workspace::with_files(&[
         ("acdd.yaml", "preset: minimal\nroots: [.]\n"),
@@ -1322,7 +1322,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     ]);
     let mut client = McpTestHarness::new(&w).expect("MCP initialize");
 
-    // 1. Default inline read (`line_count: 300`) stays <= 9,000 bytes in both Markdown and JSON,
+    // 1. Default inline read (`line_count: 300`) stays <= 20,480 bytes in both Markdown and JSON,
     // emits exact `next_start_line`, and paginates losslessly across the entire file.
     let mut start_line = 1usize;
     let mut reconstructed = String::new();
@@ -1340,7 +1340,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
             )
             .expect("MCP markdown read");
         assert_ne!(md_resp["result"]["isError"], true, "{md_resp}");
-        assert!(md_bytes <= 9_000, "markdown frame was {md_bytes} bytes");
+        assert!(md_bytes <= 20_480, "markdown frame was {md_bytes} bytes");
         let md_text = md_resp["result"]["content"][0]["text"].as_str().unwrap();
 
         let (json_bytes, json_resp) = client
@@ -1356,7 +1356,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
             )
             .expect("MCP json read");
         assert_ne!(json_resp["result"]["isError"], true, "{json_resp}");
-        assert!(json_bytes <= 9_000, "json frame was {json_bytes} bytes");
+        assert!(json_bytes <= 20_480, "json frame was {json_bytes} bytes");
         let payload = crate::common::assertions::mcp_payload(&json_resp);
         reconstructed.push_str(payload["content"].as_str().unwrap());
         pages += 1;
@@ -1378,12 +1378,12 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         }
     }
     assert!(
-        pages >= 3,
-        "expected multiple <= 9,000-byte pages, got {pages}"
+        pages >= 2,
+        "expected multiple <= 20,480-byte pages, got {pages}"
     );
     assert_eq!(reconstructed, big_lines);
 
-    // 2. `detail="full"` preserves > 9,000-byte slices.
+    // 2. `detail="full"` preserves > 20,480-byte slices.
     let full = read_tool(
         &mut client,
         json!({"path": "src/big.rs", "mode": "raw", "line_count": 300, "detail": "full"}),
@@ -1407,14 +1407,14 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     assert_eq!(long_ok["content"], single_long);
 
     // 4. Exact JSON-escape byte accounting (tabs/quotes/backslashes/control chars) + CLI `--detail` parity:
-    let tabs_long = format!("{}\n", "\t".repeat(8_000));
+    let tabs_long = format!("{}\n", "\t".repeat(12_000));
     let mut tabs_multi = String::new();
-    for i in 1..=120 {
+    for i in 1..=180 {
         tabs_multi.push_str(&format!("\"\\\x07{i:03}{}\n", "\t".repeat(75)));
     }
     let batch_body: Vec<String> = (1..=3)
         .map(|b| {
-            (1..=45)
+            (1..=90)
                 .map(|l| {
                     format!(
                         "pub fn batch_{b}_{l:02}() -> &'static str {{ \"{}\"; }}\n",
@@ -1440,7 +1440,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
     let (tabs_multi_json_bytes, tabs_multi_json) = client
         .call(
             "acdd_read",
-            json!({"path": "src/tabs_multi.txt", "mode": "raw", "line_count": 150, "format": "json"}),
+            json!({"path": "src/tabs_multi.txt", "mode": "raw", "line_count": 200, "format": "json"}),
         )
         .expect("MCP json read");
     assert_ne!(
@@ -1448,8 +1448,8 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         "{tabs_multi_json}"
     );
     assert!(
-        tabs_multi_json_bytes <= 9_000,
-        "escaped tabs JSON frame exceeded 9,000: {tabs_multi_json_bytes}"
+        tabs_multi_json_bytes <= 20_480,
+        "escaped tabs JSON frame exceeded 20,480: {tabs_multi_json_bytes}"
     );
     let tabs_multi_payload = crate::common::assertions::mcp_payload(&tabs_multi_json);
     assert_eq!(
@@ -1463,7 +1463,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         crate::common::cli::run_cli_json(&w, &["read", "src/tabs_long.txt", "--mode", "raw"]);
     assert!(
         !cli_tabs_err.status.success(),
-        "8,000-tab line must fail closed on default CLI read, got stdout len {}",
+        "12,000-tab line must fail closed on default CLI read, got stdout len {}",
         cli_tabs_err.stdout.len()
     );
     let cli_tabs_full = crate::common::cli::run_cli_json(
@@ -1493,14 +1493,14 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
             "--mode",
             "raw",
             "--line-count",
-            "150",
+            "200",
             "--detail",
             "compact",
         ],
     );
     assert!(cli_multi_compact.status.success());
     assert!(
-        cli_multi_compact.stdout.len() <= 9_000,
+        cli_multi_compact.stdout.len() <= 20_480,
         "CLI compact JSON read was {} bytes",
         cli_multi_compact.stdout.len()
     );
@@ -1521,7 +1521,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         ],
     );
     assert!(cli_big_full.status.success());
-    assert!(cli_big_full.stdout.len() > 9_000);
+    assert!(cli_big_full.stdout.len() > 20_480);
     let cli_big_full_val: Value = serde_json::from_slice(&cli_big_full.stdout).unwrap();
     assert_eq!(cli_big_full_val["content"], big_lines);
 
@@ -1529,7 +1529,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         crate::common::cli::run_cli_json(&w, &["read", "src/big.rs", "--detail", "invalid"]);
     assert!(!cli_invalid_detail.status.success());
 
-    // 5. Batch reads (`paths`) enforce <= 9,000-byte aggregate cap with continuation metadata,
+    // 5. Batch reads (`paths`) enforce <= 20,480-byte aggregate cap with continuation metadata,
     // resume losslessly, fail closed when first item cannot fit, and expand with `detail="full"`.
     let batch_paths = ["src/b1.rs", "src/b2.rs", "src/b3.rs"];
     let (batch_md_bytes, batch_md) = client
@@ -1540,7 +1540,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         .expect("MCP batch markdown");
     assert_ne!(batch_md["result"]["isError"], true, "{batch_md}");
     assert!(
-        batch_md_bytes <= 9_000,
+        batch_md_bytes <= 20_480,
         "batch markdown frame was {batch_md_bytes} bytes"
     );
     let batch_md_text = batch_md["result"]["content"][0]["text"].as_str().unwrap();
@@ -1558,7 +1558,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         .expect("MCP batch json");
     assert_ne!(batch_json["result"]["isError"], true, "{batch_json}");
     assert!(
-        batch_json_bytes <= 9_000,
+        batch_json_bytes <= 20_480,
         "batch json frame was {batch_json_bytes} bytes"
     );
     let batch_payload = crate::common::assertions::mcp_payload(&batch_json);
@@ -1591,7 +1591,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         "{batch_oversized_err}"
     );
 
-    // 6. Metadata-oversized batch (700 paths) stays <= 9,000 bytes with forward continuation,
+    // 6. Metadata-oversized batch (700 paths) stays <= 20,480 bytes with forward continuation,
     // and a 30,001-tab line whose JSON escaping exceeds 48 KiB fails closed on both surfaces
     // with a `detail`/`search` hint.
     std::fs::write(w.path("src/tiny.txt"), "ok\n").unwrap();
@@ -1601,7 +1601,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         .expect("MCP 700-path markdown");
     assert_ne!(many_md["result"]["isError"], true, "{many_md}");
     assert!(
-        many_md_bytes <= 9_000,
+        many_md_bytes <= 20_480,
         "700-path compact batch markdown frame was {many_md_bytes} bytes"
     );
 
@@ -1613,7 +1613,7 @@ fn acdd_read_inline_budget_and_next_start_line_continuation_matrix() {
         .expect("MCP 700-path json");
     assert_ne!(many_json["result"]["isError"], true, "{many_json}");
     assert!(
-        many_json_bytes <= 9_000,
+        many_json_bytes <= 20_480,
         "700-path compact batch json frame was {many_json_bytes} bytes"
     );
     let many_payload = crate::common::assertions::mcp_payload(&many_json);

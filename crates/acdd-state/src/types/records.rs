@@ -357,6 +357,26 @@ pub struct BlackboardRecord {
     pub seq: i64,
 }
 
+impl BlackboardRecord {
+    /// Parse `{"approved_max_net_loc": N, ...}` or an `approved_budget: N` line;
+    /// anything else (including JSON without an integer `approved_max_net_loc`) is not an approval.
+    pub(crate) fn parse_numeric_budget_approval(payload: &str) -> Option<i64> {
+        const TEXT_PREFIX: &str = "approved_budget:";
+        let trimmed = payload.trim();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            return val
+                .get("approved_max_net_loc")
+                .and_then(serde_json::Value::as_i64);
+        }
+        trimmed.lines().find_map(|raw_line| {
+            let line = raw_line.trim();
+            line.get(..TEXT_PREFIX.len())
+                .filter(|head| head.eq_ignore_ascii_case(TEXT_PREFIX))?;
+            line[TEXT_PREFIX.len()..].trim().parse::<i64>().ok()
+        })
+    }
+}
+
 /// Row representation for the `run_tombstones` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunTombstoneRecord {

@@ -79,7 +79,7 @@ fn analyze_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 #[derive(Default, Deserialize, JsonSchema)]
 /// Shared pagination, detail, worktree, and format parameters.
 pub struct PageInput {
-    /// Items per page (1..=100; default 12).
+    /// Items per page (1..=100; default 20).
     pub limit: Option<usize>,
     #[serde(default)]
     /// Zero-based item offset.
@@ -883,7 +883,7 @@ pub struct StateInput {
     pub include_profile: Option<bool>,
     /// Include parsed JSON payloads for persisted gate artifacts (`proof | findings | receipt | all`) on `show`.
     pub artifact: Option<acdd_state::usecases::ArtifactSelector>,
-    /// Context detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB) on `context`.
+    /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB) on `context`.
     pub detail: Option<acdd_core::response::Detail>,
     /// Optional container cursor filter (`swarm_claim`, `swarm_pulse`, `swarm_wait`).
     pub container: Option<String>,
@@ -915,7 +915,7 @@ pub struct ClaimInput {
     pub steal_remote: bool,
     /// Worktree selector.
     pub worktree: Option<String>,
-    /// Context detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB).
+    /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB).
     #[serde(default)]
     pub detail: Option<Detail>,
     /// Output format: markdown (default) or json.

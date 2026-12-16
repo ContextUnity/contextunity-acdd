@@ -246,7 +246,7 @@ pub enum Command {
         /// Optional worker filter when auto-selecting the active gate.
         #[arg(long, alias = "worker-id")]
         worker: Option<String>,
-        /// Context detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB).
+        /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB).
         #[arg(long)]
         detail: Option<String>,
     },
@@ -313,7 +313,7 @@ pub enum Command {
         /// Explicit worktree path override.
         #[arg(long)]
         worktree: Option<PathBuf>,
-        /// Context detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB).
+        /// Context detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB).
         #[arg(long)]
         detail: Option<String>,
     },
@@ -592,7 +592,7 @@ pub enum Command {
         /// Symbol leading context lines.
         #[arg(long)]
         leading_lines: Option<usize>,
-        /// Response detail (`compact` default <= 9,000 bytes inline, or `full`).
+        /// Response detail (`compact` default <= 20 KiB inline, or `full`).
         #[arg(long)]
         detail: Option<String>,
     },
