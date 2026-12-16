@@ -1,12 +1,9 @@
 use crate::common::Workspace;
-use std::process::{Command, Output};
+use std::ffi::OsString;
+use std::process::Output;
 
 fn check(workspace: &Workspace) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut cmd)
-        .args(["docs", "check", "--root"])
-        .arg(workspace.root());
-    cmd.output().unwrap()
+    crate::common::cli::run_cli(workspace, &["docs", "check"])
 }
 
 #[test]
@@ -217,11 +214,14 @@ fn json_output_reports_success_and_failure() {
     let workspace = Workspace::new();
     workspace.write("README.md", "# Home\n");
     let run_json = |root: &std::path::Path| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        crate::common::isolate_acdd_env(&mut cmd)
-            .args(["docs", "check", "--format", "json", "--root"])
-            .arg(root);
-        cmd.output().unwrap()
+        crate::common::cli::run_cli_args(&[
+            OsString::from("docs"),
+            OsString::from("check"),
+            OsString::from("--format"),
+            OsString::from("json"),
+            OsString::from("--root"),
+            root.as_os_str().to_os_string(),
+        ])
     };
     let output = run_json(workspace.root());
     assert!(output.status.success());

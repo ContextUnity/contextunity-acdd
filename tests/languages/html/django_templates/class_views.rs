@@ -2,23 +2,25 @@ use super::*;
 
 #[test]
 fn django_cbv_attributes_link_only_unique_templates_and_models() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
-        "pyproject.toml",
-        "[project]\nname='django-cbv'\ndependencies=['django']\n",
-    );
-    workspace.write("app/models.py", "from django.db import models\nclass Product(models.Model):\n    pass\nclass Duplicate(models.Model):\n    pass\n");
-    workspace.write(
-        "other/models.py",
-        "from django.db import models\nclass Duplicate(models.Model):\n    pass\n",
-    );
     let views_source = "from app.models import Product, Missing, Duplicate\nfrom other.models import Duplicate\n\nclass ProductView:\n    template_name = 'products/detail.html'\n    model = Product\n\nclass MissingTemplateView:\n    template_name = 'missing.html'\n    model = Product\n\nclass DuplicateTemplateView:\n    template_name = 'products/duplicate.html'\n    model = Product\n\nclass MissingModelView:\n    template_name = 'products/detail.html'\n    model = Missing\n\nclass DuplicateModelView:\n    template_name = 'products/detail.html'\n    model = Duplicate\n\nclass DynamicView:\n    template_name = choose_template()\n    model = choose_model()\n";
-    workspace.write("app/views.py", views_source);
-    workspace.write("app/templates/products/detail.html", "<p>Detail</p>\n");
-    workspace.write("app/templates/products/duplicate.html", "<p>First</p>\n");
-    workspace.write("other/templates/products/duplicate.html", "<p>Second</p>\n");
-
-    let conn = workspace.build_and_open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "pyproject.toml",
+            "[project]\nname='django-cbv'\ndependencies=['django']\n",
+        ),
+        (
+            "app/models.py",
+            "from django.db import models\nclass Product(models.Model):\n    pass\nclass Duplicate(models.Model):\n    pass\n",
+        ),
+        (
+            "other/models.py",
+            "from django.db import models\nclass Duplicate(models.Model):\n    pass\n",
+        ),
+        ("app/views.py", views_source),
+        ("app/templates/products/detail.html", "<p>Detail</p>\n"),
+        ("app/templates/products/duplicate.html", "<p>First</p>\n"),
+        ("other/templates/products/duplicate.html", "<p>Second</p>\n"),
+    ]);
     let validity = validity_observations(&conn);
     validity.assert_valid();
     let product_view = node_id_observation(&conn, "app/views.py", "ProductView")

@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Default)]
-pub(in super::super) struct VirtualWorkspace {
+pub(crate) struct VirtualWorkspace {
     pub(in super::super) files: BTreeMap<String, String>,
 }
 
@@ -54,11 +54,24 @@ impl VirtualWorkspace {
         registry: &DependencyRegistry,
     ) -> anyhow::Result<Connection> {
         use acdd_core::config::Adapter;
+        let root = std::path::Path::new("/__acdd_virtual_workspace__");
+        let adapter = Adapter {
+            roots: vec![root.into()],
+            ..Default::default()
+        };
+        self.index_with_registry_and_adapter(registry, &adapter)
+    }
+
+    pub(in super::super) fn index_with_registry_and_adapter(
+        &self,
+        registry: &DependencyRegistry,
+        adapter: &acdd_core::config::Adapter,
+    ) -> anyhow::Result<Connection> {
         use acdd_index::models::FileEntry;
         let mut entries = Vec::new();
         let mut facts = BTreeMap::new();
         for (path, source) in &self.files {
-            if path.starts_with(".acdd/") {
+            if path.starts_with(".acdd/") || path == "acdd.yaml" {
                 continue;
             }
             let Some(profile) = languages::for_path(std::path::Path::new(path)) else {
@@ -90,15 +103,11 @@ impl VirtualWorkspace {
         let graph = linker::link_compact_with_typed_registry(&facts, None, None, registry);
         let mut conn = Connection::open_in_memory()?;
         let root = std::path::Path::new("/__acdd_virtual_workspace__");
-        let adapter = Adapter {
-            roots: vec![root.into()],
-            ..Default::default()
-        };
         writer::populate_owned(
             &mut conn,
             writer::PopulateOwnedParams {
                 root,
-                adapter: &adapter,
+                adapter,
                 entries: &entries,
                 facts,
                 graph: &graph,
@@ -112,5 +121,26 @@ impl VirtualWorkspace {
             },
         )?;
         Ok(conn)
+    }
+
+    pub(crate) fn index_in_memory(files: &[(&str, &str)]) -> Connection {
+        let vw = Self::from_files(files);
+        let manifests: Vec<_> = files
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with(".acdd/frameworks/")
+                    || languages::dependency_registry::is_dependency_manifest_filename(
+                        path.rsplit('/').next().unwrap_or(path),
+                    )
+            })
+            .copied()
+            .collect();
+        if manifests.is_empty() {
+            return vw
+                .index_with_registry(FrameworkHarness::bundled_registry())
+                .unwrap();
+        }
+        let harness = FrameworkHarness::from_manifests(&manifests).unwrap();
+        vw.index_with_registry(&harness.registry).unwrap()
     }
 }

@@ -14,7 +14,6 @@ use contextunity_acdd::state_bridge::build_domain_providers;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 fn open_engine(ws: &Workspace) -> StateEngine {
     let adapter = acdd_core::config::load_adapter(ws.root(), None).unwrap();
@@ -84,20 +83,18 @@ fn lint_all_dead_tails(root: &Path, db_path: &Path, custom_allow: Option<&Path>)
 
 /// Regenerates the dead-tails allow baseline through the operator CLI and returns its JSON report.
 fn write_allow_cli(root: &Path) -> Value {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut cmd)
-        .current_dir(root)
-        .args([
-            "lint",
-            "--categories",
-            "dead_tails",
-            "--severity",
-            "error",
-            "--write-allow",
-            "--format",
-            "json",
-        ]);
-    let cli_out = cmd.output().expect("spawn acdd lint --write-allow");
+    let cli_out = crate::common::cli::run_cli_args(&[
+        std::ffi::OsString::from("--root"),
+        root.as_os_str().to_os_string(),
+        std::ffi::OsString::from("lint"),
+        std::ffi::OsString::from("--categories"),
+        std::ffi::OsString::from("dead_tails"),
+        std::ffi::OsString::from("--severity"),
+        std::ffi::OsString::from("error"),
+        std::ffi::OsString::from("--write-allow"),
+        std::ffi::OsString::from("--format"),
+        std::ffi::OsString::from("json"),
+    ]);
     assert!(
         cli_out.status.success(),
         "acdd lint --write-allow failed: {}",

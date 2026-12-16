@@ -4,14 +4,13 @@ use crate::languages::harness::ExtractorHarness;
 #[cfg(feature = "lang-vue")]
 #[test]
 fn vue_compiler_macros_are_setup_scoped_and_lexically_shadowable() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "Macro.vue",
-        r#"<script>defineProps();</script><script data-note="a setup b">defineEmits();</script><script setup>defineEmits(); function defineModel() {} defineModel();</script>"#,
-    );
-    w.write("plain.js", "defineProps();");
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "Macro.vue",
+            r#"<script>defineProps();</script><script data-note="a setup b">defineEmits();</script><script setup>defineEmits(); function defineModel() {} defineModel();</script>"#,
+        ),
+        ("plain.js", "defineProps();"),
+    ]);
 
     let count = |expression: &str, status: &str| -> i64 {
         query_scalar(&conn, "SELECT count(*) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='Macro.vue' AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?1 AND status=?2", rusqlite::params![expression, status])
@@ -35,20 +34,20 @@ fn vue_compiler_macros_are_setup_scoped_and_lexically_shadowable() {
 #[cfg(feature = "lang-vue")]
 #[test]
 fn vue_setup_composable_callable_provenance() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "App.vue",
-        r#"<template>
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "App.vue",
+            r#"<template>
   <button @click="emit('save')">Save</button>
 </template>
 <script setup lang="ts">
 const emit = defineEmits(['save']);
 emit('save');
 </script>"#,
-    );
-    w.write(
-        "Unproven.vue",
-        r#"<script setup lang="ts">
+        ),
+        (
+            "Unproven.vue",
+            r#"<script setup lang="ts">
 function run(emit: (event: string) => void) {
   emit('local');
 }
@@ -58,21 +57,20 @@ changed = local;
 changed('change');
 emit('unbound');
 </script>"#,
-    );
-    w.write("Other.vue", "<script setup>emit('other');</script>");
-    w.write(
-        "MacroAlias.vue",
-        "<script setup>const customEmit = defineEmits(['save']); customEmit('save');</script>",
-    );
-    w.write("Reassigned.vue", "<script setup>const emit = defineEmits(['save']); const local = () => {}; emit = local; emit('save');</script>");
-    w.write("Duplicate.vue", "<script setup>const emit = defineEmits(['one']); const emit = defineEmits(['two']); emit('two');</script>");
-    w.write(
-        "Script.vue",
-        "<script>const emit = defineEmits(['save']); emit('ordinary');</script>",
-    );
-    w.write("plain.ts", "emit('plain');");
-    w.build();
-    let conn = w.open();
+        ),
+        ("Other.vue", "<script setup>emit('other');</script>"),
+        (
+            "MacroAlias.vue",
+            "<script setup>const customEmit = defineEmits(['save']); customEmit('save');</script>",
+        ),
+        ("Reassigned.vue", "<script setup>const emit = defineEmits(['save']); const local = () => {}; emit = local; emit('save');</script>"),
+        ("Duplicate.vue", "<script setup>const emit = defineEmits(['one']); const emit = defineEmits(['two']); emit('two');</script>"),
+        (
+            "Script.vue",
+            "<script>const emit = defineEmits(['save']); emit('ordinary');</script>",
+        ),
+        ("plain.ts", "emit('plain');"),
+    ]);
     let coverage = |path: &str, expression: &str| -> Vec<(i64, String, String)> {
         let mut statement = conn.prepare(
             "SELECT line,status,(SELECT evidence FROM coverage_evidence WHERE evidence_id=resolution_coverage.evidence_id) FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)=?1 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)=?2 ORDER BY line",

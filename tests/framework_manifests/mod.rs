@@ -1,4 +1,5 @@
 mod support;
+pub(crate) use support::VirtualWorkspace;
 use support::*;
 
 mod activation;

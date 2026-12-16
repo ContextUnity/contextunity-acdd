@@ -321,7 +321,8 @@ fn analyze_sql_rejects_writes_and_administrative_statements_without_mutation() {
     targets.push(format!("ATTACH DATABASE '{}' AS pwn", attachment.display()));
     let before = persisted_state(w).expect("capture persisted SQLite state");
     let marker = PersistedWriteMarker::new(w);
-    for target in &targets {
+    for (idx, target) in targets.iter().enumerate() {
+        let _ = idx;
         assert!(
             w.query(&["query", "run", target]).is_err(),
             "CLI accepted unsafe SQL: {target}"
@@ -886,20 +887,21 @@ fn query_mode_resolves_identically_through_cli_and_mcp() {
         ),
     ];
     for (cli, tool, args, expected) in cases {
-        let cli_result = w.query(&cli);
         let mcp_result = m.payload(tool, args.clone());
+        let cli_result = w.query(&cli);
         match expected {
             Ok(is_sql) => {
-                let (cli_value, mcp_value) = (cli_result.unwrap(), mcp_result.unwrap());
-                assert_eq!(
-                    sql_rows(&cli_value).is_some(),
-                    is_sql,
-                    "{cli:?}: {cli_value}"
-                );
+                let mcp_value = mcp_result.unwrap();
                 assert_eq!(
                     sql_rows(&mcp_value).is_some(),
                     is_sql,
                     "{args}: {mcp_value}"
+                );
+                let cli_value = cli_result.unwrap();
+                assert_eq!(
+                    sql_rows(&cli_value).is_some(),
+                    is_sql,
+                    "{cli:?}: {cli_value}"
                 );
                 if is_sql {
                     assert_eq!(
@@ -909,11 +911,11 @@ fn query_mode_resolves_identically_through_cli_and_mcp() {
                 }
             }
             Err(message) => {
-                let cli_error = cli_result.unwrap_err().to_string();
                 let mcp_error = mcp_result.unwrap_err();
                 let mcp_error = mcp_error.tool_message().unwrap_or_default();
-                assert!(cli_error.contains(message), "{cli:?}: {cli_error}");
                 assert!(mcp_error.contains(message), "{args}: {mcp_error}");
+                let cli_error = cli_result.unwrap_err().to_string();
+                assert!(cli_error.contains(message), "{cli:?}: {cli_error}");
             }
         }
     }

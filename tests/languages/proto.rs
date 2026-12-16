@@ -1,15 +1,11 @@
 #![cfg(feature = "lang-proto")]
 
 use crate::languages::harness::ExtractorHarness;
-use std::fs;
 
 #[cfg(feature = "lang-proto")]
 #[test]
 fn proto_package_qualified_types_and_fields() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "protos/auth.proto",
-        r#"syntax = "proto3";
+    let source = r#"syntax = "proto3";
 
 package mycompany.auth;
 
@@ -25,12 +21,11 @@ message Session {
 service AuthService {
     rpc Login(mycompany.auth.Credentials) returns (Session);
 }
-"#,
-    );
+"#;
 
     let facts = ExtractorHarness::for_lang("proto")
         .at_path("protos/auth.proto")
-        .extract(&fs::read_to_string(w.root().join("protos/auth.proto")).unwrap());
+        .extract(source);
 
     // Verify module qualname is package
     let module_node = facts
@@ -54,8 +49,7 @@ service AuthService {
     );
 
     // Verify build & link
-    w.build();
-    let conn = w.open();
+    let conn = crate::languages::harness::index_in_memory(&[("protos/auth.proto", source)]);
     let ref_edges: Vec<(String, String)> = {
         let mut stmt = conn
             .prepare("SELECT (SELECT id FROM nodes WHERE node_hash=src_hash), (SELECT id FROM nodes WHERE node_hash=dst_hash) FROM edges WHERE kind='references'")
@@ -181,8 +175,7 @@ service RouterService {
 
 #[test]
 fn proto_well_known_stdlib_imports_and_types_are_external_and_resolved() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
+    let conn = crate::languages::harness::index_in_memory(&[(
         "protos/events.proto",
         r#"syntax = "proto3";
 
@@ -201,9 +194,7 @@ service EventService {
     rpc Record(Event) returns (google.protobuf.Empty);
 }
 "#,
-    );
-    w.build();
-    let conn = w.open();
+    )]);
     let rows: Vec<(String, String, String)> = {
         let mut stmt = conn
             .prepare(

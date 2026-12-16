@@ -56,36 +56,24 @@ use super::*;
 #[cfg(feature = "lang-go")]
 #[test]
 fn go_sibling_functions_in_same_package_link() {
-    let w = PersistedWorkspaceHarness::new();
-    w.write(
-        "pkg/helper.go",
-        r#"package mypkg
-
-func Helper() int {
-    return 42
-}
-"#,
-    );
-    w.write(
-        "pkg/main.go",
-        r#"package mypkg
-
-func Main() int {
-    return Helper()
-}
-"#,
-    );
-    w.build();
-    let calls: Vec<_> = w
-        .calls()
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "pkg/helper.go",
+            "package mypkg\n\nfunc Helper() int {\n    return 42\n}\n",
+        ),
+        (
+            "pkg/main.go",
+            "package mypkg\n\nfunc Main() int {\n    return Helper()\n}\n",
+        ),
+    ]);
+    let calls: Vec<_> = crate::languages::harness::calls_in(&conn)
         .into_iter()
         .filter(|call| call.kind == "calls")
         .map(|call| (call.caller_name, call.target_name))
         .collect();
     assert_eq!(calls, [("Main".into(), "Helper".into())]);
 
-    let resolved = w
-        .coverage()
+    let resolved = crate::languages::harness::coverage_in(&conn)
         .into_iter()
         .filter(|row| row.expression == "Helper" && row.status == "resolved")
         .count();
@@ -160,17 +148,16 @@ fn root_cargo_import_contract() {
 
 #[test]
 fn nested_cargo_package_cannot_borrow_root_crate_identity() {
-    let w = PersistedWorkspaceHarness::new();
-    w.write("Cargo.toml", "[package]\nname='root-fixture'\n");
-    w.write("src/lib.rs", "pub fn route() {}\n");
-    w.write("nested/Cargo.toml", "[package]\nname='nested-fixture'\n");
-    w.write(
-        "nested/tests/connected.rs",
-        "use root_fixture::route;\n#[test]\nfn connected() { route(); }\n",
-    );
-    w.build();
-    let calls = w
-        .calls()
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("Cargo.toml", "[package]\nname='root-fixture'\n"),
+        ("src/lib.rs", "pub fn route() {}\n"),
+        ("nested/Cargo.toml", "[package]\nname='nested-fixture'\n"),
+        (
+            "nested/tests/connected.rs",
+            "use root_fixture::route;\n#[test]\nfn connected() { route(); }\n",
+        ),
+    ]);
+    let calls = crate::languages::harness::calls_in(&conn)
         .into_iter()
         .filter(|call| {
             call.kind == "calls"
@@ -189,33 +176,16 @@ fn nested_cargo_package_cannot_borrow_root_crate_identity() {
 #[cfg(feature = "lang-rust")]
 #[test]
 fn rust_macros_and_cargo_workspace() {
-    let w = PersistedWorkspaceHarness::new();
-    w.write(
-        "crates/core/src/macros.rs",
-        r#"#[macro_export]
-macro_rules! log_info {
-    ($msg:expr) => {
-        println!("{}", $msg)
-    };
-}
-
-"#,
-    );
-    w.write(
-        "crates/core/src/lib.rs",
-        r#"pub mod macros;
-
-use crate::macros::log_info;
-
-pub fn execute() {
-    log_info!("running");
-    println!("standard macro");
-}
-"#,
-    );
-
-    w.build();
-    let connection = w.open();
+    let connection = crate::languages::harness::index_in_memory(&[
+        (
+            "crates/core/src/macros.rs",
+            "#[macro_export]\nmacro_rules! log_info {\n    ($msg:expr) => {\n        println!(\"{}\", $msg)\n    };\n}\n\n",
+        ),
+        (
+            "crates/core/src/lib.rs",
+            "pub mod macros;\n\nuse crate::macros::log_info;\n\npub fn execute() {\n    log_info!(\"running\");\n    println!(\"standard macro\");\n}\n",
+        ),
+    ]);
     let macro_count: i64 = crate::languages::harness::query_scalar(
         &connection,
         "SELECT count(*) FROM nodes WHERE kind='macro' AND name='log_info'",
@@ -224,7 +194,7 @@ pub fn execute() {
     assert_eq!(macro_count, 1);
 
     // Verify standard-library println retains external provenance.
-    let coverage = w.coverage();
+    let coverage = crate::languages::harness::coverage_in(&connection);
     let println_external = coverage
         .iter()
         .filter(|row| row.expression == "println" && row.status == "external")
@@ -245,12 +215,11 @@ pub fn execute() {
 #[cfg(feature = "lang-rust")]
 #[test]
 fn rust_manifest_types_preserve_receiver_origin_for_aliases_and_qualified_names() {
-    let w = PersistedWorkspaceHarness::new();
-    w.write("Cargo.toml", "[package]\nname = \"receiver-provenance\"\nversion = \"0.1.0\"\n[dependencies]\nstorage-api = \"1\"\n");
-    w.write("src/lib.rs", "use storage_api::Connection as DbConnection;\nfn imported(conn: &DbConnection) { conn.query(); }\nfn qualified(conn: &storage_api::Connection) { conn.query(); }\nfn generic(conn: &storage_api::Connection<u8>) { conn.query(); }\nfn associated(conn: &storage_api::Connection<u8>::Item<u8>) { conn.query(); }\nstruct Local;\nfn local(value: &Local) { value.query(); }\nfn undeclared(value: &missing_api::Connection) { value.query(); }\n");
-    w.build();
-    let rows: Vec<_> = w
-        .coverage()
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("Cargo.toml", "[package]\nname = \"receiver-provenance\"\nversion = \"0.1.0\"\n[dependencies]\nstorage-api = \"1\"\n"),
+        ("src/lib.rs", "use storage_api::Connection as DbConnection;\nfn imported(conn: &DbConnection) { conn.query(); }\nfn qualified(conn: &storage_api::Connection) { conn.query(); }\nfn generic(conn: &storage_api::Connection<u8>) { conn.query(); }\nfn associated(conn: &storage_api::Connection<u8>::Item<u8>) { conn.query(); }\nstruct Local;\nfn local(value: &Local) { value.query(); }\nfn undeclared(value: &missing_api::Connection) { value.query(); }\n"),
+    ]);
+    let rows: Vec<_> = crate::languages::harness::coverage_in(&conn)
         .into_iter()
         .filter(|row| row.expression == "conn.query" || row.expression == "value.query")
         .collect();

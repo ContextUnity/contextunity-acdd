@@ -104,19 +104,20 @@ fn tsconfig_paths_choose_first_indexed_alternative_and_relink_on_new_file() {
 
 #[test]
 fn typescript_type_value_export_identity() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    {
-        for (path, source) in [
+    let mut all_files: Vec<(&str, &str)> = vec![
         ("case3/app/types.ts", "export interface ColumnStateItem { colId: string }"),
-        (
-            "case3/app/consumer.ts",
-            "import type { ColumnStateItem } from './types';\nexport function accept(value: ColumnStateItem): void {}\nColumnStateItem();",
-        ),
+        ("case3/app/consumer.ts", "import type { ColumnStateItem } from './types';\nexport function accept(value: ColumnStateItem): void {}\nColumnStateItem();"),
         ("case3/other/types.ts", "export interface ColumnStateItem { decoy: boolean }"),
-    ] {
-        workspace.write(path, source);
-    }
-    }
+        ("case5/types.ts", "export type Foo = { id: string };\n"),
+        ("case5/generated.ts", "export interface JsonValue { value: string; }\n"),
+        ("case5/barrel.ts", "import type { JsonValue } from \"./generated\";\nexport type { JsonValue };\nexport type { Foo } from \"./types\";\nexport type { Outside } from \"outside-package\";\n"),
+        ("case5/consumer.ts", "import type { Foo, JsonValue, Outside } from \"./barrel\";\nfunction test(f: Foo, j: JsonValue, o: Outside) {}\n"),
+        ("case6/box.ts", "export class Box { id = 1; }\nexport enum Color { Red = 1 }\n"),
+        ("case6/barrel.ts", "export type { Box, Color } from \"./box\";\n"),
+        ("case6/only.ts", "export type Foo = { id: string };\nexport { Foo };\n"),
+        ("case6/consumer.ts", "import type { Box, Color } from \"./barrel\";\nfunction use(box: Box, color: Color) {}\n"),
+        ("case6/use.js", "import { Foo } from \"./only\";\nFoo();\n"),
+    ];
     {
         let files = [
         (
@@ -221,54 +222,9 @@ fn typescript_type_value_export_identity() {
             edge.path == "case4/app/call.ts" && edge.line == 2 && edge.kind == "calls"
         }));
 
-        for (path, source) in files {
-            workspace.write(path, source);
-        }
+        all_files.extend_from_slice(&files);
     }
-    {
-        workspace.write("case5/types.ts", "export type Foo = { id: string };\n");
-        workspace.write(
-            "case5/generated.ts",
-            "export interface JsonValue { value: string; }\n",
-        );
-        workspace.write(
-            "case5/barrel.ts",
-            r#"
-import type { JsonValue } from "./generated";
-export type { JsonValue };
-export type { Foo } from "./types";
-export type { Outside } from "outside-package";
-"#,
-        );
-        workspace.write(
-            "case5/consumer.ts",
-            r#"
-import type { Foo, JsonValue, Outside } from "./barrel";
-function test(f: Foo, j: JsonValue, o: Outside) {}
-"#,
-        );
-    }
-    {
-        workspace.write(
-            "case6/box.ts",
-            "export class Box { id = 1; }\nexport enum Color { Red = 1 }\n",
-        );
-        workspace.write(
-            "case6/barrel.ts",
-            "export type { Box, Color } from \"./box\";\n",
-        );
-        workspace.write(
-            "case6/only.ts",
-            "export type Foo = { id: string };\nexport { Foo };\n",
-        );
-        workspace.write(
-        "case6/consumer.ts",
-        "import type { Box, Color } from \"./barrel\";\nfunction use(box: Box, color: Color) {}\n",
-    );
-        workspace.write("case6/use.js", "import { Foo } from \"./only\";\nFoo();\n");
-    }
-    workspace.build();
-    let conn = workspace.open();
+    let conn = crate::languages::harness::index_in_memory(&all_files);
     {
         let statuses: Vec<String> = conn.prepare("SELECT status FROM resolution_coverage WHERE (SELECT path FROM path_dictionary WHERE path_id=resolution_coverage.path_id)='case3/app/consumer.ts' AND line <= 2 AND (SELECT expression FROM coverage_expressions WHERE expression_id=resolution_coverage.expression_id)='ColumnStateItem' ORDER BY line")
         .unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap().map(Result::unwrap).collect();
@@ -385,10 +341,10 @@ function test(f: Foo, j: JsonValue, o: Outside) {}
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn javascript_typescript_mjs_cjs_and_package_exports() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    w.write(
-        "packages/math/package.json",
-        r#"{
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "packages/math/package.json",
+            r#"{
   "name": "@acme/math",
   "exports": {
     ".": "./src/index.mjs",
@@ -396,34 +352,20 @@ fn javascript_typescript_mjs_cjs_and_package_exports() {
   }
 }
 "#,
-    );
-    w.write(
-        "packages/math/src/index.mjs",
-        r#"export function add(a, b) {
-    return a + b;
-}
-"#,
-    );
-    w.write(
-        "packages/math/src/calc.cjs",
-        r#"exports.multiply = function(a, b) {
-    return a * b;
-};
-"#,
-    );
-    w.write(
-        "packages/app/src/main.ts",
-        r#"import { add } from "@acme/math";
-import { multiply } from "@acme/math/calculator";
-
-export function run() {
-    return add(2, 3);
-}
-"#,
-    );
-
-    w.build();
-    let conn = w.open();
+        ),
+        (
+            "packages/math/src/index.mjs",
+            "export function add(a, b) {\n    return a + b;\n}\n",
+        ),
+        (
+            "packages/math/src/calc.cjs",
+            "exports.multiply = function(a, b) {\n    return a * b;\n};\n",
+        ),
+        (
+            "packages/app/src/main.ts",
+            "import { add } from \"@acme/math\";\nimport { multiply } from \"@acme/math/calculator\";\n\nexport function run() {\n    return add(2, 3);\n}\n",
+        ),
+    ]);
 
     // Verify .mjs and .cjs were scanned and extracted
     let mjs_count: i64 = query_scalar(

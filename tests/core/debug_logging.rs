@@ -157,14 +157,7 @@ fn debug_log_obstructions_report_errors_without_breaking_requests() {
                     .unwrap();
                     writeln!(input, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"acdd_read\",\"arguments\":{{\"path\":\"secret-request-content\"}}}}}}").unwrap();
                 }
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                let status = loop {
-                    if let Some(status) = child.0.try_wait().unwrap() {
-                        break status;
-                    }
-                    assert!(std::time::Instant::now() < deadline, "{source} timed out");
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                };
+                let status = child.0.wait().unwrap();
                 let stdout = String::from_utf8(stdout_reader.join().unwrap()).unwrap();
                 let stderr = String::from_utf8(
                     stderr_reader

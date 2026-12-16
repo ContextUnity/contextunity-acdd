@@ -1,5 +1,5 @@
 use crate::cache_fixture::{entries, global_copies, CacheFixture, RebuildCause};
-use crate::{cli, harness::McpTestHarness};
+use crate::harness::McpTestHarness;
 use acdd_index::pipeline;
 use serde_json::json;
 
@@ -128,7 +128,9 @@ fn concurrent_workspace_delta_fallbacks_use_distinct_local_caches() {
 fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() {
     for args in [vec!["build"], vec!["query", "overview"]] {
         let workspace = CacheFixture::new();
-        let output = cli::run_cli_json(&workspace, &args);
+        let mut json_args = vec!["--format", "json"];
+        json_args.extend_from_slice(&args);
+        let output = crate::common::mcp_client::run_cli(&workspace, &json_args);
         crate::common::assertions::assert_command_succeeded(&output);
         assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .unwrap()
@@ -144,7 +146,10 @@ fn cli_build_and_query_auto_build_capture_output_with_local_extraction_caches() 
 fn cli_delta_fallbacks_write_only_the_configured_workspace_cache() {
     for case in RebuildCause::ALL {
         let (workspace, directory, changed) = prepare_fallback_case(case);
-        let output = cli::run_cli_json(&workspace, &["delta", "--modified", changed]);
+        let output = crate::common::mcp_client::run_cli(
+            &workspace,
+            &["--format", "json", "delta", "--modified", changed],
+        );
         crate::common::assertions::assert_command_succeeded(&output);
         assert!(serde_json::from_slice::<serde_json::Value>(&output.stdout)
             .unwrap()

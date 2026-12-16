@@ -523,7 +523,7 @@ gates:
     let xrun_ref = &xrun;
     std::thread::scope(|s| {
         let poster = s.spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::yield_now();
             cli_bg
                 .execute(StateCommand::BlackboardPost(BlackboardPostReq {
                     run: Some(xrun_ref.clone()),
@@ -564,7 +564,7 @@ gates:
 
     std::thread::scope(|s| {
         let poster = s.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::yield_now();
             cli_engine
                 .execute(StateCommand::BlackboardPost(BlackboardPostReq {
                     run: Some(xrun.clone()),

@@ -2,67 +2,27 @@ use super::*;
 
 #[test]
 fn registered_django_template_symbols_use_loaded_project_library() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
     let library = "from django import template\nregister = template.Library()\n@register.filter(name='display_price')\ndef format_price(value):\n    return value\n@register.simple_tag(name='badge')\ndef render_badge(value):\n    return value\n";
-    for project in ["commerce", "other"] {
-        workspace.write(
-            format!("{project}/pyproject.toml"),
-            "[project]\nname = 'sample'\ndependencies = ['django>=5']\n",
-        );
-        workspace.write(format!("{project}/shop/templatetags/pricing.py"), library);
-    }
-    workspace.write(
-        "commerce/templates/page.html",
-        "{% load pricing %}\n{{ total|display_price }}\n{% badge total %}\n{% absent_tag total %}\n",
-    );
-    workspace.write(
-        "other/templates/page.html",
-        "{% load pricing %}\n{{ total|display_price }}\n",
-    );
-    workspace.write(
-        "commerce/templates/unloaded.html",
-        "{{ total|display_price }}\n",
-    );
-    workspace.write(
-        "isolated/pyproject.toml",
-        "[project]\nname = 'isolated'\ndependencies = ['django>=5']\n",
-    );
-    workspace.write(
-        "isolated/templates/page.html",
-        "{% load pricing %}\n{{ total|display_price }}\n",
-    );
-    workspace.write(
-        "commerce/templates/selected.html",
-        "{% load display_price from pricing %}\n{{ total|display_price }}\n{% badge total %}\n",
-    );
-    workspace.write(
-        "ambiguous/pyproject.toml",
-        "[project]\nname = 'ambiguous'\ndependencies = ['django>=5']\n",
-    );
-    for package in ["shop", "billing"] {
-        workspace.write(
-            format!("ambiguous/{package}/templatetags/pricing.py"),
-            library,
-        );
-    }
-    workspace.write(
-        "ambiguous/templates/page.html",
-        "{% load pricing %}\n{{ total|display_price }}\n",
-    );
-    workspace.write(
-        "shadow/pyproject.toml",
-        "[project]\nname = 'shadow'\ndependencies = ['django>=5']\n",
-    );
-    workspace.write(
-        "shadow/shop/templatetags/pricing.py",
-        "from django import template\nregister = template.Library()\nregister = object()\n@register.filter\ndef format_price(value):\n    return value\n",
-    );
-    workspace.write(
-        "shadow/templates/page.html",
-        "{% load pricing %}\n{{ total|format_price }}\n",
-    );
-
-    let conn = workspace.build_and_open();
+    let dj = "[project]\nname = 'sample'\ndependencies = ['django>=5']\n";
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("commerce/pyproject.toml", dj),
+        ("commerce/shop/templatetags/pricing.py", library),
+        ("other/pyproject.toml", dj),
+        ("other/shop/templatetags/pricing.py", library),
+        ("commerce/templates/page.html", "{% load pricing %}\n{{ total|display_price }}\n{% badge total %}\n{% absent_tag total %}\n"),
+        ("other/templates/page.html", "{% load pricing %}\n{{ total|display_price }}\n"),
+        ("commerce/templates/unloaded.html", "{{ total|display_price }}\n"),
+        ("isolated/pyproject.toml", "[project]\nname = 'isolated'\ndependencies = ['django>=5']\n"),
+        ("isolated/templates/page.html", "{% load pricing %}\n{{ total|display_price }}\n"),
+        ("commerce/templates/selected.html", "{% load display_price from pricing %}\n{{ total|display_price }}\n{% badge total %}\n"),
+        ("ambiguous/pyproject.toml", "[project]\nname = 'ambiguous'\ndependencies = ['django>=5']\n"),
+        ("ambiguous/shop/templatetags/pricing.py", library),
+        ("ambiguous/billing/templatetags/pricing.py", library),
+        ("ambiguous/templates/page.html", "{% load pricing %}\n{{ total|display_price }}\n"),
+        ("shadow/pyproject.toml", "[project]\nname = 'shadow'\ndependencies = ['django>=5']\n"),
+        ("shadow/shop/templatetags/pricing.py", "from django import template\nregister = template.Library()\nregister = object()\n@register.filter\ndef format_price(value):\n    return value\n"),
+        ("shadow/templates/page.html", "{% load pricing %}\n{{ total|format_price }}\n"),
+    ]);
     for (path, expression, status, provider, function) in [
         (
             "commerce/templates/page.html",

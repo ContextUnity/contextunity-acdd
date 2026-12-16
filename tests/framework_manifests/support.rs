@@ -16,7 +16,7 @@ pub(super) use cross_pack_fixture::{
     cross_pack_sources, django_include_sources, GRIDVIEW_RECEIVER_CASES,
 };
 mod virtual_workspace;
-pub(super) use virtual_workspace::VirtualWorkspace;
+pub(crate) use virtual_workspace::VirtualWorkspace;
 
 pub(super) struct FrameworkHarness {
     pub(super) registry: DependencyRegistry,
@@ -29,10 +29,17 @@ impl FrameworkHarness {
     }
 
     pub(super) fn from_manifests(files: &[(&str, &str)]) -> anyhow::Result<Self> {
-        let workspace = Self::persisted(files);
-        let adapter = acdd_index::scanner::load_adapter(workspace.root(), None)?;
-        let registry =
-            DependencyRegistry::try_collect_with_scan_config(workspace.root(), Some(&adapter))?;
+        use acdd_index::languages::dependency_registry::{
+            ManifestSource, WorkspaceManifestSources,
+        };
+        let manifests: Vec<_> = files
+            .iter()
+            .map(|&(path, source)| ManifestSource { path, source })
+            .collect();
+        let registry = DependencyRegistry::try_collect_from_sources([WorkspaceManifestSources {
+            name: "",
+            manifests: &manifests,
+        }])?;
         Ok(Self { registry })
     }
 

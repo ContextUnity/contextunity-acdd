@@ -92,7 +92,6 @@ mod binary_identity_guard {
     fn live_server_refuses_cold_and_warm_delta_when_binary_missing() {
         use crate::common::{mcp_client::StdioClient, Workspace};
         use serde_json::json;
-        use std::time::Duration;
 
         let workspace = Workspace::with_files(&[("src/lib.rs", "pub fn before_drift() {}\n")]);
         let binary = copy_isolated_server_binary(&workspace);
@@ -137,7 +136,7 @@ mod binary_identity_guard {
             "src/lib.rs",
             "pub fn before_drift() {}\npub fn after_drift() {}\n",
         );
-        std::thread::sleep(Duration::from_millis(5100));
+        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
         std::fs::rename(&binary, &backup).unwrap();
 
         let delta_reply = warm_client
@@ -198,7 +197,7 @@ mod binary_identity_guard {
             "src/lib.rs",
             "pub fn before_drift() {}\npub fn after_drift() {}\n",
         );
-        std::thread::sleep(Duration::from_millis(5100));
+        crate::common::mcp_client::invalidate_mcp_connection_cache(&workspace.db()).unwrap();
 
         // Move running image to `.bak` and place a distinct valid binary at `.acdd/server`.
         std::fs::rename(&binary, &backup).unwrap();

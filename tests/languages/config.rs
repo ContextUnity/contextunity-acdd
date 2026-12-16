@@ -80,7 +80,6 @@ fn persisted_config_key_identity() {
 
 #[test]
 fn config_ast_search_finds_inner_pairs_and_key_captures() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
     let ast_search = |src: &str, path: &str, lang: &str, pat: &str| {
         ast::search::PreparedAstMatcher::new(lang, pat).and_then(|mut m| {
             m.search_page(
@@ -107,7 +106,6 @@ fn config_ast_search_finds_inner_pairs_and_key_captures() {
             ["port = 8080", "$KEY = 8080"],
         ),
     ] {
-        w.write(path, source);
         for pattern in patterns {
             assert!(
                 !ast_search(source, path, language, pattern)

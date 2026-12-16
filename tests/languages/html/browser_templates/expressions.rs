@@ -1,22 +1,17 @@
 #[test]
 fn template_expressions_follow_proven_local_and_imported_bindings() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    for project in ["commerce", "other"] {
-        workspace.write(
-            format!("{project}/templates/macros/forms.html"),
-            "{% macro field(label) %}<label>{{ label }}</label>{% endmacro %}\n",
-        );
-        workspace.write(
-            format!("{project}/templates/page.html"),
-            "{% import 'macros/forms.html' as forms %}\n{% from 'macros/forms.html' import field as quick_field %}\n{% set title = 'Checkout' %}\n<h1>{{ title }}</h1>\n{{ forms.field('Name') }}\n{{ quick_field('Email') }}\n{{ missing_value }}\n",
-        );
-    }
-    workspace.write(
-        "isolated/templates/page.html",
-        "{% import 'macros/forms.html' as forms %}\n{{ forms.field('Name') }}\n",
-    );
-
-    let conn = workspace.build_and_open();
+    let forms = "{% macro field(label) %}<label>{{ label }}</label>{% endmacro %}\n";
+    let page = "{% import 'macros/forms.html' as forms %}\n{% from 'macros/forms.html' import field as quick_field %}\n{% set title = 'Checkout' %}\n<h1>{{ title }}</h1>\n{{ forms.field('Name') }}\n{{ quick_field('Email') }}\n{{ missing_value }}\n";
+    let conn = crate::languages::harness::index_in_memory(&[
+        ("commerce/templates/macros/forms.html", forms),
+        ("commerce/templates/page.html", page),
+        ("other/templates/macros/forms.html", forms),
+        ("other/templates/page.html", page),
+        (
+            "isolated/templates/page.html",
+            "{% import 'macros/forms.html' as forms %}\n{{ forms.field('Name') }}\n",
+        ),
+    ]);
     for (path, expression, status, provider, symbol) in [
         (
             "commerce/templates/page.html",
@@ -105,8 +100,7 @@ fn template_expressions_follow_proven_local_and_imported_bindings() {
 
 #[test]
 fn shared_html_template_rules_stay_external_without_framework_declarations() {
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
-    workspace.write(
+    let conn = crate::languages::harness::index_in_memory(&[(
         "page.html",
         r#"{% if active %}
 {% for row in rows %}
@@ -116,8 +110,7 @@ fn shared_html_template_rules_stay_external_without_framework_declarations() {
 {% csrf_token %}
 {% endif %}
 "#,
-    );
-    let conn = workspace.build_and_open();
+    )]);
     let status = |expression: &str| -> String {
         conn.query_row(
             "SELECT rc.status FROM resolution_coverage rc JOIN path_dictionary pd ON pd.path_id=rc.path_id JOIN coverage_expressions ce ON ce.expression_id=rc.expression_id WHERE pd.path='page.html' AND ce.expression=?1",

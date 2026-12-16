@@ -143,6 +143,19 @@ message: "avoid direct connect calls"
     ];
 
     for case in &cases {
+        let mcp_json = mcp
+            .payload("code_map_lint", case.mcp_args.clone())
+            .unwrap_or_else(|e| panic!("{}: MCP error: {e}", case.label));
+        assert_eq!(
+            mcp_json["summary"]["errors"], case.expected_errors,
+            "{}: {mcp_json}",
+            case.label
+        );
+        assert_eq!(
+            mcp_json["summary"]["warnings"], case.expected_warnings,
+            "{}: {mcp_json}",
+            case.label
+        );
         let cli_out = run_cli_json(&ws, &case.cli_args);
         assert_eq!(
             cli_out.status.success(),
@@ -153,20 +166,6 @@ message: "avoid direct connect calls"
         );
         let cli_json: Value = serde_json::from_slice(&cli_out.stdout)
             .unwrap_or_else(|e| panic!("{}: invalid CLI JSON: {e}", case.label));
-        let mcp_json = mcp
-            .payload("code_map_lint", case.mcp_args.clone())
-            .unwrap_or_else(|e| panic!("{}: MCP error: {e}", case.label));
-
-        assert_eq!(
-            cli_json["summary"]["errors"], case.expected_errors,
-            "{}: {cli_json}",
-            case.label
-        );
-        assert_eq!(
-            cli_json["summary"]["warnings"], case.expected_warnings,
-            "{}: {cli_json}",
-            case.label
-        );
         assert_eq!(cli_json["summary"], mcp_json["summary"], "{}", case.label);
         assert_eq!(cli_json["items"], mcp_json["items"], "{}", case.label);
     }
@@ -207,15 +206,16 @@ message: "avoid direct connect calls"
 
     // Response budgeting & paging under configured 2048-byte limit.
     let mut big_src = String::from("use crate::infra::db::connect;\n");
-    for i in 0..20 {
+    for i in 0..8 {
         big_src.push_str(&format!("pub fn todo_placeholder_{i}() {{ connect(); }}\n"));
     }
     ws.write("src/core/service.rs", &big_src);
     let mut extra_rules =
         String::from("---\ntitle: Extra Rules\ndoc_type: architecture\n---\n# Extra Rules\n");
-    for i in 0..15 {
+    let pad = "padding_".repeat(25);
+    for i in 0..6 {
         extra_rules.push_str(&format!(
-            "```acdd-rule\nid: WARN-EXTRA-{i}\nkind: ast_pattern\nseverity: warn\nfrom:\n  paths: [\"src/core/service.rs\"]\n  languages: [rust]\nast_pattern: \"pub fn todo_placeholder_{i}() {{ $$$BODY }}\"\nmessage: \"extra diagnostic payload padding {i} for response budget test\"\n```\n"
+            "```acdd-rule\nid: WARN-EXTRA-{i}\nkind: ast_pattern\nseverity: warn\nfrom:\n  paths: [\"src/core/service.rs\"]\n  languages: [rust]\nast_pattern: \"pub fn todo_placeholder_{i}() {{ $$$BODY }}\"\nmessage: \"extra diagnostic payload {pad} {i} for response budget test\"\n```\n"
         ));
     }
     ws.write("docs/architecture/extra.md", &extra_rules);
@@ -225,7 +225,7 @@ message: "avoid direct connect calls"
         .payload("code_map_lint", json!({"detail": "compact", "limit": 50}))
         .expect("budgeted code_map_lint");
     assert!(
-        budgeted["items"].as_array().unwrap().len() < 15 || budgeted["byte_limited"] == true,
+        budgeted["items"].as_array().unwrap().len() < 6 || budgeted["byte_limited"] == true,
         "expected response budget compaction/trimming: {budgeted}"
     );
     let paged_md = mcp_budget

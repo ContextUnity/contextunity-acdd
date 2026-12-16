@@ -3,9 +3,7 @@ use crate::languages::typescript::{persisted_coverage, query_scalar};
 #[cfg(feature = "lang-vue")]
 #[test]
 fn nuxt_component_provider_authority() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    {
-        for (path, source) in [
+    let files = [
         ("case1/apps/nuxt/package.json", r#"{"dependencies":{"nuxt":"^3"}}"#),
         ("case1/apps/nuxt/nuxt.config.ts", "export default defineNuxtConfig({});"),
         ("case1/apps/nuxt/components/Base/WidgetCard.vue", "<template><article /></template>"),
@@ -31,12 +29,6 @@ fn nuxt_component_provider_authority() {
         ("case1/apps/dynamic/nuxt.config.ts", "const options = { components: false }; export default defineNuxtConfig({ ...options });"),
         ("case1/apps/dynamic/components/Base/WidgetCard.vue", "<template><nav /></template>"),
         ("case1/apps/dynamic/pages/index.vue", "<template><BaseWidgetCard /></template>"),
-    ] {
-        w.write(path, source);
-    }
-    }
-    {
-        for (path, source) in [
         ("case2/apps/nuxt/package.json", r#"{"dependencies":{"nuxt":"^3"}}"#),
         ("case2/apps/nuxt/nuxt.config.ts", "export default defineNuxtConfig({ components: false });"),
         ("case2/apps/nuxt/app.vue", "<template><NuxtLayout><NuxtPage /></NuxtLayout></template>"),
@@ -45,12 +37,6 @@ fn nuxt_component_provider_authority() {
         ("case2/apps/nuxt/widgets/ClientOnly.vue", "<template><div /></template>"),
         ("case2/apps/plain/package.json", r#"{"dependencies":{"vue":"^3"}}"#),
         ("case2/apps/plain/pages/index.vue", "<template><ClientOnly /></template>"),
-    ] {
-        w.write(path, source);
-    }
-    }
-    {
-        for (path, source) in [
         ("case3/apps/radix/package.json", r#"{"dependencies":{"nuxt":"^3","radix-vue":"^1"}}"#),
         ("case3/apps/radix/nuxt.config.ts", "export default defineNuxtConfig({ modules: ['radix-vue/nuxt'] });"),
         ("case3/apps/radix/pages/index.vue", "<template><DialogRoot><DialogPortal><DialogOverlay /><DialogContent><DialogTitle /><DialogDescription /><DialogClose /></DialogContent></DialogPortal></DialogRoot><UnknownRadixTag /></template>"),
@@ -62,13 +48,8 @@ fn nuxt_component_provider_authority() {
         ("case3/apps/undeclared/package.json", r#"{"dependencies":{"nuxt":"^3"}}"#),
         ("case3/apps/undeclared/nuxt.config.ts", "export default defineNuxtConfig({ modules: ['radix-vue/nuxt'] });"),
         ("case3/apps/undeclared/pages/index.vue", "<template><DialogTitle /></template>"),
-    ] {
-        w.write(path, source);
-    }
-    }
-
-    w.build();
-    let conn = w.open();
+    ];
+    let conn = crate::languages::harness::index_in_memory(&files);
     for (path, expression, expected, evidence) in [
         (
             "case1/apps/nuxt/pages/index.vue",

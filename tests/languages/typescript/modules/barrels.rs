@@ -270,15 +270,18 @@ fn commonjs_callable_export_forms() {
             None,
         ),
     ];
-    let workspace = crate::languages::PersistedWorkspaceHarness::new();
+    let mut files: Vec<(String, String)> = Vec::new();
     for &(id, provider_path, provider, consumers, _, _, _) in cases {
-        workspace.write(format!("{id}/{provider_path}"), provider);
+        files.push((format!("{id}/{provider_path}"), provider.to_owned()));
         for &(path, source) in consumers {
-            workspace.write(format!("{id}/{path}"), source);
+            files.push((format!("{id}/{path}"), (*source).to_owned()));
         }
     }
-    workspace.build();
-    let conn = workspace.open();
+    let borrowed: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let conn = crate::languages::harness::index_in_memory(&borrowed);
     for &(id, provider_path, provider, consumers, expression, target_name, signature) in cases {
         let mut files = vec![(provider_path, provider)];
         files.extend_from_slice(consumers);

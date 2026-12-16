@@ -21,6 +21,12 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
 }
 
 fn run_acdd_roadmap(root: &Path, args: &[&str], no_color: Option<&str>) -> Output {
+    if no_color.is_none() && std::env::var_os("NO_COLOR").is_none() {
+        let mut full_args = Vec::with_capacity(args.len() + 1);
+        full_args.push("roadmap");
+        full_args.extend_from_slice(args);
+        return crate::common::cli::run_acdd_with_root("--root", root, &full_args);
+    }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
     crate::common::isolate_acdd_env(&mut cmd);
     cmd.arg("--root").arg(root).arg("roadmap").args(args);
@@ -429,21 +435,18 @@ evidence: [\"1\"]
     let bad_field = run_acdd_roadmap(root, &["--field", "priority"], None);
     assert!(!bad_field.status.success());
 
-    let mut json_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut json_cmd);
-    let json_out = json_cmd
-        .args(["--root"])
-        .arg(root)
-        .args([
+    let json_out = crate::common::cli::run_acdd_with_root(
+        "--root",
+        root,
+        &[
             "--format",
             "json",
             "roadmap",
             "--group-by",
             "priority",
             "--all",
-        ])
-        .output()
-        .unwrap();
+        ],
+    );
     assert!(json_out.status.success());
     let json_str = String::from_utf8_lossy(&json_out.stdout);
     assert!(!json_str.contains('\x1b'));
@@ -587,14 +590,11 @@ scope: [src/sibling.rs]
     )
     .unwrap();
 
-    let mut legacy_primary = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut legacy_primary);
-    let legacy_out = legacy_primary
-        .args(["-C"])
-        .arg(root)
-        .args(["roadmap", "AC-001", "--color", "never", "--format", "json"])
-        .output()
-        .unwrap();
+    let legacy_out = crate::common::cli::run_acdd_with_root(
+        "-C",
+        root,
+        &["roadmap", "AC-001", "--color", "never", "--format", "json"],
+    );
     assert!(
         !legacy_out.status.success(),
         "primary checkout with legacy inline architecture: must still fail closed"
@@ -602,14 +602,11 @@ scope: [src/sibling.rs]
 
     // Positional drill-down resolves `AC-009` -> `AC-009-long-stored-milestone`, keeps own-spec divergence,
     // and excludes unrelated divergent archive `AR-003-unrelated`.
-    let mut migrated_wt_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut migrated_wt_cmd);
-    let migrated_out = migrated_wt_cmd
-        .args(["-C"])
-        .arg(&wt_path)
-        .args(["roadmap", "AC-009", "--color", "never", "--format", "json"])
-        .output()
-        .unwrap();
+    let migrated_out = crate::common::cli::run_acdd_with_root(
+        "-C",
+        &wt_path,
+        &["roadmap", "AC-009", "--color", "never", "--format", "json"],
+    );
     assert!(
         migrated_out.status.success(),
         "migrated linked worktree roadmap must succeed even when primary has legacy architecture: stderr={}",
@@ -648,14 +645,11 @@ scope: [src/sibling.rs]
 
     // Default migrated roadmap hides sibling-only `roadmap: false` (`PRI-777-hidden-sibling`) while
     // keeping overview divergence warnings (including `AR-003-unrelated`).
-    let mut default_wt_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut default_wt_cmd);
-    let default_wt_out = default_wt_cmd
-        .args(["-C"])
-        .arg(&wt_path)
-        .args(["roadmap", "--color", "never", "--format", "json"])
-        .output()
-        .unwrap();
+    let default_wt_out = crate::common::cli::run_acdd_with_root(
+        "-C",
+        &wt_path,
+        &["roadmap", "--color", "never", "--format", "json"],
+    );
     assert!(default_wt_out.status.success());
     let default_wt_json: serde_json::Value =
         serde_json::from_slice(&default_wt_out.stdout).expect("valid default roadmap json");
@@ -686,16 +680,10 @@ scope: [src/sibling.rs]
 
     // `--all` and `--spec private_specs` both surface `PRI-777-hidden-sibling` using sibling's own collection.
     for extra_args in [&["--all"][..], &["--spec", "private_specs"][..]] {
-        let mut sibling_col_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        crate::common::isolate_acdd_env(&mut sibling_col_cmd);
-        let sibling_col_out = sibling_col_cmd
-            .args(["-C"])
-            .arg(&wt_path)
-            .arg("roadmap")
-            .args(extra_args)
-            .args(["--color", "never", "--format", "json"])
-            .output()
-            .unwrap();
+        let mut args = vec!["roadmap"];
+        args.extend_from_slice(extra_args);
+        args.extend_from_slice(&["--color", "never", "--format", "json"]);
+        let sibling_col_out = crate::common::cli::run_acdd_with_root("-C", &wt_path, &args);
         assert!(
             sibling_col_out.status.success(),
             "migrated worktree roadmap {extra_args:?} must succeed: stderr={}",
@@ -722,14 +710,11 @@ scope: [src/sibling.rs]
         format!("{base_primary_cfg}\nroadmp: false\n"),
     )
     .unwrap();
-    let mut bad_sibling_cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-    crate::common::isolate_acdd_env(&mut bad_sibling_cmd);
-    let bad_sibling_out = bad_sibling_cmd
-        .args(["-C"])
-        .arg(&wt_path)
-        .args(["roadmap", "AC-009", "--color", "never", "--format", "json"])
-        .output()
-        .unwrap();
+    let bad_sibling_out = crate::common::cli::run_acdd_with_root(
+        "-C",
+        &wt_path,
+        &["roadmap", "AC-009", "--color", "never", "--format", "json"],
+    );
     assert!(
         !bad_sibling_out.status.success(),
         "unrelated unknown key `roadmp: false` in sibling checkout must fail closed"
@@ -821,20 +806,17 @@ priority: high
     // 1. Two active runs for the same AC-901-shared milestone in separate managed worktrees:
     //    `a-hidden` sets `roadmap: false` while `b-visible` keeps `roadmap: true`.
     for run_name in ["a-hidden", "b-visible"] {
-        let mut start = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        crate::common::isolate_acdd_env(&mut start);
-        let out = start
-            .args(["-C"])
-            .arg(root)
-            .args([
+        let out = crate::common::cli::run_acdd_with_root(
+            "-C",
+            root,
+            &[
                 "start",
                 "docs/milestones/AC-901-shared.md",
                 "--worktree",
                 "--name",
                 run_name,
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "start {run_name} failed: {}",
@@ -846,16 +828,10 @@ priority: high
     fs::write(wt_a.join("acdd.yaml"), &hidden_cfg).unwrap();
 
     let run_roadmap_json = |wt: &Path, extra: &[&str]| -> serde_json::Value {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        crate::common::isolate_acdd_env(&mut cmd);
-        let out = cmd
-            .args(["-C"])
-            .arg(wt)
-            .arg("roadmap")
-            .args(extra)
-            .args(["--color", "never", "--format", "json"])
-            .output()
-            .unwrap();
+        let mut args = vec!["roadmap"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["--color", "never", "--format", "json"]);
+        let out = crate::common::cli::run_acdd_with_root("-C", wt, &args);
         assert!(
             out.status.success(),
             "roadmap {extra:?} from {} failed: {}",
@@ -1081,19 +1057,16 @@ scope: [src/lib.rs]
 
     for (wt_path, run_name) in [(&wt_det_alias, "det-alias"), (&wt_det_intact, "det-intact")] {
         fs::write(wt_path.join("acdd.yaml"), &custom_field_cfg).unwrap();
-        let mut start = Command::new(env!("CARGO_BIN_EXE_acdd"));
-        crate::common::isolate_acdd_env(&mut start);
-        let out = start
-            .args(["-C"])
-            .arg(wt_path)
-            .args([
+        let out = crate::common::cli::run_acdd_with_root(
+            "-C",
+            wt_path,
+            &[
                 "start",
                 "docs/milestones/AC-901-shared.md",
                 "--name",
                 run_name,
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "start {run_name} failed: {}",

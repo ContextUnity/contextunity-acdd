@@ -975,6 +975,7 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     let batch_md = batch["content"].as_str().unwrap_or("");
     assert!(batch_md.contains("[prod] prod_target"), "got: {batch_md}");
     assert!(batch_md.contains("[prod] delta_target"), "got: {batch_md}");
+    drop(codemap);
 
     // F5: live acdd_search Config/Rules/All Markdown with file_uris=true and excerpts
     let cfg_md = mcp

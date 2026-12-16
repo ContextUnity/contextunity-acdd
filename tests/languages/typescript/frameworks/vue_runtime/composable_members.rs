@@ -3,50 +3,44 @@ use super::super::*;
 #[cfg(feature = "lang-vue")]
 #[test]
 fn composable_return_provider() {
-    let w = crate::languages::PersistedWorkspaceHarness::new();
-    {
-        w.write(
-        "Good.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); const alias = actions;</script>",
-    );
-        w.write(
-        "Arrow.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { const save = () => 1; return { save }; } const actions = makeActions(); const alias = actions;</script>",
-    );
-        w.write(
-        "Unknown.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup>const alias = unknownFactory();</script>",
-    );
-        w.write(
-        "Shadow.vue",
-        "<template><div v-for=\"alias in aliases\"><button @click=\"alias.save\" /></div></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); const alias = actions; const aliases = [];</script>",
-    );
-        w.write(
-        "Rebound.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); let alias = actions; alias = {};</script>",
-    );
-        w.write(
-        "MutatedMember.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } save = () => 2; return { save }; } const actions = makeActions(); const alias = actions;</script>",
-    );
-    }
-    {
-        w.write(
+    let conn = crate::languages::harness::index_in_memory(&[
+        (
+            "Good.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); const alias = actions;</script>",
+        ),
+        (
+            "Arrow.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { const save = () => 1; return { save }; } const actions = makeActions(); const alias = actions;</script>",
+        ),
+        (
+            "Unknown.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup>const alias = unknownFactory();</script>",
+        ),
+        (
+            "Shadow.vue",
+            "<template><div v-for=\"alias in aliases\"><button @click=\"alias.save\" /></div></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); const alias = actions; const aliases = [];</script>",
+        ),
+        (
+            "Rebound.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } return { save }; } const actions = makeActions(); let alias = actions; alias = {};</script>",
+        ),
+        (
+            "MutatedMember.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup>function makeActions() { function save() { return 1; } save = () => 2; return { save }; } const actions = makeActions(); const alias = actions;</script>",
+        ),
+        (
             "app/actions.ts",
             "export function buildActions() { function save() { return 1; } return { save }; }",
-        );
-        w.write(
-        "app/View.vue",
-        "<template><button @click=\"alias.save\" /></template>\n<script setup lang=\"ts\">import { buildActions } from './actions'; const actions = buildActions(); const alias = actions;</script>",
-    );
-        w.write(
+        ),
+        (
+            "app/View.vue",
+            "<template><button @click=\"alias.save\" /></template>\n<script setup lang=\"ts\">import { buildActions } from './actions'; const actions = buildActions(); const alias = actions;</script>",
+        ),
+        (
             "other/actions.ts",
             "export function buildActions() { function save() { return 2; } return { save }; }",
-        );
-    }
-
-    w.build();
-    let conn = w.open();
+        ),
+    ]);
     for (path, expression, expected, evidence) in [
         ("Good.vue", "alias.save", "resolved", ""),
         ("Arrow.vue", "alias.save", "resolved", ""),
