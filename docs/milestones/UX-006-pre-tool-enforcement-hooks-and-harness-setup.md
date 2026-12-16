@@ -9,8 +9,11 @@ guidance:
   hitl: pro
 owners:
   - crates/acdd-core/src/
+  - crates/acdd-lint/src/
   - crates/acdd-index/src/
+  - crates/acdd-state/src/
   - src/cli/
+  - src/format/
   - src/state_bridge/
   - tests/acdd/
   - tests/query_context/
@@ -25,10 +28,12 @@ invariants:
   - 'INV-HOOK-INDEX-GROUNDED: Interception decisions use a declarative tool-matcher table (built-in defaults for file-read, glob/grep, and shell-wrapper tools including `Read`, `Grep`, `Glob`, `Bash`, `ctx_read`, `ctx_tree`, `ctx_shell`, extensible in `acdd.yaml` without vendor-specific Rust branches) evaluated against the live `acdd-index` symbol and admitted-path sets; unindexed paths (`.acdd/tmp/`, `/tmp/`, gitignored paths), `git grep`, and narrow edit-prep reads (`limit <= 80`) are allowed without friction.'
   - 'INV-HOOK-ACTIONABLE-MESSAGES: Every `block` or `advisory` response emits a concrete, parameterized ACDD MCP or CLI command targeting the exact file or symbol the agent attempted to inspect or edit.'
   - 'INV-HOOK-SCOPE-GUARD-BEFORE-WRITE: When an active ACDD claim owns the current worktree, `Edit`/`Write` interception blocks writes outside `scope:` or inside `protected_paths` before the file is mutated and surfaces `pre_edit_shield` invariants.'
+  - 'INV-SHIELD-SOURCE-SCOPED-AND-CANONICAL-OWNERS: `pre_edit_shield` lists only rules whose `from:` selector governs the read file (never rules where the file is merely a `to:` target) alongside structural headroom (`prod_lines`, `dir_entries`) and active file lint counts, and `code_map_overview` / `ClaimResp` auto-derive a compact Canonical Owners summary from configured `single_owner` rules plus compact outlines of declared `reference_patterns`.'
 acceptance_criteria:
-  - 'AC-01: GIVEN an indexed workspace, WHEN `acdd hook pre-tool --mode block` receives `PreToolUse` JSON for `Grep`, `Glob`, `Bash` (`rg`/`grep`/`cat`/`sed`/`head`/`tail`), full-file `Read` (> 150 lines without narrow `limit <= 80`), or `lean-ctx` (`ctx_read`, `ctx_tree`, `ctx_shell` wrapping `acdd` or `rg`/`cat`/`sed`) targeting admitted `roots:`/`docs:` paths or indexed symbols, THEN it blocks with a parameterized `acdd_read` / `acdd_search` / `code_map_inspect` / `acdd docs get` command; WHEN the target is unindexed, gitignored, `git grep`, or a narrow `Read` (`limit <= 80`), THEN it exits allow with zero stdout noise.'
-  - 'AC-02: GIVEN an active ACDD task worktree with declared `scope:` and `protected_paths`, WHEN `acdd hook pre-tool` receives an `Edit` or `Write` payload outside `scope:` or inside `protected_paths`, THEN it blocks before mutation naming the violating path and `acdd extend-scope` guidance; WHEN the path is inside `scope:`, THEN it allows and optionally attaches `pre_edit_shield` advisory lines.'
-  - 'AC-03: GIVEN `hooks:` configuration in `acdd.yaml` (`enabled: bool`, `mode: block | advisory`, `scope_guard: bool`) and `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]`, WHEN `hooks.enabled: false`, `ACDD_HOOKS=off`, or `acdd.yaml` is absent, THEN `acdd hook pre-tool` exits allow immediately with zero output; WHEN `acdd init --hooks` runs repeatedly on a repository, THEN it idempotently merges both `PreToolUse` (`acdd hook pre-tool`) and `PostToolUse` (`acdd lint --live-edit`) hook configurations without clobbering existing user hooks, and prints a copyable snippet for any harness without native `PreToolUse` config files.'
+  - 'AC-01: GIVEN a file governed by `from:` rules, directory/line thresholds, and active lint warnings, WHEN `acdd_read` (`pre_edit_shield`), `code_map_overview`, or `acdd claim` (`build`) runs, THEN `pre_edit_shield` includes only `from:`-matching rules plus compact `lines=X/max`, `dir_entries=Y/max`, and active file lint counts without truncation noise from unrelated `to:` rules, `code_map_overview` and `ClaimResp` surface an auto-derived Canonical Owners list from active `single_owner` rules, and `ClaimResp` includes compact outlines for `pre_task_slice.reference_patterns`.'
+  - 'AC-02: GIVEN an indexed workspace, WHEN `acdd hook pre-tool --mode block` receives `PreToolUse` JSON for `Grep`, `Glob`, `Bash` (`rg`/`grep`/`cat`/`sed`/`head`/`tail`), full-file `Read` (> 150 lines without narrow `limit <= 80`), or `lean-ctx` (`ctx_read`, `ctx_tree`, `ctx_shell` wrapping `acdd` or `rg`/`cat`/`sed`) targeting admitted `roots:`/`docs:` paths or indexed symbols, THEN it blocks with a parameterized `acdd_read` / `acdd_search` / `code_map_inspect` / `acdd docs get` command; WHEN the target is unindexed, gitignored, `git grep`, or a narrow `Read` (`limit <= 80`), THEN it exits allow with zero stdout noise.'
+  - 'AC-03: GIVEN an active ACDD task worktree with declared `scope:` and `protected_paths`, WHEN `acdd hook pre-tool` receives an `Edit` or `Write` payload outside `scope:` or inside `protected_paths`, THEN it blocks before mutation naming the violating path and `acdd extend-scope` guidance; WHEN the path is inside `scope:`, THEN it allows and optionally attaches `pre_edit_shield` advisory lines.'
+  - 'AC-04: GIVEN `hooks:` configuration in `acdd.yaml` (`enabled: bool`, `mode: block | advisory`, `scope_guard: bool`) and `acdd init --hooks <claude|codex|cursor|gemini|antigravity|all> [--mode block|advisory] [--dry-run]`, WHEN `hooks.enabled: false`, `ACDD_HOOKS=off`, or `acdd.yaml` is absent, THEN `acdd hook pre-tool` exits allow immediately with zero output; WHEN `acdd init --hooks` runs repeatedly on a repository, THEN it idempotently merges both `PreToolUse` (`acdd hook pre-tool`) and `PostToolUse` (`acdd lint --live-edit`) hook configurations without clobbering existing user hooks, and prints a copyable snippet for any harness without native `PreToolUse` config files.'
 required_skills:
   - acdd
   - contract-planning
@@ -41,25 +46,50 @@ Prose rules in `AGENTS.md` / `CLAUDE.md` achieve ~60-70% compliance over long ag
 
 ## Tasks in this milestone
 
-### task: pre-tool-hook-engine-and-declarative-matchers
+### task: pre-edit-shield-signal-and-canonical-owners
 
 ```yaml
-task_ref: pre-tool-hook-engine-and-declarative-matchers
-target: "Add `hooks:` config section (`enabled`, `mode`, `scope_guard`, optional custom tool matchers) to `acdd.yaml` schema and implement `acdd hook pre-tool [--mode block|advisory] [--surface mcp|cli]` over `open_strict_readonly_snapshot` (with `ACDD_HOOKS=off` escape hatch and automatic allow when `acdd.yaml` is absent) using a declarative tool-matcher table covering `Grep`, `Glob`, `Read`, `Bash`, `Edit`/`Write`, and third-party read/shell wrappers (`ctx_read`, `ctx_tree`, `ctx_shell`) on indexed paths/symbols and active-claim scope violations"
+task_ref: pre-edit-shield-signal-and-canonical-owners
+target: "Filter pre_edit_shield rules strictly to rules whose from: selector governs the read file (excluding rules where the file only matches to:), surface compact structural headroom (prod_lines/limit, dir_entries/limit) and active file lint counts in pre_edit_shield, auto-derive a compact Canonical Owners card from active single_owner rules in code_map_overview and ClaimResp, and inline compact symbol outlines for pre_task_slice.reference_patterns on build claims"
 contract_revision: 1
 depends_on: []
 tags: [default]
 scope:
-  - crates/acdd-core/src/
+  - crates/acdd-lint/src/
   - crates/acdd-index/src/
-  - src/cli/
+  - crates/acdd-state/src/
+  - src/format/
   - src/state_bridge/
   - tests/acdd/
   - tests/query_context/
 status: planned
 ```
 
-- **Wave**: `0` | **Budget**: `~350` net prod LOC. Normalizes hook JSON envelopes across Claude Code, Cursor, Gemini CLI / Antigravity, and Codex CLI into one pure decision function (`Allow | Advisory | Block`), reusing `open_strict_readonly_snapshot`, `pre_edit_shield`, and active-claim scope resolution without SQLite writes or Node.js dependencies.
+- **Wave**: `0` | **Budget**: `~220` net prod LOC. Keeps `ClaimResp` within `CLAIM_DEFAULT_MAX_BYTES` (`profile_gates_claim_context_window_budget_matrix` with zero omitted sections).
+
+### task: pre-tool-hook-engine-and-declarative-matchers
+
+```yaml
+task_ref: pre-tool-hook-engine-and-declarative-matchers
+target: "Add `hooks:` config section (`enabled`, `mode`, `scope_guard`, optional custom tool matchers) to `acdd.yaml` schema and implement `acdd hook pre-tool [--mode block|advisory] [--surface mcp|cli]` over `open_strict_readonly_snapshot` (with `ACDD_HOOKS=off` escape hatch and automatic allow when `acdd.yaml` is absent) using a declarative tool-matcher table covering `Grep`, `Glob`, `Read`, `Bash`, `Edit`/`Write`, and third-party read/shell wrappers (`ctx_read`, `ctx_tree`, `ctx_shell`) on indexed paths/symbols and active-claim scope violations"
+contract_revision: 1
+depends_on:
+  - pre-edit-shield-signal-and-canonical-owners
+tags: [default]
+scope:
+  - crates/acdd-core/src/
+  - crates/acdd-lint/src/
+  - crates/acdd-index/src/
+  - crates/acdd-state/src/
+  - src/cli/
+  - src/format/
+  - src/state_bridge/
+  - tests/acdd/
+  - tests/query_context/
+status: planned
+```
+
+- **Wave**: `1` | **Budget**: `~350` net prod LOC. Normalizes hook JSON envelopes across Claude Code, Cursor, Gemini CLI / Antigravity, and Codex CLI into one pure decision function (`Allow | Advisory | Block`), reusing `open_strict_readonly_snapshot`, `pre_edit_shield`, and active-claim scope resolution without SQLite writes or Node.js dependencies.
 
 ### task: multi-harness-hook-installer-and-docs
 
@@ -79,4 +109,4 @@ scope:
 status: planned
 ```
 
-- **Wave**: `1` | **Budget**: `~250` net prod LOC. Proves idempotent round-trip merging (preserving unrelated user hooks and `--dry-run` no-write safety) in table-driven CLI tests.
+- **Wave**: `2` | **Budget**: `~250` net prod LOC. Proves idempotent round-trip merging (preserving unrelated user hooks and `--dry-run` no-write safety) in table-driven CLI tests.

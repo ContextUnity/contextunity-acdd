@@ -65,7 +65,7 @@ evidence:
 scope:
   - crates/acdd-core/src/git/**
   - crates/acdd-index/src/db/traversal/**
-  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/verify/**
   - src/state_bridge/**
 symbols:
   - resolve_git_tree_or_commit
@@ -83,7 +83,7 @@ evidence:
 scope:
   - .acdd/workflows/**
   - src/state_bridge/docs_domain/**
-  - crates/acdd-state/src/usecases/verify.rs
+  - crates/acdd-state/src/usecases/verify/**
 symbols:
   - collect_gitignored_untracked_files
 statement: Gitignored docs/memories/.retro/ lives only in primary workspace_root, not linked .worktrees/<run>/ checkouts; handoff must write to primary root, and worktree lens/evidence readers must fall back to primary gitignored specs.

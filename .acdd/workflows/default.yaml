@@ -88,7 +88,7 @@ agents:
     models:
       - gemini-4-neon-medium
       - gemini-4-neon-high
-    guidance: "Audit implementation correctness, acceptance criteria 1:1, edge cases, test quality, and admitted write scope. The task slice's edge-case catalog plus the ACs is the closed acceptance list. Reject only for (A) real defects on realistic inputs (wrong facts, false positives/negatives on idiomatic code, crashes, fail-open validation, broken live/eval parity, contract violations) or (B) proportional hardening with a clear blast radius; record (C) exotic synthetic inputs, diagnostic-wording pedantry, test-structure nitpicks on verified behaviour, and micro-optimisations as `deferred` notes, never as rejections."
+    guidance: "Audit implementation correctness, ACs 1:1, edge cases, test quality, and admitted scope. Closed list: slice edge-case catalog + ACs. Reject only (A) real defects on realistic inputs or (B) proportional hardening (incl. review-fix test bloat, copied fixtures, sleeps, subprocess tests for pure logic); defer (C) synthetic inputs, wording pedantry, cosmetic style nitpicks, and micro-optimisations."
   arch_reviewer:
     mode: subagent
     reuse: never
@@ -132,7 +132,7 @@ guidance:
     description: "REPOSITORY TEST BUDGETS"
     criteria:
       - "NEVER run unfiltered `cargo test` / `--workspace` manually during `build`/`review`/`polish`; run scoped `cargo test {scope_target} <filter>` and `acdd verify`."
-      - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration tests `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`, `docs/architecture/test-harness.md`)."
+      - "Keep `RunHarness::in_memory()`/unit tests `< 5 ms`, focused integration `< 1 s`, `tests/acdd < 15 s` (`tests/AGENTS.md`); fold cases into existing matrices and shared harnesses."
       - "No wall-clock asserts in seam tests (debug, macOS SSH): prove hot paths structurally; latency goes to `--release` benchmarks."
       - "Set `commit.gpgsign=false` in fixture Git setups and verify zero `/tmp/contextunity-test-*` leaks (`BEFORE == AFTER`)."
       - "Never delete or weaken tests to fit `max_net_loc` (inline `#[cfg(test)]` lines count toward it): stop before submit and request a numeric budget decision on the blackboard."

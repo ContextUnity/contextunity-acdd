@@ -222,7 +222,7 @@ guidance:
       - "Zero production N+1 I/O, DB, parse, or subprocess loops: batch/preload once at the boundary, skip branches discarded by caller filters, and trust validated internal types without re-checking."
       - "Extract shared helpers for `>= 5`-line repeated pipelines, keep cohesive single-caller code together, and decompose large routines only into distinct domain phases or reusable (`>= 2` callers) helpers — never slice a cohesive algorithm into single-use pass-through micro-functions or pack statements onto single lines."
       - "Eliminate clones, `dead_tails`, `phantom_tested`, `dangling_calls`, and dead/test-only public API surface; escalate new subsystems or `max_net_loc` overages via `acdd_blackboard` (`decisions`/`blockers`) or `submit --action escalate` — never convert one-time incidents into permanent layers."
-      - "Keep logic/state tests in-memory with hoisted setup and table matrices; reserve tempdirs, VCS checkouts, and child processes strictly for isolation contracts."
+      - "Follow `test-suite-rules`: keep logic/state tests in-memory with hoisted setup and table matrices; fold review fixes as matrix rows (no per-finding bloat/sleeps); reserve tempdirs/VCS/processes for isolation contracts."
   code.tools:
     description: "ACDD NAVIGATION & HYGIENE PROTOCOL"
     criteria:
@@ -245,9 +245,9 @@ guidance:
     criteria:
       - "Follow `pre_task_slice` (`canonical_owners`, `mechanism_rules`, `max_net_loc`); fix defects across all sibling call sites at the canonical owner, and extend upstream fact producers (`incoming_seams`) rather than adding downstream workarounds."
       - "Route every configuration and domain-model consumer through one canonical resolver/owner without parallel parsers or ad-hoc fallback heuristics, and cover precedence/override boundaries in seam tests."
-      - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`) and verify hot-path budgets proportionally."
+      - "Author compiling, passing seam tests directly in `build` (`code.seam`, `exit_code == 0`); fold review-fix cases as rows in existing matrices (never append standalone tests, copied fixtures, or sleeps)."
       - "If `context_reset_required` is set, read the latest `rearchitect` decision from `acdd_blackboard` and rebuild cleanly from scratch."
-      - "If a task declares `subtasks` (or spans multiple crates/packages or >15-20 files), execute bounded per-subtask slices (parallel helper workers only on strictly disjoint write paths in the same task worktree, or sequential slices for shared files), verify each slice locally, and close every subtask via `acdd subtask <task_ref> <subtask_ref> --status completed --evidence \"...\"` before running final `acdd verify` and `acdd submit`."
+      - "For multi-crate or >15-file tasks with `subtasks`, execute bounded per-subtask slices (parallel only on disjoint paths), close each via `acdd subtask`, then run final `acdd verify` and `acdd submit`."
       - "extend_scope admits only spec `owners` roots that no other open task declares (`OUT_OF_SCOPE_CHANGES` / `TASK_SCOPE_CONFLICT`). Never extend scope to add a production caller for another task's surface; escalate the task boundary instead."
       - "Fix lint and review findings from first principles: restructure the owning abstraction holistically, never hide a finding with mechanical moves (renames, pass-through wrappers, early wiring, test-only callers)."
       - "Before editing, read `pre_task_slice` `consumers`, `edge_cases`, and `reference_patterns`: update every listed consumer, handle and test every listed case, and mirror the named sibling feature's conventions. When you find a boundary case or consumer the slice missed, post it on `acdd_blackboard` (`topic: findings`, tagged `blueprint_gap`) before handling it."
@@ -257,8 +257,8 @@ guidance:
     criteria:
       - "Gate 0 (before edge cases): the change must reuse canonical owners (`INV-SINGLE-OWNER`), including semantic equivalents outside the task scope; reject a parallel parser/resolver/walker/heuristic outright instead of patching it."
       - "Verify every `AC` 1:1, each slice `consumers` entry updated, each `edge_cases` entry handled and tested, `reference_patterns` followed, net LOC within the numeric budget, and `duplicates`/`dead_tails`/`phantom_tested`/`dangling_calls`; report missed cases or consumers as `blueprint_gap` findings."
-      - "Reject weakened existing assertions, writes into other tasks' `scope:`, test-only branches behind one live entry, N+1 loops, `>= 5`-line clones, single-use micro-helpers, and disk/subprocess tests for pure logic."
-      - "Route localized bugs as `kind: defect` (`fail.defect: build`) and duplicate mechanisms or structural violations as `kind: architectural_drift` (`fail.architectural_drift -> rearchitect`)."
+      - "Reject weakened assertions, foreign `scope:` writes, test-only branches, N+1 loops, `>= 5`-line clones, single-use micro-helpers, review-fix test bloat/sleeps, and disk/subprocess tests for pure logic."
+      - "Route localized bugs, AC gaps, and test bloat as `kind: defect` (`fail.defect: build`); reserve `kind: architectural_drift` (`rearchitect`) strictly for blueprint/design violations."
   task.rearchitect:
     description: "ARCHITECTURAL RECOVERY AFTER DRIFT"
     criteria:

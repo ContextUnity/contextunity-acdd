@@ -1,7 +1,8 @@
 # Tests — Invariants and Test Creation Boundaries
 
 Rules for placing, creating, refactoring, and maintaining tests in
-`acdd`.
+`acdd`. Load the `test-suite-rules` skill before authoring, reviewing,
+or refactoring any test.
 
 ## 1. Positive contract specifications
 
