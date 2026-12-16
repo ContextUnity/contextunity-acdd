@@ -3060,6 +3060,222 @@ fn lint_file_rule_and_zone_sources_reach_violations_warnings_and_catalog() {
     );
 }
 
+#[cfg(feature = "lang-python")]
+#[test]
+fn complexity_baseline_follows_renames_splits_and_moves_matrix() {
+    // Python callable `name` with `depth` nested ifs: cognitive complexity 28 at depth 7 (default limit 20).
+    let heavy = |name: &str, depth: usize| {
+        let mut code = format!("def {name}(items):\n    total = 0\n");
+        for i in 0..depth {
+            code.push_str(&format!("{}if items:\n", "    ".repeat(i + 1)));
+        }
+        code.push_str(&format!("{}total += 1\n", "    ".repeat(depth + 1)));
+        code + "    return total\n"
+    };
+    let (base, grown) = (heavy("heavy", 7), heavy("heavy", 8));
+    let namesake = "def heavy(items):\n    return items\n".to_owned();
+    let (small, other) = (
+        "def small():\n    return 1\n",
+        "def other():\n    return 2\n",
+    );
+    let (both, touched) = (format!("{small}\n{base}"), format!("{other}# touched\n"));
+    let moved_in = format!("{other}\n{base}");
+    let both_touched = format!("{both}# touched\n");
+    let sibling_small = format!("{other}\n{namesake}");
+    let other_var = format!("{other}heavy = 42\n");
+    // One shared baseline commit; every row resets to it. `lib/c.py` holds an unrelated unscored (zero-complexity) namesake.
+    let baseline: &[(&str, &str)] = &[
+        ("app/a.py", &both),
+        ("app/b.py", other),
+        ("lib/c.py", &namesake),
+    ];
+    let ws = Workspace::with_files(baseline);
+    ws.seed_git().unwrap();
+    // (label, staged `git mv`, working tree files, lint target, expected ratchet message needles in report order; empty = suppressed)
+    type Row<'a> = (
+        &'a str,
+        Option<[&'a str; 2]>,
+        Vec<(&'a str, &'a str)>,
+        Option<&'a str>,
+        &'a [&'a str],
+    );
+    let rows: [Row; 9] = [
+        (
+            "whole-file rename leaving a same-named class behind",
+            None,
+            vec![
+                ("app/renamed.py", &both),
+                ("app/a.py", "class heavy:\n    pass\n"),
+                ("app/b.py", other),
+                ("lib/c.py", &namesake),
+            ],
+            None,
+            &[],
+        ),
+        (
+            "git mv rename beside a deleted unrelated namesake",
+            Some(["app/a.py", "pkg/moved.py"]),
+            vec![("pkg/moved.py", &both), ("app/b.py", other)],
+            None,
+            &[],
+        ),
+        (
+            "split into an extracted file beside a same-named variable",
+            None,
+            vec![
+                ("app/a.py", small),
+                ("app/extracted.py", &base),
+                ("app/b.py", &other_var),
+                ("lib/c.py", &namesake),
+            ],
+            None,
+            &[],
+        ),
+        (
+            "cross-file move between existing files",
+            None,
+            vec![
+                ("app/a.py", small),
+                ("app/b.py", &moved_in),
+                ("lib/c.py", &namesake),
+            ],
+            None,
+            &[],
+        ),
+        (
+            "moved with growth",
+            None,
+            vec![
+                ("app/a.py", small),
+                ("app/moved.py", &grown),
+                ("app/b.py", other),
+                ("lib/c.py", &namesake),
+            ],
+            None,
+            &["baseline 28"],
+        ),
+        (
+            "new homonym beside an unchanged callable",
+            None,
+            vec![
+                ("app/a.py", &both),
+                ("app/other.py", &base),
+                ("app/b.py", &touched),
+                ("lib/c.py", &namesake),
+            ],
+            None,
+            &["new)"],
+        ),
+        (
+            "scoped lint: new homonym while the modified origin outside the target keeps it",
+            None,
+            vec![
+                ("app/a.py", &both_touched),
+                ("app/b.py", other),
+                ("lib/c.py", &namesake),
+                ("ext/new.py", &base),
+            ],
+            Some("ext"),
+            &["new)"],
+        ),
+        (
+            "ambiguous origins: a fresh homonym beside a deleted unscored namesake",
+            None,
+            vec![
+                ("app/a.py", small),
+                ("app/b.py", other),
+                ("pkg/fresh.py", &base),
+            ],
+            None,
+            &["new)"],
+        ),
+        (
+            "ambiguous move: one origin, an under-limit namesake outside the target, and an untracked homonym",
+            None,
+            vec![
+                ("app/a.py", small),
+                ("app/b.py", &sibling_small),
+                ("lib/c.py", &namesake),
+                ("pkg/fresh.py", &base),
+            ],
+            Some("pkg"),
+            &["new)"],
+        ),
+    ];
+    for (label, git_mv, files, target, expected) in rows {
+        ws.run_git(&["reset", "-q", "--hard"]).unwrap();
+        ws.run_git(&["clean", "-qfdx"]).unwrap();
+        if let Some([from, to]) = git_mv {
+            std::fs::create_dir_all(ws.path(to).parent().unwrap()).unwrap();
+            ws.run_git(&["mv", from, to]).unwrap();
+        }
+        for (path, _) in baseline.iter().filter(|(path, _)| ws.path(path).exists()) {
+            ws.remove(path);
+        }
+        ws.write_all(&files);
+        ws.build();
+        let conn = ws.open();
+        let reported = |no_baseline: bool| {
+            let res = run_lint_with_diff(
+                &conn,
+                &LintRequest {
+                    target,
+                    paths: None,
+                    categories: Some(&[LintCategory::Syntax]),
+                    rule_ids: None,
+                    minimum_severity: None,
+                    architecture: Some(&acdd_core::lint::ArchitectureConfig::default()),
+                    workspace_root: Some(ws.root()),
+                    page: &page(50, 0, None),
+                },
+                Some(&acdd_index::db::lint::LintDiffContext {
+                    no_baseline,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            res["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["rule_id"] == "syntax.cognitive_complexity_exceeded")
+                .map(|v| {
+                    let field = |key: &str| v[key].as_str().unwrap().to_owned();
+                    (field("path"), field("symbol"), field("message"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let ratchet = reported(false);
+        let messages: Vec<_> = ratchet
+            .iter()
+            .map(|(.., message)| message.as_str())
+            .collect();
+        assert!(
+            messages.len() == expected.len()
+                && messages
+                    .iter()
+                    .zip(expected)
+                    .all(|(m, needle)| m.contains(needle)),
+            "{label}: {ratchet:?}"
+        );
+        // `--no-baseline` reports exactly the over-limit (depth 7+) callables inside the target.
+        let mut expected_debt: Vec<_> = files
+            .iter()
+            .filter(|(path, code)| {
+                code.contains(&" ".repeat(32))
+                    && target.is_none_or(|t| path.starts_with(&format!("{t}/")))
+            })
+            .map(|(path, _)| {
+                let module = path.trim_end_matches(".py").replace('/', ".");
+                ((*path).to_owned(), format!("{module}.heavy"))
+            })
+            .collect();
+        expected_debt.sort();
+        let debt: Vec<_> = reported(true).into_iter().map(|(p, s, _)| (p, s)).collect();
+        assert_eq!(debt, expected_debt, "{label}");
+    }
+}
+
 #[test]
 fn complexity_ceiling_and_fixture_baseline_files_validation_matrix() {
     let rule = |fixture: &str| {

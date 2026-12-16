@@ -23,14 +23,38 @@ impl BaselineSource<'_> {
         }
     }
 
+    /// Baseline paths whose content changed (where moved callables come from), each with the path Git renamed it to.
+    /// A revision Git cannot diff against yields none; callers skip this for a revision `read` reported unavailable.
+    pub(in crate::db::lint) fn changed_origins(&self) -> Vec<(String, Option<String>)> {
+        match *self {
+            Self::None => Vec::new(),
+            Self::Git(root, _) => {
+                let changes = acdd_core::git::git_diff_name_status(root, self.label());
+                let changes = changes.unwrap_or_default().into_iter();
+                changes
+                    .filter(|c| !c.status.starts_with('A'))
+                    .map(|c| match c.old_path {
+                        Some(old) => (old, Some(c.path)),
+                        None => (c.path, None),
+                    })
+                    .collect()
+            }
+            Self::Files(files) => files
+                .iter()
+                .filter_map(|f| Some((normalize_rel_path(&f.path)?, None)))
+                .collect(),
+        }
+    }
+
     /// Calls `on_source` with each path's baseline source (`None`: absent at the baseline revision).
+    /// Returns `false` when the baseline revision is known to be unavailable (no baseline, no Git repository, unborn `HEAD`, or an unreadable revision).
     pub(in crate::db::lint) fn read(
         &self,
         paths: &[&str],
         mut on_source: impl FnMut(&str, Option<&str>),
-    ) {
+    ) -> bool {
         match *self {
-            Self::None => {}
+            Self::None => false,
             Self::Git(root, git_ref) => load_git_blobs(root, git_ref, paths, on_source),
             Self::Files(files) => {
                 for &path in paths {
@@ -39,6 +63,7 @@ impl BaselineSource<'_> {
                         .find(|f| normalize_rel_path(&f.path).as_deref() == Some(path));
                     on_source(path, file.map(|f| f.code.as_str()));
                 }
+                true
             }
         }
     }
@@ -49,9 +74,12 @@ fn load_git_blobs(
     git_ref: Option<&str>,
     paths: &[&str],
     mut on_source: impl FnMut(&str, Option<&str>),
-) {
-    if paths.is_empty() || acdd_core::git::ensure_git_repo(root).is_err() {
-        return;
+) -> bool {
+    if paths.is_empty() {
+        return true;
+    }
+    if acdd_core::git::ensure_git_repo(root).is_err() {
+        return false;
     }
     let bref = git_ref.unwrap_or("HEAD");
     let unborn_head = bref == "HEAD" && acdd_core::git::git_head_oid(root).ok().flatten().is_none();
@@ -59,12 +87,14 @@ fn load_git_blobs(
         for &path in paths {
             on_source(path, None);
         }
-        return;
+        return false;
     }
     let specs: Vec<(&str, &str)> = paths.iter().map(|&p| (bref, p)).collect();
-    if let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) {
-        for (&path, blob_res) in paths.iter().zip(blobs) {
-            on_source(path, blob_res.ok().flatten().as_deref());
-        }
+    let Ok(blobs) = acdd_core::git::read_git_blobs_at_paths_batch(root, &specs, &[]) else {
+        return false;
+    };
+    for (&path, blob_res) in paths.iter().zip(blobs) {
+        on_source(path, blob_res.ok().flatten().as_deref());
     }
+    true
 }
