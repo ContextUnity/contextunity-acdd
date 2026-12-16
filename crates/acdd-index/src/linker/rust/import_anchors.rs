@@ -612,19 +612,17 @@ fn collect_scoped_reexport_additions<'a>(
     additions: &mut Vec<ExternalImportAddition<'a>>,
 ) {
     for (facts, module) in imports.rust_modules {
-        for reference in facts
-            .references
-            .iter()
-            .filter(|reference| reference.kind == "imports" && reference.alias.is_some())
-        {
-            let glob = reference.alias.as_deref() == Some("*");
+        for (reference, alias) in facts.references.iter().filter_map(|reference| {
+            let alias = reference.alias.as_deref()?;
+            (reference.kind == "imports").then_some((reference, alias))
+        }) {
+            let glob = alias == "*";
             let Some((provider, tail)) = resolve_single_glob_provider(imports, module, reference)
             else {
                 continue;
             };
-            if (glob && !matches!(tail.as_str(), "" | "*"))
-                || (!glob && (tail.is_empty() || tail.contains('.') || tail == "*"))
-            {
+            let whole_module = matches!(tail.as_str(), "" | "*");
+            if glob != whole_module || tail.contains('.') {
                 continue;
             }
             let (Some(owner_id), Some(provider_id)) = (
@@ -643,28 +641,19 @@ fn collect_scoped_reexport_additions<'a>(
                 let Imported::External(origin, _, original, _) = imported else {
                     continue;
                 };
-                if original.alias.as_deref() == Some("*") {
-                    continue;
-                }
                 let provider_name = context.resolve_symbol(provider_name_id);
-                if !glob && provider_name != tail {
+                if original.alias.as_deref() == Some("*")
+                    || (!glob && provider_name != tail)
+                    || !imports.rust_forwarding.external_binding_visible(
+                        provider,
+                        provider_name,
+                        requester_qual,
+                        original.source == provider.id,
+                    )
+                {
                     continue;
                 }
-                if !imports.rust_forwarding.external_binding_visible(
-                    provider,
-                    provider_name,
-                    requester_qual,
-                    original.source == provider.id,
-                ) {
-                    continue;
-                }
-                let Some(name) = (if glob {
-                    Some(provider_name)
-                } else {
-                    reference.alias.as_deref()
-                }) else {
-                    continue;
-                };
+                let name = if glob { provider_name } else { alias };
                 let Some(name_id) = context.lookup_symbol(name) else {
                     continue;
                 };

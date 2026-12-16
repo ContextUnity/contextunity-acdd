@@ -2,7 +2,7 @@ use super::component_graph::assign_components;
 use super::delta_frontiers::{load_frontier_local_facts, DeltaAdmission, DeltaFrontiers};
 use super::invalidation::named_projection_candidates;
 use crate::ast;
-use crate::db::writer::delta_queries;
+use crate::db::writer::{delta_queries, pipeline_session::PipelineDbSession};
 use crate::linker;
 use crate::models::{compact_graph::CompactGraph, FileEntry, Node};
 use crate::typed_facts::{decode_facts, TypedFacts};
@@ -170,42 +170,7 @@ pub(super) fn hydrate_and_link_delta(
                 .filter(|symbol| !symbol.is_empty()),
         );
     }
-    let mut suffix_ids = BTreeSet::new();
-    if !doc_symbols.is_empty() {
-        let mut terms = BTreeSet::new();
-        let mut fallback_symbols = BTreeSet::new();
-        for symbol in &doc_symbols {
-            let token = symbol
-                .is_ascii()
-                .then(|| symbol.rsplit(|c: char| !c.is_ascii_alphanumeric()).next())
-                .flatten()
-                .filter(|token| !token.is_empty() && token.len() <= 128);
-            if let Some(token) = token {
-                terms.insert(token.to_owned());
-            } else {
-                fallback_symbols.insert(symbol.as_str());
-            }
-        }
-        let terms_vec: Vec<_> = terms.into_iter().collect();
-        for (id, qualname) in delta_queries::load_node_search_matches(admitted, &terms_vec)? {
-            if qualname
-                .match_indices('.')
-                .any(|(at, _)| doc_symbols.contains(&qualname[at + 1..]))
-            {
-                suffix_ids.insert(id);
-            }
-        }
-        if !fallback_symbols.is_empty() {
-            for (id, qualname) in delta_queries::load_dotted_qualnames(admitted)? {
-                if qualname
-                    .match_indices('.')
-                    .any(|(at, _)| fallback_symbols.contains(&qualname[at + 1..]))
-                {
-                    suffix_ids.insert(id);
-                }
-            }
-        }
-    }
+    let suffix_ids = doc_symbol_suffix_ids(admitted, &doc_symbols)?;
     {
         let complete: BTreeSet<_> = facts.keys().cloned().collect();
         for (node, _is_shared_owner) in
@@ -234,4 +199,50 @@ pub(super) fn hydrate_and_link_delta(
         hydrate_ms,
         link_ms,
     })
+}
+
+fn has_dotted_suffix_in<S: std::borrow::Borrow<str> + Ord>(
+    qualname: &str,
+    symbols: &BTreeSet<S>,
+) -> bool {
+    qualname
+        .match_indices('.')
+        .any(|(at, _)| symbols.contains(&qualname[at + 1..]))
+}
+
+/// Node ids whose qualified name ends in a documentation-referenced dotted symbol.
+fn doc_symbol_suffix_ids(
+    admitted: &PipelineDbSession,
+    doc_symbols: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    if doc_symbols.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut terms = BTreeSet::new();
+    let mut fallback_symbols = BTreeSet::new();
+    for symbol in doc_symbols {
+        let token = symbol
+            .is_ascii()
+            .then(|| symbol.rsplit(|c: char| !c.is_ascii_alphanumeric()).next())
+            .flatten()
+            .filter(|token| !token.is_empty() && token.len() <= 128);
+        if let Some(token) = token {
+            terms.insert(token.to_owned());
+        } else {
+            fallback_symbols.insert(symbol.as_str());
+        }
+    }
+    let terms: Vec<_> = terms.into_iter().collect();
+    let mut matches = delta_queries::load_node_search_matches(admitted, &terms)?
+        .into_iter()
+        .filter(|(_, qualname)| has_dotted_suffix_in(qualname, doc_symbols))
+        .collect::<Vec<_>>();
+    if !fallback_symbols.is_empty() {
+        matches.extend(
+            delta_queries::load_dotted_qualnames(admitted)?
+                .into_iter()
+                .filter(|(_, qualname)| has_dotted_suffix_in(qualname, &fallback_symbols)),
+        );
+    }
+    Ok(matches.into_iter().map(|(id, _)| id).collect())
 }

@@ -24,10 +24,7 @@ pub use presentation::{compact, render_for_operation};
 pub(crate) use presentation_budget::{
     present_value_bounded, BoundedPresentation, PresentationOptions,
 };
-pub(crate) use presentation_uris::{
-    attach_document_presentation_uris, attach_lint_presentation_uris, attach_presentation_uris,
-    attach_traversal_presentation_uris,
-};
+pub(crate) use presentation_uris::attach_response_presentation_uris;
 pub use roadmap::{render_roadmap_markdown_with_options, RoadmapRenderOptions};
 
 #[cfg(test)]

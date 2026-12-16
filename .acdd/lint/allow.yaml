@@ -13,10 +13,6 @@ entries:
   symbol: module:crates/acdd-core/src/fs.rs
   reason: Sole owner of confined, symlink-safe, atomic filesystem primitives; every entry encapsulates a confinement or atomicity policy used across crates
 - rule_id: arch.design_depth.shallow_module
-  path: crates/acdd-core/src/git.rs
-  symbol: module:crates/acdd-core/src/git.rs
-  reason: Sole permitted git subprocess owner (INV-GIT-SINGLE-OWNER); each entry is one bounded git operation shared by index, state, and host
-- rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/ast/relations.rs
   symbol: module:crates/acdd-index/src/ast/relations.rs
   reason: Language-neutral relation emitters that every language profile calls per syntax node; the surface is the shared extraction vocabulary
@@ -63,7 +59,7 @@ entries:
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/rust/visibility.rs
   symbol: module:crates/acdd-index/src/languages/rust/visibility.rs
-  reason: Single owner of Rust `pub(..)` restriction parsing and crate-namespace rules; every caller is one of the >1000-line Rust extractor or linker files (rust/mod.rs, forwarding.rs, linker_impl.rs), so merging the entries into them would grow files the file-size limit forbids
+  reason: Single owner of Rust `pub(..)` restriction parsing and crate-namespace rules; every caller is one of the >1000-line Rust extractor or linker modules (rust/mod.rs, forwarding/, linker_impl/), so merging the entries into them would grow files the file-size limit forbids
 - rule_id: arch.design_depth.shallow_module
   path: crates/acdd-index/src/languages/support/mod.rs
   symbol: module:crates/acdd-index/src/languages/support/mod.rs

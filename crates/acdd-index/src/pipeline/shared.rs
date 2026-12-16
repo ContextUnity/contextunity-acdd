@@ -4,7 +4,7 @@ use crate::models::{json_usize, SourceSnapshotMismatch};
 use crate::{
     ast, docs,
     languages::dependency_registry::DependencyRegistry,
-    models::{details::NodeDetailKey, Facts, FileEntry, Node},
+    models::{details::NodeDetailKey, DocSection, Facts, FileEntry, Node},
     typed_facts::TypedFacts,
 };
 use acdd_core::config::{resolve_file_path, Adapter};
@@ -130,123 +130,7 @@ pub(super) fn extract_typed_source_with_digest(
         .into());
     }
     let mut typed = if file.is_doc {
-        let parsed = docs::extract_with_details_with_zones(
-            &file.path,
-            source,
-            file.mtime_ns as f64 / 1e9,
-            spec_paths,
-            known_zones,
-        )?;
-        let sections = parsed
-            .iter()
-            .map(|(doc, _)| doc.clone())
-            .collect::<Vec<_>>();
-        let mut nodes = Vec::new();
-        let mut errors = Vec::new();
-        if let Some(err_msg) = parsed
-            .first()
-            .and_then(|(_, metadata)| metadata.get("frontmatter_error"))
-            .and_then(Value::as_str)
-        {
-            errors.push(crate::models::Diagnostic {
-                path: file.path.clone(),
-                line: 1,
-                message: format!("invalid frontmatter: {err_msg}"),
-            });
-        }
-        for (doc, metadata) in &parsed {
-            let line = metadata["line"].as_u64().map_or(1, json_usize);
-            let end_line = metadata["end_line"].as_u64().map_or(line, json_usize);
-            if let Some(rule_errors) = metadata.get("arch_rule_errors").and_then(Value::as_array) {
-                for err in rule_errors {
-                    let err_line = err["line"].as_u64().map_or(line, json_usize);
-                    if let Some(msg) = err["message"].as_str() {
-                        errors.push(crate::models::Diagnostic {
-                            path: file.path.clone(),
-                            line: err_line,
-                            message: msg.to_owned(),
-                        });
-                    }
-                }
-            }
-            let mut details = json!({
-                "doc_type": doc.doc_type,
-                "is_invariant": doc.is_invariant,
-                "status": metadata["status"],
-                "citations": metadata["citations"],
-                "symbol_claims": metadata["symbol_claims"],
-                "declared_invariants": metadata["declared_invariants"],
-            });
-            if let Some(obj) = details.as_object_mut() {
-                if metadata["status"].is_null() {
-                    obj.remove("status");
-                }
-                if let Some(is_spec_doc) = metadata.get("is_spec_doc").and_then(Value::as_bool) {
-                    obj.insert("is_spec_doc".to_owned(), Value::Bool(is_spec_doc));
-                }
-                if let Some(spec) = metadata.get("spec").and_then(Value::as_str) {
-                    obj.insert("spec".to_owned(), Value::String(spec.to_owned()));
-                }
-                if file.role.is_archive() {
-                    obj.insert("archived".to_owned(), Value::Bool(true));
-                }
-                if let Some(rules) = metadata
-                    .get(crate::models::details::NodeDetailKey::ARCH_RULES)
-                    .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-                {
-                    obj.insert(
-                        crate::models::details::NodeDetailKey::ARCH_RULES.to_owned(),
-                        rules.clone(),
-                    );
-                }
-            }
-            nodes.push(Node {
-                native_semantic: None,
-                id: doc.doc_id.clone(),
-                kind: crate::models::tags::NodeKind::Document,
-                name: doc.section_title.clone(),
-                qualname: doc.doc_id.clone(),
-                path: doc.path.clone(),
-                line,
-                end_line,
-                is_test: false,
-                language: crate::models::tags::LanguageId::Markdown,
-                generated: false,
-                details,
-            });
-            if let Some(invariants) = metadata["declared_invariants"].as_array() {
-                for invariant in invariants {
-                    let Some(name) = invariant["id"].as_str() else {
-                        continue;
-                    };
-                    let invariant_line = invariant["line"].as_u64().map_or(line, json_usize);
-                    nodes.push(Node {
-                        native_semantic: None,
-                        id: format!("invariant:{}:{invariant_line}:{name}", doc.path),
-                        kind: crate::models::tags::NodeKind::Invariant,
-                        name: name.to_owned(),
-                        qualname: format!("{}::{name}", doc.doc_id),
-                        path: doc.path.clone(),
-                        line: invariant_line,
-                        end_line: invariant_line,
-                        is_test: false,
-                        language: crate::models::tags::LanguageId::Markdown,
-                        generated: false,
-                        details: json!({
-                            "document_id": doc.doc_id,
-                            "rule": invariant["rule"],
-                            "status": metadata["status"],
-                        }),
-                    });
-                }
-            }
-        }
-        TypedFacts::from_public(Facts {
-            docs: sections,
-            nodes,
-            errors,
-            ..Facts::default()
-        })
+        extract_document_facts(file, source, spec_paths, known_zones)?
     } else {
         ast::extract_typed_with_registry(
             &file.path,
@@ -258,4 +142,131 @@ pub(super) fn extract_typed_source_with_digest(
     };
     sanitize_extracted_facts(&mut typed);
     Ok(typed)
+}
+
+fn extract_document_facts(
+    file: &FileEntry,
+    source: &str,
+    spec_paths: &[String],
+    known_zones: Option<&BTreeSet<String>>,
+) -> Result<TypedFacts> {
+    let parsed = docs::extract_with_details_with_zones(
+        &file.path,
+        source,
+        file.mtime_ns as f64 / 1e9,
+        spec_paths,
+        known_zones,
+    )?;
+    let diagnostic = |line: usize, message: String| crate::models::Diagnostic {
+        path: file.path.clone(),
+        line,
+        message,
+    };
+    let mut nodes = Vec::new();
+    let mut errors: Vec<_> = parsed
+        .first()
+        .and_then(|(_, metadata)| metadata.get("frontmatter_error"))
+        .and_then(Value::as_str)
+        .map(|err_msg| diagnostic(1, format!("invalid frontmatter: {err_msg}")))
+        .into_iter()
+        .collect();
+    for (doc, metadata) in &parsed {
+        let line = metadata["line"].as_u64().map_or(1, json_usize);
+        let rule_errors = metadata.get("arch_rule_errors").and_then(Value::as_array);
+        errors.extend(rule_errors.into_iter().flatten().filter_map(|err| {
+            let message = err["message"].as_str()?.to_owned();
+            Some(diagnostic(
+                err["line"].as_u64().map_or(line, json_usize),
+                message,
+            ))
+        }));
+        push_document_section_nodes(file, doc, metadata, line, &mut nodes);
+    }
+    Ok(TypedFacts::from_public(Facts {
+        docs: parsed.into_iter().map(|(doc, _)| doc).collect(),
+        nodes,
+        errors,
+        ..Facts::default()
+    }))
+}
+
+/// Emits the document node for one parsed Markdown section followed by its declared invariant nodes.
+fn push_document_section_nodes(
+    file: &FileEntry,
+    doc: &DocSection,
+    metadata: &Value,
+    line: usize,
+    nodes: &mut Vec<Node>,
+) {
+    let end_line = metadata["end_line"].as_u64().map_or(line, json_usize);
+    let mut details = json!({
+        "doc_type": doc.doc_type,
+        "is_invariant": doc.is_invariant,
+        "status": metadata["status"],
+        "citations": metadata["citations"],
+        "symbol_claims": metadata["symbol_claims"],
+        "declared_invariants": metadata["declared_invariants"],
+    });
+    if let Some(obj) = details.as_object_mut() {
+        if metadata["status"].is_null() {
+            obj.remove("status");
+        }
+        if let Some(is_spec_doc) = metadata.get("is_spec_doc").and_then(Value::as_bool) {
+            obj.insert("is_spec_doc".to_owned(), Value::Bool(is_spec_doc));
+        }
+        if let Some(spec) = metadata.get("spec").and_then(Value::as_str) {
+            obj.insert("spec".to_owned(), Value::String(spec.to_owned()));
+        }
+        if file.role.is_archive() {
+            obj.insert("archived".to_owned(), Value::Bool(true));
+        }
+        if let Some(rules) = metadata
+            .get(NodeDetailKey::ARCH_RULES)
+            .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+        {
+            obj.insert(NodeDetailKey::ARCH_RULES.to_owned(), rules.clone());
+        }
+    }
+    nodes.push(Node {
+        native_semantic: None,
+        id: doc.doc_id.clone(),
+        kind: crate::models::tags::NodeKind::Document,
+        name: doc.section_title.clone(),
+        qualname: doc.doc_id.clone(),
+        path: doc.path.clone(),
+        line,
+        end_line,
+        is_test: false,
+        language: crate::models::tags::LanguageId::Markdown,
+        generated: false,
+        details,
+    });
+    let invariants = metadata["declared_invariants"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    for invariant in invariants {
+        let Some(name) = invariant["id"].as_str() else {
+            continue;
+        };
+        let invariant_line = invariant["line"].as_u64().map_or(line, json_usize);
+        nodes.push(Node {
+            native_semantic: None,
+            id: format!("invariant:{}:{invariant_line}:{name}", doc.path),
+            kind: crate::models::tags::NodeKind::Invariant,
+            name: name.to_owned(),
+            qualname: format!("{}::{name}", doc.doc_id),
+            path: doc.path.clone(),
+            line: invariant_line,
+            end_line: invariant_line,
+            is_test: false,
+            language: crate::models::tags::LanguageId::Markdown,
+            generated: false,
+            details: json!({
+                "document_id": doc.doc_id,
+                "rule": invariant["rule"],
+                "status": metadata["status"],
+            }),
+        });
+    }
 }

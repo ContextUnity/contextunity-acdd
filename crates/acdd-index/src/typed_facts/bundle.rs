@@ -188,27 +188,29 @@ impl TypedFacts {
         {
             insert(expression);
         }
-        for reference in &self.facts.references {
-            if let Some(ReceiverHint::TypedCallResult { value, .. }) = &reference.receiver_hint {
-                let mut current = value;
-                for _ in 0..=8 {
-                    let ValueExpr::Call { callee, site } = current else {
-                        break;
-                    };
-                    insert(callee);
-                    let Some(receiver) = site.as_ref().and_then(|site| site.receiver.as_deref())
-                    else {
-                        break;
-                    };
-                    current = receiver;
+        for hint in self
+            .facts
+            .references
+            .iter()
+            .filter_map(|r| r.receiver_hint.as_ref())
+        {
+            match hint {
+                ReceiverHint::TypedCallResult { value, .. } => {
+                    let call_chain = std::iter::successors(Some(value), |current| match current {
+                        ValueExpr::Call { site, .. } => {
+                            site.as_ref().and_then(|site| site.receiver.as_deref())
+                        }
+                        _ => None,
+                    });
+                    for current in call_chain.take(9) {
+                        if let ValueExpr::Call { callee, .. } = current {
+                            insert(callee);
+                        }
+                    }
                 }
-            }
-            if let Some(
                 ReceiverHint::CallResult { callee, .. }
-                | ReceiverHint::ConstructorResult { callee, .. },
-            ) = &reference.receiver_hint
-            {
-                insert(callee);
+                | ReceiverHint::ConstructorResult { callee, .. } => insert(callee),
+                _ => {}
             }
         }
         for node in &self.facts.nodes {
@@ -219,23 +221,20 @@ impl TypedFacts {
             } else {
                 ValueFlowFacts::reference_keys_from_details(&node.details, &mut insert);
             }
-            if let Some(exports) = node
+            let exports = node
                 .detail_entry(crate::models::details::NodeDetailKey::EXPORTS)
                 .as_array()
-            {
-                for export in exports {
-                    for key in ["local", "module"] {
-                        if let Some(name) = export.get(key).and_then(Value::as_str) {
-                            insert(name);
-                        }
-                    }
-                }
-            }
-            for (_, ty) in node.parameter_types() {
-                if let Some(ty) = ty {
-                    insert(ty);
-                }
-            }
+                .into_iter()
+                .flatten();
+            exports
+                .flat_map(|export| {
+                    ["local", "module"].map(|key| export.get(key).and_then(Value::as_str))
+                })
+                .flatten()
+                .for_each(&mut insert);
+            node.parameter_types()
+                .filter_map(|(_, ty)| ty)
+                .for_each(&mut insert);
         }
         if keys.len() >= 8192 {
             keys.par_sort_unstable();

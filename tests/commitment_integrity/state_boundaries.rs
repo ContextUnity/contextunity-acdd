@@ -505,17 +505,17 @@ fn inv_single_owner_architectural_fences() {
                 }
             }
         }
-        if rel != "crates/acdd-core/src/git.rs" {
+        if rel != "crates/acdd-core/src/git.rs" && !rel.starts_with("crates/acdd-core/src/git/") {
             if code.contains("Command::new(\"git\")")
                 || code
                     .split_whitespace()
                     .collect::<String>()
                     .contains("Command::new(\"git\")")
             {
-                violations.push(format!("{rel}: direct `Command::new(\"git\")` forbidden outside crates/acdd-core/src/git.rs"));
+                violations.push(format!("{rel}: direct `Command::new(\"git\")` forbidden outside crates/acdd-core/src/git/"));
             }
             if code.contains("fn read_git_blob_utf8") {
-                violations.push(format!("{rel}: duplicate `fn read_git_blob_utf8` forbidden outside crates/acdd-core/src/git.rs"));
+                violations.push(format!("{rel}: duplicate `fn read_git_blob_utf8` forbidden outside crates/acdd-core/src/git/"));
             }
         }
         for pat in banned_duplicate_fns {

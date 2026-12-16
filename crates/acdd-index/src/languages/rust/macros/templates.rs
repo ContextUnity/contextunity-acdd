@@ -434,74 +434,75 @@ fn extract_impl_members(
 ) {
     let mut cursor = body.walk();
     let children: Vec<_> = body.children(&mut cursor).collect();
-    let mut idx = 0;
-    while idx < children.len() {
-        let tok = token_at_child_is(&children, idx, source);
-        if tok == "const" {
-            let next_tok = token_at_child_is(&children, idx + 1, source);
-            if next_tok != "fn" && is_plain_ident(next_tok) {
-                consts.push(MacroConstSpec {
-                    name: next_tok.to_owned(),
-                    visibility: visibility_before(&children, idx, source, vis_params),
-                });
-            }
-        } else if tok == "fn" {
-            let fn_name = token_at_child_is(&children, idx + 1, source);
-            if is_plain_ident(fn_name) {
-                let qualifier_idx = if idx > 0
-                    && matches!(
-                        token_at_child_is(&children, idx - 1, source),
-                        "const" | "async"
-                    ) {
-                    idx - 1
-                } else {
-                    idx
-                };
-                let visibility = visibility_before(&children, qualifier_idx, source, vis_params);
-                let mut scan = idx + 2;
-                let mut params_node = None;
-                while scan < children.len() && scan < idx + 6 {
-                    if children[scan].kind() == "token_tree"
-                        && text(children[scan], source).trim().starts_with('(')
-                    {
-                        params_node = Some(children[scan]);
-                        break;
-                    }
-                    if text(children[scan], source).trim().starts_with('{') {
-                        break;
-                    }
-                    scan += 1;
-                }
-                let is_static = params_node.is_none_or(|params| {
-                    let p = text(params, source);
-                    let inner = p
-                        .trim()
-                        .strip_prefix('(')
-                        .and_then(|s| s.strip_suffix(')'))
-                        .unwrap_or("")
-                        .trim_start();
-                    !(inner.starts_with("&self")
-                        || inner.starts_with("&mut self")
-                        || inner.starts_with("self")
-                        || inner.starts_with("mut self"))
-                });
-                let synth_return = if let Some(params_pos) = params_node.map(|_| scan) {
-                    parse_synth_return(&children[params_pos + 1..], source).map(str::to_owned)
-                } else {
-                    None
-                };
-                if !methods.iter().any(|existing| existing.name == fn_name) {
-                    methods.push(MacroMethodSpec {
-                        name: fn_name.to_owned(),
-                        is_static,
-                        visibility,
-                        synth_return,
+    for idx in 0..children.len() {
+        match token_at_child_is(&children, idx, source) {
+            "const" => {
+                let next_tok = token_at_child_is(&children, idx + 1, source);
+                if next_tok != "fn" && is_plain_ident(next_tok) {
+                    consts.push(MacroConstSpec {
+                        name: next_tok.to_owned(),
+                        visibility: visibility_before(&children, idx, source, vis_params),
                     });
                 }
             }
+            "fn" => {
+                if let Some(method) = macro_method(&children, idx, source, vis_params)
+                    .filter(|method| !methods.iter().any(|existing| existing.name == method.name))
+                {
+                    methods.push(method);
+                }
+            }
+            _ => {}
         }
-        idx += 1;
     }
+}
+
+fn macro_method(
+    children: &[TsNode<'_>],
+    fn_idx: usize,
+    source: &str,
+    vis_params: &[String],
+) -> Option<MacroMethodSpec> {
+    let fn_name = token_at_child_is(children, fn_idx + 1, source);
+    if !is_plain_ident(fn_name) {
+        return None;
+    }
+    let qualified = fn_idx > 0
+        && matches!(
+            token_at_child_is(children, fn_idx - 1, source),
+            "const" | "async"
+        );
+    let visibility = visibility_before(
+        children,
+        fn_idx - usize::from(qualified),
+        source,
+        vis_params,
+    );
+    let params_pos = (fn_idx + 2..children.len().min(fn_idx + 6))
+        .take_while(|&scan| !text(children[scan], source).trim().starts_with('{'))
+        .find(|&scan| {
+            children[scan].kind() == "token_tree"
+                && text(children[scan], source).trim().starts_with('(')
+        });
+    let is_static = params_pos.is_none_or(|pos| {
+        let inner = text(children[pos], source)
+            .trim()
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or("")
+            .trim_start();
+        !["&self", "&mut self", "self", "mut self"]
+            .iter()
+            .any(|receiver| inner.starts_with(receiver))
+    });
+    Some(MacroMethodSpec {
+        name: fn_name.to_owned(),
+        is_static,
+        visibility,
+        synth_return: params_pos
+            .and_then(|pos| parse_synth_return(&children[pos + 1..], source))
+            .map(str::to_owned),
+    })
 }
 
 fn parse_synth_return(rest: &[TsNode<'_>], source: &str) -> Option<&'static str> {
@@ -675,13 +676,17 @@ fn collect_enum_variants(body: TsNode<'_>, source: &str, out: &mut Vec<String>) 
     }
 }
 
-fn push_transcription_impl_traits(tree: TsNode<'_>, source: &str, out: &mut Vec<String>) {
+pub(in crate::languages::rust) fn extract_macro_impl_traits(
+    tree: TsNode<'_>,
+    source: &str,
+    out: &mut Vec<String>,
+) {
     let mut cursor = tree.walk();
     let children: Vec<_> = tree.children(&mut cursor).collect();
     let mut tokens = Vec::new();
     for child in &children {
         if child.kind() == "token_tree" {
-            push_transcription_impl_traits(*child, source, out);
+            extract_macro_impl_traits(*child, source, out);
         } else if !child.kind().contains("comment")
             && !matches!(
                 child.kind(),
@@ -701,68 +706,47 @@ fn push_transcription_impl_traits(tree: TsNode<'_>, source: &str, out: &mut Vec<
             idx += 1;
             continue;
         }
-        let mut cursor_idx = idx + 1;
-        if tokens.get(cursor_idx).copied() == Some("<") {
-            let mut angle = 1usize;
-            cursor_idx += 1;
-            while cursor_idx < tokens.len() && angle > 0 {
-                match tokens[cursor_idx] {
-                    "<" => angle += 1,
-                    ">" => angle -= 1,
-                    _ => {}
-                }
-                cursor_idx += 1;
-            }
+        let (trait_path, end) = metavar_impl_trait(&tokens, idx + 1);
+        if let Some(trait_path) =
+            trait_path.filter(|trait_path| !out.iter().any(|existing| existing == trait_path))
+        {
+            out.push(trait_path);
         }
-        let mut trait_path = String::new();
-        let mut generic_depth = 0usize;
-        let mut aborted = false;
-        while cursor_idx < tokens.len() {
-            let tok = tokens[cursor_idx];
-            if generic_depth == 0 && tok == "for" {
-                break;
-            }
-            if generic_depth == 0 && matches!(tok, ";" | "{" | "=" | "fn" | "type" | "const") {
-                aborted = true;
-                break;
-            }
-            match tok {
-                "<" => generic_depth += 1,
-                ">" => generic_depth = generic_depth.saturating_sub(1),
-                _ if generic_depth == 0 => trait_path.push_str(tok),
-                _ => {}
-            }
-            cursor_idx += 1;
-        }
-        let has_metavar_target = tokens.get(cursor_idx + 1).copied().is_some_and(|tok| {
-            tok.strip_prefix('$').is_some_and(is_plain_ident)
-                || (tok == "$"
-                    && tokens
-                        .get(cursor_idx + 2)
-                        .copied()
-                        .is_some_and(is_plain_ident))
-        });
-        if !aborted && tokens.get(cursor_idx).copied() == Some("for") && has_metavar_target {
-            let clean = trait_path.trim();
-            if !clean.is_empty()
-                && !clean
-                    .trim_start_matches("$crate::")
-                    .contains(['$', '(', '{'])
-                && !out.iter().any(|existing| existing == clean)
-            {
-                out.push(clean.to_owned());
-            }
-        }
-        idx = cursor_idx.max(idx + 1);
+        idx = end.max(idx + 1);
     }
 }
 
-pub(in crate::languages::rust) fn extract_macro_impl_traits(
-    tree: TsNode<'_>,
-    source: &str,
-    out: &mut Vec<String>,
-) {
-    push_transcription_impl_traits(tree, source, out);
+fn metavar_impl_trait(tokens: &[&str], mut cursor: usize) -> (Option<String>, usize) {
+    let mut trait_path = String::new();
+    let mut generic_depth = 0usize;
+    while cursor < tokens.len() {
+        let tok = tokens[cursor];
+        if generic_depth == 0 && tok == "for" {
+            break;
+        }
+        if generic_depth == 0 && matches!(tok, ";" | "{" | "=" | "fn" | "type" | "const") {
+            return (None, cursor);
+        }
+        match tok {
+            "<" => generic_depth += 1,
+            ">" => generic_depth = generic_depth.saturating_sub(1),
+            _ if generic_depth == 0 => trait_path.push_str(tok),
+            _ => {}
+        }
+        cursor += 1;
+    }
+    let has_metavar_target = tokens.get(cursor + 1).copied().is_some_and(|tok| {
+        tok.strip_prefix('$').is_some_and(is_plain_ident)
+            || (tok == "$" && tokens.get(cursor + 2).copied().is_some_and(is_plain_ident))
+    });
+    let clean = trait_path.trim();
+    let valid = tokens.get(cursor).copied() == Some("for")
+        && has_metavar_target
+        && !clean.is_empty()
+        && !clean
+            .trim_start_matches("$crate::")
+            .contains(['$', '(', '{']);
+    (valid.then(|| clean.to_owned()), cursor)
 }
 
 pub(super) fn extract_invocation_target_path(

@@ -61,7 +61,7 @@ to:
     - "crates/acdd-state/src/runner/**"
     - "crates/acdd-state/src/usecases/**"
     - "crates/acdd-core/src/fs.rs"
-    - "crates/acdd-core/src/git.rs"
+    - "crates/acdd-core/src/git/**"
     - "crates/acdd-core/src/platform/lock.rs"
     - "crates/acdd-core/src/platform/sys.rs"
   external_symbols: ["std::fs", "std::process", "std::net", "std::env", "std::time::SystemTime", "std::time::Instant", "rusqlite"]
@@ -93,7 +93,7 @@ to:
     - "crates/acdd-state/src/git_ops/**"
     - "crates/acdd-state/src/usecases/**"
     - "crates/acdd-state/src/runner/**"
-    - "crates/acdd-core/src/git.rs"
+    - "crates/acdd-core/src/git/**"
 include_tests: false
 ```
 

@@ -334,62 +334,8 @@ fn cascade_next_activation(
                     ctx.plan,
                 );
                 enqueue_ready_from(ctx, before_len);
-            } else {
-                let any_active_sibling = snapshot.nodes.iter().any(|n| {
-                    n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
-                        && n.node_id != node.node_id
-                        && matches!(
-                            effective_node_status(snapshot, &ctx.plan.node_patches, &n.node_id),
-                            Some(NodeStatus::Ready | NodeStatus::InProgress)
-                        )
-                });
-                if !any_active_sibling {
-                    if let Ok(submitted_gate) =
-                        resolve_gate_def_in_snapshot(snapshot, profile, ctx.submitted_node)
-                    {
-                        let claim_rev =
-                            active_claim_for_node(snapshot, &ctx.submitted_node.node_id)
-                                .map_or(ctx.submitted_node.claim_revision, |c| c.claim_revision);
-                        let outcome = match ctx.action {
-                            SubmitAction::Pass => crate::types::ClaimOutcome::Passed,
-                            SubmitAction::Reject => crate::types::ClaimOutcome::Rejected,
-                        };
-                        let mut completed_trailing: Vec<&str> = ctx
-                            .plan
-                            .node_patches
-                            .iter()
-                            .filter(|p| {
-                                p.new_status == NodeStatus::Completed
-                                    && p.node_id != ctx.submitted_node.node_id
-                            })
-                            .map(|p| p.node_id.as_str())
-                            .collect();
-                        if !completed_trailing.contains(&node.node_id.as_str())
-                            && node.node_id != ctx.submitted_node.node_id
-                        {
-                            completed_trailing.push(node.node_id.as_str());
-                        }
-                        if let SubmitEvaluation::Apply(barrier_plan) =
-                            finalize_parallel_barrier_failure(
-                                ctx.eval,
-                                (parent_node, parent_gate),
-                                Attempt {
-                                    node: ctx.submitted_node,
-                                    gate: submitted_gate,
-                                    claim_revision: claim_rev,
-                                },
-                                outcome,
-                                None,
-                                &completed_trailing,
-                            )?
-                        {
-                            ctx.plan.absorb_barrier(barrier_plan, |id| {
-                                ctx.queue.push_back(id.to_owned());
-                            });
-                            return Ok(());
-                        }
-                    }
-                }
+            } else if fail_cascaded_parallel_barrier(ctx, node, parent_node, parent_gate)? {
+                return Ok(());
             }
         }
         if let Some(parent_node) = snapshot.nodes.iter().find(|n| n.node_id == *parent_id) {
@@ -404,44 +350,16 @@ fn cascade_next_activation(
             );
             if all_children_terminal(snapshot, &ctx.plan.node_patches, parent_id) {
                 if parent_node.is_shard_root() {
-                    let zero_tree = TreeOid::new("0".repeat(40))?;
-                    let current_tree = ctx.eval.obs.current_tree.as_ref().unwrap_or(&zero_tree);
-                    let mut sink = TransitionSink {
-                        watch_ids: Vec::new(),
-                        plan: &mut *ctx.plan,
-                    };
-                    close_shard_root(ctx.eval, node, parent_node, current_tree, None, &mut sink)?;
-                    let watch_ids = sink.watch_ids;
-                    enqueue_ready_watches(ctx, &watch_ids);
-                    if let Some(swarm_node) = parent_node
-                        .parent_id
-                        .as_deref()
-                        .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid))
-                    {
-                        if all_children_terminal(
-                            snapshot,
-                            &ctx.plan.node_patches,
-                            &swarm_node.node_id,
-                        ) {
-                            if let Ok(swarm_def) =
-                                resolve_gate_def_in_snapshot(snapshot, profile, swarm_node)
-                            {
-                                cascade_next_activation(
-                                    ctx,
-                                    swarm_node,
-                                    swarm_def,
-                                    NodeStatus::Completed,
-                                )?;
-                                return Ok(());
-                            }
-                        }
-                    }
-                    return Ok(());
-                } else if let Ok(parent_def) =
-                    resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
+                    return close_cascaded_shard_root(ctx, node, parent_node);
+                }
+                if let Ok(parent_def) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
                 {
-                    cascade_next_activation(ctx, parent_node, parent_def, NodeStatus::Completed)?;
-                    return Ok(());
+                    return cascade_next_activation(
+                        ctx,
+                        parent_node,
+                        parent_def,
+                        NodeStatus::Completed,
+                    );
                 }
             }
         }
@@ -454,6 +372,100 @@ fn cascade_next_activation(
         ctx.plan.complete_run(&ctx.eval.obs.now_utc);
     }
     Ok(())
+}
+
+fn fail_cascaded_parallel_barrier(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    parent_node: &GateNodeRecord,
+    parent_gate: &MachineGateDef,
+) -> Result<bool, AcddError> {
+    let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
+    let any_active_sibling = snapshot.nodes.iter().any(|n| {
+        n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
+            && n.node_id != node.node_id
+            && matches!(
+                effective_node_status(snapshot, &ctx.plan.node_patches, &n.node_id),
+                Some(NodeStatus::Ready | NodeStatus::InProgress)
+            )
+    });
+    if any_active_sibling {
+        return Ok(false);
+    }
+    let Ok(submitted_gate) = resolve_gate_def_in_snapshot(snapshot, profile, ctx.submitted_node)
+    else {
+        return Ok(false);
+    };
+    let claim_rev = active_claim_for_node(snapshot, &ctx.submitted_node.node_id)
+        .map_or(ctx.submitted_node.claim_revision, |c| c.claim_revision);
+    let outcome = match ctx.action {
+        SubmitAction::Pass => crate::types::ClaimOutcome::Passed,
+        SubmitAction::Reject => crate::types::ClaimOutcome::Rejected,
+    };
+    let mut completed_trailing: Vec<&str> = ctx
+        .plan
+        .node_patches
+        .iter()
+        .filter(|p| {
+            p.new_status == NodeStatus::Completed && p.node_id != ctx.submitted_node.node_id
+        })
+        .map(|p| p.node_id.as_str())
+        .collect();
+    if !completed_trailing.contains(&node.node_id.as_str())
+        && node.node_id != ctx.submitted_node.node_id
+    {
+        completed_trailing.push(node.node_id.as_str());
+    }
+    let SubmitEvaluation::Apply(barrier_plan) = finalize_parallel_barrier_failure(
+        ctx.eval,
+        (parent_node, parent_gate),
+        Attempt {
+            node: ctx.submitted_node,
+            gate: submitted_gate,
+            claim_revision: claim_rev,
+        },
+        outcome,
+        None,
+        &completed_trailing,
+    )?
+    else {
+        return Ok(false);
+    };
+    ctx.plan.absorb_barrier(barrier_plan, |id| {
+        ctx.queue.push_back(id.to_owned());
+    });
+    Ok(true)
+}
+
+fn close_cascaded_shard_root(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    shard_root: &GateNodeRecord,
+) -> Result<(), AcddError> {
+    let (snapshot, profile) = (ctx.eval.snapshot, ctx.eval.profile);
+    let zero_tree = TreeOid::new("0".repeat(40))?;
+    let current_tree = ctx.eval.obs.current_tree.as_ref().unwrap_or(&zero_tree);
+    let mut sink = TransitionSink {
+        watch_ids: Vec::new(),
+        plan: &mut *ctx.plan,
+    };
+    close_shard_root(ctx.eval, node, shard_root, current_tree, None, &mut sink)?;
+    let watch_ids = sink.watch_ids;
+    enqueue_ready_watches(ctx, &watch_ids);
+    let Some(swarm_node) = shard_root
+        .parent_id
+        .as_deref()
+        .and_then(|cid| snapshot.nodes.iter().find(|n| n.node_id == cid))
+    else {
+        return Ok(());
+    };
+    if !all_children_terminal(snapshot, &ctx.plan.node_patches, &swarm_node.node_id) {
+        return Ok(());
+    }
+    match resolve_gate_def_in_snapshot(snapshot, profile, swarm_node) {
+        Ok(swarm_def) => cascade_next_activation(ctx, swarm_node, swarm_def, NodeStatus::Completed),
+        Err(_) => Ok(()),
+    }
 }
 
 /// Atomically materialize newly activated `swarm:` containers, evaluate `when:` on
@@ -532,57 +544,13 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         };
 
         if let (Some(_), NodeKind::Container) = (&gate_def.swarm, node.kind) {
-            if snapshot
-                .nodes
-                .iter()
-                .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
-            {
-                if !try_skip_node_via_when(&mut ctx, node, gate_def, true)? {
-                    unblock_and_enqueue(&mut ctx)?;
-                    if all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
-                        cascade_next_activation(&mut ctx, node, gate_def, NodeStatus::Completed)?;
-                    }
-                }
-                continue;
-            }
-            let container_seq = ctx
-                .live_seqs
-                .get(&node.node_id)
-                .copied()
-                .unwrap_or(node.seq_order);
-            let mut local_seq = container_seq + 1;
-            let mat = materialize_swarm_container(
-                &env,
-                &snapshot.run.run_id,
-                &mut existing_task_refs,
+            activate_ready_swarm(
+                &mut ctx,
                 node,
-                true,
                 gate_def,
-                &mut local_seq,
+                &mut existing_task_refs,
+                &mut additions,
             )?;
-            let added_count = u32::try_from(mat.added_nodes.len()).map_err(|_| {
-                AcddError::new(
-                    ErrorCode::WorkflowSchemaInvalid,
-                    "swarm materialization exceeds the u32 sequence space",
-                )
-            })?;
-            if added_count > 0 {
-                for seq in ctx.live_seqs.values_mut() {
-                    if *seq > container_seq {
-                        *seq += added_count;
-                    }
-                }
-                for added in &mat.added_nodes {
-                    ctx.live_seqs.insert(added.node_id.clone(), added.seq_order);
-                }
-                additions.added_nodes.extend(mat.added_nodes);
-                additions.added_dependencies.extend(mat.added_dependencies);
-                additions.shard_inputs.extend(mat.shard_inputs);
-                ctx.plan.extend_subtasks(mat.added_subtasks);
-            }
-            if mat.empty_container {
-                cascade_next_activation(&mut ctx, node, gate_def, NodeStatus::Completed)?;
-            }
         } else if !node.is_shard_root()
             && !try_skip_node_via_when(&mut ctx, node, gate_def, node.kind == NodeKind::Container)?
             && node.kind == NodeKind::Container
@@ -695,4 +663,66 @@ pub(crate) fn apply_post_submit_swarm_transitions(
         .expect_snapshot_versions(snapshot, &patched);
 
     Ok(additions)
+}
+
+fn activate_ready_swarm(
+    ctx: &mut CascadeCtx<'_, '_>,
+    node: &GateNodeRecord,
+    gate_def: &MachineGateDef,
+    existing_task_refs: &mut BTreeSet<String>,
+    additions: &mut PostSubmitSwarmAdditions,
+) -> Result<(), AcddError> {
+    let snapshot = ctx.eval.snapshot;
+    if snapshot
+        .nodes
+        .iter()
+        .any(|c| c.parent_id.as_deref() == Some(node.node_id.as_str()))
+    {
+        if !try_skip_node_via_when(ctx, node, gate_def, true)? {
+            unblock_and_enqueue(ctx)?;
+            if all_children_terminal(snapshot, &ctx.plan.node_patches, &node.node_id) {
+                cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
+            }
+        }
+        return Ok(());
+    }
+    let container_seq = ctx
+        .live_seqs
+        .get(&node.node_id)
+        .copied()
+        .unwrap_or(node.seq_order);
+    let mut local_seq = container_seq + 1;
+    let mat = materialize_swarm_container(
+        ctx.env,
+        &snapshot.run.run_id,
+        existing_task_refs,
+        node,
+        true,
+        gate_def,
+        &mut local_seq,
+    )?;
+    let added_count = u32::try_from(mat.added_nodes.len()).map_err(|_| {
+        AcddError::new(
+            ErrorCode::WorkflowSchemaInvalid,
+            "swarm materialization exceeds the u32 sequence space",
+        )
+    })?;
+    if added_count > 0 {
+        for seq in ctx.live_seqs.values_mut() {
+            if *seq > container_seq {
+                *seq += added_count;
+            }
+        }
+        for added in &mat.added_nodes {
+            ctx.live_seqs.insert(added.node_id.clone(), added.seq_order);
+        }
+        additions.added_nodes.extend(mat.added_nodes);
+        additions.added_dependencies.extend(mat.added_dependencies);
+        additions.shard_inputs.extend(mat.shard_inputs);
+        ctx.plan.extend_subtasks(mat.added_subtasks);
+    }
+    if mat.empty_container {
+        cascade_next_activation(ctx, node, gate_def, NodeStatus::Completed)?;
+    }
+    Ok(())
 }

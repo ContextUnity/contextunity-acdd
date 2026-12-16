@@ -488,6 +488,136 @@ fn match_field_scrutinee<'a>(value: Syntax<'a>, source: &'a str, binding: &str) 
     (recv.kind() == "identifier" && text(recv, source) == binding).then(|| text(fld, source))
 }
 
+fn parsed_binding<'a>(
+    decl: Syntax<'_>,
+    source: &'a str,
+    parse_method: &str,
+) -> Option<(&'a str, String)> {
+    let pat = decl
+        .child_by_field_name("pattern")
+        .filter(|p| p.kind() == "identifier")?;
+    let parser_type = extract_parse_call(decl.child_by_field_name("value")?, source, parse_method)?;
+    Some((text(pat, source), parser_type))
+}
+
+fn subcommand_matches<'a>(
+    body: Syntax<'a>,
+    source: &'a str,
+    binding: &str,
+) -> Vec<(Syntax<'a>, &'a str)> {
+    let mut matches = Vec::new();
+    let mut pending = vec![body];
+    while let Some(node) = pending.pop() {
+        let field = (node.kind() == "match_expression")
+            .then(|| node.child_by_field_name("value"))
+            .flatten()
+            .and_then(|v| match_field_scrutinee(v, source, binding));
+        if let Some(field) = field {
+            matches.push((node, field));
+            continue;
+        }
+        let mut c = node.walk();
+        pending.extend(node.named_children(&mut c));
+    }
+    matches
+}
+
+fn match_arms(match_node: Syntax<'_>) -> Vec<Syntax<'_>> {
+    let mut arms = Vec::new();
+    let mut stack = vec![match_node];
+    while let Some(child) = stack.pop() {
+        if child.kind() == "match_arm" {
+            arms.push(child);
+        } else {
+            let mut c = child.walk();
+            stack.extend(child.named_children(&mut c));
+        }
+    }
+    arms
+}
+
+type ArmDispatchTarget = (String, usize, Vec<(String, String)>);
+
+fn arm_dispatch(
+    arm: Syntax<'_>,
+    source: &str,
+    scan: &BodyScan,
+    outer_scopes: &[RegistrationScopeFrame],
+) -> Option<ArmDispatchTarget> {
+    let pat = arm.child_by_field_name("pattern")?;
+    let (handler, handler_row) = extract_handler_call(arm.child_by_field_name("value")?, source)?;
+    let mut arm_locals = HashSet::new();
+    collect_pattern_idents(pat, source, &mut arm_locals);
+    if !handler.contains("::")
+        && (scan.local_values.contains(&handler)
+            || arm_locals.contains(&handler)
+            || outer_scopes.iter().any(|f| f.has_local(&handler, NS_VALUE)))
+    {
+        return None;
+    }
+    let mut variants = Vec::new();
+    extract_variant_patterns(pat, source, &mut variants);
+    variants.retain(|(enum_type, _)| !scan.local_types.contains(path_head(enum_type)));
+    Some((handler, handler_row, variants))
+}
+
+fn push_cli_command(facts: &mut Facts, framework: &str, col: usize, dispatch: CliDispatchMetadata) {
+    let Some(module) = facts.nodes.iter().find(|n| n.kind == NodeKind::Module) else {
+        return;
+    };
+    let (module_id, path) = (module.id.clone(), module.path.clone());
+    let (line, variant) = (dispatch.handler_line, dispatch.variant.clone());
+    let qualname = format!("{}.cli.{variant}", module.qualname);
+    let id = format!("cli_command_registration:{path}:{line}:{col}:{variant}");
+    if facts.nodes.iter().any(|n| n.id == id) {
+        return;
+    }
+    let is_test = facts
+        .nodes
+        .iter()
+        .find(|n| n.id == dispatch.owner_id)
+        .is_some_and(|n| n.is_test);
+    let origin = ValueFlowFacts {
+        framework: Some(Box::new(FrameworkScopeFacts {
+            facts: vec![FrameworkFact::RuleOrigin(ExtractionRuleOrigin {
+                pack: dispatch.pack.clone(),
+                rule: dispatch.rule.clone(),
+            })],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    facts.push_deferred_node(Node {
+        native_semantic: None,
+        id: id.clone(),
+        kind: NodeKind::CliCommandRegistration,
+        name: variant,
+        qualname,
+        path: path.clone(),
+        line,
+        end_line: line,
+        is_test,
+        language: LanguageId::Rust,
+        generated: false,
+        details: json!({
+            "framework": framework,
+            "pack": dispatch.pack,
+            "rule": dispatch.rule,
+            NodeDetailKey::CLI_COMMAND_DISPATCH: dispatch,
+            "value_flow": origin,
+        }),
+    });
+    facts.push_edge(Edge {
+        src: module_id,
+        dst: id,
+        kind: "contains".into(),
+        path,
+        line,
+        evidence: "configured command dispatch".into(),
+        confidence: "exact".into(),
+    });
+}
+
 pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts: &mut Facts) {
     registrations::with_rules(|rules| {
         if !has_command_dispatch_rules(rules) {
@@ -499,16 +629,6 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
         let Some(module_node) = facts.nodes.iter().find(|n| n.kind == NodeKind::Module) else {
             return;
         };
-        let (mod_id, mod_qual, path) = (
-            module_node.id.clone(),
-            module_node.qualname.clone(),
-            module_node.path.clone(),
-        );
-        let is_test = facts
-            .nodes
-            .iter()
-            .find(|n| n.id == ctx.owner)
-            .is_some_and(|n| n.is_test);
         let body_text = text(body, ctx.source);
         let active_rules: Vec<_> = rules
             .syntax_rules
@@ -525,7 +645,11 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
                 };
                 (rule.language == "rust"
                     && body_text.contains(parse_method.as_str())
-                    && rules.is_syntax_rule_active(rule, &path, &facts.activation_signals))
+                    && rules.is_syntax_rule_active(
+                        rule,
+                        &module_node.path,
+                        &facts.activation_signals,
+                    ))
                 .then_some((
                     rule,
                     module.as_str(),
@@ -540,146 +664,50 @@ pub(super) fn extract_dispatch_registrations(ctx: &SyntaxContext<'_, '_>, facts:
         let frames = build_scope_frames(ctx.node, ctx.source);
         let scan = scan_function_body(ctx.node, body, ctx.source);
         let mut body_cursor = body.walk();
-        let let_nodes: Vec<_> = body
+        let bindings: Vec<_> = body
             .named_children(&mut body_cursor)
             .filter(|n| n.kind() == "let_declaration")
             .collect();
+        let outer_scopes = registrations::scope_active(&frames).get(1..).unwrap_or(&[]);
 
         for (rule, module, parser_derive, parse_method) in active_rules {
             if dispatch_scope_shadowed(&frames, module, parser_derive) {
                 continue;
             }
-            for decl in &let_nodes {
-                let Some(pat) = decl
-                    .child_by_field_name("pattern")
-                    .filter(|p| p.kind() == "identifier")
-                else {
-                    continue;
-                };
-                let Some(parser_type) = decl
-                    .child_by_field_name("value")
-                    .and_then(|v| extract_parse_call(v, ctx.source, parse_method))
-                else {
-                    continue;
-                };
-                let binding = text(pat, ctx.source);
+            for (binding, parser_type) in bindings
+                .iter()
+                .filter_map(|decl| parsed_binding(*decl, ctx.source, parse_method))
+            {
                 if scan.let_counts.get(binding).copied().unwrap_or(0) > 1
                     || scan.mutated_bindings.contains(binding)
                     || scan.local_types.contains(path_head(&parser_type))
                 {
                     continue;
                 }
-                let mut pending = vec![body];
-                while let Some(node) = pending.pop() {
-                    if node.kind() == "match_expression" {
-                        if let Some(subcommand_field) = node
-                            .child_by_field_name("value")
-                            .and_then(|v| match_field_scrutinee(v, ctx.source, binding))
-                        {
-                            let mut arm_stack = vec![node];
-                            while let Some(child) = arm_stack.pop() {
-                                if child.kind() != "match_arm" {
-                                    let mut c = child.walk();
-                                    arm_stack.extend(child.named_children(&mut c));
-                                    continue;
-                                }
-                                let (Some(pat), Some(val)) = (
-                                    child.child_by_field_name("pattern"),
-                                    child.child_by_field_name("value"),
-                                ) else {
-                                    continue;
-                                };
-                                let Some((handler, handler_row)) =
-                                    extract_handler_call(val, ctx.source)
-                                else {
-                                    continue;
-                                };
-                                let mut arm_locals = HashSet::new();
-                                collect_pattern_idents(pat, ctx.source, &mut arm_locals);
-                                if !handler.contains("::")
-                                    && (scan.local_values.contains(&handler)
-                                        || arm_locals.contains(&handler)
-                                        || registrations::scope_active(&frames)
-                                            .iter()
-                                            .skip(1)
-                                            .any(|f| f.has_local(&handler, NS_VALUE)))
-                                {
-                                    continue;
-                                }
-                                let mut variants = Vec::new();
-                                extract_variant_patterns(pat, ctx.source, &mut variants);
-                                let handler_line = handler_row + ctx.offset + 1;
-                                let col = child.start_position().column;
-                                for (enum_type, variant) in variants {
-                                    if scan.local_types.contains(path_head(&enum_type)) {
-                                        continue;
-                                    }
-                                    let id = format!(
-                                        "cli_command_registration:{path}:{handler_line}:{col}:{variant}"
-                                    );
-                                    if facts.nodes.iter().any(|n| n.id == id) {
-                                        continue;
-                                    }
-                                    let dispatch = CliDispatchMetadata {
-                                        pack: rule.pack.clone(),
-                                        rule: rule.id.clone(),
-                                        owner_id: ctx.owner.to_owned(),
-                                        parser_type: parser_type.clone(),
-                                        parse_method: parse_method.to_owned(),
-                                        subcommand_field: subcommand_field.to_owned(),
-                                        enum_type,
-                                        variant: variant.clone(),
-                                        handler: handler.clone(),
-                                        handler_line,
-                                    };
-                                    let origin = ValueFlowFacts {
-                                        framework: Some(Box::new(FrameworkScopeFacts {
-                                            facts: vec![FrameworkFact::RuleOrigin(
-                                                ExtractionRuleOrigin {
-                                                    pack: rule.pack.clone(),
-                                                    rule: rule.id.clone(),
-                                                },
-                                            )],
-                                            ..Default::default()
-                                        })),
-                                        ..Default::default()
-                                    };
-                                    facts.push_deferred_node(Node {
-                                        native_semantic: None,
-                                        id: id.clone(),
-                                        kind: NodeKind::CliCommandRegistration,
-                                        name: variant.clone(),
-                                        qualname: format!("{mod_qual}.cli.{variant}"),
-                                        path: path.clone(),
-                                        line: handler_line,
-                                        end_line: handler_line,
-                                        is_test,
-                                        language: LanguageId::Rust,
-                                        generated: false,
-                                        details: json!({
-                                            "framework": module,
-                                            "pack": rule.pack,
-                                            "rule": rule.id,
-                                            NodeDetailKey::CLI_COMMAND_DISPATCH: dispatch,
-                                            "value_flow": origin,
-                                        }),
-                                    });
-                                    facts.push_edge(Edge {
-                                        src: mod_id.clone(),
-                                        dst: id,
-                                        kind: "contains".into(),
-                                        path: path.clone(),
-                                        line: handler_line,
-                                        evidence: "configured command dispatch".into(),
-                                        confidence: "exact".into(),
-                                    });
-                                }
-                            }
+                for (match_node, subcommand_field) in subcommand_matches(body, ctx.source, binding)
+                {
+                    for arm in match_arms(match_node) {
+                        let Some((handler, handler_row, variants)) =
+                            arm_dispatch(arm, ctx.source, &scan, outer_scopes)
+                        else {
                             continue;
+                        };
+                        for (enum_type, variant) in variants {
+                            let dispatch = CliDispatchMetadata {
+                                pack: rule.pack.clone(),
+                                rule: rule.id.clone(),
+                                owner_id: ctx.owner.to_owned(),
+                                parser_type: parser_type.clone(),
+                                parse_method: parse_method.to_owned(),
+                                subcommand_field: subcommand_field.to_owned(),
+                                enum_type,
+                                variant,
+                                handler: handler.clone(),
+                                handler_line: handler_row + ctx.offset + 1,
+                            };
+                            push_cli_command(facts, module, arm.start_position().column, dispatch);
                         }
                     }
-                    let mut c = node.walk();
-                    pending.extend(node.named_children(&mut c));
                 }
             }
         }

@@ -5,7 +5,7 @@ use crate::types::{
     NodeStatus, RunGraphSnapshot, TraceStatus,
 };
 use crate::usecases::dto::SubmitReq;
-use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, TreeOid};
+use acdd_core::contracts::ids::{CommitOid, GateId, NodeCursor, TaskRef, TreeOid};
 use acdd_core::errors::AcddError;
 use acdd_spec::{
     ArchiveRenderInput, ArchiveTaskUpdate, ClosureSummary, InvariantsState, Receipt, ReceiptRollup,
@@ -69,6 +69,54 @@ fn collect_rollup_notes(
     }
 }
 
+fn latest_task_receipt(
+    snapshot: &RunGraphSnapshot,
+    task_node: &GateNodeRecord,
+    tref: &TaskRef,
+) -> Option<Receipt> {
+    let prefix = format!("task:{tref}:");
+    let task_gates: BTreeMap<&str, &GateNodeRecord> = snapshot
+        .nodes
+        .iter()
+        .filter(|g| {
+            g.kind == NodeKind::Gate
+                && (g.task_ref.as_ref() == Some(tref) || g.node_id.starts_with(&prefix))
+        })
+        .map(|g| (g.node_id.as_str(), g))
+        .collect();
+    snapshot
+        .artifacts
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| {
+            if a.kind != ArtifactKind::Receipt || !a.node_id.starts_with(&prefix) {
+                return None;
+            }
+            let seq_order = if let Some(gate_node) = task_gates.get(a.node_id.as_str()) {
+                if !matches!(
+                    gate_node.status,
+                    NodeStatus::Completed | NodeStatus::InProgress
+                ) || (gate_node.claim_revision > 0
+                    && a.claim_revision < gate_node.claim_revision)
+                {
+                    return None;
+                }
+                gate_node.seq_order
+            } else if task_gates.is_empty() && task_node.status == NodeStatus::Completed {
+                0
+            } else {
+                return None;
+            };
+            let rec = serde_json::from_str::<Receipt>(&a.payload_json).ok()?;
+            Some((
+                (seq_order, a.claim_revision, a.created_at.as_str(), idx),
+                rec,
+            ))
+        })
+        .max_by(|(k_a, _), (k_b, _)| k_a.cmp(k_b))
+        .map(|(_, rec)| rec)
+}
+
 pub(super) fn build_archive_render_input(
     snapshot: &RunGraphSnapshot,
     closing_receipt: Option<&Receipt>,
@@ -119,47 +167,7 @@ pub(super) fn build_archive_render_input(
             })
             .collect();
 
-        let prefix = format!("task:{tref}:");
-        let task_gates: BTreeMap<&str, &GateNodeRecord> = snapshot
-            .nodes
-            .iter()
-            .filter(|g| {
-                g.kind == NodeKind::Gate
-                    && (g.task_ref.as_ref() == Some(tref) || g.node_id.starts_with(&prefix))
-            })
-            .map(|g| (g.node_id.as_str(), g))
-            .collect();
-        let task_receipt = snapshot
-            .artifacts
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, a)| {
-                if a.kind != ArtifactKind::Receipt || !a.node_id.starts_with(&prefix) {
-                    return None;
-                }
-                let seq_order = if let Some(gate_node) = task_gates.get(a.node_id.as_str()) {
-                    if !matches!(
-                        gate_node.status,
-                        NodeStatus::Completed | NodeStatus::InProgress
-                    ) || (gate_node.claim_revision > 0
-                        && a.claim_revision < gate_node.claim_revision)
-                    {
-                        return None;
-                    }
-                    gate_node.seq_order
-                } else if task_gates.is_empty() && node.status == NodeStatus::Completed {
-                    0
-                } else {
-                    return None;
-                };
-                let rec = serde_json::from_str::<Receipt>(&a.payload_json).ok()?;
-                Some((
-                    (seq_order, a.claim_revision, a.created_at.as_str(), idx),
-                    rec,
-                ))
-            })
-            .max_by(|(k_a, _), (k_b, _)| k_a.cmp(k_b))
-            .map(|(_, rec)| rec);
+        let task_receipt = latest_task_receipt(snapshot, node, tref);
         if let Some(ref rec) = task_receipt {
             collect_rollup_notes(rec.rollup.as_ref(), &mut decisions, &mut deferred_findings);
             task_receipts.insert(tref.clone(), rec.clone());

@@ -5,14 +5,14 @@ use super::types::{
 };
 use acdd_core::platform::telemetry::unix_epoch_ms;
 use acdd_index::{
-    db::{cache, CodeMapReader},
+    db::{cache, cache::Identity, CodeMapReader},
     pipeline::SourceSnapshotMismatch,
     scanner,
 };
 use anyhow::Result;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
@@ -75,6 +75,77 @@ impl Server {
         )?)
     }
 
+    fn matching_cached_identity(
+        &self,
+        slot: &ConnectionSlot,
+        root: &Path,
+        adapter: &scanner::Adapter,
+    ) -> Option<Identity> {
+        let cached = slot.as_ref().filter(|cached| {
+            cached.workspace_root == root
+                && cached.database_path == self.db
+                && cached.adapter_digest == adapter.digest
+                && cached.adapter_path == adapter.adapter_path
+                && cached.adapter_roots == adapter.roots
+                && cached.linked_workspaces == adapter.linked_workspaces
+        })?;
+        if !std::fs::symlink_metadata(&self.db).is_ok_and(|metadata| metadata.is_file()) {
+            return None;
+        }
+        cache::identity(&self.db)
+            .ok()
+            .filter(|identity| *identity == cached.identity)
+    }
+
+    fn open_or_resume_reader(
+        &self,
+        slot: &mut ConnectionSlot,
+        root: &Path,
+        adapter: &scanner::Adapter,
+        admitted_identity: Option<Identity>,
+    ) -> Result<Identity> {
+        let identity = admitted_identity.map_or_else(|| cache::identity(&self.db), Ok)?;
+        if let Some(cached) = slot.as_mut().filter(|cached| cached.identity == identity) {
+            match &cached.connection {
+                Some(connection) => connection.begin_deferred()?,
+                None => {
+                    cached.connection = Some(CodeMapReader::open_with_diagnostics(
+                        &self.db,
+                        root,
+                        &mut |message| {
+                            eprintln!("{message}");
+                            cached.diagnostics.push(message);
+                        },
+                    )?);
+                }
+            }
+            return Ok(identity);
+        }
+        *slot = None;
+        // Sample identity after closing any stale reader connection so WAL close
+        // cleanup on the dropped connection does not invalidate our own baseline.
+        let identity = cache::identity(&self.db)?;
+        let mut diagnostics = Vec::new();
+        let connection = CodeMapReader::open_with_diagnostics(&self.db, root, &mut |message| {
+            eprintln!("{message}");
+            diagnostics.push(message);
+        })?;
+        *slot = Some(CachedConnection {
+            identity: identity.clone(),
+            connection: Some(connection),
+            adapter_digest: adapter.digest.clone(),
+            adapter_path: adapter.adapter_path.clone(),
+            workspace_root: root.to_path_buf(),
+            database_path: self.db.clone(),
+            adapter_roots: adapter.roots.clone(),
+            linked_workspaces: adapter.linked_workspaces.clone(),
+            inventory_checked_at: None,
+            freshness: None,
+            diagnostics,
+        });
+        Ok(identity)
+    }
+
     fn admit(
         &self,
         slot: &mut ConnectionSlot,
@@ -93,25 +164,7 @@ impl Server {
                 reloaded_adapter = Some(latest);
             }
             let adapter = reloaded_adapter.as_ref().unwrap_or(request_adapter);
-            let admitted_identity = slot
-                .as_ref()
-                .filter(|cached| {
-                    cached.workspace_root == root
-                        && cached.database_path == self.db
-                        && cached.adapter_digest == adapter.digest
-                        && cached.adapter_path == adapter.adapter_path
-                        && cached.adapter_roots == adapter.roots
-                        && cached.linked_workspaces == adapter.linked_workspaces
-                })
-                .and_then(|cached| {
-                    if !std::fs::symlink_metadata(&self.db).is_ok_and(|metadata| metadata.is_file())
-                    {
-                        return None;
-                    }
-                    cache::identity(&self.db)
-                        .ok()
-                        .filter(|identity| *identity == cached.identity)
-                });
+            let admitted_identity = self.matching_cached_identity(slot, &root, adapter);
             if admitted_identity.is_none() {
                 self.ensure_current_binary_before_rebuild()?;
             }
@@ -121,66 +174,15 @@ impl Server {
                 refresh = "rebuild";
                 continue;
             }
-            let mut identity = admitted_identity.map_or_else(|| cache::identity(&self.db), Ok)?;
-            if slot
-                .as_ref()
-                .is_none_or(|cached| cached.identity != identity)
-            {
-                *slot = None;
-                // Sample identity after closing any stale reader connection so WAL close
-                // cleanup on the dropped connection does not invalidate our own baseline.
-                identity = cache::identity(&self.db)?;
-                let mut diagnostics = Vec::new();
-                let connection =
-                    CodeMapReader::open_with_diagnostics(&self.db, &root, &mut |message| {
-                        eprintln!("{message}");
-                        diagnostics.push(message);
-                    })?;
-                *slot = Some(CachedConnection {
-                    identity: identity.clone(),
-                    connection: Some(connection),
-                    adapter_digest: adapter.digest.clone(),
-                    adapter_path: adapter.adapter_path.clone(),
-                    workspace_root: root.clone(),
-                    database_path: self.db.clone(),
-                    adapter_roots: adapter.roots.clone(),
-                    linked_workspaces: adapter.linked_workspaces.clone(),
-                    inventory_checked_at: None,
-                    freshness: None,
-                    diagnostics,
-                });
-            } else if let Some(cached) = slot.as_mut() {
-                if let Some(connection) = &cached.connection {
-                    connection.begin_deferred()?;
-                } else {
-                    cached.connection = Some(CodeMapReader::open_with_diagnostics(
-                        &self.db,
-                        &root,
-                        &mut |message| {
-                            eprintln!("{message}");
-                            cached.diagnostics.push(message);
-                        },
-                    )?);
-                }
-            }
+            let identity = self.open_or_resume_reader(slot, &root, adapter, admitted_identity)?;
             let conn = slot
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("database unavailable"))?
                 .connection
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("database connection unavailable"))?;
-            if let Some(cached) = slot.as_ref().filter(|cached| {
-                cached.adapter_digest == adapter.digest
-                    && cached
-                        .inventory_checked_at
-                        .is_some_and(|checked| checked.elapsed() < INVENTORY_FRESHNESS_TTL)
-            }) {
-                if let Some(freshness) = &cached.freshness {
-                    let mut freshness = freshness.clone();
-                    freshness.refresh = "none";
-                    freshness.inventory_scan_ms = 0.0;
-                    return Ok(freshness);
-                }
+            if let Some(freshness) = recent_freshness(slot, adapter) {
+                return Ok(freshness);
             }
             let metadata = |key: &str| -> Result<String> { Ok(conn.metadata_value(key)?) };
             let previous = conn.inventory_snapshot()?;
@@ -371,4 +373,17 @@ impl Server {
         drop(slot);
         Ok(result)
     }
+}
+
+fn recent_freshness(slot: &ConnectionSlot, adapter: &scanner::Adapter) -> Option<Freshness> {
+    let cached = slot.as_ref().filter(|cached| {
+        cached.adapter_digest == adapter.digest
+            && cached
+                .inventory_checked_at
+                .is_some_and(|checked| checked.elapsed() < INVENTORY_FRESHNESS_TTL)
+    })?;
+    let mut freshness = cached.freshness.clone()?;
+    freshness.refresh = "none";
+    freshness.inventory_scan_ms = 0.0;
+    Some(freshness)
 }

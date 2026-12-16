@@ -31,7 +31,7 @@ crates/acdd-index/src/
 │   │   ├── mod.rs
 │   │   ├── dependencies.rs # Python package dependency extraction
 │   │   ├── logging_factories.rs # Finite logging.getLogger factory eligibility
-│   │   └── value_flow.rs
+│   │   └── value_flow/     # Python value-flow, annotations, and TYPE_CHECKING analysis
 │   ├── manifests/          # Typed framework rule data, ActivationCondition & manifests/{rust,python,typescript,web}/
 │   ├── dependency_registry/ # Modular ManifestParser plugins, Ecosystem, & framework rules
 │   │   ├── mod.rs
@@ -41,7 +41,7 @@ crates/acdd-index/src/
 │   │   ├── framework_packs.rs # Scoped type-flow policy preparation and component pack helpers
 │   │   └── parsers/        # Per-ecosystem parsers (cargo, npm, python, go, jvm, php, csharp, ruby, c_cpp)
 │   ├── registries/         # JavaScript package and TypeScript path registries
-│   ├── rust/               # Rust profile extraction, registrations.rs, cli_registration.rs, value_flow.rs, macros.rs
+│   ├── rust/               # Rust profile extraction, registrations.rs, cli_registration.rs, value_flow/, macros/
 │   ├── typescript/         # TypeScript/JavaScript profile extraction
 │   ├── bash.rs, css.rs, json.rs # Default shell/style/JSON profiles on SyntaxGrammarSpec
 │   ├── go.rs, java.rs, kotlin.rs, csharp.rs, php.rs, ruby.rs, c.rs, cpp.rs # Tier-2 declarative profiles
@@ -114,7 +114,7 @@ The shared body traversal replaces recursive declaration-body binding, value-flo
 > - INV-CANONICAL-WALK-OWNER: Directory walks and gitignore-syntax matching (sensitive policies, search globs) are built only by `acdd_index::scanner`; no other module constructs `ignore` walkers, gitignore, or override matchers (`ARCH-WALK-SINGLE-OWNER` in `.acdd/lint/rules.yaml`). Every workspace file walk, including the host `state_bridge` collection and digest walkers, goes through [`workspace_files_ignoring`](../../crates/acdd-index/src/scanner/traverse.rs) and `should_skip_walk_dir` (`ARCH-WALKDIR-SINGLE-OWNER` confines `walkdir` to the scanner; `ARCH-READ-DIR-WALK-SINGLE-OWNER` confines stack-driven `read_dir` walks to the spec and workflow-ref owners). [`workspace_files`](../../crates/acdd-index/src/scanner/traverse.rs) [`PathPatterns`](../../crates/acdd-index/src/scanner/traverse.rs)
 > - INV-CANONICAL-PATH-NORMALIZATION: Workspace-relative path and pattern normalization goes through `acdd_core::path_policy`; production code does not hand-roll `trim_start_matches("./")` prefix trimming (`ARCH-PATH-NORMALIZE-SINGLE-OWNER`). [`normalize_rel_path`](../../crates/acdd-core/src/path_policy.rs) [`normalize_rel_path_or_root`](../../crates/acdd-core/src/path_policy.rs)
 > - INV-NO-FS-TESTS-IN-CRATE-SRC: Filesystem and tempdir tests live in canonical `tests/` binaries; in `src/` and crate sources, inline tests included, only `acdd_core::fs` calls `std::env::temp_dir()`, only the `acdd-state` test-support harness uses `tempfile`, and `ScopedTempDir::create` is confined to its production owners (`acdd_core::{fs,git}`, `acdd_index` `db/reader/open.rs`, `acdd_state` `git_ops/{commit,exec,integrate,snapshot}.rs`, `usecases/queries.rs`, and `harness.rs`) (`ARCH-TEMPDIR-SINGLE-OWNER`, `ARCH-SCOPED-TEMPDIR-SINGLE-OWNER`, `ARCH-TEMPFILE-SINGLE-OWNER`). [`temp_dir_root`](../../crates/acdd-core/src/fs.rs) [`RunHarness`](../../crates/acdd-state/src/harness.rs)
-> - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git.rs` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git.rs)
+> - INV-GIT-SINGLE-OWNER: Raw `std::process::Command::new("git")` invocations are strictly confined to `crates/acdd-core/src/git/` (`acdd_core::git`); all downstream Git workflows in `acdd-state` and host `src/` route through `acdd_core::git`. [`git_command`](../../crates/acdd-core/src/git/exec.rs)
 > - INV-SURFACE-COMPATIBILITY: Preserve active CLI/MCP wire and DTO contracts and `ErrorCode` semantics without mirror `Mcp*` clone structs or duplicate `ClaimResp` Markdown renderers, while forbidding dead or test-only `pub` / `pub use` compatibility shims across internal workspace crates. [`render_claim_prompt_markdown`](../../crates/acdd-state/src/context/markdown/mod.rs)
 > - INV-NO-DEAD-CODE-SHIMS: Ban `#![allow(dead_code, unused_imports)]`, `#[allow(dead_code)]`, `#[expect(dead_code)]`, legacy re-export shims (`src/core/*`, `src/db/*`), `>= 5`-line clones, `phantom_tested` dead code, `dead_tails`, `dangling_calls`, and opt-in `dead_tails.unused_public_api` violations. [`collect_dead_tails_with_root`](../../crates/acdd-index/src/db/lint/hygiene/dead_tails/mod.rs)
 > - INV-BOUNDED-STRUCTURAL-COMPLEXITY: Production callables stay within ValueFlow extraction budgets (`syntax.fact_budget_exceeded`) and maintain unique intra-crate module-scope nominal type names (`syntax.intra_crate_type_homonym`; function-local types are exempt) with AST `cognitive_complexity` and `max_nesting_depth` recorded as `node.details` telemetry without fragmenting flat lookup tables or cohesive functions into single-use micro-helpers. [`run`](../../crates/acdd-index/src/db/lint/registry.rs)
@@ -132,7 +132,7 @@ severity: error
 kind: ast_pattern
 from:
   paths: ["src/**", "crates/**"]
-  exclude_paths: ["crates/acdd-core/src/git.rs"]
+  exclude_paths: ["crates/acdd-core/src/git/**"]
   languages: ["rust"]
 ast_pattern:
   any_of:
@@ -154,7 +154,7 @@ examples:
       code: |
         pub fn g() -> usize { 1 }
   skip:
-    - path: "crates/acdd-core/src/git.rs"
+    - path: "crates/acdd-core/src/git/exec.rs"
       code: |
         pub fn owner() { let _ = Command::new("git"); }
 ```

@@ -351,43 +351,31 @@ pub(super) fn compute_reconciled_seq_order(
 
     let mut subtree_end: Vec<usize> = (0..target.nodes.len()).collect();
     for i in (0..target.nodes.len()).rev() {
-        if let Some(pid) = target.nodes[i].parent_id.as_deref() {
-            if let Some(&p_idx) = target_idx_by_id.get(pid) {
-                subtree_end[p_idx] = subtree_end[p_idx].max(subtree_end[i]);
-            }
+        let parent_idx = target.nodes[i]
+            .parent_id
+            .as_deref()
+            .and_then(|pid| target_idx_by_id.get(pid));
+        if let Some(&p_idx) = parent_idx {
+            subtree_end[p_idx] = subtree_end[p_idx].max(subtree_end[i]);
         }
     }
 
     let mut orphan_by_parent: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
-    for n in snapshot.nodes.iter().chain(added_nodes.iter()) {
-        if !target_ids.contains(n.node_id.as_str()) {
-            if let Some(pid) = n.parent_id.as_deref() {
-                orphan_by_parent
-                    .entry(pid.to_owned())
-                    .or_default()
-                    .push((n.node_id.clone(), n.seq_order));
-            }
+    for n in snapshot
+        .nodes
+        .iter()
+        .chain(added_nodes.iter())
+        .filter(|n| !target_ids.contains(n.node_id.as_str()))
+    {
+        if let Some(pid) = n.parent_id.as_deref() {
+            orphan_by_parent
+                .entry(pid.to_owned())
+                .or_default()
+                .push((n.node_id.clone(), n.seq_order));
         }
     }
     for children in orphan_by_parent.values_mut() {
         children.sort_by_key(|(_, seq)| *seq);
-    }
-
-    fn push_subtree(
-        node_id: &str,
-        orphan_by_parent: &BTreeMap<String, Vec<(String, u32)>>,
-        live_ids: &BTreeSet<&str>,
-        seen: &mut BTreeSet<String>,
-        out: &mut Vec<String>,
-    ) {
-        if live_ids.contains(node_id) && seen.insert(node_id.to_owned()) {
-            out.push(node_id.to_owned());
-        }
-        if let Some(children) = orphan_by_parent.get(node_id) {
-            for (child_id, _) in children {
-                push_subtree(child_id, orphan_by_parent, live_ids, seen, out);
-            }
-        }
     }
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -410,21 +398,19 @@ pub(super) fn compute_reconciled_seq_order(
 
     let mut open_ends: Vec<(usize, usize)> = Vec::new();
     for (idx, t_node) in target.nodes.iter().enumerate() {
-        if t_node.parent_id.is_none() {
-            while let Some(&extra) = extra_roots.get(next_extra) {
-                if extra.seq_order <= t_node.seq_order {
-                    push_subtree(
-                        &extra.node_id,
-                        &orphan_by_parent,
-                        &live_ids,
-                        &mut seen,
-                        &mut ordered_ids,
-                    );
-                    next_extra += 1;
-                } else {
-                    break;
-                }
-            }
+        while extra_roots
+            .get(next_extra)
+            .is_some_and(|extra| t_node.parent_id.is_none() && extra.seq_order <= t_node.seq_order)
+        {
+            let extra_id = &extra_roots[next_extra].node_id;
+            push_subtree(
+                extra_id,
+                &orphan_by_parent,
+                &live_ids,
+                &mut seen,
+                &mut ordered_ids,
+            );
+            next_extra += 1;
         }
         if live_ids.contains(t_node.node_id.as_str()) && seen.insert(t_node.node_id.clone()) {
             ordered_ids.push(t_node.node_id.clone());
@@ -432,16 +418,15 @@ pub(super) fn compute_reconciled_seq_order(
         open_ends.push((idx, subtree_end[idx]));
         while open_ends.last().is_some_and(|&(_, end)| end == idx) {
             let (done_idx, _) = open_ends.pop().expect("checked non-empty");
-            if let Some(orphans) = orphan_by_parent.get(target.nodes[done_idx].node_id.as_str()) {
-                for (oid, _) in orphans {
-                    push_subtree(
-                        oid,
-                        &orphan_by_parent,
-                        &live_ids,
-                        &mut seen,
-                        &mut ordered_ids,
-                    );
-                }
+            let done_id = target.nodes[done_idx].node_id.as_str();
+            for (oid, _) in orphan_by_parent.get(done_id).into_iter().flatten() {
+                push_subtree(
+                    oid,
+                    &orphan_by_parent,
+                    &live_ids,
+                    &mut seen,
+                    &mut ordered_ids,
+                );
             }
         }
     }
@@ -485,6 +470,21 @@ pub(super) fn compute_reconciled_seq_order(
         }
     }
     updates
+}
+
+fn push_subtree(
+    node_id: &str,
+    orphan_by_parent: &BTreeMap<String, Vec<(String, u32)>>,
+    live_ids: &BTreeSet<&str>,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) {
+    if live_ids.contains(node_id) && seen.insert(node_id.to_owned()) {
+        out.push(node_id.to_owned());
+    }
+    for (child_id, _) in orphan_by_parent.get(node_id).into_iter().flatten() {
+        push_subtree(child_id, orphan_by_parent, live_ids, seen, out);
+    }
 }
 
 fn is_active_status(status: NodeStatus) -> bool {

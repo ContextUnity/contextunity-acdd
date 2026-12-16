@@ -19,54 +19,44 @@ impl ManifestParser for GoParser {
                 .split_once("//")
                 .map_or(raw, |(before, _)| before)
                 .trim();
-            if line.is_empty() {
-                continue;
-            }
-            if in_require_block {
-                if line.starts_with(')') {
-                    in_require_block = false;
-                } else if let Some(module) = first_module_token(line) {
-                    parsed.push_dependency(module);
+            let dependency = if line.is_empty() {
+                None
+            } else if in_require_block {
+                in_require_block = !line.starts_with(')');
+                in_require_block.then_some(line)
+            } else if let Some(rest) = line
+                .strip_prefix("module")
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+            {
+                if let Some(module_path) = first_module_token(rest).filter(|module_path| {
+                    !parsed
+                        .module_prefixes
+                        .iter()
+                        .any(|existing| existing.prefix == *module_path)
+                }) {
+                    parsed.declare_root_namespace(module_path);
                 }
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("module") {
-                if rest.chars().next().is_some_and(char::is_whitespace) {
-                    if let Some(module_path) = first_module_token(rest) {
-                        if !parsed
-                            .module_prefixes
-                            .iter()
-                            .any(|existing| existing.prefix == module_path)
-                        {
-                            parsed.declare_root_namespace(module_path);
-                        }
-                    }
-                }
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("require") {
-                if !rest
-                    .chars()
-                    .next()
-                    .is_some_and(|ch| ch.is_whitespace() || ch == '(')
-                {
-                    continue;
-                }
+                None
+            } else if let Some(rest) = line
+                .strip_prefix("require")
+                .filter(|rest| rest.starts_with(|ch: char| ch.is_whitespace() || ch == '('))
+            {
                 let rest = rest.trim();
-                if let Some(after_paren) = rest.strip_prefix('(') {
-                    if let Some((inline, _)) = after_paren.split_once(')') {
-                        if let Some(module) = first_module_token(inline) {
-                            parsed.push_dependency(module);
-                        }
-                    } else {
-                        if let Some(module) = first_module_token(after_paren) {
-                            parsed.push_dependency(module);
-                        }
-                        in_require_block = true;
-                    }
-                } else if let Some(module) = first_module_token(rest) {
-                    parsed.push_dependency(module);
+                match rest.strip_prefix('(') {
+                    Some(after_paren) => after_paren
+                        .split_once(')')
+                        .map(|(inline, _)| inline)
+                        .or_else(|| {
+                            in_require_block = true;
+                            Some(after_paren)
+                        }),
+                    None => Some(rest),
                 }
+            } else {
+                None
+            };
+            if let Some(module) = dependency.and_then(first_module_token) {
+                parsed.push_dependency(module);
             }
         }
         parsed.finish()

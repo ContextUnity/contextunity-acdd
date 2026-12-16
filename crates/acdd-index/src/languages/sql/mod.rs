@@ -207,9 +207,7 @@ fn short_name(name: &str) -> &str {
     name[start..].trim_matches('"')
 }
 
-fn cte_events(
-    tokens: &[Token<'_>],
-) -> Option<std::collections::HashMap<usize, Vec<(String, bool)>>> {
+fn matching_parens(tokens: &[Token<'_>]) -> Option<Vec<Option<usize>>> {
     let mut matching = vec![None; tokens.len()];
     let mut stack = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -221,9 +219,41 @@ fn cte_events(
             matching[open] = Some(i);
         }
     }
-    if !stack.is_empty() {
+    stack.is_empty().then_some(matching)
+}
+
+fn cte_definition(
+    tokens: &[Token<'_>],
+    matching: &[Option<usize>],
+    pos: usize,
+    end: usize,
+) -> Option<(String, usize, usize)> {
+    let (name, mut next) = name_at(tokens, pos)?;
+    let (key, _, qualified) = identifier_keys(&name);
+    if qualified {
         return None;
     }
+    if tokens.get(next).is_some_and(|token| token.text == "(") {
+        next = matching[next]? + 1;
+    }
+    if !keyword(tokens.get(next), "AS") {
+        return None;
+    }
+    next += 1;
+    next += usize::from(keyword(tokens.get(next), "NOT"));
+    next += usize::from(keyword(tokens.get(next), "MATERIALIZED"));
+    if !tokens.get(next).is_some_and(|token| token.text == "(") {
+        return None;
+    }
+    let close = matching[next].filter(|close| *close < end)?;
+    Some((key, next, close))
+}
+
+fn cte_events(
+    tokens: &[Token<'_>],
+) -> Option<std::collections::HashMap<usize, Vec<(String, bool)>>> {
+    let matching = matching_parens(tokens)?;
+    let mut stack = Vec::new();
     let mut events: std::collections::HashMap<usize, Vec<(String, bool)>> =
         std::collections::HashMap::new();
     for (i, token) in tokens.iter().enumerate() {
@@ -245,32 +275,8 @@ fn cte_events(
         let recursive = keyword(tokens.get(i + 1), "RECURSIVE");
         let mut pos = i + 1 + usize::from(recursive);
         loop {
-            let (name, mut next) = name_at(tokens, pos)?;
-            if identifier_keys(&name).2 {
-                return None;
-            }
-            if tokens.get(next).is_some_and(|token| token.text == "(") {
-                next = matching[next]? + 1;
-            }
-            if !keyword(tokens.get(next), "AS") {
-                return None;
-            }
-            next += 1;
-            if keyword(tokens.get(next), "NOT") {
-                next += 1;
-            }
-            if keyword(tokens.get(next), "MATERIALIZED") {
-                next += 1;
-            }
-            if !tokens.get(next).is_some_and(|token| token.text == "(") {
-                return None;
-            }
-            let close = matching[next]?;
-            if close >= end {
-                return None;
-            }
-            let key = identifier_keys(&name).0;
-            let visible = if recursive { next + 1 } else { close + 1 };
+            let (key, body, close) = cte_definition(tokens, &matching, pos, end)?;
+            let visible = if recursive { body + 1 } else { close + 1 };
             events.entry(visible).or_default().push((key.clone(), true));
             events.entry(end).or_default().push((key, false));
             pos = close + 1;

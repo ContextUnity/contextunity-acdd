@@ -11,7 +11,7 @@ owners:
   - crates/acdd-index/src/db/writer/seal.rs
   - crates/acdd-index/src/ast/mod.rs
   - crates/acdd-index/src/languages/routes/
-  - crates/acdd-index/src/ast/visitor.rs
+  - crates/acdd-index/src/ast/visitor/
   - crates/acdd-index/src/languages/dependency_registry/mod.rs
   - crates/acdd-index/src/languages/mod.rs
   - crates/acdd-index/src/languages/python/projections.rs
@@ -181,9 +181,9 @@ better request latency.
 - **Empirical Impact**: On warm re-indexing of 3,990 files, user CPU drops by **63%** (`44.49s` $\to$ `16.34s`, CPU load `374%` $\to$ `215%`) and wall-clock time drops to **`8.57s`** at `746 MB` Peak RSS.
 
 ### 7. Single-Pass AST Extraction and Native Typed Sidecar Facts
-- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
-- **Native Typed Fact Stores**: [`SemanticStore`](../../crates/acdd-index/src/typed_facts/semantic_store.rs) and [`FlowStore`](../../crates/acdd-index/src/typed_facts/flow_store.rs) hold [`SemanticFact`](../../crates/acdd-index/src/semantic/relations.rs) and [`ValueFlowFacts`](../../crates/acdd-index/src/semantic/types.rs) in native Rust structs (`TypedFacts`) during extraction and [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs) linking. The local extraction cache stores typed facts directly in its binary frame (`ACDD-LOCAL-FACTS\0\x07`); public JSON projection remains a separate storage boundary.
-- **Optional Scope Storage**: [`FrameworkScopeFacts`](../../crates/acdd-index/src/semantic/types.rs) groups less common framework, template and collection vectors in an optional box. [`NodeSemanticEntry`](../../crates/acdd-index/src/models/semantic.rs) holds admitted bindings, rebindings and parameter types natively. Public JSON remains flat, retains parameter order and preserves malformed raw metadata.
+- **Incremental Lexical Route Binding**: [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) and [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs) collect lexical bindings, string/list/dict tables, and Python write assignments directly inside the primary `visitor::walk` pass instead of running a standalone `collect_lexical_bindings` pre-pass or recursive subtree walks per file.
+- **Native Typed Fact Stores**: [`SemanticStore`](../../crates/acdd-index/src/typed_facts/semantic_store.rs) and [`FlowStore`](../../crates/acdd-index/src/typed_facts/flow_store.rs) hold [`SemanticFact`](../../crates/acdd-index/src/semantic/relations.rs) and [`ValueFlowFacts`](../../crates/acdd-index/src/semantic/types/model.rs) in native Rust structs (`TypedFacts`) during extraction and [`SymbolCatalog`](../../crates/acdd-index/src/typed_facts/catalog.rs) linking. The local extraction cache stores typed facts directly in its binary frame (`ACDD-LOCAL-FACTS\0\x07`); public JSON projection remains a separate storage boundary.
+- **Optional Scope Storage**: [`FrameworkScopeFacts`](../../crates/acdd-index/src/semantic/types/model.rs) groups less common framework, template and collection vectors in an optional box. [`NodeSemanticEntry`](../../crates/acdd-index/src/models/semantic.rs) holds admitted bindings, rebindings and parameter types natively. Public JSON remains flat, retains parameter order and preserves malformed raw metadata.
 - **Single-Pass Linker Post-Processing**: [`link_compact_with_typed_registry`](../../crates/acdd-index/src/linker/mod.rs) fuses value-flow propagation, uncertainty collection, and fault aggregation into a single pass over `all.values()`.
 
 ### 8. Shared Rule-IR Dispatch and Zero-Allocation Proof Lookups
@@ -220,7 +220,7 @@ During Milestone 031, multiple plausible optimization hypotheses were empiricall
 | **Concurrent Merkle Leaf Hashing with SQLite Index Creation** | `seal::logical_domain_leaves` overlapped with `CREATE INDEX` | Wall time regressed by **`+3.8%`** | Parallel Rayon CPU hashing and SQLite B-tree sort contended for memory bandwidth and allocator mutexes. |
 | **Parallel Posting Sorting (`par_sort_unstable_by_key`) & Removal of `term_map` in FTS Sealing** | `crates/acdd-index/src/commitments.rs` | Deterministic root mismatch (`INV-DETERMINISTIC-MERKLE` failed) | FTS5 C-API emits tokens in document order. Monotonic dictionary sorting `(term, docid, col, pos)` is required for `acdd-owner-sha256-v2` bit identity. |
 | **Tree-Sitter `QueryCursor` (S-Expression byte-code engine)** | Historical `QueryCursor` probe (`benchmarks/`), `tree_sitter::QueryCursor` | **`2.90x slower`** (`5.18s` vs `1.78s` for 3.3M nodes) | General AST queries (`"(_) @node"`) incur heavy query-state machine allocations and capture tracking compared to flat cursor iteration. |
-| **Leaf-Count Pre-check Guard (`named_child_count() == 0`)** | `crates/acdd-index/src/ast/visitor.rs` (`walk`) | **`5.89% slower`** (`1.89s` vs `1.78s`) | Calling `ts_node_named_child_count` before `goto_first_child` adds a redundant C FFI transition per node. |
+| **Leaf-Count Pre-check Guard (`named_child_count() == 0`)** | `crates/acdd-index/src/ast/visitor/mod.rs` (`walk`) | **`5.89% slower`** (`1.89s` vs `1.78s`) | Calling `ts_node_named_child_count` before `goto_first_child` adds a redundant C FFI transition per node. |
 | **Lazy `symbol_name` Parent Node Lookup** | `crates/acdd-index/src/ast/mod.rs` | Wall: **`+1.47%`**, User CPU: **`+2.33%`** | Deferring parent lookup via `or_else` did not eliminate AST traversal and disrupted branch prediction in extraction hot loops. |
 | **Filtering Python Initializers (`__init__.py`) or Config Files** | `crates/acdd-index/src/scanner/mod.rs` | Broken re-exports and Merkle root divergence | Commerce contains 202 `__init__.py` files containing package exports and module docstrings; skipping them breaks 130,079 graph edges. |
 | **Parallelizing Initial `evaluate` in `ValueFlowIndex`** | `crates/acdd-index/src/linker/value_flow/initialize.rs` | Order-dependent state divergence & non-deterministic resolution | Later bindings observe earlier writes and parent scope mutations in source order, and update shared state (`collection_elements`). The subsequent epoch reducer has a bounded iteration limit and cannot recover altered initial evaluation states. |
@@ -248,16 +248,16 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 > [!IMPORTANT]
 > Invariant: Tree-Sitter AST Traversal Loop Integrity
 >
-> In `crates/acdd-index/src/ast/visitor.rs` (`walk`), tree traversal must remain a flat iterative loop over `tree_sitter::TreeCursor` (`goto_first_child`, `goto_next_sibling`, `goto_parent`). Agents must not replace `walk()` with `tree_sitter::QueryCursor` or introduce per-node FFI guards like `named_child_count() == 0`. The traversal must yield balanced `(node, entering)` events required by `SinglePassExtractor` and `ScopeAnalysis`.
+> In `crates/acdd-index/src/ast/visitor/mod.rs` (`walk`), tree traversal must remain a flat iterative loop over `tree_sitter::TreeCursor` (`goto_first_child`, `goto_next_sibling`, `goto_parent`). Agents must not replace `walk()` with `tree_sitter::QueryCursor` or introduce per-node FFI guards like `named_child_count() == 0`. The traversal must yield balanced `(node, entering)` events required by `SinglePassExtractor` and `ScopeAnalysis`.
 
-- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs).
+- INV-PERF-FLAT-TREE-CURSOR-WALK: Traverse syntax trees with a flat iterative `TreeCursor` loop yielding balanced `(node, entering)` events without `QueryCursor` state machines or per-node `named_child_count` FFI pre-checks. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs).
 
 > [!IMPORTANT]
 > Invariant: Single-Pass AST Extraction Without Pre-Pass Walks
 >
-> In `crates/acdd-index/src/ast/visitor.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
+> In `crates/acdd-index/src/ast/visitor/mod.rs` (`SinglePassExtractor`) and `crates/acdd-index/src/languages/routes/bindings.rs` (`RouteContextBuilder`, `RouteContext`), lexical route bindings, string/list/dict tables, and local write targets must be accumulated incrementally during the primary `visitor::walk` pass and finalized on exit via `RouteContextBuilder::finish`. Agents must never introduce standalone full-file AST pre-passes or recursive subtree walks per file or per node.
 
-- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
+- INV-PERF-SINGLE-PASS-AST-EXTRACTION: Accumulate lexical route bindings and local write targets incrementally inside `SinglePassExtractor` via `RouteContextBuilder` rather than running separate full-tree AST pre-passes. [`walk_in_order`](../../crates/acdd-index/src/ast/syntax.rs) [`SinglePassExtractor`](../../crates/acdd-index/src/ast/visitor/mod.rs) [`RouteContextBuilder`](../../crates/acdd-index/src/languages/routes/bindings.rs) [`RouteContext`](../../crates/acdd-index/src/languages/routes/bindings.rs).
 
 > [!IMPORTANT]
 > Invariant: Native Typed Sidecar Facts Without Intermediate JSON
@@ -334,7 +334,7 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
 >
 > Resolve Rust receivers and module imports through indexed declarations, visible imports and bounded value flow. Explicit standard-wrapper projections and proven nominal `Deref::Target` implementations retain their own contracts. Missing, ambiguous, cyclic, inaccessible or exhausted proofs remain uncertain; imports and receiver names alone do not establish exact edges.
 
-- INV-PERF-BOUNDED-RUST-PROOF: Preserve visibility, uniqueness and exhaustion boundaries for Rust receiver and module resolution. [`RustMembers`](../../crates/acdd-index/src/linker/rust/profile_linker.rs) [`resolve_type`](../../crates/acdd-index/src/linker/rust/profile_linker.rs).
+- INV-PERF-BOUNDED-RUST-PROOF: Preserve visibility, uniqueness and exhaustion boundaries for Rust receiver and module resolution. [`RustMembers`](../../crates/acdd-index/src/linker/rust/profile_linker/mod.rs) [`resolve_type`](../../crates/acdd-index/src/linker/rust/profile_linker/name_resolution.rs).
 
 > [!IMPORTANT]
 > Invariant: No Nested Parallel Iterators Inside Chunked Pipelines
@@ -462,11 +462,11 @@ Autonomous agents, builders, and language models modifying ACDD indexing or stor
   severity: error
   kind: ast_pattern
   from:
-    paths: ["crates/acdd-index/src/ast/visitor.rs"]
+    paths: ["crates/acdd-index/src/ast/visitor/**"]
     languages: ["rust"]
   ast_pattern: "walk_in_order($$$)"
   include_tests: false
-  message: "Use walk_in_order_with_ancestors in visitor.rs to avoid per-node parent() FFI walks"
+  message: "Use walk_in_order_with_ancestors in visitor/ to avoid per-node parent() FFI walks"
 
 - id: PERF-RSS-TRIM-SINGLE-OWNER
   invariant: INV-PERF-BOUNDED-STAGING-AND-TRIM

@@ -81,48 +81,16 @@ pub(crate) fn handle_run_dyn(
                                     wave_tasks: &[TaskRef],
                                     jobs: usize|
      -> Result<Vec<StepOutcome>, AcddError> {
-        let execute_task = |task_ref: &TaskRef| -> Result<StepOutcome, AcddError> {
-            let mut total = StepOutcome::default();
-            let parent_id = format!("task:{task_ref}");
-            let run_id = snapshot.run.run_id.clone();
-            for _ in 0..256usize {
-                let Some(current) = backend.load_run_graph(&run_id)? else {
-                    break;
-                };
-                let Some(task_node) = current
-                    .nodes
-                    .iter()
-                    .find(|n| n.node_id == parent_id && n.is_shard_root())
-                else {
-                    break;
-                };
-                match task_node.status {
-                    NodeStatus::Completed | NodeStatus::Cancelled => break,
-                    NodeStatus::Escalated => {
-                        total.halted_reason = Some(format!("task {task_ref} escalated"));
-                        break;
-                    }
-                    _ => {}
-                }
-                let Some(next_gate) = find_next_task_gate(&current, task_ref) else {
-                    break;
-                };
-                let step = execute_gate_node(
-                    config,
-                    backend,
-                    provider,
-                    &current,
-                    next_gate,
-                    req.allow_main,
-                    &session_cache,
-                )?;
-                total.gates_completed += step.gates_completed;
-                if step.halted_reason.is_some() {
-                    total.halted_reason = step.halted_reason;
-                    break;
-                }
-            }
-            Ok(total)
+        let execute_task = |task_ref: &TaskRef| {
+            drive_task_gates(
+                config,
+                backend,
+                provider,
+                &snapshot.run.run_id,
+                task_ref,
+                req.allow_main,
+                &session_cache,
+            )
         };
 
         if jobs > 1 && wave_tasks.len() > 1 {
@@ -212,12 +180,11 @@ pub(crate) fn handle_run_dyn(
                 let task_outcomes = execute_ready_wave_tasks(&snapshot, &wave_tasks, jobs)?;
 
                 waves_executed += 1;
-                for out in &task_outcomes {
-                    gates_completed += out.gates_completed;
-                    if out.halted_reason.is_some() && halted_reason.is_none() {
-                        halted_reason = out.halted_reason.clone();
-                    }
-                }
+                gates_completed += task_outcomes
+                    .iter()
+                    .map(|out| out.gates_completed)
+                    .sum::<u32>();
+                halted_reason = task_outcomes.into_iter().find_map(|out| out.halted_reason);
 
                 if snapshot.run.isolation == IsolationMode::Worktree {
                     let landed = land_completed_task_branches(
@@ -284,6 +251,57 @@ pub(crate) fn handle_run_dyn(
 pub(crate) struct StepOutcome {
     pub(crate) gates_completed: u32,
     pub(crate) halted_reason: Option<String>,
+}
+
+fn drive_task_gates(
+    config: &StateEngineConfig,
+    backend: &dyn StateBackend,
+    provider: &CompositeDomainProvider,
+    run_id: &RunId,
+    task_ref: &TaskRef,
+    allow_main: bool,
+    session_cache: &Mutex<BTreeMap<(RunId, String, String), String>>,
+) -> Result<StepOutcome, AcddError> {
+    let mut total = StepOutcome::default();
+    let parent_id = format!("task:{task_ref}");
+    for _ in 0..256usize {
+        let Some(current) = backend.load_run_graph(run_id)? else {
+            break;
+        };
+        let Some(task_node) = current
+            .nodes
+            .iter()
+            .find(|n| n.node_id == parent_id && n.is_shard_root())
+        else {
+            break;
+        };
+        match task_node.status {
+            NodeStatus::Completed | NodeStatus::Cancelled => break,
+            NodeStatus::Escalated => {
+                total.halted_reason = Some(format!("task {task_ref} escalated"));
+                break;
+            }
+            _ => {}
+        }
+        let Some(next_gate) = find_next_task_gate(&current, task_ref) else {
+            break;
+        };
+        let step = execute_gate_node(
+            config,
+            backend,
+            provider,
+            &current,
+            next_gate,
+            allow_main,
+            session_cache,
+        )?;
+        total.gates_completed += step.gates_completed;
+        if step.halted_reason.is_some() {
+            total.halted_reason = step.halted_reason;
+            break;
+        }
+    }
+    Ok(total)
 }
 
 fn build_schedule_observations(

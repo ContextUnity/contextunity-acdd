@@ -5,14 +5,14 @@ use crate::machine::graph::{
     active_claim_for_node, build_preconditions, container_scope, find_node, is_post_task_root_node,
     is_pre_task_root_node,
 };
-use crate::machine::inputs::{ClaimDecision, ClaimInput, MachineProfileInput};
+use crate::machine::inputs::{ClaimDecision, ClaimInput, MachineGateDef, MachineProfileInput};
 use crate::machine::schedule::{
     check_post_task_integration_barrier, check_task_scope_overlap, pre_task_barrier_satisfied,
     task_dependencies_satisfied, ScopeContention,
 };
 use crate::types::{
-    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, NodeKind, NodeStatus, NodeStatusPatch,
-    RunGraphSnapshot, TransitionPlan, ValidatedObservations,
+    ClaimInsertInput, ClaimOutcome, ClaimOutcomePatch, GateNodeRecord, NodeKind, NodeStatus,
+    NodeStatusPatch, RunGraphSnapshot, TransitionPlan, ValidatedObservations,
 };
 use acdd_core::errors::{AcddError, ErrorCode};
 
@@ -165,6 +165,100 @@ fn collect_active_mutating_leaves<'a>(
     Ok(())
 }
 
+fn pre_task_barrier_error(snapshot: &RunGraphSnapshot, node_id: &str) -> AcddError {
+    let pending_cursor = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            is_pre_task_root_node(snapshot, n)
+                && !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
+        })
+        .min_by_key(|n| {
+            (
+                n.kind != NodeKind::Gate,
+                !matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress),
+                n.seq_order,
+            )
+        })
+        .map(|n| {
+            acdd_core::contracts::ids::NodeCursor::from_node_id(&n.node_id)
+                .map(|c| c.to_string())
+                .unwrap_or_else(|_| n.node_id.clone())
+        });
+    match pending_cursor {
+        Some(cursor) => AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!(
+                "Pre-task gate '{cursor}' must complete before claiming task gate '{node_id}'; claim '{cursor}' next"
+            ),
+        )
+        .with_hint(format!("claim '{cursor}' next")),
+        None => AcddError::new(
+            ErrorCode::GateVerificationFailed,
+            format!("cannot claim task gate '{node_id}' before pre-task root gates complete"),
+        ),
+    }
+}
+
+fn active_sibling_branches<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    parent_id: &'a str,
+    branch_id: &'a str,
+) -> impl Iterator<Item = &'a GateNodeRecord> + 'a {
+    snapshot.nodes.iter().filter(move |n| {
+        n.parent_id.as_deref() == Some(parent_id)
+            && n.node_id != branch_id
+            && crate::machine::submit::is_branch_in_progress(snapshot, n)
+    })
+}
+
+fn check_parallel_branch_scope_isolation(
+    snapshot: &RunGraphSnapshot,
+    profile: &MachineProfileInput,
+    input: &ClaimInput,
+    node: &GateNodeRecord,
+    parallel_ancestors: &[(&str, &GateNodeRecord, &MachineGateDef)],
+) -> Result<(), AcddError> {
+    if parallel_ancestors.is_empty() {
+        return Ok(());
+    }
+    let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
+    if !my_gate.is_workspace_mutating() {
+        return Ok(());
+    }
+    let mut active_leaves = Vec::new();
+    for &(branch_id, parent_node, _) in parallel_ancestors {
+        for other_branch in active_sibling_branches(snapshot, &parent_node.node_id, branch_id) {
+            collect_active_mutating_leaves(snapshot, profile, other_branch, &mut active_leaves)?;
+        }
+    }
+    let my_scope = container_scope(snapshot, node);
+    let my_wt = input.worktree.trim();
+    let conflicting = active_leaves.into_iter().find(|other| {
+        let distinct_wt = other
+            .worktree
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some_and(|other_wt| !my_wt.is_empty() && my_wt != other_wt);
+        let other_scope = container_scope(snapshot, other);
+        !distinct_wt
+            && (my_scope.is_empty()
+                || other_scope.is_empty()
+                || acdd_core::path_policy::scopes_overlap(&my_scope, &other_scope))
+    });
+    match conflicting {
+        Some(other) => Err(AcddError::new(
+            ErrorCode::TaskScopeConflict,
+            format!(
+                "parallel branch '{}' (save: {:?}) scope overlaps active branch '{}' without worktree isolation",
+                node.node_id, my_gate.save, other.node_id
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Evaluate a claim or re-claim request purely against `snapshot` and `obs`.
 pub fn admit_claim(
     snapshot: &RunGraphSnapshot,
@@ -184,38 +278,7 @@ pub fn admit_claim(
         && matches!(node.status, NodeStatus::Pending | NodeStatus::Ready)
         && !pre_task_barrier_satisfied(snapshot)
     {
-        let pending_cursor = snapshot
-            .nodes
-            .iter()
-            .filter(|n| {
-                is_pre_task_root_node(snapshot, n)
-                    && !matches!(n.status, NodeStatus::Completed | NodeStatus::Cancelled)
-            })
-            .min_by_key(|n| {
-                (
-                    n.kind != NodeKind::Gate,
-                    !matches!(n.status, NodeStatus::Ready | NodeStatus::InProgress),
-                    n.seq_order,
-                )
-            })
-            .map(|n| {
-                acdd_core::contracts::ids::NodeCursor::from_node_id(&n.node_id)
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|_| n.node_id.clone())
-            });
-        let msg = match pending_cursor {
-            Some(ref cursor) => format!(
-                "Pre-task gate '{cursor}' must complete before claiming task gate '{node_id}'; claim '{cursor}' next"
-            ),
-            None => format!(
-                "cannot claim task gate '{node_id}' before pre-task root gates complete"
-            ),
-        };
-        let mut err = AcddError::new(ErrorCode::GateVerificationFailed, msg);
-        if let Some(cursor) = pending_cursor {
-            err = err.with_hint(format!("claim '{cursor}' next"));
-        }
-        return Err(err);
+        return Err(pre_task_barrier_error(snapshot, &node_id));
     }
 
     if node.status != NodeStatus::Ready {
@@ -244,43 +307,35 @@ pub fn admit_claim(
             let Ok(parent_node) = find_node(snapshot, pid) else {
                 break;
             };
-            if let Ok(parent_gate) =
+            let parallel_gate =
                 crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, parent_node)
-            {
-                if parent_gate.mode == acdd_core::GateMode::Parallel || parent_gate.swarm.is_some()
-                {
-                    ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
-                }
+                    .ok()
+                    .filter(|g| g.mode == acdd_core::GateMode::Parallel || g.swarm.is_some());
+            if let Some(parent_gate) = parallel_gate {
+                ancestors.push((cur.node_id.as_str(), parent_node, parent_gate));
             }
             cur = parent_node;
         }
         ancestors
     };
-    let parent_is_parallel = !parallel_ancestors.is_empty();
 
     for &(branch_id, parent_node, parent_gate) in &parallel_ancestors {
-        if let Some(limit) = parent_gate
+        let Some(limit) = parent_gate
             .max_concurrency
             .or_else(|| parent_gate.swarm.as_ref().and_then(|s| s.max_concurrency))
+        else {
+            continue;
+        };
+        if active_sibling_branches(snapshot, &parent_node.node_id, branch_id).count()
+            >= limit.max(1)
         {
-            let active_siblings = snapshot
-                .nodes
-                .iter()
-                .filter(|n| {
-                    n.parent_id.as_deref() == Some(parent_node.node_id.as_str())
-                        && n.node_id != branch_id
-                        && crate::machine::submit::is_branch_in_progress(snapshot, n)
-                })
-                .count();
-            if active_siblings >= limit.max(1) {
-                return Err(AcddError::new(
-                    ErrorCode::TaskAlreadyClaimed,
-                    format!(
-                        "parallel container '{}' reached max_concurrency ({limit})",
-                        parent_node.node_id
-                    ),
-                ));
-            }
+            return Err(AcddError::new(
+                ErrorCode::TaskAlreadyClaimed,
+                format!(
+                    "parallel container '{}' reached max_concurrency ({limit})",
+                    parent_node.node_id
+                ),
+            ));
         }
     }
 
@@ -298,58 +353,7 @@ pub fn admit_claim(
         ));
     }
 
-    if parent_is_parallel {
-        let my_gate = crate::machine::graph::resolve_gate_def_in_snapshot(snapshot, profile, node)?;
-        if my_gate.is_workspace_mutating() {
-            let my_scope = container_scope(snapshot, node);
-            let mut active_leaves = Vec::new();
-            for &(branch_id, parent_node, _) in &parallel_ancestors {
-                for other_branch in &snapshot.nodes {
-                    if other_branch.parent_id.as_deref() != Some(parent_node.node_id.as_str())
-                        || other_branch.node_id == branch_id
-                        || !crate::machine::submit::is_branch_in_progress(snapshot, other_branch)
-                    {
-                        continue;
-                    }
-                    collect_active_mutating_leaves(
-                        snapshot,
-                        profile,
-                        other_branch,
-                        &mut active_leaves,
-                    )?;
-                }
-            }
-            for other in active_leaves {
-                let distinct_wt = other
-                    .worktree
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .is_some_and(|other_wt| {
-                        let my_wt = input.worktree.trim();
-                        !my_wt.is_empty() && my_wt != other_wt
-                    });
-                if distinct_wt {
-                    continue;
-                }
-                let other_scope = container_scope(snapshot, other);
-                let overlaps = if my_scope.is_empty() || other_scope.is_empty() {
-                    true
-                } else {
-                    acdd_core::path_policy::scopes_overlap(&my_scope, &other_scope)
-                };
-                if overlaps {
-                    return Err(AcddError::new(
-                        ErrorCode::TaskScopeConflict,
-                        format!(
-                            "parallel branch '{}' (save: {:?}) scope overlaps active branch '{}' without worktree isolation",
-                            node.node_id, my_gate.save, other.node_id
-                        ),
-                    ));
-                }
-            }
-        }
-    }
+    check_parallel_branch_scope_isolation(snapshot, profile, input, node, &parallel_ancestors)?;
 
     let mut node_patches = Vec::new();
     let mut watch_ids = vec![node.node_id.as_str()];

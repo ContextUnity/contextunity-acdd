@@ -284,131 +284,108 @@ pub(crate) fn registration_with_context_filtered(
     admit: impl Fn(&manifests::RouteCallRule, &Facts) -> bool,
 ) {
     let (node, source, owner, offset) = (ctx.node, ctx.source, ctx.owner, ctx.offset);
-    if matches!(ctx.kind(), "call" | "call_expression") {
-        let rules = rule_ir.route_calls_for_kind(ctx.node.kind_id());
-        if rules.is_empty() {
-            return;
-        }
-        let Some(actual_callee) = callee(node, source) else {
-            return;
+    if !matches!(ctx.kind(), "call" | "call_expression") {
+        return;
+    }
+    let rules = rule_ir.route_calls_for_kind(ctx.node.kind_id());
+    if rules.is_empty() {
+        return;
+    }
+    let Some(actual_callee) = callee(node, source) else {
+        return;
+    };
+    let mut matching = rules
+        .iter()
+        .filter(|rule| callee_matches(actual_callee, &rule.callee))
+        .peekable();
+    if matching.peek().is_none() || ctx.parent().is_some_and(|p| p.kind() == "decorator") {
+        return;
+    }
+    for rule in matching {
+        let Some(path) = positional_argument(node, source, rule.path_argument)
+            .and_then(|argument| literal(argument, source))
+        else {
+            continue;
         };
-        let mut matching = rules
-            .iter()
-            .filter(|rule| callee_matches(actual_callee, &rule.callee))
-            .peekable();
-        if matching.peek().is_none() || ctx.parent().is_some_and(|p| p.kind() == "decorator") {
-            return;
+        if !route_path_is_allowed(path, rule.allow_relative_path) || !admit(rule, facts) {
+            continue;
         }
-        for rule in matching {
-            let Some(path) = positional_argument(node, source, rule.path_argument)
-                .and_then(|argument| literal(argument, source))
-            else {
-                continue;
-            };
-            if !route_path_is_allowed(path, rule.allow_relative_path) || !admit(rule, facts) {
-                continue;
-            }
-            let Ok(prefix) = route_context.prefix_for(node, actual_callee, &rule.prefixes) else {
-                continue;
-            };
-            if !route_receiver_matches(
-                node,
-                actual_callee,
-                &rule.receiver_names,
-                route_context,
-                &rule.prefixes,
-            ) {
-                continue;
-            }
-            let path = prefixed_path(prefix.as_deref(), path);
-            let methods = rule_methods(node, source, rule.methods_keyword.as_deref(), &rule.method);
-            let handlers = rule
-                .handler_argument
-                .map(|first| {
-                    positional_arguments(node)
-                        .into_iter()
-                        .skip(first)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            if rule.handler_argument.is_some() && handlers.is_empty() {
-                continue;
-            }
-            let route_name = node
-                .child_by_field_name("arguments")
-                .and_then(|arguments| {
-                    let mut cursor = arguments.walk();
-                    let argument = arguments.named_children(&mut cursor).find(|argument| {
-                        argument.kind() == "keyword_argument"
-                            && argument.child_by_field_name("name").is_some_and(|name| {
-                                Some(text(name, source)) == rule.name_keyword.as_deref()
-                            })
-                    });
-                    argument
-                })
-                .and_then(|argument| argument.child_by_field_name("value"))
-                .and_then(|value| literal(value, source))
-                .map(str::to_owned);
-            if handlers.is_empty() {
-                for method in methods {
-                    add(
-                        Route {
-                            syntax: node,
-                            origins: route_origins(
-                                rule.origin.clone(),
-                                rule.registration_guard.as_deref(),
-                            ),
-                            path: &path,
-                            method,
-                            handler: None,
-                            direct: false,
-                            route_name: route_name.clone(),
-                            include_module: None,
-                            include_namespace: None,
-                        },
-                        owner,
-                        facts,
-                        offset,
-                    );
-                }
-            } else {
-                for method in methods {
-                    for handler in &handlers {
-                        let handler = unwrapped(*handler);
-                        if literal_handler(handler) {
-                            continue;
-                        }
-                        let direct = symbols.get(&handler.id());
-                        let (include_module, include_namespace) =
-                            include_target(handler, source, rule.include.as_ref());
-                        add(
-                            Route {
-                                syntax: node,
-                                origins: route_origins(
-                                    rule.origin.clone(),
-                                    rule.registration_guard.as_deref(),
-                                ),
-                                path: &path,
-                                method: method.clone(),
-                                handler: Some(
-                                    direct
-                                        .map(String::as_str)
-                                        .unwrap_or_else(|| text(handler, source)),
-                                ),
-                                direct: direct.is_some(),
-                                route_name: route_name.clone(),
-                                include_module,
-                                include_namespace,
-                            },
-                            owner,
-                            facts,
-                            offset,
-                        );
-                    }
-                }
+        let Ok(prefix) = route_context.prefix_for(node, actual_callee, &rule.prefixes) else {
+            continue;
+        };
+        if !route_receiver_matches(
+            node,
+            actual_callee,
+            &rule.receiver_names,
+            route_context,
+            &rule.prefixes,
+        ) {
+            continue;
+        }
+        let handlers = match rule.handler_argument {
+            Some(first) => positional_arguments(node)
+                .into_iter()
+                .skip(first)
+                .map(unwrapped)
+                .filter(|handler| !literal_handler(*handler))
+                .map(Some)
+                .collect(),
+            None => vec![None],
+        };
+        let path = prefixed_path(prefix.as_deref(), path);
+        let route_name = rule
+            .name_keyword
+            .as_deref()
+            .and_then(|keyword| keyword_literal(node, source, keyword))
+            .map(str::to_owned);
+        for method in rule_methods(node, source, rule.methods_keyword.as_deref(), &rule.method) {
+            for &handler in &handlers {
+                let direct = handler.and_then(|handler| symbols.get(&handler.id()));
+                let (include_module, include_namespace) = handler.map_or((None, None), |handler| {
+                    include_target(handler, source, rule.include.as_ref())
+                });
+                add(
+                    Route {
+                        syntax: node,
+                        origins: route_origins(
+                            rule.origin.clone(),
+                            rule.registration_guard.as_deref(),
+                        ),
+                        path: &path,
+                        method: method.clone(),
+                        handler: handler.map(|handler| {
+                            direct
+                                .map(String::as_str)
+                                .unwrap_or_else(|| text(handler, source))
+                        }),
+                        direct: direct.is_some(),
+                        route_name: route_name.clone(),
+                        include_module,
+                        include_namespace,
+                    },
+                    owner,
+                    facts,
+                    offset,
+                );
             }
         }
     }
+}
+
+fn keyword_literal<'source>(
+    call: Syntax<'_>,
+    source: &'source str,
+    keyword: &str,
+) -> Option<&'source str> {
+    let arguments = call.child_by_field_name("arguments")?;
+    let mut cursor = arguments.walk();
+    let argument = arguments.named_children(&mut cursor).find(|argument| {
+        argument.kind() == "keyword_argument"
+            && argument
+                .child_by_field_name("name")
+                .is_some_and(|name| text(name, source) == keyword)
+    });
+    literal(argument?.child_by_field_name("value")?, source)
 }
 
 pub(crate) fn object_registration(
@@ -501,20 +478,7 @@ fn include_target(
     }
     let module =
         positional_argument(node, source, rule.argument).and_then(|value| literal(value, source));
-    let namespace = node
-        .child_by_field_name("arguments")
-        .and_then(|arguments| {
-            let mut cursor = arguments.walk();
-            let argument = arguments.named_children(&mut cursor).find(|argument| {
-                argument.kind() == "keyword_argument"
-                    && argument
-                        .child_by_field_name("name")
-                        .is_some_and(|name| text(name, source) == rule.namespace_keyword)
-            });
-            argument
-        })
-        .and_then(|argument| argument.child_by_field_name("value"))
-        .and_then(|value| literal(value, source));
+    let namespace = keyword_literal(node, source, &rule.namespace_keyword);
     (module.map(str::to_owned), namespace.map(str::to_owned))
 }
 

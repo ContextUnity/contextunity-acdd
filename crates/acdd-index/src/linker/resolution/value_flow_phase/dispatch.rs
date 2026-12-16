@@ -76,41 +76,8 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         .profile
         .is_some_and(|profile| profile.linker().explicit_module_prefix(&r.expression));
     let (first, tail) = expression.split_once('.').unwrap_or((&expression, ""));
-    if !r.dynamic
-        && matches!(
-            r.kind.as_str(),
-            k if k == EdgeKind::Calls.as_str() || k == EdgeKind::References.as_str()
-        )
-    {
-        if let Some(symbol) = owner.and_then(|owner| {
-            ctx.input
-                .semantic_context
-                .named_member(owner, &expression, r.position())
-        }) {
-            let member = match symbol {
-                value_flow::Symbol::Callable(node)
-                    if r.kind != EdgeKind::Calls.as_str()
-                        || matches!(
-                            node.kind.as_str(),
-                            k if k == NodeKind::Function.as_str() || k == NodeKind::Method.as_str()
-                        ) =>
-                {
-                    semantic_context::Member::Local(node)
-                }
-                value_flow::Symbol::Type(value_flow::TypeTarget::Local(node))
-                    if r.kind == EdgeKind::References.as_str() =>
-                {
-                    semantic_context::Member::Local(node)
-                }
-                value_flow::Symbol::Ambiguous
-                | value_flow::Symbol::Type(value_flow::TypeTarget::Ambiguous) => {
-                    semantic_context::Member::Ambiguous
-                }
-                _ => semantic_context::Member::Unknown,
-            };
-            emit_inferred(graph, ctx.path, r, member, None);
-            return;
-        }
+    if resolve_named_member_reference(ctx, graph, r, owner, &expression) {
+        return;
     }
     let implicit_receiver = active_profile
         .filter(|profile| profile.linker().script_receiver_syntax())
@@ -158,27 +125,26 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
         return;
     }
 
-    if matches!(
+    let type_only_reason = if matches!(
         r.kind.as_str(),
         k if k == EdgeKind::Calls.as_str()
             || k == EdgeKind::Mutates.as_str()
             || k == EdgeKind::Handles.as_str()
-    ) && ctx.is_type_only(first, owner, definition_scope)
+    ) {
+        Some("type-only import cannot be used as a runtime callable")
+    } else if !tail.is_empty() {
+        Some("type-only import member cannot be referenced at runtime")
+    } else {
+        None
+    };
+    if let Some(reason) =
+        type_only_reason.filter(|_| ctx.is_type_only(first, owner, definition_scope))
     {
         graph.reference_coverage(
             ctx.path,
             r,
             CoverageStatus::Unresolved.as_str(),
-            "type-only import cannot be used as a runtime callable".into(),
-        );
-        return;
-    }
-    if !tail.is_empty() && ctx.is_type_only(first, owner, definition_scope) {
-        graph.reference_coverage(
-            ctx.path,
-            r,
-            CoverageStatus::Unresolved.as_str(),
-            "type-only import member cannot be referenced at runtime".into(),
+            reason.into(),
         );
         return;
     }
@@ -251,23 +217,18 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
             let _ = resolve_language_reference(ctx, graph, r, owner, true);
             return;
         }
-        if matches!(
-            r.kind.as_str(),
-            k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
-        ) {
-            if resolve_language_reference(ctx, graph, r, owner, true) {
-                return;
+        if r.kind == EdgeKind::Calls.as_str() || r.kind == EdgeKind::Handles.as_str() {
+            if !resolve_language_reference(ctx, graph, r, owner, true)
+                && !matches!(r.receiver_hint, Some(ReceiverHint::CallableArg))
+            {
+                graph.reference_coverage(
+                    ctx.path,
+                    r,
+                    CoverageStatus::Unresolved.as_str(),
+                    "callee is shadowed by a parameter or local binding of unknown callable identity"
+                        .into(),
+                );
             }
-            if matches!(r.receiver_hint, Some(ReceiverHint::CallableArg)) {
-                return;
-            }
-            graph.reference_coverage(
-                ctx.path,
-                r,
-                CoverageStatus::Unresolved.as_str(),
-                "callee is shadowed by a parameter or local binding of unknown callable identity"
-                    .into(),
-            );
             return;
         }
     }
@@ -279,6 +240,48 @@ pub(super) fn resolve_reference<'a, 'file, 'res>(
     }
 
     candidates::finalize_and_emit(ctx, graph, &query, &state, candidates, lookup_key);
+}
+
+/// Resolves a static call/reference through named-binding facts; returns whether it was handled.
+fn resolve_named_member_reference(
+    ctx: &PhaseContext<'_, '_, '_>,
+    graph: &mut Graph,
+    r: &Reference,
+    owner: Option<&Node>,
+    expression: &str,
+) -> bool {
+    let is_call = r.kind == EdgeKind::Calls.as_str();
+    if r.dynamic || !(is_call || r.kind == EdgeKind::References.as_str()) {
+        return false;
+    }
+    let Some(symbol) = owner.and_then(|owner| {
+        ctx.input
+            .semantic_context
+            .named_member(owner, expression, r.position())
+    }) else {
+        return false;
+    };
+    let member = match symbol {
+        value_flow::Symbol::Callable(node)
+            if !is_call
+                || matches!(
+                    node.kind.as_str(),
+                    k if k == NodeKind::Function.as_str() || k == NodeKind::Method.as_str()
+                ) =>
+        {
+            semantic_context::Member::Local(node)
+        }
+        value_flow::Symbol::Type(value_flow::TypeTarget::Local(node)) if !is_call => {
+            semantic_context::Member::Local(node)
+        }
+        value_flow::Symbol::Ambiguous
+        | value_flow::Symbol::Type(value_flow::TypeTarget::Ambiguous) => {
+            semantic_context::Member::Ambiguous
+        }
+        _ => semantic_context::Member::Unknown,
+    };
+    emit_inferred(graph, ctx.path, r, member, None);
+    true
 }
 
 fn configured_hint_is_effective(
@@ -530,6 +533,34 @@ fn resolve_early_language_specials<'a>(
     false
 }
 
+/// Whether lexical lookup skips `scope`: callable bodies skip their enclosing class/impl
+/// scope, and bare calls skip struct/enum scopes.
+fn skips_lexical_scope(
+    ctx: &PhaseContext<'_, '_, '_>,
+    q: &RefQuery<'_, '_>,
+    definition_scope: bool,
+    scope_nodes: &[&Node],
+) -> bool {
+    if definition_scope || ctx.profile.is_some_and(|p| p.class_scope()) {
+        return false;
+    }
+    let has_local = |kinds: [NodeKind; 2]| {
+        scope_nodes.iter().any(|n| {
+            n.path == *ctx.path && kinds.iter().any(|kind| n.kind.as_str() == kind.as_str())
+        })
+    };
+    let in_callable = q.owner.is_some_and(|n| {
+        matches!(
+            n.kind.as_str(),
+            k if k == NodeKind::Function.as_str() || k == NodeKind::Method.as_str()
+        )
+    });
+    (in_callable && has_local([NodeKind::Class, NodeKind::Impl]))
+        || (q.r.kind == EdgeKind::Calls.as_str()
+            && q.tail.is_empty()
+            && has_local([NodeKind::Struct, NodeKind::Enum]))
+}
+
 fn collect_lexical_scope_state<'a, 'file, 'res>(
     ctx: &'res PhaseContext<'a, 'file, 'res>,
     typed_parameters: &TypedParameters<'a, 'res>,
@@ -564,29 +595,7 @@ where
     candidates.clear();
     while !scope.is_empty() {
         if let Some(scope_nodes) = ctx.input.by_qual.get(scope) {
-            if !ctx.profile.is_some_and(|p| p.class_scope())
-                && !definition_scope
-                && ((q.owner.is_some_and(|n| {
-                    matches!(
-                        n.kind.as_str(),
-                        k if k == NodeKind::Function.as_str() || k == NodeKind::Method.as_str()
-                    )
-                }) && scope_nodes.iter().any(|n| {
-                    n.path == *ctx.path
-                        && matches!(
-                            n.kind.as_str(),
-                            k if k == NodeKind::Class.as_str() || k == NodeKind::Impl.as_str()
-                        )
-                })) || (q.r.kind == EdgeKind::Calls.as_str()
-                    && q.tail.is_empty()
-                    && scope_nodes.iter().any(|n| {
-                        n.path == *ctx.path
-                            && matches!(
-                                n.kind.as_str(),
-                                k if k == NodeKind::Struct.as_str() || k == NodeKind::Enum.as_str()
-                            )
-                    })))
-            {
+            if skips_lexical_scope(ctx, q, definition_scope, scope_nodes) {
                 scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
                 continue;
             }

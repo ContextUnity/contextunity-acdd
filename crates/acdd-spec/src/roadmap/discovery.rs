@@ -369,6 +369,109 @@ fn resolve_spec_copies_and_divergence(
     (specs_by_id, archived_by_id, specs_by_run)
 }
 
+/// Collects each checkout's disk and committed archives, reusing committed scans across
+/// checkouts that share a HEAD fingerprint and spec collection schema.
+struct ArchiveCollector<'a> {
+    primary_canon: &'a Path,
+    worktree_info: &'a [OwnedWorktreeInfo],
+    effective_patterns: Vec<String>,
+    fingerprint_by_head: ArchiveFingerprintMap,
+    preloaded_clean: BTreeMap<PathBuf, bool>,
+    committed_cache: BTreeMap<(ArchiveFingerprint, String), CommittedArchives>,
+}
+
+impl ArchiveCollector<'_> {
+    /// Returns `(disk archives, archive warnings, committed archives)` for `wt_path`.
+    fn collect(
+        &mut self,
+        wt_path: &Path,
+        collections: &BTreeMap<String, SpecConfig>,
+    ) -> Result<(CommittedArchives, Vec<String>, CommittedArchives), AcddError> {
+        let disk_only = wt_path != self.primary_canon;
+        let head_entry = self.worktree_info.iter().find(|info| info.path == wt_path);
+        let unborn_git_head = head_entry.is_some_and(|info| info.head.is_none());
+        let head = head_entry.and_then(|info| info.head.as_deref());
+        let same_patterns = collection_patterns_key(collections) == self.effective_patterns;
+        let schema_digest = sha256_serde_json_hex(&effective_spec_collections(collections))
+            .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
+        let disk_matches_head = disk_only
+            && head.is_some()
+            && self
+                .preloaded_clean
+                .get(wt_path)
+                .copied()
+                .filter(|_| same_patterns)
+                .unwrap_or_else(|| {
+                    literal_archive_dirs(collections).is_some_and(|dirs| {
+                        let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+                        git_paths_clean_against_head(wt_path, &refs).unwrap_or(false)
+                    })
+                });
+        let cache_key = head.map(|h| {
+            let fingerprint = same_patterns
+                .then(|| self.fingerprint_by_head.get(h).cloned())
+                .flatten()
+                .unwrap_or_else(|| vec![Some(h.to_owned())]);
+            (fingerprint, schema_digest)
+        });
+        let cached_committed = cache_key
+            .as_ref()
+            .and_then(|k| self.committed_cache.get(k).cloned());
+        if disk_matches_head {
+            if let Some(archived) = cached_committed {
+                return Ok((archived.clone(), Vec::new(), archived));
+            }
+            let (archived, warn) = collect_archived_specs(wt_path, collections, false, head)?;
+            if let Some(k) = cache_key {
+                self.committed_cache.insert(k, archived.clone());
+            }
+            return Ok((archived.clone(), warn, archived));
+        }
+        let (arch, arch_warnings) = if unborn_git_head && !disk_only {
+            (Vec::new(), Vec::new())
+        } else {
+            collect_archived_specs(wt_path, collections, disk_only, head)?
+        };
+        let committed = match cached_committed {
+            _ if unborn_git_head => Vec::new(),
+            Some(archived) => archived,
+            None => {
+                let archived = if disk_only {
+                    collect_archived_specs(wt_path, collections, false, head)?.0
+                } else {
+                    arch.clone()
+                };
+                if let Some(k) = cache_key {
+                    self.committed_cache.insert(k, archived.clone());
+                }
+                archived
+            }
+        };
+        Ok((arch, arch_warnings, committed))
+    }
+}
+
+/// Maps each spec ID to the first two checkouts that hold it as an active doc or archive.
+fn sibling_candidates_by_spec(
+    checkout_specs: &BTreeMap<PathBuf, CheckoutSpecs>,
+    checkout_archives: &BTreeMap<PathBuf, BTreeMap<String, (String, SpecDocument)>>,
+) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut sibling_candidates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    for (checkout, scoped) in checkout_specs {
+        let archives = checkout_archives
+            .get(checkout)
+            .into_iter()
+            .flat_map(|docs| docs.keys());
+        for id in scoped.active_docs.iter().map(|d| &d.id).chain(archives) {
+            let candidates = sibling_candidates.entry(id.clone()).or_default();
+            if candidates.len() < 2 && candidates.last() != Some(checkout) {
+                candidates.push(checkout.clone());
+            }
+        }
+    }
+    sibling_candidates
+}
+
 pub(super) fn discover_specs_across_worktrees(
     current_root: &Path,
     primary_canon: &Path,
@@ -382,94 +485,28 @@ pub(super) fn discover_specs_across_worktrees(
         .iter()
         .map(|info| (info.path.clone(), info.branch.clone()))
         .collect();
-    let literal_dirs = literal_archive_dirs(collections);
     let worktrees =
         enumerate_worktree_roots(current_root, primary_canon, current_only, &owned_worktrees);
-    let effective_patterns = collection_patterns_key(collections);
     let (fingerprint_by_head, preloaded_clean) = preload_archive_fingerprints_and_cleanliness(
         primary_canon,
         worktree_info,
         &worktrees,
-        literal_dirs.as_ref(),
+        literal_archive_dirs(collections).as_ref(),
     );
+    let mut archive_collector = ArchiveCollector {
+        primary_canon,
+        worktree_info,
+        effective_patterns: collection_patterns_key(collections),
+        fingerprint_by_head,
+        preloaded_clean,
+        committed_cache: BTreeMap::new(),
+    };
     let mut copies_by_id: BTreeMap<String, Vec<DiscoveredCopy>> = BTreeMap::new();
     let mut checkout_specs = BTreeMap::new();
     let mut warnings = Vec::new();
     let mut spec_cache = BTreeMap::new();
     let mut checkout_archives = BTreeMap::new();
-    let mut committed_cache: BTreeMap<(ArchiveFingerprint, String), CommittedArchives> =
-        BTreeMap::new();
 
-    let mut collect_archives =
-        |wt_path: &Path,
-         collections: &BTreeMap<String, SpecConfig>|
-         -> Result<(CommittedArchives, Vec<String>, CommittedArchives), AcddError> {
-            let disk_only = wt_path != primary_canon;
-            let head_entry = worktree_info.iter().find(|info| info.path == wt_path);
-            let unborn_git_head = head_entry.is_some_and(|info| info.head.is_none());
-            let head = head_entry.and_then(|info| info.head.as_ref());
-            let wt_patterns = collection_patterns_key(collections);
-            let same_patterns = wt_patterns == effective_patterns;
-            let schema_digest = sha256_serde_json_hex(&effective_spec_collections(collections))
-                .map_err(|err| AcddError::new(ErrorCode::WorkflowSchemaInvalid, err.to_string()))?;
-            let disk_matches_head = disk_only
-                && head.is_some()
-                && preloaded_clean
-                    .get(wt_path)
-                    .copied()
-                    .filter(|_| same_patterns)
-                    .unwrap_or_else(|| {
-                        literal_archive_dirs(collections).is_some_and(|dirs| {
-                            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-                            git_paths_clean_against_head(wt_path, &refs).unwrap_or(false)
-                        })
-                    });
-            let head_key = head.map(|h| {
-                if same_patterns {
-                    if let Some(fp) = fingerprint_by_head.get(h) {
-                        return fp.clone();
-                    }
-                }
-                vec![Some(h.to_owned())]
-            });
-            let cached_committed = head_key.as_ref().and_then(|k| {
-                committed_cache
-                    .get(&(k.clone(), schema_digest.clone()))
-                    .cloned()
-            });
-            if disk_matches_head {
-                if let Some(archived) = cached_committed {
-                    return Ok((archived.clone(), Vec::new(), archived));
-                }
-                let (archived, warn) =
-                    collect_archived_specs(wt_path, collections, false, head.map(String::as_str))?;
-                if let Some(k) = head_key {
-                    committed_cache.insert((k, schema_digest), archived.clone());
-                }
-                return Ok((archived.clone(), warn, archived));
-            }
-            let (arch, arch_warnings) = if unborn_git_head && !disk_only {
-                (Vec::new(), Vec::new())
-            } else {
-                collect_archived_specs(wt_path, collections, disk_only, head.map(String::as_str))?
-            };
-            let committed = if unborn_git_head {
-                Vec::new()
-            } else if let Some(archived) = cached_committed {
-                archived
-            } else {
-                let archived = if disk_only {
-                    collect_archived_specs(wt_path, collections, false, head.map(String::as_str))?.0
-                } else {
-                    arch.clone()
-                };
-                if let Some(k) = head_key {
-                    committed_cache.insert((k, schema_digest), archived.clone());
-                }
-                archived
-            };
-            Ok((arch, arch_warnings, committed))
-        };
     for (wt_label, wt_path) in &worktrees {
         let worktree_adapter = if wt_path != current_root
             && wt_path
@@ -495,36 +532,26 @@ pub(super) fn discover_specs_across_worktrees(
             checkout_specs.insert(wt_path.clone(), checkout_specs_from(collections, &specs));
         }
         let is_primary_or_current = wt_path == primary_canon || wt_path == current_root;
-        for item in specs {
-            let is_active = copy_matches_active_run(
-                &item.doc.id,
-                wt_path,
-                active_runs_by_spec,
-                &worktree_branches,
-            ) || item.doc.status == SpecStatus::Active;
-            if !is_primary_or_current && !is_active {
-                continue;
-            }
-            let collection_name =
-                crate::discovery::match_spec_collection(collections, &item.rel_path)
-                    .unwrap_or_else(|| "specs".to_owned());
-            let (effective_spec, roadmap_visible) =
-                resolve_effective_spec_meta(&item.doc, &collection_name, collections);
-            copies_by_id
-                .entry(item.doc.id.clone())
-                .or_default()
-                .push(DiscoveredCopy {
-                    wt_label: wt_label.clone(),
-                    wt_path: wt_path.clone(),
-                    effective_spec,
-                    roadmap_visible,
-                    rel_path: item.rel_path,
-                    doc: item.doc,
-                    is_archived: false,
-                });
-        }
+        let active_copies = specs
+            .into_iter()
+            .filter(|item| {
+                is_primary_or_current
+                    || item.doc.status == SpecStatus::Active
+                    || copy_matches_active_run(
+                        &item.doc.id,
+                        wt_path,
+                        active_runs_by_spec,
+                        &worktree_branches,
+                    )
+            })
+            .map(|item| {
+                let collection_name =
+                    crate::discovery::match_spec_collection(collections, &item.rel_path)
+                        .unwrap_or_else(|| "specs".to_owned());
+                (collection_name, item.rel_path, item.doc, false)
+            });
 
-        let (arch, arch_warnings, committed) = collect_archives(wt_path, collections)?;
+        let (arch, arch_warnings, committed) = archive_collector.collect(wt_path, collections)?;
         let mut checkout_archive = BTreeMap::new();
         for (_, path, doc) in committed {
             checkout_archive
@@ -532,12 +559,17 @@ pub(super) fn discover_specs_across_worktrees(
                 .or_insert((path, doc));
         }
         checkout_archives.insert(wt_path.clone(), checkout_archive);
-        for w in arch_warnings {
-            warnings.push(format!("{wt_label}: {w}"));
-        }
-        for (col_name, rel_path, doc) in arch {
+        warnings.extend(
+            arch_warnings
+                .into_iter()
+                .map(|w| format!("{wt_label}: {w}")),
+        );
+        let archived_copies = arch
+            .into_iter()
+            .map(|(col_name, rel_path, doc)| (col_name, rel_path, doc, true));
+        for (collection_name, rel_path, doc, is_archived) in active_copies.chain(archived_copies) {
             let (effective_spec, roadmap_visible) =
-                resolve_effective_spec_meta(&doc, &col_name, collections);
+                resolve_effective_spec_meta(&doc, &collection_name, collections);
             copies_by_id
                 .entry(doc.id.clone())
                 .or_default()
@@ -548,7 +580,7 @@ pub(super) fn discover_specs_across_worktrees(
                     roadmap_visible,
                     rel_path,
                     doc,
-                    is_archived: true,
+                    is_archived,
                 });
         }
     }
@@ -562,19 +594,7 @@ pub(super) fn discover_specs_across_worktrees(
         &worktree_branches,
         &mut divergence_warnings,
     );
-    let mut sibling_candidates: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    for (checkout, scoped) in &checkout_specs {
-        let archives = checkout_archives
-            .get(checkout)
-            .into_iter()
-            .flat_map(|docs| docs.keys());
-        for id in scoped.active_docs.iter().map(|d| &d.id).chain(archives) {
-            let candidates = sibling_candidates.entry(id.clone()).or_default();
-            if candidates.len() < 2 && candidates.last() != Some(checkout) {
-                candidates.push(checkout.clone());
-            }
-        }
-    }
+    let sibling_candidates = sibling_candidates_by_spec(&checkout_specs, &checkout_archives);
     Ok(DiscoveredWorkspace {
         specs_by_id,
         archived_by_id,

@@ -8,10 +8,7 @@ use super::inputs::{
 };
 use crate::{
     engine::guide,
-    format::{
-        attach_document_presentation_uris, attach_lint_presentation_uris, attach_presentation_uris,
-        attach_traversal_presentation_uris, DiscoveryKind, OperationKind, OutputFormat,
-    },
+    format::{attach_response_presentation_uris, DiscoveryKind, OperationKind, OutputFormat},
     state_bridge,
 };
 use acdd_core::response::{CoverageOptions, Detail, ResponsePolicy};
@@ -129,40 +126,21 @@ fn responding_with_presentation(
             let mut value = run(&adapter, &adapter.response, &mut operation);
             if output_format == OutputFormat::Markdown {
                 let include_uris = uri_options.enabled(&adapter.response);
-                if discovery == Some(DiscoveryKind::Overview) {
-                    if let Ok(value) = &mut value {
-                        if !value.get("workspace_root").is_some_and(Value::is_string) {
-                            value["workspace_root"] =
-                                serde_json::json!(server.root.display().to_string());
-                        }
+                if let (Some(DiscoveryKind::Overview), Ok(value)) = (discovery, &mut value) {
+                    if !value.get("workspace_root").is_some_and(Value::is_string) {
+                        value["workspace_root"] =
+                            serde_json::json!(server.root.display().to_string());
                     }
                 }
-                if include_uris {
-                    if let (Some(kind), Ok(value)) = (discovery, &mut value) {
-                        attach_presentation_uris(&server.root, &adapter, value, kind);
-                    } else if matches!(title, "search_docs" | "get_doc") {
-                        if let Ok(value) = &mut value {
-                            attach_document_presentation_uris(&server.root, &adapter, value, title);
-                        }
-                    } else if title == "code_map_lint" {
-                        if let Ok(value) = &mut value {
-                            attach_lint_presentation_uris(&server.root, &adapter, value);
-                        }
-                    }
-                    if operation == OperationKind::Navigation
-                        && discovery.is_none()
-                        && matches!(
-                            title,
-                            "code_map_impact"
-                                | "code_map_explain"
-                                | "code_map_analyze"
-                                | "code_map_query"
-                        )
-                    {
-                        if let Ok(value) = &mut value {
-                            attach_traversal_presentation_uris(&server.root, &adapter, value);
-                        }
-                    }
+                if let (true, Ok(value)) = (include_uris, &mut value) {
+                    attach_response_presentation_uris(
+                        &server.root,
+                        &adapter,
+                        value,
+                        title,
+                        operation,
+                        discovery,
+                    );
                 }
             }
             response::result_for_presented(
@@ -361,35 +339,13 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
             let scope = p.resolve_scope()?;
             let code_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Code);
             let docs_ok = adapter.modules.is_subsystem_enabled(SubsystemId::Docs);
-            match scope {
-                symbols::SearchScope::Code
-                | symbols::SearchScope::Rules
-                | symbols::SearchScope::Config
-                    if !code_ok =>
-                {
-                    anyhow::bail!(
-                        "FEATURE_DISABLED: acdd_search scope '{}' requires enabled 'code' subsystem",
-                        scope.as_str()
-                    );
-                }
-                symbols::SearchScope::Docs if !docs_ok => {
-                    anyhow::bail!(
-                        "FEATURE_DISABLED: acdd_search scope 'docs' requires enabled 'docs' subsystem"
-                    );
-                }
-                symbols::SearchScope::All if !code_ok && !docs_ok => {
-                    anyhow::bail!(
-                        "FEATURE_DISABLED: acdd_search requires enabled 'code' or 'docs' subsystem"
-                    );
-                }
-                _ => {}
-            }
+            ensure_search_scope_enabled(scope, code_ok, docs_ok)?;
             server.read_with_adapter(adapter, |c| {
                 let default_detail =
                     (p.page.limit.unwrap_or(policy.page_size) > 10).then_some(Detail::Compact);
                 let page = p.page.resolve(policy, default_detail)?;
-                let run_docs = |c: &acdd_index::db::CodeMapReader| -> anyhow::Result<Value> {
-                    c.search_docs_with_options(
+                let doc_sections = || -> anyhow::Result<Value> {
+                    let docs = c.search_docs_with_options(
                         pattern,
                         &reader::DocSearchOptions {
                             doc_type: p.doc_type.as_deref(),
@@ -397,8 +353,8 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                             include_excerpt: p.include_excerpt,
                             page: &page,
                         },
-                    )
-                    .map_err(anyhow::Error::from)
+                    )?;
+                    Ok(docs.get("sections").cloned().unwrap_or_default())
                 };
                 let search_opts = symbols::SearchOptions {
                     kind: p.kind.as_deref(),
@@ -408,11 +364,20 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                     exact: p.exact,
                     page: &page,
                 };
+                let federated = |scope| {
+                    c.search_federated(
+                        &server.root,
+                        pattern,
+                        scope,
+                        &search_opts,
+                        p.include_preview,
+                        p.include_pulse.unwrap_or(true),
+                    )
+                };
                 let mut res = if scope == symbols::SearchScope::Docs
                     || (scope == symbols::SearchScope::All && !code_ok && docs_ok)
                 {
-                    let docs = run_docs(c)?;
-                    let sections = docs.get("sections").cloned().unwrap_or_default();
+                    let sections = doc_sections()?;
                     serde_json::json!({
                         "pattern": pattern,
                         "scope": scope.as_str(),
@@ -423,64 +388,25 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
                     && code_ok
                     && (!docs_ok || p.doc_type.is_some() || p.include_excerpt)
                 {
-                    let mut combined = c.search_federated(
-                        &server.root,
-                        pattern,
-                        symbols::SearchScope::Code,
-                        &search_opts,
-                        p.include_preview,
-                        p.include_pulse.unwrap_or(true),
-                    )?;
+                    let mut combined = federated(symbols::SearchScope::Code)?;
                     for extra in [symbols::SearchScope::Rules, symbols::SearchScope::Config] {
-                        let sub = c.search_federated(
-                            &server.root,
-                            pattern,
-                            extra,
-                            &search_opts,
-                            p.include_preview,
-                            p.include_pulse.unwrap_or(true),
-                        )?;
                         let key = extra.as_str();
-                        if let Some(bucket) = sub.get(key).cloned() {
+                        if let Some(bucket) = federated(extra)?.get(key).cloned() {
                             combined[key] = bucket;
                         }
                     }
                     if docs_ok {
-                        let docs = run_docs(c)?;
-                        let sections = docs.get("sections").cloned().unwrap_or_default();
+                        let sections = doc_sections()?;
                         combined["docs"] = sections.clone();
                         combined["sections"] = sections;
                     }
                     combined["scope"] = serde_json::json!("all");
                     combined
                 } else {
-                    c.search_federated(
-                        &server.root,
-                        pattern,
-                        scope,
-                        &search_opts,
-                        p.include_preview,
-                        p.include_pulse.unwrap_or(true),
-                    )?
+                    federated(scope)?
                 };
                 if p.group_by_file {
-                    if let Some(items) = res
-                        .get_mut("nodes")
-                        .and_then(|nodes| nodes.get_mut("items"))
-                        .and_then(Value::as_array_mut)
-                    {
-                        let mut grouped: std::collections::BTreeMap<String, Vec<Value>> =
-                            std::collections::BTreeMap::new();
-                        for mut item in items.drain(..) {
-                            let path = item["path"].as_str().unwrap_or("").to_string();
-                            if let Some(object) = item.as_object_mut() {
-                                object.remove("path");
-                            }
-                            grouped.entry(path).or_default().push(item);
-                        }
-                        res["nodes"]["grouped_by_file"] =
-                            serde_json::to_value(grouped).unwrap_or_default();
-                    }
+                    group_search_nodes_by_file(&mut res);
                 }
                 if format == OutputFormat::Markdown {
                     res["request_scope"] = serde_json::json!({
@@ -499,6 +425,54 @@ pub(super) async fn acdd_search(server: &Server, p: SearchSymbols) -> CallToolRe
         },
     )
     .await
+}
+
+fn ensure_search_scope_enabled(
+    scope: symbols::SearchScope,
+    code_ok: bool,
+    docs_ok: bool,
+) -> anyhow::Result<()> {
+    match scope {
+        symbols::SearchScope::Code | symbols::SearchScope::Rules | symbols::SearchScope::Config
+            if !code_ok =>
+        {
+            anyhow::bail!(
+                "FEATURE_DISABLED: acdd_search scope '{}' requires enabled 'code' subsystem",
+                scope.as_str()
+            );
+        }
+        symbols::SearchScope::Docs if !docs_ok => {
+            anyhow::bail!(
+                "FEATURE_DISABLED: acdd_search scope 'docs' requires enabled 'docs' subsystem"
+            );
+        }
+        symbols::SearchScope::All if !code_ok && !docs_ok => {
+            anyhow::bail!(
+                "FEATURE_DISABLED: acdd_search requires enabled 'code' or 'docs' subsystem"
+            );
+        }
+        _ => Ok(()),
+    }
+}
+
+fn group_search_nodes_by_file(res: &mut Value) {
+    let Some(items) = res
+        .get_mut("nodes")
+        .and_then(|nodes| nodes.get_mut("items"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut grouped: std::collections::BTreeMap<String, Vec<Value>> =
+        std::collections::BTreeMap::new();
+    for mut item in items.drain(..) {
+        let path = item["path"].as_str().unwrap_or("").to_string();
+        if let Some(object) = item.as_object_mut() {
+            object.remove("path");
+        }
+        grouped.entry(path).or_default().push(item);
+    }
+    res["nodes"]["grouped_by_file"] = serde_json::to_value(grouped).unwrap_or_default();
 }
 
 pub(super) async fn code_map_impact(server: &Server, p: Impact) -> CallToolResult {

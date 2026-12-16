@@ -460,12 +460,13 @@ fn normalize_legacy_save_policy(save: &mut serde_json::Value) -> bool {
 }
 
 fn normalize_legacy_gate_value(gate: &mut serde_json::Value) -> bool {
+    use serde_json::Value;
     let Some(obj) = gate.as_object_mut() else {
         return false;
     };
     let mut changed = obj.remove("receipt").is_some();
     if let Some(role) = obj.remove("role") {
-        if !obj.contains_key("agent") || obj.get("agent").is_some_and(serde_json::Value::is_null) {
+        if obj.get("agent").is_none_or(Value::is_null) {
             obj.insert("agent".to_owned(), role);
         }
         changed = true;
@@ -476,56 +477,35 @@ fn normalize_legacy_gate_value(gate: &mut serde_json::Value) -> bool {
     if let Some(tasks) = obj.remove("tasks") {
         if obj
             .get("id")
-            .and_then(serde_json::Value::as_str)
+            .and_then(Value::as_str)
             .is_none_or(str::is_empty)
         {
-            obj.insert(
-                "id".to_owned(),
-                serde_json::Value::String("tasks".to_owned()),
-            );
+            obj.insert("id".to_owned(), Value::String("tasks".to_owned()));
         }
-        if !obj.contains_key("swarm") || obj.get("swarm").is_some_and(serde_json::Value::is_null) {
-            if let Some(tasks_obj) = tasks.as_object() {
-                let mut swarm = serde_json::Map::new();
-                swarm.insert(
-                    "over".to_owned(),
-                    serde_json::Value::String("spec.tasks".to_owned()),
-                );
-                if let Some(gates) = tasks_obj.get("gates") {
-                    swarm.insert("gates".to_owned(), gates.clone());
+        let swarm_unset = obj.get("swarm").is_none_or(Value::is_null);
+        if let Some(tasks_obj) = tasks.as_object().filter(|_| swarm_unset) {
+            let mut swarm = serde_json::Map::new();
+            swarm.insert("over".to_owned(), Value::String("spec.tasks".to_owned()));
+            for key in ["gates", "max_concurrency"] {
+                if let Some(value) = tasks_obj.get(key) {
+                    swarm.insert(key.to_owned(), value.clone());
                 }
-                if let Some(max_c) = tasks_obj.get("max_concurrency") {
-                    swarm.insert("max_concurrency".to_owned(), max_c.clone());
-                }
-                obj.insert("swarm".to_owned(), serde_json::Value::Object(swarm));
-                if let Some(when) = tasks_obj.get("when").filter(|v| !v.is_null()) {
-                    if !obj.contains_key("when") {
-                        obj.insert("when".to_owned(), when.clone());
-                    }
-                }
+            }
+            obj.insert("swarm".to_owned(), Value::Object(swarm));
+            if let Some(when) = tasks_obj.get("when").filter(|v| !v.is_null()) {
+                obj.entry("when").or_insert_with(|| when.clone());
             }
         }
         changed = true;
     }
-    if let Some(children) = obj
-        .get_mut("gates")
-        .and_then(serde_json::Value::as_array_mut)
-    {
-        for child in children {
-            changed |= normalize_legacy_gate_value(child);
-        }
+    let children = obj.get_mut("gates").and_then(Value::as_array_mut);
+    for child in children.into_iter().flatten() {
+        changed |= normalize_legacy_gate_value(child);
     }
-    if let Some(swarm) = obj
-        .get_mut("swarm")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        if let Some(children) = swarm
-            .get_mut("gates")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for child in children {
-                changed |= normalize_legacy_gate_value(child);
-            }
+    if let Some(swarm) = obj.get_mut("swarm").and_then(Value::as_object_mut) {
+        let children = swarm.get_mut("gates").and_then(Value::as_array_mut);
+        for child in children.into_iter().flatten() {
+            changed |= normalize_legacy_gate_value(child);
         }
         if let Some(supervisor) = swarm.get_mut("supervisor") {
             changed |= normalize_legacy_gate_value(supervisor);

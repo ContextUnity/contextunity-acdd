@@ -19,6 +19,7 @@ use crate::machine::tree::{
 };
 use crate::types::{
     ClaimOutcome, GateNodeRecord, IsolationMode, NodeKind, NodeStatus, NodeStatusPatch,
+    RunGraphSnapshot,
 };
 use acdd_core::contracts::ids::TreeOid;
 use acdd_core::errors::AcddError;
@@ -36,117 +37,35 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     input: &SubmitInput,
     sink: &mut TransitionSink<'_, 'a>,
 ) -> Result<PropagationOutcome, AcddError> {
-    let EvalCtx {
-        snapshot,
-        profile,
-        obs,
-        ..
-    } = ctx;
-    let Attempt {
-        node: trigger_node,
-        gate: trigger_gate,
-        ..
-    } = trigger;
+    let (snapshot, profile, obs) = (ctx.snapshot, ctx.profile, ctx.obs);
     let mut completed_parents: Vec<&'a str> = Vec::new();
-    let mut activated_next = false;
-    let mut stopped_at_incomplete_sibling = false;
+    let mut advanced = false;
     let mut cur_node = start_node;
 
     while let Some(ref parent_id) = cur_node.parent_id {
-        let has_incomplete_sibling = |node_patches: &[NodeStatusPatch], exclude_id: &str| {
+        let has_incomplete_sibling = |node_patches: &[NodeStatusPatch]| {
             snapshot.nodes.iter().any(|n| {
                 n.parent_id.as_deref() == Some(parent_id.as_str())
-                    && n.node_id != exclude_id
+                    && n.node_id != cur_node.node_id
                     && !is_terminal_eff(snapshot, node_patches, &n.node_id)
             })
         };
-        let mut sibling_incomplete =
-            has_incomplete_sibling(&sink.plan.node_patches, &cur_node.node_id);
         let Ok(parent_node) = find_node(snapshot, parent_id) else {
             break;
         };
-        if sibling_incomplete {
-            let cur_has_explicit_pass = if cur_node.node_id == trigger_node.node_id {
-                !(cur_node.task_ref.is_some() && trigger_gate.is_leaf_swarm())
-                    && trigger_gate.pass.is_some()
-            } else {
-                resolve_gate_def_in_snapshot(snapshot, profile, cur_node)
-                    .ok()
-                    .and_then(|g| g.pass.as_ref())
-                    .is_some()
-            };
-            if !cur_has_explicit_pass && is_linear_container(snapshot, profile, parent_node) {
-                let (watch_ids, plan) = sink.split();
-                match activate_pass_chain(snapshot, profile, cur_node, None, watch_ids, plan)? {
-                    PassChainOutcome::Activated => {
-                        activated_next = true;
-                        stopped_at_incomplete_sibling = true;
-                        break;
-                    }
-                    PassChainOutcome::Exhausted(_) => {
-                        let (watch_ids, plan) = sink.split();
-                        cancel_pending_recovery_siblings_if_terminal(
-                            snapshot,
-                            profile,
-                            parent_node,
-                            &cur_node.node_id,
-                            watch_ids,
-                            plan,
-                        );
-                        sibling_incomplete =
-                            has_incomplete_sibling(&sink.plan.node_patches, &cur_node.node_id);
-                    }
-                }
-            }
+        let sibling_pending = has_incomplete_sibling(&sink.plan.node_patches);
+        if sibling_pending && advance_linear_sibling(ctx, trigger, cur_node, parent_node, sink)? {
+            advanced = true;
+            break;
         }
-        if sibling_incomplete {
-            if cur_node.kind == NodeKind::Container {
-                if let Some((grandparent_node, grandparent_gate)) =
-                    resolve_parallel_parent(snapshot, profile, cur_node)
-                {
-                    let mut barrier_watch = Vec::new();
-                    let any_in_progress = has_in_progress_sibling_branch(
-                        snapshot,
-                        grandparent_node.node_id.as_str(),
-                        &cur_node.node_id,
-                        &mut barrier_watch,
-                    );
-                    let has_pending_barrier = has_barrier_pending_siblings(
-                        snapshot,
-                        grandparent_node.node_id.as_str(),
-                        Some(&cur_node.node_id),
-                    );
-                    if !any_in_progress && has_pending_barrier {
-                        let mut trailing: Vec<&str> = completed_parents.clone();
-                        trailing.push(trigger_node.node_id.as_str());
-                        let eval = finalize_parallel_barrier_failure(
-                            ctx,
-                            (grandparent_node, grandparent_gate),
-                            trigger,
-                            ClaimOutcome::Passed,
-                            None,
-                            &trailing,
-                        )?;
-                        return Ok(PropagationOutcome::Early(Box::new(eval)));
-                    }
-                    if !has_pending_barrier {
-                        let (watch_ids, plan) = sink.split();
-                        promote_parallel_window(
-                            snapshot,
-                            profile,
-                            grandparent_node.node_id.as_str(),
-                            grandparent_gate,
-                            &cur_node.node_id,
-                            watch_ids,
-                            plan,
-                        );
-                        sibling_incomplete =
-                            has_incomplete_sibling(&sink.plan.node_patches, &cur_node.node_id);
-                    }
-                }
+        if sibling_pending && has_incomplete_sibling(&sink.plan.node_patches) {
+            if let Some(eval) =
+                settle_parallel_branch(ctx, trigger, cur_node, &completed_parents, sink)?
+            {
+                return Ok(PropagationOutcome::Early(Box::new(eval)));
             }
-            if sibling_incomplete {
-                stopped_at_incomplete_sibling = true;
+            if has_incomplete_sibling(&sink.plan.node_patches) {
+                advanced = true;
                 break;
             }
         }
@@ -154,7 +73,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
             if parent_node.is_shard_root() {
                 close_shard_root(
                     ctx,
-                    trigger_node,
+                    trigger.node,
                     parent_node,
                     current_tree,
                     Some(input),
@@ -172,10 +91,9 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
 
         if let Ok(parent_gate) = resolve_gate_def_in_snapshot(snapshot, profile, parent_node) {
             let explicit_pass = parent_gate.pass.as_deref();
-            if explicit_pass.is_some()
-                || (parent_node.parent_id.is_none()
-                    && !is_swarm_container_node(snapshot, parent_node))
-            {
+            let is_root_swarm =
+                parent_node.parent_id.is_none() && is_swarm_container_node(snapshot, parent_node);
+            if explicit_pass.is_some() || (parent_node.parent_id.is_none() && !is_root_swarm) {
                 let (watch_ids, plan) = sink.split();
                 match activate_pass_chain(
                     snapshot,
@@ -186,7 +104,7 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     plan,
                 )? {
                     PassChainOutcome::Activated => {
-                        activated_next = true;
+                        advanced = true;
                         break;
                     }
                     PassChainOutcome::Exhausted(Some(terminal)) => {
@@ -197,81 +115,16 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
                     PassChainOutcome::Exhausted(None) => {}
                 }
             }
-            if parent_node.parent_id.is_none() && is_swarm_container_node(snapshot, parent_node) {
-                if let Some(next_swarm) = snapshot
-                    .nodes
-                    .iter()
-                    .filter(|n| {
-                        n.parent_id.is_none()
-                            && is_swarm_container_node(snapshot, n)
-                            && n.seq_order > parent_node.seq_order
-                            && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
-                                == Some(NodeStatus::Pending)
-                    })
-                    .min_by_key(|n| n.seq_order)
-                {
-                    sink.watch(next_swarm.node_id.as_str());
-                    sink.plan.push_node_patch(NodeStatusPatch::status_only(
-                        &next_swarm.node_id,
-                        NodeStatus::Ready,
-                    ));
-                    activated_next = true;
-                    break;
-                }
+            if is_root_swarm && activate_next_root_swarm(snapshot, parent_node, sink) {
+                advanced = true;
+                break;
             }
         }
         cur_node = parent_node;
     }
 
-    if !stopped_at_incomplete_sibling && !activated_next {
-        let (watch_ids, plan) = sink.split();
-        if trigger_node.parent_id.is_none()
-            && trigger_gate.pass.is_none()
-            && (is_pre_task_root_node(snapshot, trigger_node)
-                || is_post_task_root_node(snapshot, trigger_node))
-            && matches!(
-                activate_pass_chain(snapshot, profile, trigger_node, None, watch_ids, plan,)?,
-                PassChainOutcome::Activated
-            )
-        {
-            return Ok(PropagationOutcome::Completed);
-        }
-
-        if is_pre_task_root_node(snapshot, trigger_node) {
-            let other_pre_incomplete = snapshot.nodes.iter().any(|n| {
-                is_pre_task_root_node(snapshot, n)
-                    && n.node_id != trigger_node.node_id
-                    && !is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
-            });
-            if !other_pre_incomplete {
-                let (watch_ids, plan) = sink.split();
-                activate_tasks_after_pre_barrier(snapshot, profile, obs, watch_ids, plan)?;
-            }
-            return Ok(PropagationOutcome::Completed);
-        }
-
-        let all_shards_done = snapshot.nodes.iter().all(|n| {
-            !n.is_shard_root() || is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
-        });
-        if all_shards_done
-            && (snapshot.run.isolation != IsolationMode::Worktree
-                || obs.unintegrated_tasks.is_empty())
-        {
-            if let Some(first_post) = snapshot
-                .nodes
-                .iter()
-                .filter(|n| {
-                    is_post_task_root_node(snapshot, n)
-                        && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
-                            == Some(NodeStatus::Pending)
-                })
-                .min_by_key(|n| n.seq_order)
-            {
-                sink.watch(first_post.node_id.as_str());
-                let (watch_ids, plan) = sink.split();
-                activate_node_and_parallel_children(snapshot, profile, first_post, watch_ids, plan);
-            }
-        }
+    if !advanced && unlock_next_root_phase(ctx, trigger, sink)? {
+        return Ok(PropagationOutcome::Completed);
     }
 
     let any_other_incomplete = snapshot
@@ -283,4 +136,181 @@ pub(in crate::machine::submit) fn propagate_container_completion<'a>(
     }
 
     Ok(PropagationOutcome::Completed)
+}
+
+fn advance_linear_sibling<'a>(
+    ctx: EvalCtx<'a>,
+    trigger: Attempt<'a>,
+    cur_node: &'a GateNodeRecord,
+    parent_node: &'a GateNodeRecord,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<bool, AcddError> {
+    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    let has_explicit_pass = if cur_node.node_id == trigger.node.node_id {
+        !(cur_node.task_ref.is_some() && trigger.gate.is_leaf_swarm())
+            && trigger.gate.pass.is_some()
+    } else {
+        resolve_gate_def_in_snapshot(snapshot, profile, cur_node)
+            .ok()
+            .and_then(|g| g.pass.as_ref())
+            .is_some()
+    };
+    if has_explicit_pass || !is_linear_container(snapshot, profile, parent_node) {
+        return Ok(false);
+    }
+    let (watch_ids, plan) = sink.split();
+    if matches!(
+        activate_pass_chain(snapshot, profile, cur_node, None, watch_ids, plan)?,
+        PassChainOutcome::Activated
+    ) {
+        return Ok(true);
+    }
+    let (watch_ids, plan) = sink.split();
+    cancel_pending_recovery_siblings_if_terminal(
+        snapshot,
+        profile,
+        parent_node,
+        &cur_node.node_id,
+        watch_ids,
+        plan,
+    );
+    Ok(false)
+}
+
+fn settle_parallel_branch<'a>(
+    ctx: EvalCtx<'a>,
+    trigger: Attempt<'a>,
+    cur_node: &'a GateNodeRecord,
+    completed_parents: &[&str],
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<Option<SubmitEvaluation>, AcddError> {
+    let (snapshot, profile) = (ctx.snapshot, ctx.profile);
+    if cur_node.kind != NodeKind::Container {
+        return Ok(None);
+    }
+    let Some((grandparent_node, grandparent_gate)) =
+        resolve_parallel_parent(snapshot, profile, cur_node)
+    else {
+        return Ok(None);
+    };
+    let grandparent_id = grandparent_node.node_id.as_str();
+    if !has_barrier_pending_siblings(snapshot, grandparent_id, Some(&cur_node.node_id)) {
+        let (watch_ids, plan) = sink.split();
+        promote_parallel_window(
+            snapshot,
+            profile,
+            grandparent_id,
+            grandparent_gate,
+            &cur_node.node_id,
+            watch_ids,
+            plan,
+        );
+        return Ok(None);
+    }
+    let mut barrier_watch = Vec::new();
+    if has_in_progress_sibling_branch(
+        snapshot,
+        grandparent_id,
+        &cur_node.node_id,
+        &mut barrier_watch,
+    ) {
+        return Ok(None);
+    }
+    let mut trailing = completed_parents.to_vec();
+    trailing.push(trigger.node.node_id.as_str());
+    finalize_parallel_barrier_failure(
+        ctx,
+        (grandparent_node, grandparent_gate),
+        trigger,
+        ClaimOutcome::Passed,
+        None,
+        &trailing,
+    )
+    .map(Some)
+}
+
+fn activate_next_root_swarm<'a>(
+    snapshot: &'a RunGraphSnapshot,
+    parent_node: &GateNodeRecord,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> bool {
+    let Some(next_swarm) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            n.parent_id.is_none()
+                && is_swarm_container_node(snapshot, n)
+                && n.seq_order > parent_node.seq_order
+                && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
+                    == Some(NodeStatus::Pending)
+        })
+        .min_by_key(|n| n.seq_order)
+    else {
+        return false;
+    };
+    sink.watch(next_swarm.node_id.as_str());
+    sink.plan.push_node_patch(NodeStatusPatch::status_only(
+        &next_swarm.node_id,
+        NodeStatus::Ready,
+    ));
+    true
+}
+
+fn unlock_next_root_phase<'a>(
+    ctx: EvalCtx<'a>,
+    trigger: Attempt<'a>,
+    sink: &mut TransitionSink<'_, 'a>,
+) -> Result<bool, AcddError> {
+    let (snapshot, profile, obs) = (ctx.snapshot, ctx.profile, ctx.obs);
+    let trigger_node = trigger.node;
+    let is_pre_root = is_pre_task_root_node(snapshot, trigger_node);
+    if trigger_node.parent_id.is_none()
+        && trigger.gate.pass.is_none()
+        && (is_pre_root || is_post_task_root_node(snapshot, trigger_node))
+    {
+        let (watch_ids, plan) = sink.split();
+        if matches!(
+            activate_pass_chain(snapshot, profile, trigger_node, None, watch_ids, plan)?,
+            PassChainOutcome::Activated
+        ) {
+            return Ok(true);
+        }
+    }
+
+    if is_pre_root {
+        let other_pre_incomplete = snapshot.nodes.iter().any(|n| {
+            is_pre_task_root_node(snapshot, n)
+                && n.node_id != trigger_node.node_id
+                && !is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
+        });
+        if !other_pre_incomplete {
+            let (watch_ids, plan) = sink.split();
+            activate_tasks_after_pre_barrier(snapshot, profile, obs, watch_ids, plan)?;
+        }
+        return Ok(true);
+    }
+
+    let all_shards_done = snapshot.nodes.iter().all(|n| {
+        !n.is_shard_root() || is_terminal_eff(snapshot, &sink.plan.node_patches, &n.node_id)
+    });
+    let integration_blocked =
+        snapshot.run.isolation == IsolationMode::Worktree && !obs.unintegrated_tasks.is_empty();
+    if !all_shards_done || integration_blocked {
+        return Ok(false);
+    }
+    if let Some(first_post) = snapshot
+        .nodes
+        .iter()
+        .filter(|n| {
+            is_post_task_root_node(snapshot, n)
+                && effective_node_status(snapshot, &sink.plan.node_patches, &n.node_id)
+                    == Some(NodeStatus::Pending)
+        })
+        .min_by_key(|n| n.seq_order)
+    {
+        sink.watch(first_post.node_id.as_str());
+        let (watch_ids, plan) = sink.split();
+        activate_node_and_parallel_children(snapshot, profile, first_post, watch_ids, plan);
+    }
+    Ok(false)
 }

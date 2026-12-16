@@ -826,44 +826,10 @@ pub(super) fn collect_spec_collection_entries(
             format!("unknown spec collection 'specs.{name}'"),
         ));
     }
-    let col_globs: Vec<String> = effective_cols
-        .values()
-        .flat_map(|cfg| cfg.patterns().into_iter().map(str::to_owned))
-        .collect();
-    let is_active_spec = |rel: &str| {
-        is_markdown_spec_rel(rel)
-            && effective_cols
-                .values()
-                .any(|cfg| is_active_collection_spec_rel(rel, cfg))
-    };
-    let ignored_names = &worktree_adapter.ignored_names;
-    let worktree_matched = collect_matching_spec_files(
-        worktree,
-        ignored_names,
-        &collection_dirs(&effective_cols, worktree),
-        &col_globs,
-        is_active_spec,
-    );
-    let mut seen_rels: BTreeSet<String> = worktree_matched.iter().cloned().collect();
-    let mut sources: Vec<(PathBuf, String)> = worktree_matched
-        .into_iter()
-        .map(|rel| (worktree.to_path_buf(), rel))
-        .collect();
-    if acdd_core::fs::canonicalize_macos_var(workspace_root)
-        != acdd_core::fs::canonicalize_macos_var(worktree)
+    let mut entries = Vec::new();
+    for (source_root, rel) in
+        spec_collection_sources(workspace_root, worktree, worktree_adapter, &effective_cols)
     {
-        let primary_dirs = collection_dirs(&effective_cols, workspace_root);
-        let primary_dirs = primary_dirs.iter().map(PathBuf::as_path);
-        for rel in gitignored_root_rels(workspace_root, ignored_names, primary_dirs) {
-            if is_matching_spec_rel(&rel, &col_globs, is_active_spec)
-                && seen_rels.insert(rel.clone())
-            {
-                sources.push((workspace_root.to_path_buf(), rel));
-            }
-        }
-    }
-    let mut entries = Vec::with_capacity(sources.len());
-    for (source_root, rel) in sources {
         let Ok(text) = acdd_core::fs::read_confined_utf8(&source_root, Path::new(&rel)) else {
             continue;
         };
@@ -881,100 +847,151 @@ pub(super) fn collect_spec_collection_entries(
             name,
             &effective_cols,
         );
-        if !belongs || doc.status == SpecStatus::Cancelled {
-            continue;
-        }
-        let meta = parse_frontmatter_metadata(&text);
-        let mut doc_scopes = meta.scopes;
-        for owner in &doc.owners {
-            if !doc_scopes.contains(owner) {
-                doc_scopes.push(owner.clone());
-            }
-        }
-        for task in &doc.tasks {
-            for scope in &task.scope {
-                if !doc_scopes.contains(scope) {
-                    doc_scopes.push(scope.clone());
-                }
-            }
-        }
-        let title = if doc.title.trim().is_empty() {
-            rel.clone()
-        } else {
-            doc.title.clone()
-        };
-        if !doc.items.values().any(|v| !v.is_empty()) {
-            let is_global_fallback =
-                doc_scopes.is_empty() || doc_scopes.iter().any(|s| is_global_wildcard(s));
-            entries.push(SpecCollectionEntry {
-                doc_id: doc.id.clone(),
-                rel_path: rel.clone(),
-                item_heading_ref: None,
-                item_ref: None,
-                explicit_scopes: doc_scopes,
-                explicit_symbols: Vec::new(),
-                is_global_fallback,
-                title: title.clone(),
-                payload: json!({
-                    "spec_id": doc.id,
-                    "id": doc.id,
-                    "title": title,
-                    "path": rel,
-                    "status": doc.status,
-                }),
-            });
-        } else {
-            let resolved_schema = acdd_spec::schema::resolve_spec_schema(
-                doc.spec.as_deref(),
+        if belongs && doc.status != SpecStatus::Cancelled {
+            let meta = parse_frontmatter_metadata(&text);
+            push_spec_document_entries(
+                &mut entries,
+                &doc,
+                &rel,
+                meta.scopes,
                 owning_col,
                 &effective_cols,
-            )
-            .ok();
-            for (item_col_key, items_vec) in &doc.items {
-                let item_schema = resolved_schema
-                    .as_ref()
-                    .and_then(|s| s.items.get(item_col_key));
-                for spec_item in items_vec {
-                    if spec_item.status == SpecStatus::Cancelled {
-                        continue;
-                    }
-                    let mut item_scopes = Vec::new();
-                    push_json_scope_values(spec_item.fields.get("scope"), &mut item_scopes);
-                    push_json_scope_values(spec_item.fields.get("owners"), &mut item_scopes);
-                    let mut explicit_symbols = Vec::new();
-                    push_json_scope_values(spec_item.fields.get("symbols"), &mut explicit_symbols);
-                    let explicit_scopes = if item_scopes.is_empty() {
-                        doc_scopes.clone()
-                    } else {
-                        item_scopes
-                    };
-                    let is_global_fallback = explicit_scopes.is_empty()
-                        || explicit_scopes.iter().any(|s| is_global_wildcard(s));
-                    let item_ref = spec_item.item_ref.as_str();
-                    let summary =
-                        summarize_spec_item_fields(&spec_item.fields, item_schema, title.as_str());
-                    entries.push(SpecCollectionEntry {
-                        doc_id: doc.id.clone(),
-                        rel_path: rel.clone(),
-                        item_heading_ref: Some(format!("{}: {item_ref}", spec_item.item)),
-                        item_ref: Some(item_ref.to_owned()),
-                        explicit_scopes,
-                        explicit_symbols,
-                        is_global_fallback,
-                        title: summary.clone(),
-                        payload: json!({
-                            "spec_id": doc.id,
-                            "ref": item_ref,
-                            "summary": summary,
-                            "path": rel,
-                            "status": spec_item.status,
-                        }),
-                    });
-                }
-            }
+            );
         }
     }
     Ok(entries)
+}
+
+fn spec_collection_sources(
+    workspace_root: &Path,
+    worktree: &Path,
+    worktree_adapter: &Adapter,
+    effective_cols: &BTreeMap<String, SpecConfig>,
+) -> Vec<(PathBuf, String)> {
+    let col_globs: Vec<String> = effective_cols
+        .values()
+        .flat_map(|cfg| cfg.patterns().into_iter().map(str::to_owned))
+        .collect();
+    let is_active_spec = |rel: &str| {
+        is_markdown_spec_rel(rel)
+            && effective_cols
+                .values()
+                .any(|cfg| is_active_collection_spec_rel(rel, cfg))
+    };
+    let ignored_names = &worktree_adapter.ignored_names;
+    let worktree_matched = collect_matching_spec_files(
+        worktree,
+        ignored_names,
+        &collection_dirs(effective_cols, worktree),
+        &col_globs,
+        is_active_spec,
+    );
+    let mut seen_rels: BTreeSet<String> = worktree_matched.iter().cloned().collect();
+    let mut sources: Vec<(PathBuf, String)> = worktree_matched
+        .into_iter()
+        .map(|rel| (worktree.to_path_buf(), rel))
+        .collect();
+    if acdd_core::fs::canonicalize_macos_var(workspace_root)
+        == acdd_core::fs::canonicalize_macos_var(worktree)
+    {
+        return sources;
+    }
+    let primary_dirs = collection_dirs(effective_cols, workspace_root);
+    let primary_dirs = primary_dirs.iter().map(PathBuf::as_path);
+    for rel in gitignored_root_rels(workspace_root, ignored_names, primary_dirs) {
+        if is_matching_spec_rel(&rel, &col_globs, is_active_spec) && seen_rels.insert(rel.clone()) {
+            sources.push((workspace_root.to_path_buf(), rel));
+        }
+    }
+    sources
+}
+
+fn is_global_scope_set(scopes: &[String]) -> bool {
+    scopes.is_empty() || scopes.iter().any(|s| is_global_wildcard(s))
+}
+
+fn push_spec_document_entries(
+    entries: &mut Vec<SpecCollectionEntry>,
+    doc: &acdd_spec::SpecDocument,
+    rel: &str,
+    mut doc_scopes: Vec<String>,
+    owning_col: Option<(&str, &SpecConfig)>,
+    effective_cols: &BTreeMap<String, SpecConfig>,
+) {
+    let task_scopes = doc.tasks.iter().flat_map(|task| &task.scope);
+    for scope in doc.owners.iter().chain(task_scopes) {
+        if !doc_scopes.contains(scope) {
+            doc_scopes.push(scope.clone());
+        }
+    }
+    let title = if doc.title.trim().is_empty() {
+        rel.to_owned()
+    } else {
+        doc.title.clone()
+    };
+    if !doc.items.values().any(|v| !v.is_empty()) {
+        entries.push(SpecCollectionEntry {
+            doc_id: doc.id.clone(),
+            rel_path: rel.to_owned(),
+            item_heading_ref: None,
+            item_ref: None,
+            is_global_fallback: is_global_scope_set(&doc_scopes),
+            explicit_scopes: doc_scopes,
+            explicit_symbols: Vec::new(),
+            title: title.clone(),
+            payload: json!({
+                "spec_id": doc.id,
+                "id": doc.id,
+                "title": title,
+                "path": rel,
+                "status": doc.status,
+            }),
+        });
+        return;
+    }
+    let resolved_schema =
+        acdd_spec::schema::resolve_spec_schema(doc.spec.as_deref(), owning_col, effective_cols)
+            .ok();
+    for (item_col_key, items_vec) in &doc.items {
+        let item_schema = resolved_schema
+            .as_ref()
+            .and_then(|s| s.items.get(item_col_key));
+        for spec_item in items_vec
+            .iter()
+            .filter(|item| item.status != SpecStatus::Cancelled)
+        {
+            let mut item_scopes = Vec::new();
+            push_json_scope_values(spec_item.fields.get("scope"), &mut item_scopes);
+            push_json_scope_values(spec_item.fields.get("owners"), &mut item_scopes);
+            let mut explicit_symbols = Vec::new();
+            push_json_scope_values(spec_item.fields.get("symbols"), &mut explicit_symbols);
+            let explicit_scopes = if item_scopes.is_empty() {
+                doc_scopes.clone()
+            } else {
+                item_scopes
+            };
+            let item_ref = spec_item.item_ref.as_str();
+            let summary =
+                summarize_spec_item_fields(&spec_item.fields, item_schema, title.as_str());
+            entries.push(SpecCollectionEntry {
+                doc_id: doc.id.clone(),
+                rel_path: rel.to_owned(),
+                item_heading_ref: Some(format!("{}: {item_ref}", spec_item.item)),
+                item_ref: Some(item_ref.to_owned()),
+                is_global_fallback: is_global_scope_set(&explicit_scopes),
+                explicit_scopes,
+                explicit_symbols,
+                title: summary.clone(),
+                payload: json!({
+                    "spec_id": doc.id,
+                    "ref": item_ref,
+                    "summary": summary,
+                    "path": rel,
+                    "status": spec_item.status,
+                }),
+            });
+        }
+    }
 }
 
 pub(super) fn collect_memory_owner_overlaps(

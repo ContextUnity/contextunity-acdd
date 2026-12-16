@@ -374,67 +374,63 @@ where
         }
         scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
     }
-    if candidates.is_empty()
+    let imported = (candidates.is_empty()
         && !constructor_shadowed
         && context
             .aliases
             .get(scope)
-            .is_some_and(|entries| entries.contains_key(head))
-    {
-        if let Some(imported) = alias_for(head, owner, false) {
-            if tail.is_empty() {
-                candidates.extend_from_slice(imported);
-            } else {
-                for target in imported {
-                    if let Some(nodes) = input.by_qual.get(crate::linker::qualified(
-                        lookup_key,
-                        &target.qualname,
-                        tail,
-                    )) {
-                        candidates.extend(
-                            nodes
-                                .iter()
-                                .copied()
-                                .filter(|node| node.path == target.path),
-                        );
-                    }
-                }
-            }
+            .is_some_and(|entries| entries.contains_key(head)))
+    .then(|| alias_for(head, owner, false))
+    .flatten();
+    for &target in imported.into_iter().flatten() {
+        if tail.is_empty() {
+            candidates.push(target);
+            continue;
         }
+        candidates.extend(
+            input
+                .by_qual
+                .get(crate::linker::qualified(lookup_key, &target.qualname, tail))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|node| node.path == target.path),
+        );
     }
     candidates.sort_by_key(|node| &node.id);
     candidates.dedup_by_key(|node| &node.id);
-    if let [class] = candidates.as_slice() {
-        if class.kind == crate::models::tags::NodeKind::Class {
+    match candidates.as_slice() {
+        [class] if class.kind == crate::models::tags::NodeKind::Class => {
             return python_member(context.member_lookup, class, member, false);
         }
+        [] if !constructor_shadowed => {}
+        _ => return receivers::PythonReceiverMember::Unknown,
     }
-    if candidates.is_empty() && !constructor_shadowed {
-        if let Some((origin, import_line)) =
-            external_for(head, owner, false).filter(|(_, line)| *line <= reference.line)
-        {
-            if let Some(import) = path_constructor_aliases
-                .get(&(scope, head))
-                .filter(|import| import.line == *import_line)
-            {
-                if let Some(canonical) = pathlib_member(
-                    input.profiles.get(path).copied(),
-                    origin,
-                    &import.expression,
-                    tail,
-                    member,
-                ) {
-                    return receivers::PythonReceiverMember::External(
-                        origin.as_str(),
-                        *import_line,
-                        Some(canonical),
-                        None,
-                    );
-                }
-            }
-        }
-    }
-    receivers::PythonReceiverMember::Unknown
+    let Some((origin, import_line)) =
+        external_for(head, owner, false).filter(|(_, line)| *line <= reference.line)
+    else {
+        return receivers::PythonReceiverMember::Unknown;
+    };
+    path_constructor_aliases
+        .get(&(scope, head))
+        .filter(|import| import.line == *import_line)
+        .and_then(|import| {
+            pathlib_member(
+                input.profiles.get(path).copied(),
+                origin,
+                &import.expression,
+                tail,
+                member,
+            )
+        })
+        .map_or(receivers::PythonReceiverMember::Unknown, |canonical| {
+            receivers::PythonReceiverMember::External(
+                origin.as_str(),
+                *import_line,
+                Some(canonical),
+                None,
+            )
+        })
 }
 
 /// Computes Python-only dynamic receiver evidence before the shared dynamic fallback runs.

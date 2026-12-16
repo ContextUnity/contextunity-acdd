@@ -589,55 +589,12 @@ where
     if resolve_imported_static_type_member(ctx, graph, q, imported) {
         return true;
     }
-    fn resolve_imported_module_call<'a, 'file, 'res>(
-        ctx: &'res PhaseContext<'a, 'file, 'res>,
-        graph: &mut Graph,
-        q: &RefQuery<'a, '_>,
-        state: &ReferenceState<'res>,
-        imported: &[&'res Node],
-        lookup_key: &mut String,
-    ) -> bool
-    where
-        'a: 'file,
-        'file: 'res,
-    {
-        if !(matches!(
-            q.r.kind.as_str(),
-            k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
-        ) && ctx
-            .alias_import_positions
-            .get(&(state.scope, q.first))
-            .is_some_and(|position| *position <= q.r.position()))
-        {
-            return false;
-        }
-        let [module] = imported else {
-            return false;
-        };
-        let phase = ctx.reference_phase(graph, q.r, q.owner, ctx.profile);
-        let Some((origin, line, provider)) = ctx
-            .language_linker
-            .imported_external_member(&phase, module, q.tail, lookup_key)
-        else {
-            return false;
-        };
-        emit_inferred(
-            graph,
-            ctx.path,
-            q.r,
-            semantic_context::Member::External(origin, line, provider),
-            q.builtin_origin,
-        );
-        true
-    }
-
     if resolve_imported_module_call(ctx, graph, q, state, imported, lookup_key) {
         return true;
     }
     for n in imported {
-        if n.kind == NodeKind::Module
-            && crate::languages::by_id(n.language.as_str())
-                .is_some_and(|profile| profile.linker().imported_module_first())
+        let linker = crate::languages::by_id(n.language.as_str()).map(|profile| profile.linker());
+        if n.kind == NodeKind::Module && linker.is_some_and(|linker| linker.imported_module_first())
         {
             candidates.extend(ctx.language_linker.resolve_imported_member(
                 ctx.input.interner,
@@ -649,21 +606,22 @@ where
             ));
             continue;
         }
-        if crate::languages::by_id(n.language.as_str())
-            .is_some_and(|profile| profile.linker().associated_member_owner(n))
-            && !q.tail.contains('.')
-        {
-            if let Some(owner) = q.owner {
-                let targets = ctx
-                    .linker
+        let associated = q
+            .owner
+            .filter(|_| {
+                !q.tail.contains('.')
+                    && linker.is_some_and(|linker| linker.associated_member_owner(n))
+            })
+            .map(|owner| {
+                ctx.linker
                     .member_lookup
                     .lookup_member(n.language.as_str(), n, q.tail, true, owner)
-                    .into_nodes();
-                if !targets.is_empty() {
-                    candidates.extend(targets);
-                    continue;
-                }
-            }
+                    .into_nodes()
+            })
+            .filter(|targets| !targets.is_empty());
+        if let Some(targets) = associated {
+            candidates.extend(targets);
+            continue;
         }
         let before_len = candidates.len();
         candidates.extend(
@@ -672,24 +630,25 @@ where
                 .copied()
                 .filter(|target| target.path == n.path),
         );
-        if candidates.len() == before_len
-            && crate::languages::by_id(n.language.as_str())
-                .is_some_and(|profile| profile.linker().associated_module_owner(n))
+        if candidates.len() != before_len
+            || !linker.is_some_and(|linker| linker.associated_module_owner(n))
         {
-            if let Some((ty_name, member_name)) = q.tail.split_once('.') {
-                if !member_name.contains('.') {
-                    if let Some(owner) = q.owner {
-                        candidates.extend(lookup_associated_member(
-                            ctx.lookup(qualified(lookup_key, &n.qualname, ty_name)),
-                            n.path.as_str(),
-                            member_name,
-                            owner,
-                            &ctx.linker.member_lookup,
-                            ctx.language_linker,
-                        ));
-                    }
-                }
-            }
+            continue;
+        }
+        let type_member = q
+            .tail
+            .split_once('.')
+            .filter(|(_, member_name)| !member_name.contains('.'))
+            .zip(q.owner);
+        if let Some(((ty_name, member_name), owner)) = type_member {
+            candidates.extend(lookup_associated_member(
+                ctx.lookup(qualified(lookup_key, &n.qualname, ty_name)),
+                n.path.as_str(),
+                member_name,
+                owner,
+                &ctx.linker.member_lookup,
+                ctx.language_linker,
+            ));
         }
     }
     if needs_explicit_reexport(candidates) {
@@ -702,25 +661,70 @@ where
                 .retain(|n| !matches!(n.kind, NodeKind::Module | NodeKind::ModuleDeclaration));
             candidates.extend(callable);
         }
-        if needs_explicit_reexport(candidates) {
-            if let [module] = imported.as_slice() {
+        let single_module = match imported.as_slice() {
+            [module]
                 if module.kind == NodeKind::Module
                     && !crate::languages::by_id(module.language.as_str())
-                        .is_some_and(|profile| profile.linker().imported_module_first())
-                {
-                    candidates.extend(ctx.language_linker.resolve_imported_member(
-                        ctx.input.interner,
-                        module,
-                        q.tail,
-                        &ctx.input.index,
-                        ctx.language_package_exports(),
-                        lookup_key,
-                    ));
-                }
+                        .is_some_and(|profile| profile.linker().imported_module_first()) =>
+            {
+                Some(*module)
             }
+            _ => None,
+        };
+        if let Some(module) = single_module.filter(|_| needs_explicit_reexport(candidates)) {
+            candidates.extend(ctx.language_linker.resolve_imported_member(
+                ctx.input.interner,
+                module,
+                q.tail,
+                &ctx.input.index,
+                ctx.language_package_exports(),
+                lookup_key,
+            ));
         }
     }
     false
+}
+
+fn resolve_imported_module_call<'a, 'file, 'res>(
+    ctx: &'res PhaseContext<'a, 'file, 'res>,
+    graph: &mut Graph,
+    q: &RefQuery<'a, '_>,
+    state: &ReferenceState<'res>,
+    imported: &[&'res Node],
+    lookup_key: &mut String,
+) -> bool
+where
+    'a: 'file,
+    'file: 'res,
+{
+    if !(matches!(
+        q.r.kind.as_str(),
+        k if k == EdgeKind::Calls.as_str() || k == EdgeKind::Handles.as_str()
+    ) && ctx
+        .alias_import_positions
+        .get(&(state.scope, q.first))
+        .is_some_and(|position| *position <= q.r.position()))
+    {
+        return false;
+    }
+    let [module] = imported else {
+        return false;
+    };
+    let phase = ctx.reference_phase(graph, q.r, q.owner, ctx.profile);
+    let Some((origin, line, provider)) = ctx
+        .language_linker
+        .imported_external_member(&phase, module, q.tail, lookup_key)
+    else {
+        return false;
+    };
+    emit_inferred(
+        graph,
+        ctx.path,
+        q.r,
+        semantic_context::Member::External(origin, line, provider),
+        q.builtin_origin,
+    );
+    true
 }
 
 fn resolve_lexical_fallback<'a, 'file, 'res>(

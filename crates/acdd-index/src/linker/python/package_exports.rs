@@ -268,6 +268,38 @@ fn register_export<'a>(
     }
 }
 
+/// Resolves the provider of `from <import_path> import <member>`: a member not declared in
+/// the provider module resolves to its `<import_path>.<member>` submodule when one exists.
+fn import_provider<'a, 'm>(
+    path: &str,
+    import_path: &str,
+    member: Option<&'m str>,
+    modules_by_namespace: &HashMap<LanguageFamily, HashMap<String, Vec<&'a Node>>>,
+    by_module: &HashMap<&str, Vec<&'a Node>>,
+) -> (Option<&'a Node>, Option<&'m str>) {
+    let provider = export_provider(path, import_path, modules_by_namespace);
+    let (Some(parent), Some(name)) = (provider, member) else {
+        return (provider, member);
+    };
+    let qualified = format!("{}.{}", parent.qualname, name);
+    let declared = by_module
+        .get(parent.path.as_str())
+        .into_iter()
+        .flatten()
+        .any(|node| {
+            node.qualname == qualified && node.kind != crate::models::tags::NodeKind::Component
+        });
+    if declared {
+        return (provider, member);
+    }
+    let separator = if import_path.ends_with('.') { "" } else { "." };
+    let child_path = format!("{import_path}{separator}{name}");
+    match export_provider(path, &child_path, modules_by_namespace) {
+        Some(child) => (Some(child), None),
+        None => (provider, member),
+    }
+}
+
 pub(super) fn package_exports<'a>(
     interner: &mut LinkerInterner<'a>,
     node_rebindings: &NodeBindingIndex,
@@ -306,30 +338,10 @@ pub(super) fn package_exports<'a>(
             {
                 continue;
             }
-            let mut provider = export_provider(path, import_path, modules_by_namespace);
-            let mut member = (reference.module.as_deref() != Some(reference.expression.as_str()))
+            let member = (reference.module.as_deref() != Some(reference.expression.as_str()))
                 .then_some(reference.expression.as_str());
-            if let (Some(parent), Some(name)) = (provider, member) {
-                let qualified = format!("{}.{}", parent.qualname, name);
-                let declared = by_module
-                    .get(parent.path.as_str())
-                    .into_iter()
-                    .flatten()
-                    .any(|node| {
-                        node.qualname == qualified
-                            && node.kind != crate::models::tags::NodeKind::Component
-                    });
-                if !declared {
-                    let child_path = format!(
-                        "{import_path}{}{name}",
-                        if import_path.ends_with('.') { "" } else { "." }
-                    );
-                    if let Some(child) = export_provider(path, &child_path, modules_by_namespace) {
-                        provider = Some(child);
-                        member = None;
-                    }
-                }
-            }
+            let (provider, member) =
+                import_provider(path, import_path, member, modules_by_namespace, by_module);
             register_export(
                 &mut exports,
                 interner,
@@ -381,15 +393,12 @@ pub(super) fn package_exports<'a>(
             .into_iter()
             .flatten()
         {
-            let Some(name) = export["name"].as_str() else {
+            let Some(name) = export["name"].as_str().filter(|name| {
+                !seen.contains(&(path, *name))
+                    && !node_rebound(module, name, interner, node_rebindings)
+            }) else {
                 continue;
             };
-            if seen.contains(&(path, name)) {
-                continue;
-            }
-            if node_rebound(module, name, interner, node_rebindings) {
-                continue;
-            }
             let Some(import_path) = lazy_import_path(module, export) else {
                 continue;
             };

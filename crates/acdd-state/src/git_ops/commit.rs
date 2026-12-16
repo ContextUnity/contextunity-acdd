@@ -223,11 +223,7 @@ pub fn create_scoped_commit_with_expected(
             continue;
         };
         if is_dir_entry && req.worktree.join(&norm).join(".git").exists() {
-            let admitted = req.path_policy.is_candidate_included(&norm)
-                && req
-                    .path_policy
-                    .is_scope_admitted(&norm, &req.admitted_scope);
-            if admitted {
+            if is_scoped_candidate(req, &norm) {
                 return Err(AcddError::new(
                     ErrorCode::ExternalGitDrift,
                     format!(
@@ -244,11 +240,7 @@ pub fn create_scoped_commit_with_expected(
     let mut to_stage = Vec::new();
     let mut to_remove = Vec::new();
     for (norm, index_mode) in candidates {
-        if !req.path_policy.is_candidate_included(&norm)
-            || !req
-                .path_policy
-                .is_scope_admitted(&norm, &req.admitted_scope)
-        {
+        if !is_scoped_candidate(req, &norm) {
             continue;
         }
         guard_candidate_path(
@@ -282,53 +274,7 @@ pub fn create_scoped_commit_with_expected(
     let expected_tree = temp_index.write_tree()?;
 
     if let Some(expected_scoped) = expected_scoped_tree {
-        let staged_entries = list_stage_entries(&req.worktree, Some(&temp_index.index_path))?;
-        let mut index_info = String::new();
-        for (path, (mode, oid)) in staged_entries {
-            if !req.path_policy.is_candidate_included(&path)
-                || !req
-                    .path_policy
-                    .is_scope_admitted(&path, &req.admitted_scope)
-            {
-                continue;
-            }
-            index_info.push_str(&mode);
-            index_info.push_str(" blob ");
-            index_info.push_str(&oid);
-            index_info.push('\t');
-            index_info.push_str(&path);
-            index_info.push('\0');
-        }
-        let (scoped_idx, _scoped_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
-        scoped_idx.read_tree("--empty")?;
-        if !index_info.is_empty() {
-            let out = run_git_raw(
-                &req.worktree,
-                &["update-index", "-z", "--index-info"],
-                Some(&scoped_idx.index_path),
-                &[],
-                Some(index_info.as_bytes()),
-            )?;
-            if !out.status.success() {
-                return Err(AcddError::new(
-                    ErrorCode::ExternalGitDrift,
-                    format!(
-                        "failed verifying staged scoped tree via update-index: {}",
-                        String::from_utf8_lossy(&out.stderr).trim()
-                    ),
-                ));
-            }
-        }
-        let staged_scoped_tree = scoped_idx.write_tree()?;
-        if &staged_scoped_tree != expected_scoped {
-            return Err(AcddError::new(
-                ErrorCode::TaskCandidateMismatch,
-                format!(
-                    "working tree changed before scoped commit (expected scoped tree {}, got {})",
-                    expected_scoped, staged_scoped_tree
-                ),
-            ));
-        }
+        verify_staged_scoped_tree(req, &temp_index, expected_scoped)?;
     }
 
     if actual_head != req.base_head {
@@ -373,6 +319,56 @@ pub fn create_scoped_commit_with_expected(
         committed_tree: expected_tree,
         recovered_idempotently: false,
     })
+}
+
+fn is_scoped_candidate(req: &ScopedCommitReq, path: &str) -> bool {
+    req.path_policy.is_candidate_included(path)
+        && req.path_policy.is_scope_admitted(path, &req.admitted_scope)
+}
+
+fn verify_staged_scoped_tree(
+    req: &ScopedCommitReq,
+    temp_index: &TemporaryGitIndex,
+    expected_scoped: &TreeOid,
+) -> Result<(), AcddError> {
+    let staged_entries = list_stage_entries(&req.worktree, Some(&temp_index.index_path))?;
+    let mut index_info = String::new();
+    for (path, (mode, oid)) in staged_entries {
+        if is_scoped_candidate(req, &path) {
+            index_info.push_str(&format!("{mode} blob {oid}\t{path}\0"));
+        }
+    }
+    let (scoped_idx, _scoped_dir) = TemporaryGitIndex::create_temp(&req.worktree)?;
+    scoped_idx.read_tree("--empty")?;
+    if !index_info.is_empty() {
+        let out = run_git_raw(
+            &req.worktree,
+            &["update-index", "-z", "--index-info"],
+            Some(&scoped_idx.index_path),
+            &[],
+            Some(index_info.as_bytes()),
+        )?;
+        if !out.status.success() {
+            return Err(AcddError::new(
+                ErrorCode::ExternalGitDrift,
+                format!(
+                    "failed verifying staged scoped tree via update-index: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+            ));
+        }
+    }
+    let staged_scoped_tree = scoped_idx.write_tree()?;
+    if &staged_scoped_tree != expected_scoped {
+        return Err(AcddError::new(
+            ErrorCode::TaskCandidateMismatch,
+            format!(
+                "working tree changed before scoped commit (expected scoped tree {}, got {})",
+                expected_scoped, staged_scoped_tree
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Commit the working-tree contents of `paths` onto `HEAD` in `worktree` without a claim trailer,
@@ -450,55 +446,59 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
     })?;
 
     let will_commit = req.should_commit;
-    if will_commit {
-        if let Some(existing_oid) =
-            find_claim_commit_in_range(&req.worktree, req.run_base_head.as_ref(), &claim_trailer)?
+    let existing_claim = if will_commit {
+        find_claim_commit_in_range(&req.worktree, req.run_base_head.as_ref(), &claim_trailer)?
+    } else {
+        None
+    };
+    if let Some(existing_oid) = existing_claim {
+        let archive_on_disk = archive_abs.is_file();
+        if archive_on_disk
+            || blob_oid_at(&req.worktree, existing_oid.as_str(), &norm_archive)?.is_some()
         {
-            let archive_on_disk = archive_abs.is_file();
-            let archive_in_commit =
-                blob_oid_at(&req.worktree, existing_oid.as_str(), &norm_archive)?.is_some();
-            if archive_on_disk || archive_in_commit {
-                if !archive_on_disk {
-                    atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(
-                        |err| {
-                            AcddError::new(
-                                ErrorCode::ExternalGitDrift,
-                                format!("failed re-materializing '{norm_archive}' on retry: {err}"),
-                            )
-                        },
-                    )?;
-                }
-                remove_confined_file(&req.worktree, &norm_spec)?;
-                if existing_oid == current_head_commit(&req.worktree)? {
-                    let changed = diff_tree_paths(
-                        &req.worktree,
-                        &format!("{existing_oid}^1"),
-                        existing_oid.as_str(),
+            if !archive_on_disk {
+                atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|err| {
+                    AcddError::new(
+                        ErrorCode::ExternalGitDrift,
+                        format!("failed re-materializing '{norm_archive}' on retry: {err}"),
                     )
-                    .unwrap_or_default();
-                    sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
-                }
-                return Ok(ArchiveCommitResp {
-                    archive_path: norm_archive,
-                    archive_digest: final_archive_digest,
-                    committed_oid: Some(existing_oid),
-                    recovered_idempotently: true,
-                });
+                })?;
             }
+            remove_confined_file(&req.worktree, &norm_spec)?;
+            if existing_oid == current_head_commit(&req.worktree)? {
+                let changed = diff_tree_paths(
+                    &req.worktree,
+                    &format!("{existing_oid}^1"),
+                    existing_oid.as_str(),
+                )
+                .unwrap_or_default();
+                sync_default_index_paths(&req.worktree, existing_oid.as_str(), &changed)?;
+            }
+            return Ok(ArchiveCommitResp {
+                archive_path: norm_archive,
+                archive_digest: final_archive_digest,
+                committed_oid: Some(existing_oid),
+                recovered_idempotently: true,
+            });
         }
-    } else if matches!(fs::symlink_metadata(&archive_abs), Ok(m) if m.is_file()) {
+    }
+    if !will_commit && matches!(fs::symlink_metadata(&archive_abs), Ok(m) if m.is_file()) {
         let mut opts = OpenOptions::new();
         opts.read(true);
-        if let Ok(mut file) = open_confined(&req.worktree, Path::new(&norm_archive), &mut opts) {
-            let mut bytes = Vec::new();
-            if file.read_to_end(&mut bytes).is_ok() && sha256_hex(&bytes) == final_archive_digest {
-                return Ok(ArchiveCommitResp {
-                    archive_path: norm_archive,
-                    archive_digest: final_archive_digest,
-                    committed_oid: None,
-                    recovered_idempotently: true,
-                });
-            }
+        let on_disk_digest = open_confined(&req.worktree, Path::new(&norm_archive), &mut opts)
+            .ok()
+            .and_then(|mut file| {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).ok()?;
+                Some(sha256_hex(&bytes))
+            });
+        if on_disk_digest.as_deref() == Some(final_archive_digest.as_str()) {
+            return Ok(ArchiveCommitResp {
+                archive_path: norm_archive,
+                archive_digest: final_archive_digest,
+                committed_oid: None,
+                recovered_idempotently: true,
+            });
         }
     }
 
@@ -507,11 +507,8 @@ pub fn archive_spec_with_git(req: &ArchiveCommitReq) -> Result<ArchiveCommitResp
     }
 
     let archive_existed_before = fs::symlink_metadata(&archive_abs).is_ok();
-    let archive_tracked_before = if will_commit {
-        blob_oid_at(&req.worktree, "HEAD", &norm_archive)?.is_some()
-    } else {
-        false
-    };
+    let archive_tracked_before =
+        will_commit && blob_oid_at(&req.worktree, "HEAD", &norm_archive)?.is_some();
 
     atomic_write(&archive_abs, final_archive_md.as_bytes(), false).map_err(|e| {
         AcddError::new(
@@ -894,6 +891,35 @@ impl ArchiveLinks<'_> {
     }
 }
 
+fn rewrite_link_target(
+    inner: &str,
+    on_link: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    let trimmed = inner.trim();
+    let (url_part, tail) = trimmed
+        .find(char::is_whitespace)
+        .map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
+    let (wrap, raw) = url_part
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
+        .map_or((false, url_part), |u| (true, u));
+    let (pq, frag) = raw.find('#').map_or((raw, ""), |p| (&raw[..p], &raw[p..]));
+    let (path, query) = pq.find('?').map_or((pq, ""), |p| (&pq[..p], &pq[p..]));
+    let is_ext = trimmed.starts_with('#')
+        || trimmed.starts_with('/')
+        || trimmed.split_once(':').is_some_and(|(s, _)| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        });
+    if path.is_empty() || is_ext {
+        return None;
+    }
+    let rep = on_link(path)?;
+    let (open, close) = if wrap { ("<", ">") } else { ("", "") };
+    Some(format!("{open}{rep}{query}{frag}{close}{tail}"))
+}
+
 fn process_markdown_links(
     text: &str,
     mut on_link: impl FnMut(usize, &str) -> Option<String>,
@@ -917,43 +943,9 @@ fn process_markdown_links(
             if !in_code && bytes[i] == b']' && bytes.get(i + 1) == Some(&b'(') {
                 if let Some(close) = bytes[i + 2..].iter().position(|&b| b == b')') {
                     let inner = &line[i + 2..i + 2 + close];
-                    let trimmed = inner.trim();
-                    let (url_part, tail) = trimmed
-                        .find(char::is_whitespace)
-                        .map_or((trimmed, ""), |w| (&trimmed[..w], &trimmed[w..]));
-                    let (wrap, raw) = url_part
-                        .strip_prefix('<')
-                        .and_then(|s| s.strip_suffix('>'))
-                        .map_or((false, url_part), |u| (true, u));
-                    let (pq, frag) = raw.find('#').map_or((raw, ""), |p| (&raw[..p], &raw[p..]));
-                    let (path, query) = pq.find('?').map_or((pq, ""), |p| (&pq[..p], &pq[p..]));
-                    let is_ext = trimmed.starts_with('#')
-                        || trimmed.starts_with('/')
-                        || trimmed.split_once(':').is_some_and(|(s, _)| {
-                            !s.is_empty()
-                                && s.bytes().all(|b| {
-                                    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
-                                })
-                        });
+                    let rewritten = rewrite_link_target(inner, |path| on_link(idx + 1, path));
                     out.push_str("](");
-                    if !path.is_empty() && !is_ext {
-                        if let Some(rep) = on_link(idx + 1, path) {
-                            if wrap {
-                                out.push('<');
-                            }
-                            out.push_str(&rep);
-                            out.push_str(query);
-                            out.push_str(frag);
-                            if wrap {
-                                out.push('>');
-                            }
-                            out.push_str(tail);
-                        } else {
-                            out.push_str(inner);
-                        }
-                    } else {
-                        out.push_str(inner);
-                    }
+                    out.push_str(rewritten.as_deref().unwrap_or(inner));
                     out.push(')');
                     i += close + 3;
                     continue;

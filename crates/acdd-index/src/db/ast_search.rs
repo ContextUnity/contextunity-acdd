@@ -216,8 +216,14 @@ pub fn search_paged_languages_with_adapter(
     let mut files: Vec<(String, String, &str)> = Vec::new();
     let mut matchers = std::collections::HashMap::with_capacity(languages.len());
     for &language in languages {
-        let declaration = match ast::pattern_symbol_name(pattern, language) {
-            Ok(declaration) => declaration,
+        let prepared = ast::pattern_symbol_name(pattern, language).and_then(|declaration| {
+            Ok((
+                declaration,
+                ast::search::PreparedAstMatcher::new(language, pattern)?,
+            ))
+        });
+        let (declaration, matcher) = match prepared {
+            Ok(prepared) => prepared,
             Err(error) => {
                 let diag = try_pattern_diagnostic(error)?;
                 if single_language {
@@ -226,42 +232,24 @@ pub fn search_paged_languages_with_adapter(
                 continue;
             }
         };
-        let lang_files = if let Some(name) = declaration.as_deref() {
-            let candidate_files = reader::rows(
+        let mut lang_files = match declaration.as_deref() {
+            Some(name) => reader::rows(
                 conn,
                 "SELECT DISTINCT f.path,f.digest FROM nodes n JOIN path_dictionary p ON p.path_id=n.path_id JOIN files f ON f.path=p.path WHERE n.name=?1 COLLATE NOCASE AND f.status='indexed' AND f.language=?2 AND (?3='' OR f.path=?3 OR (f.path>=?4 AND f.path<?5)) ORDER BY f.path",
                 &[&name, &language, &path, &path_start, &path_end],
                 500000,
-            )?;
-            if candidate_files.is_empty() {
-                // Local syntax can bind a name without creating an indexed symbol.
-                reader::rows(
-                    conn,
-                    "SELECT path,digest FROM files WHERE status='indexed' AND language=?1 AND (?2='' OR path=?2 OR (path>=?3 AND path<?4)) ORDER BY path",
-                    &[&language, &path, &path_start, &path_end],
-                    500000,
-                )?
-            } else {
-                candidate_files
-            }
-        } else {
-            reader::rows(
+            )?,
+            None => Vec::new(),
+        };
+        if lang_files.is_empty() {
+            // Local syntax can bind a name without creating an indexed symbol.
+            lang_files = reader::rows(
                 conn,
                 "SELECT path,digest FROM files WHERE status='indexed' AND language=?1 AND (?2='' OR path=?2 OR (path>=?3 AND path<?4)) ORDER BY path",
                 &[&language, &path, &path_start, &path_end],
                 500000,
-            )?
-        };
-        let matcher = match ast::search::PreparedAstMatcher::new(language, pattern) {
-            Ok(matcher) => matcher,
-            Err(error) => {
-                let diag = try_pattern_diagnostic(error)?;
-                if single_language {
-                    return Ok(diag);
-                }
-                continue;
-            }
-        };
+            )?;
+        }
         matchers.insert(language, matcher);
         for row in lang_files {
             if let (Some(file_path), Some(file_digest)) =
@@ -287,21 +275,7 @@ pub fn search_paged_languages_with_adapter(
             work_limited = true;
             break;
         }
-        let abs = scanner::resolve_file_path(&root, adapter, &file_path)?;
-        let source = if let Ok(rel) = abs.strip_prefix(&root) {
-            acdd_core::fs::read_confined_utf8(&root, rel)?
-        } else {
-            let parent = abs.parent().unwrap_or(&root);
-            let name = abs
-                .file_name()
-                .map(Path::new)
-                .unwrap_or_else(|| Path::new(""));
-            acdd_core::fs::read_confined_utf8(parent, name)?
-        };
-        anyhow::ensure!(
-            scanner::digest(source.as_bytes()) == file_digest,
-            "source changed during AST query; retry"
-        );
+        let source = read_indexed_source(&root, adapter, &file_path, &file_digest)?;
         let remaining = limit - items.len();
         if remaining == 0 {
             complete = false;
@@ -335,23 +309,41 @@ pub fn search_paged_languages_with_adapter(
             break;
         }
     }
-    if !seen_compatible_file {
-        if let Some(diagnostic) = deferred_diagnostic {
-            return Ok(diagnostic);
-        }
+    if let Some(diagnostic) = deferred_diagnostic.filter(|_| !seen_compatible_file) {
+        return Ok(diagnostic);
     }
     let next = options.offset + items.len();
     let has_more = !complete;
     work_limited |= has_more && next >= ast::SEARCH_MATCH_HORIZON;
     let can_continue = has_more && !work_limited;
-    let hint = if work_limited {
-        Some(
-            "AST computation limit reached; narrow path or pattern. Totals are unavailable and continuation cannot advance beyond this work horizon.",
-        )
-    } else {
-        None
-    };
+    let hint = work_limited.then_some(
+        "AST computation limit reached; narrow path or pattern. Totals are unavailable and continuation cannot advance beyond this work horizon.",
+    );
     Ok(
         json!({"matches":{"total":if complete {Some(matched)} else {None},"total_status":if complete {"exact"} else {"unavailable"},"offset":options.offset,"limit":limit,"items":items,"has_more":has_more,"next_offset":if can_continue {Some(next)} else {None},"generation":generation,"computation_truncated":work_limited,"continuation_hint":hint},"generation":generation}),
     )
+}
+
+fn read_indexed_source(
+    root: &Path,
+    adapter: &scanner::Adapter,
+    file_path: &str,
+    file_digest: &str,
+) -> Result<String> {
+    let abs = scanner::resolve_file_path(root, adapter, file_path)?;
+    let source = if let Ok(rel) = abs.strip_prefix(root) {
+        acdd_core::fs::read_confined_utf8(root, rel)?
+    } else {
+        let parent = abs.parent().unwrap_or(root);
+        let name = abs
+            .file_name()
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new(""));
+        acdd_core::fs::read_confined_utf8(parent, name)?
+    };
+    anyhow::ensure!(
+        scanner::digest(source.as_bytes()) == file_digest,
+        "source changed during AST query; retry"
+    );
+    Ok(source)
 }

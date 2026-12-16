@@ -10,7 +10,8 @@ use acdd_core::contracts::schema::{AdditionalPropertiesDef, SchemaDef};
 use acdd_core::errors::{AcddError, ErrorCode};
 use acdd_core::format::estimate_json_bytes;
 use acdd_core::{pack_knapsack_indices, KnapsackItem};
-use acdd_spec::Subtask;
+use acdd_spec::spec::TaskSpec;
+use acdd_spec::{SpecDocument, Subtask};
 use serde_json::{json, Map, Value};
 
 /// Maximum blackboard messages included in Tier 5 (`ADR-0006`).
@@ -483,18 +484,18 @@ pub fn pack_json_lens<K: Into<String>>(
 }
 
 fn build_contract_value(req: &ClaimContextRequest) -> Value {
-    let mut contours = serde_json::Map::new();
-    for contour_id in &req.gate.contours {
-        if let Some(def) = req.profile.contours.get(contour_id) {
-            contours.insert(
-                contour_id.clone(),
-                json!({
-                    "description": def.description,
-                    "criteria": def.criteria,
-                }),
-            );
-        }
-    }
+    let contours: Map<String, Value> = req
+        .gate
+        .contours
+        .iter()
+        .filter_map(|id| {
+            let def = req.profile.contours.get(id)?;
+            Some((
+                id.clone(),
+                json!({ "description": def.description, "criteria": def.criteria }),
+            ))
+        })
+        .collect();
 
     let task_spec = req.node.task_ref.as_ref().and_then(|tref| {
         req.spec
@@ -537,50 +538,9 @@ fn build_contract_value(req: &ClaimContextRequest) -> Value {
     if !contours.is_empty() {
         obj.insert("contours".to_owned(), Value::Object(contours));
     }
-
     if let Some(spec) = &req.spec {
-        obj.insert("spec_id".to_owned(), json!(spec.id));
-        obj.insert("title".to_owned(), json!(spec.title));
-        if !spec.required_skills.is_empty() {
-            obj.insert("required_skills".to_owned(), json!(spec.required_skills));
-        }
-        if let Some(task) = task_spec {
-            obj.insert("task_ref".to_owned(), json!(task.task_ref));
-            if let Some(target) = &task.target {
-                obj.insert("target".to_owned(), json!(target));
-            }
-            if let Some(body) = &task.spec {
-                obj.insert("task_spec".to_owned(), json!(body));
-            }
-            if !task.acceptance_criteria.is_empty() {
-                obj.insert(
-                    "acceptance_criteria".to_owned(),
-                    json!(task.acceptance_criteria),
-                );
-            }
-        } else {
-            let include_full_spec =
-                is_pre_task_root_in_profile(&req.profile, &req.node) || spec.tasks.is_empty();
-            if include_full_spec {
-                if let Some(root_spec) = spec.goal.as_deref() {
-                    obj.insert("spec".to_owned(), json!(root_spec));
-                }
-            }
-            if let Some(ref sp) = req.run.spec_path {
-                obj.insert("spec_path".to_owned(), json!(sp));
-            }
-            if !spec.acceptance_criteria.is_empty() {
-                obj.insert(
-                    "acceptance_criteria".to_owned(),
-                    json!(spec.acceptance_criteria),
-                );
-            }
-            if !spec.owners.is_empty() {
-                obj.insert("owners".to_owned(), json!(spec.owners));
-            }
-        }
+        insert_spec_contract(&mut obj, req, spec, task_spec);
     }
-
     if req.live_subtasks.is_empty() {
         if let Some(task) = task_spec.filter(|task| !task.subtasks.is_empty()) {
             obj.insert("subtasks".to_owned(), json!(task.subtasks));
@@ -588,6 +548,52 @@ fn build_contract_value(req: &ClaimContextRequest) -> Value {
     }
 
     Value::Object(obj)
+}
+
+fn insert_spec_contract(
+    obj: &mut Map<String, Value>,
+    req: &ClaimContextRequest,
+    spec: &SpecDocument,
+    task_spec: Option<&TaskSpec>,
+) {
+    obj.insert("spec_id".to_owned(), json!(spec.id));
+    obj.insert("title".to_owned(), json!(spec.title));
+    if !spec.required_skills.is_empty() {
+        obj.insert("required_skills".to_owned(), json!(spec.required_skills));
+    }
+    if let Some(task) = task_spec {
+        obj.insert("task_ref".to_owned(), json!(task.task_ref));
+        if let Some(target) = &task.target {
+            obj.insert("target".to_owned(), json!(target));
+        }
+        if let Some(body) = &task.spec {
+            obj.insert("task_spec".to_owned(), json!(body));
+        }
+        if !task.acceptance_criteria.is_empty() {
+            obj.insert(
+                "acceptance_criteria".to_owned(),
+                json!(task.acceptance_criteria),
+            );
+        }
+        return;
+    }
+    let include_full_spec =
+        is_pre_task_root_in_profile(&req.profile, &req.node) || spec.tasks.is_empty();
+    if let Some(root_spec) = spec.goal.as_deref().filter(|_| include_full_spec) {
+        obj.insert("spec".to_owned(), json!(root_spec));
+    }
+    if let Some(ref sp) = req.run.spec_path {
+        obj.insert("spec_path".to_owned(), json!(sp));
+    }
+    if !spec.acceptance_criteria.is_empty() {
+        obj.insert(
+            "acceptance_criteria".to_owned(),
+            json!(spec.acceptance_criteria),
+        );
+    }
+    if !spec.owners.is_empty() {
+        obj.insert("owners".to_owned(), json!(spec.owners));
+    }
 }
 
 fn project_attached_specs(

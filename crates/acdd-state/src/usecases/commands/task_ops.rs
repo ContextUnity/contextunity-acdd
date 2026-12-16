@@ -6,7 +6,7 @@ use crate::git_ops::snapshot::{
 };
 use crate::git_ops::worktree::{
     canonicalize_macos_var, cleanup_locked_refs, lock_cleanup_repos, resolve_repo_layout,
-    try_lock_secondary_repo,
+    try_lock_secondary_repo, RepoWorktreeLayout,
 };
 use crate::machine::{
     container_scope, evaluate_transition, ExtendScopeInput, ReopenInput, TransitionInput,
@@ -95,6 +95,91 @@ fn resolve_snapshot_worktree(
     })
 }
 
+fn list_matching_snapshot_refs(
+    worktree: &Path,
+    prefix: &str,
+    named: bool,
+    revision: Option<u32>,
+) -> Result<Vec<String>, AcddError> {
+    let matches = |reference: &String| {
+        let Some(tail) = reference.strip_prefix(prefix) else {
+            return false;
+        };
+        let rev = match (named, tail.split_once('/')) {
+            (true, _) => parse_canonical_revision(tail, ""),
+            (false, Some((label, rev)))
+                if !rev.contains('/') && validate_snapshot_label(label).is_ok() =>
+            {
+                parse_canonical_revision(rev, "")
+            }
+            (false, _) => None,
+        };
+        rev.is_some_and(|rev| revision.is_none_or(|want| want == rev))
+    };
+    Ok(list_snapshot_refs(worktree, prefix)?
+        .into_iter()
+        .map(|(reference, _)| reference)
+        .filter(matches)
+        .collect())
+}
+
+fn snapshot_flags_conflict(req: &SnapshotReq, named: bool, explicit: bool, picked: bool) -> bool {
+    let io = matches!(req.action, SnapshotAction::Save | SnapshotAction::Restore);
+    let clear = req.action == SnapshotAction::Clear;
+    (io && (!named || (explicit && !picked)))
+        || (req.all && (!clear || named))
+        || (clear && !named && !req.all && req.revision.is_none() && req.older_than.is_none())
+}
+
+fn clear_snapshot_refs(
+    config: &StateEngineConfig,
+    layout: Option<&RepoWorktreeLayout>,
+    task_bound: bool,
+    wt: &Path,
+    prefix: String,
+    named: bool,
+    req: &SnapshotReq,
+) -> Result<Vec<String>, AcddError> {
+    let bad = |m: &str| AcddError::new(ErrorCode::WorkflowSchemaInvalid, m.to_owned());
+    let exact = req
+        .revision
+        .filter(|_| named)
+        .map(|rev| format!("{prefix}r{rev}"));
+    let suffix = req
+        .revision
+        .filter(|_| !named)
+        .map(|rev| format!("/r{rev}"));
+    let cutoff = req
+        .older_than
+        .as_deref()
+        .map(|raw| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| bad(&e.to_string()))?
+                .as_secs();
+            now.checked_sub(parse_older_than(raw)?)
+                .and_then(|c| i64::try_from(c).ok())
+                .ok_or_else(|| bad("duration exceeds unix epoch"))
+        })
+        .transpose()?;
+    if task_bound && req.worktree.is_some() {
+        snapshot_worktree_layout(config, layout, wt)?;
+    }
+    let repos = if task_bound {
+        lock_cleanup_repos(layout, config.linked_workspaces.values())?
+    } else {
+        lock_cleanup_repos(None, std::iter::once(&wt.to_path_buf()))?
+    };
+    cleanup_locked_refs(
+        &repos,
+        &RunId::new("adhoc").expect("id"),
+        Some(prefix),
+        exact.as_deref(),
+        suffix.as_deref(),
+        cutoff,
+    )
+}
+
 pub(crate) fn handle_snapshot_dyn(
     config: &StateEngineConfig,
     reader: &dyn StateReader,
@@ -157,12 +242,10 @@ pub(crate) fn handle_snapshot_dyn(
             })
     };
     let mut picked = find_picked(graph.as_ref());
-    if explicit {
-        if let Some(target) = target_str.as_deref() {
-            acdd_core::contracts::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
-            if picked.is_none() {
-                return Err(bad("snapshot task does not exist"));
-            }
+    if let Some(target) = target_str.as_deref().filter(|_| explicit) {
+        acdd_core::contracts::ids::TaskRef::new(target).map_err(|e| bad(&e.to_string()))?;
+        if picked.is_none() {
+            return Err(bad("snapshot task does not exist"));
         }
     }
     if !adhoc_only && picked.is_some() && primary_lock.is_none() {
@@ -185,47 +268,32 @@ pub(crate) fn handle_snapshot_dyn(
         .flatten();
     let task_node = if task_run.is_some() {
         let g = graph.as_ref().ok_or_else(|| bad("run graph missing"))?;
-        match picked {
-            Some(i) => {
-                scope = Some(container_scope(g, &g.nodes[i]));
-                Some(g.nodes[i].clone())
-            }
-            None => None,
-        }
-    } else if let Some(name) = target_str.as_deref() {
-        validate_snapshot_label(name)?;
-        None
+        picked.map(|i| {
+            scope = Some(container_scope(g, &g.nodes[i]));
+            g.nodes[i].clone()
+        })
     } else {
+        target_str
+            .as_deref()
+            .map(validate_snapshot_label)
+            .transpose()?;
         None
     };
     if task_run.is_none() {
         drop(primary_lock.take());
     }
-    if (matches!(req.action, SnapshotAction::Save | SnapshotAction::Restore)
-        && target_str.is_none())
-        || (explicit
-            && matches!(req.action, SnapshotAction::Save | SnapshotAction::Restore)
-            && picked.is_none())
-        || (req.all && (req.action != SnapshotAction::Clear || target_str.is_some()))
-        || (req.action == SnapshotAction::Clear
-            && target_str.is_none()
-            && !req.all
-            && req.revision.is_none()
-            && req.older_than.is_none())
-    {
+    if snapshot_flags_conflict(&req, target_str.is_some(), explicit, picked.is_some()) {
         return Err(bad(
             "snapshot flags do not match save, restore, list, or clear",
         ));
     }
-    let prefix = if let Some(run) = task_run.as_ref() {
-        snapshot_prefix(
+    let prefix = match (task_run.as_ref(), target_str.as_deref()) {
+        (Some(run), _) => snapshot_prefix(
             &run.run_id,
             task_node.as_ref().and_then(|node| node.task_ref.as_ref()),
-        )
-    } else if let Some(name) = target_str.as_deref() {
-        format!("{SNAPSHOT_REF_PREFIX}_adhoc/{name}/")
-    } else {
-        format!("{SNAPSHOT_REF_PREFIX}_adhoc/")
+        ),
+        (None, Some(name)) => format!("{SNAPSHOT_REF_PREFIX}_adhoc/{name}/"),
+        (None, None) => format!("{SNAPSHOT_REF_PREFIX}_adhoc/"),
     };
     let io = matches!(req.action, Save | SnapshotAction::Restore);
     let worktree = resolve_snapshot_worktree(config, &req, task_run.as_ref(), task_node.as_ref())?;
@@ -252,76 +320,27 @@ pub(crate) fn handle_snapshot_dyn(
         .transpose()?
         .flatten();
     if req.action == List {
-        let refs = list_snapshot_refs(&wt, &prefix)?
-            .into_iter()
-            .map(|(r, _)| r)
-            .filter(|r| {
-                let Some(tail) = r.strip_prefix(&prefix) else {
-                    return false;
-                };
-                let (valid_label, rev) = match target_str {
-                    Some(_) => (true, parse_canonical_revision(tail, "")),
-                    None => {
-                        let mut p = tail.split('/');
-                        match (p.next(), p.next(), p.next()) {
-                            (Some(label), Some(r), None) => (
-                                validate_snapshot_label(label).is_ok(),
-                                parse_canonical_revision(r, ""),
-                            ),
-                            _ => (false, None),
-                        }
-                    }
-                };
-                valid_label && rev.is_some_and(|rev| req.revision.is_none_or(|want| want == rev))
-            })
-            .collect();
+        let refs = list_matching_snapshot_refs(&wt, &prefix, target_str.is_some(), req.revision)?;
         return Ok(SnapshotResp { refs });
     }
     if req.action == Clear {
-        let exact = req
-            .revision
-            .filter(|_| target_str.is_some())
-            .map(|rev| format!("{prefix}r{rev}"));
-        let suffix = req
-            .revision
-            .filter(|_| target_str.is_none())
-            .map(|rev| format!("/r{rev}"));
-        let cutoff = req
-            .older_than
-            .as_deref()
-            .map(|raw| {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map_err(|e| bad(&e.to_string()))?
-                    .as_secs();
-                now.checked_sub(parse_older_than(raw)?)
-                    .and_then(|c| i64::try_from(c).ok())
-                    .ok_or_else(|| bad("duration exceeds unix epoch"))
-            })
-            .transpose()?;
-        if task_run.is_some() && req.worktree.is_some() {
-            snapshot_worktree_layout(config, layout.as_ref(), &wt)?;
-        }
-        let repos = if task_run.is_none() {
-            lock_cleanup_repos(None, std::iter::once(&wt))?
-        } else {
-            lock_cleanup_repos(layout.as_ref(), config.linked_workspaces.values())?
-        };
-        return Ok(SnapshotResp {
-            refs: cleanup_locked_refs(
-                &repos,
-                &RunId::new("adhoc").expect("id"),
-                Some(prefix),
-                exact.as_deref(),
-                suffix.as_deref(),
-                cutoff,
-            )?,
-        });
+        let refs = clear_snapshot_refs(
+            config,
+            layout.as_ref(),
+            task_run.is_some(),
+            &wt,
+            prefix,
+            target_str.is_some(),
+            &req,
+        )?;
+        return Ok(SnapshotResp { refs });
     }
     let policy = build_path_policy(config, reader, &[], task_run.as_ref(), Some(&wt))?;
     let reference = if req.action == Save {
-        let rev = if task_node.is_none() && req.revision.is_none() {
-            list_snapshot_refs(&wt, &prefix)?
+        let rev = match (req.revision, task_node.as_ref()) {
+            (Some(rev), _) => rev,
+            (None, Some(node)) => node.claim_revision,
+            (None, None) => list_snapshot_refs(&wt, &prefix)?
                 .iter()
                 .filter_map(|(n, _)| parse_canonical_revision(n, &prefix))
                 .max()
@@ -330,10 +349,7 @@ pub(crate) fn handle_snapshot_dyn(
                         .ok_or_else(|| bad("snapshot revision overflow"))
                 })
                 .transpose()?
-                .unwrap_or(1)
-        } else {
-            req.revision
-                .unwrap_or_else(|| task_node.as_ref().map(|n| n.claim_revision).unwrap_or(1))
+                .unwrap_or(1),
         };
         let reference = format!("{prefix}r{rev}");
         save_task_snapshot(

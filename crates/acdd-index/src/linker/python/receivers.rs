@@ -196,6 +196,19 @@ fn insert_python_class_node_member<'a>(
     }
 }
 
+/// Records an assigned member as value-unknown. A field's identity remains known after
+/// assignment even though its runtime value is not: call resolution treats field members as
+/// unknown callables, while reference resolution can still link the exact field declaration.
+fn mark_member_unknown<'k, 'a>(
+    members: &mut HashMap<&'k str, PythonReceiverMember<'a>>,
+    member: &'k str,
+) {
+    if !matches!(members.get(member), Some(PythonReceiverMember::Local(node)) if node.kind == crate::models::tags::NodeKind::Field)
+    {
+        members.insert(member, PythonReceiverMember::Unknown);
+    }
+}
+
 impl<'a> PythonReceivers<'a> {
     pub(crate) fn build(
         all: &'a dyn crate::FactsLookup,
@@ -249,19 +262,16 @@ impl<'a> PythonReceivers<'a> {
                 .map(|edge| edge.dst.as_str())
                 .collect();
             for node in &facts.nodes {
-                let owning_class = node.qualname.rsplit_once('.').and_then(|(parent, _)| {
+                let Some(class) = node.qualname.rsplit_once('.').and_then(|(parent, _)| {
                     find_enclosing_python_class(&class_names, &node.path, parent, node)
-                });
-                // PythonReceiverMember reads create synthetic field nodes; they do not override methods.
-                if node.kind == crate::models::tags::NodeKind::Field
-                    && !assigned_fields.contains(node.id.as_str())
-                    && !owning_class.is_some_and(|class| {
-                        assigned_members.contains(&(class.id.as_str(), node.name.as_str()))
-                    })
-                {
+                }) else {
                     continue;
-                }
-                if let Some(class) = owning_class {
+                };
+                // PythonReceiverMember reads create synthetic field nodes; they do not override methods.
+                let synthetic_read = node.kind == crate::models::tags::NodeKind::Field
+                    && !assigned_fields.contains(node.id.as_str())
+                    && !assigned_members.contains(&(class.id.as_str(), node.name.as_str()));
+                if !synthetic_read {
                     insert_python_class_node_member(
                         own.entry(class.id.as_str()).or_default(),
                         node,
@@ -269,42 +279,30 @@ impl<'a> PythonReceivers<'a> {
                 }
             }
             for reference in &facts.references {
-                if reference.kind == "inherits" {
-                    if let Some(class) = classes.get(reference.source.as_str()) {
-                        bases
-                            .entry(class.id.as_str())
-                            .or_default()
-                            .push(resolve(class, reference));
-                    }
-                }
-                if reference.kind == "mutates" {
-                    if let Some(("self" | "cls", member)) = reference.expression.split_once('.') {
-                        if let Some(class) = mutation_owners.get(reference.source.as_str()) {
-                            let members = own.entry(class.id.as_str()).or_default();
-                            // A field's identity remains known after assignment even though its
-                            // runtime value is not. Call resolution treats field members as
-                            // unknown callables, while reference resolution can still link the
-                            // exact field declaration.
-                            if !matches!(members.get(member), Some(PythonReceiverMember::Local(node)) if node.kind == crate::models::tags::NodeKind::Field)
-                            {
-                                members.insert(member, PythonReceiverMember::Unknown);
-                            }
+                match (
+                    reference.kind.as_str(),
+                    reference.expression.split_once('.'),
+                ) {
+                    ("inherits", _) => {
+                        if let Some(class) = classes.get(reference.source.as_str()) {
+                            bases
+                                .entry(class.id.as_str())
+                                .or_default()
+                                .push(resolve(class, reference));
                         }
                     }
+                    ("mutates", Some(("self" | "cls", member))) => {
+                        if let Some(class) = mutation_owners.get(reference.source.as_str()) {
+                            mark_member_unknown(own.entry(class.id.as_str()).or_default(), member);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         for class in classes.values() {
             for binding in class.binding_names() {
-                let member = own
-                    .entry(class.id.as_str())
-                    .or_default()
-                    .entry(binding)
-                    .or_insert(PythonReceiverMember::Unknown);
-                if !matches!(member, PythonReceiverMember::Local(node) if node.kind == crate::models::tags::NodeKind::Field)
-                {
-                    *member = PythonReceiverMember::Unknown;
-                }
+                mark_member_unknown(own.entry(class.id.as_str()).or_default(), binding);
             }
         }
         let mut class_ids: Vec<&'a str> = classes.keys().copied().collect();

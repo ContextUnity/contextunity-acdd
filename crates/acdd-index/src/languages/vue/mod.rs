@@ -645,38 +645,31 @@ fn setup_callable_shadowed(owner: Option<&Node>, name: &str, nodes: &[Node]) -> 
 }
 
 fn is_setup_script_tag(tag: &str) -> bool {
-    let bytes = tag.as_bytes();
-    let prefix = b"<script";
-    if !bytes.starts_with(prefix) || bytes.len() <= prefix.len() {
-        return false;
-    }
-    let boundary = bytes[prefix.len()];
-    if !boundary.is_ascii_whitespace() && boundary != b'>' {
-        return false;
-    }
-    let Some(attributes) = bytes.get(prefix.len()..bytes.len() - 1) else {
+    let Some(rest) = tag.strip_prefix("<script") else {
         return false;
     };
-    if bytes.last() != Some(&b'>') {
+    if !rest
+        .bytes()
+        .next()
+        .is_some_and(|boundary| boundary.is_ascii_whitespace() || boundary == b'>')
+    {
         return false;
     }
-
-    let mut setup = false;
-    let mut source = false;
-    let mut index = 0;
+    let Some(attributes) = rest.strip_suffix('>').map(str::as_bytes) else {
+        return false;
+    };
+    let end_of = |from: usize, keep: &dyn Fn(u8) -> bool| {
+        attributes[from..]
+            .iter()
+            .position(|byte| !keep(*byte))
+            .map_or(attributes.len(), |offset| from + offset)
+    };
+    let (mut setup, mut source, mut index) = (false, false, 0);
     while index < attributes.len() {
-        while index < attributes.len()
-            && (attributes[index].is_ascii_whitespace() || attributes[index] == b'/')
-        {
-            index += 1;
-        }
-        let name_start = index;
-        while index < attributes.len()
-            && !attributes[index].is_ascii_whitespace()
-            && !matches!(attributes[index], b'=' | b'/')
-        {
-            index += 1;
-        }
+        let name_start = end_of(index, &|byte| byte.is_ascii_whitespace() || byte == b'/');
+        index = end_of(name_start, &|byte| {
+            !byte.is_ascii_whitespace() && !matches!(byte, b'=' | b'/')
+        });
         if name_start == index {
             index += 1;
             continue;
@@ -684,29 +677,22 @@ fn is_setup_script_tag(tag: &str) -> bool {
         let name = &attributes[name_start..index];
         setup |= name.eq_ignore_ascii_case(b"setup");
         source |= name.eq_ignore_ascii_case(b"src");
-
-        while index < attributes.len() && attributes[index].is_ascii_whitespace() {
-            index += 1;
+        index = end_of(index, &|byte| byte.is_ascii_whitespace());
+        if attributes.get(index) != Some(&b'=') {
+            continue;
         }
-        if attributes.get(index) == Some(&b'=') {
-            index += 1;
-            while index < attributes.len() && attributes[index].is_ascii_whitespace() {
-                index += 1;
-            }
-            if let Some(quote @ (b'\'' | b'"')) = attributes.get(index).copied() {
-                index += 1;
-                while index < attributes.len() && attributes[index] != quote {
-                    index += 1;
-                }
-                if index == attributes.len() {
+        index = end_of(index + 1, &|byte| byte.is_ascii_whitespace());
+        match attributes.get(index).copied() {
+            Some(quote @ (b'\'' | b'"')) => {
+                let Some(close) = attributes[index + 1..]
+                    .iter()
+                    .position(|byte| *byte == quote)
+                else {
                     return false;
-                }
-                index += 1;
-            } else {
-                while index < attributes.len() && !attributes[index].is_ascii_whitespace() {
-                    index += 1;
-                }
+                };
+                index += close + 2;
             }
+            _ => index = end_of(index, &|byte| !byte.is_ascii_whitespace()),
         }
     }
     setup && !source

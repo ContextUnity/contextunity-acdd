@@ -117,6 +117,23 @@ fn receiver_binding(
     })
 }
 
+fn attachment_bindings(
+    lexical: &LexicalBindings,
+    node: Syntax<'_>,
+    source: &str,
+    configured: &str,
+    child_argument: usize,
+) -> Option<(ReceiverBinding, ReceiverBinding)> {
+    let actual = callee(node, source).filter(|actual| callee_matches(actual, configured))?;
+    let (parent, _) = actual.rsplit_once('.')?;
+    let child = positional_argument(node, source, child_argument)
+        .filter(|child| child.kind() == "identifier")?;
+    Some((
+        receiver_binding(lexical, node, text(child, source))?,
+        receiver_binding(lexical, node, parent)?,
+    ))
+}
+
 #[cfg(feature = "lang-python")]
 fn python_summary_candidates(source: &str, rules: &LanguageContext) -> bool {
     use crate::languages::manifests::{
@@ -276,70 +293,63 @@ impl RouteContext {
                 Some((text(name, source), value, std::cell::OnceCell::new()))
             })
             .flatten();
+        let is_call = matches!(node.kind(), "call" | "call_expression");
+        let is_class = matches!(node.kind(), "class_definition" | "class_declaration");
         for (rule, bindings) in &mut self.providers {
             if let Some((name, value, binding)) = &assignment {
                 let track_writes = track_bare_writes || name.contains('.');
-                let prefix = if let RoutePrefixRule::Constructor { callee, keyword } = rule {
-                    router_prefix(*value, source, callee, keyword)
-                } else {
-                    None
+                let prefix = match rule {
+                    RoutePrefixRule::Constructor { callee, keyword } => {
+                        router_prefix(*value, source, callee, keyword)
+                    }
+                    _ => None,
                 };
-                if track_writes || prefix.is_some() {
-                    if let Some(binding) =
-                        binding.get_or_init(|| receiver_binding(&self.lexical, node, name))
-                    {
-                        if track_writes {
-                            *bindings.writes.entry(binding.clone()).or_default() += 1;
-                        }
-                        if let Some(prefix) = prefix {
-                            bindings
-                                .routers
-                                .insert(binding.clone(), prefix.map(str::to_owned));
-                        }
+                if let Some(binding) = (track_writes || prefix.is_some())
+                    .then(|| binding.get_or_init(|| receiver_binding(&self.lexical, node, name)))
+                    .and_then(Option::as_ref)
+                {
+                    if track_writes {
+                        *bindings.writes.entry(binding.clone()).or_default() += 1;
+                    }
+                    if let Some(prefix) = prefix {
+                        bindings
+                            .routers
+                            .insert(binding.clone(), prefix.map(str::to_owned));
                     }
                 }
             }
-            if let RoutePrefixRule::Attachment {
-                callee: configured,
-                child_argument,
-                prefix_keyword,
-            } = rule
-            {
-                if matches!(node.kind(), "call" | "call_expression") {
-                    if let Some(actual) =
-                        callee(node, source).filter(|actual| callee_matches(actual, configured))
-                    {
-                        if let (Some((parent, _)), Some(child)) = (
-                            actual.rsplit_once('.'),
-                            positional_argument(node, source, *child_argument)
-                                .filter(|child| child.kind() == "identifier"),
-                        ) {
-                            let (Some(child), Some(parent)) = (
-                                receiver_binding(&self.lexical, node, text(child, source)),
-                                receiver_binding(&self.lexical, node, parent),
-                            ) else {
-                                continue;
-                            };
-                            let prefix = router_prefix(node, source, configured, prefix_keyword)
-                                .flatten()
-                                .map(str::to_owned);
-                            bindings
-                                .attachments
-                                .entry(child)
-                                .or_default()
-                                .push((parent, prefix));
-                        }
-                    }
+            match rule {
+                RoutePrefixRule::Attachment {
+                    callee: configured,
+                    child_argument,
+                    prefix_keyword,
+                } if is_call => {
+                    let Some((child, parent)) = attachment_bindings(
+                        &self.lexical,
+                        node,
+                        source,
+                        configured,
+                        *child_argument,
+                    ) else {
+                        continue;
+                    };
+                    let prefix = router_prefix(node, source, configured, prefix_keyword)
+                        .flatten()
+                        .map(str::to_owned);
+                    bindings
+                        .attachments
+                        .entry(child)
+                        .or_default()
+                        .push((parent, prefix));
                 }
-            }
-            if matches!(node.kind(), "class_definition" | "class_declaration") {
-                if let RoutePrefixRule::ClassDecorator { callee, argument } = rule {
+                RoutePrefixRule::ClassDecorator { callee, argument } if is_class => {
                     if let Some(prefix) = controller_prefix(node, source, callee, *argument) {
                         bindings
                             .controllers
                             .insert(node.id(), prefix.map(str::to_owned));
                     }
                 }
+                _ => {}
             }
         }
     }
@@ -674,122 +684,127 @@ impl<'source, 'tree> RouteContextBuilder<'source, 'tree> {
         if !self.active {
             return false;
         }
+        if !entering {
+            return self.exit_node(node);
+        }
+        self.enter_node(node, kind);
+        false
+    }
 
-        if entering {
-            let scope = node == self.root || binding_scope_kind(kind);
-            if let Some((_, collector)) = self.collectors.last_mut() {
-                collector.enter_with_kind(node, kind);
-                if scope {
-                    collector.exit();
-                }
-            }
+    fn enter_node(&mut self, node: Syntax<'tree>, kind: &str) {
+        let scope = node == self.root || binding_scope_kind(kind);
+        if let Some((_, collector)) = self.collectors.last_mut() {
+            collector.enter_with_kind(node, kind);
             if scope {
-                let mut collector = BindingCollector::new_with_kind(node, self.source, kind);
-                collector.enter_with_kind(node, kind);
-                self.collectors.push((node, collector));
+                collector.exit();
             }
-            #[cfg(feature = "lang-python")]
-            if self.python_root {
-                let python_scope =
-                    matches!(kind, "module" | "function_definition" | "class_definition");
-                if let Some((_, collector)) = self.python_collectors.last_mut() {
-                    collector.enter(node, kind);
-                    if python_scope {
-                        collector.exit();
-                    }
-                }
+        }
+        if scope {
+            let mut collector = BindingCollector::new_with_kind(node, self.source, kind);
+            collector.enter_with_kind(node, kind);
+            self.collectors.push((node, collector));
+        }
+        #[cfg(feature = "lang-python")]
+        if self.python_root {
+            let python_scope =
+                matches!(kind, "module" | "function_definition" | "class_definition");
+            if let Some((_, collector)) = self.python_collectors.last_mut() {
+                collector.enter(node, kind);
                 if python_scope {
-                    let mut collector =
-                        crate::languages::python::lexical::BindingWriteCollector::new(
-                            node,
-                            self.source,
-                        );
-                    collector.enter(node, kind);
-                    self.python_collectors.push((node, collector));
-                }
-            }
-            if !self.context.providers.is_empty()
-                && matches!(
-                    kind,
-                    "assignment"
-                        | "variable_declarator"
-                        | "call"
-                        | "call_expression"
-                        | "class_definition"
-                        | "class_declaration"
-                )
-            {
-                self.candidates.push(node);
-            }
-        } else {
-            #[cfg(feature = "lang-python")]
-            if self.python_root {
-                if self
-                    .python_collectors
-                    .last()
-                    .is_some_and(|(scope_node, _)| *scope_node == node)
-                {
-                    let (scope_node, collector) = self
-                        .python_collectors
-                        .pop()
-                        .expect("Python scope entry precedes exit");
-                    self.context
-                        .lexical
-                        .record_python_scope(scope_node, collector.finish());
-                } else if let Some((_, collector)) = self.python_collectors.last_mut() {
                     collector.exit();
                 }
             }
+            if python_scope {
+                let mut collector = crate::languages::python::lexical::BindingWriteCollector::new(
+                    node,
+                    self.source,
+                );
+                collector.enter(node, kind);
+                self.python_collectors.push((node, collector));
+            }
+        }
+        if !self.context.providers.is_empty()
+            && matches!(
+                kind,
+                "assignment"
+                    | "variable_declarator"
+                    | "call"
+                    | "call_expression"
+                    | "class_definition"
+                    | "class_declaration"
+            )
+        {
+            self.candidates.push(node);
+        }
+    }
+
+    fn exit_node(&mut self, node: Syntax<'tree>) -> bool {
+        #[cfg(feature = "lang-python")]
+        if self.python_root {
             if self
-                .collectors
+                .python_collectors
                 .last()
                 .is_some_and(|(scope_node, _)| *scope_node == node)
             {
-                let (scope_node, collector) =
-                    self.collectors.pop().expect("scope entry precedes exit");
-                let bindings = collector.finish();
-                #[cfg(feature = "lang-python")]
-                let (names, prepared_bindings): (HashSet<_>, bool) =
-                    if self.context.lexical.python_module {
-                        let writes = self.context.lexical.python_writes.get(&scope_node.id());
-                        let names = bindings
-                            .all
-                            .iter()
-                            .filter(|name| writes.is_none_or(|writes| writes.count(name) == 0))
-                            .cloned()
-                            .collect();
-                        self.prepared_bindings.insert(scope_node.id(), bindings);
-                        (names, true)
-                    } else {
-                        (bindings.all.into_iter().collect(), false)
-                    };
-                #[cfg(not(feature = "lang-python"))]
-                let (names, prepared_bindings): (HashSet<_>, bool) =
-                    (bindings.all.into_iter().collect(), false);
-                #[cfg(feature = "lang-python")]
-                let names = {
-                    let mut names = names;
-                    if self.python_root {
-                        let writes = self.context.lexical.python_writes.get(&scope_node.id());
-                        names.extend(
-                            crate::languages::python::lexical::type_parameter_names(
-                                scope_node,
-                                self.source,
-                            )
-                            .into_iter()
-                            .filter(|name| {
-                                !self.context.lexical.python_module
-                                    || writes.is_none_or(|writes| writes.count(name) == 0)
-                            }),
-                        );
-                    }
-                    names
-                };
-                self.context.lexical.record_scope(scope_node.id(), names);
-                return prepared_bindings;
-            } else if let Some((_, collector)) = self.collectors.last_mut() {
+                let (scope_node, collector) = self
+                    .python_collectors
+                    .pop()
+                    .expect("Python scope entry precedes exit");
+                self.context
+                    .lexical
+                    .record_python_scope(scope_node, collector.finish());
+            } else if let Some((_, collector)) = self.python_collectors.last_mut() {
                 collector.exit();
             }
+        }
+        if self
+            .collectors
+            .last()
+            .is_some_and(|(scope_node, _)| *scope_node == node)
+        {
+            let (scope_node, collector) = self.collectors.pop().expect("scope entry precedes exit");
+            let bindings = collector.finish();
+            #[cfg(feature = "lang-python")]
+            let (names, prepared_bindings): (HashSet<_>, bool) =
+                if self.context.lexical.python_module {
+                    let writes = self.context.lexical.python_writes.get(&scope_node.id());
+                    let names = bindings
+                        .all
+                        .iter()
+                        .filter(|name| writes.is_none_or(|writes| writes.count(name) == 0))
+                        .cloned()
+                        .collect();
+                    self.prepared_bindings.insert(scope_node.id(), bindings);
+                    (names, true)
+                } else {
+                    (bindings.all.into_iter().collect(), false)
+                };
+            #[cfg(not(feature = "lang-python"))]
+            let (names, prepared_bindings): (HashSet<_>, bool) =
+                (bindings.all.into_iter().collect(), false);
+            #[cfg(feature = "lang-python")]
+            let names = {
+                let mut names = names;
+                if self.python_root {
+                    let writes = self.context.lexical.python_writes.get(&scope_node.id());
+                    names.extend(
+                        crate::languages::python::lexical::type_parameter_names(
+                            scope_node,
+                            self.source,
+                        )
+                        .into_iter()
+                        .filter(|name| {
+                            !self.context.lexical.python_module
+                                || writes.is_none_or(|writes| writes.count(name) == 0)
+                        }),
+                    );
+                }
+                names
+            };
+            self.context.lexical.record_scope(scope_node.id(), names);
+            return prepared_bindings;
+        } else if let Some((_, collector)) = self.collectors.last_mut() {
+            collector.exit();
         }
         false
     }

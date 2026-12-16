@@ -8,14 +8,14 @@ rules:
     to:
       paths:
         - "crates/acdd-core/src/fs.rs"
-        - "crates/acdd-core/src/git.rs"
+        - "crates/acdd-core/src/git/**"
         - "crates/acdd-core/src/platform/lock.rs"
         - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-core/src/config/loader.rs"
         - "crates/acdd-core/src/config/refs.rs"
       external_symbols: ["std::fs", "std::process", "std::net", "std::env"]
     message: "Pure acdd-core leaf contracts must stay free of filesystem, process, network, and env I/O"
-    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git.rs, platform/lock.rs, or platform/sys.rs."
+    fix: "Move filesystem, process, network, or env I/O into crates/acdd-core/src/fs.rs, git/, platform/lock.rs, or platform/sys.rs."
     examples:
       fail:
         - path: "crates/acdd-core/src/lint.rs"
@@ -341,7 +341,7 @@ rules:
     from:
       paths: ["src/**", "crates/**"]
       exclude_paths:
-        - "crates/acdd-core/src/git.rs"
+        - "crates/acdd-core/src/git/**"
         - "crates/acdd-core/src/platform/sys.rs"
         - "crates/acdd-state/src/runner/**"
         - "src/mcp/server/session.rs"
@@ -364,7 +364,7 @@ rules:
           code: |
             pub fn g() -> usize { 1 }
       skip:
-        - path: "crates/acdd-core/src/git.rs"
+        - path: "crates/acdd-core/src/git/exec.rs"
           code: |
             pub fn owner() { let _ = Command::new("git"); }
 
@@ -391,7 +391,7 @@ rules:
       paths: ["src/**", "crates/**"]
       exclude_paths:
         - "crates/acdd-core/src/fs.rs"
-        - "crates/acdd-core/src/git.rs"
+        - "crates/acdd-core/src/git/**"
         - "crates/acdd-index/src/db/reader/open.rs"
         - "crates/acdd-state/src/git_ops/commit.rs"
         - "crates/acdd-state/src/git_ops/exec.rs"
@@ -866,7 +866,7 @@ rules:
     kind: forbid_dependency
     from: &ctx_from { paths: ["crates/acdd-state/src/context/**"], exclude_paths: ["**/tests.rs", "**/tests/**"], languages: ["rust"] }
     to:
-      paths: ["crates/acdd-core/src/git.rs", "crates/acdd-state/src/git_ops/**", "crates/acdd-state/src/usecases/submit/budget.rs"]
+      paths: ["crates/acdd-core/src/git/**", "crates/acdd-state/src/git_ops/**", "crates/acdd-state/src/usecases/submit/budget.rs"]
       external_symbols: ["acdd_core::git", "git_command", "ensure_git_repo", "git_diff_z", "compute_scoped_prod_net_loc", "classify_path"]
     message: &ctx_msg "crates/acdd-state/src/context/** must stay domain-agnostic and delegate code/test/review signal computation to DomainProvider::provide_context"
 

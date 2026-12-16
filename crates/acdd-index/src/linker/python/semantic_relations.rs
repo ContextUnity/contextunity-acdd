@@ -688,30 +688,17 @@ pub(crate) fn compose_symbol_relations<'a>(
             continue;
         };
         let expression = fact.expression.as_str();
-        let valid_expression = !expression.is_empty()
-            && expression.split('.').all(|segment| {
-                let mut characters = segment.chars();
-                characters
-                    .next()
-                    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-                    && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            });
-        if !valid_expression {
+        if !is_dotted_identifier(expression) {
             entry.3 = true;
             continue;
         }
-        match semantic_context.resolve_symbol(
-            caller,
-            expression,
-            SourcePosition {
-                line: fact.occurrence.line,
-                column: fact.occurrence.column,
-            },
-            SymbolRole::Type,
-        ) {
-            Symbol::Type(TypeTarget::Local(target))
-                if target.language == crate::models::tags::LanguageId::Python =>
-            {
+        let at = SourcePosition {
+            line: fact.occurrence.line,
+            column: fact.occurrence.column,
+        };
+        let is_python = |target: &&Node| target.language == crate::models::tags::LanguageId::Python;
+        match semantic_context.resolve_symbol(caller, expression, at, SymbolRole::Type) {
+            Symbol::Type(TypeTarget::Local(target)) if is_python(&target) => {
                 entry
                     .1
                     .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
@@ -720,50 +707,25 @@ pub(crate) fn compose_symbol_relations<'a>(
                 targets,
                 complete,
                 exhausted,
-            }) => {
-                if targets
-                    .iter()
-                    .all(|target| target.language == crate::models::tags::LanguageId::Python)
-                {
-                    if targets.len() > 1 {
-                        entry.2 = true;
-                    } else if complete && !exhausted {
-                        if let Some(target) = targets.first() {
-                            entry.1.insert(
-                                interner.lookup_symbol(&target.id).expect("catalog target"),
-                            );
-                        } else {
-                            entry.3 = true;
-                        }
-                    } else {
-                        entry.3 = true;
-                    }
-                } else {
-                    entry.3 = true;
+            }) => match targets[..] {
+                _ if !targets.iter().all(is_python) => entry.3 = true,
+                [_, _, ..] => entry.2 = true,
+                [target] if complete && !exhausted => {
+                    entry
+                        .1
+                        .insert(interner.lookup_symbol(&target.id).expect("catalog target"));
                 }
-            }
-            Symbol::Type(TypeTarget::Ambiguous) => entry.2 = true,
+                _ => entry.3 = true,
+            },
             Symbol::Type(TypeTarget::Unknown) | Symbol::Unknown => {
-                if let Some(targets) = file.imported_type_targets(
-                    caller,
-                    expression,
-                    SourcePosition {
-                        line: fact.occurrence.line,
-                        column: fact.occurrence.column,
-                    },
-                ) {
-                    if targets.len() > 1 {
-                        entry.2 = true;
-                    } else {
-                        entry.1.extend(targets);
-                    }
-                } else {
-                    entry.3 = true;
+                match file.imported_type_targets(caller, expression, at) {
+                    Some(targets) if targets.len() > 1 => entry.2 = true,
+                    Some(targets) => entry.1.extend(targets),
+                    None => entry.3 = true,
                 }
             }
-            Symbol::Type(_) => entry.3 = true,
-            Symbol::Ambiguous => entry.2 = true,
-            Symbol::Callable(_) => entry.3 = true,
+            Symbol::Type(TypeTarget::Ambiguous) | Symbol::Ambiguous => entry.2 = true,
+            Symbol::Type(_) | Symbol::Callable(_) => entry.3 = true,
         }
     }
     model_occurrences.emit_all(
@@ -774,4 +736,16 @@ pub(crate) fn compose_symbol_relations<'a>(
         },
         interner,
     );
+}
+
+/// Whether `expression` is a dotted chain of ASCII Python identifiers.
+fn is_dotted_identifier(expression: &str) -> bool {
+    !expression.is_empty()
+        && expression.split('.').all(|segment| {
+            let mut characters = segment.chars();
+            characters
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        })
 }
