@@ -38,7 +38,7 @@ scope:
   - docs/memories/**
 symbols:
   - render_specs_lens
-statement: Tier 6 specs.* lenses share the 10 KB compact ClaimResp cap; emit only fields consumed by render_specs_lens (omit redundant fields maps/duplicate keys) and keep rule statements <= 200 chars so multiple rules fit.
+statement: Tier 6 specs.* lenses share the 24 KiB compact ClaimResp cap; emit only fields consumed by render_specs_lens (omit redundant fields maps/duplicate keys) and keep rule statements <= 200 chars so multiple rules fit.
 status: active
 evidence:
   - docs/adr/0015-retrospective-memory-and-diff-aware-context.md

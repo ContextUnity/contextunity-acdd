@@ -1573,7 +1573,7 @@ scope: [src/shared.rs]
     let ctx_ready1 = query_review_context();
 
     let rev1 = claim_node("t1.review", "rev1");
-    assert!(rev1.total_bytes <= 10_000, "claim must fit default budget");
+    assert!(rev1.total_bytes <= 24_576, "claim must fit default budget");
     let sig1 = &rev1.context_lenses["code.review_signals"];
     assert_eq!(ctx_ready1.candidate_tree, rev1.candidate_tree);
     assert_eq!(

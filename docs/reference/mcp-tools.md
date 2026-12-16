@@ -109,7 +109,7 @@ allowlists layered over `default_tools` in the active v2 `WorkflowDef`.
   - **Workspace-prefix stripping**: absolute paths inside the workspace automatically normalize to relative paths.
   - **Enclosing symbol footer**: reading raw lines inside an indexed function/struct appends a compact `Enclosing: \`<kind> <name>\` — acdd_read(...)` hint with its exact `selector`.
 - **Safety & bounds**:
-  - **Inline budget & 48 KiB cap**: `lines` and `raw` default to `<= 9,000` bytes inline (`detail="compact"`), returning `truncated: true` with `next_start_line` (single-file) or `next_path_index` and `remaining_count` (batch `paths`); `detail="full"` retains the `48 KiB` slice ceiling (`49,152` bytes), and lines above `1 MiB` error cleanly.
+  - **Inline budget & 48 KiB cap**: `lines` and `raw` default to `<= 20,480` bytes (`20 KiB`) inline (`detail="compact"`), returning `truncated: true` with `next_start_line` (single-file) or `next_path_index` and `remaining_count` (batch `paths`); `detail="full"` retains the `48 KiB` slice ceiling (`49,152` bytes), and lines above `1 MiB` error cleanly.
   - **Binary & secret guards**: NUL bytes in the first `8 KiB` return `BINARY_FILE`; symlinks, path traversal, and `sensitive` patterns are blocked on direct file and directory reads, with built-in `SENSITIVE_FILE` denials for `.git`, `.env*`, `.acdd/*.sqlite*`, and `.acdd/command-log-debug--*` (see [sensitive paths](configuration.md#sensitive-reader-paths)).
   - **Active gate hints**: when a task gate is claimed in the selected worktree, responses include `in_write_scope: ALLOWED|OUT_OF_SCOPE` and copy-ready graph/verify/blackboard hints.
 
@@ -132,7 +132,7 @@ Every static capability runs over identical index and state engines on both surf
 | `get_doc` | `acdd docs get` | Read a document outline, specific heading section, citations, verified symbol references, and opt-in ambiguous candidates (`include_candidates: true`). |
 | `acdd_guide` | `acdd guide` | Return capability-filtered usage guidance across 12 built-in topics (`query`, `code`, `ast`, `lint`, `docs`, `acdd`, ...). |
 | `acdd_state` | `acdd start\|status\|swarm\|...` | Drive active-run lifecycle actions (`start`, `status`, `list`, `show`, `next`, `context`, `observability`, `extend_scope`, `reopen`, `sync`, `subtask`, `snapshot`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`; `workflow` and `rebind_workflow` parameters; `roadmap`/`draft` redirect to CLI). |
-| `acdd_claim` | `acdd claim` | Atomically claim a ready or active gate node and assemble its 6-tier `ClaimResp` envelope (`<= 10,000` bytes compact soft cap with `omitted_sections`, `32 KiB` with `detail="full"`). |
+| `acdd_claim` | `acdd claim` | Atomically claim a ready or active gate node and assemble its 6-tier `ClaimResp` envelope (`<= 24 KiB` compact soft cap with `omitted_sections`, `48 KiB` with `detail="full"`). |
 | `acdd_verify` | `acdd verify` | Run gate shell `commands:`, `call:`, `checks:` (`code.seam`, `code.lint`, `docs.specs`, `spec.deltas_applied`), and write-scope barrier without advancing state. |
 | `acdd_submit` | `acdd submit` | Submit `pass` or `reject` (`custom_evidence`, structured `findings`, commits, reports, archive/prune). |
 | `acdd_blackboard` | `acdd blackboard` | Read, post, or wait on scoped coordination messages (`draft`, `notes`, `findings`, `blockers`, `decisions`, `deferred`) with `@mention` routing, `thread_id`, and monotonic `seq`. |
@@ -152,7 +152,7 @@ Both `start` and `sync` payloads enforce `#[serde(deny_unknown_fields)]` (unknow
 - **`action="start"` (`StateInput` → `StartReq`)**: MCP `StateInput` accepts `spec_path?`, `spec_paths?`, `goal?`, `run_name?`, `workflow?` (`base | code | documentation | <path>`), `scope?` (list of globs for `--goal`), `target_base?`, `create_worktree?`, `in_place?`, `worktree_path?`, and `worktree` (`true` to create a managed worktree, or a worktree selector), which `src/mcp/tools/state_tools.rs` maps onto `StartReq` (`spec_path?`, `spec_paths`, `goal?`, `run_name?`, `workflow?`, `scope`, `target_base?`, `worktree: bool`, `in_place: bool`, `worktree_path?`).
 - **`action="sync"` (`SyncReq` → `SyncResp`)**: `SyncReq` accepts `run?` and `rebind_workflow` (`bool`, rebinding non-completed gates against the latest resolved workflow); `SyncResp` returns `run_id`, `spec_digest`, `rebound_workflow` (`bool`), `added_nodes`, and `updated_nodes`.
 - **`action="show"` (`StateInput` → `ShowReq`)**: accepts `run?`, `node?`, `artifact?` (`proof | findings | receipt | all` to include parsed artifact JSON payloads alongside default artifact metadata), and `include_profile?` (`bool`, defaulting to `false` to omit `run.profile_json` on node-level output).
-- **`action="context"` (`StateInput` → `ContextReq`)**: accepts `run?`, `node?`, `worker_id?`, and `detail?` (`compact` default `<= 10,000` bytes, or `full` up to `32 KiB`).
+- **`action="context"` (`StateInput` → `ContextReq`)**: accepts `run?`, `node?`, `worker_id?`, and `detail?` (`compact` default `<= 24 KiB`, or `full` up to `48 KiB`).
 - **`action="swarm_claim" | "swarm_pulse" | "swarm_wait"` (`StateInput`)**: operational swarm actions accepting `run?`, `container?`, `node?` / `worker_id?` (`swarm_claim`), and mandatory `timeout_seconds` (`> 0` for `swarm_wait`). `swarm_pulse` runs `< 5 ms` read-only (`SwarmPulseResp`); `acdd_blackboard(action="wait")` accepts `thread_id?`, `since_seq?`, `recipient?`, `mentions_only?` (default `true`), and mandatory `timeout_seconds`.
 - **CLI-only spec DTOs**: `DraftReq` / `DraftResp`, `ValidateReq`, and `RoadmapReq` / `RoadmapSpecEntry` belong to the stateless `crates/acdd-spec` CLI commands (`acdd draft`, `acdd validate`, `acdd roadmap`); see [CLI reference](cli.md) for their exact JSON field contracts.
 
@@ -290,7 +290,7 @@ breadcrumb. JSON continues to return the structured semantic result.
   - `code_map_inspect` / `code_map_explain`: clamp `leading_lines` (`0..=20`, default `5`) and `max_body_lines` (`1..=500`, default from `response.source_context.max_body_lines` or `100`) with an `8 KiB` source sub-budget.
   - `acdd_read`: returns the full selected symbol when it fits `max_output_bytes` (`1,024–98,304`), honoring explicit `max_body_lines >= 1` and paging strictly on complete line boundaries (oversized single lines return a budget error + local-file hint).
 - **Pagination, links & generations**:
-  - Code-map tools use `limit` (`1..=100`, default `12`; `ast_grep_search` defaults to `min(15, response.page_size)`), `offset`, `next_offset`, and code-index `generation` (`>= 8`-char prefix accepted; compact Markdown renders 8-char tokens; `source_offset > 0` always requires the previous page's `generation`).
+  - Code-map tools use `limit` (`1..=100`, default `20`; `ast_grep_search` defaults to `min(15, response.page_size)`), `offset`, `next_offset`, and code-index `generation` (`>= 8`-char prefix accepted; compact Markdown renders 8-char tokens; `source_offset > 0` always requires the previous page's `generation`).
   - Compact Markdown omits `file://` URIs by default (`response.file_uris: false`); pass `file_uris: true` or `detail: "full"` to opt into workspace-confined `file:///` links.
   - Completed zero-result code-map pages return `total` and `items` cleanly without pagination fields; trimming removes tail records cleanly and advances `next_offset`.
   - Task-list pagination (`acdd_state`) reports `total`, `limit`, `offset`, `returned`, `has_more`, and a separate `runs.generation` bound to task/subtask state.
@@ -300,7 +300,7 @@ breadcrumb. JSON continues to return the structured semantic result.
 
 ## AST pattern capabilities
 
-- **`ast_grep_search.language`**: accepts any compiled profile ID (`python`, `rust`, `typescript`, etc.) or infers compatible language(s) automatically when omitted (`path` extension if recognized, otherwise every indexed language in scope whose grammar accepts `pattern`, dropping `yaml`/`json`/`toml` when at least one programming language parses cleanly). Default `limit` is `min(15, response.page_size)` (`12` by default) in MCP (`100` in CLI `acdd ast grep`).
+- **`ast_grep_search.language`**: accepts any compiled profile ID (`python`, `rust`, `typescript`, etc.) or infers compatible language(s) automatically when omitted (`path` extension if recognized, otherwise every indexed language in scope whose grammar accepts `pattern`, dropping `yaml`/`json`/`toml` when at least one programming language parses cleanly). Default `limit` is `min(15, response.page_size)` (`15` by default) in MCP (`100` in CLI `acdd ast grep`).
 
 Call `acdd_guide` with `topic:"ast"` for the profile matrix and syntax examples. Profiles declare these independent capabilities:
 

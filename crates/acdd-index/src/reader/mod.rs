@@ -191,7 +191,7 @@ pub struct ActiveNodeContext {
 }
 
 const MAX_SLICE_BYTES: usize = 48 * 1024;
-const READ_DEFAULT_MAX_INLINE_BYTES: usize = 9_000;
+const READ_DEFAULT_MAX_INLINE_BYTES: usize = 20_480;
 const READ_INLINE_FRAMING_RESERVE: usize = 512;
 const MCP_JSONRPC_TEXT_ENVELOPE_BYTES: usize = 104;
 
@@ -241,9 +241,12 @@ fn build_batch_response(
         ("paths", Some(json!(paths))),
     ] {
         if let Some(v) = val {
+            let md_list_overhead = v.as_array().map_or(0, |items| items.len() * 16);
             response[key] = v;
             let len = serialized_pretty_json_len(&response);
-            if !(len <= inline_cap && (len <= inline_cap / 4 || !results.is_empty())) {
+            if !(len.saturating_add(md_list_overhead) <= inline_cap
+                && (len <= inline_cap / 4 || !results.is_empty()))
+            {
                 response.as_object_mut().and_then(|o| o.remove(key));
             }
         }

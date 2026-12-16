@@ -69,7 +69,7 @@ State operations map symmetrically across the flat CLI and five state MCP tools 
 | Roadmap | *(CLI only; `acdd_state` redirects)* | `acdd roadmap` | Inspect cross-spec runs, dependency waves, and critical path |
 | Scope / Reopen / Sync / Subtask | `acdd_state(action: "extend_scope \| reopen \| sync \| subtask")` | `acdd extend-scope`, `reopen`, `sync`, `subtask` | Manage scope extensions, cascades, spec sync, and subtasks |
 | Clear / Run | `acdd_state(action: "clear \| run")` | `acdd clear`, `acdd run` | Clear tombstones and execute DAG waves (with internal `rebase-ff` landing) |
-| Claim | `acdd_claim` | `acdd claim [<node>] [--detail compact\|full]` | Atomically claim a ready/active node and return `ClaimResp` (`<= 10,000` B compact soft cap, `32 KiB` full) |
+| Claim | `acdd_claim` | `acdd claim [<node>] [--detail compact\|full]` | Atomically claim a ready/active node and return `ClaimResp` (`<= 24 KiB` compact soft cap, `48 KiB` full) |
 | Verify | `acdd_verify` | `acdd verify <node>` | Execute `command:`, `call:`, `checks:`, and scope barrier without advancing |
 | Submit | `acdd_submit` | `acdd submit <node> --action pass\|reject` | Advance on `pass` or rewind along `fail:` with `RejectionFindings` |
 | Snapshot | `acdd_state(action: "snapshot", snapshot_action: "save \| restore \| clear \| list")` | `acdd snapshot save\|restore\|list\|clear` | Save, restore, list, or delete task and standalone Git checkpoints |
@@ -116,8 +116,8 @@ required before `submit` whenever the gate declares `command:`, `call:`,
 [`GateContextAssembler`](../../crates/acdd-state/src/context/mod.rs) (exposed via
 `build_claim_context`) builds `ClaimResp` identically for `claim`, `show`, and
 `run` with `optional_target_cap = response_max_bytes.min(response_hard_cap)`
-(default `10,000`-byte compact soft ceiling; `detail: "full"` expands to `32 KiB`)
-and `response_hard_cap` (`ResponsePolicy.max_output_bytes`, bounded by `32 KiB`
+(default `24,576`-byte (`24 KiB`) compact soft ceiling; `detail: "full"` expands to `48 KiB`)
+and `response_hard_cap` (`ResponsePolicy.max_output_bytes`, bounded by `48 KiB`
 in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
 `omitted_sections`) across six ordered tiers:
 
@@ -132,7 +132,7 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
    `tier1_cap = limits.max_guidance_bytes.min(response_hard_cap)`, or when
    mandatory Tier 1 plus required omission notices still exceeds
    `response_hard_cap` after reclaiming optional items). When compact Tier 1
-   fits within `tier1_cap` but exceeds `optional_target_cap` (`10,000` bytes),
+   fits within `tier1_cap` but exceeds `optional_target_cap` (`24,576` bytes),
    `ClaimResp` succeeds with zero optional budget and records omitted Tiers 2–6
    in `omitted_sections` within `response_hard_cap` (reclaiming lower-priority
    optional items when needed so omission notices are never silently dropped).
@@ -154,8 +154,8 @@ in full mode, capping the entire `ClaimResp` across Tiers 1–6 and
 4. **Tier 4 (`dependency_receipts`)**: Accepted receipts of completed dependency
    tasks, deduplicated to the latest `claim_revision` per dependency with compact
    coordinates (`node_cursor`, `candidate_tree`, `committed_oid?`, `accepted_at`).
-5. **Tier 5 (`blackboard`)**: Up to 6 open messages (`Open` only, excluding
-   `Findings` and `Deferred`; 220 characters per payload), prioritizing
+5. **Tier 5 (`blackboard`)**: Up to 8 open messages (`Open` only, excluding
+   `Findings` and `Deferred`; 600 characters per payload), prioritizing
    `Decisions` and `Blockers` before filling remaining slots with newest `Notes`;
    records omitted counts in `omitted_sections` whenever `shown < relevant_total`.
 6. **Tier 6 (`context_lenses`)**: `DomainProvider` lenses declared in `gate.context`

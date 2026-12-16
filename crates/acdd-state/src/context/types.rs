@@ -49,7 +49,7 @@ pub struct ClaimContextRequest {
     pub pre_task_slice: Option<Value>,
     /// Receipts of completed dependency tasks.
     pub dependency_receipts: Vec<Receipt>,
-    /// Relevant blackboard messages (capped to 6 x 220 chars per `ADR-0006`).
+    /// Relevant blackboard messages (capped to 8 x 600 chars per `ADR-0006`).
     pub blackboard_items: Vec<BlackboardRecord>,
     /// True when a prior rejection route with `reset_context: true` requires discarding cached worker context.
     pub context_reset_required: bool,
@@ -61,7 +61,7 @@ pub struct ClaimContextRequest {
     pub rejected_claim_trees: Vec<TreeOid>,
     /// Reserved scopes of other non-terminal tasks in the run graph.
     pub reserved_task_scopes: Vec<DomainTaskScope>,
-    /// Target response byte ceiling (`10,000` compact soft ceiling, `32,768` full ceiling, or explicit test cap).
+    /// Target response byte ceiling (`24,576` compact soft ceiling, `49,152` full ceiling, or explicit test cap).
     pub response_max_bytes: usize,
     /// Optional hard response envelope byte cap (`ResponsePolicy.max_output_bytes` when `response_max_bytes` is a soft ceiling).
     pub hard_max_bytes: Option<usize>,
@@ -155,7 +155,7 @@ pub struct ClaimResp {
     /// Tier 4: Completed dependency task receipts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependency_receipts: Vec<Value>,
-    /// Tier 5: Blackboard notes/blockers/decisions (up to 6 x 220 chars).
+    /// Tier 5: Blackboard notes/blockers/decisions (up to 8 x 600 chars).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blackboard: Vec<Value>,
     /// Tier 6: Dynamic `DomainProvider` context lenses in YAML declaration order.

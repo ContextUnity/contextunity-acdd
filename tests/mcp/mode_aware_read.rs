@@ -662,8 +662,16 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     }
     long_file.push_str("#[cfg(test)]\nmod inline_tests {\n    #[test]\n    fn test_target() { let _ = super::prod_target(); }\n}\n");
 
+    let mut long_rules_yaml = String::from("zones:\n  shield_zone:\n    - \"src/a.rs\"\nrules:\n");
+    for i in 1..=20 {
+        long_rules_yaml.push_str(&format!(
+            "  - id: ARCH-SHIELD-BOUNDARY-RULE-{i:02}\n    severity: warn\n    kind: forbid_dependency\n    from:\n      zones: [shield_zone]\n    to:\n      paths: [\"src/io/**\"]\n    message: \"Shield boundary {i:02}\"\n"
+        ));
+    }
+
     let (ws, harness) = crate::harness::McpTestHarness::with_files(&[
-        ("acdd.yaml", "roots: [.]\n"),
+        ("acdd.yaml", "roots: [.]\nlint_dirs: [.acdd/lint]\n"),
+        (".acdd/lint/zones.yaml", &long_rules_yaml),
         (
             "Cargo.toml",
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
@@ -761,6 +769,18 @@ fn live_mcp_mode_aware_read_and_search_contract() {
     assert!(
         shield.contains("Alpha") || snip["graph_pulse"]["trait_siblings"].is_array(),
         "expected trait sibling in snippet shield/pulse: {snip}"
+    );
+    let prod_snip = mcp
+        .payload(
+            "acdd_read",
+            serde_json::json!({ "path": "src/a.rs", "selector": "prod_target", "mode": "snippet", "format": "json" }),
+        )
+        .unwrap();
+    let prod_shield = prod_snip["pre_edit_shield"].as_str().unwrap_or("");
+    assert!(
+        prod_shield.len() > 250 && prod_shield.len() <= 512,
+        "raised PRE_EDIT_SHIELD_MAX_BYTES (512 B) must preserve >250 B shield without exceeding 512 B: len={}, shield={prod_shield:?}",
+        prod_shield.len()
     );
 
     // F1: mutation outside visible slice invalidates full-file digest

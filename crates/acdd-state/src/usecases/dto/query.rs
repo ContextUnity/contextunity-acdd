@@ -118,7 +118,7 @@ pub struct ContextReq {
     /// Optional worker filter when auto-selecting or validating an active claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_id: Option<WorkerId>,
-    /// Response detail budget (`compact` default <= 10,000 bytes, or `full` up to 32 KiB).
+    /// Response detail budget (`compact` default <= 24 KiB, or `full` up to 48 KiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<acdd_core::response::Detail>,
 }

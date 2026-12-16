@@ -66,7 +66,7 @@ modules:
 # MCP response policy
 response:
   detail: compact
-  page_size: 12
+  page_size: 20
   file_uris: false
   max_output_bytes: 65536
 

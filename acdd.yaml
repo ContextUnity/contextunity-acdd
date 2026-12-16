@@ -64,7 +64,7 @@ limits:
   max_metadata_bytes: 2048
 response:
   detail: compact
-  page_size: 12
+  page_size: 20
   max_output_bytes: 98304
   source_context:
     enabled_by_default: false

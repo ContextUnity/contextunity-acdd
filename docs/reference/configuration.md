@@ -258,7 +258,7 @@ modules:
 ```yaml
 response:
   detail: compact
-  page_size: 12
+  page_size: 20
   file_uris: false
   max_output_bytes: 98304
   source_context:
@@ -268,7 +268,7 @@ response:
 ```
 
 - **`detail`**: `compact` (default) or `full`.
-- **`page_size`**: items per page (`1..=100`, default `12`).
+- **`page_size`**: items per page (`1..=100`, default `20`).
 - **`file_uris`**: emit workspace-confined `file:///` links in compact Markdown (`false` by default; `detail: full` or per-call `file_uris: true` opts in).
 - **`max_output_bytes`**: serialized response cap (`1,024..=98,304`, default `98,304`); oversized pages trim whole tail items cleanly and advance `next_offset`.
 - **`source_context.enabled_by_default`**: includes or omits source snippets on `code_map_inspect` / `code_map_explain` (`false` by default).

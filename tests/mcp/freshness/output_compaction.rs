@@ -11,7 +11,7 @@ fn overview_markdown_reports_workspace_inventory() {
 #[test]
 fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     let mut service = String::from("pub fn core_target(x: i32) -> i32 { x + 1 }\n");
-    for i in 0..16 {
+    for i in 0..24 {
         service.push_str(&format!(
             "/// Helper {i} delegates to core_target.\npub fn service_op_{i:02}(v: i32) -> i32 {{ core_target(v + {i}) }}\n"
         ));
@@ -131,11 +131,11 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
         );
     }
 
-    // 3. Search compaction: default limit=12, 8-char continuing generation replay, include_pulse=false, and opt-in file_uris/detail=full.
+    // 3. Search compaction: default limit=20, 8-char continuing generation replay, include_pulse=false, and opt-in file_uris/detail=full.
     let search_json = client
         .payload("acdd_search", json!({"pattern": "service_op_*"}))
         .unwrap();
-    assert_eq!(search_json["nodes"]["limit"], 12);
+    assert_eq!(search_json["nodes"]["limit"], 20);
     assert_eq!(search_json["nodes"]["has_more"], true);
     let short_gen = search_json["nodes"]["generation"].as_str().unwrap();
     assert_eq!(
@@ -146,10 +146,10 @@ fn compact_markdown_envelopes_stay_under_4kib_with_json_parity_and_opt_ins() {
     let page2 = client
         .payload(
             "acdd_search",
-            json!({"pattern": "service_op_*", "offset": 12, "generation": short_gen}),
+            json!({"pattern": "service_op_*", "offset": 20, "generation": short_gen}),
         )
         .unwrap();
-    assert_eq!(page2["nodes"]["offset"], 12);
+    assert_eq!(page2["nodes"]["offset"], 20);
     assert_eq!(page2["nodes"]["has_more"], false);
 
     let no_pulse = client

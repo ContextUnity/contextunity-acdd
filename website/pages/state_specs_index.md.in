@@ -18,7 +18,7 @@
    - `depends_on`: defines task dependency edges across waves.
    - `acdd roadmap [SPEC_ID] [--spec <KEY>]` & `acdd next`: list every ready cursor whose dependencies are completed and whose write scopes do not overlap (`--spec` selects a configured `specs:` key; `[SPEC_ID]` drills down into one spec).
 4. **Claim → Edit → Verify → Submit**:
-   - `acdd_claim` / `acdd claim`: locks the node under optimistic concurrency (`claim_revision` + `node_version`) and returns a budgeted 6-tier `ClaimResp` Markdown prompt (`<= 10,000` bytes default compact soft cap, `detail="full"` up to `32 KiB`, gracefully reporting overflow in `omitted_sections` with counts and inspect commands such as `acdd blackboard --action read`, `acdd context --detail full`, and `acdd show`).
+   - `acdd_claim` / `acdd claim`: locks the node under optimistic concurrency (`claim_revision` + `node_version`) and returns a budgeted 6-tier `ClaimResp` Markdown prompt (`<= 24 KiB` default compact soft cap, `detail="full"` up to `48 KiB`, gracefully reporting overflow in `omitted_sections` with counts and inspect commands such as `acdd blackboard --action read`, `acdd context --detail full`, and `acdd show`).
    - `acdd_verify` / `acdd verify`: runs scoped tests and `DomainProvider` checks (`code.seam`, `code.lint`) inside the admitted write scope.
    - `acdd_blackboard` / `acdd blackboard`: shares scoped decisions, blockers, and review findings across agents.
    - `acdd_submit` / `acdd submit`: advances the gate (`pass` / `reject`) after verifying proofs and contour findings.
@@ -28,7 +28,7 @@
 
 - **Over MCP (`acdd serve`)**: Connect Antigravity, Claude Code, Codex, or Cursor to the 17 built-in MCP tools (or configure `preset: full | index | spec | state | minimal` in `acdd.yaml` to scope subsystems). Coordinators spawn workers with thin prompts `(run, node_cursor, worker_id, worktree)` and each worker self-claims via `acdd_claim`.
 - **Headless CLI runners (`acdd run`)**: Configure `agents.<name>.runner` shell commands to automatically spawn any CLI agent across topological waves.
-- **Compaction recovery (`acdd context`)**: Read-only command that reloads the current `ClaimResp` contract and blackboard without mutating claim state (`--detail full` for up to `32 KiB`).
+- **Compaction recovery (`acdd context`)**: Read-only command that reloads the current `ClaimResp` contract and blackboard without mutating claim state (`--detail full` for up to `48 KiB`).
 
 ## MCP Tools vs. CLI Comparison
 
@@ -40,9 +40,9 @@ Both surfaces invoke the same Rust core, index reader, and state machine (`acdd 
 | **Symbol Navigation** | `code_map_overview`, `acdd_search`, `code_map_inspect`, `code_map_explain`, `code_map_impact` | `query overview\|inspect\|explain\|impact`, `search` | Shared pagination (`limit`, `offset`, `generation`) |
 | **Graph Queries & Diagnostics** | `code_map_query` (`tests`, `prove_removal`, `duplicates`, `dead_tails`, ...), `code_map_analyze`, `ast_grep_search` | `query tests\|remove`, `query run <op>`, `query sql`, `query analyze`, `ast grep` | Identical read-only SQL, analyze modes, & Tree-sitter budgets |
 | **Lint & Docs Checks** | `code_map_lint`, `acdd_search(scope="docs")`, `get_doc` | `lint`, `search --scope docs`, `docs get`, `docs check` | Same 6 lint categories and `INV-*` governance |
-| **File & Symbol Read** | `acdd_read` | `read` | Layered text modes (`<= 9,000` B inline / `48 KiB` full) + digest-checked symbol slices |
+| **File & Symbol Read** | `acdd_read` | `read` | Layered text modes (`<= 20 KiB` inline / `48 KiB` full) + digest-checked symbol slices |
 | **Run & Wave Queue** | `acdd_state` (active runs: `start`, `status`, `list`, `show`, `next`, `context`, `observability`, `snapshot`, `sync`, `extend_scope`, `reopen`, `subtask`, `clear`, `run`, `swarm_claim`, `swarm_pulse`, `swarm_wait`) | `init`, `draft`, `start`, `status`, `list`, `show`, `next`, `roadmap`, `context`, `snapshot`, `extend-scope`, `reopen`, `sync`, `subtask`, `clear`, `run`, `swarm`, `exec` | CLI owns `draft`/`roadmap`/`exec`; MCP `acdd_state` handles active runs |
-| **Gate Execution** | `acdd_claim`, `acdd_verify`, `acdd_submit` | `claim`, `verify`, `submit` | Shared 6-tier `ClaimResp` Markdown (`<= 10,000` B soft cap) & CAS locking |
+| **Gate Execution** | `acdd_claim`, `acdd_verify`, `acdd_submit` | `claim`, `verify`, `submit` | Shared 6-tier `ClaimResp` Markdown (`<= 24 KiB` soft cap) & CAS locking |
 | **Coordination & Guides** | `acdd_blackboard`, `acdd_guide`, `<domain>_<name>` | `blackboard`, `guide [--mcp]`, `tool <domain>_<name>`, `validate` | `validate` checks `acdd.yaml`, workflows, and specs; `guide` defaults to CLI |
 
 ## Pages in this section

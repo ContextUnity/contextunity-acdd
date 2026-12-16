@@ -259,8 +259,8 @@ fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
             .expect("compact idempotent MCP claim should succeed");
         let compact_payload = mcp_payload(&compact_resp);
         assert!(
-            compact_bytes <= 9_500 && compact_payload["total_bytes"].as_u64().unwrap() <= 9_500,
-            "default acdd_claim exceeded 9,500 bytes: frame={compact_bytes}, payload={compact_payload}"
+            compact_bytes <= 24_576 && compact_payload["total_bytes"].as_u64().unwrap() <= 24_576,
+            "default acdd_claim exceeded 24,576 bytes: frame={compact_bytes}, payload={compact_payload}"
         );
         let full_claim = builder
             .payload(
@@ -274,7 +274,7 @@ fn mcp_claim_and_next_preserve_worker_independence_and_session_metadata() {
                 }),
             )
             .expect("detail=full MCP claim should succeed");
-        assert!(full_claim["total_bytes"].as_u64().unwrap() <= 32_768);
+        assert!(full_claim["total_bytes"].as_u64().unwrap() <= 49_152);
 
         workspace.write("acdd.yaml", &config(8192));
         builder

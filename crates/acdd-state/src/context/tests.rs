@@ -1,3 +1,4 @@
+use super::budget::{MAX_BLACKBOARD_CHARS, MAX_BLACKBOARD_ITEMS};
 use super::*;
 use crate::types::{
     BlackboardRecord, BlackboardStatus, BlackboardTopic, FindingItem, FindingSeverity,
@@ -257,7 +258,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     assert_eq!(err.code, ErrorCode::GuidanceBudgetExceeded);
 
     // Case 2: Tier priority ordering drops lower-priority context lenses first, keeps higher tiers,
-    // caps blackboard at 6 x 220 chars, and preserves YAML lens declaration order.
+    // caps blackboard at 8 x 600 chars, and preserves YAML lens declaration order.
     let mut tiered_req = base_request();
     tiered_req.unresolved_findings = Some(RejectionFindings {
         kind: RejectionKind::defect(),
@@ -299,7 +300,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
             author: "w1".to_owned(),
             topic: BlackboardTopic::Notes,
             status: BlackboardStatus::Open,
-            payload: format!("note-{i}:{}", "z".repeat(600)),
+            payload: format!("note-{i}:{}", "z".repeat(700)),
             created_at: "2026-11-17T10:00:00.000Z".to_owned(),
             mentions: Vec::new(),
             thread_id: None,
@@ -325,13 +326,13 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     ];
 
     let full = build_claim_context(&tiered_req, &provider).unwrap();
-    assert_eq!(full.blackboard.len(), 6);
+    assert_eq!(full.blackboard.len(), MAX_BLACKBOARD_ITEMS);
     for item in &full.blackboard {
-        assert!(item["payload"].as_str().unwrap().chars().count() <= 220);
+        assert!(item["payload"].as_str().unwrap().chars().count() <= MAX_BLACKBOARD_CHARS);
     }
     assert!(
         full.omitted_sections
-            .contains(&"blackboard (14 of 20 omitted)".to_owned()),
+            .contains(&"blackboard (12 of 20 omitted)".to_owned()),
         "{:?}",
         full.omitted_sections
     );
@@ -626,7 +627,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         full_findings.unresolved_findings.as_ref().unwrap()["failed_trace_log_tail"].is_string()
     );
 
-    // Compact Tier 1 exceeding `CLAIM_DEFAULT_MAX_BYTES` (10,000) within `hard_max_bytes` degrades gracefully
+    // Compact Tier 1 exceeding `CLAIM_DEFAULT_MAX_BYTES` (24 KiB) within `hard_max_bytes` degrades gracefully
     // with 0 optional budget and omits Tiers 2-6 into `omitted_sections` with actionable hints.
     let mut soft_over_req = tiered_req.clone();
     soft_over_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
@@ -635,7 +636,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         .gate
         .guidance
         .push(GateGuidanceRef::Inline(InlineGuidance {
-            inline: "g".repeat(10_500),
+            inline: "g".repeat(CLAIM_DEFAULT_MAX_BYTES + 500),
         }));
     let soft_over = build_claim_context(&soft_over_req, &empty_provider).unwrap();
     assert!(soft_over.total_bytes > CLAIM_DEFAULT_MAX_BYTES);
@@ -676,11 +677,11 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     }
 
     // Tier 1 exceeding hard_max_bytes still fails closed with GuidanceBudgetExceeded.
-    soft_over_req.hard_max_bytes = Some(10_200);
+    soft_over_req.hard_max_bytes = Some(CLAIM_DEFAULT_MAX_BYTES + 200);
     let hard_err = build_claim_context(&soft_over_req, &empty_provider).unwrap_err();
     assert_eq!(hard_err.code, ErrorCode::GuidanceBudgetExceeded);
 
-    // Tier 1 just below soft ceiling (10,000) with larger hard_max_bytes still records all omissions cleanly.
+    // Tier 1 just below soft ceiling (24 KiB) with larger hard_max_bytes still records all omissions cleanly.
     let mut just_below_soft = tiered_req.clone();
     just_below_soft.gate.context.clear();
     just_below_soft.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
@@ -815,7 +816,7 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
     );
     assert!(sep_resp
         .omitted_sections
-        .contains(&"blackboard (14 of 20 omitted)".to_owned()));
+        .contains(&"blackboard (12 of 20 omitted)".to_owned()));
     assert_eq!(
         sep_resp.total_bytes,
         serde_json::to_vec(&sep_resp).unwrap().len()
@@ -952,6 +953,209 @@ fn context_six_tier_budget_and_guidance_fail_closed_matrix() {
         .contract
         .get("attached_specs_omitted")
         .is_none());
+
+    // 3) Tier 6 lens packing: an oversized early lens returning an exhausted empty-items
+    //    payload must NOT abort subsequent smaller lenses when remaining budget is available.
+    let mut non_abort_lenses = BTreeMap::new();
+    non_abort_lenses.insert(
+        "oversized".to_owned(),
+        json!({ "items": [], "truncated": true, "total": 5 }),
+    );
+    non_abort_lenses.insert(
+        "review_signals".to_owned(),
+        json!({ "items": [{ "round": 1, "net_loc": 12 }] }),
+    );
+    let non_abort_provider = CompositeDomainProvider::with_module_flags(
+        vec![Arc::new(LensMockProvider {
+            domain: "code".to_owned(),
+            lenses: non_abort_lenses,
+        })],
+        BTreeMap::new(),
+    )
+    .unwrap();
+    let mut non_abort_req = base_request();
+    non_abort_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
+    non_abort_req.gate.context = vec!["code.oversized".into(), "code.review_signals".into()];
+    let non_abort_resp = build_claim_context(&non_abort_req, &non_abort_provider).unwrap();
+    assert!(
+        non_abort_resp
+            .omitted_sections
+            .contains(&"context:code.oversized".to_owned()),
+        "oversized exhausted lens must be recorded as omitted: {:?}",
+        non_abort_resp.omitted_sections
+    );
+    assert!(
+        non_abort_resp
+            .context_lenses
+            .contains_key("code.review_signals"),
+        "subsequent smaller lens must still be evaluated and included: {:?}",
+        non_abort_resp.context_lenses
+    );
+
+    // 4) Tier 5 numeric budget decision dedup per task scope (`approved_max_net_loc`, `approved_budget:`,
+    //    `recipient_node_id` fallback, and non-approval JSON exclusion).
+    let mut dedup_req = base_request();
+    dedup_req.gate.context.clear();
+    dedup_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
+    dedup_req.blackboard_items = [
+        (1, Some("task:t1"), None, r#"{"approved_max_net_loc": 500}"#),
+        (
+            2,
+            Some("task:t1:build"),
+            None,
+            r#"{"approved_max_net_loc": 750}"#,
+        ),
+        (
+            3,
+            None,
+            Some("task:t1:build"),
+            r#"{"approved_max_net_loc": 800}"#,
+        ),
+        (4, Some("task:t1"), None, "approved_budget: 900"),
+        (
+            5,
+            Some("task:t1"),
+            None,
+            r#"{"note": "approved_budget: 999"}"#,
+        ),
+        (6, None, None, r#"{"approved_max_net_loc": 400}"#),
+    ]
+    .into_iter()
+    .map(|(seq, node_id, recipient_node_id, payload)| BlackboardRecord {
+        id: Some(seq),
+        run_id: RunId::new("run-1").unwrap(),
+        node_id: node_id.map(str::to_owned),
+        recipient_node_id: recipient_node_id.map(str::to_owned),
+        subtask_ref: None,
+        gate: Some("build".to_owned()),
+        author: "architect".to_owned(),
+        topic: BlackboardTopic::Decisions,
+        status: BlackboardStatus::Open,
+        payload: payload.to_owned(),
+        created_at: "2026-11-17T10:00:00.000Z".to_owned(),
+        mentions: Vec::new(),
+        thread_id: None,
+        seq,
+    })
+    .collect();
+    let dedup_resp = build_claim_context(&dedup_req, &empty_provider).unwrap();
+    assert_eq!(
+        dedup_resp.blackboard.len(),
+        3,
+        "repeated numeric budget raises on task:t1 (including recipient_node_id fallback) must collapse to 1 slot while non-approval JSON and run-wide decision keep their own: {:?}",
+        dedup_resp.blackboard
+    );
+    let payloads: Vec<&str> = dedup_resp
+        .blackboard
+        .iter()
+        .filter_map(|v| v["payload"].as_str())
+        .collect();
+    assert!(payloads.contains(&"approved_budget: 900"), "{payloads:?}");
+    assert!(
+        payloads.contains(&r#"{"note": "approved_budget: 999"}"#),
+        "{payloads:?}"
+    );
+    assert!(
+        payloads.contains(&r#"{"approved_max_net_loc": 400}"#),
+        "{payloads:?}"
+    );
+
+    // 5) Subtask projection (`2,048` B) & evidence (`1,536` B) raised-ceiling boundaries.
+    let mut subtask_req = base_request();
+    subtask_req.gate.context.clear();
+    subtask_req.response_max_bytes = CLAIM_DEFAULT_MAX_BYTES;
+    subtask_req.live_subtasks = vec![
+        acdd_spec::Subtask {
+            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s1").unwrap(),
+            title: "Completed with mid-sized evidence (>512 B, <=1536 B)".to_owned(),
+            status: acdd_spec::SubtaskStatus::Completed,
+            evidence: Some("e".repeat(900)),
+        },
+        acdd_spec::Subtask {
+            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s2").unwrap(),
+            title: format!("Pending slice 2 {}", "p".repeat(250)),
+            status: acdd_spec::SubtaskStatus::Pending,
+            evidence: None,
+        },
+        acdd_spec::Subtask {
+            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new("s3").unwrap(),
+            title: format!("Pending slice 3 {}", "q".repeat(250)),
+            status: acdd_spec::SubtaskStatus::Pending,
+            evidence: None,
+        },
+    ];
+    let subtask_resp = build_claim_context(&subtask_req, &empty_provider).unwrap();
+    let projected = subtask_resp.contract["subtasks"]
+        .as_array()
+        .expect("live_subtasks > 1,024 B and <= 2,048 B must project cleanly");
+    assert_eq!(projected.len(), 3, "{projected:?}");
+    assert!(
+        subtask_resp.contract.get("subtasks_omitted").is_none(),
+        "{:?}",
+        subtask_resp.contract
+    );
+    assert_eq!(
+        projected[0]["evidence"].as_str().map(str::len),
+        Some(900),
+        "900 B evidence (> 512 B, <= 1,536 B) must be preserved intact: {projected:?}"
+    );
+    subtask_req.live_subtasks[0].evidence = Some("e".repeat(1_800));
+    let subtask_capped = build_claim_context(&subtask_req, &empty_provider).unwrap();
+    assert!(
+        subtask_capped.contract["subtasks"][0]
+            .get("evidence")
+            .is_none(),
+        "evidence > 1,536 B must be omitted cleanly: {:?}",
+        subtask_capped.contract["subtasks"][0]
+    );
+    subtask_req.live_subtasks[0].evidence = None;
+    for i in 4..=12 {
+        subtask_req.live_subtasks.push(acdd_spec::Subtask {
+            subtask_ref: acdd_core::contracts::ids::SubtaskRef::new(format!("s{i}")).unwrap(),
+            title: format!("Pending slice {i} {}", "r".repeat(250)),
+            status: acdd_spec::SubtaskStatus::Pending,
+            evidence: None,
+        });
+    }
+    let subtask_overflow = build_claim_context(&subtask_req, &empty_provider).unwrap();
+    assert!(
+        subtask_overflow
+            .contract
+            .get("subtasks_omitted")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0,
+        "subtasks exceeding 2,048 B projection cap must record subtasks_omitted: {:?}",
+        subtask_overflow.contract
+    );
+
+    // 6) Embedded `code` workflow places `code.review_signals` ahead of heavy code lenses on `tasks.review`.
+    let code_wf = resolve_workflow_ref_with_dirs("code", None, None, None).unwrap();
+    let review_ctx: Vec<&str> = code_wf
+        .gates
+        .iter()
+        .filter_map(|g| g.swarm.as_ref())
+        .flat_map(|sw| sw.gates.iter())
+        .find(|g| g.id == "review")
+        .expect("code workflow must define tasks.review gate")
+        .context
+        .iter()
+        .map(|entry| entry.as_str())
+        .collect();
+    let review_signals_idx = review_ctx
+        .iter()
+        .position(|l| *l == "code.review_signals")
+        .expect("tasks.review must declare code.review_signals");
+    for heavy in ["code.symbols", "code.tests", "code.external_callers"] {
+        let heavy_idx = review_ctx
+            .iter()
+            .position(|l| *l == heavy)
+            .unwrap_or_else(|| panic!("tasks.review must declare {heavy}"));
+        assert!(
+            review_signals_idx < heavy_idx,
+            "code.review_signals ({review_signals_idx}) must precede {heavy} ({heavy_idx}): {review_ctx:?}"
+        );
+    }
 }
 
 #[test]
